@@ -290,6 +290,8 @@ pub mod sni {
 
     /// One icon picture: width, height, ARGB32 in network byte order.
     pub type Pixmap = (i32, i32, Vec<u8>);
+    /// The tooltip: icon name, icon pictures, title, text.
+    pub type ToolTip = (String, Vec<Pixmap>, String, String);
 
     /// The icon's object.
     pub struct Item {
@@ -376,7 +378,7 @@ pub mod sni {
         }
 
         #[zbus(property)]
-        fn tool_tip(&self) -> (String, Vec<Pixmap>, String, String) {
+        fn tool_tip(&self) -> ToolTip {
             (String::new(), Vec::new(), "CrewCraft".to_owned(), self.tooltip.clone())
         }
 
@@ -618,7 +620,7 @@ mod tests {
 
         use zbus::zvariant::{OwnedValue, Structure};
 
-        use super::super::sni::{EXIT_ID, Item, MENU_PATH, MenuBar, OPEN_ID, argb, update};
+        use super::super::sni::{EXIT_ID, Item, Layout, MENU_PATH, MenuBar, OPEN_ID, Pixmap, ToolTip, argb, update};
         use super::super::{TrayAction, Wake};
 
         /// The served objects and a client, peer to peer over a socket pair (no session bus needed).
@@ -653,10 +655,10 @@ mod tests {
             let item = proxy(&client, "/StatusNotifierItem", "org.kde.StatusNotifierItem");
             assert_eq!(item.get_property::<String>("Status").unwrap(), "Active");
             assert_eq!(item.get_property::<String>("Category").unwrap(), "Communications");
-            let pixmaps: Vec<(i32, i32, Vec<u8>)> = item.get_property("IconPixmap").unwrap();
+            let pixmaps: Vec<Pixmap> = item.get_property("IconPixmap").unwrap();
             assert_eq!((pixmaps[0].0, pixmaps[0].1, pixmaps[0].2.len()), (32, 32, 32 * 32 * 4));
             update(&server, "CrewCraft: signed in as a@example.org · 3 unread", true).unwrap();
-            let tip: (String, Vec<(i32, i32, Vec<u8>)>, String, String) = item.get_property("ToolTip").unwrap();
+            let tip: ToolTip = item.get_property("ToolTip").unwrap();
             assert_eq!(tip.3, "CrewCraft: signed in as a@example.org · 3 unread");
             assert_eq!(item.get_property::<String>("Status").unwrap(), "NeedsAttention");
             item.call_method("Activate", &(0i32, 0i32)).unwrap();
@@ -668,8 +670,7 @@ mod tests {
         fn the_menu_offers_open_and_exit() {
             let (_server, client, actions) = pair();
             let menu = proxy(&client, MENU_PATH, "com.canonical.dbusmenu");
-            let (_, layout): (u32, (i32, std::collections::HashMap<String, OwnedValue>, Vec<OwnedValue>)) =
-                menu.call("GetLayout", &(0i32, -1i32, Vec::<String>::new())).unwrap();
+            let (_, layout): (u32, Layout) = menu.call("GetLayout", &(0i32, -1i32, Vec::<String>::new())).unwrap();
             assert_eq!(layout.0, 0);
             assert_eq!(layout.2.len(), 2);
             let labels: Vec<String> = layout
@@ -677,7 +678,7 @@ mod tests {
                 .iter()
                 .map(|child| {
                     let structure: Structure = child.try_clone().unwrap().try_into().unwrap();
-                    let (id, props, _): (i32, std::collections::HashMap<String, OwnedValue>, Vec<OwnedValue>) = structure.try_into().unwrap();
+                    let (id, props, _): Layout = structure.try_into().unwrap();
                     format!("{id}={}", String::try_from(props["label"].try_clone().unwrap()).unwrap())
                 })
                 .collect();
