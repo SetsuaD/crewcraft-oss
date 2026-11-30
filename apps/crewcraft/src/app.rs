@@ -662,10 +662,20 @@ pub fn no_key_store(dir: &Path) -> String {
     )
 }
 
-/// The eframe app: the window plus the controller.
+/// The eframe app: the window plus the controller, and the tray icon (`crate::tray`).
 pub struct DesktopApp {
     window: Window,
     controller: Controller,
+    status: crate::tray::TrayStatus,
+    tray: TraySlot,
+    wake: crate::tray::Wake,
+}
+
+/// The tray, started on the first frame (its event loop must already run on Windows and macOS).
+enum TraySlot {
+    NotStarted,
+    Running(crate::tray::Tray),
+    Unavailable,
 }
 
 impl DesktopApp {
@@ -709,32 +719,70 @@ impl DesktopApp {
         let repaint = context.clone();
         let wake: Wake = Arc::new(move || repaint.request_repaint());
         let (controller, updates) = start(wake);
-        let mut window = Window::new();
-        window.set_title(appearance.title());
+        let tray_repaint = context.clone();
+        let tray_wake: crate::tray::Wake = Arc::new(move || tray_repaint.request_repaint());
+        let mut app =
+            Self { window: Window::new(), controller, status: crate::tray::TrayStatus::default(), tray: TraySlot::NotStarted, wake: tray_wake };
+        app.window.set_title(appearance.title());
         if let Some(colors) = appearance.bubble_colors() {
-            window.set_bubble_colors(colors);
+            app.window.set_bubble_colors(colors);
         }
         for update in updates {
-            window.apply(update);
+            app.apply(update);
         }
         // After the start-up updates, which may change the screen and so clear the notice.
         if !problems.is_empty() {
-            window.apply(Update::Failed(problems.join(" ")));
+            app.apply(Update::Failed(problems.join(" ")));
         }
-        Self { window, controller }
+        app
+    }
+
+    /// Show `update` in the window, and in the tray's status.
+    fn apply(&mut self, update: Update) {
+        self.status.observe(&update);
+        self.window.apply(update);
+    }
+
+    /// Start the tray on the first frame, show the status, and carry out what was chosen in its menu.
+    fn run_tray(&mut self, context: &eframe::egui::Context) {
+        if matches!(self.tray, TraySlot::NotStarted) {
+            self.tray = match crate::tray::start(self.wake.clone()) {
+                Ok(tray) => TraySlot::Running(tray),
+                Err(reason) => {
+                    eprintln!("crewcraft: no tray icon: {reason}");
+                    TraySlot::Unavailable
+                }
+            };
+        }
+        let TraySlot::Running(tray) = &mut self.tray else {
+            return;
+        };
+        tray.show(&self.status);
+        for action in tray.poll() {
+            match action {
+                crate::tray::TrayAction::Open => {
+                    context.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
+                    context.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(false));
+                    context.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+                }
+                crate::tray::TrayAction::Exit => context.send_viewport_cmd(eframe::egui::ViewportCommand::Close),
+            }
+        }
     }
 }
 
 impl eframe::App for DesktopApp {
     fn ui(&mut self, ui: &mut eframe::egui::Ui, _frame: &mut eframe::Frame) {
         for update in self.controller.poll() {
-            self.window.apply(update);
+            self.apply(update);
         }
         self.window.ui(ui);
         for action in self.window.take_actions() {
             for update in self.controller.act(action) {
-                self.window.apply(update);
+                self.apply(update);
             }
         }
+        let context = ui.ctx().clone();
+        self.run_tray(&context);
     }
 }
