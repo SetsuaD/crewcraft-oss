@@ -1051,6 +1051,7 @@ dependencies = [
  "crewcraft-client-core",
  "crewcraft-desktop-ui",
  "crewcraft-enroll",
+ "crewcraft-ios-links",
  "crewcraft-oidc",
  "crewcraft-pki",
  "crewcraft-proto",
@@ -1195,6 +1196,16 @@ dependencies = [
  "rcgen",
  "rustls",
  "webpki-roots",
+]
+
+[[package]]
+name = "crewcraft-ios-links"
+version = "0.1.0-beta.1"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-ui-kit 0.3.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -3503,6 +3514,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d87d638e33c06f577498cbcc50491496a3ed4246998a7fbba7ccb98b1e7eab22"
 dependencies = [
  "bitflags 2.13.2",
+ "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",

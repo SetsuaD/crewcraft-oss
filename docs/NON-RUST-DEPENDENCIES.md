@@ -100,4 +100,6 @@ Each is decided when its milestone starts, and recorded here if it adds a row.
   over D-Bus in Rust (`zbus`, with RustCrypto for the session encryption), not through `libdbus`, whose crates
   would need `pkg-config` and the C library. On iOS the window's safe area and the keyboard's frame come from UIKit
   through `objc2-ui-kit` and `objc2-foundation` (T421), which winit and egui-winit already use there; they declare
-  Apple's own Objective-C classes and compile no C.
+  Apple's own Objective-C classes and compile no C. The `crewcraft://` links an iPhone opens the app with (T423) reach
+  Rust through a small app delegate declared in Rust with `objc2` (`crates/ios-links`, its one unsafe module): no
+  Objective-C or Swift source, and nothing compiled from C.

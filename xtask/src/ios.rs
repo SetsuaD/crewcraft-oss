@@ -42,6 +42,9 @@ the app's standard error (`xcrun simctl launch --console`). Never for a release.
 pub const BUNDLE_ID: &str = macos::BUNDLE_ID;
 /// The bundle folder written into the output folder.
 pub const APP_DIR: &str = "CrewCraft.app";
+/// The URL scheme of invitation links (`CFBundleURLSchemes`, task T423): `crewcraft://enroll?...`.
+pub const URL_SCHEME: &str = "crewcraft";
+
 /// The program inside the bundle (`CFBundleExecutable`).
 pub const EXECUTABLE: &str = CLIENT;
 /// The oldest iOS the app runs on (docs/SPEC.md, D5). The program is linked for it as well.
@@ -208,6 +211,11 @@ pub fn info_plist(version: &Version, platform: Platform) -> String {
          \t\t\t<array>\n\t\t\t\t<string>{ICON_NAME}</string>\n\t\t\t</array>\n\t\t</dict>\n\t</dict>\n"
     ));
     text.push_str(&format!("\t<key>CFBundleSupportedPlatforms</key>\n\t<array>\n\t\t<string>{}</string>\n\t</array>\n", platform.plist_name()));
+    // Invitation links (task T423): iOS opens the app for a `crewcraft://` link and hands it to the app delegate.
+    text.push_str(&format!(
+        "\t<key>CFBundleURLTypes</key>\n\t<array>\n\t\t<dict>\n\t\t\t<key>CFBundleURLName</key>\n\t\t\t<string>{BUNDLE_ID}</string>\n\
+         \t\t\t<key>CFBundleURLSchemes</key>\n\t\t\t<array>\n\t\t\t\t<string>{URL_SCHEME}</string>\n\t\t\t</array>\n\t\t</dict>\n\t</array>\n"
+    ));
     text.push_str("\t<key>LSRequiresIPhoneOS</key>\n\t<true/>\n");
     // iPhone only for now (1 = iPhone); an iPad runs it in its iPhone mode.
     text.push_str("\t<key>UIDeviceFamily</key>\n\t<array>\n\t\t<integer>1</integer>\n\t</array>\n");
