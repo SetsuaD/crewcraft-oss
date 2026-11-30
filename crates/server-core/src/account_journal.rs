@@ -55,7 +55,12 @@ pub struct AccountJournal {
 impl AccountJournal {
     /// Create a NEW, empty journal file. `Exists` if there is one already.
     pub fn create(path: &Path) -> Result<Self, OpenError> {
-        let file = match OpenOptions::new().read(true).write(true).create_new(true).open(path) {
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        // Readable by its owner only (Unix), like the other files of the data directory.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let file = match options.open(path) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(OpenError::Exists),
             Err(e) => return Err(OpenError::Io(e.kind())),

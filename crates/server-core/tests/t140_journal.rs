@@ -219,3 +219,14 @@ fn appends_after_recovery_follow_the_last_valid_record() {
     assert_eq!(j.size(), 80);
     cleanup(&p);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_new_journal_is_readable_by_its_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = path("mode");
+    cleanup(&p);
+    let _ = Journal::open(&p).unwrap();
+    assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+    cleanup(&p);
+}
