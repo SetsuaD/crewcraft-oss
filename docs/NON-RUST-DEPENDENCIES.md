@@ -74,10 +74,17 @@ with its cabinet, the PNG and `.ico` icons, `SHA256SUMS.txt`) are written by `xt
 
 Each is decided when its milestone starts, and recorded here if it adds a row.
 
-- **TLS cryptography (M2).** The mature rustls providers contain C and assembly; pure-Rust providers are younger.
-  Security outranks purity here, so a mature, audited provider is the expected exception.
-- **Audio and video codecs (M7).** Opus audio and the video codecs; Rust encoders and decoders exist for AV1, and
-  hardware codecs are reached through the operating system.
+- **TLS cryptography (M2). Decided:** `ring` through `rustls` (the `cc` row above), because the mature rustls
+  providers contain C and assembly, pure-Rust providers are younger, and security outranks purity here. The row still
+  waits for the security contributor's review.
+- **DTLS and SRTP for calls (M7). Decided 2026-11-26:** CrewCraft's own provider built from RustCrypto crates,
+  `crewcraft-media-crypto` (listed under "Crates that stay pure Rust"). It adds no row.
+- **Audio and video codecs (M7).** Opus audio is **decided** (2026-11-26): `opus-pure`, pure Rust, chosen by the
+  conformance vectors ([CALLS.md](CALLS.md)); it adds no row. Video codecs are still open: Rust encoders and decoders
+  exist for AV1, and hardware codecs are reached through the operating system.
+- **Audio input and output (M7). Open.** The common crate, `cpal`, reaches ALSA on Linux through `alsa-sys`, which
+  uses `pkg-config` and links the system's C library, so the choice either adds a row here or takes a pure-Rust path
+  through the platform bindings.
 - **Android (M6).** The window reaches Android through `android-activity`, `ndk`, `ndk-sys`, `jni` and
   `android_log-sys` (logging), which declare the system's own functions and compile no C. Their FFI is in those
   crates. The app has three unsafe items: the `android_main` entry symbol, and turning the JVM and activity pointers
