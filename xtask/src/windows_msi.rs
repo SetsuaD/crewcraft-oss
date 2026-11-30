@@ -43,10 +43,15 @@ pub const OLDER_FOUND: &str = "CREWCRAFT_OLDER_FOUND";
 /// The public property that tells an older package that a newer version is installed.
 pub const NEWER_FOUND: &str = "CREWCRAFT_NEWER_FOUND";
 const LANGUAGE: u16 = 1033;
-/// The custom actions that make Modify a repair, and when they run (maintenance mode, not removal, not a repair
+/// The custom action that makes Modify a repair, and when it runs (maintenance mode, not removal, not a repair
 /// already asked for, not this version being removed by a newer package).
 pub const MODIFY_REINSTALL: &str = "ModifyRepairsFiles";
-pub const MODIFY_REINSTALL_MODE: &str = "ModifyRepairMode";
+/// How files are replaced, for install, upgrade and repair alike: `a` replaces every file whatever its version.
+/// Without it an upgrade deletes the program: every pre-release of one version has the same numeric file version
+/// in `crewcraft.exe`'s resource, the File table lists the file without a version, and Windows Installer never
+/// replaces a versioned file with an unversioned one, so the new package skipped the file and the removal of the
+/// older version then deleted it (seen on Windows 10, 2026-11-30). The files are CrewCraft's own, in its own folder.
+pub const REINSTALL_MODE: &str = "amus";
 pub const MODIFY_CONDITION: &str = "Installed AND NOT REMOVE AND NOT REINSTALL AND NOT UPGRADINGPRODUCTCODE";
 
 /// The GUID as Windows Installer writes it: uppercase, in braces.
@@ -241,6 +246,7 @@ pub fn build(input: &MsiInput<'_>) -> Result<Vec<u8>> {
             ("UpgradeCode", guid(UPGRADE_CODE)),
             ("ProductLanguage", LANGUAGE.to_string()),
             ("ALLUSERS", "1".to_string()),
+            ("REINSTALLMODE", REINSTALL_MODE.to_string()),
             ("ARPPRODUCTICON", ICON.to_string()),
             ("ARPURLINFOABOUT", "https://github.com/SetsuaD/crewcraft-oss".to_string()),
             ("ARPHELPLINK", "https://github.com/SetsuaD/crewcraft-oss/issues".to_string()),
@@ -397,8 +403,8 @@ pub fn build(input: &MsiInput<'_>) -> Result<Vec<u8>> {
             })
             .collect(),
     )?;
-    // Modify from Installed apps starts the package in maintenance mode with no feature to choose; these set a full
-    // repair, so Modify does what it says instead of nothing. 51: set a property. Not during uninstall, a repair
+    // Modify from Installed apps starts the package in maintenance mode with no feature to choose; this sets a full
+    // repair (with REINSTALLMODE from the Property table), so Modify does what it says instead of nothing. 51: set a property. Not during uninstall, a repair
     // already asked for, or the removal of this version by a newer package.
     create(
         &mut package,
@@ -412,7 +418,6 @@ pub fn build(input: &MsiInput<'_>) -> Result<Vec<u8>> {
         ],
         vec![
             vec![s(MODIFY_REINSTALL), Value::Int(51), s("REINSTALL"), s("ALL"), Value::Null],
-            vec![s(MODIFY_REINSTALL_MODE), Value::Int(51), s("REINSTALLMODE"), s("omus"), Value::Null],
         ],
     )?;
     create(&mut package, "Icon", vec![key("Name", 72), Column::build("Data").binary()], vec![vec![s(ICON), Value::Binary]])?;
@@ -493,7 +498,6 @@ pub fn build(input: &MsiInput<'_>) -> Result<Vec<u8>> {
     let mut execute_rows = sequence_rows(&execute);
     for rows in [&mut ui_rows, &mut execute_rows] {
         rows.push(vec![s(MODIFY_REINSTALL), s(MODIFY_CONDITION), Value::Int(790)]);
-        rows.push(vec![s(MODIFY_REINSTALL_MODE), s(MODIFY_CONDITION), Value::Int(791)]);
     }
     create(&mut package, "InstallUISequence", sequence_columns(), ui_rows)?;
     create(&mut package, "InstallExecuteSequence", sequence_columns(), execute_rows)?;

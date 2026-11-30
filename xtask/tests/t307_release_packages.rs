@@ -973,10 +973,12 @@ fn msi_tables() {
         (row[1].as_int().unwrap(), text(&row[2]).to_string(), text(&row[3]).to_string())
     };
     assert_eq!(set(windows_msi::MODIFY_REINSTALL), (51, "REINSTALL".to_string(), "ALL".to_string()));
-    assert_eq!(set(windows_msi::MODIFY_REINSTALL_MODE), (51, "REINSTALLMODE".to_string(), "omus".to_string()));
+    assert_eq!(actions.len(), 1);
+    // Every file is replaced whatever its version: otherwise an upgrade between pre-releases deleted crewcraft.exe.
+    assert_eq!(props["REINSTALLMODE"], "amus");
     for sequence in ["InstallUISequence", "InstallExecuteSequence"] {
         let table = rows(&mut package, sequence);
-        for name in [windows_msi::MODIFY_REINSTALL, windows_msi::MODIFY_REINSTALL_MODE] {
+        for name in [windows_msi::MODIFY_REINSTALL] {
             let row = find(&table, name);
             let condition = text(&row[1]);
             for part in ["Installed", "NOT REMOVE", "NOT REINSTALL", "NOT UPGRADINGPRODUCTCODE"] {
