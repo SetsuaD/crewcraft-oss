@@ -416,9 +416,7 @@ pub fn build(input: &MsiInput<'_>) -> Result<Vec<u8>> {
             Column::build("Target").nullable().formatted_string(255),
             Column::build("ExtendedType").nullable().int32(),
         ],
-        vec![
-            vec![s(MODIFY_REINSTALL), Value::Int(51), s("REINSTALL"), s("ALL"), Value::Null],
-        ],
+        vec![vec![s(MODIFY_REINSTALL), Value::Int(51), s("REINSTALL"), s("ALL"), Value::Null]],
     )?;
     create(&mut package, "Icon", vec![key("Name", 72), Column::build("Data").binary()], vec![vec![s(ICON), Value::Binary]])?;
     create(
