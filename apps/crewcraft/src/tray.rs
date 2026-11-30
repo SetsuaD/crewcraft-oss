@@ -197,7 +197,7 @@ impl Tray {
 
 #[cfg(any(windows, target_os = "macos"))]
 mod native {
-    use std::sync::mpsc;
+    use std::sync::{Arc, mpsc};
 
     use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -230,7 +230,7 @@ mod native {
             let menu_send = send.clone();
             let menu_wake = wake.clone();
             // A handler replaces the crate's own channel, so every event is forwarded here, then the window woken.
-            MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+            let on_menu: Arc<dyn Fn(MenuEvent) + Send + Sync> = Arc::new(move |event: MenuEvent| {
                 let action = if event.id == open_id {
                     Some(TrayAction::Open)
                 } else if event.id == exit_id {
@@ -242,7 +242,8 @@ mod native {
                     let _ = menu_send.send(action);
                     menu_wake();
                 }
-            }));
+            });
+            MenuEvent::set_event_handler(Some(on_menu));
             TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
                 if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
                     let _ = send.send(TrayAction::Open);
