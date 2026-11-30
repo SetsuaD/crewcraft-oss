@@ -23,7 +23,7 @@ and a new layout.
 | T401 | The egui window on Android through `eframe`'s Android support (`android-activity`), with the bundled font and the keyboard shown for text fields | **Done.** The enrollment screen renders on the emulator; tapping a field raises the soft keyboard and typing (on it, or with `adb shell input text`) reaches the field |
 | T402 | Phone layout in `crewcraft-desktop-ui`: one pane at a time with back navigation, a bottom tab bar, larger touch targets, the composer above the keyboard | headless tests (egui_kittest) at phone sizes |
 | T403 | Device key in Android Keystore: a P-256 key generated inside the Keystore (hardware-backed where the phone has it), used for the enrollment request and for every TLS client signature through a custom rustls signer, so the private key never leaves the Keystore | **Done.** The emulator self-test enrolls against a real server and signs in, then signs in again after a restart; the Keystore's `KeyInfo` says where the key lives (below) |
-| T404 | App storage and lifecycle: the device record and last email in the app's private storage; reconnect after the app returns to the foreground | **Storage and restart done:** the T403 self-test reopens the app from its saved record. **Reconnect done by T240:** a lost connection or a reopened app resumes the session without a new code for 12 hours from the sign-in (docs/SECURITY-DESIGN.md section 5). Still to check on a real phone with T407: a long stay in the background |
+| T404 | App storage and lifecycle: the device record and last email in the app's private storage; reconnect after the app returns to the foreground | **Storage and restart done:** the T403 self-test reopens the app from its saved record. **Reconnect done by T240:** a lost connection or a reopened app resumes the session without a new code for 12 hours from the sign-in (docs/SECURITY-DESIGN.md section 5). The self-test checks it on the emulator: the connection drops, the session resumes with no code over a connection signed by the Keystore key, and after signing out the server refuses the ticket. Still to check on a real phone with T407: a long stay in the background |
 | T405 | Invitation links open the app: an intent filter for `crewcraft://enroll` | **Done** for a link that starts the app: on the emulator, a link from a real server opened the enrollment screen with the link filled in, and enrolling went on to the server's authenticator setup. A link tapped while the app is already running brings it forward without filling the form (below) |
 | T406 | Release packaging: a signed APK beside the desktop assets in the release, with `SHA256SUMS.txt`; a Play Store bundle (AAB) when the store listing exists | the APK installs on a real phone from the release page |
 | T407 | Acceptance on a real phone (Android 10+): the two-person flow with a desktop on the other side | recorded in the release notes |
@@ -65,7 +65,9 @@ and a new layout.
   lives (security level on Android 12 and later, `isInsideSecureHardware` before).
 - The emulator test: `cargo xtask apk --self-test` builds `selftest.rs` in place of the window, for a server named
   at build time. It joins from the invitation link, makes the key in the Keystore, enrolls, saves and reloads the
-  record, and signs in over mutual TLS; started again, it signs in from the saved record. Run against a real
+  record, and signs in over mutual TLS; started again, it signs in from the saved record. Each run then drops the
+  connection and resumes the session with the resume ticket and no code, over a new connection signed by the same
+  Keystore key (T404, T240), signs out, and checks that the server refuses the ticket afterwards. Run against a real
   `crewcraft-server` on the Android 14 emulator, see the T403 pull request for the log. The emulator's Keystore
   is software, so the hardware level is checked on a real phone with T407.
 
@@ -87,7 +89,7 @@ and a new layout.
 | T420 | Build lane on a Mac: `cargo xtask ios` builds `apps/crewcraft` for the iOS Simulator and writes `CrewCraft.app` in Rust (`xtask/src/ios.rs`): no Xcode project, asset catalog, storyboard, Swift or Objective-C. The device target (`aarch64-apple-ios`) waits for a signing identity (T424) | done for the simulator |
 | T421 | The egui window on iOS (winit's iOS backend through eframe, wgpu on Metal), the bundled font and the phone layout, the on-screen keyboard for text fields, safe areas | done |
 | T422 | Device key in the Secure Enclave (P-256, non-exportable), used for enrollment and TLS client signatures | **Done.** The simulator self-test enrolls against a real server and signs in, then signs in again after a restart, with the key in the (simulated) Secure Enclave (below) |
-| T423 | App storage, lifecycle, and `crewcraft://` links (a URL type) | |
+| T423 | App storage, lifecycle, and `crewcraft://` links (a URL type) | **Links done:** on the simulator, iOS offers CrewCraft for a `crewcraft://` link, and a link routed through iOS to the running app filled the enrollment form (below). A link that starts the app goes through the same delegate; it is checked by hand on a real iPhone with T425, because iOS asks "Open in CrewCraft?" first and nothing can tap that from a script. Storage is the data folder (T421) and the Secure Enclave record (T422); the resume after a dropped connection is shown by the self-test (T404, T240) |
 | T424 | Distribution through TestFlight, then the App Store | |
 | T425 | Acceptance on a real iPhone (iOS 17+) | |
 
@@ -116,8 +118,8 @@ On iOS, `crewcraft` opens `DesktopApp` through `crewcraft::ios` (`apps/crewcraft
   falls short of wgpu's defaults, and the window would not open). Warnings and errors from eframe, winit and wgpu go
   to standard error, which `xcrun simctl launch --console-pty` shows.
 - **Data folder.** `Library/Application Support/CrewCraft` in the app's container (T423 decides what is kept there
-  and whether it goes into device backups). Until T422 and T423 there is no key store on iOS, so the app shows its
-  screens and says it cannot keep an enrollment yet.
+  and whether it goes into device backups). The device key is in the Secure Enclave (T422), and the record there
+  only names it.
 
 Known gaps, each for a later task: the keyboard's Return key does nothing (winit 0.30 sends it as a `"\n"` character,
 which egui does not treat as Enter; the forms' buttons and the composer's Send button work), there is no VoiceOver
@@ -147,10 +149,40 @@ on-screen keyboard shows, and tap a field.
 - The simulator test: `cargo xtask ios --self-test` builds `crewcraft::selftest` (shared with Android) to run beside
   the window, for a server named at build time; its lines go to standard error. Run on an iPhone 17 simulator (iOS
   26.5) against a real `crewcraft-server` on the same Mac: it enrolled and signed in, then signed in again after a
-  restart, with the key reported in `TrustedEnvironment`. The simulator's Secure Enclave is simulated, so the
+  restart, with the key reported in `TrustedEnvironment`. Since T404's check, each run also drops the connection,
+  resumes without a code, signs out and sees the ticket refused (`Chat(SignInRefused)`); both runs PASS. The simulator's Secure Enclave is simulated, so the
   hardware is checked on a real iPhone with T425.
 - `simctl launch --stdout/--stderr` needs absolute paths: with relative ones the launch is refused ("denied by service
   delegate").
+
+### Invitation links on iOS (T423)
+
+- The Info.plist declares a URL type (`CFBundleURLTypes`, scheme `crewcraft`), so iOS opens the app for a
+  `crewcraft://enroll?...` link.
+- winit 0.30 starts UIKit with no app delegate of its own, on purpose, and gives Rust no event for the URL the app is
+  opened with. `crates/ios-links` fills that gap with a small app delegate declared in Rust with `objc2`
+  (`CrewCraftLinkDelegate`, no Objective-C or Swift source). `crewcraft::ios::run` installs it before the window
+  opens: it watches for the launch to finish, takes the launch options' URL (a link that started the app), then
+  becomes the app's delegate, so UIKit hands it every later link through `application:openURL:options:`. If something
+  else is already the app's delegate it stays, and links then arrive only at launch (the log says so).
+- Each link goes to the crate's inbox (only the newest, at most 4096 bytes, only the `crewcraft` scheme, wiped from
+  memory when dropped), which asks the window for a frame. `PhoneApp` hands it to the app before that frame
+  (`DesktopApp::open_link`, the same path as Android's T405), which fills the enrollment form when it is an
+  invitation link. Only whether a link arrived and whether it was an invitation is logged, never the link.
+- Unlike Android, a link opened while the app is running fills the form too.
+- `crates/ios-links` is the one place on iOS with `unsafe` code (declaring the Objective-C class and registering it
+  with UIKit): the crate sets `unsafe_code = "deny"` and allows it in its iOS module only. Its plain-Rust half (the
+  inbox) and `PhoneApp`'s link handling are tested on Linux (`cargo test -p crewcraft --test t423_ios_links`).
+- The launch-options key and `application:openURL:options:` belong to the app-delegate lifecycle, which Apple marks
+  deprecated in favour of scenes. When winit moves to the UIScene lifecycle, the link moves to the scene's URL
+  contexts; this module is the one place to change.
+- Checking it on a simulator: `xcrun simctl openurl <device> '<link>'` makes iOS ask "Open in “CrewCraft”?" (for any
+  link opened from outside an app), which only a person can answer. So the self-test build (`cargo xtask ios
+  --self-test`), once its test is done, asks iOS to open the test's invitation link from inside the app
+  (`crewcraft_ios_links::open_from_app`, test builds only); iOS routes it to the delegate without asking. Run on an
+  iPhone 17 simulator (iOS 26.5), twice: `crewcraft links: open link received (168 characters)`, then `crewcraft:
+  opened from an invitation link`, and the screenshot shows the link in the enrollment form. With
+  `simctl openurl`, iOS offered CrewCraft for the link, which shows the URL type is registered.
 
 ## Prerequisites outside the code
 

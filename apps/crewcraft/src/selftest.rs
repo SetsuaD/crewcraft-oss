@@ -68,7 +68,29 @@ fn test(dir: Option<&Path>, keys: Arc<dyn HardwareKeys>, account: Account<'_>, d
     let credentials = Credentials::new(account.email, account.password, &code).ok_or("credentials")?;
     let mut session = device.sign_in(&credentials).map_err(|error| format!("sign in: {error:?}"))?;
     let rooms = session.list_rooms().map_err(|error| format!("rooms: {error:?}"))?.map_or(0, |rooms| rooms.len());
-    Ok(format!("enrolled_now={enrolled_now} key_location={location:?} rooms={rooms}"))
+    resume_then_sign_out(&device, session, say)?;
+    Ok(format!("enrolled_now={enrolled_now} key_location={location:?} rooms={rooms} resumed=true refused_after_sign_out=true"))
+}
+
+/// Task T404 (the 12-hour resume of T240) on the phone: the connection drops, as it does when the app goes to the
+/// background, and the app reopens the session with its resume ticket over a new connection signed by the same
+/// hardware key, with no new code. Then it signs out, and the server must refuse the same ticket.
+fn resume_then_sign_out(device: &crate::device::StoredDevice, session: crate::signed_in::SignedInSession, say: &dyn Fn(&str)) -> Result<(), String> {
+    let ticket = session.resume_ticket().ok_or("the server returned no resume ticket")?;
+    drop(session);
+    let identity = device.identity().map_err(|error| format!("identity: {error:?}"))?;
+    let mut resumed = device.endpoint().resume(identity.clone(), &ticket).map_err(|error| format!("resume: {error:?}"))?;
+    resumed.list_rooms().map_err(|error| format!("rooms after resume: {error:?}"))?;
+    say("CrewCraft self-test: connection dropped, session resumed without a code");
+    drop(resumed);
+    device.endpoint().end_session(identity.clone(), &ticket).map_err(|error| format!("sign out: {error:?}"))?;
+    match device.endpoint().resume(identity, &ticket) {
+        Ok(_) => Err("the resume ticket still worked after signing out".into()),
+        Err(error) => {
+            say(&format!("CrewCraft self-test: signed out, the resume ticket is refused ({error:?})"));
+            Ok(())
+        }
+    }
 }
 
 fn enroll(

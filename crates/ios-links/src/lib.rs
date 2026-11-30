@@ -1,0 +1,142 @@
+//! Hands the `crewcraft://` link an iPhone opens the app with to the Rust app. Task T423.
+//!
+//! Owns: the link inbox (`LinkInbox`), plain Rust and tested everywhere, and on iOS the app delegate that fills it
+//! (`ios`, the crate's one `unsafe` module). winit 0.30 starts UIKit with no app delegate of its own, on purpose, so an
+//! app can add one, and offers no event for an opened URL. iOS hands a link to the app in two ways: in the launch
+//! options when the link starts the app, and through the delegate's `application:openURL:options:` when the app is
+//! already running. `install` covers both: it watches for the launch to finish, reads the launch options there, and
+//! then makes its delegate the app's, so later links arrive too.
+//!
+//! The inbox keeps only the newest link, at most `MAX_LINK_BYTES` long and only with the `crewcraft` scheme; the app
+//! takes it before its next frame and decides whether it is an invitation link. A link carries an invitation code, a
+//! secret: it is wiped from memory when dropped and never logged here.
+//!
+//! Called by: `crewcraft::ios` (the iOS shell installs it before the window opens and takes links each frame).
+//! Calls: UIKit and Foundation through objc2, on iOS only.
+
+use std::sync::Mutex;
+
+use zeroize::Zeroizing;
+
+#[cfg(target_os = "ios")]
+mod ios;
+
+/// The longest link the inbox accepts. An invitation link is well under 300 bytes; anything far longer is not one.
+pub const MAX_LINK_BYTES: usize = 4096;
+
+/// The URL scheme the app registers (`CFBundleURLSchemes` in its Info.plist).
+pub const SCHEME: &str = "crewcraft";
+
+type Waker = Box<dyn Fn() + Send + Sync>;
+
+/// The newest link the app was opened with that the app has not taken yet, and how to wake the app when one comes.
+pub struct LinkInbox {
+    pending: Mutex<Option<Zeroizing<String>>>,
+    waker: Mutex<Option<Waker>>,
+}
+
+impl Default for LinkInbox {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LinkInbox {
+    pub const fn new() -> Self {
+        Self { pending: Mutex::new(None), waker: Mutex::new(None) }
+    }
+
+    /// Keep `link` for the app, replacing one it has not taken yet, and wake the app. False, and nothing kept, for a
+    /// link longer than `MAX_LINK_BYTES` or with another scheme than `crewcraft` (compared without case, as URL
+    /// schemes are).
+    pub fn offer(&self, link: &str) -> bool {
+        if !acceptable(link) {
+            return false;
+        }
+        *lock(&self.pending) = Some(Zeroizing::new(link.to_owned()));
+        self.wake();
+        true
+    }
+
+    /// The link waiting for the app, if any; the inbox is empty afterwards.
+    pub fn take(&self) -> Option<Zeroizing<String>> {
+        lock(&self.pending).take()
+    }
+
+    /// Whether a link is waiting.
+    pub fn is_waiting(&self) -> bool {
+        lock(&self.pending).is_some()
+    }
+
+    /// Call `waker` whenever a link arrives (for the window: ask for a frame). Replaces an earlier waker, and calls the
+    /// new one at once when a link is already waiting.
+    pub fn set_waker(&self, waker: impl Fn() + Send + Sync + 'static) {
+        *lock(&self.waker) = Some(Box::new(waker));
+        if self.is_waiting() {
+            self.wake();
+        }
+    }
+
+    fn wake(&self) {
+        if let Some(waker) = lock(&self.waker).as_ref() {
+            waker();
+        }
+    }
+}
+
+/// Whether the inbox keeps `link`: not too long, and the `crewcraft` scheme.
+pub fn acceptable(link: &str) -> bool {
+    link.len() <= MAX_LINK_BYTES && link.split_once(':').is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case(SCHEME))
+}
+
+/// A poisoned lock still holds a usable value here (an `Option`), so a panic elsewhere never loses the inbox.
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The app's inbox, which the iOS app delegate fills.
+pub fn inbox() -> &'static LinkInbox {
+    static INBOX: LinkInbox = LinkInbox::new();
+    &INBOX
+}
+
+/// Test only (feature `selftest`, never in a release): ask iOS to open `link` from inside the app, as a link the app
+/// opens itself, so it goes through iOS's routing to the app delegate's `application:openURL:options:` without the
+/// confirmation iOS shows for a link opened from outside (which a script cannot tap). Call it on the main thread.
+/// False when it could not be asked (not iOS, not the main thread, not a URL).
+#[cfg(feature = "selftest")]
+pub fn open_from_app(link: &str) -> bool {
+    #[cfg(target_os = "ios")]
+    {
+        ios::open_from_app(link)
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = link;
+        false
+    }
+}
+
+/// What `install` did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Installed {
+    /// The delegate watches for the launch and then receives every link (iOS).
+    Watching,
+    /// Not on the main thread, so nothing was registered.
+    NotMainThread,
+    /// Not iOS: there is nothing to install.
+    Unsupported,
+}
+
+/// Start receiving links into `inbox()`. Call it once, on the main thread, before the window opens (before winit
+/// starts UIKit), so the launch is not missed. Elsewhere than on iOS it does nothing.
+pub fn install() -> Installed {
+    #[cfg(target_os = "ios")]
+    {
+        ios::install()
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        Installed::Unsupported
+    }
+}

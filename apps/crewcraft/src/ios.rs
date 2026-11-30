@@ -11,14 +11,20 @@
 //! clear of the home indicator, the status bar and the Dynamic Island. The keyboard slides in and out without telling
 //! winit, so after it moves `PhoneApp` looks again for a moment until it stops.
 //!
-//! Called by: `main.rs` on iOS (`run`). Calls: `app::DesktopApp`, and UIKit through its Rust bindings
-//! (`objc2-ui-kit`, whose calls used here are safe), on iOS only; everything else is plain Rust, tested everywhere.
-//! Later tasks slot in beside it: the Secure Enclave key (T422) and the app's storage, lifecycle and `crewcraft://`
-//! links (T423).
+//! Invitation links (T423): winit 0.30 gives the app no event for the URL iOS opens it with, so `run` installs
+//! `crewcraft-ios-links`' app delegate before the window opens; it puts each `crewcraft://` link (the one that started
+//! the app, and any opened while it runs) in that crate's inbox and asks for a frame. `PhoneApp::with_links` takes the
+//! link before the next frame and hands it to the app (`DesktopApp::open_link`, which fills the enrollment form when it
+//! is an invitation link). Only whether a link was an invitation link is logged, never the link.
+//!
+//! Called by: `main.rs` on iOS (`run`). Calls: `app::DesktopApp`, `crewcraft_ios_links`, and UIKit through its Rust
+//! bindings (`objc2-ui-kit`, whose calls used here are safe), on iOS only; everything else is plain Rust, tested
+//! everywhere. The Secure Enclave key (T422) is in `ios_keys`.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crewcraft_ios_links::LinkInbox;
 use eframe::egui::{self, SafeAreaInsets, epaint::MarginF32};
 
 /// The launch argument that puts the text cursor in the first text field once the window is up, as a tap on it
@@ -77,10 +83,27 @@ pub fn insets(screen: &Screen) -> SafeAreaInsets {
 /// Reads the key window's [`Screen`]. `None` before the window exists, off the main thread, and on other systems.
 pub type ReadScreen = fn() -> Option<Screen>;
 
-/// Wraps the window app for a phone: the insets before every frame, and `FOCUS_FIRST_FIELD`.
+/// Hands a link the app was opened with to the app; true when it was an invitation link (`DesktopApp::open_link`).
+pub type OpenLink<A> = fn(&mut A, &str) -> bool;
+
+/// What `PhoneApp` did with the links it took, for the log and the tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LinksSeen {
+    /// Links the app took as invitation links.
+    pub invitations: u32,
+    /// Links that were not invitation links.
+    pub others: u32,
+}
+
+/// Wraps the window app for a phone: the insets before every frame, `FOCUS_FIRST_FIELD`, and invitation links.
 pub struct PhoneApp<A> {
     inner: A,
     read: ReadScreen,
+    /// Where links arrive and how the app opens one (`with_links`).
+    links: Option<(&'static LinkInbox, OpenLink<A>)>,
+    /// Whether the inbox has been told how to ask for a frame.
+    waker_set: bool,
+    seen: LinksSeen,
     last: Option<SafeAreaInsets>,
     /// Whether a text field had the keyboard focus in the last frame.
     typing: bool,
@@ -99,11 +122,52 @@ impl<A: eframe::App> PhoneApp<A> {
 
     /// `new` with another source of the insets (tests pass their own).
     pub fn with_reader(inner: A, focus_first_field: bool, read: ReadScreen) -> Self {
-        Self { inner, read, last: None, typing: false, settle: 0, focus_tries: if focus_first_field { FOCUS_TRIES } else { 0 } }
+        Self {
+            inner,
+            read,
+            links: None,
+            waker_set: false,
+            seen: LinksSeen::default(),
+            last: None,
+            typing: false,
+            settle: 0,
+            focus_tries: if focus_first_field { FOCUS_TRIES } else { 0 },
+        }
+    }
+
+    /// Take each link that arrives in `inbox` before the next frame and hand it to the app with `open`. The inbox is
+    /// told to ask for a frame when a link comes, so a link opened while the app is running is taken at once.
+    pub fn with_links(mut self, inbox: &'static LinkInbox, open: OpenLink<A>) -> Self {
+        self.links = Some((inbox, open));
+        self
     }
 
     pub fn inner(&self) -> &A {
         &self.inner
+    }
+
+    /// What the app did with the links taken so far.
+    pub fn links_seen(&self) -> LinksSeen {
+        self.seen
+    }
+
+    /// Before a frame: give the inbox a way to ask for frames (once), then hand a waiting link to the app.
+    fn take_link(&mut self, ctx: &egui::Context) {
+        let Some((inbox, open)) = self.links else { return };
+        if !self.waker_set {
+            self.waker_set = true;
+            let ctx = ctx.clone();
+            inbox.set_waker(move || ctx.request_repaint());
+        }
+        if let Some(link) = inbox.take() {
+            if open(&mut self.inner, &link) {
+                self.seen.invitations += 1;
+                eprintln!("crewcraft: opened from an invitation link");
+            } else {
+                self.seen.others += 1;
+                eprintln!("crewcraft: opened from a link that is not an invitation link ({} characters)", link.len());
+            }
+        }
     }
 
     /// The insets given to egui in the last frame, if UIKit answered.
@@ -114,6 +178,7 @@ impl<A: eframe::App> PhoneApp<A> {
 
 impl<A: eframe::App> eframe::App for PhoneApp<A> {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.take_link(ctx);
         self.inner.raw_input_hook(ctx, raw_input);
         if let Some(screen) = (self.read)() {
             let insets = insets(&screen);
@@ -273,7 +338,48 @@ fn self_test(keys: std::sync::Arc<dyn crate::hardware_key::HardwareKeys>) {
     let dir = crate::app::data_dir().map(|dir| dir.join("selftest"));
     std::thread::spawn(move || {
         crate::selftest::run(dir.as_deref(), keys, ACCOUNT, "CrewCraft self-test on iOS", &|line| eprintln!("{line}"));
+        // Then the links (T423): the window opens the test's invitation link through iOS (`OpensLinkAfterTest`).
+        *self_test_link() = Some(ACCOUNT.link);
     });
+}
+
+/// The link the self-test's window opens through iOS once the test is done (T423), taken on the main thread.
+#[cfg(all(target_os = "ios", feature = "selftest"))]
+fn self_test_link() -> std::sync::MutexGuard<'static, Option<&'static str>> {
+    static LINK: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
+    LINK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The self-test's window (never in a release): once the test is done it asks iOS to open the test's invitation link
+/// from inside the app (`crewcraft_ios_links::open_from_app`). iOS hands it to the app delegate's
+/// `application:openURL:options:`, and the enrollment form fills as for a tapped link, without the confirmation iOS
+/// shows for a link opened from outside, which nothing can tap on a simulator from a script.
+#[cfg(all(target_os = "ios", feature = "selftest"))]
+struct OpensLinkAfterTest<A> {
+    inner: A,
+    opened: bool,
+}
+
+#[cfg(all(target_os = "ios", feature = "selftest"))]
+impl<A: eframe::App> eframe::App for OpensLinkAfterTest<A> {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if !self.opened
+            && let Some(link) = self_test_link().take()
+        {
+            self.opened = true;
+            let asked = crewcraft_ios_links::open_from_app(link);
+            eprintln!("crewcraft self-test: asked iOS to open the invitation link from the app ({asked})");
+        }
+        self.inner.raw_input_hook(ctx, raw_input);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.inner.ui(ui, frame);
+        // Look again until the test is done (asked during the frame: a request made before it is used up by it).
+        if !self.opened {
+            ui.ctx().request_repaint_after(Duration::from_millis(500));
+        }
+    }
 }
 
 /// Opens the window on iOS and runs it until the app ends (on iOS the event loop never returns).
@@ -302,12 +408,20 @@ pub fn run(focus_first_field: bool) -> std::io::Result<()> {
     let keys: std::sync::Arc<dyn crate::hardware_key::HardwareKeys> = std::sync::Arc::new(crate::ios_keys::IosKeychain::new());
     #[cfg(feature = "selftest")]
     self_test(keys.clone());
+    // Before winit starts UIKit, so the link that launches the app is not missed (T423).
+    let installed = crewcraft_ios_links::install();
+    if installed != crewcraft_ios_links::Installed::Watching {
+        eprintln!("crewcraft: invitation links will not reach the app ({installed:?})");
+    }
     eframe::run_native(
         "CrewCraft",
         options,
         Box::new(move |creation| {
             let app = crate::app::DesktopApp::with_hardware_keys(&creation.egui_ctx, join, crate::app::data_dir(), keys);
-            Ok(Box::new(PhoneApp::new(app, focus_first_field)))
+            let phone = PhoneApp::new(app, focus_first_field).with_links(crewcraft_ios_links::inbox(), crate::app::DesktopApp::open_link);
+            #[cfg(feature = "selftest")]
+            let phone = OpensLinkAfterTest { inner: phone, opened: false };
+            Ok(Box::new(phone))
         }),
     )
     .map_err(|error| std::io::Error::other(format!("the window could not open: {error}")))

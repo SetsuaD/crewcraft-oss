@@ -1,0 +1,32 @@
+{
+  "id": "T423-ios-links",
+  "title": "crewcraft:// invitation links open the iOS app with the link filled in",
+  "crate": "crewcraft",
+  "files": [
+    "Cargo.toml",
+    "Cargo.lock",
+    "crates/ios-links/Cargo.toml",
+    "crates/ios-links/src/lib.rs",
+    "crates/ios-links/src/ios.rs",
+    "apps/crewcraft/Cargo.toml",
+    "apps/crewcraft/src/ios.rs",
+    "apps/crewcraft/src/selftest.rs",
+    "xtask/src/ios.rs",
+    "xtask/tests/t420_ios_app.rs",
+    "docs/MOBILE.md",
+    "docs/NON-RUST-DEPENDENCIES.md"
+  ],
+  "test_path": "apps/crewcraft/tests/t423_ios_links.rs",
+  "test_cmd": "cargo test -p crewcraft --test t423_ios_links",
+  "depends_on": [
+    "T405-invitation-links",
+    "T421-ios-window",
+    "T422-secure-enclave-key"
+  ],
+  "spec": "The iOS Info.plist declares a URL type (CFBundleURLTypes: CFBundleURLName the bundle id, CFBundleURLSchemes [crewcraft]). The crate crewcraft-ios-links holds a LinkInbox (plain Rust, tested everywhere): offer(link) keeps only the newest link, only when it is at most MAX_LINK_BYTES (4096) long and its scheme is crewcraft (compared without case), wipes it on drop (Zeroizing) and calls the waker; take() hands it over once; set_waker replaces the waker and calls it at once when a link is already waiting; inbox() is the process-wide inbox. install() on iOS, on the main thread and before winit starts UIKit, declares one Objective-C class CrewCraftLinkDelegate, registers it for UIApplicationDidFinishLaunchingNotification, offers the launch options' URL (UIApplicationLaunchOptionsURLKey) and then becomes the app's delegate (winit 0.30 starts UIKit with no delegate), so application:openURL:options: offers every later link; if the app already has a delegate it is left in place and the log says so; the delegate is kept for the life of the process. Elsewhere install() returns Unsupported. The crate's only unsafe code is its iOS module (unsafe_code is deny in the crate, expect in that module). crewcraft::ios::PhoneApp::with_links(inbox, open) gives the inbox a waker that asks egui for a frame and, before each frame, hands a waiting link to the app with open (DesktopApp::open_link on iOS), counting invitation and other links (links_seen); without with_links nothing is taken. ios::run installs the delegate before the window opens. Only whether a link was received or was an invitation link is logged, never the link. Unlike Android (T405), a link opened while the app runs also fills the form. Test builds only (feature selftest in both crates): crewcraft_ios_links::open_from_app(link) asks iOS, on the main thread, to open the link from inside the app (UIApplication openURL:options:completionHandler:), and the iOS self-test's window does so once the self-test is done, so the simulator checks the routing to the delegate without the system's Open prompt. The shared phone self-test also drops the connection, resumes the session with the resume ticket and no code over a new connection signed by the hardware key, signs out (end_session) and requires the server to refuse the ticket afterwards (T404, T240).",
+  "status": "done",
+  "context": [
+    "docs/MOBILE.md",
+    "apps/crewcraft/src/ios.rs"
+  ]
+}

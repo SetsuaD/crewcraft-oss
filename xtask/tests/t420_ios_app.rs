@@ -118,6 +118,12 @@ fn info_plist() {
     assert_eq!(plist_value(&text, "LSRequiresIPhoneOS"), "<true/>");
     assert_eq!(plist_value(&text, "CFBundleSupportedPlatforms"), "<array><string>iPhoneSimulator</string></array>");
     assert_eq!(plist_value(&text, "UIDeviceFamily"), "<array><integer>1</integer></array>");
+    assert_eq!(
+        plist_value(&text, "CFBundleURLTypes"),
+        "<array><dict><key>CFBundleURLName</key><string>io.github.setsuad.crewcraft</string><key>CFBundleURLSchemes</key>\
+         <array><string>crewcraft</string></array></dict></array>",
+        "crewcraft:// invitation links open the app (T423)"
+    );
     assert_eq!(plist_value(&text, "UISupportedInterfaceOrientations"), "<array><string>UIInterfaceOrientationPortrait</string></array>");
     assert_eq!(
         plist_value(&text, "CFBundleIcons"),

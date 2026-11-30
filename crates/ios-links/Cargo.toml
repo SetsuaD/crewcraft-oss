@@ -1,0 +1,45 @@
+[package]
+name = "crewcraft-ios-links"
+description = "Hands the crewcraft:// link an iPhone opens the app with to the Rust app (task T423)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# The simulator self-test only (crewcraft's feature `selftest`, never in a release): `open_from_app`, which asks iOS
+# to open a link from inside the app, so a test can check the whole path without tapping the system's confirmation.
+selftest = ["objc2-ui-kit/block2"]
+
+[dependencies]
+zeroize.workspace = true
+
+# The app delegate that receives the link, on iOS only (src/ios.rs). These are the Objective-C bindings winit, eframe
+# and the app's own iOS code already use; they declare Apple's functions, nothing is compiled from C.
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6.3"
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSDictionary",
+    "NSNotification",
+    "NSObject",
+    "NSString",
+    "NSURL",
+] }
+objc2-ui-kit = { version = "0.3.2", default-features = false, features = ["std", "UIApplication", "UIResponder"] }
+
+# The workspace lints, except `unsafe_code`: `deny` here instead of `forbid`, so that the one module that needs it can
+# say so. Declaring an Objective-C class (the app delegate) and registering it with UIKit is unsafe code to the
+# compiler, and src/ios.rs, compiled for iOS only, is the one exception (`#![expect(unsafe_code)]` with the reason).
+# Everything else in this crate is checked as strictly as the workspace.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+unreachable = "warn"
