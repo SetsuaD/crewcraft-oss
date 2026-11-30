@@ -519,13 +519,9 @@ pub mod sni {
                 .and_then(|b| b.serve_at(MENU_PATH, MenuBar::new(send, wake)))
                 .and_then(|b| b.build())
                 .map_err(|error| format!("no session bus for the tray: {error}"))?;
-            let watcher = zbus::blocking::Proxy::new(
-                &connection,
-                "org.kde.StatusNotifierWatcher",
-                "/StatusNotifierWatcher",
-                "org.kde.StatusNotifierWatcher",
-            )
-            .map_err(|error| format!("tray host: {error}"))?;
+            let watcher =
+                zbus::blocking::Proxy::new(&connection, "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher")
+                    .map_err(|error| format!("tray host: {error}"))?;
             watcher
                 .call_method("RegisterStatusNotifierItem", &(name.as_str(),))
                 .map_err(|error| format!("this desktop has no tray host (StatusNotifierWatcher): {error}"))?;
@@ -681,8 +677,7 @@ mod tests {
                 .iter()
                 .map(|child| {
                     let structure: Structure = child.try_clone().unwrap().try_into().unwrap();
-                    let (id, props, _): (i32, std::collections::HashMap<String, OwnedValue>, Vec<OwnedValue>) =
-                        structure.try_into().unwrap();
+                    let (id, props, _): (i32, std::collections::HashMap<String, OwnedValue>, Vec<OwnedValue>) = structure.try_into().unwrap();
                     format!("{id}={}", String::try_from(props["label"].try_clone().unwrap()).unwrap())
                 })
                 .collect();

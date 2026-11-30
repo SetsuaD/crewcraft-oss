@@ -721,13 +721,8 @@ impl DesktopApp {
         let (controller, updates) = start(wake);
         let tray_repaint = context.clone();
         let tray_wake: crate::tray::Wake = Arc::new(move || tray_repaint.request_repaint());
-        let mut app = Self {
-            window: Window::new(),
-            controller,
-            status: crate::tray::TrayStatus::default(),
-            tray: TraySlot::NotStarted,
-            wake: tray_wake,
-        };
+        let mut app =
+            Self { window: Window::new(), controller, status: crate::tray::TrayStatus::default(), tray: TraySlot::NotStarted, wake: tray_wake };
         app.window.set_title(appearance.title());
         if let Some(colors) = appearance.bubble_colors() {
             app.window.set_bubble_colors(colors);
