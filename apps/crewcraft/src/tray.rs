@@ -645,8 +645,18 @@ mod tests {
             (server.join().unwrap(), client, actions)
         }
 
+        /// A proxy that reads properties fresh each time, as a tray host does after `NewToolTip` or `NewStatus`.
         fn proxy<'a>(client: &'a zbus::blocking::Connection, path: &'a str, interface: &'a str) -> zbus::blocking::Proxy<'a> {
-            zbus::blocking::Proxy::new(client, "org.kde.StatusNotifierItem-1-1", path, interface).unwrap()
+            zbus::blocking::proxy::Builder::new(client)
+                .destination("org.kde.StatusNotifierItem-1-1")
+                .unwrap()
+                .path(path)
+                .unwrap()
+                .interface(interface)
+                .unwrap()
+                .cache_properties(zbus::proxy::CacheProperties::No)
+                .build()
+                .unwrap()
         }
 
         #[test]
