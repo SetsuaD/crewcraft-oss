@@ -33,7 +33,12 @@ impl Journal {
     /// torn by a crash), reading stops and the file is truncated to the end of the last valid record, so later appends
     /// follow it. Returns the journal and the records read.
     pub fn open(path: &Path) -> Result<(Journal, Vec<Vec<u8>>), JournalError> {
-        let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).map_err(|e| JournalError::Io(e.kind()))?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        // A new journal is readable by its owner only (Unix), like the other files of the data directory.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(path).map_err(|e| JournalError::Io(e.kind()))?;
 
         let mut buf = Vec::new();
         file.read_to_end(&mut buf).map_err(|e| JournalError::Io(e.kind()))?;
