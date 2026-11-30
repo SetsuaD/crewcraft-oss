@@ -111,6 +111,10 @@ crewcraft-totp.workspace = true
 # The window, driven headless for the T405 test (as crewcraft-desktop-ui's own tests do).
 egui_kittest = "0.37"
 
+# The tray's Linux test serves its D-Bus objects peer to peer over a socket pair (src/tray.rs).
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dev-dependencies]
+zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api", "p2p"] }
+
 [build-dependencies]
 # Embeds the icon and version resource in crewcraft.exe on Windows (build.rs); uses the target's resource compiler.
 embed-resource = "3"

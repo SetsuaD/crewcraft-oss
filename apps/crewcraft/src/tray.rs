@@ -154,10 +154,10 @@ pub fn downscale(rgba: &[u8], width: u32, height: u32, size: u32) -> Option<Vec<
                 }
             }
             let q = (ty * s + tx) * 4;
-            if a > 0 {
-                out[q] = u8::try_from(r / a).unwrap_or(u8::MAX);
-                out[q + 1] = u8::try_from(g / a).unwrap_or(u8::MAX);
-                out[q + 2] = u8::try_from(b / a).unwrap_or(u8::MAX);
+            for (k, sum) in [r, g, b].into_iter().enumerate() {
+                if let Some(mean) = sum.checked_div(a) {
+                    out[q + k] = u8::try_from(mean).unwrap_or(u8::MAX);
+                }
             }
             out[q + 3] = u8::try_from(a / n.max(1)).unwrap_or(u8::MAX);
         }
@@ -314,7 +314,7 @@ pub mod sni {
 
     /// RGBA to the ARGB32 big-endian layout StatusNotifierItem uses.
     pub fn argb(rgba: &[u8]) -> Vec<u8> {
-        rgba.chunks_exact(4).flat_map(|p| [p[3], p[0], p[1], p[2]]).collect()
+        rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[3], p[0], p[1], p[2]]).collect()
     }
 
     #[zbus::interface(name = "org.kde.StatusNotifierItem")]
@@ -603,7 +603,7 @@ mod tests {
     fn the_icon_is_averaged_down() {
         let rgba = icon_rgba(32).unwrap();
         assert_eq!(rgba.len(), 32 * 32 * 4);
-        assert!(rgba.chunks_exact(4).any(|p| p[3] == 255), "the icon is not all transparent");
+        assert!(rgba.as_chunks::<4>().0.iter().any(|p| p[3] == 255), "the icon is not all transparent");
         // A 2x2 picture: one opaque red pixel and three transparent ones becomes red at a quarter alpha.
         let small = downscale(&[255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 2, 2, 1).unwrap();
         assert_eq!(small, [255, 0, 0, 63]);
@@ -628,7 +628,7 @@ mod tests {
             let wake: Wake = Arc::new(|| {});
             let guid = zbus::Guid::generate();
             let server = std::thread::spawn(move || {
-                zbus::blocking::connection::Builder::unix_stream(a)
+                zbus::blocking::connection::Builder::async_io_unix_stream(a)
                     .server(guid)
                     .unwrap()
                     .p2p()
@@ -639,7 +639,7 @@ mod tests {
                     .build()
                     .unwrap()
             });
-            let client = zbus::blocking::connection::Builder::unix_stream(b).p2p().build().unwrap();
+            let client = zbus::blocking::connection::Builder::async_io_unix_stream(b).p2p().build().unwrap();
             (server.join().unwrap(), client, actions)
         }
 
