@@ -82,9 +82,11 @@ Each is decided when its milestone starts, and recorded here if it adds a row.
 - **Audio and video codecs (M7).** Opus audio is **decided** (2026-11-26): `opus-pure`, pure Rust, chosen by the
   conformance vectors ([CALLS.md](CALLS.md)); it adds no row. Video codecs are still open: Rust encoders and decoders
   exist for AV1, and hardware codecs are reached through the operating system.
-- **Audio input and output (M7). Open.** The common crate, `cpal`, reaches ALSA on Linux through `alsa-sys`, which
-  uses `pkg-config` and links the system's C library, so the choice either adds a row here or takes a pure-Rust path
-  through the platform bindings.
+- **Audio input and output (M7). Decided 2026-11-30: CrewCraft's own pure-Rust backends.** The common crate,
+  `cpal`, reaches ALSA on Linux through `alsa-sys`, which uses `pkg-config` and links the system's C library. Instead,
+  the app reaches each platform's audio API through bindings that compile no C: WASAPI through `windows-sys`,
+  Core Audio through the `objc2` family, and on Linux the system's audio library loaded at run time (as the window
+  loads libwayland), so it is a run-time requirement of the package, not a build input. It adds no row.
 - **Android (M6).** The window reaches Android through `android-activity`, `ndk`, `ndk-sys`, `jni` and
   `android_log-sys` (logging), which declare the system's own functions and compile no C. Their FFI is in those
   crates. The app has three unsafe items: the `android_main` entry symbol, and turning the JVM and activity pointers
