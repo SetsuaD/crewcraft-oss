@@ -1,10 +1,15 @@
 //! The desktop client as a Windows Installer package (`.msi`), written with the `msi` and `cab` crates.
 //!
 //! What it does on Windows: a per-machine install of `crewcraft.exe` and the license files into
-//! `Program Files\CrewCraft` (the folder can be changed with `INSTALLDIR=`), a Start menu shortcut, and an entry in
-//! Installed apps (Add/Remove Programs) with the app icon. Every version has its own ProductCode under one fixed
-//! UpgradeCode, and a newer package removes the older version before it installs (a major upgrade); a package older
-//! than the installed version refuses to run. There are no dialogs: Windows shows its basic progress window.
+//! `Program Files\CrewCraft` (the folder can be changed with `INSTALLDIR=`), a Start menu shortcut, a desktop
+//! shortcut, and an entry in Installed apps (Add/Remove Programs) with the app icon. Every version has its own
+//! ProductCode under one fixed UpgradeCode, and a newer package removes the older version as part of its own install
+//! transaction (a major upgrade with `RemoveExistingProducts` after `InstallInitialize`), so an upgrade that fails or
+//! is cancelled rolls back to the older version instead of leaving nothing installed. A package older than the
+//! installed version refuses to run. Installed apps offers Modify, Repair and Uninstall: with one feature there is
+//! nothing to choose, so Modify repairs (reinstalls missing or damaged files and shortcuts). There are no dialogs:
+//! Windows shows its basic progress window. The person's enrolled device and settings live in their own profile,
+//! which the MSI never touches, so upgrade, repair and uninstall keep them.
 //!
 //! Every GUID except the UpgradeCode is a name-based (v5) UUID under the UpgradeCode, so the same version and
 //! files always give the same package: the ProductCode from the version, each component's GUID from its file name
@@ -38,6 +43,11 @@ pub const OLDER_FOUND: &str = "CREWCRAFT_OLDER_FOUND";
 /// The public property that tells an older package that a newer version is installed.
 pub const NEWER_FOUND: &str = "CREWCRAFT_NEWER_FOUND";
 const LANGUAGE: u16 = 1033;
+/// The custom actions that make Modify a repair, and when they run (maintenance mode, not removal, not a repair
+/// already asked for, not this version being removed by a newer package).
+pub const MODIFY_REINSTALL: &str = "ModifyRepairsFiles";
+pub const MODIFY_REINSTALL_MODE: &str = "ModifyRepairMode";
+pub const MODIFY_CONDITION: &str = "Installed AND NOT REMOVE AND NOT REINSTALL AND NOT UPGRADINGPRODUCTCODE";
 
 /// The GUID as Windows Installer writes it: uppercase, in braces.
 pub fn guid(uuid: Uuid) -> String {
@@ -234,7 +244,6 @@ pub fn build(input: &MsiInput<'_>) -> Result<Vec<u8>> {
             ("ARPPRODUCTICON", ICON.to_string()),
             ("ARPURLINFOABOUT", "https://github.com/SetsuaD/crewcraft-oss".to_string()),
             ("ARPHELPLINK", "https://github.com/SetsuaD/crewcraft-oss/issues".to_string()),
-            ("ARPNOMODIFY", "1".to_string()),
             ("SecureCustomProperties", format!("{OLDER_FOUND};{NEWER_FOUND}")),
         ]
         .iter()
@@ -251,6 +260,7 @@ pub fn build(input: &MsiInput<'_>) -> Result<Vec<u8>> {
             vec![s("ProgramFiles64Folder"), s("TARGETDIR"), s("PFiles")],
             vec![s("INSTALLDIR"), s("ProgramFiles64Folder"), s(&install_dir)],
             vec![s("ProgramMenuFolder"), s("TARGETDIR"), s("Programs")],
+            vec![s("DesktopFolder"), s("TARGETDIR"), s("Desktop")],
         ],
     )?;
 
@@ -367,20 +377,43 @@ pub fn build(input: &MsiInput<'_>) -> Result<Vec<u8>> {
             Column::build("ShowCmd").nullable().int16(),
             Column::build("WkDir").nullable().id_string(72),
         ],
-        vec![vec![
-            s("StartMenuShortcut"),
-            s("ProgramMenuFolder"),
-            s(&shortcut_name),
-            s(&format!("C_{}", file_key(EXE_NAME))),
-            s(&format!("[#{}]", file_key(EXE_NAME))),
-            Value::Null,
-            s("Self-hosted team chat"),
-            Value::Null,
-            s(ICON),
-            Value::Int(0),
-            Value::Null,
-            s("INSTALLDIR"),
-        ]],
+        [("StartMenuShortcut", "ProgramMenuFolder"), ("DesktopShortcut", "DesktopFolder")]
+            .iter()
+            .map(|(shortcut, folder)| {
+                vec![
+                    s(shortcut),
+                    s(folder),
+                    s(&shortcut_name),
+                    s(&format!("C_{}", file_key(EXE_NAME))),
+                    s(&format!("[#{}]", file_key(EXE_NAME))),
+                    Value::Null,
+                    s("Self-hosted team chat"),
+                    Value::Null,
+                    s(ICON),
+                    Value::Int(0),
+                    Value::Null,
+                    s("INSTALLDIR"),
+                ]
+            })
+            .collect(),
+    )?;
+    // Modify from Installed apps starts the package in maintenance mode with no feature to choose; these set a full
+    // repair, so Modify does what it says instead of nothing. 51: set a property. Not during uninstall, a repair
+    // already asked for, or the removal of this version by a newer package.
+    create(
+        &mut package,
+        "CustomAction",
+        vec![
+            key("Action", 72),
+            Column::build("Type").int16(),
+            Column::build("Source").nullable().id_string(72),
+            Column::build("Target").nullable().formatted_string(255),
+            Column::build("ExtendedType").nullable().int32(),
+        ],
+        vec![
+            vec![s(MODIFY_REINSTALL), Value::Int(51), s("REINSTALL"), s("ALL"), Value::Null],
+            vec![s(MODIFY_REINSTALL_MODE), Value::Int(51), s("REINSTALLMODE"), s("omus"), Value::Null],
+        ],
     )?;
     create(&mut package, "Icon", vec![key("Name", 72), Column::build("Data").binary()], vec![vec![s(ICON), Value::Binary]])?;
     create(
@@ -430,8 +463,9 @@ pub fn build(input: &MsiInput<'_>) -> Result<Vec<u8>> {
         ("CostFinalize", 1000),
         ("MigrateFeatureStates", 1200),
         ("InstallValidate", 1400),
-        ("RemoveExistingProducts", 1401),
         ("InstallInitialize", 1500),
+        // Inside the install transaction: a failed or cancelled upgrade rolls the older version back.
+        ("RemoveExistingProducts", 1501),
         ("ProcessComponents", 1600),
         ("UnpublishFeatures", 1800),
         ("RemoveShortcuts", 3200),
@@ -455,8 +489,14 @@ pub fn build(input: &MsiInput<'_>) -> Result<Vec<u8>> {
         ("InstallFiles", 4000),
         ("InstallFinalize", 6600),
     ];
-    create(&mut package, "InstallUISequence", sequence_columns(), sequence_rows(&ui))?;
-    create(&mut package, "InstallExecuteSequence", sequence_columns(), sequence_rows(&execute))?;
+    let mut ui_rows = sequence_rows(&ui);
+    let mut execute_rows = sequence_rows(&execute);
+    for rows in [&mut ui_rows, &mut execute_rows] {
+        rows.push(vec![s(MODIFY_REINSTALL), s(MODIFY_CONDITION), Value::Int(790)]);
+        rows.push(vec![s(MODIFY_REINSTALL_MODE), s(MODIFY_CONDITION), Value::Int(791)]);
+    }
+    create(&mut package, "InstallUISequence", sequence_columns(), ui_rows)?;
+    create(&mut package, "InstallExecuteSequence", sequence_columns(), execute_rows)?;
     create(&mut package, "AdminUISequence", sequence_columns(), sequence_rows(&admin_ui))?;
     create(&mut package, "AdminExecuteSequence", sequence_columns(), sequence_rows(&admin_execute))?;
 

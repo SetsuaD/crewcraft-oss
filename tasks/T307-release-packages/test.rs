@@ -957,10 +957,34 @@ fn msi_tables() {
     assert_eq!(text(&media[0][3]), format!("#{}", windows_msi::CABINET));
 
     let shortcuts = rows(&mut package, "Shortcut");
-    assert_eq!(shortcuts.len(), 1);
-    assert_eq!(text(&shortcuts[0][1]), "ProgramMenuFolder");
-    assert_eq!(text(&shortcuts[0][2]).rsplit('|').next(), Some("CrewCraft"));
-    assert_eq!(text(&shortcuts[0][4]), "[#crewcraft.exe]");
+    assert_eq!(shortcuts.len(), 2, "a Start menu and a desktop shortcut");
+    for folder in ["ProgramMenuFolder", "DesktopFolder"] {
+        let shortcut = shortcuts.iter().find(|row| text(&row[1]) == folder).unwrap_or_else(|| panic!("no shortcut in {folder}"));
+        assert_eq!(text(&shortcut[2]).rsplit('|').next(), Some("CrewCraft"));
+        assert_eq!(text(&shortcut[4]), "[#crewcraft.exe]");
+    }
+    assert_eq!(text(&find(&dirs, "DesktopFolder")[1]), "TARGETDIR");
+
+    // Installed apps offers Modify, and Modify repairs: there is one feature, so nothing else to change.
+    assert!(!props.contains_key("ARPNOMODIFY") && !props.contains_key("ARPNOREPAIR"), "Modify and Repair are offered");
+    let actions = rows(&mut package, "CustomAction");
+    let set = |name: &str| {
+        let row = find(&actions, name);
+        (row[1].as_int().unwrap(), text(&row[2]).to_string(), text(&row[3]).to_string())
+    };
+    assert_eq!(set(windows_msi::MODIFY_REINSTALL), (51, "REINSTALL".to_string(), "ALL".to_string()));
+    assert_eq!(set(windows_msi::MODIFY_REINSTALL_MODE), (51, "REINSTALLMODE".to_string(), "omus".to_string()));
+    for sequence in ["InstallUISequence", "InstallExecuteSequence"] {
+        let table = rows(&mut package, sequence);
+        for name in [windows_msi::MODIFY_REINSTALL, windows_msi::MODIFY_REINSTALL_MODE] {
+            let row = find(&table, name);
+            let condition = text(&row[1]);
+            for part in ["Installed", "NOT REMOVE", "NOT REINSTALL", "NOT UPGRADINGPRODUCTCODE"] {
+                assert!(condition.contains(part), "{sequence} {name}: {part}");
+            }
+            assert!(row[2].as_int().unwrap() < find(&table, "CostInitialize")[2].as_int().unwrap(), "set before costing");
+        }
+    }
 
     let upgrades = rows(&mut package, "Upgrade");
     assert_eq!(upgrades.len(), 2);
@@ -978,7 +1002,8 @@ fn msi_tables() {
     let execute = rows(&mut package, "InstallExecuteSequence");
     let at = |action: &str| find(&execute, action)[2].as_int().unwrap();
     assert!(at("FindRelatedProducts") < at("LaunchConditions"));
-    assert!(at("InstallValidate") < at("RemoveExistingProducts") && at("RemoveExistingProducts") < at("InstallInitialize"));
+    // Inside the install transaction, before anything is installed: a failed upgrade rolls the older version back.
+    assert!(at("InstallInitialize") < at("RemoveExistingProducts") && at("RemoveExistingProducts") < at("ProcessComponents"));
     assert!(at("InstallInitialize") < at("InstallFiles") && at("InstallFiles") < at("CreateShortcuts"));
     assert!(at("RegisterProduct") < at("PublishProduct") && at("PublishProduct") < at("InstallFinalize"));
     let ui = rows(&mut package, "InstallUISequence");
