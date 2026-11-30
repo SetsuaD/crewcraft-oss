@@ -90,6 +90,14 @@ apple-native-keyring-store = { version = "1.0.2", default-features = false, feat
 
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
 zbus-secret-service-keyring-store = { version = "1.0.1", default-features = false, features = ["rt-async-io-crypto-rust"] }
+# The tray icon on Linux (src/tray.rs): StatusNotifierItem and dbusmenu served over D-Bus in Rust, the same zbus as
+# the key store above.
+zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
+
+# The tray icon on Windows and macOS (src/tray.rs). Default features off: they add GTK and libappindicator, which
+# are for Linux and link C; Linux uses its own StatusNotifierItem instead.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tray-icon = { version = "0.27", default-features = false }
 
 [dev-dependencies]
 # T611g: the PKCE challenge recomputed in the test.
