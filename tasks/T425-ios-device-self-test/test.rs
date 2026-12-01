@@ -37,6 +37,18 @@ fn a_device_self_test_build_is_accepted() {
 }
 
 #[test]
+fn the_app_explains_local_network_access() {
+    // Found on a real iPhone: iOS holds a connection to a server on the local network until the person allows it.
+    let key = format!("\t<key>NSLocalNetworkUsageDescription</key>\n\t<string>{}</string>", ios::LOCAL_NETWORK_USAGE);
+    let device = ios::device_info_plist(&device(), &toolchain()).unwrap();
+    let simulator = ios::info_plist(&xtask::version::Version::parse("0.1.0").unwrap(), ios::Platform::Simulator);
+    for plist in [&device, &simulator] {
+        assert!(plist.contains(&key), "{plist}");
+    }
+    assert!(ios::LOCAL_NETWORK_USAGE.starts_with("CrewCraft ") && ios::LOCAL_NETWORK_USAGE.ends_with('.'));
+}
+
+#[test]
 fn the_self_test_archive_is_separate_and_marked() {
     assert_eq!(ios::archive_dir(false), "CrewCraft.xcarchive");
     assert_eq!(ios::archive_dir(true), "CrewCraft-selftest.xcarchive");

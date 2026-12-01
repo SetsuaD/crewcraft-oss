@@ -186,6 +186,13 @@ impl<A: eframe::App> eframe::App for PhoneApp<A> {
             if self.last != Some(insets) {
                 self.last = Some(insets);
                 self.settle = SETTLE_FRAMES;
+                // The real-iPhone check (T425) reads the layout from the log: the safe area, and the bottom raised
+                // to the keyboard while it is up.
+                #[cfg(feature = "selftest")]
+                eprintln!(
+                    "crewcraft self-test: layout screen_height={:.0} safe_top={:.0} safe_bottom={:.0} keyboard_height={:.0} inset_top={:.0} inset_bottom={:.0}",
+                    screen.height, screen.safe_top, screen.safe_bottom, screen.keyboard_height, insets.0.top, insets.0.bottom
+                );
             }
         }
         if self.focus_tries > 0 && !self.typing {

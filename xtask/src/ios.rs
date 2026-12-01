@@ -397,9 +397,15 @@ fn bundle_plist(mut strings: Vec<(&'static str, String)>, platform: Platform, ic
     text
 }
 
-/// The string keys every build has: the bundle's identity, its versions and the oldest iOS.
+/// Why the app asks for local network access. iOS asks people before an app reaches an address on their own
+/// network, and a CrewCraft server often is one (an office server, a home lab); without this text the request is
+/// unexplained (T425: found on a real iPhone, where the connection waits until the person answers).
+pub const LOCAL_NETWORK_USAGE: &str = "CrewCraft connects to your organization's chat server, which may be on this network.";
+
+/// The string keys every build has: the bundle's identity, its versions, the oldest iOS and the local network reason.
 fn common_strings(short: String, bundle_version: String) -> Vec<(&'static str, String)> {
     vec![
+        ("NSLocalNetworkUsageDescription", LOCAL_NETWORK_USAGE.to_string()),
         ("CFBundleDevelopmentRegion", "en".to_string()),
         ("CFBundleDisplayName", "CrewCraft".to_string()),
         ("CFBundleExecutable", EXECUTABLE.to_string()),
