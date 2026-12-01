@@ -82,15 +82,16 @@ fn arguments() {
     assert!(ios::parse_args(&args(&["--version", "0.1.0"])).is_err(), "--out is required");
     assert!(ios::parse_args(&args(&["--version", "0.1.0", "--out", "o", "--target", "sim-x86_64", "--target", "sim-arm64"])).is_err());
     assert!(ios::parse_args(&args(&["--version", "0.1.0", "--out", "o", "--bogus"])).is_err());
+    // A device build needs its App Store build number and signing team (T424).
     let device = ios::parse_args(&args(&["--version", "0.1.0", "--out", "o", "--target", "device-arm64"])).unwrap_err().to_string();
-    assert!(device.contains("signing identity"), "a device build waits for signing: {device}");
+    assert!(device.contains("--build"), "a device build needs a build number: {device}");
 }
 
 #[test]
 fn targets_are_the_simulator_triples() {
     assert_eq!(IosTarget::parse("sim-x86_64").unwrap().triple(), "x86_64-apple-ios");
     assert_eq!(IosTarget::parse("sim-arm64").unwrap().triple(), "aarch64-apple-ios-sim");
-    for target in IosTarget::ALL {
+    for target in IosTarget::SIMULATORS {
         assert_eq!(IosTarget::parse(target.name()).unwrap(), target);
         assert_eq!(target.platform(), Platform::Simulator);
     }

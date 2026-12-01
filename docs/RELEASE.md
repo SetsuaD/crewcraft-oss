@@ -207,8 +207,7 @@ adb logcat -s CrewCraft      # crewcraft <version> (protocol <n>) on Android
 ## iOS (simulator)
 
 The iPhone app is built on a Mac with Xcode and its iOS Simulator (Rust 1.95; Xcode provides the iOS SDK, the linker
-and `codesign`). It is not a release asset yet: a build for real iPhones needs a signing identity and comes with
-TestFlight (task T424).
+and `codesign`). It is not a release asset: iPhones get it through TestFlight ([below](#ios-testflight)).
 
 ```sh
 rustup target add x86_64-apple-ios aarch64-apple-ios-sim
@@ -234,6 +233,51 @@ is flat and written by xtask in Rust, with no Xcode project:
 log of the app is `xcrun simctl spawn booted log stream --predicate 'process == "crewcraft"'`.
 The plist, the icons, the bundle layout and the program check are tested on Linux by `cargo test -p xtask` (task
 T420); on any other system `cargo xtask ios` stops before building, with an error.
+
+## iOS (TestFlight)
+
+A build for iPhones (task T424) is an Xcode archive, signed and uploaded by whoever publishes the app through their
+own Apple developer team:
+
+```sh
+rustup target add aarch64-apple-ios
+cargo xtask ios --version 0.1.0-beta.1 --out dist-ios --target device-arm64 --build 1 --team <TEAM ID>     [--marketing-version 0.1.0]
+xcodebuild -exportArchive -archivePath dist-ios/CrewCraft.xcarchive -exportOptionsPlist upload.plist     -exportPath dist-ios/export -allowProvisioningUpdates
+```
+
+- `--build` is the App Store build number (`CFBundleVersion`): every upload of the app needs a higher one.
+- `--team` is the 10-character team ID; it prefixes the application identifier and the Keychain group the device key
+  is kept in (T422).
+- `--marketing-version` is the version people see (`CFBundleShortVersionString`). Without it, the release's three
+  numbers.
+
+It builds `crewcraft` for `aarch64-apple-ios` (iOS 17.0), checks the program is an arm64 Mach-O for the iOS platform,
+and writes `dist-ios/CrewCraft.xcarchive` with `Products/Applications/CrewCraft.app`, which differs from the
+simulator's app in:
+
+| Part | Device build |
+|---|---|
+| `Info.plist` | `CFBundleSupportedPlatforms` `iPhoneOS`, the build number and marketing version, `CFBundleIconName` `AppIcon`, and the keys Xcode writes about itself (`DTXcode`, `DTSDKName`, `DTPlatformVersion`, `BuildMachineOSBuild` and the rest), read from this Mac: the App Store checks which SDK built an upload. It does not declare `ITSAppUsesNonExemptEncryption`: the export-compliance answer is the publisher's |
+| Icons | The artwork's tile drawn edge to edge (iOS rounds the corners) as opaque RGB PNGs: the App Store refuses transparent icons |
+| `Assets.car` | The 1024-pixel App Store icon, from a one-image asset catalog compiled by `xcrun actool` |
+| Signature | Ad hoc, with the entitlements `application-identifier`, `com.apple.developer.team-identifier` and `keychain-access-groups` (`<team>.io.github.setsuad.crewcraft`) |
+
+`xcodebuild -exportArchive` re-signs the app with the team's Apple Distribution identity and an App Store profile
+for `io.github.setsuad.crewcraft` (made by `-allowProvisioningUpdates`, or installed beforehand) and, with an
+export options plist like this one, uploads it to App Store Connect:
+
+```xml
+<dict>
+  <key>method</key><string>app-store-connect</string>
+  <key>destination</key><string>upload</string>
+  <key>teamID</key><string>TEAM ID</string>
+  <key>signingStyle</key><string>automatic</string>
+</dict>
+```
+
+The bundle identifier must be registered to the team, and an App Store Connect app record made for it, before the
+first upload. xtask never handles a signing identity, key or password. The plists, icons, asset catalog,
+entitlements and program check are tested on Linux by `cargo test -p xtask --test t424_ios_testflight`.
 
 ## Unsigned beta builds
 
