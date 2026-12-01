@@ -241,8 +241,10 @@ own Apple developer team:
 
 ```sh
 rustup target add aarch64-apple-ios
-cargo xtask ios --version 0.1.0-beta.1 --out dist-ios --target device-arm64 --build 1 --team <TEAM ID>     [--marketing-version 0.1.0]
-xcodebuild -exportArchive -archivePath dist-ios/CrewCraft.xcarchive -exportOptionsPlist upload.plist     -exportPath dist-ios/export -allowProvisioningUpdates
+cargo xtask ios --version 0.1.0-beta.1 --out dist-ios --target device-arm64 --build 1 --team <TEAM ID> \
+    [--marketing-version 0.1.0]
+xcodebuild -exportArchive -archivePath dist-ios/CrewCraft.xcarchive -exportOptionsPlist upload.plist \
+    -exportPath dist-ios/export -allowProvisioningUpdates
 ```
 
 - `--build` is the App Store build number (`CFBundleVersion`): every upload of the app needs a higher one.
@@ -278,6 +280,27 @@ export options plist like this one, uploads it to App Store Connect:
 The bundle identifier must be registered to the team, and an App Store Connect app record made for it, before the
 first upload. xtask never handles a signing identity, key or password. The plists, icons, asset catalog,
 entitlements and program check are tested on Linux by `cargo test -p xtask --test t424_ios_testflight`.
+
+### Self-test on a real iPhone (T425)
+
+`--self-test` with `--target device-arm64` writes `CrewCraft-selftest.xcarchive` instead: the same app plus the shared
+phone self-test, for the test server named at build time (`CREWCRAFT_SELFTEST_LINK`, `CREWCRAFT_SELFTEST_EMAIL`,
+`CREWCRAFT_SELFTEST_PASSWORD`). Its `Info.plist` carries `CrewCraftSelfTest`; never upload it. On a test iPhone with
+Developer Mode on, paired with the Mac:
+
+```sh
+cargo xtask ios --version 0.1.0-beta.1 --out dist-ios --target device-arm64 --build 1 --team <TEAM ID> --self-test
+xcodebuild -exportArchive -archivePath dist-ios/CrewCraft-selftest.xcarchive -exportOptionsPlist debug.plist \
+    -exportPath dist-ios/selftest -allowProvisioningUpdates -allowProvisioningDeviceRegistration
+xcrun devicectl device install app --device <id> dist-ios/selftest/CrewCraft.ipa
+xcrun devicectl device process launch --console --terminate-existing --device <id> io.github.setsuad.crewcraft
+```
+
+`debug.plist` is an export options plist with `method` `debugging` and `signingStyle` `automatic`. The app prints
+`CrewCraft self-test: PASS enrolled_now=true key_location=... resumed=true refused_after_sign_out=true` (or `FAIL` with
+the reason); a second launch signs in again from the saved record (`enrolled_now=false`). `--payload-url
+'crewcraft://enroll?...'` on the launch starts the app from a link, which logs `crewcraft: opened from an invitation
+link`. `cargo test -p xtask --test t425_ios_device_self_test` checks the archive name and the marker.
 
 ## Unsigned beta builds
 

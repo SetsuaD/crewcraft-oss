@@ -122,7 +122,7 @@ fn device_arguments() {
     };
     assert!(refused(&["--team", TEAM]).contains("--build"));
     assert!(refused(&["--build", "3"]).contains("--team"));
-    assert!(refused(&["--build", "3", "--team", TEAM, "--self-test"]).contains("simulator only"), "no test build goes to TestFlight");
+    // A device self-test build is allowed since T425; it writes its own, marked archive (t425_ios_device_self_test).
     for bad in ["0", "-1", "07", "x", "4294967296"] {
         assert!(ios::parse_args(&args(&[&base[..], &["--build", bad, "--team", TEAM][..]].concat())).is_err(), "build {bad}");
     }

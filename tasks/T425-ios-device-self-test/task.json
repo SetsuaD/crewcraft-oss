@@ -1,0 +1,25 @@
+{
+  "id": "T425-ios-device-self-test",
+  "title": "A self-test build for a real iPhone: cargo xtask ios --target device-arm64 --self-test writes a separate, marked archive",
+  "crate": "xtask",
+  "files": [
+    "xtask/src/ios.rs",
+    "xtask/tests/t424_ios_testflight.rs",
+    "tasks/T424-ios-testflight/test.rs",
+    "docs/RELEASE.md",
+    "docs/MOBILE.md"
+  ],
+  "test_path": "xtask/tests/t425_ios_device_self_test.rs",
+  "test_cmd": "cargo test -p xtask --test t425_ios_device_self_test",
+  "depends_on": [
+    "T424-ios-testflight",
+    "T423-ios-links"
+  ],
+  "spec": "`cargo xtask ios --target device-arm64 --build <n> --team <team id> --self-test` (on macOS) builds crewcraft with the feature selftest for aarch64-apple-ios, for the test server named at build time by CREWCRAFT_SELFTEST_LINK, CREWCRAFT_SELFTEST_EMAIL and CREWCRAFT_SELFTEST_PASSWORD, and writes <dir>/CrewCraft-selftest.xcarchive (SELF_TEST_ARCHIVE_DIR), never CrewCraft.xcarchive, laid out and signed exactly like a release archive (T424). Its app Info.plist also carries the string key CrewCraftSelfTest (SELF_TEST_KEY) saying it holds a test account and must never be uploaded, among the sorted string keys; a release build carries no such key and is otherwise identical (device_info_plist(d, t) == device_info_plist_with(d, t, false)). archive_dir(self_test) names the folder. The device self-test build still needs --build and --team. It is installed on a test iPhone through a development profile and run with `xcrun devicectl device process launch --console`, which shows the shared phone self-test's lines (enroll with the hardware key, sign in, resume without a code, sign out and be refused: one PASS or FAIL line). The arguments, the marker and the archive name are pure functions tested on Linux.",
+  "status": "done",
+  "context": [
+    "docs/MOBILE.md",
+    "xtask/src/ios.rs",
+    "apps/crewcraft/src/selftest.rs"
+  ]
+}

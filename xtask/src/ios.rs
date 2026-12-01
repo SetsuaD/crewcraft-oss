@@ -56,7 +56,9 @@ team's distribution identity and uploads it (docs/RELEASE.md).
 
 --self-test also runs the simulator self-test of the Keychain device key (task T422) beside the window, for the test
 server named by CREWCRAFT_SELFTEST_LINK, CREWCRAFT_SELFTEST_EMAIL and CREWCRAFT_SELFTEST_PASSWORD; its lines go to
-the app's standard error (`xcrun simctl launch --console`). Simulator only, never for a release.";
+the app's standard error (`xcrun simctl launch --console`). Never for a release. With --target device-arm64 it writes
+<dir>/CrewCraft-selftest.xcarchive instead, marked CrewCraftSelfTest in its Info.plist, for a test iPhone through a
+development profile (`xcrun devicectl device process launch --console`); never upload it (task T425).";
 
 /// The bundle identifier, the same as the macOS app's.
 pub const BUNDLE_ID: &str = macos::BUNDLE_ID;
@@ -64,6 +66,10 @@ pub const BUNDLE_ID: &str = macos::BUNDLE_ID;
 pub const APP_DIR: &str = "CrewCraft.app";
 /// The Xcode archive a device build writes into the output folder (task T424).
 pub const ARCHIVE_DIR: &str = "CrewCraft.xcarchive";
+/// The archive of a device self-test build (task T425): a different name, so it is never taken for a release.
+pub const SELF_TEST_ARCHIVE_DIR: &str = "CrewCraft-selftest.xcarchive";
+/// The `Info.plist` key that marks a self-test build; upload tooling refuses an app that carries it.
+pub const SELF_TEST_KEY: &str = "CrewCraftSelfTest";
 /// Where the app sits inside the archive, as `ApplicationPath` names it (relative to `Products`).
 pub const ARCHIVE_APP_PATH: &str = "Applications/CrewCraft.app";
 /// The URL scheme of invitation links (`CFBundleURLSchemes`, task T423): `crewcraft://enroll?...`.
@@ -271,9 +277,6 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
     let out = out.ok_or_else(|| Error::new(format!("--out is required\n\n{USAGE}")))?;
     let target = target.unwrap_or_else(IosTarget::host_default);
     let device = if target == IosTarget::Device {
-        if self_test {
-            return Err(Error::new(format!("--self-test is for the simulator only: a device build goes to TestFlight\n\n{USAGE}")));
-        }
         let build = build.ok_or_else(|| Error::new(format!("a device build needs --build, the App Store build number\n\n{USAGE}")))?;
         let team = team.ok_or_else(|| Error::new(format!("a device build needs --team, the Apple developer team that signs it\n\n{USAGE}")))?;
         Some(DeviceOptions { build, team, marketing_version: marketing_version.unwrap_or_else(|| short_version(&version)) })
@@ -418,9 +421,22 @@ pub fn info_plist(version: &Version, platform: Platform) -> String {
 /// A device build's `Info.plist` (task T424): the build number as `CFBundleVersion`, the marketing version, the
 /// toolchain's keys and the asset catalog's icon set.
 pub fn device_info_plist(device: &DeviceOptions, toolchain: &Toolchain) -> Result<String> {
+    device_info_plist_with(device, toolchain, false)
+}
+
+/// [`device_info_plist`], and for a self-test build (task T425) the [`SELF_TEST_KEY`] marker.
+pub fn device_info_plist_with(device: &DeviceOptions, toolchain: &Toolchain, self_test: bool) -> Result<String> {
     let mut strings = common_strings(device.marketing_version.clone(), device.build.to_string());
     strings.extend(toolchain.plist_entries()?);
+    if self_test {
+        strings.push((SELF_TEST_KEY, "test build with a built-in test account: never upload".to_string()));
+    }
     Ok(bundle_plist(strings, Platform::Device, true))
+}
+
+/// The archive folder a device build writes: [`SELF_TEST_ARCHIVE_DIR`] for a self-test build, else [`ARCHIVE_DIR`].
+pub fn archive_dir(self_test: bool) -> &'static str {
+    if self_test { SELF_TEST_ARCHIVE_DIR } else { ARCHIVE_DIR }
 }
 
 /// Renders the [`ICONS`] from the SVG, as (file name, png).
@@ -736,7 +752,7 @@ fn archive_device(
 ) -> Result<()> {
     let toolchain = read_toolchain()?;
     println!("   Xcode {} ({}), iOS SDK {}", toolchain.xcode_version, toolchain.xcode_build, toolchain.sdk_version);
-    let files = bundle_files(&device_info_plist(device, &toolchain)?, binary, &device_icons(svg)?, docs);
+    let files = bundle_files(&device_info_plist_with(device, &toolchain, options.self_test)?, binary, &device_icons(svg)?, docs);
     let work = dist::work_dir(root, "ios-device")?;
     let app = write_app(&work, &files)?;
 
@@ -774,7 +790,7 @@ fn archive_device(
     capture(Command::new("codesign").args(["--verify", "--strict"]).arg(&app), "codesign --verify")?;
 
     fs::create_dir_all(&options.out).context(|| format!("creating {}", options.out.display()))?;
-    let archive = options.out.join(ARCHIVE_DIR);
+    let archive = options.out.join(archive_dir(options.self_test));
     if archive.exists() {
         fs::remove_dir_all(&archive).context(|| format!("removing the earlier {}", archive.display()))?;
     }
@@ -790,6 +806,12 @@ fn archive_device(
         device.team,
         binary.len()
     );
+    if options.self_test {
+        println!("== a SELF-TEST build (it carries a test account): never upload it. Export it for a test iPhone with a");
+        println!("   development profile (method debugging), install it with `xcrun devicectl device install app`, and read");
+        println!("   its result with `xcrun devicectl device process launch --console {BUNDLE_ID}` (docs/RELEASE.md).");
+        return Ok(());
+    }
     println!("== sign and upload it with the team's distribution identity (docs/RELEASE.md):");
     println!(
         "   xcodebuild -exportArchive -archivePath {} -exportOptionsPlist <options.plist> -exportPath <dir> -allowProvisioningUpdates",
