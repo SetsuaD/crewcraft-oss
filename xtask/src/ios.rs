@@ -380,6 +380,11 @@ fn bundle_plist(mut strings: Vec<(&'static str, String)>, platform: Platform, ic
     text.push_str("\t<key>LSRequiresIPhoneOS</key>\n\t<true/>\n");
     // iPhone only for now (1 = iPhone); an iPad runs it in its iPhone mode.
     text.push_str("\t<key>UIDeviceFamily</key>\n\t<array>\n\t\t<integer>1</integer>\n\t</array>\n");
+    // A device build is arm64 only, and the App Store refuses an upload whose program has a 64-bit slice unless the
+    // app says so here (T424).
+    if platform == Platform::Device {
+        text.push_str("\t<key>UIRequiredDeviceCapabilities</key>\n\t<array>\n\t\t<string>arm64</string>\n\t</array>\n");
+    }
     // An empty launch screen: the system background until the first frame, and the app fills the whole screen
     // instead of running letterboxed at an old iPhone size.
     text.push_str("\t<key>UILaunchScreen</key>\n\t<dict/>\n");

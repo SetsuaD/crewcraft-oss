@@ -179,6 +179,10 @@ fn device_info_plist() {
     assert_eq!(strings["BuildMachineOSBuild"], "25F71");
     assert!(text.contains("<key>CFBundleSupportedPlatforms</key>\n\t<array>\n\t\t<string>iPhoneOS</string>"));
     assert!(text.contains("<key>CFBundleIconName</key>\n\t\t\t<string>AppIcon</string>"), "the asset catalog's icon set");
+    assert!(
+        text.contains("<key>UIRequiredDeviceCapabilities</key>\n\t<array>\n\t\t<string>arm64</string>\n\t</array>"),
+        "the App Store refuses a 64-bit program without it"
+    );
     assert!(text.contains("<string>AppIcon60x60</string>"));
     assert!(text.contains("<string>crewcraft</string>"), "invitation links (T423)");
     assert!(!text.contains("ITSAppUsesNonExemptEncryption"), "the export answer is the publisher's, not the build's");
@@ -188,8 +192,10 @@ fn device_info_plist() {
     let mut sorted = strings_only.clone();
     sorted.sort();
     assert_eq!(strings_only, sorted);
-    // The simulator's plist names no icon set: it has no asset catalog.
-    assert!(!ios::info_plist(&Version::parse("0.1.0").unwrap(), Platform::Simulator).contains("CFBundleIconName"));
+    // The simulator's plist names no icon set (it has no asset catalog) and requires nothing of the device.
+    let simulator = ios::info_plist(&Version::parse("0.1.0").unwrap(), Platform::Simulator);
+    assert!(!simulator.contains("CFBundleIconName"));
+    assert!(!simulator.contains("UIRequiredDeviceCapabilities"));
 }
 
 #[test]
