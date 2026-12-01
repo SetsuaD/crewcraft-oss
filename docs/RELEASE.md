@@ -257,7 +257,7 @@ simulator's app in:
 
 | Part | Device build |
 |---|---|
-| `Info.plist` | `CFBundleSupportedPlatforms` `iPhoneOS`, the build number and marketing version, `CFBundleIconName` `AppIcon`, and the keys Xcode writes about itself (`DTXcode`, `DTSDKName`, `DTPlatformVersion`, `BuildMachineOSBuild` and the rest), read from this Mac: the App Store checks which SDK built an upload. It does not declare `ITSAppUsesNonExemptEncryption`: the export-compliance answer is the publisher's |
+| `Info.plist` | `CFBundleSupportedPlatforms` `iPhoneOS`, the build number and marketing version, `CFBundleIconName` `AppIcon`, `UIRequiredDeviceCapabilities` `arm64` (the App Store refuses a 64-bit program without it), and the keys Xcode writes about itself (`DTXcode`, `DTSDKName`, `DTPlatformVersion`, `BuildMachineOSBuild` and the rest), read from this Mac: the App Store checks which SDK built an upload. It does not declare `ITSAppUsesNonExemptEncryption`: the export-compliance answer is the publisher's |
 | Icons | The artwork's tile drawn edge to edge (iOS rounds the corners) as opaque RGB PNGs: the App Store refuses transparent icons |
 | `Assets.car` | The 1024-pixel App Store icon, from a one-image asset catalog compiled by `xcrun actool` |
 | Signature | Ad hoc, with the entitlements `application-identifier`, `com.apple.developer.team-identifier` and `keychain-access-groups` (`<team>.io.github.setsuad.crewcraft`) |
