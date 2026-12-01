@@ -86,11 +86,11 @@ and a new layout.
 
 | Task | Piece | Status |
 |---|---|---|
-| T420 | Build lane on a Mac: `cargo xtask ios` builds `apps/crewcraft` for the iOS Simulator and writes `CrewCraft.app` in Rust (`xtask/src/ios.rs`): no Xcode project, asset catalog, storyboard, Swift or Objective-C. The device target (`aarch64-apple-ios`) waits for a signing identity (T424) | done for the simulator |
+| T420 | Build lane on a Mac: `cargo xtask ios` builds `apps/crewcraft` for the iOS Simulator and writes `CrewCraft.app` in Rust (`xtask/src/ios.rs`): no Xcode project, asset catalog, storyboard, Swift or Objective-C. The device target (`aarch64-apple-ios`) came with T424 | done |
 | T421 | The egui window on iOS (winit's iOS backend through eframe, wgpu on Metal), the bundled font and the phone layout, the on-screen keyboard for text fields, safe areas | done |
 | T422 | Device key in the Secure Enclave (P-256, non-exportable), used for enrollment and TLS client signatures | **Done.** The simulator self-test enrolls against a real server and signs in, then signs in again after a restart, with the key in the (simulated) Secure Enclave (below) |
 | T423 | App storage, lifecycle, and `crewcraft://` links (a URL type) | **Links done:** on the simulator, iOS offers CrewCraft for a `crewcraft://` link, and a link routed through iOS to the running app filled the enrollment form (below). A link that starts the app goes through the same delegate; it is checked by hand on a real iPhone with T425, because iOS asks "Open in CrewCraft?" first and nothing can tap that from a script. Storage is the data folder (T421) and the Secure Enclave record (T422); the resume after a dropped connection is shown by the self-test (T404, T240) |
-| T424 | Distribution through TestFlight, then the App Store | |
+| T424 | Distribution through TestFlight, then the App Store | **TestFlight build lane done:** `cargo xtask ios --target device-arm64` writes an Xcode archive with the App Store icon, the toolchain keys and the device key's entitlements, which `xcodebuild -exportArchive` signs and uploads ([RELEASE.md](RELEASE.md#ios-testflight)). The App Store listing is later |
 | T425 | Acceptance on a real iPhone (iOS 17+) | |
 
 ### How the iOS app is put together (T420, T421)
@@ -124,7 +124,7 @@ On iOS, `crewcraft` opens `DesktopApp` through `crewcraft::ios` (`apps/crewcraft
 Known gaps, each for a later task: the keyboard's Return key does nothing (winit 0.30 sends it as a `"\n"` character,
 which egui does not treat as Enter; the forms' buttons and the composer's Send button work), there is no VoiceOver
 yet, the app is iPhone-only and portrait-only, and it uses the app-delegate lifecycle that winit 0.30 has, not
-UIScene. The App Store also needs a 1024-pixel icon in an asset catalog (T424).
+UIScene. A device build adds the App Store's 1024-pixel icon in a one-image asset catalog, compiled by `actool` (T424).
 
 **Checking it on a simulator.** Nothing can tap a simulator from a script, so `crewcraft --focus-first-field` (a
 launch argument, `xcrun simctl launch <device> io.github.setsuad.crewcraft --focus-first-field`) gives the first text
@@ -145,7 +145,8 @@ on-screen keyboard shows, and tap a field.
   carries one (`keychain-access-groups` naming the bundle) the way Xcode does for the simulator: linked into the
   program as its `__TEXT,__entitlements` section, with an ad-hoc signature that claims no entitlements (the simulator
   will not launch an ad-hoc app whose signature claims restricted ones). A device build gets its entitlements from
-  its provisioning profile (T424).
+  its signature: the archive is signed ad hoc with `<team>.io.github.setsuad.crewcraft` as its Keychain group, and
+  the distribution signing keeps it (T424).
 - The simulator test: `cargo xtask ios --self-test` builds `crewcraft::selftest` (shared with Android) to run beside
   the window, for a server named at build time; its lines go to standard error. Run on an iPhone 17 simulator (iOS
   26.5) against a real `crewcraft-server` on the same Mac: it enrolled and signed in, then signed in again after a

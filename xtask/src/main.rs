@@ -11,7 +11,7 @@ commands:
   dist    build the release packages (cargo xtask dist --help)
   preflight  check the complete release package set against build receipts (cargo xtask preflight --help)
   apk     build the Android app (cargo xtask apk --help)
-  ios     build CrewCraft.app for the iOS Simulator, on a Mac (cargo xtask ios --help)
+  ios     build CrewCraft.app for the iOS Simulator, or an archive for TestFlight, on a Mac (cargo xtask ios --help)
   icons   rewrite assets/icon/crewcraft.ico from assets/icon/crewcraft.svg
   release make a release key, write and sign a release manifest, verify one (cargo xtask release --help)";
 
