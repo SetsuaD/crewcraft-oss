@@ -119,7 +119,10 @@ The margin is applied once, at issue, rather than as a tolerance in each client'
 WebPKI stay strict and unchanged, every certificate a device checks during enrollment is covered, and a certificate
 that starts more than 5 minutes in the device's future is still refused. Backdating does not extend what matters if
 a certificate is copied: its end does not move and revocation is unchanged. A device clock more than 5 minutes behind,
-or one so far ahead that it is past a certificate's end, still fails.
+or one so far ahead that it is past a certificate's end, still fails. The bootstrap certificate the device makes for
+itself has the same margin on both sides of its 3-minute life (task T221c), and the server checks its validity
+against the server's own clock, in the handshake and again in `admit`, so a device clock up to 5 minutes ahead of the
+server or behind it still enrolls and one 10 minutes off does not.
 
 ## 3. Dark enrollment
 

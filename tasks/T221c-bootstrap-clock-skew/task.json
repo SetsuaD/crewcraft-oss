@@ -1,0 +1,18 @@
+{
+  "id": "T221c-bootstrap-clock-skew",
+  "title": "Enrollment works when the device clock is a little ahead of the server",
+  "crate": "crewcraft",
+  "files": [
+    "apps/crewcraft/src/bootstrap_transport.rs",
+    "apps/crewcraft/tests/t226_bootstrap_transport.rs",
+    "docs/SECURITY-DESIGN.md"
+  ],
+  "test_path": "apps/crewcraft/tests/t221c_bootstrap_clock_skew.rs",
+  "test_cmd": "cargo test -p crewcraft --test t221c_bootstrap_clock_skew",
+  "depends_on": [
+    "T221b-enroll-clock-skew",
+    "T226-bootstrap-transport"
+  ],
+  "spec": "The self-signed bootstrap certificate the device makes for the enrollment handshake starts 5 minutes (the same margin as crewcraft_pki::CLOCK_SKEW_SECS) before the moment it is made and ends 5 minutes after its 3-minute life. The server checks its validity against the server's clock, in the handshake verifier (the TLS configuration's clock) and again in admit. A whole enrollment through the bootstrap handshake succeeds with the device clock 30 seconds or 4 minutes ahead of the server, and 4 minutes behind it; with the device clock 10 minutes ahead the server refuses the connection and nothing enrolls.",
+  "status": "done"
+}
