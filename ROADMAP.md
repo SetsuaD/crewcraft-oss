@@ -22,6 +22,8 @@ Rust ([docs/SPEC.md](docs/SPEC.md) section 7). The target is feature parity with
 | M12 | **Parity sweep**: whiteboard, spreadsheets, live cards, breakout rooms, webinars, captions and the other rows of PARITY.md | every PARITY.md row is `done` or a recorded non-goal |
 | M13 | **1.0 release**: an external security review and signed installers for every platform | review findings closed and 1.0 tagged |
 
+**Next: external guest meetings + scheduling (see [docs/plans/EXTERNAL-MEETINGS.md](docs/plans/EXTERNAL-MEETINGS.md)).**
+
 ## First beta: the first public beta, version `2026.12.N`, due 2026-12-31
 
 M2 landed on 2026-11-19 (#45). The first public beta is M2 plus a thin slice of M3: a person installs the server, runs its

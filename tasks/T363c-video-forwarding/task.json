@@ -1,0 +1,21 @@
+{
+  "id": "T363c-video-forwarding",
+  "title": "Video and screen share through the media server: forwarding, keyframe requests, a keyframe for newcomers",
+  "crate": "crewcraft-media",
+  "files": [
+    "apps/crewcraft-media/src/lib.rs",
+    "docs/CALLS.md",
+    "docs/plans/EXTERNAL-MEETINGS.md"
+  ],
+  "test_path": "apps/crewcraft-media/tests/t363c_video_forwarding.rs",
+  "test_cmd": "cargo test -p crewcraft-media --test t363c_video_forwarding",
+  "depends_on": [
+    "T363a-media-server"
+  ],
+  "spec": "Extend the media server (apps/crewcraft-media) from audio only to VP8 video, for docs/plans/EXTERNAL-MEETINGS.md section 2.2. Section convention, written into docs/CALLS.md: in a participant's offer the first video section it sends is its camera and a second is its screen share; of the video sections it only receives, the last is the screen-share slot and the others are camera slots. The server forwards each participant's camera frames to a camera slot, and its screen-share frames to the screen slot, of every other participant of the same call, byte for byte and never to another call, as T363a does for audio. Frames are opaque (end-to-end encrypted with SFrame): forwarding never reads the payload, so keyframes are not detected from it. A keyframe request (PLI or FIR) that a receiver sends for a slot reaches the participant whose media fills that slot, on that participant's sending section; when a participant joins a call, the server asks every video sender in the call for a keyframe so the newcomer can start decoding. Audio forwarding is unchanged.",
+  "status": "open",
+  "context": [
+    "docs/plans/EXTERNAL-MEETINGS.md",
+    "docs/CALLS.md"
+  ]
+}
