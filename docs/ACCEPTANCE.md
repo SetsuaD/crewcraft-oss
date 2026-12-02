@@ -21,7 +21,8 @@ check that cannot run is recorded as *not run*, never as passed. The results go 
 
 On one machine per platform:
 
-1. Unpack the server archive. `crewcraft-server --version` prints the release version.
+1. Unpack the server archive. `crewcraft-server --version` prints the release's date version, the one in the asset
+   names (such as `crewcraft-server 2026.12.2 (protocol ...)`); `0.0.0` is an unstamped build and fails.
 2. `crewcraft-server first-run <new-directory> --name <the machine's name> --admin admin@example.org --listen 0.0.0.0:7443`
    in an interactive terminal prints the root fingerprint and an invitation link. The directory's settings file is
    readable by its owner only (Linux and macOS: mode `0600`).
@@ -34,7 +35,8 @@ On one machine per platform:
 
 1. Install the client package as a standard user (the MSI may ask for administrator approval; the deb and the DMG are
    installed the platform's usual way). The app appears in the Start menu, application menu or Applications folder
-   with the CrewCraft icon.
+   with the CrewCraft icon. `crewcraft --version` prints the same date version as the server (Windows: the file
+   version in `crewcraft.exe`'s properties; Installed apps lists it as the MSI version, `26.12.2` for `2026.12.2`).
 2. Person A opens the app, pastes the invitation link, chooses a password, adds the authenticator entry shown, types
    its first code, and reaches the sign-in screen.
 3. A signs in with email, password and a fresh authenticator code.

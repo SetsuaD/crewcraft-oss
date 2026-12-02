@@ -11,6 +11,10 @@
 //! Windows shows its basic progress window. The person's enrolled device and settings live in their own profile,
 //! which the MSI never touches, so upgrade, repair and uninstall keep them.
 //!
+//! The ProductVersion is the date version mapped to three numbers Windows Installer can compare, the year minus 2000
+//! first (`2026.12.2` is `26.12.2`, see [`crate::version`]); the date version itself is in the summary information and
+//! in `ARPCOMMENTS`.
+//!
 //! Every GUID except the UpgradeCode is a name-based (v5) UUID under the UpgradeCode, so the same version and
 //! files always give the same package: the ProductCode from the version, each component's GUID from its file name
 //! (stable across versions, as component rules require), and the PackageCode from the version and the cabinet.
@@ -248,6 +252,8 @@ pub fn build(input: &MsiInput<'_>) -> Result<Vec<u8>> {
             ("ALLUSERS", "1".to_string()),
             ("REINSTALLMODE", REINSTALL_MODE.to_string()),
             ("ARPPRODUCTICON", ICON.to_string()),
+            // Installed apps shows ProductVersion (`26.12.2`) as the version; the comment names the date version.
+            ("ARPCOMMENTS", format!("{PRODUCT_NAME} {version}")),
             ("ARPURLINFOABOUT", "https://github.com/SetsuaD/crewcraft-oss".to_string()),
             ("ARPHELPLINK", "https://github.com/SetsuaD/crewcraft-oss/issues".to_string()),
             ("SecureCustomProperties", format!("{OLDER_FOUND};{NEWER_FOUND}")),

@@ -16,10 +16,12 @@ commands:
   release make a release key, write and sign a release manifest, verify one (cargo xtask release --help)";
 
 const PREFLIGHT_USAGE: &str = "\
-usage: cargo xtask preflight --version <version> --commit <40-character Git SHA>
-                             --dir <packages-dir> --receipt <build-receipt>...
+usage: cargo xtask preflight --commit <40-character Git SHA> --dir <packages-dir> --receipt <build-receipt>...
+                             [--version <YEAR.MONTH.DAY>]
 
-Checks all desktop and server packages from one source revision, then writes SHA256SUMS.txt into <packages-dir>.";
+Checks all desktop and server packages from one source revision, then writes SHA256SUMS.txt into <packages-dir>.
+The version is the commit's America/Chicago date, read from this Git checkout, which must have the commit;
+--version is optional and must equal it.";
 
 fn preflight(args: &[String]) -> xtask::Result<()> {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
@@ -39,12 +41,14 @@ fn preflight(args: &[String]) -> xtask::Result<()> {
             _ => return Err(xtask::Error::new(format!("unknown or repeated argument {flag:?}\n\n{PREFLIGHT_USAGE}"))),
         }
     }
-    let (Some(version), Some(commit), Some(dir)) = (version, commit, dir) else {
+    let (Some(commit), Some(dir)) = (commit, dir) else {
         return Err(xtask::Error::new(PREFLIGHT_USAGE));
     };
     if receipts.is_empty() {
         return Err(xtask::Error::new(PREFLIGHT_USAGE));
     }
+    xtask::sums::validate_commit(commit)?;
+    let version = xtask::dist::commit_version(&xtask::dist::workspace_root()?, commit, version.as_ref())?;
     let sums = xtask::sums::preflight(&dir, &version, commit, &receipts)?;
     println!("== {} in {}\n{sums}", xtask::sums::SUMS_FILE, dir.display());
     Ok(())

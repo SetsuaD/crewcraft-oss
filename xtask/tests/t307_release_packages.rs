@@ -1,7 +1,7 @@
 //! T307: release packages. Checks the pure parts of `cargo xtask dist` from fake binaries, without building a
-//! release: asset names and versions, SHA256SUMS.txt, the .deb layout, the server archives, the Depends mapping
-//! and the MSI tables. Every archive is read back here with readers written for this test (or the msi and cab
-//! crates), not with xtask's own code. Synthetic data only.
+//! release: asset names and versions (the date version from the commit's America/Chicago day), SHA256SUMS.txt,
+//! the .deb layout, the server archives, the Depends mapping and the MSI tables. Every archive is read back here with
+//! readers written for this test (or the msi and cab crates), not with xtask's own code. Synthetic data only.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::collections::BTreeMap;
@@ -20,7 +20,7 @@ use xtask::linkage::{self, ElfLinks};
 use xtask::macos;
 use xtask::names::{Asset, SERVER, Target};
 use xtask::sums;
-use xtask::version::Version;
+use xtask::version::{self, Version};
 use xtask::windows_msi::{self, MsiInput};
 
 /// 2026-01-01T00:00:00Z.
@@ -29,6 +29,16 @@ const SVG: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../asset
 
 fn version(text: &str) -> Version {
     Version::parse(text).unwrap()
+}
+
+/// Seconds since 1970 of a UTC time.
+fn utc(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> i64 {
+    chrono::NaiveDate::from_ymd_opt(year, month, day).unwrap().and_hms_opt(hour, minute, second).unwrap().and_utc().timestamp()
+}
+
+/// The date version of a commit made at a UTC time.
+fn day_of(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> String {
+    version::from_commit_time(utc(year, month, day, hour, minute, second)).unwrap().to_string()
 }
 
 fn hex(data: &[u8]) -> String {
@@ -62,6 +72,18 @@ fn versions_are_written_per_format() {
     assert_eq!(version("0.1.0").debian(), "0.1.0");
     assert_eq!(version("1.2.3-rc.4").msi_product_version(), "1.2.3304");
     assert_eq!(version("0.0.0-alpha.0").msi_product_version(), "0.0.100");
+    assert!(!beta.is_date());
+
+    // The date version people install: the asset names and Debian write it as it is; the MSI (and macOS
+    // CFBundleVersion) take the year minus 2000, because Windows Installer allows at most 255 in the first number.
+    let date = version("2026.12.2");
+    assert!(date.is_date());
+    assert_eq!(date.to_string(), "2026.12.2");
+    assert_eq!(date.debian(), "2026.12.2");
+    assert_eq!(date.msi_product_version(), "26.12.2");
+    assert_eq!(version("2026.1.31").msi_product_version(), "26.1.31");
+    assert_eq!(version("2255.12.31").msi_product_version(), "255.12.31");
+    assert!(date.android_version_code().is_err(), "an Android version code is not derived from a date");
 
     for bad in [
         "",
@@ -77,6 +99,20 @@ fn versions_are_written_per_format() {
         "256.0.0",
         "0.1.65",
         "0.1.0+build",
+        // Date versions: no leading zeros, a real calendar day, the years the MSI mapping and the time zone rule
+        // cover, and no pre-release.
+        "2026.12.02",
+        "2026.01.2",
+        "02026.12.2",
+        "2026.13.1",
+        "2026.0.1",
+        "2026.12.0",
+        "2026.2.29",
+        "2026.12.32",
+        "2026.12.2-beta.1",
+        "2006.12.31",
+        "1999.1.1",
+        "2256.1.1",
     ] {
         assert!(Version::parse(bad).is_err(), "{bad:?} must be refused");
     }
@@ -96,6 +132,15 @@ fn msi_versions_grow_with_releases() {
         "0.1.64",
         "0.2.0-beta.1",
         "1.0.0",
+        // The date versions sort above every earlier version (the beta MSI 0.1.201 included) and by day.
+        "2026.12.1",
+        "2026.12.2",
+        "2026.12.10",
+        "2026.12.31",
+        "2027.1.1",
+        "2027.10.1",
+        "2099.12.31",
+        "2255.12.31",
     ];
     let numbers: Vec<Vec<u32>> =
         ordered.iter().map(|text| version(text).msi_product_version().split('.').map(|part| part.parse().unwrap()).collect()).collect();
@@ -108,16 +153,66 @@ fn msi_versions_grow_with_releases() {
 }
 
 #[test]
+fn the_date_version_is_the_commits_chicago_day() {
+    // An anchor computed independently of chrono: 2026-12-02T06:00:00Z is 1796191200 seconds since 1970.
+    assert_eq!(utc(2026, 12, 2, 6, 0, 0), 1_796_191_200);
+    assert_eq!(version::from_commit_time(1_796_191_200).unwrap(), version("2026.12.2"));
+    // Winter (UTC-6): the Chicago day starts at 06:00 UTC.
+    assert_eq!(day_of(2026, 12, 2, 5, 59, 59), "2026.12.1");
+    assert_eq!(day_of(2026, 12, 2, 6, 0, 0), "2026.12.2");
+    // Summer (UTC-5): it starts at 05:00 UTC.
+    assert_eq!(day_of(2026, 7, 4, 4, 59, 59), "2026.7.3");
+    assert_eq!(day_of(2026, 7, 4, 5, 0, 0), "2026.7.4");
+    // Daylight saving starts on the second Sunday in March, 2026-03-08 at 2:00 CST (08:00 UTC): the day before
+    // it still starts at 06:00 UTC, the day after at 05:00 UTC.
+    assert_eq!(day_of(2026, 3, 8, 5, 59, 59), "2026.3.7");
+    assert_eq!(day_of(2026, 3, 8, 6, 0, 0), "2026.3.8");
+    assert_eq!(day_of(2026, 3, 9, 4, 59, 59), "2026.3.8");
+    assert_eq!(day_of(2026, 3, 9, 5, 0, 0), "2026.3.9");
+    let local = |h, m, s| version::chicago_local_time(utc(2026, 3, 8, h, m, s)).unwrap().to_string();
+    assert_eq!(local(7, 59, 59), "2026-03-08 01:59:59");
+    assert_eq!(local(8, 0, 0), "2026-03-08 03:00:00", "the clocks jump from 2:00 to 3:00");
+    // It ends on the first Sunday in November, 2026-11-01 at 2:00 CDT (07:00 UTC): that day starts at 05:00 UTC,
+    // the next at 06:00 UTC.
+    assert_eq!(day_of(2026, 11, 1, 4, 59, 59), "2026.10.31");
+    assert_eq!(day_of(2026, 11, 1, 5, 0, 0), "2026.11.1");
+    assert_eq!(day_of(2026, 11, 2, 5, 59, 59), "2026.11.1");
+    assert_eq!(day_of(2026, 11, 2, 6, 0, 0), "2026.11.2");
+    let local = |h, m, s| version::chicago_local_time(utc(2026, 11, 1, h, m, s)).unwrap().to_string();
+    assert_eq!(local(6, 59, 59), "2026-11-01 01:59:59");
+    assert_eq!(local(7, 0, 0), "2026-11-01 01:00:00", "the clocks go back from 2:00 to 1:00");
+    // Other years move the Sundays: 2027 starts on March 14 and ends on November 7.
+    assert_eq!(day_of(2027, 3, 14, 5, 30, 0), "2027.3.13");
+    assert_eq!(day_of(2027, 3, 15, 5, 30, 0), "2027.3.15");
+    assert_eq!(day_of(2027, 11, 7, 5, 30, 0), "2027.11.7");
+    assert_eq!(day_of(2027, 11, 8, 5, 30, 0), "2027.11.7");
+    // New Year in Chicago is at 06:00 UTC.
+    assert_eq!(day_of(2027, 1, 1, 5, 59, 59), "2026.12.31");
+    assert_eq!(day_of(2027, 1, 1, 6, 0, 0), "2027.1.1");
+    // Before 2007 another daylight saving rule applied, which is not encoded.
+    assert!(version::from_commit_time(utc(2006, 12, 31, 12, 0, 0)).is_err());
+}
+
+#[test]
+fn builds_are_stamped_with_the_version() {
+    let (name, value) = dist::version_stamp(&version("2026.12.2"));
+    assert_eq!((name, value.as_str()), (version::VERSION_ENV, "2026.12.2"));
+    assert_eq!(version::VERSION_ENV, "CREWCRAFT_VERSION", "the binaries read this variable");
+    // The workspace holds the placeholder, so a build that was not stamped prints 0.0.0.
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.0.0");
+}
+
+#[test]
 fn asset_names_follow_the_pattern() {
-    let v = version("0.1.0-beta.1");
-    assert_eq!(Asset::ClientDeb.file_name(&v), "crewcraft-0.1.0-beta.1-linux-x86_64.deb");
-    assert_eq!(Asset::ServerTarGz.file_name(&v), "crewcraft-server-0.1.0-beta.1-linux-x86_64.tar.gz");
-    assert_eq!(Asset::ClientMsi.file_name(&v), "crewcraft-0.1.0-beta.1-windows-x86_64.msi");
-    assert_eq!(Asset::ServerZip.file_name(&v), "crewcraft-server-0.1.0-beta.1-windows-x86_64.zip");
-    assert_eq!(Asset::ClientAppImage.file_name(&v), "crewcraft-0.1.0-beta.1-linux-x86_64.AppImage");
+    let v = version("2026.12.2");
+    assert_eq!(Asset::ClientDeb.file_name(&v), "crewcraft-2026.12.2-linux-x86_64.deb");
+    assert_eq!(Asset::ServerTarGz.file_name(&v), "crewcraft-server-2026.12.2-linux-x86_64.tar.gz");
+    assert_eq!(Asset::ClientMsi.file_name(&v), "crewcraft-2026.12.2-windows-x86_64.msi");
+    assert_eq!(Asset::ServerZip.file_name(&v), "crewcraft-server-2026.12.2-windows-x86_64.zip");
+    assert_eq!(Asset::ClientAppImage.file_name(&v), "crewcraft-2026.12.2-linux-x86_64.AppImage");
     assert_eq!(Target::LinuxX86_64.assets(), [Asset::ClientDeb, Asset::ClientAppImage, Asset::ServerTarGz]);
-    assert_eq!(Asset::ClientDmg.file_name(&v), "crewcraft-0.1.0-beta.1-macos-universal.dmg");
-    assert_eq!(Asset::ServerMacTarGz.file_name(&v), "crewcraft-server-0.1.0-beta.1-macos-universal.tar.gz");
+    assert_eq!(Asset::ClientDmg.file_name(&v), "crewcraft-2026.12.2-macos-universal.dmg");
+    assert_eq!(Asset::ServerMacTarGz.file_name(&v), "crewcraft-server-2026.12.2-macos-universal.tar.gz");
     assert_eq!(Target::LinuxX86_64.assets(), [Asset::ClientDeb, Asset::ClientAppImage, Asset::ServerTarGz]);
     assert_eq!(Target::WindowsX86_64.assets(), [Asset::ClientMsi, Asset::ServerZip]);
     assert_eq!(Target::MacosUniversal.assets(), [Asset::ClientDmg, Asset::ServerMacTarGz]);
@@ -132,36 +227,41 @@ fn asset_names_follow_the_pattern() {
 #[test]
 fn dist_arguments() {
     let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let both = dist::parse_args(&args(&["--version", "0.1.0-beta.0", "--out", "out"])).unwrap();
+    let both = dist::parse_args(&args(&["--out", "out"])).unwrap();
+    assert_eq!(both.version, None, "the version comes from the commit");
     assert_eq!(both.targets, Target::host_default());
     if !cfg!(target_os = "macos") {
         assert_eq!(both.targets, [Target::LinuxX86_64, Target::WindowsX86_64]);
     }
     assert_eq!(both.out, PathBuf::from("out"));
-    let one = dist::parse_args(&args(&["--out", "o", "--target", "windows-x86_64", "--version", "0.1.0"])).unwrap();
+    let one = dist::parse_args(&args(&["--out", "o", "--target", "windows-x86_64", "--version", "2026.12.2"])).unwrap();
     assert_eq!(one.targets, vec![Target::WindowsX86_64]);
+    assert_eq!(one.version, Some(version("2026.12.2")));
+    let error = dist::parse_args(&args(&["--version", "0.1.0-beta.1", "--out", "o"])).unwrap_err().to_string();
+    assert!(error.contains("date version"), "a hand-picked semantic version is refused: {error}");
     assert_eq!((both.appimage, both.appimage_runtime.as_ref()), (true, None));
-    let runtime = dist::parse_args(&args(&["--version", "0.1.0", "--out", "o", "--appimage-runtime", "rt"])).unwrap();
+    let runtime = dist::parse_args(&args(&["--out", "o", "--appimage-runtime", "rt"])).unwrap();
     assert_eq!(runtime.appimage_runtime, Some(PathBuf::from("rt")));
-    let without = dist::parse_args(&args(&["--version", "0.1.0", "--out", "o", "--no-appimage"])).unwrap();
+    let without = dist::parse_args(&args(&["--out", "o", "--no-appimage"])).unwrap();
     assert!(!without.appimage);
-    assert!(dist::parse_args(&args(&["--version", "0.1.0", "--out", "o", "--no-appimage", "--appimage-runtime", "rt"])).is_err());
-    assert!(dist::parse_args(&args(&["--out", "o"])).is_err());
-    assert!(dist::parse_args(&args(&["--version", "0.1.0"])).is_err());
-    assert!(dist::parse_args(&args(&["--version", "0.1.0", "--out", "o", "--sign"])).is_err());
-    assert!(dist::parse_args(&args(&["--version", "0.1.0", "--out"])).is_err());
+    assert!(dist::parse_args(&args(&["--out", "o", "--no-appimage", "--appimage-runtime", "rt"])).is_err());
+    assert!(dist::parse_args(&args(&["--version", "2026.12.2"])).is_err());
+    assert!(dist::parse_args(&args(&["--out", "o", "--sign"])).is_err());
+    assert!(dist::parse_args(&args(&["--out"])).is_err());
+    assert!(dist::parse_args(&args(&["--out", "o", "--version", "2026.12.02"])).is_err());
 }
 
 #[test]
-fn dist_receipt_refuses_to_package_binaries_under_a_different_version() {
+fn dist_refuses_a_version_other_than_the_commits() {
     let dir = fresh_dir("t307-dist-receipt");
     let out = dir.join("packages");
     let receipt = dir.join("linux.receipt");
-    // Without the version check, the missing runtime still stops this fixture before any build.
+    // Without the version check, the missing runtime still stops this fixture before any build. No commit of this
+    // repository was made on 2007-01-01.
     let missing_runtime = dir.join("no-runtime");
     let arguments = [
         "--version",
-        "0.0.0-alpha.99",
+        "2007.1.1",
         "--out",
         out.to_str().unwrap(),
         "--target",
@@ -175,9 +275,25 @@ fn dist_receipt_refuses_to_package_binaries_under_a_different_version() {
     let options = dist::parse_args(&args).unwrap();
     assert_eq!(options.receipt.as_deref(), Some(receipt.as_path()));
     let error = dist::run(&options).unwrap_err().to_string();
-    assert!(error.contains("the binaries report version"), "{error}");
+    assert!(error.contains("--version 2007.1.1"), "{error}");
     assert!(!out.exists());
     assert!(!receipt.exists());
+
+    // The version derived from this checkout's commit passes the check; the missing runtime stops the run next.
+    let root = dist::workspace_root().unwrap();
+    if let Ok(derived) = dist::commit_version(&root, "HEAD", None) {
+        assert!(derived.is_date());
+        let commit_time = dist::commit_time(&root, "HEAD").unwrap();
+        assert_eq!(derived, version::from_commit_time(commit_time).unwrap());
+        assert_eq!(dist::commit_version(&root, "HEAD", Some(&derived)).unwrap(), derived);
+        let mut options = options;
+        options.version = Some(derived);
+        options.receipt = None;
+        let error = dist::run(&options).unwrap_err().to_string();
+        assert!(!error.contains("--version"), "the derived version is accepted: {error}");
+        assert!(error.contains("no-runtime"), "{error}");
+        assert!(!out.exists());
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -229,7 +345,7 @@ impl ReleaseAssembly {
         let root = fresh_dir("t307-preflight");
         let assets = root.join("assets");
         std::fs::create_dir(&assets).unwrap();
-        let version = version("0.1.0-beta.1");
+        let version = version("2026.12.2");
         let source = "ab".repeat(20);
         let mut rows = BTreeMap::new();
         let mut receipts = Vec::new();
@@ -309,7 +425,7 @@ fn reject_assembly(case: &str, change: impl FnOnce(&mut ReleaseAssembly)) {
 #[test]
 fn preflight_rejects_wrong_version_stale_and_mixed_receipts() {
     reject_assembly("receipt version mismatch", |assembly| {
-        assembly.replace_receipt_text(0, "version 0.1.0-beta.1\n", "version 0.1.0-beta.2\n");
+        assembly.replace_receipt_text(0, "version 2026.12.2\n", "version 2026.12.3\n");
     });
     reject_assembly("every receipt from an older revision", |assembly| {
         let older = "cd".repeat(20);
@@ -328,7 +444,7 @@ fn preflight_rejects_missing_extra_and_modified_assets() {
         std::fs::remove_file(assembly.assets.join(Asset::ClientMsi.file_name(&assembly.version))).unwrap();
     });
     reject_assembly("extra package from another release", |assembly| {
-        let name = Asset::ClientDeb.file_name(&version("0.1.0-beta.2"));
+        let name = Asset::ClientDeb.file_name(&version("2026.12.1"));
         std::fs::write(assembly.assets.join(name), b"old build").unwrap();
     });
     reject_assembly("package changed after its builder receipt", |assembly| {
@@ -476,7 +592,7 @@ fn fake_deb(v: &Version, binary: &[u8]) -> Vec<u8> {
 
 #[test]
 fn deb_layout() {
-    let v = version("0.1.0-beta.1");
+    let v = version("2026.12.2");
     let binary = b"\x7fELF synthetic stand-in for the client binary\n".repeat(50);
     let deb = fake_deb(&v, &binary);
     assert_eq!(deb, fake_deb(&v, &binary), "the same input gives the same package");
@@ -535,7 +651,7 @@ fn deb_layout() {
     let control = String::from_utf8(control_tar[1].data.clone()).unwrap();
     let fields: BTreeMap<&str, &str> = control.lines().filter(|l| !l.starts_with(' ')).filter_map(|l| l.split_once(": ")).collect();
     assert_eq!(fields["Package"], "crewcraft");
-    assert_eq!(fields["Version"], "0.1.0~beta.1");
+    assert_eq!(fields["Version"], "2026.12.2");
     assert_eq!(fields["Architecture"], "amd64");
     assert_eq!(fields["Depends"], "libc6 (>= 2.34), libgcc-s1 (>= 4.2)");
     assert_eq!(fields["Recommends"], deb::WINDOW_RECOMMENDS.join(", "));
@@ -566,7 +682,7 @@ fn deb_refuses_a_bad_relation() {
 
 #[test]
 fn appimage_appdir_and_runtime() {
-    let v = version("0.1.0-beta.1");
+    let v = version("2026.12.2");
     let binary = b"\x7fELF synthetic stand-in for the client binary\n".repeat(20);
     let pngs = icon::render_sizes(SVG, &icon::HICOLOR_SIZES).unwrap();
     let top = icon::render_png(SVG, appimage::TOP_ICON_SIZE).unwrap();
@@ -650,7 +766,7 @@ fn plist_entries(text: &str) -> BTreeMap<String, String> {
 
 #[test]
 fn macos_info_plist() {
-    let v = version("0.1.0-beta.1");
+    let v = version("2026.12.2");
     let text = macos::info_plist(&v);
     assert!(text.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist"));
     assert!(text.contains("<plist version=\"1.0\">\n<dict>\n") && text.ends_with("</dict>\n</plist>\n"));
@@ -659,8 +775,8 @@ fn macos_info_plist() {
     assert_eq!(entries["CFBundleName"], "CrewCraft");
     assert_eq!(entries["CFBundleExecutable"], "crewcraft");
     assert_eq!(entries["CFBundlePackageType"], "APPL");
-    assert_eq!(entries["CFBundleShortVersionString"], "0.1.0-beta.1");
-    assert_eq!(entries["CFBundleVersion"], "0.1.201");
+    assert_eq!(entries["CFBundleShortVersionString"], "2026.12.2");
+    assert_eq!(entries["CFBundleVersion"], "26.12.2", "the MSI numbers, which macOS compares as numbers too");
     assert_eq!(entries["CFBundleIconFile"], "crewcraft.icns");
     assert_eq!(entries["LSMinimumSystemVersion"], "11.0");
     assert_eq!(entries["NSHighResolutionCapable"], "true");
@@ -698,7 +814,7 @@ fn macos_icns_holds_every_size() {
 
 #[test]
 fn macos_app_bundle_and_staging() {
-    let v = version("0.1.0-beta.1");
+    let v = version("2026.12.2");
     let binary = b"\xcf\xfa\xed\xfe synthetic stand-in for the universal client".to_vec();
     let app = macos::app_files(&v, &binary, b"icns-bytes", &docs());
     let paths: Vec<&str> = app.iter().map(|f| f.path.as_str()).collect();
@@ -785,11 +901,11 @@ fn depends_come_from_what_the_binary_links() {
 
 #[test]
 fn linux_server_archive() {
-    let v = version("0.1.0-beta.1");
+    let v = version("2026.12.2");
     let binary = b"\x7fELF synthetic server\n".to_vec();
     let files = dist::server_files(SERVER, &binary, &docs(), dist::SERVER_README);
     let prefix = format!("{}/", Asset::ServerTarGz.stem(&v));
-    assert_eq!(prefix, "crewcraft-server-0.1.0-beta.1-linux-x86_64/");
+    assert_eq!(prefix, "crewcraft-server-2026.12.2-linux-x86_64/");
     let tar = archive::tar_gz(&files, &prefix, MTIME).unwrap();
     assert_eq!(tar, archive::tar_gz(&files, &prefix, MTIME).unwrap());
     let entries = read_tar(&gunzip(&tar));
@@ -849,7 +965,7 @@ fn read_zip(data: &[u8]) -> Vec<(String, u32, Vec<u8>)> {
 
 #[test]
 fn windows_server_archive() {
-    let v = version("0.1.0-beta.1");
+    let v = version("2026.12.2");
     let exe = b"MZ synthetic server program".repeat(40);
     let docs: Vec<(String, Vec<u8>)> = docs().into_iter().map(|(name, data)| (format!("{name}.txt"), data)).collect();
     let files = dist::server_files("crewcraft-server.exe", &exe, &docs, dist::SERVER_README);
@@ -860,7 +976,7 @@ fn windows_server_archive() {
     let names: Vec<&str> = entries.iter().map(|e| e.0.as_str()).collect();
     let expected: Vec<String> = ["", "LICENSE-APACHE.txt", "LICENSE-MIT.txt", "NOTICE.txt", "README.txt", "crewcraft-server.exe"]
         .iter()
-        .map(|n| format!("crewcraft-server-0.1.0-beta.1-windows-x86_64/{n}"))
+        .map(|n| format!("crewcraft-server-2026.12.2-windows-x86_64/{n}"))
         .collect();
     assert_eq!(names, expected);
     assert_eq!(entries[0].1, 0o40755);
@@ -896,7 +1012,7 @@ fn find<'a>(rows: &'a [Vec<Value>], key: &str) -> &'a Vec<Value> {
 
 #[test]
 fn msi_tables() {
-    let v = version("0.1.0-beta.1");
+    let v = version("2026.12.2");
     let exe = b"MZ synthetic client program".repeat(100);
     let bytes = fake_msi(&v, &exe);
     assert_eq!(bytes, fake_msi(&v, &exe), "the same input gives the same package");
@@ -913,7 +1029,9 @@ fn msi_tables() {
     let props = properties(&mut package);
     assert_eq!(props["ProductName"], "CrewCraft");
     assert_eq!(props["Manufacturer"], "CrewCraft contributors");
-    assert_eq!(props["ProductVersion"], "0.1.201");
+    assert_eq!(props["ProductVersion"], "26.12.2");
+    // Installed apps shows ProductVersion as the version; the comment names the date version people see in the app.
+    assert_eq!(props["ARPCOMMENTS"], "CrewCraft 2026.12.2");
     // Fixed forever: a different UpgradeCode would install side by side instead of upgrading.
     assert_eq!(props["UpgradeCode"], "{7B22B52D-5053-41BB-A254-FF039F9B37C3}");
     assert_eq!(props["ProductCode"], windows_msi::guid(windows_msi::product_code(&v)));
@@ -994,9 +1112,9 @@ fn msi_tables() {
         assert_eq!(text(&row[0]), "{7B22B52D-5053-41BB-A254-FF039F9B37C3}");
         assert!(secure.contains(&text(&row[6])), "the upgrade property is secure");
     }
-    let older = upgrades.iter().find(|row| row[2].as_str() == Some("0.1.201")).unwrap();
+    let older = upgrades.iter().find(|row| row[2].as_str() == Some("26.12.2")).unwrap();
     assert_eq!((older[1].is_null(), older[4].as_int().unwrap() & (2 | 512)), (true, 0), "removes strictly older versions");
-    let newer = upgrades.iter().find(|row| row[1].as_str() == Some("0.1.201")).unwrap();
+    let newer = upgrades.iter().find(|row| row[1].as_str() == Some("26.12.2")).unwrap();
     assert_eq!((newer[2].is_null(), newer[4].as_int().unwrap() & (2 | 256)), (true, 2), "only detects strictly newer versions");
     let conditions = rows(&mut package, "LaunchCondition");
     assert!(conditions.iter().any(|row| text(&row[0]) == format!("NOT {}", text(&newer[6]))), "a newer version stops the install");
@@ -1027,13 +1145,13 @@ fn msi_tables() {
     assert_eq!(&ico[..4], [0, 0, 1, 0]);
 
     // The next version: new ProductCode and PackageCode, same UpgradeCode and component GUIDs.
-    let next = version("0.1.0-beta.2");
+    let next = version("2026.12.3");
     let mut later = Package::open(Cursor::new(fake_msi(&next, &exe))).unwrap();
     let later_code = later.summary_info().uuid().unwrap();
     let later_props = properties(&mut later);
     assert_ne!(later_props["ProductCode"], props["ProductCode"]);
     assert_eq!(later_props["UpgradeCode"], props["UpgradeCode"]);
-    assert_eq!(later_props["ProductVersion"], "0.1.202");
+    assert_eq!(later_props["ProductVersion"], "26.12.3");
     assert_ne!(later_code, package_code);
     let later_components = rows(&mut later, "Component");
     let later_component = later_components.iter().find(|row| row[5].as_str() == Some("crewcraft.exe")).unwrap();

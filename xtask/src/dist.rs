@@ -16,24 +16,27 @@ use crate::linkage;
 use crate::macos;
 use crate::names::{Asset, CLIENT, SERVER, Target};
 use crate::sums;
-use crate::version::Version;
+use crate::version::{self, VERSION_ENV, Version};
 use crate::windows_msi::{self, MsiInput};
 use crate::{Context, Error, Result};
 
 pub const USAGE: &str = "\
-usage: cargo xtask dist --version <version> --out <dir> [--target linux-x86_64|windows-x86_64|macos-universal]...
-                        [--appimage-runtime <file> | --no-appimage] [--receipt <file>]
+usage: cargo xtask dist --out <dir> [--target linux-x86_64|windows-x86_64|macos-universal]...
+                        [--appimage-runtime <file> | --no-appimage] [--receipt <file>] [--version <YEAR.MONTH.DAY>]
 
 Builds crewcraft and crewcraft-server in release mode for each target and writes the release assets and
-SHA256SUMS.txt into <dir>. Without --target it builds linux-x86_64 and windows-x86_64, or macos-universal on a Mac
-(which is the only place macos-universal builds). The Linux AppImage needs the pinned AppImage runtime, given with
---appimage-runtime or CREWCRAFT_APPIMAGE_RUNTIME; --no-appimage leaves it out. --receipt records a candidate build
-from a clean Git checkout, with a separate receipt path and an empty output directory. See docs/RELEASE.md.";
+SHA256SUMS.txt into <dir>. The version is the America/Chicago date of the checked-out commit, such as
+2026.12.2; --version is optional and must equal it. Without --target it builds linux-x86_64 and windows-x86_64, or
+macos-universal on a Mac (which is the only place macos-universal builds). The Linux AppImage needs the pinned
+AppImage runtime, given with --appimage-runtime or CREWCRAFT_APPIMAGE_RUNTIME; --no-appimage leaves it out.
+--receipt records a candidate build from a clean Git checkout, with a separate receipt path and an empty output
+directory. See docs/RELEASE.md.";
 
 /// The parsed `dist` command line.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Options {
-    pub version: Version,
+    /// `--version`: when given, it must equal the version derived from the commit.
+    pub version: Option<Version>,
     pub out: PathBuf,
     pub targets: Vec<Target>,
     /// Where to write the optional candidate build receipt.
@@ -56,7 +59,15 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
     while let Some(flag) = rest.next() {
         let mut value = || rest.next().ok_or_else(|| Error::new(format!("{flag} needs a value\n\n{USAGE}")));
         match flag.as_str() {
-            "--version" => version = Some(Version::parse(value()?)?),
+            "--version" => {
+                let given = Version::parse(value()?)?;
+                if !given.is_date() {
+                    return Err(Error::new(format!(
+                        "--version {given}: release packages carry a date version (YEAR.MONTH.DAY) derived from the commit\n\n{USAGE}"
+                    )));
+                }
+                version = Some(given);
+            }
             "--out" => out = Some(PathBuf::from(value()?)),
             "--receipt" => receipt = Some(PathBuf::from(value()?)),
             "--appimage-runtime" => appimage_runtime = Some(PathBuf::from(value()?)),
@@ -70,7 +81,6 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
             _ => return Err(Error::new(format!("unknown argument {flag:?}\n\n{USAGE}"))),
         }
     }
-    let version = version.ok_or_else(|| Error::new(format!("--version is required\n\n{USAGE}")))?;
     let out = out.ok_or_else(|| Error::new(format!("--out is required\n\n{USAGE}")))?;
     if targets.is_empty() {
         targets = Target::host_default();
@@ -84,6 +94,43 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
 /// The workspace root (the folder above `xtask/`).
 pub fn workspace_root() -> Result<PathBuf> {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().map(Path::to_path_buf).ok_or_else(|| Error::new("cannot find the workspace root"))
+}
+
+/// The committer time of `rev` (a commit SHA, or `HEAD`), in seconds since 1970.
+pub fn commit_time(root: &Path, rev: &str) -> Result<i64> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["show", "-s", "--format=%ct", rev, "--"])
+        .output()
+        .context(|| "running git to read the commit's date (the version is derived from it)".to_string())?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    if !output.status.success() {
+        return Err(Error::new(format!(
+            "git could not read the date of commit {rev}, which the version is derived from: build in a Git checkout that has it"
+        )));
+    }
+    text.trim().parse().map_err(|_| Error::new(format!("git printed {:?} as the date of commit {rev}", text.trim())))
+}
+
+/// The version of a build of commit `rev`: its America/Chicago date ([`version::from_commit_time`]). A `given`
+/// version must equal it.
+pub fn commit_version(root: &Path, rev: &str, given: Option<&Version>) -> Result<Version> {
+    let derived = commit_time(root, rev).and_then(version::from_commit_time);
+    match (derived, given) {
+        (Ok(derived), None) => Ok(derived),
+        (Ok(derived), Some(given)) if *given == derived => Ok(derived),
+        (Ok(derived), Some(given)) => Err(Error::new(format!(
+            "--version {given} is not this build's version: commit {rev} gives {derived}, its America/Chicago date; leave --version out"
+        ))),
+        (Err(error), Some(given)) => Err(Error::new(format!("--version {given} cannot be checked: {error}"))),
+        (Err(error), None) => Err(error),
+    }
+}
+
+/// The environment variable and value that stamp a build with `version`: the binaries print it for `--version`.
+pub fn version_stamp(version: &Version) -> (&'static str, String) {
+    (VERSION_ENV, version.to_string())
 }
 
 /// The time every archive entry carries: `SOURCE_DATE_EPOCH` when set, otherwise the time of the checked-out commit.
@@ -194,7 +241,7 @@ pub(crate) fn release_rustflags(root: &Path) -> OsString {
 
 /// Builds both binaries for `target` and returns `(client, server)` paths. For macOS it builds each architecture,
 /// checks each build, and joins them with `lipo` into a work folder.
-fn cargo_build(root: &Path, target: Target, epoch: u64) -> Result<(PathBuf, PathBuf)> {
+fn cargo_build(root: &Path, target: Target, epoch: u64, version: &Version) -> Result<(PathBuf, PathBuf)> {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     let triples = target.triples();
     println!("== building {CLIENT} and {SERVER} for {} ({})", target.name(), triples.join(", "));
@@ -203,8 +250,10 @@ fn cargo_build(root: &Path, target: Target, epoch: u64) -> Result<(PathBuf, Path
     for triple in triples {
         command.args(["--target", triple]);
     }
+    let (stamp, stamped) = version_stamp(version);
     let status = command
         .args(["-p", CLIENT, "-p", SERVER])
+        .env(stamp, stamped)
         .env("SOURCE_DATE_EPOCH", epoch.to_string())
         .env("CARGO_PROFILE_RELEASE_STRIP", "symbols")
         .env("CARGO_ENCODED_RUSTFLAGS", release_rustflags(root))
@@ -309,18 +358,25 @@ pub(crate) fn work_dir(root: &Path, name: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
-fn build_target(root: &Path, options: &Options, target: Target, epoch: u64, runtime: Option<&[u8]>, commit: Option<&str>) -> Result<()> {
+fn build_target(
+    root: &Path,
+    options: &Options,
+    version: &Version,
+    target: Target,
+    epoch: u64,
+    runtime: Option<&[u8]>,
+    commit: Option<&str>,
+) -> Result<()> {
     if let Some(commit) = commit {
         ensure_build_head(root, commit)?;
     }
-    let (client_path, server_path) = cargo_build(root, target, epoch)?;
+    let (client_path, server_path) = cargo_build(root, target, epoch, version)?;
     if let Some(commit) = commit {
         ensure_build_head(root, commit)?;
     }
     let client = read(&client_path)?;
     let server = read(&server_path)?;
     let svg = read(&root.join("assets/icon/crewcraft.svg"))?;
-    let version = &options.version;
     let mut depends = Vec::new();
     if target == Target::LinuxX86_64 {
         let links = linkage::elf_links(&client)?;
@@ -404,21 +460,18 @@ fn build_target(root: &Path, options: &Options, target: Target, epoch: u64, runt
 /// Runs `dist`, then writes `SHA256SUMS.txt` and the candidate receipt if requested.
 pub fn run(options: &Options) -> Result<()> {
     let root = workspace_root()?;
-    // xtask shares the workspace version, which is what the binaries print for --version.
-    let built = env!("CARGO_PKG_VERSION");
-    if built != options.version.to_string() {
-        let message = format!("the binaries report version {built}, not {}; set workspace.package.version before a release", options.version);
-        if options.receipt.is_some() {
-            return Err(Error::new(message));
-        }
-        println!("warning: {message}");
-    }
+    // The version comes from the commit, and the binaries are stamped with it (they print 0.0.0 when unstamped).
+    let version = commit_version(&root, "HEAD", options.version.as_ref())?;
+    println!("== version {version} (MSI {}), the America/Chicago date of the commit", version.msi_product_version());
     let linux = options.targets.contains(&Target::LinuxX86_64);
     let candidate = if let Some(receipt) = &options.receipt {
         if linux && !options.appimage {
             return Err(Error::new("--receipt requires an AppImage for Linux targets"));
         }
-        Some((receipt, clean_head(&root)?))
+        let commit = clean_head(&root)?;
+        // The version came from HEAD above; it must still be this commit's.
+        commit_version(&root, &commit, Some(&version))?;
+        Some((receipt, commit))
     } else {
         None
     };
@@ -433,12 +486,12 @@ pub fn run(options: &Options) -> Result<()> {
     }
     for &target in &options.targets {
         let commit = candidate.as_ref().map(|(_, commit)| commit.as_str());
-        build_target(&root, options, target, epoch, runtime.as_deref(), commit)?;
+        build_target(&root, options, &version, target, epoch, runtime.as_deref(), commit)?;
     }
     let text = sums::write_sums(&options.out)?;
     if let Some((receipt, commit)) = candidate {
         ensure_build_head(&root, &commit)?;
-        sums::write_build_receipt(receipt, &commit, &options.version, &text)?;
+        sums::write_build_receipt(receipt, &commit, &version, &text)?;
     }
     println!("== {} in {}\n{text}", sums::SUMS_FILE, options.out.display());
     Ok(())

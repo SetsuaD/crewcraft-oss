@@ -94,7 +94,8 @@ under `tasks/`.
 
 **Phones:** Android and iOS builds open the app with a phone layout. They are early and not yet in any store.
 
-Installers come with the first beta (`0.1.0-beta.1`, due 2026-12-31; see ROADMAP.md). Until then, build from source.
+Installers come with the first public beta (version `2026.12.N`, due 2026-12-31; see ROADMAP.md). Until then, build
+from source.
 
 ## Quick start
 
@@ -195,9 +196,11 @@ a parity sweep and 1.0.
 
 ## Downloads
 
-None yet. The first beta, `0.1.0-beta.1` (due 2026-12-31, [ROADMAP.md](ROADMAP.md)), will be published on this
-repository's Releases page: the desktop app for Windows (MSI), Linux (AppImage and deb) and macOS (DMG), and the server
-for each, with a `SHA256SUMS.txt`. The packages are built with `cargo xtask dist`; how, and what each one holds, is in
+None yet. The first public beta, version `2026.12.N` (due 2026-12-31, [ROADMAP.md](ROADMAP.md)), will be published on
+this repository's Releases page: the desktop app for Windows (MSI), Linux (AppImage and deb) and macOS (DMG), and the
+server for each, with a `SHA256SUMS.txt`. Every release is versioned by the date of its commit, `YEAR.MONTH.DAY` (such
+as `2026.12.2`), so the version shows how current an installed app is; `crewcraft --version` and
+`crewcraft-server --version` print it. The packages are built with `cargo xtask dist`; how, and what each one holds, is in
 [docs/RELEASE.md](docs/RELEASE.md). The beta builds are not code-signed: Windows warns before running them, and macOS
 needs the app opened from the context menu the first time. `docs/ACCEPTANCE.md` lists what each release must pass first.
 

@@ -162,7 +162,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
 
 fn version() {
     let (major, minor) = crewcraft_server_core::PROTOCOL_VERSION;
-    println!("crewcraft-server {} (protocol {major}.{minor})", env!("CARGO_PKG_VERSION"));
+    println!("crewcraft-server {} (protocol {major}.{minor})", option_env!("CREWCRAFT_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")));
 }
 
 fn init_lab(state: &Path) -> io::Result<()> {

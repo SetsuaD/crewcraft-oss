@@ -41,5 +41,5 @@ pub fn keyboard_change(shown: bool, wanted: bool) -> Option<bool> {
 /// The line the app writes to the log when it starts, as `crewcraft --version` prints it on the desktop.
 pub fn version_line() -> String {
     let (major, minor) = crewcraft_client_core::PROTOCOL_VERSION;
-    format!("crewcraft {} (protocol {major}.{minor}) on Android", env!("CARGO_PKG_VERSION"))
+    format!("crewcraft {} (protocol {major}.{minor}) on Android", option_env!("CREWCRAFT_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")))
 }
