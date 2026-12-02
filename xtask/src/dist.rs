@@ -239,6 +239,45 @@ pub(crate) fn release_rustflags(root: &Path) -> OsString {
     encoded
 }
 
+/// Refuses a release build that could compile in curve25519-dalek's AVX-512 backend (RUSTSEC-2026-0620, accepted in
+/// deny.toml only because that backend never reaches our binaries). `rustc_vv` is the output of `rustc -vV`;
+/// `rustflags` holds the flags the build will use, separated by spaces or by `\u{1f}` as in `CARGO_ENCODED_RUSTFLAGS`.
+/// Release builds use a stable rustc and none of the flags that select that backend.
+pub fn check_release_toolchain(rustc_vv: &str, rustflags: &str) -> Result<()> {
+    let release = rustc_vv.lines().find_map(|line| line.strip_prefix("release: ")).map(str::trim);
+    let Some(release) = release else {
+        return Err(Error::new("could not read the rustc release from `rustc -vV`"));
+    };
+    if release.contains('-') {
+        return Err(Error::new(format!(
+            "release builds need a stable rustc, not {release}: the nightly and beta compilers can compile in \
+             curve25519-dalek 4.1's AVX-512 backend (RUSTSEC-2026-0620, see deny.toml)"
+        )));
+    }
+    for flag in rustflags.split(['\u{1f}', ' ']).filter(|flag| !flag.is_empty()) {
+        let lower = flag.to_ascii_lowercase();
+        if lower.contains("target-cpu=native") || lower.contains("avx512") || lower.contains("curve25519_dalek_backend") {
+            return Err(Error::new(format!(
+                "release builds may not use the rustc flag {flag}: it can select curve25519-dalek's AVX-512 backend \
+                 (RUSTSEC-2026-0620, see deny.toml)"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Runs `rustc -vV` (or `$RUSTC -vV`) in `root`, so a toolchain override for the checkout applies, and checks it
+/// with [`check_release_toolchain`] against the flags the release build will use.
+fn require_release_toolchain(root: &Path) -> Result<()> {
+    let rustc = env::var_os("RUSTC").unwrap_or_else(|| OsString::from("rustc"));
+    let output = Command::new(&rustc).current_dir(root).arg("-vV").output().context(|| "running rustc -vV".to_string())?;
+    if !output.status.success() {
+        return Err(Error::new(format!("rustc -vV failed ({})", output.status)));
+    }
+    let flags = release_rustflags(root);
+    check_release_toolchain(&String::from_utf8_lossy(&output.stdout), &flags.to_string_lossy())
+}
+
 /// Builds both binaries for `target` and returns `(client, server)` paths. For macOS it builds each architecture,
 /// checks each build, and joins them with `lipo` into a work folder.
 fn cargo_build(root: &Path, target: Target, epoch: u64, version: &Version) -> Result<(PathBuf, PathBuf)> {
@@ -463,6 +502,7 @@ pub fn run(options: &Options) -> Result<()> {
     // The version comes from the commit, and the binaries are stamped with it (they print 0.0.0 when unstamped).
     let version = commit_version(&root, "HEAD", options.version.as_ref())?;
     println!("== version {version} (MSI {}), the America/Chicago date of the commit", version.msi_product_version());
+    require_release_toolchain(&root)?;
     let linux = options.targets.contains(&Target::LinuxX86_64);
     let candidate = if let Some(receipt) = &options.receipt {
         if linux && !options.appimage {
