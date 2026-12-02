@@ -109,7 +109,8 @@ the commands open the data folder themselves, as before. Run them as any other a
 On Windows the server has no control socket yet: stop the service, run the commands, and start it again. Otherwise they
 say the folder is in use. The same message on Linux or macOS means the server could not open its control socket (it
 says why when it starts; a data folder path longer than about 100 characters is too long for one) or another command
-is running.
+is running. `first-run` warns when the folder's path is too long for the socket (the limit is 103 bytes for the whole
+socket path on macOS, 107 on Linux); choose a shorter folder, such as `/var/lib/crewcraft`, before the server goes live.
 
 ## 5. Check that it is dark
 

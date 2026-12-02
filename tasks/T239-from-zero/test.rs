@@ -41,7 +41,9 @@ mod from_zero {
     impl Scratch {
         fn new() -> Self {
             let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-            let path = std::env::temp_dir().join(format!("crewcraft-t239-{}-{now}", std::process::id()));
+            // Short: `<data>/control.sock` must fit a Unix socket path (103 bytes on macOS, whose temporary directory
+            // is already about 50).
+            let path = std::env::temp_dir().join(format!("cc239-{}-{}", std::process::id(), now % 1_000_000_000));
             fs::create_dir_all(&path).unwrap();
             Self(path)
         }
@@ -190,6 +192,8 @@ mod from_zero {
             path(&invitation_file),
         ]);
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        // The data directory leaves room for the control socket, so first-run has nothing to warn about.
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("control socket"), "{}", String::from_utf8_lossy(&out.stderr));
         let text = fs::read_to_string(&invitation_file).unwrap();
         let link = text.lines().find(|line| line.starts_with("crewcraft://")).unwrap().to_owned();
         assert_eq!(InvitationLink::parse(&link).unwrap().server(), format!("localhost:{port}"));
@@ -263,5 +267,19 @@ mod from_zero {
 
         drop(app);
         serving.stop();
+    }
+
+    /// A data directory whose path leaves no room for the control socket still installs, and first-run says so at
+    /// once instead of leaving it to `serve`.
+    #[test]
+    fn first_run_warns_when_the_data_directory_is_too_long_for_the_control_socket() {
+        let scratch = Scratch::new();
+        let data = scratch.0.join("d".repeat(120));
+        let invitation_file = scratch.0.join("admin-invitation.txt");
+        let out = server(&["first-run", path(&data), "--name", "localhost", "--admin", ADMIN, "--invitation-file", path(&invitation_file)]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("warning: the control socket") && stderr.contains("shorter"), "{stderr}");
+        assert!(fs::read_to_string(&invitation_file).unwrap().contains("crewcraft://"));
     }
 }
