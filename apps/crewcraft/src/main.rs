@@ -24,6 +24,8 @@ use crewcraft_proto::signin::{MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES};
 use zeroize::Zeroizing;
 
 const MAX_ROOT_DER: u64 = 16 * 1024;
+/// Entries the lab command accepts at the confirmation prompt before it gives up.
+const CONFIRM_ATTEMPTS: u32 = 3;
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -67,8 +69,9 @@ fn run(args: &[OsString]) -> io::Result<()> {
             drop(code);
             let key = LabDeviceKey::generate().map_err(lab_error)?;
             let password = read_secret("New lab password: ", MAX_PASSWORD_BYTES)?;
-            let device =
-                key.enroll(&endpoint, &invitation, Duration::from_secs(120), "Loopback lab device", &password, confirm_setup).map_err(lab_error)?;
+            let device = key
+                .enroll(&endpoint, &invitation, Duration::from_secs(120), "Loopback lab device", &password, confirm_setup)
+                .map_err(|error| io::Error::other(error.to_string()))?;
             drop(password);
             println!("Enrollment complete. Use a newer authenticator code for the first sign-in.");
             println!("Keep this client open to retain its lab device key across server restarts.");
@@ -193,11 +196,22 @@ fn confirm_setup(setup: TotpSetup<'_>, deadline: Instant) -> Option<FirstTotpCod
         writeln!(display, "{key}").ok()?;
         display.flush().ok()?;
     }
-    let code = read_secret("Authenticator confirmation code: ", 6).ok()?;
-    if Instant::now() >= deadline {
-        return None;
+    // A mistyped entry is asked again here, before anything is sent; the server sees one code.
+    // Ctrl+C or a closed terminal still cancels at once.
+    for attempt in 1..=CONFIRM_ATTEMPTS {
+        let typed = Zeroizing::new(terminal_password("Authenticator confirmation code: ").ok()?);
+        if Instant::now() >= deadline {
+            return None;
+        }
+        if let Some(code) = FirstTotpCode::parse(typed.trim().to_owned()) {
+            return Some(code);
+        }
+        if attempt < CONFIRM_ATTEMPTS {
+            eprintln!("Enter the 6-digit code your authenticator shows now.");
+        }
     }
-    FirstTotpCode::parse(code.to_string())
+    eprintln!("That was not a 6-digit code.");
+    None
 }
 
 fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> {

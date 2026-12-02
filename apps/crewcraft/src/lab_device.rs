@@ -3,6 +3,7 @@
 //! The identity survives a lab server restart while the client stays open and the server
 //! retains its address and trust. Ending the client process loses the device key.
 
+use std::fmt;
 use std::io::BufRead;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -24,6 +25,32 @@ pub enum LabDeviceError {
     Bootstrap(BootstrapTransportError),
     Enrollment(EnrollmentError),
     KeyMismatch,
+}
+
+/// What the lab command tells the person when enrollment fails: what happened and what to do next,
+/// never a type name. A used or expired invitation makes the server end the setup without a reply
+/// (it does not confirm that an invitation exists), so that case reads "may have expired or already
+/// been used" rather than naming one cause.
+impl fmt::Display for LabDeviceError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(match self {
+            LabDeviceError::Generate => "This device's key could not be created.",
+            LabDeviceError::Bootstrap(BootstrapTransportError::ConfirmationWindow) | LabDeviceError::Enrollment(EnrollmentError::PromptCancelled) => {
+                "Enrollment was cancelled or took too long. Run the command again, and ask for a new invitation if this one has expired."
+            }
+            LabDeviceError::Bootstrap(_) => "The server could not be reached, or it did not prove it is the server in the invitation.",
+            LabDeviceError::Enrollment(EnrollmentError::Setup(_) | EnrollmentError::SetupRefused(_)) => {
+                "The server did not accept this invitation. It may have expired or already been used: ask your administrator for a new one."
+            }
+            LabDeviceError::Enrollment(EnrollmentError::ConfirmRefused(_)) => {
+                "The server refused that authenticator code. Start again with the invitation."
+            }
+            LabDeviceError::Enrollment(EnrollmentError::ConfirmationUnknown(_)) => {
+                "The connection dropped while the server confirmed the code. Ask your administrator whether this device was enrolled."
+            }
+            LabDeviceError::Enrollment(_) | LabDeviceError::KeyMismatch => "Enrollment failed. Ask your administrator for a new invitation.",
+        })
+    }
 }
 
 /// One fresh lab-only device key and its signed enrollment request.
