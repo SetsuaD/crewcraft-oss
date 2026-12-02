@@ -3,7 +3,9 @@
 // The helpers here are test code too, but clippy's `allow-unwrap-in-tests` only covers `#[test]` bodies.
 #![allow(clippy::unwrap_used)]
 
-use crewcraft_pki::{Authority, Claims, DEVICE_LIFETIME_SECS, PkiError, Status, csr_key_id, key_id_of_certificate, serial_of_certificate};
+use crewcraft_pki::{
+    Authority, CLOCK_SKEW_SECS, Claims, DEVICE_LIFETIME_SECS, PkiError, Status, csr_key_id, key_id_of_certificate, serial_of_certificate,
+};
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose, PKCS_ECDSA_P384_SHA384, PKCS_ED25519,
     PublicKeyData,
@@ -58,14 +60,34 @@ fn the_server_ignores_everything_in_the_request_except_the_key() {
 }
 
 #[test]
-fn a_device_certificate_lives_exactly_ninety_days() {
+fn a_device_certificate_lives_exactly_ninety_days_after_issue_and_starts_five_minutes_before() {
     let mut ca = authority();
     let issued = ca.issue_device(&plain_csr(&KeyPair::generate().unwrap()), &ALICE, NOW_MS).unwrap();
     let (_, cert) = parse_x509_certificate(&issued.certificate).unwrap();
-    assert_eq!(cert.validity().not_before.timestamp(), 1_800_000_000);
-    assert_eq!(cert.validity().not_after.timestamp() - cert.validity().not_before.timestamp(), DEVICE_LIFETIME_SECS);
+    // It starts five minutes before the moment of issue (clock skew) and ends 90 days after that moment.
+    assert_eq!(CLOCK_SKEW_SECS, 300);
+    assert_eq!(cert.validity().not_before.timestamp(), 1_800_000_000 - 300);
+    assert_eq!(cert.validity().not_after.timestamp(), 1_800_000_000 + DEVICE_LIFETIME_SECS);
     assert_eq!(DEVICE_LIFETIME_SECS, 7_776_000);
-    assert_eq!((issued.not_before, issued.not_after), (1_800_000_000, 1_800_000_000 + DEVICE_LIFETIME_SECS));
+    assert_eq!((issued.not_before, issued.not_after), (1_800_000_000 - 300, 1_800_000_000 + DEVICE_LIFETIME_SECS));
+}
+
+#[test]
+fn every_certificate_starts_five_minutes_before_it_is_issued_and_keeps_its_full_life() {
+    let root = Authority::create_root("Test Root", NOW_MS).unwrap();
+    let issuing = root.create_issuing("Test Issuing", NOW_MS).unwrap();
+    let server = issuing.server_certificate("server.example.org", NOW_MS).unwrap();
+    let link = issuing.client_certificate("link.example.org", NOW_MS, crewcraft_pki::LINK_LIFETIME_SECS).unwrap();
+    for (der, lifetime) in [
+        (root.certificate(), crewcraft_pki::ROOT_LIFETIME_SECS),
+        (issuing.certificate(), crewcraft_pki::ISSUING_LIFETIME_SECS),
+        (server.chain[0].as_slice(), crewcraft_pki::SERVER_LIFETIME_SECS),
+        (link.chain[0].as_slice(), crewcraft_pki::LINK_LIFETIME_SECS),
+    ] {
+        let (_, cert) = parse_x509_certificate(der).unwrap();
+        assert_eq!(cert.validity().not_before.timestamp(), 1_800_000_000 - 300);
+        assert_eq!(cert.validity().not_after.timestamp(), 1_800_000_000 + lifetime);
+    }
 }
 
 #[test]
