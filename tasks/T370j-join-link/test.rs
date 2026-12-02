@@ -94,7 +94,7 @@ fn bad_parts_cannot_build_a_link() {
     assert!(JoinLink::new("", 443, GATE, &code()).is_err());
     assert!(JoinLink::new("meet example.org", 443, GATE, &code()).is_err());
     assert!(JoinLink::new("meet.example.org/evil", 443, GATE, &code()).is_err());
-    assert!(JoinLink::new("user@meet.example.org", 443, GATE, &code()).is_err());
+    assert!(JoinLink::new("user@example.org", 443, GATE, &code()).is_err());
     assert!(JoinLink::new(HOST, 0, GATE, &code()).is_err());
     assert!(JoinLink::new(HOST, 443, &GATE[1..], &code()).is_err());
     assert!(JoinLink::new(HOST, 443, &GATE.replace('-', "+"), &code()).is_err());
