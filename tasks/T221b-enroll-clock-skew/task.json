@@ -1,0 +1,17 @@
+{
+  "id": "T221b-enroll-clock-skew",
+  "title": "Enrollment works when the device clock is a little behind the server",
+  "crate": "crewcraft",
+  "files": [
+    "crates/pki/src/lib.rs",
+    "crates/pki/tests/pki.rs",
+    "docs/SECURITY-DESIGN.md"
+  ],
+  "test_path": "apps/crewcraft/tests/t221b_enroll_clock_skew.rs",
+  "test_cmd": "cargo test -p crewcraft --test t221b_enroll_clock_skew",
+  "depends_on": [
+    "T221-enroll-client"
+  ],
+  "spec": "The server's certificate authority starts every certificate it issues (root, issuing authority, server and media link certificates, device certificates) CLOCK_SKEW_SECS = 300 seconds before the moment of issue; notAfter stays the moment of issue plus the certificate's lifetime. A device whose clock is 30 seconds (or up to a little under 5 minutes) behind a freshly installed server accepts the server's TLS certificate and completes enrollment. The client's checks are unchanged: a device certificate, server certificate or issuing authority that starts further in the device's future (issued 10 minutes ahead, so starting 5 minutes ahead) is still refused.",
+  "status": "done"
+}

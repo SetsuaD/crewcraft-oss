@@ -110,6 +110,17 @@ The server forces the subject from its own records; anything the client puts in 
 Default lifetime 90 days with automatic renewal from the device; revocation is immediate on the server (a revoked
 serial fails the handshake) and published as a CRL for any reverse proxy in front.
 
+**Clock skew (task T221b).** Every certificate the server's authority issues (`crewcraft-pki`: the root, the issuing
+CA, the server certificate, the media link certificates and device certificates) starts 5 minutes before the moment
+of issue (`CLOCK_SKEW_SECS`, the margin public CAs commonly use); its end is still the moment of issue plus its
+lifetime. Without it a device whose clock was even a second behind the server rejected the device certificate it had
+just been issued (and, on a freshly installed server, the issuing CA and the server certificate) as not yet valid.
+The margin is applied once, at issue, rather than as a tolerance in each client's checks: the device's own checks and
+WebPKI stay strict and unchanged, every certificate a device checks during enrollment is covered, and a certificate
+that starts more than 5 minutes in the device's future is still refused. Backdating does not extend what matters if
+a certificate is copied: its end does not move and revocation is unchanged. A device clock more than 5 minutes behind,
+or one so far ahead that it is past a certificate's end, still fails.
+
 ## 3. Dark enrollment
 
 The problem: a new device has no certificate yet, but the server answers only mutual TLS.

@@ -11,6 +11,10 @@
 //! hardware key store supports). Every other request field (subject, alternative names, key usage, extended key usage,
 //! the CA flag) is ignored: the subject, the client-authentication-only usage and the 90-day life come from the server.
 //!
+//! Clock skew. Every certificate this crate makes starts `CLOCK_SKEW_SECS` before the moment it is issued, so a client
+//! whose clock is a little behind the server's still accepts it; it still ends its full lifetime after that moment
+//! (docs/SECURITY-DESIGN.md section 2).
+//!
 //! The caller handles encrypted issuing-key custody. This crate can reload the original issuing authority and its
 //! pinned root certificate. The issuance and revocation ledger lives in memory. The server must check its durable
 //! device registry for existing devices and revocations.
@@ -31,8 +35,13 @@ mod issuing_state;
 pub use issuing_state::IssuingLoadError;
 use x509_parser::prelude::{FromDer, X509CertificationRequest};
 
-/// A device certificate's life: 90 days exactly (docs/SECURITY-DESIGN.md section 2). Renewal issues a new one.
+/// A device certificate's life after it is issued: 90 days exactly (docs/SECURITY-DESIGN.md section 2). Renewal issues
+/// a new one.
 pub const DEVICE_LIFETIME_SECS: i64 = 90 * 86_400;
+/// How far before the moment of issue every certificate this crate makes starts (its `notBefore`): 5 minutes, so a
+/// client whose clock is up to that much behind the server's accepts a certificate issued a moment ago. Its end
+/// (`notAfter`) is still the moment of issue plus the lifetime (docs/SECURITY-DESIGN.md section 2).
+pub const CLOCK_SKEW_SECS: i64 = 5 * 60;
 /// The server certificate's life.
 pub const SERVER_LIFETIME_SECS: i64 = 365 * 86_400;
 /// The life of the media control link's certificates (task T360b5): short, so a copied key stops working soon;
@@ -91,7 +100,9 @@ pub struct Issued {
     pub serial: Vec<u8>,
     /// SHA-256 of the certificate's SubjectPublicKeyInfo: stable across renewals while the device keeps its key.
     pub key_id: [u8; 32],
+    /// The certificate's start, Unix seconds: `CLOCK_SKEW_SECS` before it was issued.
     pub not_before: i64,
+    /// The certificate's end, Unix seconds: `DEVICE_LIFETIME_SECS` after it was issued.
     pub not_after: i64,
 }
 
@@ -158,6 +169,14 @@ fn at(unix_secs: i64) -> Result<OffsetDateTime, PkiError> {
     OffsetDateTime::from_unix_timestamp(unix_secs).map_err(|_| PkiError::Time)
 }
 
+/// The validity of a certificate issued at `from` (Unix seconds) for `lifetime` seconds: from `CLOCK_SKEW_SECS` before
+/// `from` until `from + lifetime`.
+fn validity(from: i64, lifetime: i64) -> Result<(i64, i64), PkiError> {
+    let start = from.checked_sub(CLOCK_SKEW_SECS).ok_or(PkiError::Time)?;
+    let end = from.checked_add(lifetime).ok_or(PkiError::Time)?;
+    Ok((start, end))
+}
+
 fn name(entries: &[(DnType, String)]) -> DistinguishedName {
     // `DistinguishedName::new()` is empty: rcgen's own default subject is never used.
     let mut dn = DistinguishedName::new();
@@ -208,8 +227,9 @@ fn ca_params(common_name: &str, path_len: u8, from: i64, lifetime: i64) -> Resul
     params.distinguished_name = name(&[(DnType::CommonName, common_name.to_string())]);
     params.is_ca = IsCa::Ca(BasicConstraints::Constrained(path_len));
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-    params.not_before = at(from)?;
-    params.not_after = at(from.checked_add(lifetime).ok_or(PkiError::Time)?)?;
+    let (start, end) = validity(from, lifetime)?;
+    params.not_before = at(start)?;
+    params.not_after = at(end)?;
     params.serial_number = Some(SerialNumber::from_slice(&random_serial()?));
     Ok(params)
 }
@@ -270,8 +290,9 @@ impl Authority {
         params.is_ca = IsCa::ExplicitNoCa;
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![usage];
-        params.not_before = at(from)?;
-        params.not_after = at(from.checked_add(lifetime_secs).ok_or(PkiError::Time)?)?;
+        let (start, end) = validity(from, lifetime_secs)?;
+        params.not_before = at(start)?;
+        params.not_after = at(end)?;
         params.serial_number = Some(SerialNumber::from_slice(&random_serial()?));
         let key = KeyPair::generate().map_err(PkiError::Build)?;
         let certificate = params.signed_by(&key, &self.issuer).map_err(PkiError::Build)?;
@@ -290,8 +311,7 @@ impl Authority {
         if request.public_key.algorithm() != &PKCS_ECDSA_P256_SHA256 {
             return Err(PkiError::NotP256);
         }
-        let from = secs(now_ms)?;
-        let until = from.checked_add(DEVICE_LIFETIME_SECS).ok_or(PkiError::Time)?;
+        let (from, until) = validity(secs(now_ms)?, DEVICE_LIFETIME_SECS)?;
         // Fresh parameters from the claims. Nothing from `request.params` is used, only `request.public_key`.
         let mut params = CertificateParams::new(Vec::<String>::new()).map_err(PkiError::Build)?;
         params.distinguished_name =
