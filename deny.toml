@@ -35,6 +35,13 @@ ignore = [
   # in storytold/craft-contrib) requires chrono for calendar dates. We use it with default features off, for date
   # arithmetic only. Drop this line when that standard moves to another crate, and move with it.
   { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; the Craft time standard requires it; date arithmetic only" },
+  # The one accepted vulnerability notice. curve25519-dalek's AVX-512 backend could miscompute a scalar
+  # multiplication (fixed in 5.1.0, which x25519-dalek already uses here). curve25519-dalek 4.1.3 has no fixed 4.x
+  # release and stays in the tree through ed25519-dalek 2 and crates/sframe. In 4.0-4.1.3 that backend only exists
+  # in nightly builds; CrewCraft builds and ships with stable Rust only, so 4.1.3's code path is never compiled in.
+  # Drop this line when ed25519-dalek 3 and sframe move to curve25519-dalek 5.1 (the RustCrypto upgrade after the
+  # first beta). Never build release binaries with nightly while it is here.
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3: AVX-512 backend is nightly-only; we build with stable" },
 ]
 
 [bans]
