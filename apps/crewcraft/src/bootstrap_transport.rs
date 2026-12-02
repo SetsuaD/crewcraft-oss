@@ -30,8 +30,14 @@ pub const MAX_CONFIRMATION_WINDOW: Duration = Duration::from_secs(120);
 pub const MAX_EXTERNAL_CONFIRMATION_WINDOW: Duration = Duration::from_secs(330);
 /// How long the person has in the browser during an enrollment through the provider.
 pub const EXTERNAL_BROWSER_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long the bootstrap certificate is good for at the server, once the clock margin is allowed for.
 const CERT_LIFETIME: time::Duration = time::Duration::minutes(3);
-const CLOCK_SKEW: time::Duration = time::Duration::seconds(30);
+/// The margin for a server clock that differs from this device's, on both sides (task T221c): the certificate starts
+/// this much before the moment it is made, so a device clock up to 5 minutes ahead of the server's is accepted, and ends
+/// this much after `CERT_LIFETIME`, so one up to 5 minutes behind is accepted too. The same 5 minutes as the server's
+/// certificates (`crewcraft_pki::CLOCK_SKEW_SECS`, which this crate does not depend on; the T221c test checks they
+/// match). The server admits the certificate only while its validity covers the server's clock (`crewcraft-admission`).
+const CLOCK_SKEW: time::Duration = time::Duration::minutes(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BootstrapTransportError {
@@ -185,7 +191,7 @@ fn bootstrap_identity(code: &EnrollmentCode) -> Result<Arc<dyn ResolvesClientCer
     params.distinguished_name = DistinguishedName::new();
     params.distinguished_name.push(DnType::CommonName, "CrewCraft Bootstrap");
     params.not_before = now.checked_sub(CLOCK_SKEW).ok_or(BootstrapTransportError::Identity)?;
-    params.not_after = now.checked_add(CERT_LIFETIME).ok_or(BootstrapTransportError::Identity)?;
+    params.not_after = now.checked_add(CLOCK_SKEW + CERT_LIFETIME).ok_or(BootstrapTransportError::Identity)?;
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     let cert = params.self_signed(&certificate_key).map_err(|_| BootstrapTransportError::Identity)?;
     let key = CertifiedKey::new(vec![cert.der().clone()], signing_key);

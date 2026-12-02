@@ -141,7 +141,7 @@ fn derives_the_admitted_identity_and_enrolls_using_the_original_root() {
         let (rest, bootstrap_cert) = X509Certificate::from_der(peer.certificate()).unwrap();
         assert!(rest.is_empty());
         let validity = bootstrap_cert.validity();
-        assert_eq!(validity.not_after.timestamp() - validity.not_before.timestamp(), 210);
+        assert_eq!(validity.not_after.timestamp() - validity.not_before.timestamp(), 300 + 180 + 300);
         assert!(bootstrap_cert.verify_signature(None).is_ok());
         let (id, request) = read_request(&mut peer.stream);
         assert_eq!(id, 1);
