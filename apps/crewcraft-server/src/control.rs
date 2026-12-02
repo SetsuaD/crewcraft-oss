@@ -296,10 +296,22 @@ impl Deadlined {
     }
 }
 
+/// The result of setting the next read's or write's timeout. macOS refuses `setsockopt` with `EINVAL` once a socket
+/// is shut down both ways, which is exactly the state after the peer has sent its last reply and closed: that reply is
+/// still buffered and must be read. A socket in that state cannot block (a read returns the buffered bytes, then end
+/// of file; a write fails at once), so the read or write goes ahead without a new timeout. Linux accepts the call, so
+/// there this never happens. The standard library's own refusal of a zero timeout carries no OS error and is kept.
+fn timeout_set(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput && error.raw_os_error().is_some() => Ok(()),
+        other => other,
+    }
+}
+
 impl Read for Deadlined {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let left = self.remaining()?;
-        self.stream.set_read_timeout(Some(left))?;
+        timeout_set(self.stream.set_read_timeout(Some(left)))?;
         self.stream.read(buf)
     }
 }
@@ -307,7 +319,7 @@ impl Read for Deadlined {
 impl Write for Deadlined {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let left = self.remaining()?;
-        self.stream.set_write_timeout(Some(left))?;
+        timeout_set(self.stream.set_write_timeout(Some(left)))?;
         self.stream.write(buf)
     }
 
@@ -381,4 +393,38 @@ fn read_message(input: &mut impl Read) -> io::Result<Vec<String>> {
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::os::unix::net::UnixStream;
+    use std::time::{Duration, Instant};
+
+    use super::{Deadlined, read_message, write_message};
+
+    fn deadlined(stream: UnixStream) -> Deadlined {
+        Deadlined { stream, deadline: Instant::now() + Duration::from_secs(5) }
+    }
+
+    /// The server sends its last reply and closes at once; the reply must still be read (macOS refused it: T238).
+    #[test]
+    fn a_reply_sent_before_the_peer_closed_is_read() {
+        let (mut server, client) = UnixStream::pair().unwrap();
+        write_message(&mut server, &["ok", "slug"]).unwrap();
+        drop(server);
+        let mut client = deadlined(client);
+        assert_eq!(read_message(&mut client).unwrap(), ["ok", "slug"]);
+        assert_eq!(read_message(&mut client).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    /// Writing to a peer that has gone fails at once rather than waiting out the deadline.
+    #[test]
+    fn writing_to_a_closed_peer_fails() {
+        let (server, client) = UnixStream::pair().unwrap();
+        drop(server);
+        let started = Instant::now();
+        assert!(write_message(&mut deadlined(client), &["shown"]).is_err());
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
 }
