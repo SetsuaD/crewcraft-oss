@@ -26,7 +26,7 @@ use crewcraft_proto::request::{
     FEATURE_THREADS,
 };
 #[cfg(unix)]
-use crewcraft_server::control::{ControlClient, ControlSocket};
+use crewcraft_server::control::{self, ControlClient, ControlSocket};
 use crewcraft_server::guest_lab;
 use crewcraft_server::identity_config;
 use crewcraft_server::lab_admin::{self, DisplayFailed, IssuedCode, ProtectedDisplay};
@@ -289,7 +289,31 @@ fn first_run(data: &Path, flags: &[OsString]) -> io::Result<()> {
     if let Some(path) = invitation_file {
         println!("Invitation for {admin} written to {} (readable by its owner only)", path.display());
     }
+    #[cfg(unix)]
+    warn_if_control_socket_too_long(data);
     Ok(())
+}
+
+/// The longest path a Unix socket can be bound at: `sockaddr_un.sun_path` holds 108 bytes on Linux and 104 on macOS
+/// and the BSDs, the closing NUL included.
+#[cfg(unix)]
+const SOCKET_PATH_LIMIT: usize = if cfg!(any(target_os = "linux", target_os = "android")) { 107 } else { 103 };
+
+/// Say at first-run, not only when `serve` starts, that the data directory's path leaves no room for the control
+/// socket (T238). The server works without it; `invite`, `room` and `add-member` then need the server stopped.
+/// Measured on the absolute path, as a service manager usually passes one.
+#[cfg(unix)]
+fn warn_if_control_socket_too_long(data: &Path) {
+    let socket = std::path::absolute(data).unwrap_or_else(|_| data.to_path_buf()).join(control::SOCKET_FILE);
+    let length = socket.as_os_str().len();
+    if length > SOCKET_PATH_LIMIT {
+        eprintln!(
+            "crewcraft-server: warning: the control socket {} would be {length} bytes, over this system's limit of \
+             {SOCKET_PATH_LIMIT}; the server runs, but invite, room and add-member will need it stopped. Use a shorter \
+             data directory path (such as /var/lib/crewcraft) to avoid this.",
+            socket.display()
+        );
+    }
 }
 
 fn invite(data: &Path, email: &str, invitation_file: Option<&Path>) -> io::Result<()> {
