@@ -15,9 +15,12 @@ On Linux x86_64 (Debian or Ubuntu shown), with Rust 1.95:
 rustup target add x86_64-pc-windows-gnu
 sudo apt-get install gcc-mingw-w64-x86-64 squashfs-tools   # the Windows linker; mksquashfs for the AppImage
 
-cargo xtask dist --version 0.1.0-beta.1 --out dist --appimage-runtime /path/to/runtime-x86_64
+cargo xtask dist --out dist --appimage-runtime /path/to/runtime-x86_64
 (cd dist && sha256sum -c SHA256SUMS.txt)
 ```
+
+The packages carry the date version of the checked-out commit, such as `2026.12.2` ([Versions](#versions)); `dist`
+prints it first.
 
 The AppImage runtime is the file `runtime-x86_64` of release `20251108` of
 [AppImage/type2-runtime](https://github.com/AppImage/type2-runtime/releases/tag/20251108). Get it yourself and pass its
@@ -29,29 +32,33 @@ AppImage out.
 repeated; on a Mac the default is `macos-universal`). Each run rewrites `SHA256SUMS.txt` over every asset in the output folder, so two runs into one folder give
 one list.
 
-Before a release, set `workspace.package.version` in `Cargo.toml` to the release version: the binaries print it for
-`--version`, and `dist` warns when it differs from `--version`.
+Nobody sets the version by hand. `dist` derives it from the commit and stamps both binaries with it, so
+`crewcraft --version` and `crewcraft-server --version` print it; `--version <YEAR.MONTH.DAY>` is optional and, when
+given, must equal the derived version. `workspace.package.version` in `Cargo.toml` stays `0.0.0`, the version an
+unstamped build (`cargo build`, `cargo run`) prints, and `ci/validate.sh` refuses any other value.
 
 ## Verify a release candidate
 
-Build the desktop and server packages from the same clean Git revision on both builders. Set the
-workspace version before building. Give each build an empty package directory and a separate
-receipt path outside that directory. Candidate mode (`--receipt`) refuses a version mismatch,
-a dirty checkout, or a Linux build without the required AppImage.
+Build the desktop and server packages from the same clean Git revision on both builders; the
+same commit gives both the same version. Give each build an empty package directory and a separate
+receipt path outside that directory. Candidate mode (`--receipt`) refuses a `--version` other than
+the commit's, a dirty checkout, or a Linux build without the required AppImage.
 
 ```sh
 # On the Linux builder, from the repository root.
-cargo xtask dist --version 0.1.0-beta.1 --out ../linux-windows --receipt ../linux-windows.receipt \
+cargo xtask dist --out ../linux-windows --receipt ../linux-windows.receipt \
   --appimage-runtime /path/to/runtime-x86_64
 # On the macOS builder, from the same revision.
-cargo xtask dist --version 0.1.0-beta.1 --out ../macos --receipt ../macos.receipt --target macos-universal
+cargo xtask dist --out ../macos --receipt ../macos.receipt --target macos-universal
 ```
 
 Copy the seven packages into a fresh staging directory. Keep the two receipts beside the directory
-for verification. Use the full Git SHA selected for this release.
+for verification. Use the full Git SHA selected for this release, and run preflight in a checkout
+that has that commit: the version it checks is the commit's date version (`--version` is optional
+and must equal it).
 
 ```sh
-cargo xtask preflight --version 0.1.0-beta.1 --commit "$RELEASE_COMMIT" --dir ../staged-packages \
+cargo xtask preflight --commit "$RELEASE_COMMIT" --dir ../staged-packages \
   --receipt ../linux-windows.receipt --receipt ../macos.receipt
 (cd ../staged-packages && sha256sum -c SHA256SUMS.txt)
 ```
@@ -68,7 +75,7 @@ their own release evidence.
 | `crewcraft-<v>-linux-x86_64.deb` | `/usr/bin/crewcraft`; the desktop entry; the icon as SVG and as PNG from 16 to 512 px in the hicolor theme; the license files and a Debian `copyright` under `/usr/share/doc/crewcraft/`. `Depends:` is what the binary links, read from it (the build fails on a library it cannot map), plus the OpenGL, keyboard and Wayland-or-X11 libraries the window opens at run time; `Recommends:` lists the rest of the Wayland and X11 libraries |
 | `crewcraft-<v>-linux-x86_64.AppImage` | The AppImage runtime, then a SquashFS image (zstd) of an AppDir: `AppRun` (the program), `crewcraft.desktop`, `crewcraft.png`, `.DirIcon`, the `.deb`'s files under `usr/`, and the runtime's `LICENSE`, `LGPL-2.1` and `SOURCE.txt` in `usr/share/licenses/appimage-runtime/`. It uses the system's C library and window libraries: it needs a glibc at least as new as the `.deb`'s `Depends:` names (2.35 for a build on Debian 12) |
 | `crewcraft-server-<v>-linux-x86_64.tar.gz` | One folder `crewcraft-server-<v>-linux-x86_64/` with the server, the license files and a `README.txt` on `first-run` and `serve` |
-| `crewcraft-<v>-windows-x86_64.msi` | A per-machine install of `crewcraft.exe` and the license files into `Program Files\CrewCraft`, a Start menu and a desktop shortcut, and an Installed apps entry with the icon offering Modify (repairs: there is one feature), Repair and Uninstall. A newer MSI removes the older version inside its own install transaction, so a failed or cancelled upgrade leaves the older version installed; an older MSI refuses to install over a newer one. The person's enrolled device lives in their profile and is never touched by install, upgrade, repair or uninstall |
+| `crewcraft-<v>-windows-x86_64.msi` | A per-machine install of `crewcraft.exe` and the license files into `Program Files\CrewCraft`, a Start menu and a desktop shortcut, and an Installed apps entry with the icon offering Modify (repairs: there is one feature), Repair and Uninstall. Installed apps lists the MSI version (`26.12.2` for `2026.12.2`, [Versions](#versions)), and its comment and `crewcraft.exe`'s file properties carry the date version. A newer MSI removes the older version inside its own install transaction, so a failed or cancelled upgrade leaves the older version installed; an older MSI refuses to install over a newer one. The person's enrolled device lives in their profile and is never touched by install, upgrade, repair or uninstall |
 | `crewcraft-server-<v>-windows-x86_64.zip` | The same folder as the Linux archive, with `crewcraft-server.exe` and `.txt` names |
 | `SHA256SUMS.txt` | `sha256sum` format, one line per asset |
 
@@ -91,11 +98,49 @@ cat my-runtime-x86_64 crewcraft.squashfs > crewcraft.AppImage && chmod +x crewcr
 
 ## Versions
 
-A release version is `MAJOR.MINOR.PATCH` or `MAJOR.MINOR.PATCH-alpha.N`, `-beta.N` or `-rc.N` (N up to 99). Asset names
-use it as written. Debian writes `0.1.0~beta.1`, which sorts before `0.1.0`. Windows Installer compares only three
-numbers, so the MSI ProductVersion packs the patch and the pre-release into the third: `PATCH * 1000 + 100 + N` for
-alpha, `200 + N` for beta, `300 + N` for rc and `900` for the release. `0.1.0-beta.1` is `0.1.201` and `0.1.0` is
-`0.1.900`, so every later release has a larger MSI version. The patch number can be at most 64.
+The desktop app and the server carry a **date version**: the release date `YEAR.MONTH.DAY` with no leading zeros, such
+as `2026.12.2`, so anyone can tell from the version how current an installed app is.
+
+- **Which date.** The calendar day in America/Chicago of the commit being built, from its committer time (`git show -s
+  --format=%ct`), not the build machine's clock or time zone. Rebuilding one commit, on any machine, any day, gives the
+  same version. US Central time is UTC-6, and UTC-5 from the second Sunday in March at 2:00 to the first Sunday in
+  November at 2:00 (the rule since 2007, as in the IANA time zone database); `xtask/src/version.rs` encodes it, and
+  `cargo test -p xtask --test t307_release_packages` checks the day boundaries on both sides of each change against
+  known times. A commit at 2026-12-02 05:59 UTC (23:59 on December 1 in Chicago) is `2026.12.1`; at 06:00 UTC it is
+  `2026.12.2`.
+- **Stamped, not typed.** `cargo xtask dist` sets `CREWCRAFT_VERSION` for the cargo build. `crewcraft --version`,
+  `crewcraft-server --version` and the Windows resource of `crewcraft.exe` (file version `2026,12,2,0`) use it; a build
+  without it prints `0.0.0`, the workspace placeholder, so an unstamped build is obvious. `cargo test -p xtask --test
+  version_stamp` builds the server both ways and checks what each prints.
+- **One version per day.** Two commits on one Chicago day get the same version, and Windows treats packages with the
+  same version as the same product. Publish at most one release per day; a second release waits for the next day's
+  commit.
+- **Asset names and Debian** use the date version as it is: `crewcraft-2026.12.2-linux-x86_64.deb`, Debian version
+  `2026.12.2`, which sorts above the earlier `0.1.0~beta.1`.
+- **Windows Installer** compares three numbers and allows at most 255 in the first two, so a year does not fit. The
+  MSI ProductVersion is the year minus 2000, then the month and the day: `2026.12.2` is `26.12.2`. That is larger than
+  the earlier beta's `0.1.201`, so the new MSI replaces the old one, and later days are always larger (`26.12.31`,
+  then `27.1.1`); an older MSI still refuses to install over a newer one. Installed apps lists `26.12.2` as the
+  version, because Windows Installer writes the ProductVersion there; the entry's comment (`ARPCOMMENTS`, shown in the
+  Control Panel's Programs and Features), the package summary and `crewcraft.exe`'s file properties carry
+  `2026.12.2`. The mapping works until the year 2255.
+- **macOS** shows the date version (`CFBundleShortVersionString` `2026.12.2`); `CFBundleVersion`, which macOS
+  compares as numbers, is the MSI's three numbers (`26.12.2`).
+
+| Commit time (UTC) | Chicago | Version | MSI ProductVersion |
+|---|---|---|---|
+| 2026-12-02 05:59:59 | 2026-12-01 23:59:59 CST | `2026.12.1` | `26.12.1` |
+| 2026-12-02 06:00:00 | 2026-12-02 00:00:00 CST | `2026.12.2` | `26.12.2` |
+| 2026-07-04 05:00:00 | 2026-07-04 00:00:00 CDT | `2026.7.4` | `26.7.4` |
+| 2027-01-01 06:00:00 | 2027-01-01 00:00:00 CST | `2027.1.1` | `27.1.1` |
+
+The phone builds (`cargo xtask apk`, `cargo xtask ios`) and release manifests still take a version by hand, and xtask
+stamps the phone builds with it. That version may be a date version or the older `MAJOR.MINOR.PATCH`, optionally
+`-alpha.N`, `-beta.N` or `-rc.N` (N up to 99), which the first builds used: Debian writes `0.1.0~beta.1`, which sorts
+before `0.1.0`, and the MSI packs the patch and the pre-release into the third number, `PATCH * 1000 + 100 + N` for
+alpha, `200 + N` for beta, `300 + N` for rc and `900` for the release (`0.1.0-beta.1` is `0.1.201`, `0.1.0` is
+`0.1.900`; the patch number can be at most 64). The Android version code is not derived from a date version yet, so
+`cargo xtask apk` takes the older form.
 
 ## Reproducible builds
 
@@ -131,7 +176,7 @@ hardware only. With Rust 1.95 and Xcode's command-line tools (`xcode-select --in
 
 ```sh
 rustup target add x86_64-apple-darwin aarch64-apple-darwin
-cargo xtask dist --version 0.1.0-beta.1 --out dist --target macos-universal
+cargo xtask dist --out dist --target macos-universal
 (cd dist && shasum -a 256 -c SHA256SUMS.txt)
 ```
 
@@ -142,7 +187,7 @@ and writes:
 
 | Asset | Contents |
 |---|---|
-| `crewcraft-<v>-macos-universal.dmg` | A compressed disk image (`hdiutil create -format UDZO`, volume `CrewCraft`) holding `CrewCraft.app` and a link to `/Applications` to drag it onto. The app: `Contents/MacOS/crewcraft` (universal), `Contents/Info.plist` (identifier `io.github.setsuad.crewcraft`, version shown as the release version, `CFBundleVersion` the same three numbers as the MSI version, macOS 11.0 or later, high-resolution capable), `Contents/Resources/crewcraft.icns` (16 to 1024 px, rendered from the SVG) and the license files in `Contents/Resources/licenses/` |
+| `crewcraft-<v>-macos-universal.dmg` | A compressed disk image (`hdiutil create -format UDZO`, volume `CrewCraft`) holding `CrewCraft.app` and a link to `/Applications` to drag it onto. The app: `Contents/MacOS/crewcraft` (universal), `Contents/Info.plist` (identifier `io.github.setsuad.crewcraft`, version shown as the date version, `CFBundleVersion` the same three numbers as the MSI version, macOS 11.0 or later, high-resolution capable), `Contents/Resources/crewcraft.icns` (16 to 1024 px, rendered from the SVG) and the license files in `Contents/Resources/licenses/` |
 | `crewcraft-server-<v>-macos-universal.tar.gz` | The same folder as the Linux server archive, with the universal server |
 
 To assemble one release with every platform, follow [Verify a release candidate](#verify-a-release-candidate)

@@ -22,13 +22,17 @@ Rust ([docs/SPEC.md](docs/SPEC.md) section 7). The target is feature parity with
 | M12 | **Parity sweep**: whiteboard, spreadsheets, live cards, breakout rooms, webinars, captions and the other rows of PARITY.md | every PARITY.md row is `done` or a recorded non-goal |
 | M13 | **1.0 release**: an external security review and signed installers for every platform | review findings closed and 1.0 tagged |
 
-## First beta: `0.1.0-beta.1`, due 2026-12-31
+## First beta: the first public beta, version `2026.12.N`, due 2026-12-31
 
 M2 landed on 2026-11-19 (#45). The first public beta is M2 plus a thin slice of M3: a person installs the server, runs its
 first-run setup, enrolls two desktop clients from codes, signs in with TOTP on each, and the two exchange messages in a
 room. Teams, files, presence, search and themes come in later betas.
 
-DONE_WHEN: a release `v0.1.0-beta.1` carries the desktop client for Windows (MSI), Linux (AppImage and deb) and macOS
+Releases carry a date version, the America/Chicago day of the commit they are built from (`YEAR.MONTH.DAY`, such as
+`2026.12.2`; docs/RELEASE.md). It was planned as `0.1.0-beta.1` until 2026-12-02, and the release candidate files
+checked so far were built under that number.
+
+DONE_WHEN: the first public beta release, version `2026.12.N`, carries the desktop client for Windows (MSI), Linux (AppImage and deb) and macOS
 (DMG), the server for Linux, Windows and macOS, and `SHA256SUMS.txt`, and the two-client flow passes on a clean machine
 per platform.
 
@@ -46,7 +50,8 @@ per platform.
 | 2026-12-12 | Server for real deployments: scripted install (`--invitation-file`), `--public-port` behind port forwarding, admin commands while serving (Linux, macOS), a service guide (docs/SERVER.md) | T236, T237, T238 | done (#70, #71, #72, #75) |
 | 2026-12-12 | Desktop: the saved device record sealed with a key from the OS key store; Windows exe icon and version | T313 | done (#73, #69) |
 | 2026-12-26 | Acceptance: the two-client flow on a clean machine per platform; a client without a certificate gets zero bytes | T308 | machine checks done on the release files (Windows 10 MSI, Ubuntu 24.04 deb and AppImage, macOS DMG, server dark check, system tests on all three); desktop-session checks remain |
-| 2026-12-31 | Release `v0.1.0-beta.1` | | release candidate built from one commit with every asset and `SHA256SUMS.txt`; published after the desktop-session checks |
+| 2026-12-02 | Date versions: `cargo xtask dist` derives `YEAR.MONTH.DAY` from the commit and stamps the binaries; the workspace holds `0.0.0` | | in review |
+| 2026-12-31 | Release of the first public beta, version `2026.12.N` | | release candidate built from one commit with every asset and `SHA256SUMS.txt`; published after the desktop-session checks |
 
 Fonts are decided: `OFL-1.1` is allowed for fonts only (docs/CLEAN-ROOM.md rule 3). The window turns off egui's
 `default_fonts` feature, which also needs `Ubuntu-font-1.0`, and bundles one OFL font with its license text.

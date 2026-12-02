@@ -350,7 +350,7 @@ fn run_tool(command: &mut Command, what: &str) -> Result<()> {
 }
 
 /// Builds the app library for `abi` with the NDK and returns its contents.
-fn cargo_build(root: &Path, sdk: &Sdk, abi: Abi, epoch: u64, self_test: bool) -> Result<Vec<u8>> {
+fn cargo_build(root: &Path, sdk: &Sdk, abi: Abi, epoch: u64, self_test: bool, version: &Version) -> Result<Vec<u8>> {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     let triple = abi.triple();
     println!("== building {APP_CRATE} for {triple}");
@@ -367,8 +367,10 @@ fn cargo_build(root: &Path, sdk: &Sdk, abi: Abi, epoch: u64, self_test: bool) ->
     if self_test {
         command.args(["--features", "selftest"]);
     }
+    let (stamp, stamped) = dist::version_stamp(version);
     run_tool(
         command
+            .env(stamp, stamped)
             .env(format!("CARGO_TARGET_{}_LINKER", env_triple.to_uppercase()), &clang)
             .env(format!("CC_{env_triple}"), &clang)
             .env(format!("AR_{env_triple}"), sdk.llvm_bin.join("llvm-ar"))
@@ -488,13 +490,10 @@ fn sign_with_keystore(sdk: &Sdk, work: &Path, unsigned: &apk::Unsigned, keystore
 pub fn run(options: &Options) -> Result<()> {
     let root = dist::workspace_root()?;
     let epoch = dist::source_date_epoch(&root)?;
-    let built = env!("CARGO_PKG_VERSION");
-    if built != options.version.to_string() {
-        println!("warning: the app reports version {built}, not {}; set workspace.package.version before a release", options.version);
-    }
     let sdk = Sdk::locate()?;
     let abi = options.abi;
-    let library = cargo_build(&root, &sdk, abi, epoch, options.self_test)?;
+    // The app logs the version it is stamped with when it starts.
+    let library = cargo_build(&root, &sdk, abi, epoch, options.self_test, &options.version)?;
     let needed = check_library(&library, abi)?;
     println!("   lib{LIB_NAME}.so links {}", needed.join(", "));
     let work = dist::work_dir(&root, &format!("android-{}", abi.name()))?;

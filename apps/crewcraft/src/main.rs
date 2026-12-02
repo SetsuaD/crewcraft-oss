@@ -134,7 +134,8 @@ fn open_window(renderer: eframe::Renderer) -> io::Result<()> {
 
 fn version() {
     let (major, minor) = crewcraft_client_core::PROTOCOL_VERSION;
-    println!("crewcraft {} (protocol {major}.{minor})", env!("CARGO_PKG_VERSION"));
+    // The release version `cargo xtask` stamps the build with, or the workspace's 0.0.0 for an unstamped build.
+    println!("crewcraft {} (protocol {major}.{minor})", option_env!("CREWCRAFT_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")));
 }
 
 fn text_arg(arg: &OsString) -> io::Result<&str> {

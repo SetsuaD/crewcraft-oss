@@ -643,7 +643,7 @@ pub fn simulator_entitlements() -> String {
 }
 
 /// Builds the client for `target` and returns the program's path.
-fn cargo_build(root: &Path, target: IosTarget, epoch: u64, self_test: bool) -> Result<PathBuf> {
+fn cargo_build(root: &Path, target: IosTarget, epoch: u64, self_test: bool, version: &Version) -> Result<PathBuf> {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     let place = match target.platform() {
         Platform::Simulator => "the iOS Simulator",
@@ -662,7 +662,9 @@ fn cargo_build(root: &Path, target: IosTarget, epoch: u64, self_test: bool) -> R
         rustflags.push("\u{1f}-Clink-arg=-Wl,-sectcreate,__TEXT,__entitlements,");
         rustflags.push(entitlements.as_os_str());
     }
+    let (stamp, stamped) = dist::version_stamp(version);
     let status = command
+        .env(stamp, stamped)
         .env("SOURCE_DATE_EPOCH", epoch.to_string())
         .env("CARGO_PROFILE_RELEASE_STRIP", "symbols")
         .env("CARGO_ENCODED_RUSTFLAGS", rustflags)
@@ -722,11 +724,8 @@ pub fn run(options: &Options) -> Result<()> {
     require_macos()?;
     let root = dist::workspace_root()?;
     let epoch = dist::source_date_epoch(&root)?;
-    let built = env!("CARGO_PKG_VERSION");
-    if built != options.version.to_string() {
-        println!("warning: the program reports version {built}, not {}; set workspace.package.version before a release", options.version);
-    }
-    let program = cargo_build(&root, options.target, epoch, options.self_test)?;
+    // The program prints the version it is stamped with (`--version` and its first log line).
+    let program = cargo_build(&root, options.target, epoch, options.self_test, &options.version)?;
     let binary = fs::read(&program).context(|| format!("reading {}", program.display()))?;
     check_program(&binary, options.target)?;
     let svg = fs::read(root.join("assets/icon/crewcraft.svg")).context(|| "reading the icon SVG".to_string())?;

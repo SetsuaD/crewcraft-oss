@@ -9,6 +9,17 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 step() { echo; echo "== $*"; }
 
+step "workspace version"
+# Release versions are not set by hand: `cargo xtask dist` derives YEAR.MONTH.DAY from the commit's date and stamps the
+# binaries with it (docs/RELEASE.md). The workspace keeps the placeholder 0.0.0, so an unstamped build is obvious.
+ws_version=$(awk '/^\[/ { in_package = ($0 == "[workspace.package]") } in_package && /^version *=/ { gsub(/^version *= *"|".*$/, ""); print; exit }' Cargo.toml)
+if [ "$ws_version" != "0.0.0" ]; then
+  echo "workspace version: Cargo.toml [workspace.package] version is '${ws_version}', not the placeholder 0.0.0."
+  echo "  Do not set a release version by hand: cargo xtask dist derives it from the commit and stamps the binaries."
+  exit 1
+fi
+echo "workspace version: 0.0.0 (release builds are stamped with the commit's date by cargo xtask dist)"
+
 step "rustfmt";  cargo fmt --all -- --check
 step "clippy";   cargo clippy --workspace --all-targets --locked -- -D warnings
 step "tests";    cargo test --workspace --locked
