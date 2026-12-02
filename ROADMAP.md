@@ -50,7 +50,7 @@ per platform.
 | 2026-12-12 | Server for real deployments: scripted install (`--invitation-file`), `--public-port` behind port forwarding, admin commands while serving (Linux, macOS), a service guide (docs/SERVER.md) | T236, T237, T238 | done (#70, #71, #72, #75) |
 | 2026-12-12 | Desktop: the saved device record sealed with a key from the OS key store; Windows exe icon and version | T313 | done (#73, #69) |
 | 2026-12-26 | Acceptance: the two-client flow on a clean machine per platform; a client without a certificate gets zero bytes | T308 | machine checks done on the release files (Windows 10 MSI, Ubuntu 24.04 deb and AppImage, macOS DMG, server dark check, system tests on all three); desktop-session checks remain |
-| 2026-12-02 | Date versions: `cargo xtask dist` derives `YEAR.MONTH.DAY` from the commit and stamps the binaries; the workspace holds `0.0.0` | | in review |
+| 2026-12-02 | Date versions: `cargo xtask dist` derives `YEAR.MONTH.DAY` from the commit and stamps the binaries; the workspace holds `0.0.0` | [#222](https://github.com/SetsuaD/crewcraft-oss/pull/222) | done |
 | 2026-12-31 | Release of the first public beta, version `2026.12.N` | | release candidate built from one commit with every asset and `SHA256SUMS.txt`; published after the desktop-session checks |
 
 Fonts are decided: `OFL-1.1` is allowed for fonts only (docs/CLEAN-ROOM.md rule 3). The window turns off egui's

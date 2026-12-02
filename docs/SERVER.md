@@ -14,8 +14,8 @@ it. On Linux, put the program somewhere on the system path:
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS.txt
-tar -xzf crewcraft-server-0.1.0-beta.1-linux-x86_64.tar.gz
-sudo install -m 0755 crewcraft-server-0.1.0-beta.1-linux-x86_64/crewcraft-server /usr/local/bin/
+tar -xzf crewcraft-server-2026.12.2-linux-x86_64.tar.gz      # the version is the release date, YEAR.MONTH.DAY
+sudo install -m 0755 crewcraft-server-2026.12.2-linux-x86_64/crewcraft-server /usr/local/bin/
 ```
 
 ## 2. First run
