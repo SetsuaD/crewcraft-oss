@@ -1,8 +1,8 @@
 # External guest meetings, a no-install meeting helper, and scheduling (build plan)
 
-Status: proposed, waiting for the owner's review. Nothing in this plan is built until the owner approves it, and no
-outside person receives a meeting link until the owner has reviewed the whole flow and written that it may go live
-(section 9).
+Status: approved by the owner on 2026-12-03, with the recommended option for every decision in section 10 (D1 to D9
+all A). Building starts with G1. No outside person receives a meeting link until the owner has reviewed the whole flow
+and written that it may go live (section 9).
 
 This plan pulls three pieces ahead of the rest of their milestones:
 
@@ -255,7 +255,7 @@ milestone is done.
 | G4 | **Invite and join from the app** | Invite guests and Join in browser in the desktop app (T370r): schedule, save the invitation, open it in a calendar app, join by link from another network |
 | G5 | **Internal soak** | five days of staff-only meetings on the organization's own server with the release build |
 | G6 | **Owner review and go-live** | section 9 |
-| H1 | **Helper (only if D2 says build)** | the portable helper on Windows and macOS, signed, soaked five days |
+| H1 | **Helper (deferred by D2; only if the browser lab measures a gap)** | the portable helper on Windows and macOS, signed, soaked five days |
 
 `DONE_WHEN`, per milestone:
 
@@ -306,7 +306,7 @@ gate does not compile them and stays green without stubs in the source (a `todo!
 Later tasks, written as test-defined tasks once the G1 tasks land: T370k (guest offer, key and event routes), T370l
 (guest web client), T370m (SFrame in the browser and guest keys), T370n (`cargo xtask meet-lab`), T370p (public guest
 listener), T363d (ICE over TCP), T370q (host link), T370r (Invite guests and Join in browser in the app), T370s (the join
-window, if D5 chooses one), and the helper's T380 series if D2 says build.
+window that D5 chose), and the helper's T380 series only if D2 is reopened.
 
 ## 8. Cost and signatures
 
@@ -342,13 +342,14 @@ No outside person receives a link until all of this is true, and the owner decid
    - the host removes the guest, who loses media at once; a second guest is declined; the host closes the link and the
      link stops working; a cancelled meeting's update reaches the guest's calendar;
    - from outside the network, without the link, the guest host and the media ports show what section 3.3 says.
-3. The owner reads this plan's open decisions as answered and the known limits as acceptable: no recording; guests'
+3. The owner confirms the decisions of section 10 still hold and reads the known limits as acceptable: no recording; guests'
    end-to-end keys vouched for by the server; meetings of up to 8; UTC times in the room's system lines.
 4. The owner writes, in the deployment's go-live record, that the flow was reviewed and go-live is approved.
 
 ## 10. Decisions for the owner
 
-Each has a recommended option first.
+Each has a recommended option first. **Decided 2026-12-03: the owner chose option A, the recommended one, for all nine.**
+A decision is reopened only by the owner.
 
 | # | Question | Options, recommended first |
 |---|---|---|
