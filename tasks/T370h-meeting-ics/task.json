@@ -1,0 +1,22 @@
+{
+  "id": "T370h-meeting-ics",
+  "title": "The iCalendar invitation and cancellation for a guest meeting",
+  "crate": "crewcraft-client-core",
+  "files": [
+    "crates/client-core/src/lib.rs",
+    "crates/client-core/src/invitation.rs",
+    "crates/client-core/src/invitation/ics.rs",
+    "docs/plans/EXTERNAL-MEETINGS.md"
+  ],
+  "test_path": "crates/client-core/tests/t370h_meeting_ics.rs",
+  "test_cmd": "cargo test -p crewcraft-client-core --test t370h_meeting_ics",
+  "depends_on": [
+    "T370a-meetings-server"
+  ],
+  "spec": "Add crewcraft_client_core::invitation::{Invitation, Person, Method, InvitationError, ics} as docs/plans/EXTERNAL-MEETINGS.md section 4 describes. Invitation holds the Meeting (crewcraft_proto::meeting), a uid_domain, the organizer and the guests (Person: name, email), the organizer's message, the join link and the stamp time in UTC milliseconds. ics(&invitation, Method::Request or Method::Cancel) returns an RFC 5545 VCALENDAR with one VEVENT: CRLF line endings; content lines folded so no physical line exceeds 75 octets and no UTF-8 character is split; METHOD; a UID made from the meeting id and uid_domain that does not change with the version; a SEQUENCE that grows with the meeting's version; DTSTAMP, DTSTART and DTEND in UTC (the Z form), computed with chrono; SUMMARY from the title and DESCRIPTION from the message plus the join link, both TEXT-escaped (backslash, comma, semicolon, newline); URL with the link; ORGANIZER and one ATTENDEE per guest (RSVP=TRUE) as mailto URIs; METHOD:CANCEL and STATUS:CANCELLED for a cancellation. The meeting's agenda is never written. An address that is not a plain addr-spec, or contains whitespace or control characters, is InvitationError::BadAddress; names lose control characters and double quotes, so nothing in them can start a new content line.",
+  "status": "open",
+  "context": [
+    "docs/plans/EXTERNAL-MEETINGS.md",
+    "docs/MEETINGS.md"
+  ]
+}
