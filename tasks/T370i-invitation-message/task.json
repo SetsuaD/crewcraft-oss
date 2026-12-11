@@ -1,0 +1,20 @@
+{
+  "id": "T370i-invitation-message",
+  "title": "The invitation email: a MIME message carrying the text and the iCalendar file",
+  "crate": "crewcraft-client-core",
+  "files": [
+    "crates/client-core/src/invitation.rs",
+    "crates/client-core/src/invitation/message.rs",
+    "docs/plans/EXTERNAL-MEETINGS.md"
+  ],
+  "test_path": "crates/client-core/tests/t370i_invitation_message.rs",
+  "test_cmd": "cargo test -p crewcraft-client-core --test t370i_invitation_message",
+  "depends_on": [
+    "T370h-meeting-ics"
+  ],
+  "spec": "Add crewcraft_client_core::invitation::message(&invitation, method), returning an RFC 5322 message the organizer's mail program can open (docs/plans/EXTERNAL-MEETINGS.md section 4, decision D4 option A): CRLF line endings only; ASCII-only header lines no longer than 998 octets; From the organizer, To every guest, a Subject (RFC 2047 encoded words for a non-ASCII title), Date from the stamp, a Message-ID under uid_domain, MIME-Version 1.0 and a multipart Content-Type whose boundary appears nowhere inside a part. Parts: text/plain UTF-8 with the time in UTC, the message and the join link; text/calendar with a method parameter matching the method and Content-Transfer-Encoding base64, decoding to exactly ics(&invitation, method). The guest code (the link's fragment) appears only in the body, never in a header. A request and a cancellation have different subjects. Names and addresses that could inject a header are refused with InvitationError::BadAddress or cleaned, as in T370h.",
+  "status": "open",
+  "context": [
+    "docs/plans/EXTERNAL-MEETINGS.md"
+  ]
+}

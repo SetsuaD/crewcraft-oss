@@ -1,0 +1,22 @@
+{
+  "id": "T370j-join-link",
+  "title": "The guest join link: build https://<host>/m/<gate>#<code> and read it back",
+  "crate": "crewcraft-client-core",
+  "files": [
+    "crates/client-core/src/lib.rs",
+    "crates/client-core/src/invitation.rs",
+    "crates/client-core/src/invitation/link.rs",
+    "docs/plans/EXTERNAL-MEETINGS.md"
+  ],
+  "test_path": "crates/client-core/tests/t370j_join_link.rs",
+  "test_cmd": "cargo test -p crewcraft-client-core --test t370j_join_link",
+  "depends_on": [
+    "T370c-guest-meetings"
+  ],
+  "spec": "Add crewcraft_client_core::invitation::link::{JoinLink, LinkError} for the link in docs/plans/EXTERNAL-MEETINGS.md section 3.1. JoinLink::new(host, port, gate, code) checks that the host is a DNS name (ASCII letters, digits, hyphens and dots; stored lowercase), the gate is 43 unpadded Base64url characters and the code is a valid GuestCode. Display writes https://<host>/m/<gate>#<code>, with :<port> after the host unless the port is 443. JoinLink::parse reads a link back: it trims surrounding whitespace, accepts the scheme and host in any case and a lowercase code (normalized to uppercase), and refuses with a LinkError anything else: a scheme other than https, user info, a query, a path other than /m/<gate>, a missing or invalid code, a bad host or port. Accessors host(), port(), gate(), code(). Debug never shows the code. The browser client and the helper use parse; the app uses new.",
+  "status": "open",
+  "context": [
+    "docs/plans/EXTERNAL-MEETINGS.md",
+    "docs/MEETINGS.md"
+  ]
+}

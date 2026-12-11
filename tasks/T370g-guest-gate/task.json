@@ -1,0 +1,24 @@
+{
+  "id": "T370g-guest-gate",
+  "title": "Gate tokens for guest links: the path secret that decides whether the guest entrance answers at all",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "Cargo.lock",
+    "crates/server-core/Cargo.toml",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/guest_gate.rs",
+    "docs/plans/EXTERNAL-MEETINGS.md"
+  ],
+  "test_path": "crates/server-core/tests/t370g_guest_gate.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t370g_guest_gate",
+  "depends_on": [
+    "T370c-guest-meetings"
+  ],
+  "spec": "Add crewcraft_server_core::guest_gate as docs/plans/EXTERNAL-MEETINGS.md section 3.1 describes. GateKey holds 32 secret bytes (GateKey::from_bytes, GateKey::generate from the OS random source); its Debug never shows them. GateKey::mint(meeting, expires_ms) returns GATE_LEN (43) characters of unpadded Base64url over the big-endian meeting id, the big-endian expiry and a 16-byte tag: HMAC-SHA256 under the key, truncated to 16 bytes, over a domain-separation label followed by the 16 id and expiry bytes. GateKey::check(gate, now_ms) returns the meeting id for an untampered gate made with this key whose expiry is still in the future; otherwise GateError::Malformed (wrong length, alphabet, padding or non-canonical encoding), GateError::Forged (the tag does not match, compared in constant time with subtle) or GateError::Expired (now_ms at or past the expiry; the tag is checked first, so an expired forgery is Forged). Use the RustCrypto hmac and sha2 crates already in Cargo.lock. The token carries nothing of the guest code. Persisting the key, using it in the listener and rotating it are later work (T370p).",
+  "status": "open",
+  "context": [
+    "docs/plans/EXTERNAL-MEETINGS.md",
+    "docs/MEETINGS.md",
+    "docs/SECURITY-DESIGN.md"
+  ]
+}
