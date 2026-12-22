@@ -26,6 +26,7 @@ use crewcraft_https::{Client, Response};
 use crewcraft_oidc::{Expected, Identity, Key, Provider as Discovery, parse_discovery, parse_jwks, verify_id_token};
 use crewcraft_server_core::account_store::AccountStore;
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 /// How long a begun external sign-in may take, in milliseconds.
 pub const PENDING_MS: u64 = 10 * 60 * 1000;
@@ -319,22 +320,32 @@ pub fn authorize_request(identity: &Identity, purpose: &str) -> Vec<u8> {
         .into_bytes()
 }
 
-/// An authorizer reached over HTTPS (`crewcraft-https`), usually with a client certificate.
+/// An authorizer reached over HTTPS (`crewcraft-https`), with a client certificate, a bearer token (task T612) or both.
+/// It has no `Debug`, so the token cannot end up in a log.
 pub struct HttpsAuthorizer {
     client: Client,
     url: String,
+    /// The `Authorization` header's value.
+    authorization: Option<Zeroizing<String>>,
 }
 
 impl HttpsAuthorizer {
     /// `base` is the authorizer's base URL; requests go to `{base}/v1/authorize`.
     pub fn new(client: Client, base: &str) -> Self {
-        Self { client, url: format!("{}/v1/authorize", base.trim_end_matches('/')) }
+        Self { client, url: format!("{}/v1/authorize", base.trim_end_matches('/')), authorization: None }
+    }
+
+    /// The same authorizer, called with `Authorization: Bearer <token>`.
+    pub fn with_bearer_token(mut self, token: &str) -> Self {
+        self.authorization = Some(Zeroizing::new(format!("Bearer {token}")));
+        self
     }
 }
 
 impl Authorizer for HttpsAuthorizer {
     fn ask(&self, identity: &Identity, purpose: &str) -> Answer {
-        match self.client.post(&self.url, "application/json", &authorize_request(identity, purpose)) {
+        let headers: Vec<(&str, &str)> = self.authorization.iter().map(|value| ("Authorization", value.as_str())).collect();
+        match self.client.post_with(&self.url, "application/json", &headers, &authorize_request(identity, purpose)) {
             Ok(Response { status, body, .. }) => parse_answer(status, &body),
             Err(_) => Answer::NoAnswer,
         }

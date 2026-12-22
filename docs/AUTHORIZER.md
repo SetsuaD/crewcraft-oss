@@ -3,8 +3,8 @@
 CrewCraft runs on its own built-in roles. An organization that already decides "who may do what" in another system can
 point CrewCraft at an **external authorizer** instead (REQUIREMENTS.md section 4, integration points). This page is the
 contract between a CrewCraft server and such a service, so either side can be built and tested without the other.
-Task T600 implements CrewCraft's side of the decision rules (`crates/authz`); the HTTP transport follows in its own
-task.
+CrewCraft's side is built: the decision rules in `crates/authz` (task T600), the HTTPS calls in
+`apps/crewcraft-server/src/external_signin.rs`.
 
 ## Identity is not authorization
 
@@ -39,8 +39,14 @@ Content-Type: application/json
 - `purpose` is `sign-in` (a person is signing in now) or `recheck` (a signed-in session is being confirmed).
 - `identity.issuer` and `identity.subject` name the person as their identity provider does; for a built-in CrewCraft
   account the issuer is the CrewCraft server's own name. `email` is informational.
-- The server authenticates itself to the authorizer as configured: a client certificate (preferred) or a bearer token.
-  The authorizer must refuse any other caller.
+- The server authenticates itself to the authorizer as configured in `[authorizer]` of `identity.toml`: a client
+  certificate (preferred; `client-certificate` and `client-key`), a bearer token (`bearer-token-file`), or both. The
+  authorizer must refuse any other caller.
+- A bearer token is sent as `Authorization: Bearer <token>`, over https only. `bearer-token-file` names a file in the
+  server's data directory that holds the token on one line, in RFC 6750's characters (letters, digits, `-._~+/`,
+  trailing `=`). The account the server runs as must own the file, and nobody else may read it (`chmod 600`). The
+  server reads it when it starts, so restart the server after replacing the token; until then an authorizer that
+  refuses the old token counts as no answer.
 
 ## The answer
 
