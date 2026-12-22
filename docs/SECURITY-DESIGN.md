@@ -183,6 +183,9 @@ directory (Linux and macOS; task T238). It is a local channel for the server's o
   a failed display does offline. Nothing logs a request or a code.
 - Messages are small and strict: a 4-byte length up to 4096, at most 8 length-prefixed UTF-8 fields, one exchange per
   connection within 10 seconds, answered one at a time.
+- `health` (task T241) uses the same channel. Its checks write to disk and call the identity provider and the
+  authorizer, so no network peer, not even an enrolled device, can ask for them. The report names checks and errors,
+  never a person, a key or a token.
 - A socket left behind by a crash is replaced only once connecting to it is refused; anything else at that path is
   left alone. The socket is removed when the server stops.
 
@@ -380,7 +383,8 @@ device's certificate in the TLS handshake**; the provider replaces only the pass
 *public* client (no client secret anywhere: RFC 8252 section 8.5, PKCE instead), and `require-mfa` (default on: the ID
 token's `amr` must contain `mfa`, because the provider's second factor stands in for CrewCraft's TOTP). The server
 fetches the discovery document and the keys over https, caches them, and fetches the keys again at most once a minute
-when a token names a `kid` it does not have. Its health check fetches discovery, so a provider outage shows at once.
+when a token names a `kid` it does not have. Its health check (`crewcraft-server health`, SERVER.md section 5) fetches
+both afresh and asks the authorizer for a decision, so an outage of either shows at the next check.
 
 **The flow (native apps, RFC 8252).**
 

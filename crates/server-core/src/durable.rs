@@ -885,6 +885,21 @@ impl DurableServer {
         Ok(moved)
     }
 
+    /// False once a journal write failed: memory and disk disagree, and every change is refused (`Poisoned`).
+    pub fn healthy(&self) -> bool {
+        !self.poisoned
+    }
+
+    /// The size in bytes the journal's file has on disk while it is this server's (the health check compares, T241).
+    pub fn journal_size(&self) -> u64 {
+        self.journal.size()
+    }
+
+    /// The journal's open file (the health check compares it with the one at its path, T241).
+    pub fn journal_metadata(&self) -> std::io::Result<std::fs::Metadata> {
+        self.journal.metadata()
+    }
+
     pub(crate) fn check_alive(&self) -> Result<(), DurableError> {
         if self.poisoned { Err(DurableError::Poisoned) } else { Ok(()) }
     }
@@ -1300,7 +1315,9 @@ mod pins_saved_tests {
         assert_eq!(server.mark_unread(&room, "reader", 0), Ok(20));
         assert_eq!(server.server().room(&room).unwrap().read_position("reader"), Ok((20, 1)));
         assert_eq!(server.journal.len(), before);
+        assert!(server.healthy());
         server.poisoned = true;
+        assert!(!server.healthy());
         assert_eq!(server.mark_unread(&room, "reader", 0), Err(DurableError::Poisoned));
         assert_eq!(server.journal.len(), before);
     }

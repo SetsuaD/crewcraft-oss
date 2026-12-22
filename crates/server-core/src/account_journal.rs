@@ -97,6 +97,16 @@ impl AccountJournal {
         Ok(())
     }
 
+    /// The file's size in bytes: every complete frame, without a torn tail not yet cut off.
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// The file this journal has open, which is not the one at its path once something replaced that (T241).
+    pub fn metadata(&self) -> std::io::Result<std::fs::Metadata> {
+        self.file.metadata()
+    }
+
     /// Append one record and sync it before returning.
     pub fn append(&mut self, record: &[u8]) -> Result<(), AppendError> {
         if record.len() > MAX_RECORD {

@@ -16,8 +16,8 @@ use crate::lab_state::LabState;
 
 const SERVICE_KEY: &str = "service.key";
 const ISSUER: &str = "issuer.state";
-const ACCOUNTS: &str = "accounts.journal";
-const ROOMS: &str = "rooms.journal";
+pub(crate) const ACCOUNTS: &str = "accounts.journal";
+pub(crate) const ROOMS: &str = "rooms.journal";
 /// The folder of uploaded files (`crewcraft_server_core::file_store`).
 const FILES: &str = "files";
 
