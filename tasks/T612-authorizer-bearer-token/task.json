@@ -1,0 +1,25 @@
+{
+  "id": "T612-authorizer-bearer-token",
+  "title": "A bearer token for the external authorizer (bearer-token-file)",
+  "crate": "crewcraft-server",
+  "files": [
+    "crates/https/src/lib.rs",
+    "apps/crewcraft-server/src/external_signin.rs",
+    "apps/crewcraft-server/src/identity_config.rs",
+    "apps/crewcraft-server/tests/t611f_identity_config.rs",
+    "tasks/T611f-identity-config/test.rs",
+    "docs/AUTHORIZER.md",
+    "docs/SECURITY-DESIGN.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t612_authorizer_bearer_token.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t612_authorizer_bearer_token",
+  "depends_on": [
+    "T611f-identity-config"
+  ],
+  "spec": "docs/AUTHORIZER.md lets a server authenticate to its authorizer with a client certificate or a bearer token; only the certificate was built. [authorizer] in identity.toml takes an optional bearer-token-file, alone or together with client-certificate and client-key: a plain file name in the data directory (no directories, not hidden). load reads it once: a regular file, owner-only on Unix, holding one RFC 6750 token (letters, digits, -._~+/ and trailing =) of 1 to 4096 characters, with at most one line ending after it. Anything else stops loading with an error that names the file and never shows its content. crewcraft-https gets post_with (POST with extra headers, checked like get_with), and HttpsAuthorizer sends every request with Authorization: Bearer <token>; without the setting no Authorization header is sent. The request and the reading of the answer are otherwise unchanged: a 401 is no answer, never a denial. AuthorizerConfig gains bearer_token_file, so T611f's test names it. Test: identity.toml to the bytes a TLS server on loopback receives.",
+  "status": "done",
+  "context": [
+    "docs/AUTHORIZER.md",
+    "docs/SECURITY-DESIGN.md"
+  ]
+}
