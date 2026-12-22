@@ -379,9 +379,10 @@ the external authorizer's rules in `crates/authz` (T600, contract in [AUTHORIZER
 the plan for joining them to the sign-in path. Nothing here weakens the device rule: **a session still needs an enrolled
 device's certificate in the TLS handshake**; the provider replaces only the password and the TOTP code.
 
-**Configuration (server).** `[identity] source = "oidc"` with the provider's exact `issuer`, the `client_id` of a
-*public* client (no client secret anywhere: RFC 8252 section 8.5, PKCE instead), and `require-mfa` (default on: the ID
-token's `amr` must contain `mfa`, because the provider's second factor stands in for CrewCraft's TOTP). The server
+**Configuration (server).** `[identity] source = "oidc"` with the provider's exact `issuer`, the `client-id` of a
+*public* client (no client secret anywhere: RFC 8252 section 8.5, PKCE instead), and `require-mfa` (`"yes"`, the default,
+or `"no"`: the ID token's `amr` must contain `mfa`, because the provider's second factor stands in for CrewCraft's TOTP).
+`apps/crewcraft-server/src/identity_config.rs` shows the whole file, `[authorizer]` included. The server
 fetches the discovery document and the keys over https, caches them, and fetches the keys again at most once a minute
 when a token names a `kid` it does not have. Its health check (`crewcraft-server health`, SERVER.md section 5) fetches
 both afresh and asks the authorizer for a decision, so an outage of either shows at the next check.

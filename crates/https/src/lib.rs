@@ -159,10 +159,15 @@ impl Client {
 
     /// POST `body` with `content_type` (for example `application/x-www-form-urlencoded` or `application/json`).
     pub fn post(&self, url: &str, content_type: &str, body: &[u8]) -> Result<Response, Error> {
+        self.post_with(url, content_type, &[], body)
+    }
+
+    /// POST with extra request headers, under the same rules as `get_with`.
+    pub fn post_with(&self, url: &str, content_type: &str, headers: &[(&str, &str)], body: &[u8]) -> Result<Response, Error> {
         if content_type.bytes().any(|b| b == b'\r' || b == b'\n') {
             return Err(Error::BadUrl("content type"));
         }
-        self.request("POST", url, &[], Some((content_type, body)))
+        self.request("POST", url, headers, Some((content_type, body)))
     }
 
     fn request(&self, method: &str, url: &str, headers: &[(&str, &str)], body: Option<(&str, &[u8])>) -> Result<Response, Error> {

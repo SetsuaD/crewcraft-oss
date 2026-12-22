@@ -77,6 +77,7 @@ fn the_format_is_strict() {
             url: "https://authz.example.org".into(),
             ca_bundle: Some("authz-ca.pem".into()),
             client_certificate: Some(("client.pem".into(), "client.key".into())),
+            bearer_token_file: None,
         })
     );
     for (text, says) in [
