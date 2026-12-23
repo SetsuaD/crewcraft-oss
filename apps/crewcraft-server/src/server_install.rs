@@ -167,11 +167,16 @@ pub fn read_config(dir: &Path) -> io::Result<ServerConfig> {
 
 /// SHA-256 of the installation's public root certificate.
 pub fn root_sha256(dir: &Path) -> io::Result<[u8; 32]> {
+    Ok(Sha256::digest(read_root(dir)?).into())
+}
+
+/// The installation's public root certificate, DER encoded.
+pub fn read_root(dir: &Path) -> io::Result<Vec<u8>> {
     let der = read_file(&dir.join(PUBLIC_ROOT), MAX_ROOT_DER, false)?;
     if der.is_empty() {
         return Err(invalid("the trusted root certificate is empty"));
     }
-    Ok(Sha256::digest(der).into())
+    Ok(der)
 }
 
 /// `crewcraft://enroll?server=<name:port>&code=<code>&root_sha256=<hex>`, with each value percent-encoded where a

@@ -84,7 +84,20 @@ pub trait Provider: Send + Sync {
     fn keys(&self, refresh: bool) -> Result<Vec<Key>, String>;
     /// Exchange a code for the provider's ID token.
     fn exchange(&self, code: &str, verifier: &str, redirect_uri: &str) -> Result<String, String>;
+    /// Whether the provider answers now and publishes a key to verify sign-ins with (the health check, task T241).
+    /// Nothing cached may answer for it.
+    fn check(&self) -> Result<(), String> {
+        some_key(&self.keys(true)?)
+    }
 }
+
+fn some_key(keys: &[Key]) -> Result<(), String> {
+    if keys.is_empty() { Err("it publishes no signing key".to_owned()) } else { Ok(()) }
+}
+
+/// The subject the health check asks the authorizer about (docs/AUTHORIZER.md). It is nobody: any proper answer shows
+/// that the authorizer decides, and the answer is not used.
+pub const HEALTH_SUBJECT: &str = "crewcraft-health-check";
 
 /// The external authorizer. `HttpsAuthorizer` in production; tests use their own.
 pub trait Authorizer: Send + Sync {
@@ -137,6 +150,29 @@ impl ExternalSignIn {
     /// The external authorizer, if one is configured (the session layer re-asks it, task T611j).
     pub fn authorizer(&self) -> Option<&Arc<dyn Authorizer>> {
         self.authorizer.as_ref()
+    }
+
+    /// Whether the identity provider answers now (task T241). May wait on the network.
+    pub fn check_provider(&self) -> Result<(), String> {
+        self.provider.check()
+    }
+
+    /// Whether the external authorizer decides now: it is asked about `HEALTH_SUBJECT`, as for a re-check, and must
+    /// answer `allow` or `deny`. Nothing is stored. May wait on the network. Task T241.
+    pub fn check_authorizer(&self) -> Result<(), String> {
+        let Some(authorizer) = &self.authorizer else { return Err("no authorizer is configured".to_owned()) };
+        let nobody = Identity {
+            issuer: self.provider.issuer().to_owned(),
+            subject: HEALTH_SUBJECT.to_owned(),
+            email: None,
+            email_verified: false,
+            name: None,
+            amr: Vec::new(),
+        };
+        match authorizer.ask(&nobody, "recheck") {
+            Answer::Allow { .. } | Answer::Deny { .. } => Ok(()),
+            Answer::NoAnswer => Err("it gave no decision: it cannot be reached, it refuses this server, or its answer is not valid".to_owned()),
+        }
     }
 
     /// Begin a sign-in for `device_id`: a fresh nonce from `random` (replacing any earlier one for this device).
@@ -372,11 +408,20 @@ impl HttpsProvider {
         if let Some(found) = cached.as_ref() {
             return Ok(found.clone());
         }
-        let url = format!("{}/.well-known/openid-configuration", self.issuer.trim_end_matches('/'));
-        let body = self.client.get(&url).and_then(Response::ok).map_err(|e| e.to_string())?;
-        let found = parse_discovery(&body, &self.issuer).map_err(|e| e.to_string())?;
+        let found = self.fetch_discovery()?;
         *cached = Some(found.clone());
         Ok(found)
+    }
+
+    fn fetch_discovery(&self) -> Result<Discovery, String> {
+        let url = format!("{}/.well-known/openid-configuration", self.issuer.trim_end_matches('/'));
+        let body = self.client.get(&url).and_then(Response::ok).map_err(|e| e.to_string())?;
+        parse_discovery(&body, &self.issuer).map_err(|e| e.to_string())
+    }
+
+    fn fetch_keys(&self, jwks_uri: &str) -> Result<Vec<Key>, String> {
+        let body = self.client.get(jwks_uri).and_then(Response::ok).map_err(|e| e.to_string())?;
+        parse_jwks(&body).map_err(|e| e.to_string())
     }
 }
 
@@ -398,9 +443,7 @@ impl Provider for HttpsProvider {
         if let (false, Some(keys)) = (refresh, cached.as_ref()) {
             return Ok(keys.clone());
         }
-        let jwks_uri = self.discovery()?.jwks_uri;
-        let body = self.client.get(&jwks_uri).and_then(Response::ok).map_err(|e| e.to_string())?;
-        let keys = parse_jwks(&body).map_err(|e| e.to_string())?;
+        let keys = self.fetch_keys(&self.discovery()?.jwks_uri)?;
         *cached = Some(keys.clone());
         Ok(keys)
     }
@@ -418,6 +461,23 @@ impl Provider for HttpsProvider {
         let body = answer.ok().map_err(|e| e.to_string())?;
         let doc: Value = serde_json::from_slice(&body).map_err(|_| "token answer is not JSON".to_owned())?;
         doc.get("id_token").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| "token answer has no id_token".to_owned())
+    }
+
+    /// Fetches both documents afresh with no cache locked: a provider that hangs must not hold up a sign-in that has
+    /// what it needs. When both are good they replace the cached ones, so sign-ins use the endpoints and keys just
+    /// checked, also after the provider moved the endpoints or changed a key without changing its id.
+    fn check(&self) -> Result<(), String> {
+        let found = self.fetch_discovery()?;
+        let keys = self.fetch_keys(&found.jwks_uri)?;
+        some_key(&keys)?;
+        // Each is locked only while a sign-in is fetching that document itself.
+        if let Ok(mut cached) = self.discovery.try_lock() {
+            *cached = Some(found);
+        }
+        if let Ok(mut cached) = self.keys.try_lock() {
+            *cached = Some(keys);
+        }
+        Ok(())
     }
 }
 

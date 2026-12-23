@@ -188,6 +188,8 @@ pub struct AccountStore<L: AppendLog = AccountJournal> {
     /// Each person's authorization record from an external authorizer (T611b).
     authorization: BTreeMap<String, crewcraft_authz::Record>,
     poisoned: bool,
+    /// The last record given to the log was refused, whether or not the store may go on (T241).
+    write_failed: bool,
 }
 
 impl<L: AppendLog> fmt::Debug for AccountStore<L> {
@@ -223,6 +225,16 @@ impl AccountStore<AccountJournal> {
         store.log.recover_tail()?;
         Ok(store)
     }
+
+    /// The size in bytes the store's file has on disk while it is this store's (the health check compares, T241).
+    pub fn journal_size(&self) -> u64 {
+        self.log.size()
+    }
+
+    /// The store's open file (the health check compares it with the one at its path, T241).
+    pub fn journal_metadata(&self) -> std::io::Result<std::fs::Metadata> {
+        self.log.metadata()
+    }
 }
 
 impl<L: AppendLog> AccountStore<L> {
@@ -240,6 +252,7 @@ impl<L: AppendLog> AccountStore<L> {
             bound: BTreeMap::new(),
             authorization: BTreeMap::new(),
             poisoned: false,
+            write_failed: false,
         }
     }
 
@@ -276,6 +289,12 @@ impl<L: AppendLog> AccountStore<L> {
         !self.poisoned
     }
 
+    /// Whether the store takes changes, as far as its last write shows: false when poisoned, and from a write the disk
+    /// refused (which may be retried) until the next one succeeds. For the health check (T241); admission uses `healthy`.
+    pub fn writable(&self) -> bool {
+        !self.poisoned && !self.write_failed
+    }
+
     /// Validate, append, apply. The caller gets `Ok` only once the record is durable and applied.
     fn commit(&mut self, op: AccountOp) -> Result<(), StoreError> {
         if self.poisoned {
@@ -283,7 +302,9 @@ impl<L: AppendLog> AccountStore<L> {
         }
         self.check(&op)?;
         let bytes = encode_account_op(&op).map_err(StoreError::Codec)?;
-        if let Err(e) = self.log.append(&bytes) {
+        let appended = self.log.append(&bytes);
+        self.write_failed = appended.is_err();
+        if let Err(e) = appended {
             if matches!(e, AppendError::Ambiguous(_)) {
                 self.poisoned = true;
             }

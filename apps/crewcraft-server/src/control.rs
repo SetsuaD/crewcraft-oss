@@ -1,11 +1,11 @@
-//! The local control channel: `invite`, `room` and `add-member` while `serve` runs (Unix). Task T238.
+//! The local control channel: `invite`, `room`, `add-member` and `health` while `serve` runs (Unix). Tasks T238, T241.
 //!
 //! Owns: the control socket in the data directory (`control.sock`): creating it owner-only, replacing one a crash left
 //! behind, removing it when serving stops; the small framed request/response format spoken over it; and applying a
 //! request to the running server's live account store and room journal, under the same locks the device sessions use,
 //! so a change is durable and visible to clients at once. Also the command's side: finding a server that answers, and
 //! sending it a request.
-//! Does not own: what the commands do (`lab_admin::invite`, `DurableServer`), how an invitation is shown or written
+//! Does not own: what the commands do (`lab_admin::invite`, `DurableServer`, `health`), how an invitation is shown or written
 //! (`main`), the state directory lock (`lab_state`).
 //!
 //! Who may connect: only the account the server runs as (and the superuser, who can read the data directory anyway).
@@ -21,6 +21,7 @@
 //!
 //! - `[VERSION, "room", owner, name]` is answered `["ok", slug]`;
 //! - `[VERSION, "add-member", room, owner, member]` is answered `["ok"]`;
+//! - `[VERSION, "health"]` is answered `["health", report]`, the server's checks as JSON (`health::Report`);
 //! - `[VERSION, "invite", email]` is answered `["code", email, code]`; the command shows or writes the code and
 //!   answers `["shown"]` (anything else, or silence, withdraws the invitation, as a failed display does offline),
 //!   and the server ends with `["ok"]`.
@@ -44,6 +45,7 @@ use crewcraft_server_core::account_store::AccountStore;
 use crewcraft_server_core::durable::DurableServer;
 use crewcraft_server_core::room::Role;
 
+use crate::health::{HealthProbe, Report};
 use crate::lab_admin::{self, AdminError, DisplayFailed, IssuedCode, ProtectedDisplay};
 
 /// The control socket's name in the data directory.
@@ -109,11 +111,18 @@ impl ControlSocket {
 
     /// Answer requests one at a time until `stopped` says so, then remove the socket. Each request runs under the lock
     /// of the store it changes (the same locks as the device sessions), and nothing waits on the peer while holding one.
-    pub fn serve(self, stopped: &dyn Fn() -> bool, accounts: &Mutex<AccountStore>, rooms: &Mutex<DurableServer>, now_ms: &dyn Fn() -> u64) {
+    pub fn serve(
+        self,
+        stopped: &dyn Fn() -> bool,
+        accounts: &Mutex<AccountStore>,
+        rooms: &Mutex<DurableServer>,
+        now_ms: &dyn Fn() -> u64,
+        mut health: HealthProbe,
+    ) {
         while !stopped() {
             match self.listener.accept() {
                 Ok((stream, _)) => {
-                    let _ = answer(stream, accounts, rooms, now_ms);
+                    let _ = answer(stream, accounts, rooms, now_ms, &mut health);
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => thread::sleep(IDLE_POLL),
                 Err(error) if matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted) => {}
@@ -135,7 +144,13 @@ impl Drop for ControlSocket {
 
 const STORE_UNAVAILABLE: &str = "the running server's state is unavailable; restart it";
 
-fn answer(stream: UnixStream, accounts: &Mutex<AccountStore>, rooms: &Mutex<DurableServer>, now_ms: &dyn Fn() -> u64) -> io::Result<()> {
+fn answer(
+    stream: UnixStream,
+    accounts: &Mutex<AccountStore>,
+    rooms: &Mutex<DurableServer>,
+    now_ms: &dyn Fn() -> u64,
+    health: &mut HealthProbe,
+) -> io::Result<()> {
     // An accepted socket may inherit the listener's non-blocking mode.
     stream.set_nonblocking(false)?;
     let mut peer = Deadlined { stream, deadline: Instant::now() + EXCHANGE_TIMEOUT };
@@ -150,6 +165,7 @@ fn answer(stream: UnixStream, accounts: &Mutex<AccountStore>, rooms: &Mutex<Dura
             rooms_change(rooms, |rooms| rooms.add_member(room, &canonical(owner)?, &canonical(member)?, Role::Member).map_err(debug_text))
                 .map(|_| vec!["ok".to_owned()])
         }
+        [VERSION, "health"] => Ok(vec!["health".to_owned(), health.run(accounts, rooms, now_ms()).encode()]),
         [version, ..] if *version != VERSION => Err("the running server speaks another control version; use the crewcraft-server it runs".to_owned()),
         _ => Err("the running server does not know that request".to_owned()),
     };
@@ -243,6 +259,16 @@ impl ControlClient {
     pub fn add_member(mut self, room: &str, owner: &str, member: &str) -> io::Result<()> {
         write_message(&mut self.0, &[VERSION, "add-member", room, owner, member])?;
         finished(read_message(&mut self.0)?)
+    }
+
+    /// Ask the server to check what it depends on (task T241).
+    pub fn health(mut self) -> io::Result<Report> {
+        write_message(&mut self.0, &[VERSION, "health"])?;
+        let reply = read_message(&mut self.0)?;
+        match reply.as_slice() {
+            [tag, report] if tag == "health" => Report::decode(report),
+            other => Err(refused(other)),
+        }
     }
 
     /// Invite `email`. The server records the invitation, then sends its code to `show` (with the canonical address);

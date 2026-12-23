@@ -1,0 +1,36 @@
+{
+  "id": "T241-health-check",
+  "title": "crewcraft-server health: the running server checks what it depends on",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft-server/src/health.rs",
+    "apps/crewcraft-server/src/control.rs",
+    "apps/crewcraft-server/src/external_signin.rs",
+    "apps/crewcraft-server/src/lab_installation.rs",
+    "apps/crewcraft-server/src/lab_runtime.rs",
+    "apps/crewcraft-server/src/lib.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/server_install.rs",
+    "crates/server-core/src/journal.rs",
+    "crates/server-core/src/account_journal.rs",
+    "crates/server-core/src/account_store.rs",
+    "crates/server-core/src/durable.rs",
+    "docs/SERVER.md",
+    "docs/SECURITY-DESIGN.md",
+    "docs/AUTHORIZER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t241_health.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t241_health",
+  "depends_on": [
+    "T238-admin-while-serving",
+    "T611e-external-signin-server",
+    "T611f-identity-config"
+  ],
+  "spec": "`crewcraft-server health <data>` prints one line of JSON, {\"status\": \"ok\"|\"failing\", \"checks\": {name: {\"state\": \"ok\"|\"not configured\"|\"failing\", \"detail\"?}}}, and exits non-zero when any check fails or no running server answers. It asks the running server over the control socket (request `health`, answered `[\"health\", report]`), never over the network. The server checks: `accounts` and `rooms` (the store is not poisoned and its last write was not refused; the file at its path is the one it has open (Unix: same device and inode) and exactly as long as what it wrote); `disk` (a record written through the journal code to `health.probe` in the data directory, synced, read back from a new open and removed; the stores themselves are never written); `identity_provider` (discovery and at least one signing key fetched afresh, with no cache read or locked meanwhile; when both are good they replace the cached ones, so sign-ins use the endpoints and keys that were checked); `authorizer` (asked, as a recheck, about the subject `crewcraft-health-check`; allow or deny is healthy, no answer is not; nothing is stored). All checks share one 7 s deadline: disk, provider and authorizer run on threads of their own with at most one of each running, and a store another request keeps locked is given up on, so whatever hangs is reported as failing and the others are still reported. The command itself adds `listener`: a TLS handshake with the listen address (loopback when it is every interface) that verifies the certificate against the installation's root and name, within 5 s. When no server answers, the failing check is named `server`. Details are one printable line of at most 300 characters. Not on Windows, which has no control socket.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "apps/crewcraft-server/src/control.rs",
+    "docs/AUTHORIZER.md"
+  ]
+}

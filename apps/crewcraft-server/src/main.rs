@@ -3,7 +3,8 @@
 //! `first-run`, `serve`, `invite`, `room` and `add-member` run a network server from one data directory whose recorded
 //! settings (`server.conf`) name the server and the address it listens on (task T231). The `lab` commands keep the
 //! loopback-only lab, which pins its root from a separate file. While `serve` runs, `invite`, `room` and `add-member`
-//! send their request to it over its control socket (Unix, task T238) instead of opening the directory.
+//! send their request to it over its control socket (Unix, task T238) instead of opening the directory. `health` only
+//! asks a running server, over the same socket, and tries its listener (task T241).
 
 use std::env;
 use std::ffi::OsString;
@@ -28,6 +29,8 @@ use crewcraft_proto::request::{
 #[cfg(unix)]
 use crewcraft_server::control::{self, ControlClient, ControlSocket};
 use crewcraft_server::guest_lab;
+#[cfg(unix)]
+use crewcraft_server::health::{self, Report};
 use crewcraft_server::identity_config;
 use crewcraft_server::lab_admin::{self, DisplayFailed, IssuedCode, ProtectedDisplay};
 use crewcraft_server::lab_installation::LabInstallation;
@@ -51,6 +54,10 @@ crewcraft-server first-run <new-data-directory> --name <server-name> --admin <em
     invitation is then written to that new file, readable by its owner only. An existing directory is never changed.
 crewcraft-server serve <data-directory>
     Serve with the recorded name and listen address until interrupted.
+crewcraft-server health <data-directory>
+    Check the running server: its stores, a write and read on its disk, its listener's certificate, and the identity
+    provider and external authorizer when identity.toml names them. Prints one line of JSON within about 20 seconds,
+    and exits non-zero when a check fails or no server is running. Run it as the server's own account; it is not available on Windows yet.
 crewcraft-server invite <data-directory> <email> [--invitation-file <new-file>]
     Invite a person; shows the code and link in a private interactive terminal, or writes them to a new owner-only
     file.
@@ -105,6 +112,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [flag] if flag == "--help" || flag == "help" => print!("{USAGE}"),
         [command, data, rest @ ..] if command == "first-run" => first_run(Path::new(data), rest)?,
         [command, data] if command == "serve" => serve(Path::new(data))?,
+        [command, data] if command == "health" => check_health(Path::new(data))?,
         [command, data, email] if command == "invite" => invite(Path::new(data), text_arg(email)?, None)?,
         [command, data, email, flag, path] if command == "invite" && flag == "--invitation-file" => {
             invite(Path::new(data), text_arg(email)?, Some(Path::new(path)))?
@@ -309,11 +317,41 @@ fn warn_if_control_socket_too_long(data: &Path) {
     if length > SOCKET_PATH_LIMIT {
         eprintln!(
             "crewcraft-server: warning: the control socket {} would be {length} bytes, over this system's limit of \
-             {SOCKET_PATH_LIMIT}; the server runs, but invite, room and add-member will need it stopped. Use a shorter \
+             {SOCKET_PATH_LIMIT}; the server runs, but invite, room and add-member will need it stopped, and health cannot work. Use a shorter \
              data directory path (such as /var/lib/crewcraft) to avoid this.",
             socket.display()
         );
     }
+}
+
+/// `health` (task T241): print what the running server and its listener report, and fail when any check does.
+#[cfg(unix)]
+fn check_health(data: &Path) -> io::Result<()> {
+    let answered = match ControlClient::connect(data) {
+        Some(running) => running.health(),
+        None => Err(io::Error::other("no running server answers on its control socket")),
+    };
+    let mut report = match answered {
+        Ok(report) => report,
+        Err(error) => {
+            let mut report = Report::default();
+            report.add("server", Err(error.to_string()));
+            report
+        }
+    };
+    let config = server_install::read_config(data).map_err(|error| format!("cannot read the server's settings: {error}"));
+    report.add("listener", config.and_then(|config| health::check_listener(data, &config)));
+    println!("{report}");
+    let failing = report.failing();
+    if failing.is_empty() { Ok(()) } else { Err(io::Error::other(format!("unhealthy: {}", failing.join(", ")))) }
+}
+
+#[cfg(not(unix))]
+fn check_health(_: &Path) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "health asks the running server over its control socket, which a Windows server does not have yet",
+    ))
 }
 
 fn invite(data: &Path, email: &str, invitation_file: Option<&Path>) -> io::Result<()> {
@@ -641,7 +679,7 @@ fn serve(data: &Path) -> io::Result<()> {
     let control = match ControlSocket::bind(data) {
         Ok(control) => Some(control),
         Err(error) => {
-            eprintln!("crewcraft-server: no control socket ({error}); stop the server to run invite, room or add-member");
+            eprintln!("crewcraft-server: no control socket ({error}); stop the server to run invite, room or add-member; health cannot work");
             None
         }
     };

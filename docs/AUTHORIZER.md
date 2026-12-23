@@ -38,7 +38,7 @@ Content-Type: application/json
 
 - `purpose` is `sign-in` (a person is signing in now) or `recheck` (a signed-in session is being confirmed).
 - `identity.issuer` and `identity.subject` name the person as their identity provider does; for a built-in CrewCraft
-  account the issuer is the CrewCraft server's own name. `email` is informational.
+  account the issuer is the CrewCraft server's own name. `email` is informational and may be null.
 - The server authenticates itself to the authorizer as configured in `[authorizer]` of `identity.toml`: a client
   certificate (preferred; `client-certificate` and `client-key`), a bearer token (`bearer-token-file`), or both. The
   authorizer must refuse any other caller.
@@ -82,5 +82,8 @@ Content-Type: application/json
 
 - Answer quickly (CrewCraft gives up after a few seconds) and from one source of truth.
 - Keep `revision` per person, increasing on every change (role, group, disablement), never reused or lowered.
+- Expect a `recheck` for the subject `crewcraft-health-check` with the server's own provider as issuer, each time the
+  server's health is checked, with a null `email`. It is nobody: answer as for any unknown person (`deny`). Any valid decision counts as
+  healthy, and CrewCraft neither stores nor uses it. An error status counts as an outage.
 - To end someone's access, answer `deny`: it takes effect at the next check (at most 10 minutes) and cannot be undone by
   a stale replica. Ending a session at once is a separate server action (sign-out is real, REQUIREMENTS.md section 4).

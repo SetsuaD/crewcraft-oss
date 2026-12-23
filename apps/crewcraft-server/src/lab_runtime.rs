@@ -23,6 +23,8 @@ use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use crate::control::ControlSocket;
 use crate::external_signin::ExternalSignIn;
 use crate::guest_lab::GuestLab;
+#[cfg(unix)]
+use crate::health::HealthProbe;
 use crate::lab_bootstrap::bootstrap_handler_with;
 use crate::lab_installation::LabInstallation;
 use crate::lab_server::{BootstrapStream, LabOptions, LabServer};
@@ -121,13 +123,14 @@ impl LabRuntime {
         self.external.clone().map(|external| external as Arc<dyn crewcraft_bootstrap::ExternalEnrollment>)
     }
 
-    /// As `serve_enrolled`, and answer `invite`, `room` and `add-member` on `control` while serving (task T238). The
-    /// requests change the same live account store and room journal as the device sessions, under the same locks.
+    /// As `serve_enrolled`, and answer `invite`, `room`, `add-member` (task T238) and `health` (task T241) on `control`
+    /// while serving. The requests change the same live account store and room journal as the device sessions, under the same locks.
     /// The socket is removed when serving stops, before the data directory is released.
     #[cfg(unix)]
     pub fn serve_enrolled_with_control(self, shutdown: &AtomicBool, control: ControlSocket) -> io::Result<()> {
+        let health = HealthProbe::new(self.ownership.path(), self.external.clone());
         let beside = move |stopped: &dyn Fn() -> bool, accounts: &Mutex<AccountStore>, rooms: &Mutex<DurableServer>, now_ms: &dyn Fn() -> u64| {
-            control.serve(stopped, accounts, rooms, now_ms)
+            control.serve(stopped, accounts, rooms, now_ms, health)
         };
         let external = self.enrollment();
         self.serve_beside(shutdown, move |accounts, issuer| Ok(bootstrap_handler_with(accounts, issuer, SystemEnvironment, external)), Some(beside))

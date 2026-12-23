@@ -129,6 +129,11 @@ impl Journal {
         self.len
     }
 
+    /// The file this journal has open, which is not the one at its path once something replaced that (T241).
+    pub fn metadata(&self) -> std::io::Result<std::fs::Metadata> {
+        self.file.metadata()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }

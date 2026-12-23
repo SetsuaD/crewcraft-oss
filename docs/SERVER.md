@@ -112,7 +112,35 @@ says why when it starts; a data folder path longer than about 100 characters is 
 is running. `first-run` warns when the folder's path is too long for the socket (the limit is 103 bytes for the whole
 socket path on macOS, 107 on Linux); choose a shorter folder, such as `/var/lib/crewcraft`, before the server goes live.
 
-## 5. Check that it is dark
+## 5. Watch its health
+
+```sh
+sudo -u crewcraft crewcraft-server health /var/lib/crewcraft
+```
+
+It prints one line of JSON and exits non-zero when anything failed, so a timer or a monitoring agent on the server can
+raise the alarm:
+
+```json
+{"checks":{"accounts":{"state":"ok"},"authorizer":{"state":"not configured"},"disk":{"state":"ok"},"identity_provider":{"state":"not configured"},"listener":{"state":"ok"},"rooms":{"state":"ok"}},"status":"ok"}
+```
+
+| Check | What it shows |
+|---|---|
+| `accounts`, `rooms` | The running server's two stores took their last change, and their files on disk are the ones it has open, at the length it wrote. |
+| `disk` | A record written to the data folder, synced and read back. It uses a file of its own (`health.probe`, removed again), never the stores. |
+| `listener` | The address the server listens on, tried from this machine, answers with a certificate clients accept: signed by this server's root, for its name, not expired. DNS, port forwarding and firewalls need a check from outside. |
+| `identity_provider` | With `identity.toml`: the provider's discovery document and signing keys, fetched now rather than from a cache. |
+| `authorizer` | With an `[authorizer]`: it answers a question with a decision ([AUTHORIZER.md](AUTHORIZER.md)). |
+| `server` | Appears only when no running server gave a report: none is running, it is an older version, it is too busy to answer, or it could not open its control socket (section 4). |
+
+A failing check has a `detail`. One that hangs is reported as failing, with the results of the others. When several hang
+the command can take about 20 seconds, so give a monitoring job a time limit of 30. The command asks over the control
+socket, so it works only as the server's own account, and nobody on the network can ask. It does not cover the media
+server yet, and it is not available on Windows.
+Every few minutes is often enough: each run asks the provider and the authorizer.
+
+## 6. Check that it is dark
 
 From another machine, a client without an enrolled certificate gets nothing:
 
