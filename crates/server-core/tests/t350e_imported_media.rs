@@ -7,9 +7,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crewcraft_proto::current::{CurrentRecord, decode_page};
 use crewcraft_proto::frame::{Decoder, encode};
 use crewcraft_proto::push::{Push, decode_push};
-use crewcraft_proto::request::{FEATURE_FILES, Request, encode_request};
+use crewcraft_proto::request::{FEATURE_FILES, FEATURE_GAP_REPLAY, FEATURE_OLDER_MESSAGES, Request, WindowFrom, encode_request};
 use crewcraft_server_core::connection::Connection;
 use crewcraft_server_core::durable::{DownloadError, DurableServer};
 use crewcraft_server_core::file_store::FileStore;
@@ -106,6 +107,35 @@ fn captured_files_are_stored_and_the_rest_are_not_archived() {
     }
     let pushed: Vec<Push> = pushes.iter().skip(1).map(|frame| decode_push(frame).unwrap()).collect();
     assert!(pushed.iter().any(|push| matches!(push, Push::Attached { cursor: MESSAGE, files, .. } if files.len() == 2)));
+}
+
+#[test]
+fn a_file_name_no_push_can_carry_does_not_hide_the_room() {
+    let scratch = Scratch::new("names");
+    let mut ds = open(&scratch.0);
+    let long = "\u{8a08}".repeat(120);
+    assert!(ds.import(&bundle(vec![lost(&long, 9), lost("", 9)]), &|_| true, false).unwrap().ok());
+    let room = ds.archive_room("teams", "c1").unwrap().to_owned();
+    let features = FEATURE_FILES | FEATURE_GAP_REPLAY | FEATURE_OLDER_MESSAGES;
+    let window = Request::Window { room: room.clone(), after: 0, before: MESSAGE + 1, from: WindowFrom::Newest };
+    for request in [Request::Sync { room: room.clone(), cursor: 0 }, Request::Current { room }, window] {
+        let asked = encode(&encode_request(1, &request).unwrap()).unwrap();
+        let out = Connection::with_features(ANA, features).receive_durable(&mut ds, &asked, T0).unwrap();
+        let mut decoder = Decoder::new();
+        decoder.push(&out);
+        let mut names = Vec::new();
+        while let Some(frame) = decoder.next_frame().unwrap() {
+            if let Ok((_, page)) = decode_page(&frame) {
+                names.extend(
+                    page.records.into_iter().filter_map(|record| if let CurrentRecord::File { file, .. } = record { Some(file.name) } else { None }),
+                );
+            } else if let Ok(Push::Attached { files, .. }) = decode_push(&frame) {
+                names.extend(files.into_iter().map(|file| file.name));
+            }
+        }
+        assert_eq!(names.len(), 2, "{request:?}");
+        assert!(long.starts_with(&names[0]) && names[0].len() > 200 && !names[1].is_empty(), "{names:?}");
+    }
 }
 
 #[test]

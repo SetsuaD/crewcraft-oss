@@ -13,7 +13,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crewcraft_client_core::notify::Settings;
-use crewcraft_client_core::room_view::{GuestLobbyState, Shown};
+use crewcraft_client_core::room_view::{GuestLobbyState, Shown, Unloaded};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
 use crewcraft_proto::handshake::Hello;
 use crewcraft_proto::message::MAX_NAME;
@@ -21,6 +21,7 @@ use crewcraft_proto::push::AttachedFile;
 use crewcraft_proto::request::{
     FEATURE_ACTIVITY, FEATURE_ARCHIVE, FEATURE_CALLS, FEATURE_CONTINUE, FEATURE_FILE_LIST, FEATURE_FILES, FEATURE_GAP_REPLAY, FEATURE_LIST_ROOMS,
     FEATURE_PINS_SAVED, FEATURE_REACTIONS, FEATURE_READ_STATE, FEATURE_SEARCH, FEATURE_THREADS, MAX_CHUNK, Request, SavedMessage, SearchHit,
+    WindowFrom,
 };
 use crewcraft_proto::signin::{CODE_LEN, MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES, SignIn, TOKEN_LEN};
 use sha2::{Digest, Sha256};
@@ -162,7 +163,8 @@ pub(crate) fn sign_in(stream: Transport, credentials: &SignIn<'_>, client: &str)
             | crewcraft_proto::request::FEATURE_ROOM_SETTINGS
             | FEATURE_ACTIVITY
             | crewcraft_proto::request::FEATURE_MEETINGS
-            | crewcraft_proto::request::FEATURE_GUEST_MEETINGS,
+            | crewcraft_proto::request::FEATURE_GUEST_MEETINGS
+            | crewcraft_proto::request::FEATURE_OLDER_MESSAGES,
         client: client.into(),
     };
     let settings = Settings::new(credentials.email);
@@ -193,7 +195,8 @@ pub(crate) fn resume(stream: Transport, ticket: &ResumeTicket, client: &str) -> 
             | crewcraft_proto::request::FEATURE_ROOM_SETTINGS
             | FEATURE_ACTIVITY
             | crewcraft_proto::request::FEATURE_MEETINGS
-            | crewcraft_proto::request::FEATURE_GUEST_MEETINGS,
+            | crewcraft_proto::request::FEATURE_GUEST_MEETINGS
+            | crewcraft_proto::request::FEATURE_OLDER_MESSAGES,
         client: client.into(),
     };
     let settings = Settings::new(ticket.email());
@@ -239,7 +242,8 @@ pub(crate) fn finish_external(
             | crewcraft_proto::request::FEATURE_ROOM_SETTINGS
             | FEATURE_ACTIVITY
             | crewcraft_proto::request::FEATURE_MEETINGS
-            | crewcraft_proto::request::FEATURE_GUEST_MEETINGS,
+            | crewcraft_proto::request::FEATURE_GUEST_MEETINGS
+            | crewcraft_proto::request::FEATURE_OLDER_MESSAGES,
         client: client.into(),
     };
     let settings = Settings::new(email);
@@ -477,6 +481,45 @@ impl SignedInSession {
 
     pub fn gap_notice(&mut self, room: &str) -> Option<crewcraft_client_core::room_view::GapNotice> {
         self.chat.view(room)?.gap_notice().cloned()
+    }
+
+    /// The ranges of `room` whose messages can be loaded on request, oldest first (task T353). None from a server that
+    /// does not offer older messages; `gap_notice` still says that there are some.
+    pub fn unloaded(&mut self, room: &str) -> Vec<Unloaded> {
+        if !self.chat.older_messages() {
+            return Vec::new();
+        }
+        self.chat.view(room).map(|view| view.unloaded().to_vec()).unwrap_or_default()
+    }
+
+    /// Whether `room`'s message at `cursor` is loaded.
+    pub fn holds(&mut self, room: &str, cursor: u64) -> bool {
+        self.chat.view(room).is_some_and(|view| view.holds(cursor))
+    }
+
+    /// Load the next messages of `range`: its newest, or its oldest (task T353). Returns how many were added. When only
+    /// part of `range` is still unloaded, that part's messages at the same end; none when that end is loaded.
+    pub fn load_older(&mut self, room: &str, range: Unloaded, oldest: bool) -> Result<usize, LabError> {
+        let same_end = |now: &Unloaded| if oldest { now.after == range.after } else { now.before == range.before };
+        let Some(range) = self.unloaded(room).into_iter().find(same_end) else { return Ok(0) };
+        let from = if oldest { WindowFrom::Oldest } else { WindowFrom::Newest };
+        self.chat.load_window(room, range, from, 0, 0, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Load the message at `target` with those around it, and the message it replies to, so its thread can be read
+    /// (task T353). Returns whether `target` is loaded now.
+    pub fn load_around(&mut self, room: &str, target: u64) -> Result<bool, LabError> {
+        self.load_at(room, target)?;
+        if let Some(parent) = self.chat.view(room).and_then(|view| view.parents().get(&target).copied()) {
+            self.load_at(room, parent)?;
+        }
+        Ok(self.holds(room, target))
+    }
+
+    fn load_at(&mut self, room: &str, target: u64) -> Result<(), LabError> {
+        let Some(range) = self.unloaded(room).into_iter().find(|range| range.contains(target)) else { return Ok(()) };
+        let deadline = Instant::now() + OPERATION_TIMEOUT;
+        self.chat.load_window(room, range, WindowFrom::Around(target), 0, 0, deadline).map(|_| ()).map_err(LabError::Chat)
     }
 
     pub fn recovery_epoch(&mut self, room: &str) -> u64 {

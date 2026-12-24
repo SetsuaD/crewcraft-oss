@@ -776,6 +776,7 @@ fn serve_lab(state: &Path, trusted_root: &Path, port: u16) -> io::Result<()> {
                 | FEATURE_ROOM_SETTINGS
                 | FEATURE_MEETINGS
                 | FEATURE_GUEST_MEETINGS
+                | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
                 | FEATURE_ACTIVITY,
             name: "CrewCraft Lab".into(),
         },

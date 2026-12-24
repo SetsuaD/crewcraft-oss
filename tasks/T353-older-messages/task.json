@@ -1,0 +1,42 @@
+{
+  "id": "T353-older-messages",
+  "title": "Scroll back past the newest messages, and open a room around an old one",
+  "crate": "crewcraft-server",
+  "files": [
+    "README.md",
+    "docs/GAP-REPLAY.md",
+    "crates/proto/src/request.rs",
+    "crates/server-core/src/current.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/import_media.rs",
+    "crates/server-core/tests/t350e_imported_media.rs",
+    "crates/server-core/tests/t353_message_window.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/server_install.rs",
+    "crates/client-core/src/timeline.rs",
+    "crates/client-core/src/room_view.rs",
+    "crates/client-core/tests/t353_older_windows.rs",
+    "crates/ui-model/src/lib.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "apps/crewcraft/src/app.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/tests/t353_older_messages_window.rs",
+    "apps/crewcraft-server/tests/t353_older_messages.rs"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t353_older_messages.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t353_older_messages",
+  "depends_on": [
+    "T320c-search-app",
+    "T321-search-focus",
+    "T345-gap-replay"
+  ],
+  "spec": "A room keeps its newest 10,000 events. When a client asks for older ones the server sends the newest 50 current messages instead (T345), and until now nothing could load the rest, although the server still has every live message and search finds them. The design is docs/GAP-REPLAY.md, 'Older windows'. FEATURE_OLDER_MESSAGES (131072) announces request 54, Window: a room, two cursors, and which current messages strictly between them to send (the newest, the oldest, or those around a given message; one that is not in the range counts as not given). The answer reuses CurrentPage frames and the bounds of T345, at most 50 messages; the pages say whether the range holds older messages and Ok.cursor is 1 when it holds newer ones. Every request checks membership, and a missing room and one the person is not in read the same. The client's room view keeps the ranges it has not loaded; a window replaces its range with what is still missing on either side, is staged and sealed as a recovery is, and is refused whole when it does not fit. Loading never moves the timeline's cursor or drops anything held. In the app each range is a control in the conversation where the messages are missing: 'Load older messages' above the oldest loaded one, and between two loaded parts one control for each end. The status line says that messages are loading, then how many came, and what the person is reading stays where it is in view. Pressed from the keyboard, the control passes focus to the message beside it, or takes it back when the load fails, unless the person has moved on. Opening a search result, a pin or a saved message that is not loaded loads the messages around it, and for a reply the message it answers, then opens its thread; one that is gone says so, and opening something else cancels it. An imported file name that a push cannot carry is fitted to it, so it does not refuse the window or the sync. A thread says when some of its replies may not be loaded. A server without the feature is never asked, and the notice of T345 still says that older messages exist.",
+  "status": "done",
+  "context": [
+    "docs/GAP-REPLAY.md",
+    "docs/REQUIREMENTS.md"
+  ]
+}

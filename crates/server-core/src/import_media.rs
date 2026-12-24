@@ -93,7 +93,8 @@ impl DurableServer {
 
     /// The files of the imported message at `cursor` in `slug`, as pushes carry them (at most `push::MAX_ATTACHMENTS`):
     /// stored files with their ids and image sizes, the rest with `NOT_ARCHIVED`. `None` when it is not an imported
-    /// message with files; a deleted message has none.
+    /// message with files; a deleted message has none. A name a push cannot carry (an import takes any) is shortened, or
+    /// "file" when it is empty: refusing it would hide the whole room (T353).
     pub(crate) fn imported_attachments(&self, slug: &str, cursor: u64) -> Option<Vec<crewcraft_proto::push::AttachedFile>> {
         let files = self.imported_files(slug, cursor)?;
         Some(
@@ -103,11 +104,16 @@ impl DurableServer {
                 .map(|file| {
                     let id = file.id.unwrap_or(NOT_ARCHIVED);
                     let image = file.id.and_then(|id| self.stored_image(&id));
-                    crewcraft_proto::push::AttachedFile { file: id, name: file.name.clone(), size: file.size, image }
+                    crewcraft_proto::push::AttachedFile { file: id, name: pushed_name(&file.name).to_owned(), size: file.size, image }
                 })
                 .collect(),
         )
     }
+}
+
+/// `name` as a push carries it: at most `MAX_ATTACHMENT_NAME` bytes, cut between characters, and not empty.
+fn pushed_name(name: &str) -> &str {
+    if name.is_empty() { "file" } else { &name[..name.floor_char_boundary(crewcraft_proto::push::MAX_ATTACHMENT_NAME)] }
 }
 
 /// The files a later run should keep for a message: each bundle file in order, keeping an id an earlier run stored

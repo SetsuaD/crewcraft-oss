@@ -35,7 +35,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crewcraft_client_core::guest::GuestReply;
-use crewcraft_client_core::room_view::{GapNotice, GuestLobbyState, PinnedMessage, ReadState, Shown};
+use crewcraft_client_core::room_view::{GapNotice, GuestLobbyState, PinnedMessage, ReadState, Shown, Unloaded};
 use crewcraft_proto::activity::{ActivityFilter, ActivitySnapshot};
 use crewcraft_ui_model::Command;
 use crewcraft_ui_model::guest::{GuestCommand, GuestMeetingChange, GuestUpdate};
@@ -115,6 +115,24 @@ pub enum Event {
     Gap {
         room: String,
         notice: GapNotice,
+    },
+    /// The ranges of `room` whose messages can be loaded on request, oldest first, whenever they change (task T353).
+    Unloaded {
+        room: String,
+        ranges: Vec<Unloaded>,
+    },
+    /// A `LoadOlder` ended, after the room's new snapshot: how many messages it added, or `None` when it did not work,
+    /// which `Failed` has then explained (task T353).
+    LoadedOlder {
+        room: String,
+        added: Option<usize>,
+    },
+    /// A `LoadAround` ended, after the room's new snapshot: whether the room holds the message now, or `None` when it did
+    /// not work, which `Failed` has then explained (task T353).
+    LoadedAround {
+        room: String,
+        target: u64,
+        found: Option<bool>,
     },
     /// A followed room's count. With personal read-state support, a remote rewind can leave an open room unread.
     Unread {
@@ -612,6 +630,7 @@ impl Worker {
             unread: BTreeMap::new(),
             read_states_sent: BTreeMap::new(),
             gaps_sent: BTreeMap::new(),
+            unloaded_sent: BTreeMap::new(),
             recovery_epochs: BTreeMap::new(),
             files_sent: BTreeMap::new(),
             threads_sent: BTreeMap::new(),
@@ -717,6 +736,8 @@ struct Run {
     unread: BTreeMap<String, u32>,
     read_states_sent: BTreeMap<String, ReadState>,
     gaps_sent: BTreeMap<String, GapNotice>,
+    /// The last unloaded ranges sent, per room (task T353).
+    unloaded_sent: BTreeMap<String, Vec<Unloaded>>,
     recovery_epochs: BTreeMap<String, u64>,
     /// The last attachments sent, per room (task T330e).
     files_sent: BTreeMap<String, Vec<(u64, Vec<crewcraft_proto::push::AttachedFile>)>>,
@@ -816,6 +837,8 @@ impl Run {
                 Some(Input::SignInExternal(email)) => self.sign_in_external(&email),
                 Some(Input::Command(Command::Sync { room })) => self.open_room(room),
                 Some(Input::Command(Command::Read { room })) => self.read_room(room),
+                Some(Input::Command(Command::LoadOlder { room, range, oldest })) => self.load_older(&room, range, oldest),
+                Some(Input::Command(Command::LoadAround { room, target })) => self.load_around(&room, target),
                 Some(Input::Command(Command::MarkUnread { room, target })) => self.mark_unread(room, target),
                 Some(Input::Command(Command::SetRoomSetting { room, setting, on })) => self.set_room_setting(room, setting, on),
                 Some(Input::Command(Command::Post { room, text })) => self.post(room, text),
@@ -982,6 +1005,7 @@ impl Run {
         self.room_settings_sent.clear();
         self.read_states_sent.clear();
         self.gaps_sent.clear();
+        self.unloaded_sent.clear();
         self.recovery_epochs.clear();
         self.saved_sent = None;
         self.saved_requested = false;
@@ -1117,6 +1141,7 @@ impl Run {
         self.read_states_sent.retain(|room, _| followed.contains(room));
         self.room_settings_sent.retain(|room, _| followed.contains(room));
         self.gaps_sent.retain(|room, _| followed.contains(room));
+        self.unloaded_sent.retain(|room, _| followed.contains(room));
         self.recovery_epochs.retain(|room, _| followed.contains(room));
     }
 
@@ -1159,6 +1184,51 @@ impl Run {
                 self.request_failed(error);
             }
         }
+    }
+
+    /// Load more of a room's older messages (task T353), then send its new snapshot and `LoadedOlder`.
+    fn load_older(&mut self, room: &str, range: Unloaded, oldest: bool) {
+        let added = match self.session.as_mut().map(|session| session.load_older(room, range, oldest)) {
+            None => {
+                self.emit(Event::Failed(Problem::NotSignedIn));
+                None
+            }
+            Some(Ok(added)) => {
+                self.sync_room(room, false);
+                // Without the room's new snapshot there is nothing to read, whatever was loaded.
+                self.follows(room).then_some(added)
+            }
+            Some(Err(error)) => {
+                self.request_failed(error);
+                None
+            }
+        };
+        self.emit(Event::LoadedOlder { room: room.to_owned(), added });
+    }
+
+    /// Whether there is a session and it follows `room`.
+    fn follows(&self, room: &str) -> bool {
+        self.session.is_some() && self.followed.contains(room)
+    }
+
+    /// Load what the room does not hold of the message at `target`, those around it and the one it replies to (task
+    /// T353), then send the room's new snapshot and `LoadedAround`.
+    fn load_around(&mut self, room: &str, target: u64) {
+        // A room that could not be opened has already said why.
+        let result = self.session.as_mut().filter(|_| self.followed.contains(room)).map(|session| session.load_around(room, target));
+        let found = match result {
+            None => None,
+            Some(Ok(_)) => {
+                // The message may also be a new one, which this brings.
+                self.sync_room(room, false);
+                self.session.as_mut().filter(|_| self.followed.contains(room)).map(|session| session.holds(room, target))
+            }
+            Some(Err(error)) => {
+                self.request_failed(error);
+                None
+            }
+        };
+        self.emit(Event::LoadedAround { room: room.to_owned(), target, found });
     }
 
     fn mark_unread(&mut self, room: String, target: u64) {
@@ -1923,6 +1993,14 @@ impl Run {
         if recovered {
             self.recovery_epochs.insert(room.to_owned(), epoch);
             self.emit(Event::Recovered { room: room.to_owned() });
+        }
+        // The ranges that can be loaded on request, when they change; after `Recovered`, which replaces the room (T353).
+        if let Some(session) = self.session.as_mut() {
+            let ranges = session.unloaded(room);
+            if self.unloaded_sent.get(room).map_or(!ranges.is_empty(), |sent| *sent != ranges) || (recovered && !ranges.is_empty()) {
+                self.unloaded_sent.insert(room.to_owned(), ranges.clone());
+                self.emit(Event::Unloaded { room: room.to_owned(), ranges });
+            }
         }
         // Personal settings are complete even when the room's history has a gap (T346).
         self.publish_room_settings(room, force);

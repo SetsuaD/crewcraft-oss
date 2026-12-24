@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use chrono::{DateTime, Datelike};
-use crewcraft_client_core::room_view::Shown;
+use crewcraft_client_core::room_view::{Shown, Unloaded};
 use crewcraft_proto::activity::{ActivityFilter, ActivityItem, ActivityKind, ActivitySnapshot};
 use crewcraft_ui_model::composer::Composer;
 use crewcraft_ui_model::feed::feed_rows;
@@ -127,6 +127,22 @@ pub enum Update {
     Gap {
         room: String,
         notice: crewcraft_client_core::room_view::GapNotice,
+    },
+    /// The ranges of a room whose messages can be loaded on request, oldest first (T353).
+    Unloaded {
+        room: String,
+        ranges: Vec<Unloaded>,
+    },
+    /// A request for more messages ended: how many it added, or `None` when it did not work (T353).
+    LoadedOlder {
+        room: String,
+        added: Option<usize>,
+    },
+    /// A request for the message being opened ended: whether the room has it, or `None` when it did not work (T353).
+    LoadedAround {
+        room: String,
+        target: u64,
+        found: Option<bool>,
     },
     Unread {
         room: String,
@@ -287,6 +303,11 @@ impl fmt::Debug for Update {
             Self::ReadState { room, unread } => f.debug_struct("ReadState").field("room", room).field("unread", unread).finish(),
             Self::Recovered { room } => f.debug_struct("Recovered").field("room", room).finish(),
             Self::Gap { room, notice } => f.debug_struct("Gap").field("room", room).field("notice", notice).finish(),
+            Self::Unloaded { room, ranges } => f.debug_struct("Unloaded").field("room", room).field("ranges", ranges).finish(),
+            Self::LoadedOlder { room, added } => f.debug_struct("LoadedOlder").field("room", room).field("added", added).finish(),
+            Self::LoadedAround { room, target, found } => {
+                f.debug_struct("LoadedAround").field("room", room).field("target", target).field("found", found).finish()
+            }
             Self::MarkedUnread { room } => f.debug_struct("MarkedUnread").field("room", room).finish(),
             Self::LastEmail(email) => f.debug_tuple("LastEmail").field(email).finish(),
             Self::SearchResults { query, results } => f.debug_struct("SearchResults").field("query", query).field("results", &results.len()).finish(),
@@ -461,6 +482,25 @@ pub struct Window {
     activity_marking: Option<u64>,
     activity_failed: bool,
     gaps: HashMap<String, crewcraft_client_core::room_view::GapNotice>,
+    /// Each room's ranges of messages that are not loaded, oldest first (T353).
+    unloaded: HashMap<String, Vec<Unloaded>>,
+    /// The range each room is loading more of, whether from its oldest end, and the control if it had focus when it was
+    /// pressed (T353).
+    loading: HashMap<String, (Unloaded, bool, Option<egui::Id>)>,
+    /// The message being read, with its room, unless the conversation follows its end (T353).
+    reading: Option<(String, Spot)>,
+    /// The place to go back to once something is drawn above it, as in `reading` (T353).
+    keep_place: Option<(String, Spot)>,
+    /// The rooms whose messages are from before a reconnect. They stay readable until the room comes again, but may be
+    /// loaded no longer (T353).
+    stale: std::collections::HashSet<String>,
+    /// What gets focus after a load, unless focus has gone elsewhere from the control that started it (T353).
+    after_load: Option<(Return, egui::Id)>,
+    /// Whether this frame drew the conversation (T353).
+    conversation_drawn: bool,
+    /// The message being opened, `(room, cursor)`, until it and the message it replies to are shown. True once what is
+    /// missing was asked for (T353).
+    opening: Option<(String, u64, bool)>,
     /// The bytes the person's files take, and their quota (T332b).
     storage: Option<(u64, u64)>,
     /// Image previews (T333): asked for, decoded and waiting for a texture, shown, or given up on.
@@ -515,6 +555,84 @@ enum Return {
     /// A message's Delete button, and the Keep answer of its "Delete this message?" confirmation.
     Delete(u64),
     KeepMessage(u64),
+    /// The control that loads more of this range, from its oldest end or its newest (T353).
+    Load(Unloaded, bool),
+}
+
+/// A message in the conversation, and how far below the top of the view its bubble starts and it ends (T353).
+#[derive(Clone, Copy)]
+struct Spot {
+    cursor: u64,
+    start: f32,
+    end: f32,
+}
+
+/// Where the reader is in the conversation being drawn (T353).
+struct Place {
+    /// The message to put back where it was, now that something was added above it.
+    keep: Option<Spot>,
+    /// The first message in view.
+    seen: Option<Spot>,
+    /// The last message drawn so far.
+    last: Option<Spot>,
+    /// `seen` is the message beside the control that is loading, and stays.
+    beside: bool,
+    /// The range being loaded, and whether from its oldest end.
+    loading: Option<(Unloaded, bool)>,
+    /// Whether the control that is loading it is in view.
+    at_control: bool,
+    /// Where the conversation starts, on the screen.
+    top: f32,
+}
+
+impl Place {
+    /// The message at `cursor` was just drawn, with its bubble at `start` on the screen; or passed over, without one,
+    /// because it is read in its thread.
+    fn pass(&mut self, ui: &Ui, cursor: u64, start: Option<f32>) {
+        let view = ui.clip_rect().top();
+        let end = ui.cursor().top();
+        let spot = Spot { cursor, start: start.unwrap_or(end) - view, end: end - view };
+        if let Some(kept) = self.keep.filter(|kept| kept.cursor == cursor) {
+            // The bubble's top stays: an author line may go from above it, and the message may grow below. When the
+            // message went to its thread, the one after it stays.
+            let back = if start.is_some() { kept.start - spot.start } else { kept.end - spot.end };
+            if back.abs() > 0.5 {
+                // Applied at the end of this pass, as the conversation's scroll area does not animate.
+                ui.scroll_with_delta(egui::vec2(0.0, back));
+                ui.ctx().request_discard("the conversation goes back to the message being read");
+            }
+        }
+        self.last = Some(spot);
+        if self.beside {
+            return;
+        }
+        // The control that loads older messages continues the message after it.
+        self.beside = self.at_control;
+        if self.beside || self.seen.is_none_or(|seen| seen.end <= 0.0) {
+            self.seen = self.last;
+        }
+    }
+
+    /// The conversation was drawn. What it scrolled by afterwards moves the message being read; at its end it follows
+    /// new messages instead, and keeps no place.
+    fn scrolled(&mut self, area: &egui::scroll_area::ScrollAreaOutput<()>) {
+        let offset = area.state.clamped_offset().y;
+        let by = offset - (area.inner_rect.top() - self.top);
+        let at_end = offset + area.inner_rect.height() >= area.content_size.y - 1.0;
+        self.seen = self.seen.filter(|_| !at_end).map(|seen| Spot { start: seen.start - by, end: seen.end - by, ..seen });
+    }
+
+    /// The control that loads from the `oldest` end of `range` or its newest was just drawn, in view or not.
+    fn control(&mut self, range: Unloaded, oldest: bool, in_view: bool) {
+        if in_view && self.loading == Some((range, oldest)) {
+            self.at_control = true;
+            // The one that loads the next messages continues the message before it.
+            if oldest && self.last.is_some() {
+                self.seen = self.last;
+                self.beside = true;
+            }
+        }
+    }
 }
 
 /// Focus `response` if it is the control `focus_to` names, once.
@@ -557,6 +675,8 @@ enum MessageAction {
     Select(u64),
     /// Save a message's file (T330e).
     Save(FileChip),
+    /// Load more messages of this range, from its oldest end or its newest (T353); the control, if it had focus.
+    Load(Unloaded, bool, Option<egui::Id>),
     /// Open the thread of the message at this cursor (T340b), from this control, which focus returns to when it
     /// closes (T407).
     OpenThread(u64, Return),
@@ -677,6 +797,9 @@ impl Window {
                 self.thread_opener = None;
                 self.search_opener = None;
                 self.email = email;
+                self.unloaded.clear();
+                self.stale = self.feeds.keys().cloned().collect();
+                self.forget_loads();
                 self.pins.clear();
                 self.saved_messages = None;
                 self.saved_view = false;
@@ -699,12 +822,24 @@ impl Window {
                 }
             }
             Update::Snapshot { room, shown } => {
-                self.feeds.insert(room, feed_rows(&shown));
+                self.feeds.insert(room.clone(), feed_rows(&shown));
+                self.stale.remove(&room);
+                self.keep_reading(&room);
+                self.continue_opening(&room);
             }
+            Update::Unloaded { room, ranges } => {
+                self.unloaded.insert(room, ranges);
+            }
+            Update::LoadedOlder { room, added } => self.loaded_older(&room, added),
+            Update::LoadedAround { room, target, found } => self.loaded_around(&room, target, found),
             Update::Gap { room, notice } => {
                 self.gaps.insert(room, notice);
             }
             Update::Recovered { room } => {
+                self.unloaded.remove(&room);
+                if self.loading.remove(&room).is_some() && self.rooms.selected() == Some(room.as_str()) {
+                    self.announcement = None;
+                }
                 self.message_files.remove(&room);
                 self.threads.remove(&room);
                 self.reactions.remove(&room);
@@ -915,7 +1050,10 @@ impl Window {
                 self.open_thread = None;
                 self.thread_draft.clear();
                 self.feeds.clear();
+                self.stale.clear();
                 self.gaps.clear();
+                self.unloaded.clear();
+                self.forget_loads();
                 self.rooms = RoomList::new();
                 self.composer = Composer::new();
                 self.draft.clear();
@@ -958,7 +1096,12 @@ impl Window {
             // The chat draws in a scope of its own id, so its controls keep their ids whether or not the status line
             // shows: otherwise a line appearing or going would move keyboard focus off the control that has it.
             let chat = ui.scope_id().with("crewcraft-chat");
+            self.conversation_drawn = false;
             ui.scope_builder(egui::UiBuilder::new().scope_id(chat), |ui| self.chat_ui(ui));
+            // A load that ended behind another pane moves no focus later.
+            if !self.conversation_drawn {
+                self.after_load = None;
+            }
             return;
         }
         egui::CentralPanel::default_margins().show(ui, |ui| {
@@ -1317,38 +1460,62 @@ impl Window {
             focus,
             scroll: !self.focus_scrolled,
         };
-        let mut focus_to = self.focus_to.take();
+        let gaps = self.unloaded.get(&room).cloned().unwrap_or_default();
+        let mut place = self.place(&room);
+        let mut focus_to = self.conversation_focus(ui, &place);
         // The conversation draws in a scope of its own id, so its controls keep their ids when the thread pane opens or
         // closes beside it: otherwise focus sent back to the thread's opener by Close thread would be lost a frame later.
         let feed = ui.scope_id().with("crewcraft-feed");
         ui.scope_builder(egui::UiBuilder::new().scope_id(feed), |ui| {
             egui::CentralPanel::default_margins().show(ui, |ui| {
-                ScrollArea::vertical().stick_to_bottom(focus.is_none() || self.focus_scrolled).auto_shrink(false).show(ui, |ui| {
-                    // Replies live in their thread, not in the conversation (T340b).
-                    let mut shown_lines = 0;
-                    let mut previous_orphan = None;
-                    for row in self.feeds.get(&room).map(Vec::as_slice).unwrap_or_default() {
-                        if let FeedRow::Message { cursor, .. } = row {
-                            shown_lines = call_lines_ui(ui, &call_lines, shown_lines, *cursor);
+                let scrolled = ScrollArea::vertical()
+                    .animated(false)
+                    .stick_to_bottom(place.keep.is_none() && (focus.is_none() || self.focus_scrolled))
+                    .auto_shrink(false)
+                    .show(ui, |ui| {
+                        // Replies live in their thread, not in the conversation (T340b).
+                        let mut shown_lines = 0;
+                        place.top = ui.cursor().top();
+                        let mut gaps = gaps.iter().peekable();
+                        let mut previous_orphan = None;
+                        for row in self.feeds.get(&room).map(Vec::as_slice).unwrap_or_default() {
+                            if let FeedRow::Message { cursor, .. } = row {
+                                while let Some(range) = gaps.next_if(|range| range.before <= *cursor) {
+                                    action = unloaded_ui(ui, *range, &mut place, &mut focus_to).or(action.take());
+                                }
+                                shown_lines = call_lines_ui(ui, &call_lines, shown_lines, *cursor);
+                            }
+                            let parent = match row {
+                                FeedRow::Message { cursor, .. } => threads.get(cursor).copied(),
+                                _ => None,
+                            };
+                            if parent.is_some_and(|parent| present.contains(&parent)) {
+                                if let FeedRow::Message { cursor, .. } = row {
+                                    place.pass(ui, *cursor, None);
+                                }
+                                continue;
+                            }
+                            action = orphan_thread_ui(ui, parent, &mut previous_orphan, &mut focus_to).or(action.take());
+                            if matches!(row, FeedRow::Message { cursor, .. } if Some(*cursor) == focus) {
+                                focus_found = true;
+                            }
+                            author_ui(ui, row, &me);
+                            let start = ui.cursor().top();
+                            action = bubble_ui(ui, row, &look, &mut focus_to).or(action.take());
+                            if let FeedRow::Message { cursor, .. } = row {
+                                place.pass(ui, *cursor, Some(start));
+                            }
                         }
-                        let parent = match row {
-                            FeedRow::Message { cursor, .. } => threads.get(cursor).copied(),
-                            _ => None,
-                        };
-                        if parent.is_some_and(|parent| present.contains(&parent)) {
-                            continue;
+                        for range in gaps {
+                            action = unloaded_ui(ui, *range, &mut place, &mut focus_to).or(action.take());
                         }
-                        action = orphan_thread_ui(ui, parent, &mut previous_orphan, &mut focus_to).or(action.take());
-                        if matches!(row, FeedRow::Message { cursor, .. } if Some(*cursor) == focus) {
-                            focus_found = true;
-                        }
-                        action = bubble_ui(ui, row, &look, &mut focus_to).or(action.take());
-                    }
-                    call_lines_ui(ui, &call_lines, shown_lines, u64::MAX);
-                });
+                        call_lines_ui(ui, &call_lines, shown_lines, u64::MAX);
+                    });
+                place.scrolled(&scrolled);
             });
         });
-        self.focus_to = focus_to;
+        self.focus_to = focus_to.or(self.focus_to.take());
+        self.note_place(&room, &place);
         self.message_action(&room, action);
         if focus_found {
             self.focus_scrolled = true;
@@ -1476,32 +1643,56 @@ impl Window {
                     focus,
                     scroll: !self.focus_scrolled,
                 };
-                let mut focus_to = self.focus_to.take();
+                let gaps = self.unloaded.get(&room).cloned().unwrap_or_default();
+                let mut place = self.place(&room);
+                let mut focus_to = self.conversation_focus(ui, &place);
                 egui::CentralPanel::default_margins().show(ui, |ui| {
-                    ScrollArea::vertical().stick_to_bottom(focus.is_none() || self.focus_scrolled).auto_shrink(false).show(ui, |ui| {
-                        let mut shown_lines = 0;
-                        let mut previous_orphan = None;
-                        for row in self.feeds.get(&room).map(Vec::as_slice).unwrap_or_default() {
-                            if let FeedRow::Message { cursor, .. } = row {
-                                shown_lines = call_lines_ui(ui, &call_lines, shown_lines, *cursor);
+                    let scrolled = ScrollArea::vertical()
+                        .animated(false)
+                        .stick_to_bottom(place.keep.is_none() && (focus.is_none() || self.focus_scrolled))
+                        .auto_shrink(false)
+                        .show(ui, |ui| {
+                            let mut shown_lines = 0;
+                            place.top = ui.cursor().top();
+                            let mut gaps = gaps.iter().peekable();
+                            let mut previous_orphan = None;
+                            for row in self.feeds.get(&room).map(Vec::as_slice).unwrap_or_default() {
+                                if let FeedRow::Message { cursor, .. } = row {
+                                    while let Some(range) = gaps.next_if(|range| range.before <= *cursor) {
+                                        action = unloaded_ui(ui, *range, &mut place, &mut focus_to).or(action.take());
+                                    }
+                                    shown_lines = call_lines_ui(ui, &call_lines, shown_lines, *cursor);
+                                }
+                                let parent = match row {
+                                    FeedRow::Message { cursor, .. } => threads.get(cursor).copied(),
+                                    _ => None,
+                                };
+                                if parent.is_some_and(|parent| present.contains(&parent)) {
+                                    if let FeedRow::Message { cursor, .. } = row {
+                                        place.pass(ui, *cursor, None);
+                                    }
+                                    continue;
+                                }
+                                action = orphan_thread_ui(ui, parent, &mut previous_orphan, &mut focus_to).or(action.take());
+                                if matches!(row, FeedRow::Message { cursor, .. } if Some(*cursor) == focus) {
+                                    focus_found = true;
+                                }
+                                author_ui(ui, row, &me);
+                                let start = ui.cursor().top();
+                                action = bubble_ui(ui, row, &look, &mut focus_to).or(action.take());
+                                if let FeedRow::Message { cursor, .. } = row {
+                                    place.pass(ui, *cursor, Some(start));
+                                }
                             }
-                            let parent = match row {
-                                FeedRow::Message { cursor, .. } => threads.get(cursor).copied(),
-                                _ => None,
-                            };
-                            if parent.is_some_and(|parent| present.contains(&parent)) {
-                                continue;
+                            for range in gaps {
+                                action = unloaded_ui(ui, *range, &mut place, &mut focus_to).or(action.take());
                             }
-                            action = orphan_thread_ui(ui, parent, &mut previous_orphan, &mut focus_to).or(action.take());
-                            if matches!(row, FeedRow::Message { cursor, .. } if Some(*cursor) == focus) {
-                                focus_found = true;
-                            }
-                            action = bubble_ui(ui, row, &look, &mut focus_to).or(action.take());
-                        }
-                        call_lines_ui(ui, &call_lines, shown_lines, u64::MAX);
-                    });
+                            call_lines_ui(ui, &call_lines, shown_lines, u64::MAX);
+                        });
+                    place.scrolled(&scrolled);
                 });
-                self.focus_to = focus_to;
+                self.focus_to = focus_to.or(self.focus_to.take());
+                self.note_place(&room, &place);
                 self.message_action(&room, action);
                 if focus_found {
                     self.focus_scrolled = true;
@@ -1619,6 +1810,7 @@ impl Window {
     /// Close the thread pane, with focus back on the control that opened it (T407). A thread opened from elsewhere
     /// (a search result, Activity, a saved message) gives focus to its message in the conversation.
     fn close_thread(&mut self) {
+        self.cancel_opening();
         let Some((room, parent)) = self.open_thread.take() else { return };
         let shown = self.rooms.selected() == Some(room.as_str()) && self.message_cursors(&room).contains(&parent);
         self.focus_to = self.thread_opener.take().or(shown.then_some(Return::Message(parent)));
@@ -1660,12 +1852,168 @@ impl Window {
         self.results = None;
         self.saved_view = false;
         self.open_room(room, true);
-        let parent = self.threads.get(room).and_then(|threads| threads.get(&cursor)).copied();
+        let parent = self.parent_of(room, cursor);
         self.open_thread = parent.map(|parent| (room.to_owned(), parent));
         self.thread_opener = None;
         self.focus = Some((room.to_owned(), parent.unwrap_or(cursor)));
         self.focus_scrolled = false;
         self.phone_pane = PhonePane::Conversation;
+        self.opening = Some((room.to_owned(), cursor, false));
+        self.continue_opening(room);
+    }
+
+    /// Go on opening a message once its room is shown (T353): what is not loaded of it, or of the message it replies to, is
+    /// asked for once; when both are there it opens.
+    fn continue_opening(&mut self, room: &str) {
+        let Some((_, cursor, asked)) =
+            self.opening.clone().filter(|(of, ..)| of == room && self.feeds.contains_key(room) && !self.stale.contains(room))
+        else {
+            return;
+        };
+        let shown = self.message_cursors(room);
+        if shown.contains(&cursor) && self.parent_of(room, cursor).is_none_or(|parent| shown.contains(&parent)) {
+            self.finish_opening(room, cursor);
+        } else if !asked {
+            self.opening = Some((room.to_owned(), cursor, true));
+            // A view from before a reconnect may have scrolled to it already.
+            self.focus_scrolled = false;
+            self.actions.push(Action::Room(Command::LoadAround { room: room.to_owned(), target: cursor }));
+        }
+    }
+
+    /// Open the shown message at `cursor`: a reply opens its thread, on its parent when that is there.
+    fn finish_opening(&mut self, room: &str, cursor: u64) {
+        self.opening = None;
+        let parent = self.parent_of(room, cursor);
+        self.open_thread = parent.map(|parent| (room.to_owned(), parent));
+        let on = parent.filter(|parent| self.message_cursors(room).contains(parent)).unwrap_or(cursor);
+        if self.focus.as_ref().is_none_or(|(_, focus)| *focus != on) {
+            self.focus = Some((room.to_owned(), on));
+            self.focus_scrolled = false;
+        }
+    }
+
+    /// The answer to `LoadAround` (T353), for the message still being opened: `found` says whether the room has it, and is
+    /// `None` when that could not be asked.
+    fn loaded_around(&mut self, room: &str, target: u64, found: Option<bool>) {
+        if self.opening.take_if(|(of, cursor, _)| of == room && *cursor == target).is_none() {
+            return;
+        }
+        if self.message_cursors(room).contains(&target) {
+            return self.finish_opening(room, target);
+        }
+        self.focus = None;
+        if found == Some(false) {
+            let beyond = self.gaps.get(room).is_some_and(|gap| gap.older) && self.unloaded.get(room).is_none_or(Vec::is_empty);
+            let text = if beyond { "This server cannot load that message." } else { "That message is no longer in this room." };
+            self.notice = Some(text.to_owned());
+        }
+    }
+
+    /// The conversation of `room` may have changed above what is being read there: go back to it (T353).
+    fn keep_reading(&mut self, room: &str) {
+        if let Some(reading) = self.reading.take_if(|(of, _)| of == room) {
+            self.keep_place = Some(reading);
+        }
+    }
+
+    /// The person went on to something else, so the message still being opened is not shown when it comes (T353).
+    fn cancel_opening(&mut self) {
+        if self.opening.take().is_some() {
+            self.focus = None;
+        }
+    }
+
+    /// Nothing is being loaded or opened any more (T353).
+    fn forget_loads(&mut self) {
+        self.loading.clear();
+        self.reading = None;
+        self.keep_place = None;
+        self.after_load = None;
+        self.opening = None;
+    }
+
+    fn parent_of(&self, room: &str, cursor: u64) -> Option<u64> {
+        self.threads.get(room).and_then(|threads| threads.get(&cursor)).copied()
+    }
+
+    /// More messages arrived, or did not (T353). The status line says how many there are. When the control was pressed
+    /// from the keyboard, focus goes to the message next to it, since the control moves or goes; after a failure, back to
+    /// the control.
+    fn loaded_older(&mut self, room: &str, added: Option<usize>) {
+        let Some((range, oldest, pressed)) = self.loading.remove(room) else { return };
+        if self.rooms.selected() != Some(room) {
+            return;
+        }
+        let Some(added) = added else {
+            self.announcement = None;
+            self.after_load = pressed.map(|control| (Return::Load(range, oldest), control));
+            return;
+        };
+        self.announce(match added {
+            0 => "There are no more messages here.".to_owned(),
+            1 => "1 message loaded.".to_owned(),
+            count => format!("{count} messages loaded."),
+        });
+        // Replies are read in their thread, so they are no place to continue reading the conversation.
+        let shown = self.message_cursors(room);
+        let in_feed = |cursor: &&u64| self.parent_of(room, **cursor).is_none_or(|parent| !shown.contains(&parent));
+        let from = if oldest { range.after + 1 } else { range.before };
+        let next = shown.range(from..).find(in_feed).or_else(|| shown.range(..from).rev().find(in_feed)).copied();
+        self.after_load = pressed.zip(next).map(|(control, next)| (Return::Message(next), control));
+    }
+
+    /// Take the focus a finished load moves (T353), unless something else has or gets focus by now: the control that
+    /// was pressed lost it while it was disabled.
+    fn focus_after_load(&mut self, ui: &Ui) {
+        if let Some((target, control)) = self.after_load.take()
+            && self.focus_to.is_none()
+            && ui.memory(|memory| memory.focused().is_none_or(|focused| focused == control))
+        {
+            self.focus_to = Some(target);
+        }
+    }
+
+    /// What gets focus in the conversation about to be drawn (T353). It waits until what is being read is back in its
+    /// place: a message that takes focus scrolls into view, and both would be applied to where it was before.
+    fn conversation_focus(&mut self, ui: &Ui, place: &Place) -> Option<Return> {
+        if place.keep.is_some() {
+            if self.focus_to.is_some() || self.after_load.is_some() {
+                ui.ctx().request_repaint();
+            }
+            return None;
+        }
+        self.focus_after_load(ui);
+        self.focus_to.take()
+    }
+
+    /// What to keep in place while `room` is drawn (T353): nothing when a message just opened is about to be scrolled to.
+    fn place(&mut self, room: &str) -> Place {
+        let keep = self.keep_place.take_if(|(of, _)| of == room).map(|(_, spot)| spot);
+        let opened = self.focus.as_ref().filter(|(of, _)| of == room && !self.focus_scrolled);
+        let scrolls = opened.is_some_and(|(_, cursor)| self.message_cursors(room).contains(cursor));
+        Place {
+            keep: keep.filter(|_| !scrolls),
+            seen: None,
+            last: None,
+            beside: false,
+            loading: self.loading.get(room).map(|(range, oldest, _)| (*range, *oldest)),
+            at_control: false,
+            top: 0.0,
+        }
+    }
+
+    /// The conversation was drawn (T353): remember what is being read, and leave focus alone once the control that was
+    /// pressed is out of view.
+    fn note_place(&mut self, room: &str, place: &Place) {
+        self.conversation_drawn = true;
+        if let Some((range, _, control)) = self.loading.get_mut(room)
+            && !place.at_control
+            && self.unloaded.get(room).is_some_and(|ranges| ranges.contains(range))
+        {
+            *control = None;
+        }
+        self.reading = place.seen.map(|spot| (room.to_owned(), spot));
     }
 
     fn saved_in(&self, room: &str) -> std::collections::BTreeSet<u64> {
@@ -1693,7 +2041,8 @@ impl Window {
             } else {
                 ui.label("Current-state recovery is incomplete; the previous view is shown.");
             }
-            if gap.older {
+            // Where they can be loaded, the conversation offers that itself (T353).
+            if gap.older && self.unloaded.get(room).is_none_or(Vec::is_empty) {
                 ui.label("Earlier current messages are not loaded in this window.");
             }
         }
@@ -1841,6 +2190,7 @@ impl Window {
         self.close_activity();
         self.results = None;
         self.open_room(&item.room, true);
+        self.opening = None;
         self.open_thread = if thread { item.parent.map(|parent| (item.room.clone(), parent)) } else { None };
         self.thread_opener = None;
         self.focus = None;
@@ -1971,13 +2321,19 @@ impl Window {
 
     /// Ask for the previews of the open room's images, and turn decoded ones into textures (T333).
     fn prepare_previews(&mut self, ctx: &egui::Context) {
+        let mut appeared = false;
         for (file, state) in self.previews.iter_mut() {
             if let Preview::Decoded(image) = state {
+                appeared = true;
                 let texture = ctx.load_texture(format!("preview-{}", file[0]), std::mem::take(image), egui::TextureOptions::LINEAR);
                 *state = Preview::Shown(texture);
             }
         }
         let Some(room) = self.rooms.selected().map(str::to_owned) else { return };
+        // An image that appears above what is being read, such as one in older messages, does not move it (T353).
+        if appeared {
+            self.keep_reading(&room);
+        }
         let wanted: Vec<FileChip> = self
             .message_files
             .get(&room)
@@ -2134,6 +2490,10 @@ impl Window {
         if !rows.iter().any(|row| matches!(row, FeedRow::Message { cursor, .. } if *cursor == parent)) {
             ui.label("The original message is unavailable in this view.");
         }
+        // A thread shows only loaded replies, and says so when there may be others (T353).
+        if self.unloaded.get(room).is_some_and(|ranges| ranges.iter().any(|range| range.before > parent)) {
+            ui.label("Some replies may not be loaded.");
+        }
         let me = self.email.clone();
         let files = self.message_files.get(room).cloned().unwrap_or_default();
         let previews = self.shown_previews();
@@ -2163,6 +2523,7 @@ impl Window {
         ScrollArea::vertical().max_height(ui.available_height() - 90.0).auto_shrink(false).show(ui, |ui| {
             // The thread's copies of its messages take no returning focus: that goes to the conversation.
             for row in &rows {
+                author_ui(ui, row, &me);
                 action = bubble_ui(ui, row, &look, &mut None).or(action.take());
             }
         });
@@ -2237,9 +2598,15 @@ impl Window {
                 self.actions.push(Action::Room(Command::MarkUnread { room: room.to_owned(), target }));
             }
             Some(MessageAction::OpenThread(parent, opener)) => {
+                self.cancel_opening();
                 self.open_thread = Some((room.to_owned(), parent));
                 self.thread_opener = Some(opener);
                 self.selected_message = None;
+            }
+            Some(MessageAction::Load(range, oldest, control)) => {
+                self.loading.insert(room.to_owned(), (range, oldest, control));
+                self.announce("Loading messages...".to_owned());
+                self.actions.push(Action::Room(Command::LoadOlder { room: room.to_owned(), range, oldest }));
             }
             Some(MessageAction::Save(chip)) => {
                 self.actions.push(Action::Room(Command::Save { file: chip.file, size: chip.size, name: chip.name, to: None }));
@@ -2430,6 +2797,9 @@ impl Window {
             self.focus_to = None;
             self.thread_opener = None;
             self.focus = None;
+            self.opening = None;
+            self.reading = None;
+            self.keep_place = None;
             self.selected_message = None;
             self.confirm_delete = false;
             self.editing = None;
@@ -2507,6 +2877,35 @@ fn message_text(html: &str) -> String {
     if text.trim().is_empty() { "Message with attachments".to_owned() } else { text }
 }
 
+/// Where messages are not loaded (T353), the controls that load more of them. Above the oldest loaded message there is
+/// one; between two loaded parts, one for each end, next to the messages it continues.
+fn unloaded_ui(ui: &mut Ui, range: Unloaded, place: &mut Place, focus_to: &mut Option<Return>) -> Option<MessageAction> {
+    let mut action = None;
+    let mut load = |ui: &mut Ui, text: &str, oldest: bool| {
+        let button = ui.add_enabled(place.loading.is_none(), egui::Button::new(text).min_size(egui::vec2(0.0, TOUCH_TARGET)));
+        place.control(range, oldest, ui.is_rect_visible(button.rect));
+        focus_if(focus_to, Return::Load(range, oldest), &button);
+        if button.clicked() {
+            action = Some(MessageAction::Load(range, oldest, button.has_focus().then_some(button.id)));
+        }
+        if button.gained_focus() {
+            button.scroll_to_me(None);
+        }
+    };
+    ui.push_id((range.after, range.before), |ui| {
+        ui.vertical_centered(|ui| {
+            if range.after == 0 {
+                load(ui, "Load older messages", false);
+            } else {
+                load(ui, "Load the next messages", true);
+                ui.weak("Some messages here are not loaded.");
+                load(ui, "Load the previous messages", false);
+            }
+        });
+    });
+    action
+}
+
 /// Keep orphaned replies visible with their true parent and an ordinary accessible thread action (T345).
 fn orphan_thread_ui(ui: &mut Ui, parent: Option<u64>, previous: &mut Option<u64>, focus_to: &mut Option<Return>) -> Option<MessageAction> {
     let show = parent.is_some() && parent != *previous;
@@ -2520,6 +2919,16 @@ fn orphan_thread_ui(ui: &mut Ui, parent: Option<u64>, previous: &mut Option<u64>
         }
     }
     None
+}
+
+/// Who wrote the messages that follow, above the first of them; one's own have only the space.
+fn author_ui(ui: &mut Ui, row: &FeedRow, me: &str) {
+    if let FeedRow::Message { author, first_of_group: true, .. } = row {
+        ui.add_space(6.0);
+        if side(row, me) != Side::Mine {
+            ui.strong(author);
+        }
+    }
 }
 
 /// One feed row as a bubble (T315): the person's own on the right, everyone else's on the left. Selected messages
@@ -2550,16 +2959,10 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
         None => ui.visuals().faint_bg_color,
     };
     let (text, pending, failed) = match row {
-        FeedRow::Message { author, html, edited, first_of_group, .. } => {
+        FeedRow::Message { html, edited, .. } => {
             let mut text = message_text(html);
             if *edited {
                 text.push_str("  (edited)");
-            }
-            if *first_of_group {
-                ui.add_space(6.0);
-                if !mine {
-                    ui.strong(author);
-                }
             }
             (text, false, false)
         }
@@ -2586,6 +2989,10 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
             let response = ui.add(label);
             if let Some(cursor) = selectable.filter(|_| look.actions) {
                 focus_if(focus_to, Return::Message(cursor), &response);
+                // A message focus moves to comes into view.
+                if response.gained_focus() {
+                    response.scroll_to_me(None);
+                }
             }
             if response.clicked()
                 && let Some(cursor) = selectable

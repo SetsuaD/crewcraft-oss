@@ -7,7 +7,7 @@ use crewcraft_client_core::client::{Client, ClientEvent};
 use crewcraft_client_core::guest::{GuestRequest, GuestRequestError};
 use crewcraft_client_core::notify::Settings;
 use crewcraft_client_core::requests::Reply as RequestReply;
-use crewcraft_client_core::room_view::{CurrentWindow, GuestLobbyState, RoomView};
+use crewcraft_client_core::room_view::{CurrentWindow, GuestLobbyState, RoomView, Unloaded};
 use crewcraft_client_core::session::{ClientSession, Phase, SessionError};
 use crewcraft_proto::activity::{ActivityFilter, ActivityKind, ActivitySnapshot};
 use crewcraft_proto::frame::{self, ReceivedFrame};
@@ -16,8 +16,9 @@ use crewcraft_proto::handshake::Hello;
 use crewcraft_proto::meeting::{Meeting, MeetingPage};
 use crewcraft_proto::message::{CodecError, MAX_NAME};
 use crewcraft_proto::request::{
-    FEATURE_ACTIVITY, FEATURE_CALLS, FEATURE_CONTINUE, FEATURE_FILE_LIST, FEATURE_FILES, FEATURE_GAP_REPLAY, FEATURE_LIST_ROOMS, FEATURE_PINS_SAVED,
-    FEATURE_REACTIONS, FEATURE_READ_STATE, FEATURE_SEARCH, FEATURE_THREADS, MAX_SAVED_PAGE, Request, Response, SavedMessage, SavedPage, SearchHit,
+    FEATURE_ACTIVITY, FEATURE_CALLS, FEATURE_CONTINUE, FEATURE_FILE_LIST, FEATURE_FILES, FEATURE_GAP_REPLAY, FEATURE_LIST_ROOMS,
+    FEATURE_OLDER_MESSAGES, FEATURE_PINS_SAVED, FEATURE_REACTIONS, FEATURE_READ_STATE, FEATURE_SEARCH, FEATURE_THREADS, MAX_SAVED_PAGE, Request,
+    Response, SavedMessage, SavedPage, SearchHit, WindowFrom,
 };
 use crewcraft_proto::signin::{self, Opening, SignIn};
 use zeroize::Zeroizing;
@@ -901,7 +902,54 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             self.closed = true;
             return Err(ChatError::UnexpectedResponse);
         }
-        let mut window = CurrentWindow::new(room, head);
+        let window = self.read_window(id, room, Some(head), now_ms, deadline)?;
+        let view = self.session.client_mut().inbox_mut().view_mut(room).ok_or(ChatError::Closed)?;
+        view.install_current(window).map_err(|_| {
+            self.closed = true;
+            ChatError::UnexpectedResponse
+        })
+    }
+
+    /// Whether the server offers windows of older messages (task T353).
+    pub fn older_messages(&self) -> bool {
+        self.features() & FEATURE_OLDER_MESSAGES != 0
+    }
+
+    /// Load messages of `range`, one of the ranges `room`'s view has not loaded (task T353). Returns how many were
+    /// added. `Unsupported`, with nothing sent, without the feature.
+    pub fn load_window(
+        &mut self,
+        room: &str,
+        range: Unloaded,
+        from: WindowFrom,
+        now_ms: u64,
+        local_minute: u16,
+        deadline: Instant,
+    ) -> Result<usize, ChatError> {
+        if !self.older_messages() {
+            return Err(ChatError::Unsupported);
+        }
+        let request = Request::Window { room: room.to_owned(), after: range.after, before: range.before, from };
+        let (id, newer) = match self.exchange(request, now_ms, local_minute, deadline)? {
+            (id, Response::Ok { cursor: newer @ 0..=1 }) => (id, newer == 1),
+            (_, Response::Ok { .. }) => {
+                self.closed = true;
+                return Err(ChatError::UnexpectedResponse);
+            }
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        let window = self.read_window(id, room, None, now_ms, deadline)?;
+        let view = self.session.client_mut().inbox_mut().view_mut(room).ok_or(ChatError::Closed)?;
+        view.install_window(window, range, newer).map_err(|_| {
+            self.closed = true;
+            ChatError::UnexpectedResponse
+        })
+    }
+
+    /// Read the pages that answer request `id`, staged away from the visible room. Without a `head` from the answer
+    /// itself, the first page says it.
+    fn read_window(&mut self, id: u32, room: &str, head: Option<u64>, now_ms: u64, deadline: Instant) -> Result<CurrentWindow, ChatError> {
+        let mut staged = head.map(|head| CurrentWindow::new(room, head));
         loop {
             // Capture pages never enter the ordinary push path, so unexpected records cannot change the old view.
             let frame = self.read_frame(frame::MAX_FRAME, deadline)?;
@@ -913,6 +961,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                 self.closed = true;
                 return Err(ChatError::UnexpectedResponse);
             }
+            let mut window = staged.take().unwrap_or_else(|| CurrentWindow::new(room, page.head));
             let complete = window.page(page, frame.as_bytes().len()).map_err(|_| {
                 self.closed = true;
                 ChatError::UnexpectedResponse
@@ -921,12 +970,9 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                 // Seal the stream before installation. Ordinary receive refuses any page after the last flag;
                 // Ping's matched reply proves no duplicate or surplus capture page was left unread.
                 self.ping(now_ms, deadline)?;
-                let view = self.session.client_mut().inbox_mut().view_mut(room).ok_or(ChatError::Closed)?;
-                return view.install_current(window).map_err(|_| {
-                    self.closed = true;
-                    ChatError::UnexpectedResponse
-                });
+                return Ok(window);
             }
+            staged = Some(window);
         }
     }
 

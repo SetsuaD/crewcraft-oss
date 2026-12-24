@@ -1,15 +1,19 @@
 //! Atomic bounded capture of the current room window after a missing event interval (T345, docs/GAP-REPLAY.md).
 //! Called under the normal room-state lock. Encoded pages are returned only after the entire capture fits its
 //! budgets, so a refusal cannot leave a partially acknowledged snapshot on the wire. No cache or journal change.
+//! `window` captures older messages the same way, between two cursors the client names (T353).
+
+use std::collections::BTreeMap;
 
 use crewcraft_proto::current::{
     CurrentPage, CurrentRecord, MAX_CURRENT_BYTES, MAX_CURRENT_MESSAGES, MAX_CURRENT_PAGE_RECORDS, MAX_CURRENT_RECORDS, encode_page,
 };
 use crewcraft_proto::frame::encode;
-use crewcraft_proto::push::{MAX_ATTACHMENT_NAME, MAX_ATTACHMENTS, MAX_HTML};
-use crewcraft_proto::request::MAX_AUTHOR;
+use crewcraft_proto::push::MAX_HTML;
+use crewcraft_proto::request::{MAX_AUTHOR, WindowFrom};
 
-use crate::durable::{DurableError, DurableServer};
+use crate::durable::{CurrentMessage, DurableError, DurableServer};
+use crate::room_service::RoomService;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CurrentError {
@@ -25,15 +29,51 @@ pub enum CurrentError {
 impl DurableServer {
     /// Capture up to fifty newest live messages. The bytes contain only framed follow pages, not the Ok reply.
     pub fn current(&self, slug: &str, user: &str, id: u32) -> Result<(u64, Vec<u8>), CurrentError> {
+        let room = self.readable(slug, user)?;
+        let messages = self.previews.get(slug);
+        let older = messages.is_some_and(|messages| messages.len() > MAX_CURRENT_MESSAGES);
+        let mut selected: Vec<_> = messages.into_iter().flat_map(|messages| messages.iter().rev()).take(MAX_CURRENT_MESSAGES).collect();
+        selected.reverse();
+        Ok((room.head(), self.capture(slug, room, id, older, selected)?))
+    }
+
+    /// Capture up to fifty live messages whose cursors lie strictly between `after` and `before` (T353). Returns
+    /// whether that range also holds newer messages than the captured ones, and the framed follow pages.
+    pub fn window(&self, slug: &str, user: &str, id: u32, after: u64, before: u64, from: WindowFrom) -> Result<(bool, Vec<u8>), CurrentError> {
+        let room = self.readable(slug, user)?;
+        let empty = BTreeMap::new();
+        let messages = self.previews.get(slug).unwrap_or(&empty);
+        let selected: Vec<_> = match from {
+            WindowFrom::Oldest => between(messages, after, before).take(MAX_CURRENT_MESSAGES).collect(),
+            WindowFrom::Around(target) if after < target && target < before && messages.contains_key(&target) => {
+                // The message itself, half a window before it, and the rest of the window after it.
+                let mut selected: Vec<_> = between(messages, after, target).rev().take(MAX_CURRENT_MESSAGES / 2).collect();
+                selected.reverse();
+                selected.extend(between(messages, target.saturating_sub(1), before).take(MAX_CURRENT_MESSAGES / 2));
+                selected
+            }
+            WindowFrom::Newest | WindowFrom::Around(_) => {
+                let mut selected: Vec<_> = between(messages, after, before).rev().take(MAX_CURRENT_MESSAGES).collect();
+                selected.reverse();
+                selected
+            }
+        };
+        let older = selected.first().is_some_and(|(first, _)| between(messages, after, **first).next().is_some());
+        let newer = selected.last().is_some_and(|(last, _)| between(messages, **last, before).next().is_some());
+        Ok((newer, self.capture(slug, room, id, older, selected)?))
+    }
+
+    /// The room, for a member. Everyone else is told what they are told of a room that does not exist.
+    fn readable(&self, slug: &str, user: &str) -> Result<&RoomService, CurrentError> {
         self.check_alive().map_err(CurrentError::Storage)?;
         let room = self.server.room(slug).map_err(|_| CurrentError::NoSuchRoom)?;
         if room.role(user).is_none() {
             return Err(CurrentError::NoSuchRoom);
         }
-        let messages = self.previews.get(slug);
-        let older = messages.is_some_and(|messages| messages.len() > MAX_CURRENT_MESSAGES);
-        let mut selected: Vec<_> = messages.into_iter().flat_map(|messages| messages.iter().rev()).take(MAX_CURRENT_MESSAGES).collect();
-        selected.reverse();
+        Ok(room)
+    }
+
+    fn capture(&self, slug: &str, room: &RoomService, id: u32, older: bool, selected: Vec<(&u64, &CurrentMessage)>) -> Result<Vec<u8>, CurrentError> {
         let mut capture = Capture::new(slug, room.head(), older, room.is_read_only(), id);
         for (&cursor, message) in selected {
             // Field bounds are checked before cloning a body or an actor from the persistent projection.
@@ -49,14 +89,7 @@ impl DurableServer {
                 parent: self.parent_of(slug, cursor),
                 sent_ms: self.imported_sent_ms(slug, cursor),
             })?;
-            // Normal stored filenames are validated at acceptance. Imported names are checked before the bounded
-            // existing attachment accessor clones them, including entries whose bytes were not archived.
-            if self
-                .imported_files(slug, cursor)
-                .is_some_and(|files| files.iter().take(MAX_ATTACHMENTS).any(|file| file.name.is_empty() || file.name.len() > MAX_ATTACHMENT_NAME))
-            {
-                return Err(CurrentError::TooLarge);
-            }
+            // Stored filenames are validated at acceptance, and the accessor fits imported ones to a push.
             for (index, file) in self.attachments(slug, cursor).into_iter().enumerate() {
                 capture.check_record()?;
                 capture.push(CurrentRecord::File { cursor, index: u8::try_from(index).map_err(|_| CurrentError::TooLarge)?, file })?;
@@ -69,8 +102,14 @@ impl DurableServer {
                 capture.push(CurrentRecord::Reaction { cursor, reaction, author: author.to_owned() })?;
             }
         }
-        Ok((room.head(), capture.finish()?))
+        capture.finish()
     }
+}
+
+/// The live messages strictly between two cursors, oldest first. A range that holds no cursor is empty.
+fn between(messages: &BTreeMap<u64, CurrentMessage>, after: u64, before: u64) -> impl DoubleEndedIterator<Item = (&u64, &CurrentMessage)> {
+    let start = after.saturating_add(1).min(before);
+    messages.range(start..before)
 }
 
 struct Capture {
@@ -127,10 +166,8 @@ impl Capture {
 mod tests {
     use super::*;
     use crate::connection::Connection;
-    use crate::durable::CurrentMessage;
     use crewcraft_proto::frame::Decoder;
     use crewcraft_proto::request::{FEATURE_GAP_REPLAY, Request, Response, decode_response, encode_request};
-    use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
