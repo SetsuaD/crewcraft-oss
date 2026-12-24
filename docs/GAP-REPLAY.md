@@ -103,8 +103,9 @@ inaccessible targets remain refused.
 
 A room-specific gap notice survives a successful follow-up Sync. It states that earlier event history could not be
 replayed and that the displayed messages are recovered current state. A separate `older` indication says earlier
-current messages are not loaded in this window. It must not label unloaded current messages as lost history. This
-change does not add older-window paging controls or pretend the unavailable event chronology was reconstructed.
+current messages are not loaded in this window. It must not label unloaded current messages as lost history, or
+pretend the unavailable event chronology was reconstructed. With older windows (below), the conversation offers to load
+those messages where they belong, and the separate indication is left out.
 
 Existing feeds hide replies under their parent. A reply whose parent is absent must instead remain visible with
 explicit unavailable-parent context and its real parent ID. The existing View thread action opens the available
@@ -114,6 +115,44 @@ children with an unavailable-parent notice. Both desktop and phone layouts follo
 The banner and reply context use existing text/theme controls, remain available to accessibility tools, and do not
 take keyboard focus away. Navigation uses existing real buttons. Native assistive-technology acceptance is separate
 from automated interface checks.
+
+## Older windows
+
+A recovered room starts with its newest 50 messages. People still read and search all of it (REQUIREMENTS 2.6), so a
+client can ask for the rest (T353), a window at a time. `FEATURE_OLDER_MESSAGES` (131072) announces request 54,
+`Window`: a room, two cursors, and which messages strictly between them to send: the newest, the oldest, or those on
+both sides of a given message. A message that is not in the range counts as not given, and the newest are sent.
+
+The answer reuses the capture, the CurrentPage frames and all of the bounds above, at most 50 messages. `older` in the
+pages says that the range holds older messages than the window; `Ok.cursor` is 1 when it holds newer ones, else 0. The
+captured head is in the pages. Messages come from the current projection, so they are edited, deleted and reacted to
+as of now, and imported ones carry their original times. Membership is checked for every request, and a refusal reads
+the same for a missing room.
+
+The client keeps the ranges it has not loaded, oldest first. Recovery leaves one, before its first message, when
+`older` is set. A window replaces its range with what is still missing on either side of it, so the ranges never
+overlap and nothing is asked for twice. The window is staged and sealed as a recovery is, then added whole: the
+timeline's cursor, the pending sends and everything already held stay as they are. A window may be ahead of the
+timeline; the events between them then repeat changes it already has and end in the same state.
+
+In the app, each range is a control in the conversation, where the messages are missing: "Load older messages" above
+the oldest loaded one, and between two loaded parts one control for each end. The status line says that messages are
+loading, then how many came. What the person is reading stays where it is in view, wherever they scrolled meanwhile; images
+that appear above it later do not move it either. At its end, the conversation follows new messages instead.
+If the control was pressed from the keyboard, and it is still in view and nothing else has taken focus, the message
+beside it takes focus, since the control itself moves or goes; if the load fails, the control takes it back.
+
+Opening a search result, a pin or a saved message that is not loaded loads the messages around it; for a reply, the
+message it answers is loaded too, and its thread opens. One that is gone says so. Opening anything else meanwhile
+cancels it. A thread says when some of its replies may not be loaded. Loaded messages stay for the session. After a
+reconnect they stay readable until the room comes again, which may be a new recovery that starts from the
+newest 50.
+
+An import takes file names a push cannot carry (empty, or over 255 bytes). They are fitted to the push when it is
+built, for Sync, Current and Window alike, so one such name does not hide a room.
+
+System lines from before the retained events are still not reconstructed: call history, and the note that a room
+continues an archived one.
 
 ## Required verification
 
@@ -127,6 +166,10 @@ from automated interface checks.
   message notifications.
 - In-tail and unnegotiated legacy Sync stay unchanged. Membership refusals disclose no replay body. A subsequent
   operation checks membership again, and a repeated gap stays bounded and explicit.
+
+- Loading older windows until none are left yields every live message exactly once, as it is now, and the next ordinary
+  Sync continues from the same cursor. Opening an old message leaves ranges that account for every message not loaded.
+- A window that does not fit its range changes nothing. A server without the feature is never asked.
 
 Exact-commit portable validation and both required pull-request statuses are the source acceptance gate. Physical
 device and release acceptance remain separate claims.

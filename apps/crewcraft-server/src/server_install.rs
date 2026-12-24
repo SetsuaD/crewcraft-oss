@@ -120,6 +120,7 @@ impl ServerConfig {
                     | FEATURE_ROOM_SETTINGS
                     | FEATURE_MEETINGS
                     | FEATURE_GUEST_MEETINGS
+                    | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
                     | FEATURE_ACTIVITY,
                 name: "CrewCraft".into(),
             },

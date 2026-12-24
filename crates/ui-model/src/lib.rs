@@ -24,6 +24,11 @@ pub enum Command {
     Sync { room: String },
     /// A deliberate room-open or Mark as read action. Background sync never clears another device's rewind (T344).
     Read { room: String },
+    /// Load more of `room`'s messages from `range`, which it has not loaded: the oldest there, or the newest (T353).
+    LoadOlder { room: String, range: crewcraft_client_core::room_view::Unloaded, oldest: bool },
+    /// Load the message at `target` with those around it, if it is not loaded yet: a search result, a pin or a saved
+    /// message being opened (T353).
+    LoadAround { room: String, target: u64 },
     /// Mark unread from a message, or from the newest other author's message for target zero (T344).
     MarkUnread { room: String, target: u64 },
     /// Turn one of the person's own settings for a room (pin to top, mute, hide) on or off (T346).

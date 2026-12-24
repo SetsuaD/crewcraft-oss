@@ -197,6 +197,7 @@ impl Connection {
             let pins_saved = self.features & crewcraft_proto::request::FEATURE_PINS_SAVED != 0;
             let reads = self.features & crewcraft_proto::request::FEATURE_READ_STATE != 0;
             let gap_replay = self.features & crewcraft_proto::request::FEATURE_GAP_REPLAY != 0;
+            let older_messages = self.features & crewcraft_proto::request::FEATURE_OLDER_MESSAGES != 0;
             let continues = self.features & crewcraft_proto::request::FEATURE_CONTINUE != 0;
             let room_settings = self.features & crewcraft_proto::request::FEATURE_ROOM_SETTINGS != 0;
             let meetings_on = self.features & crewcraft_proto::request::FEATURE_MEETINGS != 0;
@@ -206,6 +207,7 @@ impl Connection {
             let (response, follow) = if (needs_pins_saved && !pins_saved)
                 || (matches!(request, Request::MarkUnread { .. }) && !reads)
                 || (matches!(request, Request::Current { .. }) && !gap_replay)
+                || (matches!(request, Request::Window { .. }) && !older_messages)
                 || (matches!(request, Request::Continue { .. }) && !continues)
                 || (matches!(request, Request::SetRoomSetting { .. } | Request::ListRoomSettings) && !room_settings)
                 || (is_meeting(&request) && !meetings_on)
@@ -516,9 +518,16 @@ fn memory_read_state(server: &Server, slug: &str, user: &str) -> Option<Push> {
 /// Build the complete bounded reply before returning its acknowledgement; storage failures remain fatal.
 fn current_answer(server: &DurableServer, user: &str, id: u32, request: &Request) -> Option<Result<Answered, DurableConnError>> {
     use crate::current::CurrentError;
-    let Request::Current { room } = request else { return None };
-    Some(match server.current(room, user, id) {
-        Ok((head, frames)) => Ok((Response::Ok { cursor: head }, Some(Follow::Current(frames)))),
+    let captured = match request {
+        Request::Current { room } => server.current(room, user, id),
+        // The window's own head is in its pages; its answer says whether the range holds newer messages (T353).
+        Request::Window { room, after, before, from } => {
+            server.window(room, user, id, *after, *before, *from).map(|(newer, frames)| (u64::from(newer), frames))
+        }
+        _ => return None,
+    };
+    Some(match captured {
+        Ok((cursor, frames)) => Ok((Response::Ok { cursor }, Some(Follow::Current(frames)))),
         Err(CurrentError::NoSuchRoom) => Ok((refusal_of(crate::dispatch::E_NO_SUCH_ROOM), None)),
         Err(CurrentError::Unavailable) => Ok((refusal_of(crate::dispatch::E_NO_STORAGE), None)),
         Err(CurrentError::TooLarge) => Ok((refusal_of(crate::dispatch::E_OTHER), None)),

@@ -95,6 +95,14 @@ impl Timeline {
         self.cursor = cursor;
     }
 
+    /// Add lines that were not held, such as older messages loaded on request (task T353). The cursor stays where it is:
+    /// it says which events were applied, not how far back the lines go. A line already held keeps its own copy.
+    pub fn add(&mut self, lines: Vec<Line>) {
+        self.lines.extend(lines);
+        self.lines.sort_by_key(|line| line.cursor);
+        self.lines.dedup_by_key(|line| line.cursor);
+    }
+
     /// The lines, oldest (lowest cursor) first.
     pub fn lines(&self) -> &[Line] {
         &self.lines

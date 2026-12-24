@@ -187,6 +187,20 @@ pub struct GapNotice {
     pub recovered: bool,
 }
 
+/// Cursors strictly between `after` and `before` whose current messages the server has and this view does not hold
+/// (T353). `after` is zero when nothing older is held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unloaded {
+    pub after: u64,
+    pub before: u64,
+}
+
+impl Unloaded {
+    pub fn contains(&self, cursor: u64) -> bool {
+        self.after < cursor && cursor < self.before
+    }
+}
+
 /// A bounded current-state stream staged away from the visible room until its last page validates (T345).
 pub struct CurrentWindow {
     room: String,
@@ -344,6 +358,8 @@ pub struct RoomView {
     awaiting_guest_lobby_state: bool,
     gap_notice: Option<GapNotice>,
     recovery_epoch: u64,
+    /// The ranges not loaded, oldest first; they never overlap (T353).
+    unloaded: Vec<Unloaded>,
 }
 
 impl Default for RoomView {
@@ -383,6 +399,7 @@ impl RoomView {
             awaiting_guest_lobby_state: false,
             gap_notice: None,
             recovery_epoch: 0,
+            unloaded: Vec::new(),
         }
     }
 
@@ -695,6 +712,7 @@ impl RoomView {
     /// acked message whose cursor is at or below the snapshot's is no longer shown.
     pub fn snapshot(&mut self, lines: Vec<Line>, cursor: u64) {
         self.timeline.reset(lines, cursor);
+        self.unloaded.clear();
         self.needs_resync = false;
         self.drop_reached();
     }
@@ -726,7 +744,9 @@ impl RoomView {
             return Err(CodecError::FieldLength);
         }
         let (older, archived) = window.flags.ok_or(CodecError::FieldLength)?;
+        let oldest = window.lines.first().map(|line| line.cursor);
         self.snapshot(window.lines, window.head);
+        self.unloaded.extend(oldest.filter(|_| older).map(|before| Unloaded { after: 0, before }));
         self.attachments = window.attachments;
         self.parents = window.parents;
         self.reactions = window.reactions;
@@ -744,6 +764,48 @@ impl RoomView {
             gap.head = window.head;
         }
         Ok(())
+    }
+
+    /// The ranges whose current messages are not loaded, oldest first (T353).
+    pub fn unloaded(&self) -> &[Unloaded] {
+        &self.unloaded
+    }
+
+    /// Whether the message at `cursor` is held.
+    pub fn holds(&self, cursor: u64) -> bool {
+        self.timeline.lines().binary_search_by_key(&cursor, |line| line.cursor).is_ok()
+    }
+
+    /// Add a complete window of the messages in `range`, one of `unloaded()` (T353): `newer` says that the range holds
+    /// newer messages than the window. What is still missing on either side stays unloaded. Returns how many messages
+    /// were added. The timeline's cursor, the pending sends and everything already held stay as they are; the window
+    /// may be ahead of the timeline, and the events in between then bring the added messages to the same state again.
+    pub fn install_window(&mut self, window: CurrentWindow, range: Unloaded, newer: bool) -> Result<usize, CodecError> {
+        let position = self.unloaded.iter().position(|held| *held == range).ok_or(CodecError::FieldLength)?;
+        let (older, _) = window.flags.filter(|_| window.complete && window.head >= self.cursor()).ok_or(CodecError::FieldLength)?;
+        if window.lines.iter().any(|line| !range.contains(line.cursor)) {
+            return Err(CodecError::FieldLength);
+        }
+        let left = match (window.lines.first(), window.lines.last()) {
+            (Some(first), Some(last)) => {
+                let below = older.then_some(Unloaded { after: range.after, before: first.cursor });
+                let above = newer.then_some(Unloaded { after: last.cursor, before: range.before });
+                below.into_iter().chain(above).collect::<Vec<_>>()
+            }
+            _ if older || newer => return Err(CodecError::FieldLength),
+            _ => Vec::new(),
+        };
+        self.unloaded.splice(position..=position, left);
+        if let Some(gap) = self.gap_notice.as_mut() {
+            gap.older = !self.unloaded.is_empty();
+        }
+        let added = window.lines.len();
+        self.timeline.add(window.lines);
+        self.attachments.extend(window.attachments);
+        self.parents.extend(window.parents);
+        self.reactions.extend(window.reactions);
+        self.sent.extend(window.sent);
+        Ok(added)
     }
 
     /// The timeline's cursor.

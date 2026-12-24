@@ -69,6 +69,11 @@
 //!   51 `GuestLinkClose` carries `u64 meeting | u64 revision`; 52 `GuestLobbyList` carries `u64 meeting`;
 //!   53 `GuestLobbyDecide` carries `u64 meeting | u64 guest | u64 revision | u8 decision`. A successful request
 //!   is followed by a correlated `guest::GuestReply`; only creation returns the code.
+//! - tag 54 `Window` (task T353, docs/GAP-REPLAY.md "Older windows"), announced by `FEATURE_OLDER_MESSAGES`: `str room |
+//!   u64 after | u64 before | u8 from (0 newest, 1 oldest, 2 around) | [u64 target, only for around]`. It asks for
+//!   current messages whose cursors lie strictly between `after` and `before`. `Ok.cursor` is 1 when that range holds
+//!   newer messages than the window, else 0, and then come `current::CurrentPage` frames as for `Current`, whose
+//!   `older` says whether the range holds older ones.
 //!
 //! A response is `u8 tag | u32 id | fields`, where `id` repeats the request's:
 //! - tag 128 `Ok`: `u64 cursor`
@@ -156,6 +161,8 @@ pub const FEATURE_MEETINGS: u32 = 16384;
 pub const FEATURE_ACTIVITY: u32 = 32768;
 /// Staff management and lobby notifications for guest meetings (T370c), alongside `FEATURE_MEETINGS`.
 pub const FEATURE_GUEST_MEETINGS: u32 = 65536;
+/// Windows of current messages older than the ones a client holds: `Window` (task T353).
+pub const FEATURE_OLDER_MESSAGES: u32 = 131_072;
 /// The first byte of a saved-message page.
 pub const SAVED_TAG: u8 = 136;
 /// Sixteen full rendered bodies, including their metadata, fit inside `frame::MAX_FRAME`.
@@ -227,6 +234,7 @@ const GUEST_MEETING_SAVE: u8 = 50;
 const GUEST_LINK_CLOSE: u8 = 51;
 const GUEST_LOBBY_LIST: u8 = 52;
 const GUEST_LOBBY_DECIDE: u8 = 53;
+const WINDOW: u8 = 54;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -264,6 +272,13 @@ pub enum Request {
     /// The newest bounded current-message window, independent of the retained event tail (T345).
     Current {
         room: String,
+    },
+    /// Current messages strictly between two cursors, chosen by `from` (task T353).
+    Window {
+        room: String,
+        after: u64,
+        before: u64,
+        from: WindowFrom,
     },
     /// Turn one of the asking person's own settings for a room on or off (task T346).
     SetRoomSetting {
@@ -445,6 +460,17 @@ pub enum Request {
     },
 }
 
+/// Which messages of its range a `Window` asks for (task T353).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowFrom {
+    /// The range's newest messages.
+    Newest,
+    /// The range's oldest messages.
+    Oldest,
+    /// The message at this cursor with those on both sides of it; as `Newest` when the range has no such message.
+    Around(u64),
+}
+
 /// One message a search found (task T320b).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchHit {
@@ -586,6 +612,21 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.push(CURRENT);
             out.extend_from_slice(&id.to_be_bytes());
             write_str(&mut out, room, 1, MAX_NAME)?;
+        }
+        Request::Window { room, after, before, from } => {
+            out.push(WINDOW);
+            out.extend_from_slice(&id.to_be_bytes());
+            write_str(&mut out, room, 1, MAX_NAME)?;
+            out.extend_from_slice(&after.to_be_bytes());
+            out.extend_from_slice(&before.to_be_bytes());
+            match from {
+                WindowFrom::Newest => out.push(0),
+                WindowFrom::Oldest => out.push(1),
+                WindowFrom::Around(target) => {
+                    out.push(2);
+                    out.extend_from_slice(&target.to_be_bytes());
+                }
+            }
         }
         Request::Continue { archive } => {
             out.push(CONTINUE);
@@ -872,7 +913,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         )
         && !(CALL_START..=STORAGE_USE).contains(&tag)
         && !(MEETING_SAVE..=MEETING_JOIN).contains(&tag)
-        && !(GUEST_MEETING_SAVE..=GUEST_LOBBY_DECIDE).contains(&tag)
+        && !(GUEST_MEETING_SAVE..=WINDOW).contains(&tag)
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -911,6 +952,19 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             Request::MarkUnread { room, target }
         }
         CURRENT => Request::Current { room: read_string(bytes, &mut pos, 1, MAX_NAME)? },
+        WINDOW => {
+            let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
+            let after = read_u64(bytes, &mut pos)?;
+            let before = read_u64(bytes, &mut pos)?;
+            let [from] = read_array(bytes, &mut pos)?;
+            let from = match from {
+                0 => WindowFrom::Newest,
+                1 => WindowFrom::Oldest,
+                2 => WindowFrom::Around(read_u64(bytes, &mut pos)?),
+                other => return Err(CodecError::BadKind(other)),
+            };
+            Request::Window { room, after, before, from }
+        }
         CONTINUE => Request::Continue { archive: read_string(bytes, &mut pos, 1, MAX_NAME)? },
         SET_ROOM_SETTING => {
             let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
@@ -1706,6 +1760,27 @@ mod read_state_tests {
     }
 
     #[test]
+    fn window_request_refuses_partial_trailing_and_unknown_fields() -> Result<(), CodecError> {
+        for from in [WindowFrom::Newest, WindowFrom::Oldest, WindowFrom::Around(7)] {
+            let request = Request::Window { room: "room".into(), after: 3, before: u64::MAX, from };
+            let bytes = encode_request(23, &request)?;
+            assert_eq!(decode_request(&bytes)?, (23, request));
+            for end in 0..bytes.len() {
+                assert!(decode_request(&bytes[..end]).is_err());
+            }
+            let mut trailing = bytes;
+            trailing.push(0);
+            assert_eq!(decode_request(&trailing), Err(CodecError::TrailingBytes));
+        }
+        let mut unknown = encode_request(23, &Request::Window { room: "room".into(), after: 0, before: 9, from: WindowFrom::Oldest })?;
+        if let Some(last) = unknown.last_mut() {
+            *last = 3;
+        }
+        assert_eq!(decode_request(&unknown), Err(CodecError::BadKind(3)));
+        Ok(())
+    }
+
+    #[test]
     fn mark_unread_accepts_default_and_full_cursor_but_rejects_partial_or_extra_fields() -> Result<(), CodecError> {
         for target in [0, 1, u64::MAX] {
             let request = Request::MarkUnread { room: "room".into(), target };
@@ -1753,7 +1828,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 54, 63, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 55, 63, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

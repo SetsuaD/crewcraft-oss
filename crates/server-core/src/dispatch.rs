@@ -183,8 +183,8 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         Request::ListRooms => return Ok(Response::Ok { cursor: listed_rooms(backend.server(), user).len() as u64 }),
         Request::ListRoomSettings => return Ok(Response::Ok { cursor: listed_room_settings(backend.server(), user).len() as u64 }),
         Request::Search { query } => return Ok(Response::Ok { cursor: backend.found(user, query).len() as u64 }),
-        // Current requires a full durable projection and correlated follow frames, supplied by the connection.
-        Request::Current { room } => {
+        // Current and Window require a full durable projection and correlated follow frames, supplied by the connection.
+        Request::Current { room } | Request::Window { room, .. } => {
             return Ok(match backend.server().room(room) {
                 Ok(service) if service.role(user).is_some() => refusal(E_NO_STORAGE),
                 _ => refusal(E_NO_SUCH_ROOM),
