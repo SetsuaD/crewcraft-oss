@@ -147,6 +147,7 @@ fn a_refusal_keeps_what_was_typed_and_picked() {
         // Taking one person out leaves the other, and focus stays in the form.
         activate(&mut h, "Remove bo@example.org");
         assert!(h.query_by_label("Remove bo@example.org").is_none());
+        assert!(h.query_by_label("bo@example.org cannot be put in a room any more.").is_none(), "that was put right");
         assert!(h.get_by_role_and_label(Role::TextInput, "Find people by email address").is_focused());
         asked(&mut h);
         activate(&mut h, "Create room");
@@ -201,6 +202,58 @@ fn going_elsewhere_keeps_the_draft_and_a_room_made_meanwhile_does_not_interrupt(
 }
 
 #[test]
+fn an_answer_to_a_cancelled_form_leaves_the_next_one_alone() {
+    let mut h = chat(DESKTOP, &["general"]);
+    for (name, made) in [("First", true), ("Second", false)] {
+        activate(&mut h, "New room");
+        type_text(&mut h, name);
+        activate(&mut h, "Create room");
+        activate(&mut h, "Cancel");
+        activate(&mut h, "New room");
+        type_text(&mut h, "Third");
+        activate(&mut h, "Create room");
+        apply(&mut h, if made { Update::RoomMade { room: "first".into() } } else { Update::RoomNotMade { reason: "Not that one.".into() } });
+        assert_eq!(name_field(&h).accesskit_node().value().as_deref(), Some("Third"));
+        assert!(h.get_by_label("Create room").accesskit_node().is_disabled(), "Third is still being made");
+        apply(&mut h, Update::RoomNotMade { reason: "Not this one.".into() });
+        assert!(!h.get_by_label("Create room").accesskit_node().is_disabled());
+        activate(&mut h, "Cancel");
+    }
+    assert!(h.query_by_label("first").is_some());
+}
+
+#[test]
+fn a_room_that_may_have_been_made_is_said_when_the_person_comes_back_to_the_form() {
+    let mut h = chat(DESKTOP, &["general"]);
+    activate(&mut h, "New room");
+    type_text(&mut h, "Plans");
+    activate(&mut h, "Create room");
+    h.get_by_label("Calendar").click();
+    settle(&mut h);
+    apply(&mut h, Update::RoomNotMade { reason: "Look for the room first.".into() });
+    apply(&mut h, Update::CreateRoomsOffered(true));
+    apply(&mut h, signed_in(&["general"]));
+    h.get_by_label("Chat").click();
+    settle(&mut h);
+    activate(&mut h, "New room");
+    assert!(h.query_by_label("Look for the room first.").is_some());
+}
+
+#[test]
+fn a_form_used_after_the_window_changed_layout_still_opens_its_room() {
+    let mut h = chat(PHONE, &["general"]);
+    h.get_by_label("Account").click();
+    settle(&mut h);
+    h.set_size(DESKTOP.into());
+    settle(&mut h);
+    activate(&mut h, "New room");
+    type_text(&mut h, "Plans");
+    activate(&mut h, "Create room");
+    apply(&mut h, Update::RoomMade { room: "plans".into() });
+    assert!(h.query_by_label("Message").is_some());
+}
+
+#[test]
 fn a_lost_connection_leaves_the_form_ready_to_use_again() {
     let mut h = chat(DESKTOP, &["general"]);
     activate(&mut h, "New room");
@@ -232,7 +285,11 @@ fn a_room_someone_else_added_the_person_to_is_said_and_leaves_focus_where_it_is(
         apply(&mut h, Update::RoomsAdded { rooms: vec!["alpha".into()] });
         assert!(h.query_by_label("alpha").is_some());
         assert!(h.get_by_label("plans").is_focused(), "a room listed above it does not take its focus");
+        // Its first message does not take the place of that news; later ones are said as usual.
+        apply(&mut h, Update::Unread { room: "alpha".into(), unread: 1 });
         assert_eq!(h.state().announcement(), Some("You were added to alpha."));
+        apply(&mut h, Update::Unread { room: "alpha".into(), unread: 2 });
+        assert_eq!(h.state().announcement(), Some("New messages in alpha: 2 unread"));
         h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
         settle(&mut h);
         assert!(h.get_by_role_and_label(Role::Button, "general").is_focused());

@@ -4,10 +4,11 @@
 use std::path::PathBuf;
 
 use crewcraft_authz::{Capabilities, Grant, Ledger, Record};
+use crewcraft_proto::new_room::{FoundPeople, MAX_PEOPLE, encode_people};
 use crewcraft_server_core::account_store::{AccountStore, Activation, FirstDevice};
 use crewcraft_server_core::durable::DurableServer;
 use crewcraft_server_core::invites::Invite;
-use crewcraft_server_core::new_room::{MAX_ROOMS_A_DAY, NewRoomError, People};
+use crewcraft_server_core::new_room::{Accounts, MAX_ROOMS_A_DAY, NewRoomError, People};
 use crewcraft_server_core::room::Role;
 use crewcraft_server_core::seal::ServiceKey;
 
@@ -42,8 +43,8 @@ impl People for Everyone {
         email.ends_with("@example.org")
     }
 
-    fn find(&self, _: &str, _: &str) -> crewcraft_proto::new_room::FoundPeople {
-        crewcraft_proto::new_room::FoundPeople::default()
+    fn find(&self, _: &str, _: &str) -> FoundPeople {
+        FoundPeople::default()
     }
 }
 
@@ -116,11 +117,25 @@ fn people_are_found_by_any_part_of_their_address_in_order_without_the_one_asking
     let scratch = Scratch::new("find");
     let mut store = store(&scratch, &[CY, ANA, BO]);
     store.issue_invite(Invite { email: "dee@example.org".into(), bootstrap_pub: [9; 32], expires_ms: NOW + DAY_MS }, NOW).unwrap();
-    let find = |query: &str| store.find(query, ANA).people;
+    let people = Accounts { store: &store, authorizer: false };
+    let find = |query: &str| people.find(query, ANA).people;
     assert_eq!(find(""), [BO, CY], "someone only invited has no account yet");
     assert_eq!(find(" CY@Ex "), [CY]);
     assert!(find("ana").is_empty() && find("nobody").is_empty());
-    assert!(store.includes(BO) && !store.includes("dee@example.org") && !store.includes("BO@example.org"));
+    assert!(people.includes(BO) && !people.includes("dee@example.org") && !people.includes("BO@example.org"));
+}
+
+#[test]
+fn a_long_answer_is_cut_and_says_so_but_a_whole_address_is_always_found() {
+    let scratch = Scratch::new("many");
+    let longer: Vec<String> = (0..=MAX_PEOPLE).map(|n| format!("a{n:03}s@example.org")).collect();
+    let store = store(&scratch, &longer.iter().map(String::as_str).chain(["s@example.org", ANA]).collect::<Vec<_>>());
+    let people = Accounts { store: &store, authorizer: false };
+    let first = people.find("s@", ANA);
+    assert_eq!((first.people.as_slice(), first.more), (&longer[..MAX_PEOPLE], true));
+    let whole = people.find("s@example.org", ANA);
+    assert!(whole.people.contains(&"s@example.org".to_owned()) && whole.more);
+    encode_people(1, &whole).unwrap();
 }
 
 #[test]
@@ -140,6 +155,9 @@ fn someone_who_can_no_longer_use_the_server_is_not_found() {
     Ledger::commit(&mut store, "dee@example.org", &record(Some(grant(&[])), None)).unwrap();
     let device = store.devices_of("eve@example.org")[0].id;
     store.revoke_device("eve@example.org", device).unwrap();
-    assert_eq!(store.find("", ANA).people, [CY]);
-    assert!([BO, "dee@example.org", "eve@example.org"].iter().all(|person| !store.includes(person)));
+    let people = Accounts { store: &store, authorizer: true };
+    assert_eq!(people.find("", ANA).people, [CY]);
+    assert!([BO, "dee@example.org", "eve@example.org"].iter().all(|person| !people.includes(person)));
+    // Without an authorizer those it once refused sign in like anyone else.
+    assert_eq!(Accounts { store: &store, authorizer: false }.find("", ANA).people, [BO, CY, "dee@example.org"]);
 }

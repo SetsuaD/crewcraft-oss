@@ -896,6 +896,7 @@ impl Window {
             Update::Unread { room, unread } => {
                 let before = self.rooms.rows().into_iter().find(|row| row.name == room).map(|row| row.unread);
                 let away = self.rooms.selected() != Some(room.as_str()) && !self.archived.contains(&room);
+                let away = !self.new_room.just_added(&room) && away;
                 if self.rooms.set_unread(&room, unread) && away && before.is_some_and(|before| unread > before) {
                     self.announce(format!("New messages in {room}: {unread} unread"));
                 }

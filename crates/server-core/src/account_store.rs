@@ -754,12 +754,14 @@ impl<L: AppendLog> AccountStore<L> {
         self.people.keys().filter(|_| !self.poisoned).map(String::as_str)
     }
 
-    /// Whether the person with this address has an account they can still use (T317): a device that is not revoked, and
-    /// no refusal from the authorizer. One it has not been asked about lately still counts.
-    pub fn can_take_part(&self, email: &str) -> bool {
-        let refused = self.authorization.get(email).is_some_and(|record| {
-            record.denied_revision.is_some() || record.grant.as_ref().is_some_and(|grant| !grant.capabilities.has(crewcraft_authz::Capability::Use))
-        });
+    /// Whether the person with this address has an account they can still use (T317): a device that is not revoked and,
+    /// on a server with an `authorizer`, no refusal from it. One it has not been asked about lately still counts.
+    pub fn can_take_part(&self, email: &str, authorizer: bool) -> bool {
+        let refused = authorizer
+            && self.authorization.get(email).is_some_and(|record| {
+                record.denied_revision.is_some()
+                    || record.grant.as_ref().is_some_and(|grant| !grant.capabilities.has(crewcraft_authz::Capability::Use))
+            });
         !self.poisoned && !refused && self.people.contains_key(email) && self.devices.list(email).iter().any(|device| !device.revoked)
     }
 

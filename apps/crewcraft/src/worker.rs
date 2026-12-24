@@ -197,7 +197,7 @@ pub enum Event {
         archive: String,
         room: String,
     },
-    /// Whether the server lets people make rooms, at every sign-in (task T317).
+    /// Whether the server lets people make rooms, before every `SignedIn` (task T317).
     CreateRoomsOffered(bool),
     /// The people whose address contains `query`; `None` when they could not be read (task T317).
     People {
@@ -1089,8 +1089,8 @@ impl Run {
             }
         }
         let rooms = self.followed.iter().cloned().collect();
-        self.emit(Event::SignedIn { email: self.me.clone(), rooms });
         self.emit(Event::CreateRoomsOffered(creates_rooms));
+        self.emit(Event::SignedIn { email: self.me.clone(), rooms });
         if guests_offered {
             self.emit(Event::GuestLobby(GuestUpdate::Available(true)));
         }
@@ -1551,7 +1551,7 @@ impl Run {
     /// Make a group room (task T317), which is followed; the window opens it. One the app could not follow is not made.
     fn create_room(&mut self, name: &str, people: &[String]) {
         let reason = match self.session.as_mut() {
-            None => Problem::NotSignedIn.to_string(),
+            None => "The app is not connected to the server right now, so no room was made. Try again once it is.".to_owned(),
             Some(session) if !session.creates_rooms() => Problem::CreateRoomsNotOffered.to_string(),
             Some(_) if self.followed.len() >= MAX_FOLLOWED => {
                 format!("You are in {MAX_FOLLOWED} rooms, the most this app can show, so no room was made.")

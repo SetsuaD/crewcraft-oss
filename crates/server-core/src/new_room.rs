@@ -43,18 +43,30 @@ impl People for Nobody {
     }
 }
 
-/// Everyone with an account, but for those the external authorizer denied or gave no use, and those whose every device
-/// was revoked.
-impl<L: AppendLog> People for AccountStore<L> {
+/// Everyone with an account, but for those whose every device was revoked and, on a server with an external authorizer,
+/// those it denied or gave no use. A refusal stays stored when the authorizer is taken away, but then keeps nobody out.
+pub struct Accounts<'a, L: AppendLog> {
+    pub store: &'a AccountStore<L>,
+    pub authorizer: bool,
+}
+
+impl<L: AppendLog> People for Accounts<'_, L> {
     fn includes(&self, email: &str) -> bool {
-        self.can_take_part(email)
+        self.store.can_take_part(email, self.authorizer)
     }
 
     fn find(&self, query: &str, asking: &str) -> FoundPeople {
         let query = query.trim().to_lowercase();
-        let mut matching = self.emails().filter(|email| *email != asking && email.contains(&query) && self.can_take_part(email));
-        let people = matching.by_ref().take(MAX_PEOPLE).map(str::to_owned).collect();
-        FoundPeople { people, more: matching.next().is_some() }
+        let mut matching = self.store.emails().filter(|email| *email != asking && email.contains(&query) && self.includes(email));
+        let mut people: Vec<String> = matching.by_ref().take(MAX_PEOPLE).map(str::to_owned).collect();
+        let more = matching.next().is_some();
+        // Someone's whole address finds them, however many longer ones contain it. Not among the first, it comes after
+        // them, so the order holds.
+        if more && query != asking && self.includes(&query) && !people.contains(&query) {
+            people.pop();
+            people.push(query);
+        }
+        FoundPeople { people, more }
     }
 }
 

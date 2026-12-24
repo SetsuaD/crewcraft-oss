@@ -22,7 +22,7 @@ use crewcraft_oidc::Identity;
 use crewcraft_proto::signin::SignIn;
 use crewcraft_server_core::account_store::AccountStore;
 use crewcraft_server_core::devices::Device;
-use crewcraft_server_core::new_room::People;
+use crewcraft_server_core::new_room::{Accounts, People};
 use crewcraft_totp::Totp;
 use rand_core::{OsRng, RngCore};
 use x509_parser::parse_x509_certificate;
@@ -222,7 +222,8 @@ impl DeviceAuth for StoredDeviceAuth {
             return Ok(None);
         }
         // Keep the account guard live until the authorized room operation returns.
-        let result = action(&*store);
+        let authorizer = self.external.as_ref().is_some_and(|external| external.authorizer().is_some());
+        let result = action(&Accounts { store: &*store, authorizer });
         drop(store);
         Ok(Some(result))
     }

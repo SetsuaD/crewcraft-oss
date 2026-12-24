@@ -34,6 +34,11 @@ pub(crate) struct NewRoom {
     asked: Option<String>,
     /// The room was asked for and the answer has not come.
     making: bool,
+    /// How many answers are still to come for rooms asked for by a form that was cancelled since. They come in order,
+    /// before this form's.
+    cancelled: u32,
+    /// Rooms someone else just added the person to, whose first unread count is not said over it.
+    added: BTreeSet<String>,
     error: Option<String>,
     focus_to: Option<Return>,
 }
@@ -59,6 +64,25 @@ impl NewRoom {
     pub(crate) fn reconnected(&mut self) {
         self.asked = None;
         self.found = None;
+        self.added.clear();
+    }
+
+    /// Whether the person was just told they are in `room`, so its first unread count need not be said too.
+    pub(crate) fn just_added(&mut self, room: &str) -> bool {
+        self.added.remove(room)
+    }
+
+    /// An empty form, put away, on the same connection.
+    fn cleared(&mut self) -> Self {
+        let NewRoom { offered, asked, cancelled, added, .. } = std::mem::take(self);
+        Self { offered, asked, cancelled, added, ..Self::default() }
+    }
+
+    /// Whether the answer that came is for a form that was cancelled.
+    fn answers_cancelled(&mut self) -> bool {
+        let answers = self.cancelled > 0;
+        self.cancelled = self.cancelled.saturating_sub(1);
+        answers
     }
 
     /// What was typed, without the space around it.
@@ -98,7 +122,6 @@ impl Window {
         if button.clicked() && !self.new_room.open {
             self.new_room.open = true;
             self.new_room.found = None;
-            self.new_room.error = None;
             self.new_room.focus_to = Some(Return::Name);
         }
     }
@@ -106,8 +129,10 @@ impl Window {
     /// Put the form away and forget what was typed, with focus back on the button that opened it. A room already asked
     /// for is still made: it joins the list without being opened.
     pub(crate) fn cancel_new_room(&mut self) {
-        let NewRoom { offered, asked, .. } = std::mem::take(&mut self.new_room);
-        self.new_room = NewRoom { offered, asked, focus_to: Some(Return::Open), ..NewRoom::default() };
+        let making = self.new_room.making;
+        self.new_room = self.new_room.cleared();
+        self.new_room.cancelled += u32::from(making);
+        self.new_room.focus_to = Some(Return::Open);
     }
 
     pub(crate) fn found_people(&mut self, query: String, found: Option<FoundPeople>) {
@@ -126,24 +151,29 @@ impl Window {
     /// The room was made: list it, and open it if the person is still waiting for it.
     pub(crate) fn room_made(&mut self, room: &str) {
         self.list_room(room);
-        let waiting = self.new_room_shows();
-        if self.new_room.making {
-            self.new_room = NewRoom { offered: self.new_room.offered, asked: self.new_room.asked.take(), ..NewRoom::default() };
-        }
-        if waiting {
-            self.room_filter.clear();
-            self.results = None;
-            self.open_room(room, true);
-            self.phone_pane = PhonePane::Conversation;
-            self.focus_room = Some(room.to_owned());
+        if !self.new_room.answers_cancelled() {
+            let waiting = self.new_room_shows();
+            self.new_room = self.new_room.cleared();
+            if waiting {
+                self.room_filter.clear();
+                self.results = None;
+                self.open_room(room, true);
+                self.phone_pane = PhonePane::Conversation;
+                self.focus_room = Some(room.to_owned());
+            }
         }
         self.announce(format!("Made the room {room}."));
     }
 
     pub(crate) fn room_not_made(&mut self, reason: String) {
+        if self.new_room.answers_cancelled() {
+            self.notice = Some(reason);
+            return;
+        }
+        // Kept with what was typed, wherever the person is now: the room may have been made after all.
         self.new_room.making = false;
+        self.new_room.error = Some(reason.clone());
         if self.new_room_shows() {
-            self.new_room.error = Some(reason);
             self.new_room.focus_to = Some(Return::Create);
         } else {
             self.notice = Some(reason);
@@ -154,6 +184,7 @@ impl Window {
         for room in rooms {
             self.list_room(room);
         }
+        self.new_room.added.extend(rooms.iter().cloned());
         match rooms {
             [] => {}
             [room] => self.announce(format!("You were added to {room}.")),
@@ -170,6 +201,9 @@ impl Window {
     }
 
     pub(crate) fn new_room_ui(&mut self, ui: &mut Ui) {
+        // What the other layout showed is behind the form now, should the window be resized or the phone turned.
+        self.phone_pane = PhonePane::Chats;
+        self.files_view = None;
         let form = &mut self.new_room;
         if form.asked.is_none() && form.matches().is_none() {
             let query = form.search().to_owned();
@@ -235,6 +269,7 @@ impl Window {
                 }
                 if let Some(person) = removed {
                     form.picked.remove(&person);
+                    form.error = None;
                     // The button that had focus is gone.
                     form.focus_to = Some(Return::Find);
                 }

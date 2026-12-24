@@ -219,9 +219,8 @@ impl Fixture {
     }
 
     /// The app's connection for `person`, signed in.
-    fn app(&self, running: &Running, person: usize) -> (Worker, Receiver<Event>) {
-        let config =
-            WorkerConfig { poll_interval: Duration::from_millis(50), first_retry: Duration::from_millis(50), max_retry: Duration::from_millis(200) };
+    fn app(&self, running: &Running, person: usize, poll_interval: Duration) -> (Worker, Receiver<Event>) {
+        let config = WorkerConfig { poll_interval, first_retry: Duration::from_millis(50), max_retry: Duration::from_millis(200) };
         let (worker, events) = Worker::start(self.endpoint(running), self.devices[person].clone(), config, || {}).unwrap();
         assert!(worker.sign_in(self.credentials(running, person)));
         (worker, events)
@@ -250,6 +249,8 @@ fn names(people: &[&str]) -> Vec<String> {
     people.iter().map(|person| (*person).to_owned()).collect()
 }
 
+/// Fast enough that a test does not wait for it.
+const POLL: Duration = Duration::from_millis(50);
 const OFFERED: u32 = FEATURE_LIST_ROOMS | FEATURE_CREATE_ROOMS;
 
 #[test]
@@ -283,9 +284,9 @@ fn anyone_signed_in_makes_a_room_with_people_who_have_an_account() {
 fn the_app_makes_a_room_and_the_people_in_it_see_it_without_signing_in_again() {
     let (fixture, running) = Fixture::new(OFFERED);
     // Bob is in no room at all, which is when his app has the least reason to ask the server for anything.
-    let (_bob, bob_sees) = fixture.app(&running, 1);
+    let (_bob, bob_sees) = fixture.app(&running, 1, POLL);
     next(&bob_sees, "sign-in", |event| matches!(event, Event::SignedIn { rooms, .. } if rooms.is_empty()).then_some(()));
-    let (alice, alice_sees) = fixture.app(&running, 0);
+    let (alice, alice_sees) = fixture.app(&running, 0, POLL);
     let offered = |event| if let Event::CreateRoomsOffered(offered) = event { Some(offered) } else { None };
     assert!(next(&alice_sees, "offer", offered));
 
@@ -310,12 +311,30 @@ fn the_app_makes_a_room_and_the_people_in_it_see_it_without_signing_in_again() {
 }
 
 #[test]
+fn a_connection_lost_before_the_answer_says_the_room_may_have_been_made() {
+    let (fixture, running) = Fixture::new(OFFERED);
+    // It polls once at sign-in and then not again, so the request is what finds the server gone.
+    let (alice, alice_sees) = fixture.app(&running, 0, Duration::from_secs(600));
+    assert!(alice.send(Command::FindPeople { query: String::new() }));
+    next(&alice_sees, "people", |event| matches!(event, Event::People { found: Some(_), .. }).then_some(()));
+    running.stop();
+    let refusal = |event| if let Event::RoomNotMade { reason } = event { Some(reason) } else { None };
+    assert!(alice.send(Command::CreateRoom { name: "Plans".into(), people: Vec::new() }));
+    let lost = next(&alice_sees, "answer", refusal);
+    assert!(lost.contains("Look for the room"), "{lost}");
+    // Now the app knows it is not connected: nothing was sent.
+    assert!(alice.send(Command::CreateRoom { name: "Plans".into(), people: Vec::new() }));
+    let unsent = next(&alice_sees, "answer", refusal);
+    assert!(unsent.contains("no room was made"), "{unsent}");
+}
+
+#[test]
 fn a_server_without_the_feature_is_not_asked() {
     let (fixture, running) = Fixture::new(FEATURE_LIST_ROOMS);
     let mut alice = fixture.sign_in(&running, 0);
     assert_eq!(alice.create_room("Plans", &[]), Err(LabError::Chat(ChatError::Unsupported)));
     assert!(alice.list_rooms().unwrap().is_some(), "the session goes on");
-    let (bob, bob_sees) = fixture.app(&running, 1);
+    let (bob, bob_sees) = fixture.app(&running, 1, POLL);
     let offered = |event| if let Event::CreateRoomsOffered(offered) = event { Some(offered) } else { None };
     assert!(!next(&bob_sees, "offer", offered));
     assert!(bob.send(Command::CreateRoom { name: "Plans".into(), people: Vec::new() }));
