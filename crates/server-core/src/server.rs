@@ -47,6 +47,8 @@ pub struct Server {
     presence: Presence,
     /// When each person made their group rooms of the last day (task T317, `new_room`).
     pub(crate) rooms_made: HashMap<String, Vec<u64>>,
+    /// Which room each two people have (task T318, `direct`).
+    pub(crate) directs: crate::direct::Directs,
 }
 
 impl Default for Server {
@@ -64,6 +66,7 @@ impl Server {
             limiter: Limiter::new(POST_BURST, POST_PER_SEC),
             presence: Presence::new(),
             rooms_made: HashMap::new(),
+            directs: crate::direct::Directs::default(),
         }
     }
 
@@ -88,10 +91,23 @@ impl Server {
             }
         };
 
-        let service = RoomService::new(owner, ROOM_LOG_CAPACITY);
-        self.rooms.insert(slug.clone(), service);
-        self.room_names.insert(slug.clone(), cleaned);
+        self.insert_room(&slug, owner, cleaned);
         Ok(slug)
+    }
+
+    /// `create_room` with the slug given, which must be free (`NoSuchRoom` otherwise; task T318).
+    pub(crate) fn create_room_as(&mut self, slug: &str, owner: &str, name: &str) -> Result<(), ServerError> {
+        let cleaned = room_name::validate(name).map_err(ServerError::BadName)?;
+        if self.rooms.contains_key(slug) {
+            return Err(ServerError::NoSuchRoom);
+        }
+        self.insert_room(slug, owner, cleaned);
+        Ok(())
+    }
+
+    fn insert_room(&mut self, slug: &str, owner: &str, name: String) {
+        self.rooms.insert(slug.to_owned(), RoomService::new(owner, ROOM_LOG_CAPACITY));
+        self.room_names.insert(slug.to_owned(), name);
     }
 
     /// Create an archive room named `name` (task T350a): owned by `ARCHIVE_OWNER`, which no account can be, and

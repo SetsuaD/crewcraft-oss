@@ -293,7 +293,11 @@ impl Panel {
 
 impl Window {
     pub(crate) fn reset_guest_lobby(&mut self) {
-        if self.guest_lobby.waiting.iter().any(|(room, waiting)| self.announcement.as_deref() == Some(waiting_announcement(room, *waiting).as_str()))
+        if self
+            .guest_lobby
+            .waiting
+            .iter()
+            .any(|(room, waiting)| self.announcement.as_deref() == Some(waiting_announcement(self.rooms.label(room), *waiting).as_str()))
         {
             self.announcement = None;
         }
@@ -349,7 +353,7 @@ impl Window {
                 }
                 let settings = self.rooms.settings(&room);
                 if notify && before.is_some_and(|before| waiting > before) && !settings.muted && !settings.hidden {
-                    self.announce(waiting_announcement(&room, waiting));
+                    self.announce(waiting_announcement(self.rooms.label(&room), waiting));
                     self.guest_lobby.attention = Some(room);
                 }
             }
@@ -361,7 +365,7 @@ impl Window {
                         return;
                     }
                     if self.calendar.open
-                        && let Some(title) = self.calendar.finish_guest_creation(&room)
+                        && let Some(title) = self.calendar.finish_guest_creation(&room, self.rooms.label(&room))
                     {
                         let mut panel = Panel::open(room, lobby.meeting, title);
                         panel.code = Some(code);
@@ -410,7 +414,7 @@ impl Window {
     }
 
     fn clear_waiting_announcement(&mut self, room: &str, waiting: u32) {
-        if self.announcement.as_deref() == Some(waiting_announcement(room, waiting).as_str()) {
+        if self.announcement.as_deref() == Some(waiting_announcement(self.rooms.label(room), waiting).as_str()) {
             self.announcement = None;
         }
         if self.guest_lobby.attention.as_deref() == Some(room) {

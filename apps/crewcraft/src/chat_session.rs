@@ -80,6 +80,8 @@ pub struct ChatSession<S, D> {
     meeting_lines: std::collections::BTreeMap<String, std::collections::BTreeMap<u64, String>>,
     /// How many meeting lines this session has seen, so a calendar knows when to ask again (task T370b2).
     meeting_changes: u64,
+    /// The direct messages among the rooms last listed: by room, the other person, or nobody (task T318).
+    direct_people: std::collections::BTreeMap<String, String>,
 }
 
 impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
@@ -139,6 +141,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             activity_position: (0, 0),
             meeting_lines: std::collections::BTreeMap::new(),
             meeting_changes: 0,
+            direct_people: std::collections::BTreeMap::new(),
         };
         chat.token = chat.authenticate(opening, deadline)?;
 
@@ -181,7 +184,8 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
 
     /// The rooms the signed-in person is a member of, as the server lists them. `Unsupported`, with nothing sent, when
     /// the server did not agree to `FEATURE_LIST_ROOMS`. The answer announces how many rooms follow; a room list of
-    /// another length is `UnexpectedResponse` and closes the session.
+    /// another length is `UnexpectedResponse` and closes the session. Where direct messages were agreed on, which of them
+    /// are such rooms follows, and `direct_people` has it (task T318).
     pub fn list_rooms(&mut self, now_ms: u64, deadline: Instant) -> Result<Vec<String>, ChatError> {
         if !self.lists_rooms() {
             return Err(ChatError::Unsupported);
@@ -190,19 +194,40 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             (id, Response::Ok { cursor }) => (id, cursor),
             (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
         };
+        let mut listed = None;
+        let mut among = (!self.directs()).then(Vec::new);
         loop {
             for event in self.receive(now_ms, 0, deadline)? {
-                if let ClientEvent::Rooms { id: answered, rooms } = event
-                    && answered == id
-                {
-                    if u64::try_from(rooms.len()).ok() != Some(count) {
-                        self.closed = true;
-                        return Err(ChatError::UnexpectedResponse);
+                match event {
+                    ClientEvent::Rooms { id: answered, rooms } if answered == id => {
+                        if u64::try_from(rooms.len()).ok() != Some(count) {
+                            self.closed = true;
+                            return Err(ChatError::UnexpectedResponse);
+                        }
+                        listed = Some(rooms);
                     }
-                    return Ok(rooms);
+                    ClientEvent::Directs { id: answered, directs } if answered == id => among = Some(directs),
+                    _ => {}
                 }
             }
+            if listed.is_some()
+                && let Some(directs) = among.take()
+            {
+                self.direct_people = directs.into_iter().map(|direct| (direct.room, direct.person)).collect();
+                return Ok(listed.unwrap_or_default());
+            }
         }
+    }
+
+    /// Whether the server agreed to direct messages (`request::FEATURE_DIRECT`, task T318).
+    pub fn directs(&self) -> bool {
+        self.features() & crewcraft_proto::request::FEATURE_DIRECT != 0
+    }
+
+    /// The direct messages among the rooms last listed and those opened since, and with whom; an empty person is the
+    /// reader's own notes.
+    pub fn direct_people(&self) -> &std::collections::BTreeMap<String, String> {
+        &self.direct_people
     }
 
     /// Whether the server agreed to `Search` (`request::FEATURE_SEARCH`, task T320c).
@@ -650,7 +675,23 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         if !self.creates_rooms() {
             return Err(ChatError::Unsupported);
         }
-        let id = match self.exchange(Request::CreateRoom { name: name.to_owned(), people: people.to_vec() }, 0, 0, deadline)? {
+        self.room_made(Request::CreateRoom { name: name.to_owned(), people: people.to_vec() }, deadline)
+    }
+
+    /// Find or make the direct message with `person`, empty for one's own notes (task T318). `Unsupported`, with nothing
+    /// sent, without the feature.
+    pub fn open_direct(&mut self, person: &str, deadline: Instant) -> Result<String, ChatError> {
+        if !self.directs() {
+            return Err(ChatError::Unsupported);
+        }
+        let room = self.room_made(Request::OpenDirect { person: person.to_owned() }, deadline)?;
+        self.direct_people.insert(room.clone(), person.to_owned());
+        Ok(room)
+    }
+
+    /// Send `request` and return the room of the room frame that answers it.
+    fn room_made(&mut self, request: Request, deadline: Instant) -> Result<String, ChatError> {
+        let id = match self.exchange(request, 0, 0, deadline)? {
             (id, Response::Ok { .. }) => id,
             (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
         };

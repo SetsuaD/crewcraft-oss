@@ -258,6 +258,10 @@ Two exceptions, accepted. Making a group room (T317) answers with the new room's
 a number (`plans-2`). So someone with an account can learn that a room of that name exists or once did, but not who is in
 it or anything said there. The alternative, a random ending on every room, would make every room list harder to read.
 
+A direct message (T318) is left out of that: that two people talk at all is private. Its short name has dots in it,
+which no name a person types can produce, so making a group cannot run into one. A direct message made before T318, by
+continuing an archive, keeps the plain name it got then (`ana-and-bo`) and can still be run into.
+
 And anyone signed in can find the address of everyone who can still use the server, whether or not they share a room: the
 search for people to put in a room lists them, 50 at a time, and making a room refuses any other address. It is a first
 part of the staff directory (REQUIREMENTS.md section 2.17), so enroll only people who may see it. Browser meeting guests
@@ -265,6 +269,12 @@ cannot search.
 
 Anyone signed in can make a room and put anyone with an account in it, without asking them first. The journal keeps who
 made it and when, and one person makes at most 30 a day, so one account cannot bury the others' room lists.
+
+Anyone signed in can also open a direct message with anyone who has an account. The other person is not shown it until
+something is in it, and one person starts at most 200 a day this way; continuing an archived
+conversation counts towards that but is never refused. Nobody can block another person yet. The two people in a
+direct message have the same rights over it. Notes to oneself are kept on the server like any room: private from other
+people, not from whoever runs the server.
 
 ## 8. Standalone accounts, and a shared 2FA for mail clients (proposal)
 

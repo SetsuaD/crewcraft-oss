@@ -186,8 +186,10 @@ announced by `FEATURE_CONTINUE`; `crates/server-core/src/continuation.rs`).
   members: an import adds only people who have accounts, and a later run adds the rest once they do, so an author
   without an account is never added anywhere.
 - An archived one-to-one conversation (the import notes the bundle's `"direct"` kind in the journal) whose two people
-  are both linked continues in **their direct message**: the one they already have while both are still in it, or a
-  new one. There is never a second one, even when another archive between the same two people is continued too.
+  are both linked continues in **their direct message**: the one they already have, or a
+  new one. Another archive between the same two people continues in the same one, and it is the room **Direct message**
+  opens in the app (T318), whichever came first. Once someone else is in that room it is an ordinary room, and the two
+  people's next direct message is a new one.
 - Anything else continues in **one new group room** with exactly the linked people. Someone linked later (by a later,
   larger import) who continues it is added to that same room.
 - The room gets one line, built by the server, that links back to each archive it continues; the app shows it between

@@ -73,7 +73,7 @@ pub struct DurableServer {
     pub(crate) calls: crate::calls::Calls,
     /// The media server credentials are issued for, if any, and what it must be told (task T360b2).
     pub(crate) media: crate::media::Media,
-    /// Archives continued as active conversations, and the direct messages they continue in (task T352).
+    /// Archives continued as active conversations (task T352).
     pub(crate) continuations: crate::continuation::Continuations,
     /// Meetings, scheduled, held and cancelled (docs/MEETINGS.md, task T370a).
     pub(crate) meetings: crate::meetings::Meetings,
@@ -283,6 +283,12 @@ impl DurableServer {
             };
             // And a group room with its members (task T317).
             let op = match crate::new_room::replay(&mut server, op) {
+                Ok(None) => continue,
+                Ok(Some(op)) => op,
+                Err(()) => return Err(DurableError::Corrupt { index }),
+            };
+            // And a direct message (task T318).
+            let op = match crate::direct::replay(&mut server, op) {
                 Ok(None) => continue,
                 Ok(Some(op)) => op,
                 Err(()) => return Err(DurableError::Corrupt { index }),
@@ -990,6 +996,8 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         Op::ArchiveDirect { .. } | Op::Continue { .. } => Ok(0),
         // Handled by `new_room::replay` (task T317).
         Op::CreateGroup { .. } => Ok(0),
+        // Handled by `direct::replay` (task T318).
+        Op::Direct { .. } => Ok(0),
         // Handled by `meetings::replay` (task T370a).
         Op::Meeting(_) | Op::Guest(_) => Ok(0),
     }

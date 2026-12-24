@@ -16,6 +16,8 @@ pub struct RoomList {
     selected: Option<String>,
     /// The person's own settings, by room; a room missing here has none set (T346).
     settings: BTreeMap<String, RoomSettings>,
+    /// What to show for a room instead of its name, for a direct message (T318).
+    labels: BTreeMap<String, String>,
 }
 
 impl RoomList {
@@ -34,15 +36,15 @@ impl RoomList {
         true
     }
 
-    /// Every room the person has not hidden: pinned rooms first, then the rest, each part sorted by name ignoring
-    /// ASCII case, then by the exact name to break ties.
+    /// Every room the person has not hidden: pinned rooms first, then the rest, each part sorted by label (the name of
+    /// a room without one) ignoring ASCII case, then by the exact label and name to break ties.
     pub fn rows(&self) -> Vec<RoomRow> {
         let mut rows = self.rows_where(|settings| !settings.hidden);
         rows.sort_by_key(|row| !self.settings(&row.name).pinned);
         rows
     }
 
-    /// The rooms the person hid, sorted by name as `rows` sorts (T346). They are still memberships: a room search shows
+    /// The rooms the person hid, sorted as `rows` sorts (T346). They are still memberships: a room search shows
     /// them, and a new message in one does not bring it back into `rows`.
     pub fn hidden_rows(&self) -> Vec<RoomRow> {
         self.rows_where(|settings| settings.hidden)
@@ -63,14 +65,35 @@ impl RoomList {
         self.settings.get(name).copied().unwrap_or_default()
     }
 
+    /// Show these labels for the rooms they name, and every other room by its name (T318). A label may come before its
+    /// room does.
+    pub fn set_labels(&mut self, labels: BTreeMap<String, String>) {
+        self.labels = labels;
+    }
+
+    /// What to show for the room `name`: its label, or its name.
+    pub fn label<'a>(&'a self, name: &'a str) -> &'a str {
+        self.labels.get(name).map_or(name, String::as_str)
+    }
+
+    /// The name of the room shown as `text`; `text` itself when no label reads so.
+    pub fn named<'a>(&'a self, text: &'a str) -> &'a str {
+        self.labels.iter().find(|(_, label)| label.as_str() == text).map_or(text, |(name, _)| name)
+    }
+
     fn rows_where(&self, keep: impl Fn(RoomSettings) -> bool) -> Vec<RoomRow> {
         let mut rows: Vec<RoomRow> = self
             .rooms
             .iter()
             .filter(|(name, _)| keep(self.settings(name)))
-            .map(|(name, unread)| RoomRow { name: name.clone(), unread: *unread, selected: self.is_selected(name) })
+            .map(|(name, unread)| RoomRow {
+                name: name.clone(),
+                label: self.label(name).to_owned(),
+                unread: *unread,
+                selected: self.is_selected(name),
+            })
             .collect();
-        rows.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()).then_with(|| a.name.cmp(&b.name)));
+        rows.sort_by_cached_key(|row| (row.label.to_ascii_lowercase(), row.label.clone(), row.name.clone()));
         rows
     }
 

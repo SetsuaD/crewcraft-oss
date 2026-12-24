@@ -6,7 +6,7 @@
 //!
 //! The room and its members are one record, so a restart never finds a room without its people.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use crewcraft_proto::new_room::{FoundPeople, MAX_PEOPLE};
 
@@ -76,7 +76,7 @@ pub enum NewRoomError {
     BadName(NameError),
     /// Someone named is not one of the server's people.
     NoSuchPerson,
-    /// They made `MAX_ROOMS_A_DAY` rooms in the last day.
+    /// They made `MAX_ROOMS_A_DAY` rooms, or started `direct::MAX_DIRECTS_A_DAY` direct messages, in the last day.
     TooMany,
     /// The room could not be made, or the journal failed (the server is then poisoned).
     Durable(DurableError),
@@ -101,6 +101,13 @@ fn apply(server: &mut Server, owner: &str, name: &str, people: &[String], now_ms
     Ok(room)
 }
 
+/// How many of the times in `made` for `person` are in the day before `now_ms`, forgetting the older ones.
+pub(crate) fn count_in_last_day(made: &mut HashMap<String, Vec<u64>>, person: &str, now_ms: u64) -> usize {
+    let Some(times) = made.get_mut(person) else { return 0 };
+    times.retain(|at| now_ms.saturating_sub(*at) < DAY_MS);
+    times.len()
+}
+
 impl DurableServer {
     /// Make a group room named `name`, owned by `owner`, with `people` as members, and return its slug. Repeated people
     /// and `owner` count once. Checks, in order: the name, that everyone is one of `known`, and how many rooms `owner`
@@ -112,11 +119,8 @@ impl DurableServer {
         if !people.iter().all(|person| known.includes(person)) {
             return Err(NewRoomError::NoSuchPerson);
         }
-        if let Some(made) = self.server.rooms_made.get_mut(owner) {
-            made.retain(|at| now_ms.saturating_sub(*at) < DAY_MS);
-            if made.len() >= MAX_ROOMS_A_DAY {
-                return Err(NewRoomError::TooMany);
-            }
+        if count_in_last_day(&mut self.server.rooms_made, owner, now_ms) >= MAX_ROOMS_A_DAY {
+            return Err(NewRoomError::TooMany);
         }
         let people: Vec<String> = people.into_iter().cloned().collect();
         let room = apply(&mut self.server, owner, &name, &people, now_ms).map_err(|error| NewRoomError::Durable(DurableError::Server(error)))?;

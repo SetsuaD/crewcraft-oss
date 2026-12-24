@@ -28,7 +28,7 @@ fn message(author: &str) -> FeedRow {
 }
 
 fn row(name: &str) -> RoomRow {
-    RoomRow { name: name.to_owned(), unread: 0, selected: false }
+    RoomRow { name: name.to_owned(), label: name.to_owned(), unread: 0, selected: false }
 }
 
 #[test]

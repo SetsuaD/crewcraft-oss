@@ -160,9 +160,11 @@ impl Backend<'_> {
 
 /// The rooms `ListRooms` lists for `user`: the slugs of the rooms they are a member of (`Server::rooms_of`), sorted,
 /// and nothing about anyone else's. At most `request::MAX_ROOMS` (the first by slug); a slug longer than
-/// `message::MAX_NAME` bytes, which no request could name, is left out.
+/// `message::MAX_NAME` bytes, which no request could name, is left out, and so is a direct message someone else opened
+/// with nothing in it yet (task T318).
 pub fn listed_rooms(server: &Server, user: &str) -> Vec<String> {
-    server.rooms_of(user).into_iter().map(|room| room.slug).filter(|slug| !slug.is_empty() && slug.len() <= MAX_NAME).take(MAX_ROOMS).collect()
+    let listed = |slug: &String| !slug.is_empty() && slug.len() <= MAX_NAME && !crate::direct::still_empty_for(server, slug, user);
+    server.rooms_of(user).into_iter().map(|room| room.slug).filter(listed).take(MAX_ROOMS).collect()
 }
 
 /// The asking person's own settings for every room `listed_rooms` lists, strictly ordered by room (task T346).
@@ -227,6 +229,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::Continue { .. }
         | Request::FindPeople { .. }
         | Request::CreateRoom { .. }
+        | Request::OpenDirect { .. }
         | Request::Reply { .. } => {
             return Ok(refusal(E_NO_STORAGE));
         }

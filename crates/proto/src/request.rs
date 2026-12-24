@@ -50,6 +50,8 @@
 //!   Asking again answers the same room.
 //! - tags 55 `FindPeople` and 56 `CreateRoom` (task T317), announced by `FEATURE_CREATE_ROOMS`: find people with an
 //!   account here, and make a group room with some of them. See `new_room` for their fields and the frames that follow.
+//! - tag 57 `OpenDirect` (task T318), announced by `FEATURE_DIRECT`: find or make the direct message with one person.
+//!   See `direct` for its field, its answer and the frame that then follows every room list.
 //! - tags 41 `SetRoomSetting` and 42 `ListRoomSettings` (task T346), announced by `FEATURE_ROOM_SETTINGS`: a person's
 //!   own pin, mute and hide settings for a room. See `room_settings` for their fields and the settings frame (141).
 //!   Tags 32 to 40 belong to the enrollment and sign-in openings (`bootstrap`, `signin`) and are never chat requests.
@@ -167,6 +169,8 @@ pub const FEATURE_GUEST_MEETINGS: u32 = 65536;
 pub const FEATURE_OLDER_MESSAGES: u32 = 131_072;
 /// Making group rooms and finding the people to put in them: `FindPeople` and `CreateRoom` (task T317).
 pub const FEATURE_CREATE_ROOMS: u32 = 262_144;
+/// Direct messages: `OpenDirect`, and the directs frame after every room list (task T318).
+pub const FEATURE_DIRECT: u32 = 524_288;
 /// The first byte of a saved-message page.
 pub const SAVED_TAG: u8 = 136;
 /// Sixteen full rendered bodies, including their metadata, fit inside `frame::MAX_FRAME`.
@@ -243,6 +247,8 @@ const WINDOW: u8 = 54;
 pub const FIND_PEOPLE: u8 = 55;
 /// `CreateRoom` (task T317).
 pub const CREATE_ROOM: u8 = 56;
+/// `OpenDirect` (task T318).
+pub const OPEN_DIRECT: u8 = 57;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -416,6 +422,10 @@ pub enum Request {
     CreateRoom {
         name: String,
         people: Vec<String>,
+    },
+    /// Find or make the direct message with `person`; empty for the asking person's own notes (task T318).
+    OpenDirect {
+        person: String,
     },
     /// Continue the archive room `archive` as an active conversation (task T352).
     Continue {
@@ -658,6 +668,11 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.extend_from_slice(&id.to_be_bytes());
             write_str(&mut out, name, 1, crate::new_room::MAX_ROOM_NAME)?;
             crate::new_room::write_people(&mut out, people)?;
+        }
+        Request::OpenDirect { person } => {
+            out.push(OPEN_DIRECT);
+            out.extend_from_slice(&id.to_be_bytes());
+            write_str(&mut out, person, 0, MAX_AUTHOR)?;
         }
         Request::Continue { archive } => {
             out.push(CONTINUE);
@@ -944,7 +959,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         )
         && !(CALL_START..=STORAGE_USE).contains(&tag)
         && !(MEETING_SAVE..=MEETING_JOIN).contains(&tag)
-        && !(GUEST_MEETING_SAVE..=CREATE_ROOM).contains(&tag)
+        && !(GUEST_MEETING_SAVE..=OPEN_DIRECT).contains(&tag)
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -1002,6 +1017,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             let people = crate::new_room::read_people(bytes, &mut pos, crate::new_room::MAX_ROOM_PEOPLE)?;
             Request::CreateRoom { name, people }
         }
+        OPEN_DIRECT => Request::OpenDirect { person: read_string(bytes, &mut pos, 0, MAX_AUTHOR)? },
         CONTINUE => Request::Continue { archive: read_string(bytes, &mut pos, 1, MAX_NAME)? },
         SET_ROOM_SETTING => {
             let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
@@ -1865,7 +1881,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 57, 63, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 58, 63, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

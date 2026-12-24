@@ -79,6 +79,8 @@ pub enum Command {
     FindPeople { query: String },
     /// Make a group room named `name` with `people`, and open it (task T317).
     CreateRoom { name: String, people: Vec<String> },
+    /// Open the direct message with `person`, or, when it is empty, the person's own notes (task T318).
+    OpenDirect { person: String },
     /// Show the calendar's work week `weeks` after this one (negative: before it), and keep it current after each
     /// change (task T370b).
     ListMeetings { weeks: i64 },
@@ -130,6 +132,8 @@ pub enum FeedRow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoomRow {
     pub name: String,
+    /// What to show: the other person in a direct message (T318), else the name.
+    pub label: String,
     /// Messages from other people the user has not seen. Always 0 for the selected room.
     pub unread: u32,
     pub selected: bool,

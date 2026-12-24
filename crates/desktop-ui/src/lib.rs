@@ -13,6 +13,7 @@
 
 pub mod appearance;
 mod calendar;
+mod direct;
 mod guest_lobby;
 mod new_room;
 pub mod text;
@@ -244,6 +245,20 @@ pub enum Update {
     RoomsAdded {
         rooms: Vec<String>,
     },
+    /// Whether the server opens direct messages, and what to show for each of the person's: by room, the other person's
+    /// address (task T318).
+    Directs {
+        offered: bool,
+        labels: std::collections::BTreeMap<String, String>,
+    },
+    /// The direct message the person asked for is `room` (task T318): list it and open it.
+    DirectOpened {
+        room: String,
+    },
+    /// No direct message was opened (task T318). The form keeps what was typed.
+    DirectNotOpened {
+        reason: String,
+    },
     /// The lines in `room` that link back to the archives it continues: `(cursor, archive, text)` (task T352).
     Continuations {
         room: String,
@@ -351,6 +366,9 @@ impl fmt::Debug for Update {
             Self::People { found, .. } => f.debug_struct("People").field("found", &found.as_ref().map(|found| found.people.len())).finish(),
             Self::RoomMade { room } => f.debug_struct("RoomMade").field("room", room).finish(),
             Self::RoomNotMade { reason } => f.debug_struct("RoomNotMade").field("reason", reason).finish(),
+            Self::Directs { offered, labels } => f.debug_struct("Directs").field("offered", offered).field("labels", &labels.len()).finish(),
+            Self::DirectOpened { room } => f.debug_struct("DirectOpened").field("room", room).finish(),
+            Self::DirectNotOpened { reason } => f.debug_struct("DirectNotOpened").field("reason", reason).finish(),
             Self::RoomsAdded { rooms } => f.debug_struct("RoomsAdded").field("rooms", rooms).finish(),
             Self::Meetings { from_ms, meetings, .. } => {
                 f.debug_struct("Meetings").field("from_ms", from_ms).field("meetings", &meetings.len()).finish()
@@ -548,6 +566,10 @@ pub struct Window {
     calendar: calendar::Calendar,
     /// The New room form (T317).
     new_room: new_room::NewRoom,
+    /// The Direct message form (T318).
+    direct: direct::DirectForm,
+    /// What to show for each direct message instead of its name, kept across a new room list (T318).
+    room_labels: std::collections::BTreeMap<String, String>,
     guest_lobby: guest_lobby::LobbyUi,
     /// Give keyboard focus to this control when it is next drawn: the safe answer of a confirmation that just opened,
     /// or the control that opened a pane, a confirmation or the search results that just closed (T407).
@@ -846,8 +868,9 @@ impl Window {
                 self.activity_unread = 0;
                 self.activity_marking = None;
                 self.activity_failed = false;
-                self.new_room.reconnected();
+                self.forms_reconnected();
                 self.rooms = RoomList::new();
+                self.rooms.set_labels(self.room_labels.clone());
                 for room in &rooms {
                     self.rooms.add(room);
                     if let Some(settings) = self.room_settings.get(room) {
@@ -898,7 +921,7 @@ impl Window {
                 let away = self.rooms.selected() != Some(room.as_str()) && !self.archived.contains(&room);
                 let away = !self.new_room.just_added(&room) && away;
                 if self.rooms.set_unread(&room, unread) && away && before.is_some_and(|before| unread > before) {
-                    self.announce(format!("New messages in {room}: {unread} unread"));
+                    self.announce(format!("New messages in {}: {unread} unread", self.label(&room)));
                 }
             }
             Update::ReadState { room, unread } => {
@@ -928,7 +951,7 @@ impl Window {
             }
             Update::SearchResults { query, results } => {
                 self.results = Some((query, results));
-                self.new_room.open = false;
+                self.put_forms_away();
             }
             Update::Uploaded { room, file } => self.pending_files.entry(room).or_default().push(file),
             Update::Attachments { room, files } => {
@@ -957,7 +980,7 @@ impl Window {
                     && self.open_calls.get(&room).is_none_or(|known| known.call != open.call)
                     && self.in_call.as_ref().is_none_or(|(_, call)| *call != open.call)
                 {
-                    self.notice = Some(format!("{} started a call in {room}.", open.started_by));
+                    self.notice = Some(format!("{} started a call in {}.", open.started_by, self.rooms.label(&room)));
                 }
                 match open {
                     Some(open) => {
@@ -1001,6 +1024,9 @@ impl Window {
             Update::RoomMade { room } => self.room_made(&room),
             Update::RoomNotMade { reason } => self.room_not_made(reason),
             Update::RoomsAdded { rooms } => self.rooms_added(&rooms),
+            Update::Directs { offered, labels } => self.directs(offered, labels),
+            Update::DirectOpened { room } => self.direct_opened(&room),
+            Update::DirectNotOpened { reason } => self.direct_not_opened(reason),
             Update::Continuations { room, lines } => {
                 self.continued.insert(room, lines.into_iter().map(|(cursor, archive, text)| (cursor, (archive, text))).collect());
             }
@@ -1097,6 +1123,8 @@ impl Window {
                 self.continued.clear();
                 self.calendar = calendar::Calendar::default();
                 self.new_room = new_room::NewRoom::default();
+                self.direct = direct::DirectForm::default();
+                self.room_labels.clear();
                 self.in_call = None;
                 self.open_thread = None;
                 self.thread_draft.clear();
@@ -1357,7 +1385,7 @@ impl Window {
                 self.files_view = None;
                 self.saved_view = false;
                 self.close_calendar();
-                self.new_room.open = false;
+                self.put_forms_away();
             }
             // The Calendar area (T370b): the work week's meetings in my rooms. Closing it from inside brings focus back here.
             let calendar = ui.add_sized([ui.available_width(), 40.0], egui::Button::selectable(self.calendar.open, "Calendar"));
@@ -1404,6 +1432,7 @@ impl Window {
             ui.strong("Rooms");
             ui.add_space(4.0);
             self.new_room_button(ui, 28.0);
+            self.direct_button(ui, 28.0);
             let mut open = None;
             let rows = visible_rooms(self.rooms.rows(), &self.room_filter);
             // A room search also finds the rooms the person hid (T346).
@@ -1431,7 +1460,7 @@ impl Window {
                     ui.add_space(10.0);
                     ui.strong("Archive");
                     for row in archive {
-                        let response = room_button(ui, 28.0, &row, row.name.clone());
+                        let response = room_button(ui, 28.0, &row, row.label.clone());
                         if self.focus_room.as_deref() == Some(row.name.as_str()) {
                             response.request_focus();
                             self.focus_room = None;
@@ -1461,6 +1490,10 @@ impl Window {
             self.new_room_ui(ui);
             return;
         }
+        if self.direct.open {
+            self.direct_ui(ui);
+            return;
+        }
         let Some(room) = self.rooms.selected().map(str::to_owned) else {
             egui::CentralPanel::default_margins().show(ui, |ui| {
                 ui.label(if self.rooms.rows().is_empty() { "You are not in any rooms yet." } else { "Choose a room to read." });
@@ -1473,7 +1506,7 @@ impl Window {
         }
         egui::Panel::top("crewcraft-conversation-header").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.heading(&room);
+                direct::room_heading(ui, RichText::new(self.rooms.label(&room)).heading(), 0.6);
                 self.call_controls(ui, &room);
             });
             self.pin_bar(ui, &room);
@@ -1622,7 +1655,7 @@ impl Window {
                         self.phone_pane = PhonePane::Chats;
                         self.saved_view = false;
                         self.close_calendar();
-                        self.new_room.open = false;
+                        self.put_forms_away();
                     }
                     if columns[2]
                         .add_sized(size, egui::Button::selectable(self.phone_pane == PhonePane::Account && self.activity_filter.is_none(), "Account"))
@@ -1648,12 +1681,12 @@ impl Window {
             self.calendar_ui(ui);
             return;
         }
-        if self.new_room.open && self.phone_pane == PhonePane::Chats {
-            if ui.input(|input| input.key_pressed(Key::Escape)) {
-                self.cancel_new_room();
-            } else {
-                self.new_room_ui(ui);
-                return;
+        if (self.new_room.open || self.direct.open) && self.phone_pane == PhonePane::Chats {
+            match (ui.input(|input| input.key_pressed(Key::Escape)), self.direct.open) {
+                (true, true) => self.cancel_direct(),
+                (true, false) => self.cancel_new_room(),
+                (false, true) => return self.direct_ui(ui),
+                (false, false) => return self.new_room_ui(ui),
             }
         }
         match self.phone_pane {
@@ -1664,7 +1697,7 @@ impl Window {
                         if ui.add_sized([96.0, TOUCH_TARGET], egui::Button::new("< Chats")).clicked() {
                             self.phone_pane = PhonePane::Chats;
                         }
-                        ui.strong(&room);
+                        direct::room_heading(ui, RichText::new(self.rooms.label(&room)).strong(), 0.5);
                         self.call_controls(ui, &room);
                     });
                     self.pin_bar(ui, &room);
@@ -1792,6 +1825,7 @@ impl Window {
                         self.open_calendar();
                     }
                     self.new_room_button(ui, TOUCH_TARGET);
+                    self.direct_button(ui, TOUCH_TARGET);
                     let rows = self.rooms.rows();
                     if rows.is_empty() {
                         ui.label("You are not in any rooms yet.");
@@ -1814,7 +1848,7 @@ impl Window {
                             ui.add_space(10.0);
                             ui.strong("Archive");
                             for row in archive {
-                                let response = room_button(ui, TOUCH_TARGET, &row, row.name.clone());
+                                let response = room_button(ui, TOUCH_TARGET, &row, row.label.clone());
                                 if self.focus_room.as_deref() == Some(row.name.as_str()) {
                                     response.request_focus();
                                     self.focus_room = None;
@@ -1854,7 +1888,7 @@ impl Window {
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 for result in &results {
                     let who = if result.author.is_empty() { String::new() } else { format!("{} ", result.author) };
-                    let text = format!("{who}in {}: {}", result.room, result.snippet);
+                    let text = format!("{who}in {}: {}", self.rooms.label(&result.room), result.snippet);
                     if ui.add(egui::Button::new(text).wrap()).clicked() {
                         open = Some((result.room.clone(), result.cursor));
                     }
@@ -1905,6 +1939,8 @@ impl Window {
             self.focus_to = Some(Return::Files);
         } else if self.new_room.open {
             self.cancel_new_room();
+        } else if self.direct.open {
+            self.cancel_direct();
         } else if self.results.is_some() && selected.is_some() {
             self.close_results();
         } else if let Some(cursor) = self.selected_message.filter(|_| self.confirm_delete) {
@@ -2223,7 +2259,7 @@ impl Window {
                                 ActivityKind::MissedCall => "Missed call".to_owned(),
                             };
                             ui.strong(kind);
-                            ui.label(format!("{} in {}", item.actor, item.room));
+                            ui.label(format!("{} in {}", item.actor, self.rooms.label(&item.room)));
                             ui.weak(utc_time(item.at_ms));
                             if item.id > seen {
                                 ui.label("New activity");
@@ -2354,7 +2390,7 @@ impl Window {
                         ui.push_id((&message.room, message.cursor), |ui| {
                             ui.horizontal(|ui| {
                                 ui.strong(&message.author);
-                                ui.weak(format!("in {}", message.room));
+                                ui.weak(format!("in {}", self.rooms.label(&message.room)));
                                 if message.edited {
                                     ui.weak("Edited");
                                 }
@@ -2469,7 +2505,7 @@ impl Window {
                                 save = Some(file.clone());
                             }
                             ui.label(format!("{} ({})", file.name, short_size(file.size)));
-                            ui.weak(format!("in {}", file.room));
+                            ui.weak(format!("in {}", self.rooms.label(&file.room)));
                         });
                     }
                 });
@@ -2859,7 +2895,7 @@ impl Window {
         if deliberate {
             self.announcement = None;
             self.close_calendar();
-            self.new_room.open = false;
+            self.put_forms_away();
         }
         if let Some(command) = self.rooms.select(room) {
             // Controls waiting for focus belong to the room that was open.
@@ -2916,10 +2952,10 @@ pub fn side(row: &FeedRow, me: &str) -> Side {
     }
 }
 
-/// A room row's text: its name, its unread count, and which of the person's own settings are on (T346), so pinned,
+/// A room row's text: its label, its unread count, and which of the person's own settings are on (T346), so pinned,
 /// muted and hidden read as words and never rest on colour alone. A room with none set reads as before.
 pub fn room_label(row: &crewcraft_ui_model::RoomRow, settings: crewcraft_client_core::room_view::RoomSettings) -> String {
-    let mut text = if row.unread > 0 { format!("{}  ({})", row.name, row.unread) } else { row.name.clone() };
+    let mut text = if row.unread > 0 { format!("{}  ({})", row.label, row.unread) } else { row.label.clone() };
     let marks: Vec<&str> = [(settings.pinned, "pinned"), (settings.muted, "muted"), (settings.hidden, "hidden")]
         .into_iter()
         .filter_map(|(on, mark)| on.then_some(mark))
@@ -2931,13 +2967,13 @@ pub fn room_label(row: &crewcraft_ui_model::RoomRow, settings: crewcraft_client_
     text
 }
 
-/// The rooms the list pane shows for the search box's text: those whose name contains it, ignoring case.
+/// The rooms the list pane shows for the search box's text: those whose label contains it, ignoring case.
 pub fn visible_rooms(rows: Vec<RoomRow>, filter: &str) -> Vec<RoomRow> {
     let needle = filter.trim().to_lowercase();
     if needle.is_empty() {
         return rows;
     }
-    rows.into_iter().filter(|row| row.name.to_lowercase().contains(&needle)).collect()
+    rows.into_iter().filter(|row| row.label.to_lowercase().contains(&needle)).collect()
 }
 
 /// A text label for a live message, including valid file-only messages (T343).

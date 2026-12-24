@@ -147,7 +147,8 @@ impl Connection {
     ///    Negotiated pin, personal read and personal room-settings snapshots still follow a successful sync, including a
     ///    gap or equal head;
     /// 4. if it was a `ListRooms` and the response is `Ok`: append, framed, the room-list frame for this user
-    ///    (`dispatch::listed_rooms`, which the response's cursor counts), with the request's id;
+    ///    (`dispatch::listed_rooms`, which the response's cursor counts), with the request's id, and to an app that
+    ///    knows direct messages, which of them are such rooms (task T318);
     /// 5. if it was a `Search` and the response is `Ok`: append, framed, the hits frame for this user
     ///    (`DurableServer::found`; none without a journal), with the request's id (task T320b).
     ///
@@ -213,6 +214,7 @@ impl Connection {
             let older_messages = self.features & crewcraft_proto::request::FEATURE_OLDER_MESSAGES != 0;
             let continues = self.features & crewcraft_proto::request::FEATURE_CONTINUE != 0;
             let creates_rooms = self.features & crewcraft_proto::request::FEATURE_CREATE_ROOMS != 0;
+            let directs = self.features & crewcraft_proto::request::FEATURE_DIRECT != 0;
             let room_settings = self.features & crewcraft_proto::request::FEATURE_ROOM_SETTINGS != 0;
             let meetings_on = self.features & crewcraft_proto::request::FEATURE_MEETINGS != 0;
             let guests_on = guest_meetings_enabled(self.features);
@@ -224,6 +226,7 @@ impl Connection {
                 || (matches!(request, Request::Window { .. }) && !older_messages)
                 || (matches!(request, Request::Continue { .. }) && !continues)
                 || (matches!(request, Request::FindPeople { .. } | Request::CreateRoom { .. }) && !creates_rooms)
+                || (matches!(request, Request::OpenDirect { .. }) && !directs)
                 || (matches!(request, Request::SetRoomSetting { .. } | Request::ListRoomSettings) && !room_settings)
                 || (is_meeting(&request) && !meetings_on)
                 || (is_guest_meeting(&request) && !guests_on)
@@ -364,8 +367,14 @@ impl Connection {
             if let Request::ListRooms = request
                 && matches!(response, Response::Ok { .. })
             {
-                let rooms = encode_rooms(id, &listed_rooms(server.server(), &self.user)).map_err(ConnError::Request)?;
+                let listed = listed_rooms(server.server(), &self.user);
+                let rooms = encode_rooms(id, &listed).map_err(ConnError::Request)?;
                 out.extend_from_slice(&encode(&rooms).map_err(ConnError::Frame)?);
+                if directs {
+                    let among = crate::direct::among(server.server(), &self.user, listed);
+                    let frame = crewcraft_proto::direct::encode_directs(id, &among).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
             }
             // The complete pin projection follows every successful sync, even when the event tail has a gap.
             // Its cursor is a room-head revision, so a client never treats the snapshot as another timeline event.
@@ -658,8 +667,8 @@ fn continuation(server: &mut DurableServer, user: &str, request: &Request, now_m
     })
 }
 
-/// Answer `FindPeople` and `CreateRoom` over a durable server (task T317): `None` for any other request. A storage
-/// failure is fatal.
+/// Answer `FindPeople` and `CreateRoom` (task T317) and `OpenDirect` (task T318) over a durable server: `None` for any
+/// other request. A storage failure is fatal.
 fn new_room(s: &mut DurableServer, people: &dyn People, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
     use crate::new_room::NewRoomError;
     let made = match request {
@@ -668,6 +677,7 @@ fn new_room(s: &mut DurableServer, people: &dyn People, user: &str, request: &Re
             return Some(Ok((Response::Ok { cursor: found.people.len() as u64 }, Some(Follow::People(found)))));
         }
         Request::CreateRoom { name, people: picked } => s.create_group(user, name, picked, people, now_ms),
+        Request::OpenDirect { person } => s.open_direct(user, person, people, now_ms),
         _ => return None,
     };
     Some(match made {
