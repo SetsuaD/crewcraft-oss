@@ -7,6 +7,7 @@ use crewcraft_proto::message::CodecError;
 
 use crate::connection::{ConnError, Connection, DurableConnError};
 use crate::durable::{DurableError, DurableServer};
+use crate::new_room::People;
 use crate::server::Server;
 
 /// Where the session is.
@@ -99,6 +100,17 @@ impl Session {
     /// including a buffered Welcome. Earlier journaled mutations remain committed.
     /// Reconcile with the room history before retrying an unacknowledged mutation.
     pub fn receive_durable(&mut self, server: &mut DurableServer, bytes: &[u8], now_ms: u64) -> Result<Vec<u8>, DurableSessionError> {
+        self.receive_durable_with(server, &crate::new_room::Nobody, bytes, now_ms)
+    }
+
+    /// As `receive_durable`, on a server whose people are `people` (task T317).
+    pub fn receive_durable_with(
+        &mut self,
+        server: &mut DurableServer,
+        people: &dyn People,
+        bytes: &[u8],
+        now_ms: u64,
+    ) -> Result<Vec<u8>, DurableSessionError> {
         if self.phase != Phase::Closed
             && let Err(error) = server.check_alive()
         {
@@ -107,7 +119,7 @@ impl Session {
             return Err(DurableSessionError::Storage(error));
         }
 
-        self.receive_with(bytes, |conn, input| match conn.receive_durable(server, input, now_ms) {
+        self.receive_with(bytes, |conn, input| match conn.receive_durable_with(server, people, input, now_ms) {
             Ok(out) => Ok(out),
             Err(DurableConnError::Protocol(error)) => Err(SessionError::Conn(error).into()),
             Err(DurableConnError::Storage(error)) => Err(DurableSessionError::Storage(error)),

@@ -11,6 +11,7 @@ use crewcraft_proto::signin::{
 };
 use crewcraft_server_core::connection::PendingOffer;
 use crewcraft_server_core::durable::DurableServer;
+use crewcraft_server_core::new_room::{Nobody, People};
 use crewcraft_server_core::session::{DurableSessionError, Phase, Session};
 
 const PASSWORD_SIGN_IN_FRAME: usize = 1 + 2 + MAX_EMAIL_BYTES + 2 + MAX_PASSWORD_BYTES + CODE_LEN;
@@ -76,6 +77,13 @@ pub trait DeviceAuth {
     /// Check that this session and its device remain authorized at `now_ms` and hold that authorization throughout
     /// `action`. A revoked or expired session returns `Ok(None)` without calling `action`.
     fn with_live_session<T>(&self, session: &Self::Session, now_ms: u64, action: impl FnOnce() -> T) -> Result<Option<T>, AuthError>;
+
+    /// As `with_live_session`, and `action` is given the people with an account here (task T317): the ones the session
+    /// was checked against, while they are still held, so `action` must not lock the accounts itself. The default has
+    /// nobody.
+    fn with_live_people<T>(&self, session: &Self::Session, now_ms: u64, action: impl FnOnce(&dyn People) -> T) -> Result<Option<T>, AuthError> {
+        self.with_live_session(session, now_ms, || action(&Nobody))
+    }
 
     /// The enrolled device the transport verified, when known: media credentials name it (task T360b2).
     fn device(&self) -> Option<u64> {
@@ -247,9 +255,9 @@ pub fn serve_with_media<S: Read + Write, A: DeviceAuth>(
         };
         let received_at = now_ms();
         let live = auth
-            .with_live_session(&handle, received_at, || {
+            .with_live_people(&handle, received_at, |people| {
                 let mut rooms = rooms.lock().map_err(|_| DeviceSessionError::RoomsUnavailable)?;
-                session.receive_durable(&mut rooms, request.as_bytes(), received_at).map_err(DeviceSessionError::Chat)
+                session.receive_durable_with(&mut rooms, people, request.as_bytes(), received_at).map_err(DeviceSessionError::Chat)
             })
             .map_err(DeviceSessionError::Auth)?;
         let Some(output) = live else {

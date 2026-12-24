@@ -45,6 +45,8 @@ pub struct Server {
     room_names: HashMap<String, String>,
     limiter: Limiter<String>,
     presence: Presence,
+    /// When each person made their group rooms of the last day (task T317, `new_room`).
+    pub(crate) rooms_made: HashMap<String, Vec<u64>>,
 }
 
 impl Default for Server {
@@ -56,7 +58,13 @@ impl Default for Server {
 impl Server {
     /// A server with no rooms.
     pub fn new() -> Self {
-        Self { rooms: HashMap::new(), room_names: HashMap::new(), limiter: Limiter::new(POST_BURST, POST_PER_SEC), presence: Presence::new() }
+        Self {
+            rooms: HashMap::new(),
+            room_names: HashMap::new(),
+            limiter: Limiter::new(POST_BURST, POST_PER_SEC),
+            presence: Presence::new(),
+            rooms_made: HashMap::new(),
+        }
     }
 
     /// Create a room named `name`, owned by `owner`, with a log of `ROOM_LOG_CAPACITY`. The name is cleaned by

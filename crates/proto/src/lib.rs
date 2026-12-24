@@ -15,6 +15,7 @@ pub mod handshake;
 pub mod media_control;
 pub mod meeting;
 pub mod message;
+pub mod new_room;
 pub mod push;
 pub mod request;
 pub mod room_settings;

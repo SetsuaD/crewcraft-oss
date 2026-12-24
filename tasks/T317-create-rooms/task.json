@@ -1,0 +1,50 @@
+{
+  "id": "T317-create-rooms",
+  "title": "Make a group room and pick its people in the app",
+  "crate": "crewcraft-server",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/src/device_session.rs",
+    "apps/crewcraft-server/src/lab_server.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/server_install.rs",
+    "apps/crewcraft-server/src/stored_device_auth.rs",
+    "apps/crewcraft-server/tests/t317_create_rooms.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/new_room.rs",
+    "crates/desktop-ui/tests/t317_new_room_window.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/new_room.rs",
+    "crates/proto/src/request.rs",
+    "crates/server-core/src/account_store.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/new_room.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/src/server.rs",
+    "crates/server-core/src/session.rs",
+    "crates/server-core/tests/t317_new_room.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/SECURITY-DESIGN.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t317_create_rooms.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t317_create_rooms",
+  "depends_on": [
+    "T233-list-rooms",
+    "T352-continue-archive"
+  ],
+  "spec": "Until now a group room could only be made from the server's control socket, by whoever runs the server. Now anyone who is signed in can make one (REQUIREMENTS 2.2 'Group rooms'). FEATURE_CREATE_ROOMS (262144) announces two requests, defined in crates/proto/src/new_room.rs. FindPeople (55) carries a query of 0 to MAX_QUERY bytes and is answered Ok with a count, then one people frame (146): whether more match, and at most 50 addresses, in order, that contain the query ignoring case. An empty query gives the first ones. The person who asks is left out, and so is anyone the authorizer has denied or whose every device was revoked. CreateRoom (56) carries a name and up to 250 people, and is answered Ok, then one room frame (147) with the new room's slug. The person who asks owns the room and the others are members. Repeated people and the owner's own address count once. Every person must be someone FindPeople could find, or the answer is E_NO_SUCH_PERSON and nothing is made; a name the server refuses is E_BAD_NAME. One person makes at most 30 rooms in a day (E_TOO_MANY_ROOMS), counted from the journal, because nobody is asked before they are put in a room. The room, its members and when it was made are one journal record (tag 43), so a restart or a crash never leaves a room without its people. The people come from the account store while the live-session guard already holds it (DeviceAuth::with_live_people), so nothing is locked twice and no copy can go stale. The app shows New room above the room list when the server offers it, on a wide window and on a phone. The form takes a name, finds people as an address is typed, and keeps the people picked while the search changes. It works from the keyboard, says how many people match and what was made through live regions, keeps what was typed when the server refuses or the person opens something else meanwhile, says so when the connection was lost before the answer, because the room may have been made, and gives focus back when it closes. The new room opens, unless the person has gone somewhere else. An app that already follows as many rooms as it can says so before it asks the server. The people who were added see the room without signing in again: the app lists its rooms again every fifth poll, follows the new ones and announces them. Rooms a person was taken out of are left to the task that manages members. A server without the feature is never asked and the button is not shown. The room list shows a room by its slug, as before. A topic, display names and a line in the room that says who made it are not part of this task.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SPEC.md"
+  ]
+}

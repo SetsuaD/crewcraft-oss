@@ -17,6 +17,7 @@ use crewcraft_client_core::room_view::{GuestLobbyState, Shown, Unloaded};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
 use crewcraft_proto::handshake::Hello;
 use crewcraft_proto::message::MAX_NAME;
+use crewcraft_proto::new_room::{FoundPeople, MAX_ROOM_NAME, MAX_ROOM_PEOPLE};
 use crewcraft_proto::push::AttachedFile;
 use crewcraft_proto::request::{
     FEATURE_ACTIVITY, FEATURE_ARCHIVE, FEATURE_CALLS, FEATURE_CONTINUE, FEATURE_FILE_LIST, FEATURE_FILES, FEATURE_GAP_REPLAY, FEATURE_LIST_ROOMS,
@@ -164,7 +165,8 @@ pub(crate) fn sign_in(stream: Transport, credentials: &SignIn<'_>, client: &str)
             | FEATURE_ACTIVITY
             | crewcraft_proto::request::FEATURE_MEETINGS
             | crewcraft_proto::request::FEATURE_GUEST_MEETINGS
-            | crewcraft_proto::request::FEATURE_OLDER_MESSAGES,
+            | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
+            | crewcraft_proto::request::FEATURE_CREATE_ROOMS,
         client: client.into(),
     };
     let settings = Settings::new(credentials.email);
@@ -196,7 +198,8 @@ pub(crate) fn resume(stream: Transport, ticket: &ResumeTicket, client: &str) -> 
             | FEATURE_ACTIVITY
             | crewcraft_proto::request::FEATURE_MEETINGS
             | crewcraft_proto::request::FEATURE_GUEST_MEETINGS
-            | crewcraft_proto::request::FEATURE_OLDER_MESSAGES,
+            | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
+            | crewcraft_proto::request::FEATURE_CREATE_ROOMS,
         client: client.into(),
     };
     let settings = Settings::new(ticket.email());
@@ -243,7 +246,8 @@ pub(crate) fn finish_external(
             | FEATURE_ACTIVITY
             | crewcraft_proto::request::FEATURE_MEETINGS
             | crewcraft_proto::request::FEATURE_GUEST_MEETINGS
-            | crewcraft_proto::request::FEATURE_OLDER_MESSAGES,
+            | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
+            | crewcraft_proto::request::FEATURE_CREATE_ROOMS,
         client: client.into(),
     };
     let settings = Settings::new(email);
@@ -681,6 +685,27 @@ impl SignedInSession {
             return Err(LabError::Usage);
         }
         self.chat.continue_archive(archive, 0, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server agreed to making rooms (task T317).
+    pub fn creates_rooms(&self) -> bool {
+        self.chat.creates_rooms()
+    }
+
+    /// The people with an account whose address contains `query`, 0 to `request::MAX_QUERY` bytes (task T317).
+    pub fn find_people(&mut self, query: &str) -> Result<FoundPeople, LabError> {
+        if query.len() > crewcraft_proto::request::MAX_QUERY {
+            return Err(LabError::Usage);
+        }
+        self.chat.find_people(query, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Make a group room named `name` with `people`, and return it (task T317). The server cleans and checks the name.
+    pub fn create_room(&mut self, name: &str, people: &[String]) -> Result<String, LabError> {
+        if name.is_empty() || name.len() > MAX_ROOM_NAME || people.len() > MAX_ROOM_PEOPLE {
+            return Err(LabError::Usage);
+        }
+        self.chat.create_room(name, people, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// The lines in `room` that link back to the archives it continues, by cursor: `(cursor, archive, text)`, as the

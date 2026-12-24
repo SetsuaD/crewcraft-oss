@@ -254,6 +254,18 @@ A public listener needs its own review and deployment decision.
 
 As REQUIREMENTS.md section 4: a resource in a room you are not in is 404, never 403; guests' failures are one indistinguishable 404.
 
+Two exceptions, accepted. Making a group room (T317) answers with the new room's short name, and a name already taken gets
+a number (`plans-2`). So someone with an account can learn that a room of that name exists or once did, but not who is in
+it or anything said there. The alternative, a random ending on every room, would make every room list harder to read.
+
+And anyone signed in can find the address of everyone who can still use the server, whether or not they share a room: the
+search for people to put in a room lists them, 50 at a time, and making a room refuses any other address. It is a first
+part of the staff directory (REQUIREMENTS.md section 2.17), so enroll only people who may see it. Browser meeting guests
+cannot search.
+
+Anyone signed in can make a room and put anyone with an account in it, without asking them first. The journal keeps who
+made it and when, and one person makes at most 30 a day, so one account cannot bury the others' room lists.
+
 ## 8. Standalone accounts, and a shared 2FA for mail clients (proposal)
 
 CrewCraft owns its accounts. It needs no outside identity system to run; the OIDC and authorizer plug-ins (SPEC.md
