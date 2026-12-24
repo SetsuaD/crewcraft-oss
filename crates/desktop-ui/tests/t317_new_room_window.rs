@@ -264,7 +264,7 @@ fn a_form_used_after_the_window_changed_layout_still_opens_its_room() {
     type_text(&mut h, "Plans");
     activate(&mut h, "Create room");
     apply(&mut h, Update::RoomMade { room: "plans".into() });
-    assert!(h.query_by_label("Message").is_some());
+    assert_eq!(h.state().selected_room(), Some("plans"));
 }
 
 #[test]
