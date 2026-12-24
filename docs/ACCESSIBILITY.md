@@ -95,8 +95,8 @@ Each gap names the standard's rule it falls under. The "Known failures" items of
    closes the Activity, Saved or Files pane, else the search results, else a message's Delete confirmation, else the
    thread pane, with focus back on the app-bar button, the search box or Search button, Delete, or the reply count or
    message that opened the thread (`t407_keyboard_panels`). Still not handled: Esc in the phone layout outside the
-   Calendar; opening Files, Saved or Activity leaves focus on its app-bar button rather than moving into the pane; and
-   after a confirmed Delete, focus is not placed anywhere.
+   Calendar and the New room form; opening Files, Saved or Activity leaves focus on its app-bar button rather than
+   moving into the pane; and after a confirmed Delete, focus is not placed anywhere.
 7. **Partly closed: keyboard paths in tests** (Checks). Driven by keyboard only in tests: joining, the authenticator,
    sign-in, opening a room and sending (`t406_keyboard_route`), the calendar form (`t370b2_calendar_keyboard`) and its
    panels and the guest lobby (`t406_keyboard_route`, `t407_keyboard_panels`), attaching a file

@@ -240,6 +240,20 @@ fn a_room_that_may_have_been_made_is_said_when_the_person_comes_back_to_the_form
 }
 
 #[test]
+fn an_answer_that_comes_after_signing_out_is_not_shown_to_the_next_person() {
+    let mut h = chat(DESKTOP, &["general"]);
+    activate(&mut h, "New room");
+    type_text(&mut h, "Plans");
+    activate(&mut h, "Create room");
+    apply(&mut h, Update::SignedOut);
+    apply(&mut h, Update::RoomNotMade { reason: "Look for the room first.".into() });
+    apply(&mut h, Update::CreateRoomsOffered(true));
+    apply(&mut h, signed_in(&["general"]));
+    activate(&mut h, "New room");
+    assert!(h.query_by_label("Look for the room first.").is_none());
+}
+
+#[test]
 fn a_form_used_after_the_window_changed_layout_still_opens_its_room() {
     let mut h = chat(PHONE, &["general"]);
     h.get_by_label("Account").click();

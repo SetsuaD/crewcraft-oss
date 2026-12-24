@@ -166,12 +166,12 @@ impl Window {
     }
 
     pub(crate) fn room_not_made(&mut self, reason: String) {
-        if self.new_room.answers_cancelled() {
+        // For a form that was cancelled, or for one that signing out put away: not for the form there now.
+        if self.new_room.answers_cancelled() || !std::mem::take(&mut self.new_room.making) {
             self.notice = Some(reason);
             return;
         }
         // Kept with what was typed, wherever the person is now: the room may have been made after all.
-        self.new_room.making = false;
         self.new_room.error = Some(reason.clone());
         if self.new_room_shows() {
             self.new_room.focus_to = Some(Return::Create);
