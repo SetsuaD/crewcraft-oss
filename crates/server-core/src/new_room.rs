@@ -1,0 +1,114 @@
+//! Making a group room and finding the people to put in it (T317, REQUIREMENTS 2.2 "Group rooms").
+//!
+//! Owns: `People`, who has an account here (`account_store::AccountStore` answers it), `DurableServer::create_group`,
+//! and the replay of its record (`replay`, called by `DurableServer::open`). Called by `connection`. Calls
+//! `server::Server` (rooms, members) and `durable` (records). The wire is `crewcraft_proto::new_room`.
+//!
+//! The room and its members are one record, so a restart never finds a room without its people.
+
+use std::collections::BTreeSet;
+
+use crewcraft_proto::new_room::{FoundPeople, MAX_PEOPLE};
+
+use crate::account_store::{AccountStore, AppendLog};
+use crate::durable::{DurableError, DurableServer};
+use crate::op::Op;
+use crate::room::Role;
+use crate::room_name::{self, NameError};
+use crate::server::{Server, ServerError};
+
+/// The most group rooms one person makes in a day. Nobody is asked before they are put in a room, so this bounds how
+/// far one account can fill the others' room lists.
+pub const MAX_ROOMS_A_DAY: usize = 30;
+const DAY_MS: u64 = 86_400_000;
+
+/// The people who can be put in a room: those with an account who can still use the server.
+pub trait People {
+    /// Whether the person with exactly this address is one of them.
+    fn includes(&self, email: &str) -> bool;
+    /// Those whose address contains `query`, ignoring case, in order: at most `MAX_PEOPLE`, without `asking`.
+    fn find(&self, query: &str, asking: &str) -> FoundPeople;
+}
+
+/// Nobody, for a server run without accounts.
+pub struct Nobody;
+
+impl People for Nobody {
+    fn includes(&self, _: &str) -> bool {
+        false
+    }
+
+    fn find(&self, _: &str, _: &str) -> FoundPeople {
+        FoundPeople::default()
+    }
+}
+
+/// Everyone with an account, but for those the external authorizer denied or gave no use, and those whose every device
+/// was revoked.
+impl<L: AppendLog> People for AccountStore<L> {
+    fn includes(&self, email: &str) -> bool {
+        self.can_take_part(email)
+    }
+
+    fn find(&self, query: &str, asking: &str) -> FoundPeople {
+        let query = query.trim().to_lowercase();
+        let mut matching = self.emails().filter(|email| *email != asking && email.contains(&query) && self.can_take_part(email));
+        let people = matching.by_ref().take(MAX_PEOPLE).map(str::to_owned).collect();
+        FoundPeople { people, more: matching.next().is_some() }
+    }
+}
+
+/// Why a room was not made. Nothing changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewRoomError {
+    BadName(NameError),
+    /// Someone named is not one of the server's people.
+    NoSuchPerson,
+    /// They made `MAX_ROOMS_A_DAY` rooms in the last day.
+    TooMany,
+    /// The room could not be made, or the journal failed (the server is then poisoned).
+    Durable(DurableError),
+}
+
+/// Apply a `CreateGroup` record at start-up, as the change that wrote it did: `None` once applied, any other record
+/// handed back untouched. `Err` means the journal does not match (corrupt).
+pub(crate) fn replay(server: &mut Server, op: Op) -> Result<Option<Op>, ()> {
+    match op {
+        Op::CreateGroup { owner, name, people, now_ms } => apply(server, &owner, &name, &people, now_ms).map(|_| None).map_err(|_| ()),
+        other => Ok(Some(other)),
+    }
+}
+
+/// Make the room one `CreateGroup` record describes, on a live request and on replay alike.
+fn apply(server: &mut Server, owner: &str, name: &str, people: &[String], now_ms: u64) -> Result<String, ServerError> {
+    let room = server.create_room(owner, name)?;
+    for person in people {
+        server.add_member(&room, owner, person, Role::Member)?;
+    }
+    server.rooms_made.entry(owner.to_owned()).or_default().push(now_ms);
+    Ok(room)
+}
+
+impl DurableServer {
+    /// Make a group room named `name`, owned by `owner`, with `people` as members, and return its slug. Repeated people
+    /// and `owner` count once. Checks, in order: the name, that everyone is one of `known`, and how many rooms `owner`
+    /// made in the last day.
+    pub fn create_group(&mut self, owner: &str, name: &str, people: &[String], known: &dyn People, now_ms: u64) -> Result<String, NewRoomError> {
+        self.check_alive().map_err(NewRoomError::Durable)?;
+        let name = room_name::validate(name).map_err(NewRoomError::BadName)?;
+        let people: BTreeSet<&String> = people.iter().filter(|person| *person != owner).collect();
+        if !people.iter().all(|person| known.includes(person)) {
+            return Err(NewRoomError::NoSuchPerson);
+        }
+        if let Some(made) = self.server.rooms_made.get_mut(owner) {
+            made.retain(|at| now_ms.saturating_sub(*at) < DAY_MS);
+            if made.len() >= MAX_ROOMS_A_DAY {
+                return Err(NewRoomError::TooMany);
+            }
+        }
+        let people: Vec<String> = people.into_iter().cloned().collect();
+        let room = apply(&mut self.server, owner, &name, &people, now_ms).map_err(|error| NewRoomError::Durable(DurableError::Server(error)))?;
+        self.record(&Op::CreateGroup { owner: owner.to_owned(), name, people, now_ms }).map_err(NewRoomError::Durable)?;
+        Ok(room)
+    }
+}

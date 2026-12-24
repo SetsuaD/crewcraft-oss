@@ -15,6 +15,7 @@ use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, Gues
 use crewcraft_proto::handshake::Hello;
 use crewcraft_proto::meeting::{Meeting, MeetingPage};
 use crewcraft_proto::message::{CodecError, MAX_NAME};
+use crewcraft_proto::new_room::FoundPeople;
 use crewcraft_proto::request::{
     FEATURE_ACTIVITY, FEATURE_CALLS, FEATURE_CONTINUE, FEATURE_FILE_LIST, FEATURE_FILES, FEATURE_GAP_REPLAY, FEATURE_LIST_ROOMS,
     FEATURE_OLDER_MESSAGES, FEATURE_PINS_SAVED, FEATURE_REACTIONS, FEATURE_READ_STATE, FEATURE_SEARCH, FEATURE_THREADS, MAX_SAVED_PAGE, Request,
@@ -604,6 +605,58 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         loop {
             for event in self.receive(now_ms, 0, deadline)? {
                 if let ClientEvent::Continued { id: answered, room } = event
+                    && answered == id
+                {
+                    return Ok(room);
+                }
+            }
+        }
+    }
+
+    /// Whether the server agreed to making rooms (`request::FEATURE_CREATE_ROOMS`, task T317).
+    pub fn creates_rooms(&self) -> bool {
+        self.features() & crewcraft_proto::request::FEATURE_CREATE_ROOMS != 0
+    }
+
+    /// The people with an account whose address contains `query` (task T317): `FindPeople`, then the people frame.
+    /// `Unsupported`, with nothing sent, without the feature. An answer that counts other people than it lists is
+    /// `UnexpectedResponse` and closes the session.
+    pub fn find_people(&mut self, query: &str, deadline: Instant) -> Result<FoundPeople, ChatError> {
+        if !self.creates_rooms() {
+            return Err(ChatError::Unsupported);
+        }
+        let (id, count) = match self.exchange(Request::FindPeople { query: query.to_owned() }, 0, 0, deadline)? {
+            (id, Response::Ok { cursor }) => (id, cursor),
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::People { id: answered, found } = event
+                    && answered == id
+                {
+                    if u64::try_from(found.people.len()).ok() != Some(count) {
+                        self.closed = true;
+                        return Err(ChatError::UnexpectedResponse);
+                    }
+                    return Ok(found);
+                }
+            }
+        }
+    }
+
+    /// Make a group room with `people` (task T317) and return it: `CreateRoom`, then the room frame. `Unsupported`, with
+    /// nothing sent, without the feature.
+    pub fn create_room(&mut self, name: &str, people: &[String], deadline: Instant) -> Result<String, ChatError> {
+        if !self.creates_rooms() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = match self.exchange(Request::CreateRoom { name: name.to_owned(), people: people.to_vec() }, 0, 0, deadline)? {
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::RoomMade { id: answered, room } = event
                     && answered == id
                 {
                     return Ok(room);

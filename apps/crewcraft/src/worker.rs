@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 use crewcraft_client_core::guest::GuestReply;
 use crewcraft_client_core::room_view::{GapNotice, GuestLobbyState, PinnedMessage, ReadState, Shown, Unloaded};
 use crewcraft_proto::activity::{ActivityFilter, ActivitySnapshot};
+use crewcraft_proto::new_room::FoundPeople;
 use crewcraft_ui_model::Command;
 use crewcraft_ui_model::guest::{GuestCommand, GuestMeetingChange, GuestUpdate};
 use rand_core::{OsRng, RngCore};
@@ -52,6 +53,8 @@ use crate::signed_in::{Credentials, MeetingSave, ResumeTicket, SignedInSession, 
 
 /// The most rooms one worker follows (and polls).
 pub const MAX_FOLLOWED: usize = 64;
+/// The server is asked which rooms the person is in once in this many polls: every ten seconds (task T317).
+const LIST_EVERY: u32 = 5;
 
 /// Opens a URL (the provider's https sign-in page) in the system browser (task T611h): `loopback::open_browser`, or a
 /// test's or a phone's own.
@@ -193,6 +196,25 @@ pub enum Event {
     Continued {
         archive: String,
         room: String,
+    },
+    /// Whether the server lets people make rooms, at every sign-in (task T317).
+    CreateRoomsOffered(bool),
+    /// The people whose address contains `query`; `None` when they could not be read (task T317).
+    People {
+        query: String,
+        found: Option<FoundPeople>,
+    },
+    /// The person made `room`, which is followed from now on (task T317).
+    RoomMade {
+        room: String,
+    },
+    /// No room was made, or the app cannot tell; `reason` says which and why (task T317).
+    RoomNotMade {
+        reason: String,
+    },
+    /// Rooms the person was put in since the last look, followed from now on (task T317).
+    RoomsAdded {
+        rooms: Vec<String>,
     },
     /// The lines in `room` that link back to the archives it continues, `(cursor, archive, text)`, whenever they
     /// change (task T352).
@@ -380,6 +402,8 @@ pub enum Problem {
     ReadStateNotOffered,
     /// The server does not offer continuing archived conversations (task T352).
     ContinueNotOffered,
+    /// The server does not let people make rooms (task T317).
+    CreateRoomsNotOffered,
     /// The server does not offer meetings (task T370b).
     MeetingsNotOffered,
     /// The server does not keep personal room settings (T346).
@@ -418,6 +442,7 @@ impl std::fmt::Display for Problem {
             Self::HistoryGap => "Some earlier messages are outside the server's retained history.",
             Self::ReadStateNotOffered => "This server does not offer shared unread positions.",
             Self::ContinueNotOffered => "This server does not offer continuing archived conversations.",
+            Self::CreateRoomsNotOffered => "This server does not offer making rooms.",
             Self::MeetingsNotOffered => "This server does not offer meetings.",
             Self::RoomSettingsNotOffered => "This server does not keep pinned, muted or hidden rooms.",
             Self::ActivityNotOffered => "This server does not offer Activity.",
@@ -448,6 +473,7 @@ impl Problem {
                 | Self::HistoryGap
                 | Self::ReadStateNotOffered
                 | Self::ContinueNotOffered
+                | Self::CreateRoomsNotOffered
                 | Self::MeetingsNotOffered
                 | Self::RoomSettingsNotOffered
                 | Self::ActivityNotOffered
@@ -463,6 +489,10 @@ impl Problem {
 
 /// A stale meeting version (docs/MEETINGS.md "Wire": `E_CONFLICT`).
 const E_CONFLICT: u16 = 13;
+/// Why a room was not made (task T317).
+const E_NO_SUCH_PERSON: u16 = 20;
+const E_BAD_NAME: u16 = 21;
+const E_TOO_MANY_ROOMS: u16 = 22;
 
 /// What to tell the person when the server refuses a meeting change with `code` (docs/MEETINGS.md "Wire").
 fn meeting_refusal(code: u16) -> &'static str {
@@ -655,6 +685,7 @@ impl Worker {
             security_sent: None,
             calls_sent: BTreeMap::new(),
             next_poll: Instant::now(),
+            polls: 0,
             retry,
             keeper,
             ticket,
@@ -776,6 +807,8 @@ struct Run {
     activity_sent: Option<(ActivityFilter, ActivitySnapshot)>,
     activity_polling: bool,
     next_poll: Instant,
+    /// Polls since the server was last asked which rooms the person is in (task T317).
+    polls: u32,
     retry: Option<Retry>,
     keeper: Box<dyn TicketKeeper>,
     /// The current session's resume ticket (task T240).
@@ -880,6 +913,8 @@ impl Run {
                 Some(Input::Command(Command::PostFiles { room, text, files })) => self.post_files(room, text, files),
                 Some(Input::Command(Command::Save { file, size, name, to })) => self.save(file, size, &name, to),
                 Some(Input::Command(Command::Continue { archive })) => self.continue_archive(archive),
+                Some(Input::Command(Command::FindPeople { query })) => self.find_people(query),
+                Some(Input::Command(Command::CreateRoom { name, people })) => self.create_room(&name, &people),
                 Some(Input::Command(Command::ListMeetings { weeks })) => {
                     self.calendar_weeks = Some(weeks);
                     self.refresh_meetings();
@@ -1040,6 +1075,8 @@ impl Run {
             }
         };
         let guests_offered = session.guest_meetings_offered();
+        let creates_rooms = session.creates_rooms();
+        self.polls = 0;
         self.session = Some(session);
         self.me = email.to_owned();
         if let Some(rooms) = listed {
@@ -1053,6 +1090,7 @@ impl Run {
         }
         let rooms = self.followed.iter().cloned().collect();
         self.emit(Event::SignedIn { email: self.me.clone(), rooms });
+        self.emit(Event::CreateRoomsOffered(creates_rooms));
         if guests_offered {
             self.emit(Event::GuestLobby(GuestUpdate::Available(true)));
         }
@@ -1497,6 +1535,83 @@ impl Run {
         }
     }
 
+    /// Find people to put in a new room (task T317). The window always gets an answer, so it can ask again.
+    fn find_people(&mut self, query: String) {
+        let found = match self.session.as_mut().filter(|session| session.creates_rooms()).map(|session| session.find_people(&query)) {
+            Some(Ok(found)) => Some(found),
+            Some(Err(error)) => {
+                self.request_failed(error);
+                None
+            }
+            None => None,
+        };
+        self.emit(Event::People { query, found });
+    }
+
+    /// Make a group room (task T317), which is followed; the window opens it. One the app could not follow is not made.
+    fn create_room(&mut self, name: &str, people: &[String]) {
+        let reason = match self.session.as_mut() {
+            None => Problem::NotSignedIn.to_string(),
+            Some(session) if !session.creates_rooms() => Problem::CreateRoomsNotOffered.to_string(),
+            Some(_) if self.followed.len() >= MAX_FOLLOWED => {
+                format!("You are in {MAX_FOLLOWED} rooms, the most this app can show, so no room was made.")
+            }
+            Some(session) => match session.create_room(name, people) {
+                Ok(room) => match self.follow(&room) {
+                    Ok(()) => return self.emit(Event::RoomMade { room }),
+                    Err(problem) => problem.to_string(),
+                },
+                Err(LabError::Chat(ChatError::Rejected(E_NO_SUCH_PERSON))) => {
+                    let gone = |person: &&String| session.find_people(person).is_ok_and(|found| !found.people.contains(person));
+                    let who = people.iter().find(gone).map_or("Someone you picked", String::as_str);
+                    format!("{who} cannot be put in a room any more, so no room was made. Take them out and try again.")
+                }
+                Err(LabError::Chat(ChatError::Rejected(code))) => match code {
+                    E_BAD_NAME => "A room name is 1 to 64 characters on one line. No room was made.".to_owned(),
+                    E_TOO_MANY_ROOMS => "You have made as many rooms as one person can in a day, so no room was made.".to_owned(),
+                    _ => "The server did not make the room.".to_owned(),
+                },
+                Err(error) => {
+                    let problem = self.request_failed(error);
+                    if problem.ends_session() {
+                        "The connection was lost before the server answered. Look for the room in your list before you try again.".to_owned()
+                    } else {
+                        problem.to_string()
+                    }
+                }
+            },
+        };
+        self.emit(Event::RoomNotMade { reason });
+    }
+
+    /// Follow the rooms the person was put in since the last look (task T317).
+    fn follow_new_rooms(&mut self) {
+        let Some(session) = self.session.as_mut() else { return };
+        let listed = match session.list_rooms() {
+            Ok(listed) => listed.unwrap_or_default(),
+            Err(error) => {
+                self.request_failed(error);
+                return;
+            }
+        };
+        let rooms: Vec<String> = listed.into_iter().filter(|room| self.follow_new(room)).collect();
+        if !rooms.is_empty() {
+            self.emit(Event::RoomsAdded { rooms });
+        }
+    }
+
+    /// Follow `room`; whether it was not followed before and now is.
+    fn follow_new(&mut self, room: &str) -> bool {
+        if self.followed.contains(room) || self.follow(room).is_err() {
+            return false;
+        }
+        // What was sent for it before (a meeting's call syncs a room nobody follows) was dropped: the window did not
+        // list it yet.
+        self.unread.remove(room);
+        self.room_settings_sent.remove(room);
+        true
+    }
+
     /// Turn one of the person's own settings for a room on or off (T346). The room's next sync reads the result back
     /// from the server, so the window shows what the server stored, not what was asked.
     fn set_room_setting(&mut self, room: String, setting: crewcraft_proto::room_settings::RoomSetting, on: bool) {
@@ -1935,6 +2050,11 @@ impl Run {
         self.refresh_activity(force, false);
         if self.saved_requested {
             self.refresh_saved(force);
+        }
+        self.polls += 1;
+        if self.polls >= LIST_EVERY {
+            self.polls = 0;
+            self.follow_new_rooms();
         }
         if self.followed.is_empty() && self.open_guest_lobby.is_none() {
             if let Some(session) = self.session.as_mut()

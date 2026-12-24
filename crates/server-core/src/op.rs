@@ -18,6 +18,7 @@
 //!   1)`; a person's own room setting, recorded only when it changed
 //! - tag 41 `MarkActivitySeen` (T347): `str user | u64 through`; private activity watermark only
 //! - tag 42 `Guest` (T370c): one atomic guest-link, lobby, closure or exclusive call-binding transition
+//! - tag 43 `CreateGroup` (T317): `u64 now_ms | str owner | str name | u32 count | count × str person`, a group room and its members
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -58,6 +59,13 @@ pub const MAX_STR: usize = 1 << 16;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
+    /// A group room made with its first members, in one record (task T317).
+    CreateGroup {
+        owner: String,
+        name: String,
+        people: Vec<String>,
+        now_ms: u64,
+    },
     MarkActivitySeen {
         user: String,
         through: u64,
@@ -446,6 +454,16 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             encode_str(&mut out, text)?;
             out.extend_from_slice(&now_ms.to_be_bytes());
         }
+        Op::CreateGroup { owner, name, people, now_ms } => {
+            out.push(CREATE_GROUP);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            encode_str(&mut out, owner)?;
+            encode_str(&mut out, name)?;
+            out.extend_from_slice(&u32::try_from(people.len()).map_err(|_| CodecError::FieldLength)?.to_be_bytes());
+            for person in people {
+                encode_str(&mut out, person)?;
+            }
+        }
         Op::ArchiveDirect { slug } => {
             out.extend_from_slice(&[CONTINUATION, ARCHIVE_DIRECT]);
             encode_str(&mut out, slug)?;
@@ -782,6 +800,21 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(Op::ImportFiles { slug, key, files })
         }
+        CREATE_GROUP => {
+            let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            let owner = decode_str(bytes, &mut pos)?;
+            let name = decode_str(bytes, &mut pos)?;
+            let count = u32::from_be_bytes(decode_array::<4>(bytes, &mut pos)?);
+            // Each person takes at least four bytes, so the count cannot ask for more than the record holds.
+            let mut people = Vec::new();
+            for _ in 0..count {
+                people.push(decode_str(bytes, &mut pos)?);
+            }
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::CreateGroup { owner, name, people, now_ms })
+        }
         CONTINUATION => {
             let op = match decode_array::<1>(bytes, &mut pos)? {
                 [ARCHIVE_DIRECT] => Op::ArchiveDirect { slug: decode_str(bytes, &mut pos)? },
@@ -845,6 +878,8 @@ const MARK_ACTIVITY_SEEN: u8 = 41;
 /// The tag of `Op::Meeting` (task T370a).
 const MEETING: u8 = 40;
 const GUEST: u8 = 42;
+/// The tag of `Op::CreateGroup` (task T317).
+const CREATE_GROUP: u8 = 43;
 
 fn encode_guest(out: &mut Vec<u8>, record: &crate::guests::GuestOp) -> Result<(), CodecError> {
     use crate::guests::GuestOp;
@@ -1253,6 +1288,23 @@ mod room_settings_tests {
             bad[last - 1] = 0;
             assert_eq!(decode_op(&bad), Err(CodecError::BadKind(0)));
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod create_group_tests {
+    use super::*;
+
+    #[test]
+    fn a_group_room_record_round_trips_and_refuses_partial_and_trailing_bytes() -> Result<(), CodecError> {
+        let people = vec!["bo@example.org".into(), "cy@example.org".into()];
+        let op = Op::CreateGroup { owner: "ana@example.org".into(), name: "Plans".into(), people, now_ms: 7 };
+        let mut bytes = encode_op(&op)?;
+        assert_eq!(decode_op(&bytes)?, op);
+        assert!((0..bytes.len()).all(|end| decode_op(&bytes[..end]).is_err()));
+        bytes.push(0);
+        assert_eq!(decode_op(&bytes), Err(CodecError::TrailingBytes));
         Ok(())
     }
 }

@@ -14,6 +14,7 @@ use crate::cursor_log::Since;
 use crate::dispatch::{Backend, handle, handle_backend, listed_rooms};
 use crate::durable::{DurableError, DurableServer};
 use crate::guests::GuestError;
+use crate::new_room::People;
 use crate::room_service::{Event, EventKind};
 use crate::server::Server;
 
@@ -161,6 +162,17 @@ impl Connection {
     /// failure is fatal and drops this call's buffered output. Earlier durable
     /// mutations in the same call remain committed.
     pub fn receive_durable(&mut self, server: &mut DurableServer, bytes: &[u8], now_ms: u64) -> Result<Vec<u8>, DurableConnError> {
+        self.receive_durable_with(server, &crate::new_room::Nobody, bytes, now_ms)
+    }
+
+    /// As `receive_durable`, on a server whose people are `people` (task T317).
+    pub fn receive_durable_with(
+        &mut self,
+        server: &mut DurableServer,
+        people: &dyn People,
+        bytes: &[u8],
+        now_ms: u64,
+    ) -> Result<Vec<u8>, DurableConnError> {
         server.check_alive().map_err(DurableConnError::Storage)?;
         server.sweep_guest_links(now_ms).map_err(DurableConnError::Storage)?;
         // Calls whose people stopped sending heartbeats close first (task T360a1).
@@ -173,6 +185,7 @@ impl Connection {
                 .or_else(|| upload(s, user, request, now))
                 .or_else(|| calls(s, user, request, now, media_device, guests_on))
                 .or_else(|| continuation(s, user, request, now))
+                .or_else(|| new_room(s, people, user, request, now))
                 .or_else(|| meetings(s, user, request, now, media_device, guests_on))
                 .or_else(|| guest_meetings(s, user, request, now))
             {
@@ -199,6 +212,7 @@ impl Connection {
             let gap_replay = self.features & crewcraft_proto::request::FEATURE_GAP_REPLAY != 0;
             let older_messages = self.features & crewcraft_proto::request::FEATURE_OLDER_MESSAGES != 0;
             let continues = self.features & crewcraft_proto::request::FEATURE_CONTINUE != 0;
+            let creates_rooms = self.features & crewcraft_proto::request::FEATURE_CREATE_ROOMS != 0;
             let room_settings = self.features & crewcraft_proto::request::FEATURE_ROOM_SETTINGS != 0;
             let meetings_on = self.features & crewcraft_proto::request::FEATURE_MEETINGS != 0;
             let guests_on = guest_meetings_enabled(self.features);
@@ -209,6 +223,7 @@ impl Connection {
                 || (matches!(request, Request::Current { .. }) && !gap_replay)
                 || (matches!(request, Request::Window { .. }) && !older_messages)
                 || (matches!(request, Request::Continue { .. }) && !continues)
+                || (matches!(request, Request::FindPeople { .. } | Request::CreateRoom { .. }) && !creates_rooms)
                 || (matches!(request, Request::SetRoomSetting { .. } | Request::ListRoomSettings) && !room_settings)
                 || (is_meeting(&request) && !meetings_on)
                 || (is_guest_meeting(&request) && !guests_on)
@@ -253,6 +268,14 @@ impl Connection {
                 }
                 Some(Follow::Continued(room)) => {
                     let frame = crewcraft_proto::request::encode_continued(id, &room).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::People(found)) => {
+                    let frame = crewcraft_proto::new_room::encode_people(id, &found).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::Room(room)) => {
+                    let frame = crewcraft_proto::new_room::encode_room(id, &room).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Meetings(page)) => {
@@ -635,6 +658,28 @@ fn continuation(server: &mut DurableServer, user: &str, request: &Request, now_m
     })
 }
 
+/// Answer `FindPeople` and `CreateRoom` over a durable server (task T317): `None` for any other request. A storage
+/// failure is fatal.
+fn new_room(s: &mut DurableServer, people: &dyn People, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+    use crate::new_room::NewRoomError;
+    let made = match request {
+        Request::FindPeople { query } => {
+            let found = people.find(query, user);
+            return Some(Ok((Response::Ok { cursor: found.people.len() as u64 }, Some(Follow::People(found)))));
+        }
+        Request::CreateRoom { name, people: picked } => s.create_group(user, name, picked, people, now_ms),
+        _ => return None,
+    };
+    Some(match made {
+        Ok(room) => Ok((Response::Ok { cursor: 0 }, Some(Follow::Room(room)))),
+        Err(NewRoomError::BadName(_)) => Ok((refusal_of(crate::dispatch::E_BAD_NAME), None)),
+        Err(NewRoomError::NoSuchPerson) => Ok((refusal_of(crate::dispatch::E_NO_SUCH_PERSON), None)),
+        Err(NewRoomError::TooMany) => Ok((refusal_of(crate::dispatch::E_TOO_MANY_ROOMS), None)),
+        Err(NewRoomError::Durable(DurableError::Server(error))) => Ok((refusal_of(crate::dispatch::error_code(error)), None)),
+        Err(NewRoomError::Durable(error)) => Err(DurableConnError::Storage(error)),
+    })
+}
+
 /// Whether `request` is one of the meeting requests, which need `FEATURE_MEETINGS` (task T370a).
 fn is_meeting(request: &Request) -> bool {
     matches!(request, Request::MeetingSave { .. } | Request::MeetingCancel { .. } | Request::MeetingList { .. } | Request::MeetingJoin { .. })
@@ -856,6 +901,9 @@ enum Follow {
     },
     /// The continued frame: the room an archive continues in (task T352).
     Continued(String),
+    /// The people frame answering `FindPeople` and the room frame answering `CreateRoom` (task T317).
+    People(crewcraft_proto::new_room::FoundPeople),
+    Room(String),
     /// The meetings frame after a saved meeting or a list (task T370a).
     Meetings(crewcraft_proto::meeting::MeetingPage),
     Guest(GuestReply),

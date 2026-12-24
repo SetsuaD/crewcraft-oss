@@ -32,6 +32,7 @@ pub mod journal;
 pub mod media;
 pub mod meetings;
 pub mod mentions;
+pub mod new_room;
 pub mod op;
 pub mod presence;
 pub mod rate_limit;

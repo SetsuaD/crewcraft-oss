@@ -66,6 +66,7 @@ under `tasks/`.
 - Resume on the same device for up to 12 hours without a new code.
 
 **Chat**
+- Make a group room: name it, find the people by their address, and they see it without signing in again.
 - Rooms with unread counts kept across your devices, and recovery of the current state after a gap in history.
 - Send, edit and delete your own messages; threaded replies; reactions; pinned messages and a Saved list.
 - Scroll back to a room's first message, and message search that opens the room on the hit, however old it is.

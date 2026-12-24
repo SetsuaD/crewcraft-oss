@@ -13,6 +13,7 @@ use crewcraft_admission::{Admission, Class, admit, server_config};
 use crewcraft_proto::handshake::ServerSide;
 use crewcraft_proto::signin::SignIn;
 use crewcraft_server_core::durable::DurableServer;
+use crewcraft_server_core::new_room::People;
 use crewcraft_tls::{DeadlineSocket, Identity};
 use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
 
@@ -286,5 +287,10 @@ impl<A: DeviceAuth> DeviceAuth for BeforeSignIn<A> {
 
     fn with_live_session<T>(&self, session: &Self::Session, now_ms: u64, action: impl FnOnce() -> T) -> Result<Option<T>, AuthError> {
         self.inner.with_live_session(session, now_ms, action)
+    }
+
+    // The default would have nobody (task T317).
+    fn with_live_people<T>(&self, session: &Self::Session, now_ms: u64, action: impl FnOnce(&dyn People) -> T) -> Result<Option<T>, AuthError> {
+        self.inner.with_live_people(session, now_ms, action)
     }
 }

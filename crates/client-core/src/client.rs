@@ -53,6 +53,10 @@ pub enum ClientEvent {
     Answer { id: u32, answer: String },
     /// The room an archive continues in, after the `Ok` answering `Continue` request `id` (task T352).
     Continued { id: u32, room: String },
+    /// The people `FindPeople` request `id` found, after its `Ok` (task T317).
+    People { id: u32, found: crewcraft_proto::new_room::FoundPeople },
+    /// The room `CreateRoom` request `id` made, after its `Ok` (task T317).
+    RoomMade { id: u32, room: String },
     /// The meetings frame answering `MeetingSave` or `MeetingList` request `id` (task T370a).
     Meetings { id: u32, page: crewcraft_proto::meeting::MeetingPage },
     /// A staff guest-meeting result, correlated with its request by `guest::GuestRequest` (T370c).
@@ -231,6 +235,12 @@ impl Client {
             } else if first == CONTINUED_TAG {
                 let (id, room) = decode_continued(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Continued { id, room });
+            } else if first == crewcraft_proto::new_room::PEOPLE_TAG {
+                let (id, found) = crewcraft_proto::new_room::decode_people(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::People { id, found });
+            } else if first == crewcraft_proto::new_room::ROOM_TAG {
+                let (id, room) = crewcraft_proto::new_room::decode_room(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::RoomMade { id, room });
             } else if first == crewcraft_proto::meeting::MEETINGS_TAG {
                 let (id, page) = crewcraft_proto::meeting::decode_meetings(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Meetings { id, page });

@@ -14,6 +14,7 @@
 pub mod appearance;
 mod calendar;
 mod guest_lobby;
+mod new_room;
 pub mod text;
 
 pub use calendar::parse_start;
@@ -28,7 +29,7 @@ use crewcraft_ui_model::composer::Composer;
 use crewcraft_ui_model::feed::feed_rows;
 use crewcraft_ui_model::guest::GuestUpdate;
 use crewcraft_ui_model::room_list::RoomList;
-use crewcraft_ui_model::{Command, DraftError, FeedRow};
+use crewcraft_ui_model::{Command, DraftError, FeedRow, RoomRow};
 use egui::{Align, FontData, FontDefinitions, FontFamily, Key, Layout, Modifiers, RichText, ScrollArea, TextEdit, Ui};
 use zeroize::Zeroizing;
 
@@ -224,6 +225,25 @@ pub enum Update {
         archive: String,
         room: String,
     },
+    /// Whether the server lets people make rooms (task T317).
+    CreateRoomsOffered(bool),
+    /// The people whose address contains `query`; `None` when they could not be read (task T317).
+    People {
+        query: String,
+        found: Option<crewcraft_proto::new_room::FoundPeople>,
+    },
+    /// The person made `room` (task T317): list it and open it.
+    RoomMade {
+        room: String,
+    },
+    /// The room was not made (task T317). The form keeps what was typed.
+    RoomNotMade {
+        reason: String,
+    },
+    /// Rooms the person was put in while signed in (task T317): list them.
+    RoomsAdded {
+        rooms: Vec<String>,
+    },
     /// The lines in `room` that link back to the archives it continues: `(cursor, archive, text)` (task T352).
     Continuations {
         room: String,
@@ -327,6 +347,11 @@ impl fmt::Debug for Update {
             Self::Archive { room, times } => f.debug_struct("Archive").field("room", room).field("times", &times.len()).finish(),
             Self::Continued { archive, room } => f.debug_struct("Continued").field("archive", archive).field("room", room).finish(),
             Self::Continuations { room, lines } => f.debug_struct("Continuations").field("room", room).field("lines", &lines.len()).finish(),
+            Self::CreateRoomsOffered(offered) => f.debug_tuple("CreateRoomsOffered").field(offered).finish(),
+            Self::People { found, .. } => f.debug_struct("People").field("found", &found.as_ref().map(|found| found.people.len())).finish(),
+            Self::RoomMade { room } => f.debug_struct("RoomMade").field("room", room).finish(),
+            Self::RoomNotMade { reason } => f.debug_struct("RoomNotMade").field("reason", reason).finish(),
+            Self::RoomsAdded { rooms } => f.debug_struct("RoomsAdded").field("rooms", rooms).finish(),
             Self::Meetings { from_ms, meetings, .. } => {
                 f.debug_struct("Meetings").field("from_ms", from_ms).field("meetings", &meetings.len()).finish()
             }
@@ -521,6 +546,8 @@ pub struct Window {
     continued: HashMap<String, std::collections::BTreeMap<u64, (String, String)>>,
     /// The Calendar area (T370b).
     calendar: calendar::Calendar,
+    /// The New room form (T317).
+    new_room: new_room::NewRoom,
     guest_lobby: guest_lobby::LobbyUi,
     /// Give keyboard focus to this control when it is next drawn: the safe answer of a confirmation that just opened,
     /// or the control that opened a pane, a confirmation or the search results that just closed (T407).
@@ -635,8 +662,18 @@ impl Place {
     }
 }
 
+/// A room's button in the room list. Its id is the room's, so a room added above it does not move keyboard focus to
+/// another room (T317).
+fn room_button(ui: &mut Ui, height: f32, row: &RoomRow, text: impl Into<egui::WidgetText>) -> egui::Response {
+    let id = egui::Id::unique(("crewcraft-room", &row.name));
+    ui.scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
+        ui.add_sized([ui.available_width(), height], egui::Button::selectable(row.selected, text.into()))
+    })
+    .inner
+}
+
 /// Focus `response` if it is the control `focus_to` names, once.
-fn focus_if(focus_to: &mut Option<Return>, control: Return, response: &egui::Response) {
+fn focus_if<C: PartialEq>(focus_to: &mut Option<C>, control: C, response: &egui::Response) {
     if *focus_to == Some(control) {
         response.request_focus();
         *focus_to = None;
@@ -809,6 +846,7 @@ impl Window {
                 self.activity_unread = 0;
                 self.activity_marking = None;
                 self.activity_failed = false;
+                self.new_room.reconnected();
                 self.rooms = RoomList::new();
                 for room in &rooms {
                     self.rooms.add(room);
@@ -887,7 +925,10 @@ impl Window {
                     self.focus_room = Some(room);
                 }
             }
-            Update::SearchResults { query, results } => self.results = Some((query, results)),
+            Update::SearchResults { query, results } => {
+                self.results = Some((query, results));
+                self.new_room.open = false;
+            }
             Update::Uploaded { room, file } => self.pending_files.entry(room).or_default().push(file),
             Update::Attachments { room, files } => {
                 self.message_files.insert(room, files.into_iter().collect());
@@ -951,6 +992,14 @@ impl Window {
                 self.phone_pane = PhonePane::Conversation;
                 self.open_room(&room, true);
             }
+            Update::CreateRoomsOffered(offered) => {
+                self.new_room.offered = offered;
+                self.new_room.open &= offered;
+            }
+            Update::People { query, found } => self.found_people(query, found),
+            Update::RoomMade { room } => self.room_made(&room),
+            Update::RoomNotMade { reason } => self.room_not_made(reason),
+            Update::RoomsAdded { rooms } => self.rooms_added(&rooms),
             Update::Continuations { room, lines } => {
                 self.continued.insert(room, lines.into_iter().map(|(cursor, archive, text)| (cursor, (archive, text))).collect());
             }
@@ -1046,6 +1095,7 @@ impl Window {
                 self.call_lines.clear();
                 self.continued.clear();
                 self.calendar = calendar::Calendar::default();
+                self.new_room = new_room::NewRoom::default();
                 self.in_call = None;
                 self.open_thread = None;
                 self.thread_draft.clear();
@@ -1306,6 +1356,7 @@ impl Window {
                 self.files_view = None;
                 self.saved_view = false;
                 self.close_calendar();
+                self.new_room.open = false;
             }
             // The Calendar area (T370b): the work week's meetings in my rooms. Closing it from inside brings focus back here.
             let calendar = ui.add_sized([ui.available_width(), 40.0], egui::Button::selectable(self.calendar.open, "Calendar"));
@@ -1351,6 +1402,7 @@ impl Window {
             ui.add_space(4.0);
             ui.strong("Rooms");
             ui.add_space(4.0);
+            self.new_room_button(ui, 28.0);
             let mut open = None;
             let rows = visible_rooms(self.rooms.rows(), &self.room_filter);
             // A room search also finds the rooms the person hid (T346).
@@ -1364,7 +1416,7 @@ impl Window {
                     let settings = self.rooms.settings(&row.name);
                     let text = self.lobby_room_label(&row.name, room_label(&row, settings));
                     let text = if row.unread > 0 && !settings.muted { RichText::new(text).strong() } else { RichText::new(text) };
-                    let response = ui.add_sized([ui.available_width(), 28.0], egui::Button::selectable(row.selected, text));
+                    let response = room_button(ui, 28.0, &row, text);
                     if self.focus_room.as_deref() == Some(row.name.as_str()) {
                         response.request_focus();
                         self.focus_room = None;
@@ -1378,7 +1430,7 @@ impl Window {
                     ui.add_space(10.0);
                     ui.strong("Archive");
                     for row in archive {
-                        let response = ui.add_sized([ui.available_width(), 28.0], egui::Button::selectable(row.selected, row.name.clone()));
+                        let response = room_button(ui, 28.0, &row, row.name.clone());
                         if self.focus_room.as_deref() == Some(row.name.as_str()) {
                             response.request_focus();
                             self.focus_room = None;
@@ -1394,7 +1446,7 @@ impl Window {
                     ui.strong("Hidden");
                     for row in hidden {
                         let text = room_label(&row, self.rooms.settings(&row.name));
-                        if ui.add_sized([ui.available_width(), 28.0], egui::Button::selectable(row.selected, text)).clicked() {
+                        if room_button(ui, 28.0, &row, text).clicked() {
                             open = Some(row.name);
                         }
                     }
@@ -1404,6 +1456,10 @@ impl Window {
                 self.open_room(&room, true);
             }
         });
+        if self.new_room.open {
+            self.new_room_ui(ui);
+            return;
+        }
         let Some(room) = self.rooms.selected().map(str::to_owned) else {
             egui::CentralPanel::default_margins().show(ui, |ui| {
                 ui.label(if self.rooms.rows().is_empty() { "You are not in any rooms yet." } else { "Choose a room to read." });
@@ -1565,6 +1621,7 @@ impl Window {
                         self.phone_pane = PhonePane::Chats;
                         self.saved_view = false;
                         self.close_calendar();
+                        self.new_room.open = false;
                     }
                     if columns[2]
                         .add_sized(size, egui::Button::selectable(self.phone_pane == PhonePane::Account && self.activity_filter.is_none(), "Account"))
@@ -1589,6 +1646,14 @@ impl Window {
         if self.calendar.open {
             self.calendar_ui(ui);
             return;
+        }
+        if self.new_room.open && self.phone_pane == PhonePane::Chats {
+            if ui.input(|input| input.key_pressed(Key::Escape)) {
+                self.cancel_new_room();
+            } else {
+                self.new_room_ui(ui);
+                return;
+            }
         }
         match self.phone_pane {
             PhonePane::Conversation if in_conversation => {
@@ -1725,6 +1790,7 @@ impl Window {
                     if calendar.clicked() {
                         self.open_calendar();
                     }
+                    self.new_room_button(ui, TOUCH_TARGET);
                     let rows = self.rooms.rows();
                     if rows.is_empty() {
                         ui.label("You are not in any rooms yet.");
@@ -1734,7 +1800,7 @@ impl Window {
                         let (archive, rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| self.archived.contains(&row.name));
                         for row in rows {
                             let text = self.lobby_room_label(&row.name, room_label(&row, self.rooms.settings(&row.name)));
-                            let response = ui.add_sized([ui.available_width(), TOUCH_TARGET], egui::Button::selectable(row.selected, text));
+                            let response = room_button(ui, TOUCH_TARGET, &row, text);
                             if self.focus_room.as_deref() == Some(row.name.as_str()) {
                                 response.request_focus();
                                 self.focus_room = None;
@@ -1747,8 +1813,7 @@ impl Window {
                             ui.add_space(10.0);
                             ui.strong("Archive");
                             for row in archive {
-                                let response =
-                                    ui.add_sized([ui.available_width(), TOUCH_TARGET], egui::Button::selectable(row.selected, row.name.clone()));
+                                let response = room_button(ui, TOUCH_TARGET, &row, row.name.clone());
                                 if self.focus_room.as_deref() == Some(row.name.as_str()) {
                                     response.request_focus();
                                     self.focus_room = None;
@@ -1837,6 +1902,8 @@ impl Window {
         } else if self.files_view.is_some() {
             self.files_view = None;
             self.focus_to = Some(Return::Files);
+        } else if self.new_room.open {
+            self.cancel_new_room();
         } else if self.results.is_some() && selected.is_some() {
             self.close_results();
         } else if let Some(cursor) = self.selected_message.filter(|_| self.confirm_delete) {
@@ -2791,6 +2858,7 @@ impl Window {
         if deliberate {
             self.announcement = None;
             self.close_calendar();
+            self.new_room.open = false;
         }
         if let Some(command) = self.rooms.select(room) {
             // Controls waiting for focus belong to the room that was open.
@@ -2863,7 +2931,7 @@ pub fn room_label(row: &crewcraft_ui_model::RoomRow, settings: crewcraft_client_
 }
 
 /// The rooms the list pane shows for the search box's text: those whose name contains it, ignoring case.
-pub fn visible_rooms(rows: Vec<crewcraft_ui_model::RoomRow>, filter: &str) -> Vec<crewcraft_ui_model::RoomRow> {
+pub fn visible_rooms(rows: Vec<RoomRow>, filter: &str) -> Vec<RoomRow> {
     let needle = filter.trim().to_lowercase();
     if needle.is_empty() {
         return rows;

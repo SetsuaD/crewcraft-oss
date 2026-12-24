@@ -75,6 +75,10 @@ pub enum Command {
     /// Continue the archive room `archive` as an active conversation (task T352); the window opens the room it
     /// continues in.
     Continue { archive: String },
+    /// Find people with an account here to put in a new room (task T317). `query` is trimmed, 0 to 200 bytes.
+    FindPeople { query: String },
+    /// Make a group room named `name` with `people`, and open it (task T317).
+    CreateRoom { name: String, people: Vec<String> },
     /// Show the calendar's work week `weeks` after this one (negative: before it), and keep it current after each
     /// change (task T370b).
     ListMeetings { weeks: i64 },

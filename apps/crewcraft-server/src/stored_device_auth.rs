@@ -22,6 +22,7 @@ use crewcraft_oidc::Identity;
 use crewcraft_proto::signin::SignIn;
 use crewcraft_server_core::account_store::AccountStore;
 use crewcraft_server_core::devices::Device;
+use crewcraft_server_core::new_room::People;
 use crewcraft_totp::Totp;
 use rand_core::{OsRng, RngCore};
 use x509_parser::parse_x509_certificate;
@@ -200,6 +201,10 @@ impl DeviceAuth for StoredDeviceAuth {
     }
 
     fn with_live_session<T>(&self, session: &Self::Session, now_ms: u64, action: impl FnOnce() -> T) -> Result<Option<T>, AuthError> {
+        self.with_live_people(session, now_ms, |_| action())
+    }
+
+    fn with_live_people<T>(&self, session: &Self::Session, now_ms: u64, action: impl FnOnce(&dyn People) -> T) -> Result<Option<T>, AuthError> {
         if !self.validity.contains(&unix_seconds(now_ms)) {
             return Ok(None);
         }
@@ -217,7 +222,7 @@ impl DeviceAuth for StoredDeviceAuth {
             return Ok(None);
         }
         // Keep the account guard live until the authorized room operation returns.
-        let result = action();
+        let result = action(&*store);
         drop(store);
         Ok(Some(result))
     }

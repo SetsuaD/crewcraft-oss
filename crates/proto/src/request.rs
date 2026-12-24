@@ -48,6 +48,8 @@
 //!   person can read. Answered `Ok { cursor: 0 }`, then by one continued frame (`encode_continued`): `u8 tag (142) |
 //!   u32 id | str room`, the room the conversation continues in (docs/REQUIREMENTS.md "Continuing a conversation").
 //!   Asking again answers the same room.
+//! - tags 55 `FindPeople` and 56 `CreateRoom` (task T317), announced by `FEATURE_CREATE_ROOMS`: find people with an
+//!   account here, and make a group room with some of them. See `new_room` for their fields and the frames that follow.
 //! - tags 41 `SetRoomSetting` and 42 `ListRoomSettings` (task T346), announced by `FEATURE_ROOM_SETTINGS`: a person's
 //!   own pin, mute and hide settings for a room. See `room_settings` for their fields and the settings frame (141).
 //!   Tags 32 to 40 belong to the enrollment and sign-in openings (`bootstrap`, `signin`) and are never chat requests.
@@ -163,6 +165,8 @@ pub const FEATURE_ACTIVITY: u32 = 32768;
 pub const FEATURE_GUEST_MEETINGS: u32 = 65536;
 /// Windows of current messages older than the ones a client holds: `Window` (task T353).
 pub const FEATURE_OLDER_MESSAGES: u32 = 131_072;
+/// Making group rooms and finding the people to put in them: `FindPeople` and `CreateRoom` (task T317).
+pub const FEATURE_CREATE_ROOMS: u32 = 262_144;
 /// The first byte of a saved-message page.
 pub const SAVED_TAG: u8 = 136;
 /// Sixteen full rendered bodies, including their metadata, fit inside `frame::MAX_FRAME`.
@@ -235,6 +239,10 @@ const GUEST_LINK_CLOSE: u8 = 51;
 const GUEST_LOBBY_LIST: u8 = 52;
 const GUEST_LOBBY_DECIDE: u8 = 53;
 const WINDOW: u8 = 54;
+/// `FindPeople` (task T317).
+pub const FIND_PEOPLE: u8 = 55;
+/// `CreateRoom` (task T317).
+pub const CREATE_ROOM: u8 = 56;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -399,6 +407,15 @@ pub enum Request {
         file: [u8; 16],
         offset: u64,
         length: u32,
+    },
+    /// The people with an account here whose address contains `query` (task T317).
+    FindPeople {
+        query: String,
+    },
+    /// Make a group room named `name`, owned by the person asking, with `people` as members (task T317).
+    CreateRoom {
+        name: String,
+        people: Vec<String>,
     },
     /// Continue the archive room `archive` as an active conversation (task T352).
     Continue {
@@ -627,6 +644,20 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
                     out.extend_from_slice(&target.to_be_bytes());
                 }
             }
+        }
+        Request::FindPeople { query } => {
+            out.push(FIND_PEOPLE);
+            out.extend_from_slice(&id.to_be_bytes());
+            write_str(&mut out, query, 0, MAX_QUERY)?;
+        }
+        Request::CreateRoom { name, people } => {
+            if people.len() > crate::new_room::MAX_ROOM_PEOPLE {
+                return Err(CodecError::FieldLength);
+            }
+            out.push(CREATE_ROOM);
+            out.extend_from_slice(&id.to_be_bytes());
+            write_str(&mut out, name, 1, crate::new_room::MAX_ROOM_NAME)?;
+            crate::new_room::write_people(&mut out, people)?;
         }
         Request::Continue { archive } => {
             out.push(CONTINUE);
@@ -913,7 +944,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         )
         && !(CALL_START..=STORAGE_USE).contains(&tag)
         && !(MEETING_SAVE..=MEETING_JOIN).contains(&tag)
-        && !(GUEST_MEETING_SAVE..=WINDOW).contains(&tag)
+        && !(GUEST_MEETING_SAVE..=CREATE_ROOM).contains(&tag)
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -964,6 +995,12 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
                 other => return Err(CodecError::BadKind(other)),
             };
             Request::Window { room, after, before, from }
+        }
+        FIND_PEOPLE => Request::FindPeople { query: read_string(bytes, &mut pos, 0, MAX_QUERY)? },
+        CREATE_ROOM => {
+            let name = read_string(bytes, &mut pos, 1, crate::new_room::MAX_ROOM_NAME)?;
+            let people = crate::new_room::read_people(bytes, &mut pos, crate::new_room::MAX_ROOM_PEOPLE)?;
+            Request::CreateRoom { name, people }
         }
         CONTINUE => Request::Continue { archive: read_string(bytes, &mut pos, 1, MAX_NAME)? },
         SET_ROOM_SETTING => {
