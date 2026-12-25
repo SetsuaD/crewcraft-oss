@@ -103,6 +103,8 @@ pub struct Connection {
     renewal: Option<PendingRenewal>,
     /// A service account's connection (task T620e): only the requests on its allow-list are answered.
     service: bool,
+    /// The codes of the refusals a service's connection was answered and the caller has not taken yet (task T620j).
+    refusals: Vec<u16>,
 }
 
 /// A device's request for a new certificate (task T242). The connection only checked that the session agreed to
@@ -128,12 +130,21 @@ pub struct PendingOffer {
 impl Connection {
     /// A connection for `user` (already signed in), with nothing buffered.
     pub fn new(user: &str) -> Self {
-        Self { user: user.to_string(), decoder: Decoder::new(), features: 0, device: None, offer: None, renewal: None, service: false }
+        Self::with_features(user, 0)
     }
 
     /// As `new`, for a session whose handshake agreed on `features` (task T330c).
     pub fn with_features(user: &str, features: u32) -> Self {
-        Self { user: user.to_string(), decoder: Decoder::new(), features, device: None, offer: None, renewal: None, service: false }
+        Self {
+            user: user.to_string(),
+            decoder: Decoder::new(),
+            features,
+            device: None,
+            offer: None,
+            renewal: None,
+            service: false,
+            refusals: Vec::new(),
+        }
     }
 
     /// The same connection, for a service account's device (task T620e). It has an allow-list, `Ping`,
@@ -143,6 +154,13 @@ impl Connection {
     pub fn for_service(mut self) -> Self {
         self.service = true;
         self
+    }
+
+    /// The code of every refusal this service's connection was answered since the last call (task T620j), so the
+    /// caller can count them. Always empty for a person's connection: a person sees a refusal on their screen, a
+    /// program does not.
+    pub fn take_refusals(&mut self) -> Vec<u16> {
+        std::mem::take(&mut self.refusals)
     }
 
     /// The `CallOffer` the last `receive_durable` stopped at, if any (task T360b6). Its answer has not been written:
@@ -248,6 +266,9 @@ impl Connection {
             if !allowed {
                 let refused = encode_response(id, &refusal_of(crate::dispatch::E_NOT_ALLOWED)).map_err(ConnError::Request)?;
                 out.extend_from_slice(&encode(&refused).map_err(ConnError::Frame)?);
+                if self.service {
+                    self.refusals.push(crate::dispatch::E_NOT_ALLOWED);
+                }
                 continue;
             }
             let pins_saved = self.features & crewcraft_proto::request::FEATURE_PINS_SAVED != 0;
@@ -302,6 +323,11 @@ impl Connection {
             let resp_bytes = encode_response(id, &response).map_err(ConnError::Request)?;
             let framed_resp = encode(&resp_bytes).map_err(ConnError::Frame)?;
             out.extend_from_slice(&framed_resp);
+            if self.service
+                && let Response::Error { code, .. } = &response
+            {
+                self.refusals.push(*code);
+            }
             // An upload's answer carries the new upload's id or the finished file's (task T330b); a download's, the bytes
             // (task T330d).
             match follow {

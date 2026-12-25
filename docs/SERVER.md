@@ -129,8 +129,9 @@ service can never be mistaken for the old one. These commands, too, work while t
 `service-join` puts a service in a room as a member and `service-leave` takes it out, in the name of one of the room's
 owners, as `add-member` does. They are the only way a service gets into a room: nobody can add one from an app, and
 `add-member` takes only people. A direct message is refused, because a third member would make it an ordinary room.
-`service-remove` does not take a service out of its rooms: it stays listed there, and can do nothing, until
-`service-leave`.
+`service-remove` also takes the service out of every room it is in, and says how many that was; each room shows that
+the service left. If it stops with a room left over (it says which), run it again: it finishes the rooms of a service
+that is already removed.
 
 On the host the service runs on, the `crewcraft` program enrolls with the invitation file and keeps the device's key
 and certificate in a new folder (owner-only):
@@ -180,6 +181,17 @@ could not be renewed, the command still succeeds and prints a warning, and the n
 whose certificate did run out is enrolled again with `service-code`. A service has no sign-in, so its certificate
 alone gets the next one: when a host is lost or retired, revoke its device with `service-revoke` at once.
 
+What you do to a service is written to the server's audit log, whether a server is running or not: making it, showing
+an invitation for it, revoking a device, putting it in a room or taking it out, and removing it. A device that a
+service enrolls is recorded too, as done by the service. Read the log, and check that nobody changed it, with:
+
+```sh
+sudo -u crewcraft crewcraft-server audit /var/lib/crewcraft
+```
+
+A post is not in the log (the message is the record), and neither is a request the server refused (section 5 counts
+those). Invitations for people, and rooms and members you add with `room` and `add-member`, are not recorded yet.
+
 On Windows the server has no control socket yet: stop the service, run the commands, and start it again. Otherwise they
 say the folder is in use. The same message on Linux or macOS means the server could not open its control socket (it
 says why when it starts; a data folder path longer than about 100 characters is too long for one) or another command
@@ -196,13 +208,14 @@ It prints one line of JSON and exits non-zero when anything failed, so a timer o
 raise the alarm:
 
 ```json
-{"checks":{"accounts":{"state":"ok"},"authorizer":{"state":"not configured"},"disk":{"state":"ok"},"identity_provider":{"state":"not configured"},"listener":{"state":"ok"},"rooms":{"state":"ok"}},"status":"ok"}
+{"checks":{"accounts":{"state":"ok"},"audit":{"state":"ok"},"authorizer":{"state":"not configured"},"disk":{"state":"ok"},"identity_provider":{"state":"not configured"},"listener":{"state":"ok"},"rooms":{"state":"ok"}},"status":"ok"}
 ```
 
 | Check | What it shows |
 |---|---|
 | `accounts`, `rooms` | The running server's two stores took their last change, and their files on disk are the ones it has open, at the length it wrote. |
 | `disk` | A record written to the data folder, synced and read back. It uses a file of its own (`health.probe`, removed again), never the stores. |
+| `audit` | The audit log (section 4) checked out when the server started, every action since then was recorded, and the file is as long as the server left it. A damaged log never stops an action, because revoking a device matters more than the line about it: the command says that it was not recorded, and this check fails until the log is dealt with and the server started again. |
 | `listener` | The address the server listens on, tried from this machine, answers with a certificate clients accept: signed by this server's root, for its name, not expired. DNS, port forwarding and firewalls need a check from outside. |
 | `identity_provider` | With `identity.toml`: the provider's discovery document and signing keys, fetched now rather than from a cache. |
 | `authorizer` | With an `[authorizer]`: it answers a question with a decision ([AUTHORIZER.md](AUTHORIZER.md)). |
@@ -213,6 +226,29 @@ the command can take about 20 seconds, so give a monitoring job a time limit of 
 socket, so it works only as the server's own account, and nobody on the network can ask. It does not cover the media
 server yet, and it is not available on Windows.
 Every few minutes is often enough: each run asks the provider and the authorizer.
+
+When a running server answered, the report also has `service_refusals`: how many requests of each service account
+(section 4) it refused since it started, by reason. A service is a program, and a program that is refused does not
+look at a screen, so this is where to see that one keeps asking for something it does not get:
+
+```json
+"service_refusals":{"billing":{"no_such_room":12,"conflict":1}},"service_refusals_not_shown":0
+```
+
+| Reason | What the service asked for |
+|---|---|
+| `no_such_room` | A post to a room it is not in, or that does not exist. |
+| `conflict` | A post with a key it already used for another text. |
+| `rate_limited` | More posts than a person could make in a short time. |
+| `bad_key`, `bad_text` | A post whose key or text the server does not take. |
+| `not_allowed` | Something a service may not do at all: anything but posting. |
+| `no_storage` | A post the server could not write to disk. The `rooms` or `disk` check usually fails with it. |
+
+A reason shown as `code_` and a number is one this list does not name yet. The counts are informational: they fail
+no check and do not change the exit status, so watch the numbers themselves if you want an alarm. They are kept in
+memory only and start at zero when the server starts. The services with the most refusals are shown first; when
+there are too many to fit the answer, `service_refusals_not_shown` says how many were left out. A report with no
+`service_refusals` at all means no running server answered, not that nothing was refused.
 
 ## 6. Check that it is dark
 

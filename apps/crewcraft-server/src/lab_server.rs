@@ -309,6 +309,10 @@ impl<A: DeviceAuth> DeviceAuth for BeforeSignIn<A> {
     fn renew_service(&self, csr: &[u8], now_ms: u64) -> Result<Option<crate::device_session::Renewal>, AuthError> {
         self.inner.renew_service(csr, now_ms)
     }
+    // The default would count nothing (task T620j).
+    fn service_refused(&self, code: u16) {
+        self.inner.service_refused(code);
+    }
 
     // The default would renew nothing (task T242).
     fn renew(&self, session: &Self::Session, csr: &[u8], now_ms: u64) -> Result<Option<crate::device_session::Renewal>, AuthError> {
