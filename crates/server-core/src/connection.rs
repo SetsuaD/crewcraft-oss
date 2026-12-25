@@ -221,6 +221,7 @@ impl Connection {
             let members_on = self.features & crewcraft_proto::request::FEATURE_MEMBERS != 0;
             let details_on = self.features & crewcraft_proto::request::FEATURE_ROOM_DETAILS != 0;
             let room_settings = self.features & crewcraft_proto::request::FEATURE_ROOM_SETTINGS != 0;
+            let room_stamps = self.features & crewcraft_proto::request::FEATURE_ROOM_STAMPS != 0;
             let meetings_on = self.features & crewcraft_proto::request::FEATURE_MEETINGS != 0;
             let guests_on = guest_meetings_enabled(self.features);
             let activity = self.features & crewcraft_proto::request::FEATURE_ACTIVITY != 0;
@@ -235,6 +236,7 @@ impl Connection {
                 || (matches!(request, Request::ListMembers { .. } | Request::ChangeMember { .. }) && !members_on)
                 || (matches!(request, Request::DescribeRoom { .. }) && !details_on)
                 || (matches!(request, Request::SetRoomSetting { .. } | Request::ListRoomSettings) && !room_settings)
+                || (matches!(request, Request::RoomStamps) && !room_stamps)
                 || (is_meeting(&request) && !meetings_on)
                 || (is_guest_meeting(&request) && !guests_on)
                 || (matches!(request, Request::ListActivity { .. } | Request::MarkActivitySeen { .. }) && !activity)
@@ -443,6 +445,20 @@ impl Connection {
                 let frame = crewcraft_proto::room_settings::encode_list(id, &rows).map_err(ConnError::Request)?;
                 out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
             }
+            // After a successful RoomStamps, the stamps frame its answer counted (task T354).
+            if let Request::RoomStamps = request
+                && matches!(response, Response::Ok { .. })
+            {
+                let rows: Vec<_> = crate::dispatch::room_heads(server.server(), &self.user)
+                    .into_iter()
+                    .map(|(room, head)| {
+                        let stamp = room_stamp(server, &room, &self.user, guests_on);
+                        crewcraft_proto::room_stamps::RoomStamp { room, head, stamp }
+                    })
+                    .collect();
+                let frame = crewcraft_proto::room_stamps::encode_stamps(id, &rows).map_err(ConnError::Request)?;
+                out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+            }
             // After a successful Search, the hits frame (task T320b), as the response counted them.
             if let Request::Search { query } = &request
                 && matches!(response, Response::Ok { .. })
@@ -551,6 +567,27 @@ impl Reads for DurableServer {
     fn is_guest_call(&self, call: u64) -> bool {
         DurableServer::is_guest_call(self, call)
     }
+}
+
+/// `user`'s change stamp for `room` (task T354, `crewcraft_proto::room_stamps`): a number that changes whenever what
+/// follows a Sync of the room for them changes while the room's head stays the same. It is made from the same reads
+/// the frames after a Sync are made from (their read position, their settings, the guest lobby, the open call with
+/// its keys), so a kind of state added there is added here too. A change that moves the head needs no stamp.
+fn room_stamp<S: Reads>(server: &S, room: &str, user: &str, guests_on: bool) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let service = server.server().room(room).ok();
+    service.as_ref().and_then(|service| service.read_position(user).ok()).hash(&mut hasher);
+    service.as_ref().map(|service| service.is_read_only()).hash(&mut hasher);
+    let settings = service.as_ref().and_then(|service| service.room_settings(user).ok());
+    settings.map(|(settings, revision)| (settings.flags(), revision)).hash(&mut hasher);
+    if guests_on {
+        server.guest_lobby_state(room, user).hash(&mut hasher);
+    }
+    for state in server.call_state(room, user, guests_on) {
+        encode_push(&state).ok().hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 fn memory_pin_state(server: &Server, slug: &str, user: &str) -> Option<Push> {

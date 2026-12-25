@@ -844,6 +844,43 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         }
     }
 
+    /// Whether the server can say which rooms changed in one answer (T354).
+    pub fn room_stamps(&self) -> bool {
+        self.features() & crewcraft_proto::request::FEATURE_ROOM_STAMPS != 0
+    }
+
+    /// Whether `sync` returns only once everything the server sent for it has arrived: one of the snapshots that end
+    /// a Sync's answer was agreed. Without one it returns at the room's head, and frames that follow the last event,
+    /// or an equal head, are applied by a later request (T354).
+    pub fn syncs_whole(&self) -> bool {
+        self.pins_saved() || self.read_states() || self.room_settings() || self.guest_meetings_offered()
+    }
+
+    /// Every room the person is in, with its head and their change stamp for it, as the server lists them (T354). A
+    /// stamps frame of another length than the answer said closes the session.
+    pub fn list_room_stamps(&mut self, now_ms: u64, deadline: Instant) -> Result<Vec<crewcraft_proto::room_stamps::RoomStamp>, ChatError> {
+        if !self.room_stamps() {
+            return Err(ChatError::Unsupported);
+        }
+        let (id, count) = match self.exchange(Request::RoomStamps, now_ms, 0, deadline)? {
+            (id, Response::Ok { cursor }) => (id, cursor),
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(now_ms, 0, deadline)? {
+                if let ClientEvent::RoomStamps { id: answered, rows } = event
+                    && answered == id
+                {
+                    if u64::try_from(rows.len()).ok() != Some(count) {
+                        self.closed = true;
+                        return Err(ChatError::UnexpectedResponse);
+                    }
+                    return Ok(rows);
+                }
+            }
+        }
+    }
+
     /// Pin a message, or unpin it only if it is still the room's pin (T343).
     pub fn pin(&mut self, room: &str, target: u64, on: bool, now_ms: u64, deadline: Instant) -> Result<u64, ChatError> {
         if !self.pins_saved() {

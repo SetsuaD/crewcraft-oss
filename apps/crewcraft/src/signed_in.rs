@@ -170,7 +170,8 @@ pub(crate) fn sign_in(stream: Transport, credentials: &SignIn<'_>, client: &str)
             | crewcraft_proto::request::FEATURE_CREATE_ROOMS
             | crewcraft_proto::request::FEATURE_DIRECT
             | crewcraft_proto::request::FEATURE_MEMBERS
-            | crewcraft_proto::request::FEATURE_ROOM_DETAILS,
+            | crewcraft_proto::request::FEATURE_ROOM_DETAILS
+            | crewcraft_proto::request::FEATURE_ROOM_STAMPS,
         client: client.into(),
     };
     let settings = Settings::new(credentials.email);
@@ -206,7 +207,8 @@ pub(crate) fn resume(stream: Transport, ticket: &ResumeTicket, client: &str) -> 
             | crewcraft_proto::request::FEATURE_CREATE_ROOMS
             | crewcraft_proto::request::FEATURE_DIRECT
             | crewcraft_proto::request::FEATURE_MEMBERS
-            | crewcraft_proto::request::FEATURE_ROOM_DETAILS,
+            | crewcraft_proto::request::FEATURE_ROOM_DETAILS
+            | crewcraft_proto::request::FEATURE_ROOM_STAMPS,
         client: client.into(),
     };
     let settings = Settings::new(ticket.email());
@@ -257,7 +259,8 @@ pub(crate) fn finish_external(
             | crewcraft_proto::request::FEATURE_CREATE_ROOMS
             | crewcraft_proto::request::FEATURE_DIRECT
             | crewcraft_proto::request::FEATURE_MEMBERS
-            | crewcraft_proto::request::FEATURE_ROOM_DETAILS,
+            | crewcraft_proto::request::FEATURE_ROOM_DETAILS
+            | crewcraft_proto::request::FEATURE_ROOM_STAMPS,
         client: client.into(),
     };
     let settings = Settings::new(email);
@@ -466,6 +469,13 @@ impl SignedInSession {
         if view.awaiting_read_state() { None } else { view.read_state().cloned() }
     }
 
+    /// Whether a room needs to be read again only when the server says it changed (T354): the server can say which
+    /// rooms changed, and a read of a room is whole when it returns. Without the second, the next read of the same
+    /// room is what picks up the end of the last one, so every room is read in every poll.
+    pub fn room_stamps_offered(&self) -> bool {
+        self.chat.room_stamps() && self.chat.syncs_whole()
+    }
+
     /// Whether the server keeps personal room settings (T346).
     pub fn room_settings_offered(&self) -> bool {
         self.chat.room_settings()
@@ -480,6 +490,15 @@ impl SignedInSession {
     }
 
     /// The person's own settings for every room they are in (T346); `None` when the server does not keep them.
+    /// Every room the person is in, with its head and their change stamp for it (T354): which rooms a sync would
+    /// bring something new for. `None` when the stamps cannot be relied on (`room_stamps_offered`).
+    pub fn room_stamps(&mut self) -> Result<Option<Vec<crewcraft_proto::room_stamps::RoomStamp>>, LabError> {
+        if !self.room_stamps_offered() {
+            return Ok(None);
+        }
+        self.chat.list_room_stamps(0, Instant::now() + OPERATION_TIMEOUT).map(Some).map_err(LabError::Chat)
+    }
+
     pub fn list_room_settings(&mut self) -> Result<Option<Vec<crewcraft_proto::room_settings::ListedRoomSettings>>, LabError> {
         if !self.chat.room_settings() {
             return Ok(None);

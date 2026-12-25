@@ -121,6 +121,7 @@ pub fn error_code(error: ServerError) -> u16 {
 /// - `SetRoomSetting` (task T346): one of the member's own settings for the room; `Ok.cursor` is their settings
 ///   revision for it afterwards. Anyone else gets `E_NO_SUCH_ROOM`.
 /// - `ListRoomSettings` (task T346): `Ok { cursor }` counts `listed_room_settings`; the rows follow in one frame.
+/// - `RoomStamps` (task T354): `Ok { cursor }` counts `room_heads`; the rows follow in one frame.
 /// - `Ping`: `Ok { cursor: 0 }`; it needs no room and never fails.
 /// - `ListRooms`: `Ok { cursor }` is how many rooms `listed_rooms` gives for `user`. The names themselves go out as
 ///   one room-list frame after this response (`request::encode_rooms`), as `Sync`'s events do. It never fails.
@@ -189,6 +190,15 @@ pub fn listed_room_settings(server: &Server, user: &str) -> Vec<crewcraft_proto:
         .collect()
 }
 
+/// Every room `listed_rooms` lists with its event head, strictly ordered by room (task T354). The connection adds
+/// the asking person's change stamp to each row (`connection::room_stamp`).
+pub fn room_heads(server: &Server, user: &str) -> Vec<(String, u64)> {
+    let mut rooms = listed_rooms(server, user);
+    rooms.sort();
+    rooms.dedup();
+    rooms.into_iter().filter_map(|room| Some((server.room(&room).ok()?.head(), room))).map(|(head, room)| (room, head)).collect()
+}
+
 fn refusal(code: u16) -> Response {
     Response::Error { code, detail: String::new() }
 }
@@ -198,6 +208,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         Request::Ping => return Ok(Response::Ok { cursor: 0 }),
         Request::ListRooms => return Ok(Response::Ok { cursor: listed_rooms(backend.server(), user).len() as u64 }),
         Request::ListRoomSettings => return Ok(Response::Ok { cursor: listed_room_settings(backend.server(), user).len() as u64 }),
+        Request::RoomStamps => return Ok(Response::Ok { cursor: room_heads(backend.server(), user).len() as u64 }),
         Request::Search { query } => return Ok(Response::Ok { cursor: backend.found(user, query).len() as u64 }),
         // Current and Window require a full durable projection and correlated follow frames, supplied by the connection.
         Request::Current { room } | Request::Window { room, .. } => {

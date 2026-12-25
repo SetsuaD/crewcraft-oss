@@ -22,4 +22,5 @@ pub mod push;
 pub mod request;
 pub mod room_details;
 pub mod room_settings;
+pub mod room_stamps;
 pub mod signin;

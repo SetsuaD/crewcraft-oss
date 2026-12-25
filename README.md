@@ -77,7 +77,8 @@ under `tasks/`.
   `rename <name>`, `topic [<text>]`). The room list and the room's heading show the name, the topic is under the
   heading, and the room says each change in a line. A direct message, your notes and an archive are named for their
   people.
-- Rooms with unread counts kept across your devices, and recovery of the current state after a gap in history.
+- Every room you are in, hundreds if need be, with unread counts kept across your devices, and recovery of the
+  current state after a gap in history.
 - Send, edit and delete your own messages; threaded replies; reactions; pinned messages and a Saved list.
 - Scroll back to a room's first message, and message search that opens the room on the hit, however old it is.
 - Files: attach them (also from the keyboard), download them, image previews, a Files area for every file in your
