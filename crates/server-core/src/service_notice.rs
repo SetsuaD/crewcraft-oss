@@ -26,7 +26,7 @@ use crate::room::Role;
 use crate::room_name::{self, NameError};
 use crate::room_service::RoomService;
 use crate::server::{Server, ServerError};
-use crate::service_post::{Posted, ServicePostError};
+use crate::service_post::{Posted, ServicePostError, text_print};
 
 /// The most rooms, by name, one service makes for one person. A service needs one or two; the bound keeps a program
 /// that puts a date in the name from filling the person's room list.
@@ -115,7 +115,7 @@ impl DurableServer {
         let had = self.notice_rooms.of(service, person);
         let kept = had.and_then(|rooms| rooms.get(&name)).map_or(&[][..], Vec::as_slice);
         let full = had.is_some_and(|rooms| rooms.len() >= MAX_NOTICE_ROOMS);
-        if let Some(answer) = kept.iter().find_map(|room| self.service_posts.answer(room, service, key, text)) {
+        if let Some(answer) = kept.iter().find_map(|room| self.service_posts.answer(room, service, key, &text_print(text))) {
             return answer.map_err(NoticeError::Post);
         }
         if !known.includes(person) {

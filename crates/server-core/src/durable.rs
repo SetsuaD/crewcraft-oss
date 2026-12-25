@@ -40,6 +40,15 @@ pub enum DurableError {
     Poisoned,
 }
 
+/// What a quote reply is about (`DurableServer::add_post`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Quoting<'a> {
+    /// The cursor of the message it quotes.
+    pub(crate) of: u64,
+    /// The key a service account made it for, which has no files then (task T622a).
+    pub(crate) key: Option<&'a str>,
+}
+
 pub struct DurableServer {
     pub(crate) server: Server,
     pub(crate) activity: Activity,
@@ -84,6 +93,8 @@ pub struct DurableServer {
     pub(crate) service_posts: crate::service_post::ServicePosts,
     /// Which room each service account's notices to each person go in (task T621).
     pub(crate) notice_rooms: crate::service_notice::NoticeRooms,
+    /// Which rooms each service account may read, and what was written there since (task T622a).
+    pub(crate) service_reads: crate::service_reads::ServiceReads,
 }
 
 #[derive(Debug, Clone)]
@@ -241,6 +252,7 @@ impl DurableServer {
         let mut activity = Activity::default();
         let mut service_posts = crate::service_post::ServicePosts::default();
         let mut notice_rooms = crate::service_notice::NoticeRooms::default();
+        let mut service_reads = crate::service_reads::ServiceReads::default();
         for (index, record) in records.iter().enumerate() {
             let op = decode_op(record).map_err(|_| DurableError::Corrupt { index })?;
             // A service account's post is a post from here on; its key is kept once the post has its cursor (task T620f).
@@ -249,6 +261,7 @@ impl DurableServer {
                 crate::guests::apply(&mut server, &mut meetings, &mut calls, &mut guests, record).map_err(|_| DurableError::Corrupt { index })?;
                 continue;
             }
+            service_reads.replaying(&server, &op);
             let activity_op = crate::activity::observed_op(&op);
             let was_reacting = crate::activity::was_reacting(&server, &op);
             if let Op::MarkActivitySeen { user, through } = &op {
@@ -329,6 +342,12 @@ impl DurableServer {
                 Ok(Some(op)) => op,
                 Err(()) => return Err(DurableError::Corrupt { index }),
             };
+            // And what a service account may read (task T622a).
+            let op = match crate::service_reads::replay(&mut server, &mut service_reads, op) {
+                Ok(None) => continue,
+                Ok(Some(op)) => op,
+                Err(()) => return Err(DurableError::Corrupt { index }),
+            };
             // And a meeting record (task T370a).
             let op = match crate::meetings::replay(&mut server, &mut meetings, op) {
                 Ok(crate::meetings::Replayed::Done) => continue,
@@ -357,6 +376,9 @@ impl DurableServer {
                 index_event_with_source(&server, &mut search, &mut previews, &slug, &author, cursor, Some(&text));
                 for file in &posted {
                     attached.insert(*file, (slug.clone(), cursor));
+                }
+                if let Some(keyed) = service_key {
+                    service_posts.keep(keyed, cursor);
                 }
                 if let Some(of) = quoted {
                     quotes.insert((slug.clone(), cursor), of);
@@ -441,6 +463,7 @@ impl DurableServer {
             guests,
             service_posts,
             notice_rooms,
+            service_reads,
         })
     }
 
@@ -567,8 +590,8 @@ impl DurableServer {
         self.add_post(slug, author, text, files, now_ms, None)
     }
 
-    /// Post `text` with `files` in one record: as `PostFiles`, or, quoting the message at `quoted`, as `Quote`, which may
-    /// have no files (task T342a).
+    /// Post `text` with `files` in one record: as `PostFiles`, or, quoting a message, as `Quote`, which may have no
+    /// files (task T342a), or as `ServiceReply` when it has a service's key (task T622a).
     pub(crate) fn add_post(
         &mut self,
         slug: &str,
@@ -576,8 +599,9 @@ impl DurableServer {
         text: &str,
         files: &[[u8; 16]],
         now_ms: u64,
-        quoted: Option<u64>,
+        quoting: Option<Quoting<'_>>,
     ) -> Result<u64, AttachError> {
+        let quoted = quoting.map(|quoting| quoting.of);
         let body = post_body(&self.files, &self.attached, slug, author, text, files, quoted.is_some())?;
         let cursor = self.server.post(slug, author, &body, now_ms).map_err(|error| AttachError::Durable(DurableError::Server(error)))?;
         let (slug_of, author_of, text_of, files_of) = (slug.to_owned(), author.to_owned(), text.to_owned(), files.to_vec());
@@ -585,7 +609,13 @@ impl DurableServer {
             Some(quoted) => Op::Quote { slug: slug_of, author: author_of, quoted, text: text_of, now_ms, files: files_of },
             None => Op::PostFiles { slug: slug_of, author: author_of, text: text_of, now_ms, files: files_of },
         };
-        self.record(&op).map_err(AttachError::Durable)?;
+        let recorded = if let Some(Quoting { of, key: Some(key) }) = quoting {
+            let (slug, author, key, text) = (slug.to_owned(), author.to_owned(), key.to_owned(), text.to_owned());
+            self.record_as(&Op::ServiceReply { slug, author, key, quoted: of, text, now_ms }, &op)
+        } else {
+            self.record(&op)
+        };
+        recorded.map_err(AttachError::Durable)?;
         index_event_with_source(&self.server, &mut self.search, &mut self.previews, slug, author, cursor, Some(text));
         for file in files {
             self.attached.insert(*file, (slug.to_owned(), cursor));
@@ -1028,6 +1058,7 @@ impl DurableServer {
             self.poisoned = true;
             DurableError::Journal(e)
         })?;
+        self.service_reads.made(&self.server, op);
         self.activity.observe(
             op,
             ActivityView { server: &self.server, messages: &self.previews, parents: &self.parents, calls: &self.calls, guests: &self.guests },
@@ -1093,6 +1124,10 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         Op::ServicePost { .. } => Ok(0),
         // Handled by `service_notice::replay` (task T621).
         Op::NoticeRoom { .. } => Ok(0),
+        // Handled by `service_reads::replay` (task T622a).
+        Op::ServiceReads { .. } => Ok(0),
+        // `service_post::unwrap` has made it the `Quote` it replays as (task T622a).
+        Op::ServiceReply { .. } => Ok(0),
         // Handled by `meetings::replay` (task T370a).
         Op::Meeting(_) | Op::Guest(_) => Ok(0),
     }

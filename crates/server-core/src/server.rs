@@ -214,6 +214,11 @@ impl Server {
         service.change_member(actor, person, change, text).map_err(ServerError::Service)
     }
 
+    /// Append a line by `actor` to the room `slug`, whose words are `text`, and return its cursor (task T622a).
+    pub(crate) fn room_line(&mut self, slug: &str, actor: &str, text: &str) -> Result<u64, ServerError> {
+        Ok(self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?.room_line(actor, text))
+    }
+
     /// Give the room `slug` the name or the topic `text` (an empty topic: none), and append `line` by `actor`, which
     /// says so (task T319c). `NoSuchRoom` first. No other check and no rate limit: they are `room_details`'s.
     pub(crate) fn describe_room(

@@ -235,6 +235,7 @@ impl Connection {
                 .or_else(|| calls(s, user, request, now, media_device, guests_on))
                 .or_else(|| continuation(s, user, request, now))
                 .or_else(|| service_post(s, people, user, request, now))
+                .or_else(|| service_reads(s, user, request, now))
                 .or_else(|| new_room(s, people, user, request, now))
                 .or_else(|| members(s, people, user, request, now))
                 .or_else(|| describe(s, user, request, now))
@@ -261,7 +262,10 @@ impl Connection {
             let (id, request) = decode_request(&payload).map_err(ConnError::Request)?;
             // A service's connection answers only its allow-list (task T620e), and only a service's connection may post
             // as one (task T620f).
-            let service_post = matches!(request, Request::ServicePost { .. } | Request::ServiceNotify { .. });
+            let service_post = matches!(
+                request,
+                Request::ServicePost { .. } | Request::ServiceNotify { .. } | Request::ServiceRead { .. } | Request::ServiceReply { .. }
+            );
             let allowed =
                 if self.service { service_post || matches!(request, Request::Ping | Request::RenewCertificate { .. }) } else { !service_post };
             if !allowed {
@@ -357,6 +361,10 @@ impl Connection {
                 }
                 Some(Follow::ServicePosted(found)) => {
                     out.extend_from_slice(&encode(&crewcraft_proto::service_post::encode_posted(id, found)).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::Read(page)) => {
+                    let frame = crewcraft_proto::service_read::encode_page(id, &page).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Continued(room)) => {
                     let frame = crewcraft_proto::request::encode_continued(id, &room).map_err(ConnError::Request)?;
@@ -851,6 +859,34 @@ fn service_post(
     Some(Ok((refusal_of(code), None)))
 }
 
+/// Answer a service account's `ServiceRead` and `ServiceReply` (task T622a), as `service_post` does.
+fn service_reads(server: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+    use crate::dispatch::{E_ACTIVITY_POSITION, E_BAD_KEY, E_CONFLICT, E_NO_SUCH_MESSAGE, E_NO_SUCH_ROOM, E_NOT_ALLOWED, error_code};
+    use crate::service_post::ServicePostError;
+    use crate::service_reads::ReadError;
+    let answered = match request {
+        Request::ServiceRead { room, after } => {
+            server.service_read(room, user, *after).map(|(next, page)| (Response::Ok { cursor: next }, Some(Follow::Read(page))))
+        }
+        Request::ServiceReply { room, quoted, key, text } => server
+            .service_reply(room, user, *quoted, key, text, now_ms)
+            .map(|posted| (Response::Ok { cursor: posted.cursor }, Some(Follow::ServicePosted(posted.found)))),
+        _ => return None,
+    };
+    let code = match answered {
+        Ok(answer) => return Some(Ok(answer)),
+        Err(ReadError::NoSuchRoom) => E_NO_SUCH_ROOM,
+        Err(ReadError::NotAllowed) => E_NOT_ALLOWED,
+        Err(ReadError::PastEnd) => E_ACTIVITY_POSITION,
+        Err(ReadError::NoSuchMessage) => E_NO_SUCH_MESSAGE,
+        Err(ReadError::Post(ServicePostError::BadKey)) => E_BAD_KEY,
+        Err(ReadError::Post(ServicePostError::Conflict)) => E_CONFLICT,
+        Err(ReadError::Post(ServicePostError::Durable(DurableError::Server(error)))) => error_code(error),
+        Err(ReadError::Post(ServicePostError::Durable(error))) => return Some(Err(DurableConnError::Storage(error))),
+    };
+    Some(Ok((refusal_of(code), None)))
+}
+
 /// Answer `FindPeople` and `CreateRoom` (task T317) and `OpenDirect` (task T318) over a durable server: `None` for any
 /// other request. A storage failure is fatal.
 fn new_room(s: &mut DurableServer, people: &dyn People, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
@@ -1156,6 +1192,8 @@ enum Follow {
     Continued(String),
     /// The posted frame: whether a service's message was there already (task T620f).
     ServicePosted(bool),
+    /// The read page answering `ServiceRead` (task T622a).
+    Read(crewcraft_proto::service_read::ReadPage),
     /// The people frame answering `FindPeople` and the room frame answering `CreateRoom` (task T317).
     People(crewcraft_proto::new_room::FoundPeople),
     Room(String),

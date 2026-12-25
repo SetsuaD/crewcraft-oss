@@ -33,6 +33,10 @@
 //! - tag 49 `Quote` (T342a): `str slug | str author | u64 quoted | str text | u64 now_ms | u8 count | count × 16 file`, a
 //!   post, with its files, that quotes the message at `quoted`; the quoted words are not kept here, they are read from
 //!   that message
+//! - tag 50 `ServiceReads` (T622a): `u64 now_ms | str slug | str owner | str service | u8 on (0 or 1)`, `owner` let the
+//!   service account `service` read the room from here on, or ended that, with the line that says so
+//! - tag 51 `ServiceReply` (T622a): `str slug | str author | str key | u64 quoted | str text | u64 now_ms`, a service
+//!   account's quote reply and the key it was made for, in one record
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -108,6 +112,25 @@ pub enum Op {
         slug: String,
         author: String,
         key: String,
+        text: String,
+        now_ms: u64,
+    },
+    /// `owner` let the service account `service` read the room `slug` from here on (`on`), or ended that, and the room
+    /// got the line that says so (task T622a).
+    ServiceReads {
+        slug: String,
+        owner: String,
+        service: String,
+        on: bool,
+        now_ms: u64,
+    },
+    /// The service account `author` replied to the message at `quoted` with `text`, for its own `key` (task T622a). It
+    /// replays as the `Quote` it is, as `ServicePost` does as a `Post`.
+    ServiceReply {
+        slug: String,
+        author: String,
+        key: String,
+        quoted: u64,
         text: String,
         now_ms: u64,
     },
@@ -563,6 +586,23 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             }
             out.extend_from_slice(&now_ms.to_be_bytes());
         }
+        Op::ServiceReads { slug, owner, service, on, now_ms } => {
+            out.push(SERVICE_READS);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            for field in [slug, owner, service] {
+                encode_str(&mut out, field)?;
+            }
+            out.push(u8::from(*on));
+        }
+        Op::ServiceReply { slug, author, key, quoted, text, now_ms } => {
+            out.push(SERVICE_REPLY);
+            for field in [slug, author, key] {
+                encode_str(&mut out, field)?;
+            }
+            out.extend_from_slice(&quoted.to_be_bytes());
+            encode_str(&mut out, text)?;
+            out.extend_from_slice(&now_ms.to_be_bytes());
+        }
         Op::NoticeRoom { service, person, name } => {
             out.push(NOTICE_ROOM);
             for field in [service, person, name] {
@@ -977,6 +1017,33 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(Op::ServicePost { slug, author, key, text, now_ms })
         }
+        SERVICE_READS => {
+            let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            let slug = decode_str(bytes, &mut pos)?;
+            let owner = decode_str(bytes, &mut pos)?;
+            let service = decode_str(bytes, &mut pos)?;
+            let on = match decode_array::<1>(bytes, &mut pos)? {
+                [0] => false,
+                [1] => true,
+                [other] => return Err(CodecError::BadKind(other)),
+            };
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::ServiceReads { slug, owner, service, on, now_ms })
+        }
+        SERVICE_REPLY => {
+            let slug = decode_str(bytes, &mut pos)?;
+            let author = decode_str(bytes, &mut pos)?;
+            let key = decode_str(bytes, &mut pos)?;
+            let quoted = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            let text = decode_str(bytes, &mut pos)?;
+            let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::ServiceReply { slug, author, key, quoted, text, now_ms })
+        }
         NOTICE_ROOM => {
             let service = decode_str(bytes, &mut pos)?;
             let person = decode_str(bytes, &mut pos)?;
@@ -1063,6 +1130,9 @@ const SERVICE_POST: u8 = 47;
 const NOTICE_ROOM: u8 = 48;
 /// The tag of `Op::Quote` (task T342a).
 const QUOTE: u8 = 49;
+/// The tags of `Op::ServiceReads` and `Op::ServiceReply` (task T622a).
+const SERVICE_READS: u8 = 50;
+const SERVICE_REPLY: u8 = 51;
 
 fn encode_guest(out: &mut Vec<u8>, record: &crate::guests::GuestOp) -> Result<(), CodecError> {
     use crate::guests::GuestOp;
@@ -1495,7 +1565,17 @@ mod new_room_tests {
             now_ms: 7,
             files: vec![[1; 16], [2; 16]],
         };
-        for op in [group, direct, service_post, notice_room, quote] {
+        let service_reads =
+            Op::ServiceReads { slug: "hours".into(), owner: "ana@example.org".into(), service: "service:billing".into(), on: true, now_ms: 9 };
+        let service_reply = Op::ServiceReply {
+            slug: "hours".into(),
+            author: "service:billing".into(),
+            key: "bill-1".into(),
+            quoted: 3,
+            text: "Billed".into(),
+            now_ms: 9,
+        };
+        for op in [group, direct, service_post, notice_room, quote, service_reads, service_reply] {
             let mut bytes = encode_op(&op)?;
             assert_eq!(decode_op(&bytes)?, op);
             assert!((0..bytes.len()).all(|end| decode_op(&bytes[..end]).is_err()));
