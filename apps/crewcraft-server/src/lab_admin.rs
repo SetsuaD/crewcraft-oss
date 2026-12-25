@@ -1,5 +1,6 @@
 //! Operator commands for a lab installation, as typed operations a command line can wire later: set up a NEW state
-//! directory (`init`), open an existing one with its pinned root (`reopen`), and invite a person offline (`invite`).
+//! directory (`init`), open an existing one with its pinned root (`reopen`), and invite a person offline (`invite`) or
+//! a device of a service account (`invite_service`, task T620c).
 //!
 //! Owns: the order "persist, then show" for invitations (the one-time enrollment code is handed to a caller-provided
 //! `ProtectedDisplay` only after the account store has durably recorded the invitation's public bootstrap key; a
@@ -19,6 +20,7 @@ use crewcraft_accounts::identity::normalize_email;
 use crewcraft_enroll::EnrollmentCode;
 use crewcraft_server_core::account_store::{AccountStore, AppendLog, StoreError};
 use crewcraft_server_core::invites::Invite;
+use crewcraft_server_core::service;
 use rand_core::{OsRng, RngCore};
 
 use crate::lab_installation::{InstallationError, LabInstallation};
@@ -33,6 +35,8 @@ pub enum AdminError {
     Installation(InstallationError),
     /// The address is not an email address `normalize_email` accepts.
     BadEmail,
+    /// The name is not a service name (`service::valid_name`).
+    BadServiceName,
     /// A lifetime of zero, or longer than `MAX_INVITE_TTL_MS`.
     BadTtl,
     /// The operating system's random source failed; no code was made.
@@ -51,6 +55,7 @@ impl fmt::Display for AdminError {
         match self {
             AdminError::Installation(e) => write!(f, "lab installation: {e:?}"),
             AdminError::BadEmail => f.write_str("not an email address"),
+            AdminError::BadServiceName => f.write_str("not a service name"),
             AdminError::BadTtl => write!(f, "an invitation lasts between 1 ms and {MAX_INVITE_TTL_MS} ms"),
             AdminError::Random => f.write_str("the system random source failed"),
             AdminError::Store(e) => write!(f, "the account store refused the invitation: {e}"),
@@ -146,6 +151,32 @@ pub fn invite<L: AppendLog>(
     display: &mut dyn ProtectedDisplay,
 ) -> Result<InviteReceipt, AdminError> {
     let email = normalize_email(email).map_err(|_| AdminError::BadEmail)?;
+    issue(accounts, email, ttl_ms, now_ms, display)
+}
+
+/// Invite a device of the service account `name` (task T620c), exactly as `invite` does a person: the invitation is
+/// recorded for the service's address, so the code it shows enrolls a device of that service and nothing else. The
+/// service must exist. A service has one unused invitation at a time: a new one replaces it.
+pub fn invite_service<L: AppendLog>(
+    accounts: &mut AccountStore<L>,
+    name: &str,
+    ttl_ms: Option<u64>,
+    now_ms: u64,
+    display: &mut dyn ProtectedDisplay,
+) -> Result<InviteReceipt, AdminError> {
+    if !service::valid_name(name) {
+        return Err(AdminError::BadServiceName);
+    }
+    issue(accounts, service::address(name), ttl_ms, now_ms, display)
+}
+
+fn issue<L: AppendLog>(
+    accounts: &mut AccountStore<L>,
+    email: String,
+    ttl_ms: Option<u64>,
+    now_ms: u64,
+    display: &mut dyn ProtectedDisplay,
+) -> Result<InviteReceipt, AdminError> {
     let ttl = ttl_ms.unwrap_or(DEFAULT_INVITE_TTL_MS);
     if ttl == 0 || ttl > MAX_INVITE_TTL_MS {
         return Err(AdminError::BadTtl);
