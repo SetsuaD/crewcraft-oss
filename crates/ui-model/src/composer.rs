@@ -52,6 +52,13 @@ impl Composer {
         Ok(command)
     }
 
+    /// As `submit`, but the message quotes the one at cursor `quoted` (task T342b): `Command::Quote`, without files.
+    pub fn submit_quote(&mut self, room: &str, quoted: u64) -> Result<Command, DraftError> {
+        let text = self.checked(room)?;
+        self.drafts.remove(room);
+        Ok(Command::Quote { room: room.to_owned(), quoted, text, files: Vec::new() })
+    }
+
     fn checked(&self, room: &str) -> Result<String, DraftError> {
         let text = self.draft(room).trim();
         if text.is_empty() {

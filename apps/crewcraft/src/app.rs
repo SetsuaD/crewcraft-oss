@@ -558,6 +558,8 @@ pub fn worker_update(event: Event) -> Vec<Update> {
                 .collect(),
         }],
         Event::Saved { path } => vec![Update::Failed(format!("Saved to {}", path.display()))],
+        Event::QuotesOffered(offered) => vec![Update::QuotesOffered(offered)],
+        Event::Quotes { room, quotes } => vec![Update::Quotes { room, quotes }],
         Event::Threads { room, parents } => vec![Update::Threads { room, parents }],
         Event::Reactions { room, reactions } => vec![Update::Reactions { room, reactions }],
         Event::Pin { room, pinned } => vec![Update::Pin { room, pinned }],
