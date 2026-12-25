@@ -19,9 +19,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crewcraft_accounts::password;
 use crewcraft_server_core::account_journal::AppendError;
-use crewcraft_server_core::account_store::{AccountStore, Activation, AppendLog, FirstDevice, StoreError};
+use crewcraft_server_core::account_store::{AccountStore, Activation, AppendLog, FirstDevice, ServiceEnrollment, StoreError};
 
-use crate::{ActivationRecord, CommitFailure, Preview, Services, random_totp_secret};
+use crate::{ActivationRecord, CommitFailure, Preview, ServicePreview, ServiceRecord, Services, random_totp_secret};
 
 /// The clock, the random source and the password hasher the handler uses.
 pub trait Environment {
@@ -125,6 +125,8 @@ fn proven_before_write(error: &StoreError) -> bool {
             | StoreError::ExternalInUse
             | StoreError::ExternalMismatch
             | StoreError::ExternalPassword
+            | StoreError::NoSuchService
+            | StoreError::ServiceExists
             | StoreError::Codec(_)
             | StoreError::Append(AppendError::TooLarge)
     )
@@ -165,6 +167,23 @@ impl<L: AppendLog, E: Environment> Services for StoreServices<L, E> {
 
     fn key_registered(&self, key_id: &[u8; 32]) -> bool {
         self.store.lock().map_or(true, |store| store.device_by_key(key_id).is_some())
+    }
+
+    fn preview_service(&self, bootstrap_pub: &[u8; 32], now_ms: u64) -> Option<ServicePreview> {
+        let store = self.store.lock().ok()?;
+        store.preview_service(bootstrap_pub, now_ms).ok().map(|(name, next_device_id)| ServicePreview { name, next_device_id })
+    }
+
+    fn enroll_service(&mut self, record: &ServiceRecord, now_ms: u64) -> Result<u64, CommitFailure> {
+        let enrollment = ServiceEnrollment {
+            bootstrap_pub: record.bootstrap_pub,
+            device_name: &record.device_name,
+            certificate: &record.certificate,
+            spki_sha256: record.key_id,
+            expected_device_id: Some(record.device_id),
+        };
+        let Ok(mut store) = self.store.lock() else { return Err(CommitFailure::Ambiguous) };
+        store.enroll_service(enrollment, now_ms).map_err(|e| classify(&e))
     }
 
     fn activate(&mut self, record: &ActivationRecord, now_ms: u64) -> Result<u64, CommitFailure> {
