@@ -158,6 +158,8 @@ impl LabRuntime {
         S: FnOnce(&dyn Fn() -> bool, &Mutex<AccountStore>, &Mutex<DurableServer>, &dyn Fn() -> u64) + Send,
     {
         let Self { server, accounts, issuer, now_ms, ownership, external, media, guest_lab } = self;
+        // Device sessions renew certificates with the same key enrollment issues them with (task T242).
+        let renewals = issuer.device_issuer();
         let bootstrap = make_bootstrap(accounts.clone(), issuer)?;
         let throttle = Arc::new(Mutex::new(Throttle::new()));
         let rooms = server.rooms();
@@ -205,7 +207,7 @@ impl LabRuntime {
                 shutdown,
                 move || clock(),
                 move |der, now| {
-                    let auth = StoredDeviceAuth::bind(device_accounts.clone(), throttle.clone(), der, now)?;
+                    let auth = StoredDeviceAuth::bind(device_accounts.clone(), throttle.clone(), der, now)?.with_renewals(renewals.clone());
                     Ok(match &external {
                         Some(external) => auth.with_external(external.clone()),
                         None => auth,

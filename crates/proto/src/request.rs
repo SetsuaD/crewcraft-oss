@@ -52,6 +52,8 @@
 //!   account here, and make a group room with some of them. See `new_room` for their fields and the frames that follow.
 //! - tag 57 `OpenDirect` (task T318), announced by `FEATURE_DIRECT`: find or make the direct message with one person.
 //!   See `direct` for its field, its answer and the frame that then follows every room list.
+//! - tag 62 `RenewCertificate` (task T242), announced by `FEATURE_RENEWAL`: a new certificate for this device's key.
+//!   See `renewal` for its field and the frame that follows its answer.
 //! - tags 41 `SetRoomSetting` and 42 `ListRoomSettings` (task T346), announced by `FEATURE_ROOM_SETTINGS`: a person's
 //!   own pin, mute and hide settings for a room. See `room_settings` for their fields and the settings frame (141).
 //!   Tags 32 to 40 belong to the enrollment and sign-in openings (`bootstrap`, `signin`) and are never chat requests.
@@ -171,6 +173,8 @@ pub const FEATURE_OLDER_MESSAGES: u32 = 131_072;
 pub const FEATURE_CREATE_ROOMS: u32 = 262_144;
 /// Direct messages: `OpenDirect`, and the directs frame after every room list (task T318).
 pub const FEATURE_DIRECT: u32 = 524_288;
+/// Renewing a device certificate: `RenewCertificate` (task T242).
+pub const FEATURE_RENEWAL: u32 = 8_388_608;
 /// The first byte of a saved-message page.
 pub const SAVED_TAG: u8 = 136;
 /// Sixteen full rendered bodies, including their metadata, fit inside `frame::MAX_FRAME`.
@@ -249,6 +253,8 @@ pub const FIND_PEOPLE: u8 = 55;
 pub const CREATE_ROOM: u8 = 56;
 /// `OpenDirect` (task T318).
 pub const OPEN_DIRECT: u8 = 57;
+/// `RenewCertificate` (task T242).
+pub const RENEW_CERTIFICATE: u8 = 62;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -426,6 +432,10 @@ pub enum Request {
     /// Find or make the direct message with `person`; empty for the asking person's own notes (task T318).
     OpenDirect {
         person: String,
+    },
+    /// A new certificate for this device's key: `csr` is a DER PKCS#10 request signed with it (task T242).
+    RenewCertificate {
+        csr: Vec<u8>,
     },
     /// Continue the archive room `archive` as an active conversation (task T352).
     Continue {
@@ -673,6 +683,15 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.push(OPEN_DIRECT);
             out.extend_from_slice(&id.to_be_bytes());
             write_str(&mut out, person, 0, MAX_AUTHOR)?;
+        }
+        Request::RenewCertificate { csr } => {
+            if csr.is_empty() || csr.len() > crate::bootstrap::MAX_CSR {
+                return Err(CodecError::FieldLength);
+            }
+            out.push(RENEW_CERTIFICATE);
+            out.extend_from_slice(&id.to_be_bytes());
+            out.extend_from_slice(&(csr.len() as u16).to_be_bytes());
+            out.extend_from_slice(csr);
         }
         Request::Continue { archive } => {
             out.push(CONTINUE);
@@ -951,6 +970,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
                 | MARK_UNREAD
                 | CURRENT
                 | CALL_OFFER
+                | RENEW_CERTIFICATE
                 | CONTINUE
                 | SET_ROOM_SETTING
                 | LIST_ROOM_SETTINGS
@@ -1018,6 +1038,11 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             Request::CreateRoom { name, people }
         }
         OPEN_DIRECT => Request::OpenDirect { person: read_string(bytes, &mut pos, 0, MAX_AUTHOR)? },
+        RENEW_CERTIFICATE => {
+            let [high, low] = read_array::<2>(bytes, &mut pos)?;
+            let length = usize::from(u16::from_be_bytes([high, low]));
+            Request::RenewCertificate { csr: read_counted(bytes, &mut pos, length, crate::bootstrap::MAX_CSR)? }
+        }
         CONTINUE => Request::Continue { archive: read_string(bytes, &mut pos, 1, MAX_NAME)? },
         SET_ROOM_SETTING => {
             let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;

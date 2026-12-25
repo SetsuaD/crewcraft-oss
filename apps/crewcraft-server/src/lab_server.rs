@@ -293,4 +293,9 @@ impl<A: DeviceAuth> DeviceAuth for BeforeSignIn<A> {
     fn with_live_people<T>(&self, session: &Self::Session, now_ms: u64, action: impl FnOnce(&dyn People) -> T) -> Result<Option<T>, AuthError> {
         self.inner.with_live_people(session, now_ms, action)
     }
+
+    // The default would renew nothing (task T242).
+    fn renew(&self, session: &Self::Session, csr: &[u8], now_ms: u64) -> Result<Option<crate::device_session::Renewal>, AuthError> {
+        self.inner.renew(session, csr, now_ms)
+    }
 }
