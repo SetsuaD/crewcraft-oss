@@ -20,6 +20,12 @@
 //! (`ListRooms`, task T233) and follows exactly those, so `Event::SignedIn` lists them and each gets an unread count.
 //! A server too old to list rooms is still used: the worker then keeps the rooms it already followed.
 //!
+//! The device's certificate (task T242b): once signed in, the worker asks its `CertificateKeeper` every hour whether
+//! the certificate is due for renewal. When it is, the worker asks the server for the next one, the keeper checks and
+//! saves it, and the worker reopens its session on a new connection that presents it (the server stops accepting the
+//! earlier one from that connection on). The window sees this as a short reconnection. A refusal changes nothing,
+//! and the worker asks again a day later.
+//!
 //! Sign-in through an organization's identity provider (task T611h): `sign_in_external` runs `external_flow` on this
 //! thread. The provider's page opens in the system browser (`Event::WaitingForBrowser`); the wait for it ends when the
 //! browser comes back, on `cancel_sign_in`, at `external_flow::BROWSER_TIMEOUT`, or when the worker is dropped. The
@@ -353,6 +359,36 @@ pub trait TicketKeeper: Send {
     fn clear(&self);
 }
 
+/// Where the worker gets the device's next certificate and keeps it (task T242b). The app passes
+/// `renewal::SavedCertificate`; the other ways to start a worker renew nothing.
+pub trait CertificateKeeper: Send {
+    /// A certificate request signed with the device's key, when its certificate is due for renewal at `now_secs`
+    /// (Unix seconds). `None` when it is not due yet, or no request can be made.
+    fn request(&mut self, now_secs: i64) -> Option<Vec<u8>>;
+    /// Keep the certificate the server answered with. Returns the identity to connect with from now on, and only
+    /// after the certificate was checked and saved; `None` leaves the device as it was.
+    fn renewed(&mut self, leaf: Vec<u8>, issuer: Vec<u8>) -> Option<Arc<dyn ResolvesClientCert>>;
+}
+
+/// Renews nothing.
+struct NoRenewal;
+
+impl CertificateKeeper for NoRenewal {
+    fn request(&mut self, _: i64) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn renewed(&mut self, _: Vec<u8>, _: Vec<u8>) -> Option<Arc<dyn ResolvesClientCert>> {
+        None
+    }
+}
+
+/// How often a signed-in worker looks whether the device's certificate is due for renewal.
+const RENEWAL_CHECK: Duration = Duration::from_secs(60 * 60);
+/// How long the worker waits after asking for a certificate before it asks again. The server gives a device one a
+/// day, so sooner would only be refused.
+const RENEWAL_RETRY: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// Keeps nothing between runs.
 struct MemoryOnly;
 
@@ -661,6 +697,21 @@ impl Worker {
         browser: Browser,
         wake: impl Fn() + Send + 'static,
     ) -> io::Result<(Self, Receiver<Event>)> {
+        Self::start_renewing(endpoint, device, config, keeper, Box::new(NoRenewal), browser, wake)
+    }
+
+    /// As `start_with_browser`, renewing the device's certificate through `certificates` while signed in (task
+    /// T242b): when a certificate is due the worker asks the server for the next one, hands it to `certificates`,
+    /// and moves its session to a connection that presents it.
+    pub fn start_renewing(
+        endpoint: ServerEndpoint,
+        device: Arc<dyn ResolvesClientCert>,
+        config: WorkerConfig,
+        keeper: Box<dyn TicketKeeper>,
+        certificates: Box<dyn CertificateKeeper>,
+        browser: Browser,
+        wake: impl Fn() + Send + 'static,
+    ) -> io::Result<(Self, Receiver<Event>)> {
         let ticket = keeper.load();
         let retry = ticket.as_ref().map(|_| Retry { at: Instant::now(), wait: config.first_retry });
         let (inputs, input_queue) = mpsc::channel();
@@ -714,6 +765,8 @@ impl Worker {
             keeper,
             ticket,
             browser,
+            certificates,
+            next_renewal: Instant::now(),
         };
         let thread = thread::Builder::new().name("crewcraft-connection".into()).spawn(move || run.run(&input_queue))?;
         Ok((Self { inputs: Some(inputs), shared, thread: Some(thread) }, event_queue))
@@ -840,6 +893,9 @@ struct Run {
     /// The current session's resume ticket (task T240).
     ticket: Option<ResumeTicket>,
     browser: Browser,
+    /// The device's certificate renewal, and when the worker next looks whether one is due (task T242b).
+    certificates: Box<dyn CertificateKeeper>,
+    next_renewal: Instant,
 }
 
 /// Fresh random bytes for the external sign-in's PKCE verifier and state.
@@ -969,7 +1025,10 @@ impl Run {
                         self.emit(Event::Disconnected);
                     }
                 }
-                None if self.session.is_some() => self.poll(false),
+                None if self.session.is_some() => {
+                    self.poll(false);
+                    self.renew_certificate();
+                }
                 None => self.probe(),
             }
         }
@@ -1124,6 +1183,51 @@ impl Run {
             self.emit(Event::GuestLobby(GuestUpdate::Available(true)));
         }
         self.poll(true);
+    }
+
+    /// Get the device's next certificate when the one it has is due for renewal (task T242b), and move the session to
+    /// a connection that presents it. Nothing is asked during a call, which a reconnection would interrupt. A refusal
+    /// leaves everything as it was, and the worker asks again after `RENEWAL_RETRY`.
+    fn renew_certificate(&mut self) {
+        if Instant::now() < self.next_renewal || self.in_call.is_some() {
+            return;
+        }
+        self.next_renewal = Instant::now() + RENEWAL_CHECK;
+        let Some(session) = self.session.as_mut().filter(|session| session.renewal_offered()) else {
+            return;
+        };
+        let now_secs = i64::try_from(wall_ms() / 1000).unwrap_or(i64::MAX);
+        let Some(request) = self.certificates.request(now_secs) else {
+            return;
+        };
+        self.next_renewal = Instant::now() + RENEWAL_RETRY;
+        match session.renew_certificate(&request) {
+            Ok(Some((renewed, _))) => {
+                if let Some(identity) = self.certificates.renewed(renewed.certificate, renewed.issuer_certificate) {
+                    self.device = identity;
+                    self.reconnect();
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                let problem = problem(error);
+                if problem.ends_session() {
+                    self.fail_connection(problem, true);
+                }
+            }
+        }
+    }
+
+    /// Leave the current connection and reopen the session on a new one, which presents the device's current
+    /// certificate. The server stops accepting the earlier certificate as soon as the new one is used, so the session
+    /// must not stay on a connection that was opened with it. Without a resume ticket the session stays where it is,
+    /// and the new certificate is used from the next connection on.
+    fn reconnect(&mut self) {
+        if self.ticket.is_none() {
+            return;
+        }
+        self.end_session();
+        self.retry = Some(Retry { at: Instant::now(), wait: self.config.first_retry });
     }
 
     /// Report a connection-ending problem and, when it can help, schedule a reconnection attempt. With a resume ticket

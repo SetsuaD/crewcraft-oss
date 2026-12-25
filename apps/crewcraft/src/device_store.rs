@@ -121,7 +121,7 @@ impl From<VaultError> for StoreError {
 }
 
 /// The directory that holds the device records.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DeviceStore {
     dir: PathBuf,
     /// The key store that seals the records; `None` for a plain store.
