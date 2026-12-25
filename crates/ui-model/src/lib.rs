@@ -45,6 +45,9 @@ pub enum Command {
     /// Reply to the message at `parent` in `room`, in its thread (task T340b). `text` is trimmed and within
     /// `MAX_DRAFT_CHARS`.
     Reply { room: String, parent: u64, text: String },
+    /// Post `text` (may be empty with files) and `files` in `room`, quoting the message at `quoted` there (task T342b).
+    /// `text` is trimmed and within `MAX_DRAFT_CHARS`.
+    Quote { room: String, quoted: u64, text: String, files: Vec<[u8; 16]> },
     /// List the files in the person's rooms (task T331b).
     ListFiles,
     /// Fetch an image file's bytes to show it under its message (task T333); at most `MAX_PREVIEW_BYTES`.

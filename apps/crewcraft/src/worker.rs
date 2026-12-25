@@ -35,7 +35,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crewcraft_client_core::guest::GuestReply;
-use crewcraft_client_core::room_view::{GapNotice, GuestLobbyState, PinnedMessage, ReadState, Shown, Unloaded};
+use crewcraft_client_core::room_view::{GapNotice, GuestLobbyState, PinnedMessage, QuoteLine, ReadState, Shown, Unloaded};
 use crewcraft_proto::activity::{ActivityFilter, ActivitySnapshot};
 use crewcraft_proto::new_room::FoundPeople;
 use crewcraft_ui_model::Command;
@@ -196,6 +196,13 @@ pub enum Event {
     Continued {
         archive: String,
         room: String,
+    },
+    /// Whether the server takes quote replies, before every `SignedIn` (task T342b).
+    QuotesOffered(bool),
+    /// What each quote reply in `room` quotes, by the reply's cursor, whenever that changes (task T342b).
+    Quotes {
+        room: String,
+        quotes: Vec<(u64, QuoteLine)>,
     },
     /// Whether the server lets people make rooms, before every `SignedIn` (task T317).
     CreateRoomsOffered(bool),
@@ -420,6 +427,10 @@ pub enum Problem {
     CreateRoomsNotOffered,
     /// The server does not open direct messages (task T318).
     DirectsNotOffered,
+    /// The server does not take quote replies (task T342b).
+    QuotesNotOffered,
+    /// The message to quote was deleted meanwhile (task T342b).
+    QuotedGone,
     /// The server does not offer meetings (task T370b).
     MeetingsNotOffered,
     /// The server does not keep personal room settings (T346).
@@ -460,6 +471,8 @@ impl std::fmt::Display for Problem {
             Self::ContinueNotOffered => "This server does not offer continuing archived conversations.",
             Self::CreateRoomsNotOffered => "This server does not offer making rooms.",
             Self::DirectsNotOffered => "This server does not offer direct messages.",
+            Self::QuotesNotOffered => "This server does not offer quoting messages.",
+            Self::QuotedGone => "The message it quotes was deleted.",
             Self::MeetingsNotOffered => "This server does not offer meetings.",
             Self::RoomSettingsNotOffered => "This server does not keep pinned, muted or hidden rooms.",
             Self::ActivityNotOffered => "This server does not offer Activity.",
@@ -492,6 +505,8 @@ impl Problem {
                 | Self::ContinueNotOffered
                 | Self::CreateRoomsNotOffered
                 | Self::DirectsNotOffered
+                | Self::QuotesNotOffered
+                | Self::QuotedGone
                 | Self::MeetingsNotOffered
                 | Self::RoomSettingsNotOffered
                 | Self::ActivityNotOffered
@@ -507,6 +522,8 @@ impl Problem {
 
 /// A stale meeting version (docs/MEETINGS.md "Wire": `E_CONFLICT`).
 const E_CONFLICT: u16 = 13;
+/// The message is not a live one in the room.
+const E_NO_SUCH_MESSAGE: u16 = 5;
 /// Why a room was not made (task T317).
 const E_NO_SUCH_PERSON: u16 = 20;
 const E_BAD_NAME: u16 = 21;
@@ -687,6 +704,7 @@ impl Worker {
             recovery_epochs: BTreeMap::new(),
             files_sent: BTreeMap::new(),
             threads_sent: BTreeMap::new(),
+            quotes_sent: BTreeMap::new(),
             reactions_sent: BTreeMap::new(),
             pins_sent: BTreeMap::new(),
             room_settings_sent: BTreeMap::new(),
@@ -798,6 +816,8 @@ struct Run {
     files_sent: BTreeMap<String, Vec<(u64, Vec<crewcraft_proto::push::AttachedFile>)>>,
     /// The last threads sent, per room (task T340b).
     threads_sent: BTreeMap<String, Vec<(u64, u64)>>,
+    /// The last quotes sent, per room (task T342b).
+    quotes_sent: BTreeMap<String, Vec<(u64, QuoteLine)>>,
     /// The call this app is in, `(room, call)`, and when its next heartbeat is due (task T360a2).
     in_call: Option<(String, u64)>,
     next_heartbeat: Instant,
@@ -930,6 +950,7 @@ impl Run {
                 }
                 Some(Input::Command(Command::Attach { room, path })) => self.attach(room, path),
                 Some(Input::Command(Command::Reply { room, parent, text })) => self.reply(room, parent, text),
+                Some(Input::Command(Command::Quote { room, quoted, text, files })) => self.quote(room, quoted, text, files),
                 Some(Input::Command(Command::CallStart { room, video })) => self.call_start(room, video),
                 Some(Input::Command(Command::CallJoin { room, call })) => self.call_join(room, call),
                 Some(Input::Command(Command::CallLeave { room, call })) => self.call_leave(room, call),
@@ -1069,6 +1090,7 @@ impl Run {
         self.read_states_sent.clear();
         self.gaps_sent.clear();
         self.unloaded_sent.clear();
+        self.quotes_sent.clear();
         self.recovery_epochs.clear();
         self.saved_sent = None;
         self.saved_requested = false;
@@ -1104,6 +1126,7 @@ impl Run {
         };
         let guests_offered = session.guest_meetings_offered();
         let creates_rooms = session.creates_rooms();
+        let quotes_offered = session.quotes_offered();
         self.polls = 0;
         self.session = Some(session);
         self.me = email.to_owned();
@@ -1118,6 +1141,7 @@ impl Run {
         }
         let rooms = self.followed.iter().cloned().collect();
         self.emit(Event::CreateRoomsOffered(creates_rooms));
+        self.emit(Event::QuotesOffered(quotes_offered));
         self.publish_directs();
         self.emit(Event::SignedIn { email: self.me.clone(), rooms });
         if guests_offered {
@@ -1908,6 +1932,35 @@ impl Run {
         }
     }
 
+    /// A quote reply (task T342b): as `post`.
+    fn quote(&mut self, room: String, quoted: u64, text: String, files: Vec<[u8; 16]>) {
+        if let Err(problem) = self.follow(&room) {
+            return self.emit(Event::PostFailed { room, text, problem });
+        }
+        let Some(session) = self.session.as_mut() else {
+            return self.emit(Event::PostFailed { room, text, problem: Problem::NotSignedIn });
+        };
+        if !session.quotes_offered() {
+            return self.emit(Event::PostFailed { room, text, problem: Problem::QuotesNotOffered });
+        }
+        match session.quote(&room, quoted, &text, files) {
+            Ok(cursor) => {
+                self.emit(Event::Posted { room: room.clone(), cursor });
+                self.sync_room(&room, false);
+            }
+            Err(error) => {
+                let problem = match problem(error) {
+                    Problem::Refused(E_NO_SUCH_MESSAGE) => Problem::QuotedGone,
+                    other => other,
+                };
+                self.emit(Event::PostFailed { room, text, problem });
+                if problem.ends_session() {
+                    self.fail_connection(problem, true);
+                }
+            }
+        }
+    }
+
     /// A post with files (task T330e): as `post`.
     fn post_files(&mut self, room: String, text: String, files: Vec<[u8; 16]>) {
         if let Err(problem) = self.follow(&room) {
@@ -2313,6 +2366,14 @@ impl Run {
             if recovered || (!parents.is_empty() && self.threads_sent.get(room) != Some(&parents)) {
                 self.threads_sent.insert(room.to_owned(), parents.clone());
                 self.emit(Event::Threads { room: room.to_owned(), parents });
+            }
+        }
+        // What the room's quote replies quote, when that changes (task T342b).
+        if let Some(session) = self.session.as_mut() {
+            let quotes = session.quotes(room);
+            if recovered || self.quotes_sent.get(room).map_or(!quotes.is_empty(), |last| *last != quotes) {
+                self.quotes_sent.insert(room.to_owned(), quotes.clone());
+                self.emit(Event::Quotes { room: room.to_owned(), quotes });
             }
         }
         if is_open || recovered {
