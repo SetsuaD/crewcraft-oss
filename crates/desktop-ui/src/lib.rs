@@ -15,6 +15,7 @@ pub mod appearance;
 mod calendar;
 mod direct;
 mod guest_lobby;
+mod members;
 mod new_room;
 mod room_gone;
 pub mod text;
@@ -259,6 +260,31 @@ pub enum Update {
         room: String,
         text: String,
     },
+    /// Whether the server says and changes who is in a room (task T319b).
+    MembersOffered(bool),
+    /// Who is in `room`, whose Members pane is open (task T319b).
+    Members {
+        room: String,
+        members: crewcraft_proto::members::Members,
+    },
+    /// Who is in `room` could not be read, and why (task T319b).
+    MembersFailed {
+        room: String,
+        reason: String,
+    },
+    /// The change the person asked for in the Members pane was made (task T319b).
+    MemberChanged {
+        room: String,
+        person: String,
+        change: crewcraft_proto::members::MemberChange,
+    },
+    /// It was not made, or the app cannot tell; `reason` says which and why (task T319b).
+    MemberNotChanged {
+        room: String,
+        person: String,
+        change: crewcraft_proto::members::MemberChange,
+        reason: String,
+    },
     /// Whether the server opens direct messages, and what to show for each of the person's: by room, the other person's
     /// address (task T318).
     Directs {
@@ -387,6 +413,13 @@ impl fmt::Debug for Update {
             Self::RoomsShown { rooms } => f.debug_struct("RoomsShown").field("rooms", rooms).finish(),
             Self::RoomGone { room } => f.debug_struct("RoomGone").field("room", room).finish(),
             Self::Unsent { room, text } => f.debug_struct("Unsent").field("room", room).field("text", &text.len()).finish(),
+            Self::MembersOffered(offered) => f.debug_tuple("MembersOffered").field(offered).finish(),
+            Self::Members { room, members } => f.debug_struct("Members").field("room", room).field("people", &members.people.len()).finish(),
+            Self::MembersFailed { room, reason } => f.debug_struct("MembersFailed").field("room", room).field("reason", reason).finish(),
+            Self::MemberChanged { room, change, .. } => f.debug_struct("MemberChanged").field("room", room).field("change", change).finish(),
+            Self::MemberNotChanged { room, change, reason, .. } => {
+                f.debug_struct("MemberNotChanged").field("room", room).field("change", change).field("reason", reason).finish()
+            }
             Self::Meetings { from_ms, meetings, .. } => {
                 f.debug_struct("Meetings").field("from_ms", from_ms).field("meetings", &meetings.len()).finish()
             }
@@ -585,6 +618,7 @@ pub struct Window {
     calendar: calendar::Calendar,
     /// The New room form (T317).
     new_room: new_room::NewRoom,
+    members: members::MembersPane,
     /// The Direct message form (T318).
     direct: direct::DirectForm,
     /// What to show for each direct message instead of its name, kept across a new room list (T318).
@@ -1052,6 +1086,11 @@ impl Window {
             Update::RoomNotMade { reason } => self.room_not_made(reason),
             Update::RoomsAdded { rooms } => self.rooms_added(&rooms),
             Update::RoomsShown { rooms } => self.rooms_shown(&rooms),
+            Update::MembersOffered(offered) => self.members_offered(offered),
+            Update::Members { room, members } => self.members_listed(&room, members),
+            Update::MembersFailed { room, reason } => self.members_failed(&room, reason),
+            Update::MemberChanged { room, person, change } => self.member_changed(&room, &person, change),
+            Update::MemberNotChanged { room, person, change, reason } => self.member_not_changed(&room, &person, change, reason),
             Update::RoomGone { room } => self.room_gone(&room),
             Update::Unsent { room, text } => self.unsent(&room, &text),
             Update::Directs { offered, labels } => self.directs(offered, labels),
@@ -1153,6 +1192,7 @@ impl Window {
                 self.continued.clear();
                 self.calendar = calendar::Calendar::default();
                 self.new_room = new_room::NewRoom::default();
+                self.members = members::MembersPane::default();
                 self.direct = direct::DirectForm::default();
                 self.room_labels.clear();
                 self.in_call = None;
@@ -1547,8 +1587,11 @@ impl Window {
             self.gap_ui(ui, &room);
         });
         egui::Panel::bottom("crewcraft-composer").show(ui, |ui| self.composer_ui(ui, &room));
-        // A thread opens beside the conversation (T340b).
-        if let Some(parent) = self.open_thread.as_ref().filter(|(thread_room, _)| *thread_room == room).map(|(_, parent)| *parent) {
+        // Who is in the room shows beside the conversation, where a thread does (T319b); a thread opens beside it
+        // (T340b).
+        if self.members.shows(&room) {
+            egui::Panel::right("crewcraft-members").resizable(true).default_size(340.0).show(ui, |ui| self.members_ui(ui, &room));
+        } else if let Some(parent) = self.open_thread.as_ref().filter(|(thread_room, _)| *thread_room == room).map(|(_, parent)| *parent) {
             egui::Panel::right("crewcraft-thread").resizable(true).default_size(340.0).show(ui, |ui| self.thread_ui(ui, &room, parent));
         }
         let me = self.email.clone();
@@ -1737,6 +1780,16 @@ impl Window {
                     self.room_settings_controls(ui, &room);
                     self.gap_ui(ui, &room);
                 });
+                // On a phone who is in the room takes the conversation's place, without the composer (T319b).
+                if self.members.shows(&room) {
+                    if ui.input(|input| input.key_pressed(Key::Escape)) && !egui::Popup::is_any_open(ui.ctx()) {
+                        self.members_escape();
+                    }
+                    if self.members.shows(&room) {
+                        egui::CentralPanel::default_margins().show(ui, |ui| self.members_ui(ui, &room));
+                        return;
+                    }
+                }
                 egui::Panel::bottom("crewcraft-composer").show(ui, |ui| self.composer_ui(ui, &room));
                 // On a phone an open thread takes the conversation's place (T340b).
                 if let Some(parent) = self.open_thread.as_ref().filter(|(thread_room, _)| *thread_room == room).map(|(_, parent)| *parent) {
@@ -1950,7 +2003,8 @@ impl Window {
 
     /// Esc in the wide chat window closes the innermost thing open, and focus goes back to the control that opened it
     /// (rule 1 of the Craft accessibility standard, T407): the Activity, Saved or Files pane, else the search results,
-    /// else a message's Delete confirmation, else the thread pane. The Calendar and the attach path entry handle their
+    /// else a message's Delete confirmation, else the Members pane (a question in it first, then a person's choices),
+    /// else the thread pane. The Calendar and the attach path entry handle their
     /// own Esc, and an open drop-down list takes its own.
     fn chat_escape(&mut self, ui: &Ui) {
         if self.calendar.open || (self.attach_path.is_some() && self.attach_focused) {
@@ -1978,6 +2032,8 @@ impl Window {
         } else if let Some(cursor) = self.selected_message.filter(|_| self.confirm_delete) {
             self.confirm_delete = false;
             self.focus_to = Some(Return::Delete(cursor));
+        } else if selected.as_ref().is_some_and(|room| self.members.shows(room)) {
+            self.members_escape();
         } else if self.open_thread.as_ref().is_some_and(|(room, _)| Some(room) == selected.as_ref()) {
             self.close_thread();
         }
@@ -2358,6 +2414,7 @@ impl Window {
                     self.actions.push(Action::Room(Command::SetRoomSetting { room: room.to_owned(), setting, on: !on }));
                 }
             }
+            self.members_button(ui, room);
         });
     }
 
@@ -2735,6 +2792,8 @@ impl Window {
             }
             Some(MessageAction::OpenThread(parent, opener)) => {
                 self.cancel_opening();
+                // A thread and who is in the room share one place.
+                self.put_members_away();
                 self.open_thread = Some((room.to_owned(), parent));
                 self.thread_opener = Some(opener);
                 self.selected_message = None;
@@ -2928,6 +2987,10 @@ impl Window {
             self.announcement = None;
             self.close_calendar();
             self.put_forms_away();
+        }
+        // Who is in another room is not what the person is looking at any more.
+        if !self.members.shows(room) {
+            self.put_members_away();
         }
         if let Some(command) = self.rooms.select(room) {
             // Controls waiting for focus belong to the room that was open.

@@ -72,6 +72,10 @@ impl Window {
             self.attach_path = None;
             self.after_load = None;
         }
+        if self.members.gone(room) {
+            // They left it themselves, in the Members pane (T319b).
+            return self.announce(format!("You left {label}."));
+        }
         // Several rooms can go in one moment, after a reconnection for one: the status line says so once, for all.
         self.gone.push(label);
         self.announce(gone_text(&self.gone));
