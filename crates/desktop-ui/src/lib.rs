@@ -16,6 +16,7 @@ mod calendar;
 mod direct;
 mod guest_lobby;
 mod new_room;
+mod room_gone;
 pub mod text;
 
 pub use calendar::parse_start;
@@ -245,6 +246,19 @@ pub enum Update {
     RoomsAdded {
         rooms: Vec<String>,
     },
+    /// Rooms the person was in all along that are shown from now on (task T319a): list them.
+    RoomsShown {
+        rooms: Vec<String>,
+    },
+    /// The person is no longer in `room` (task T319a): unlist it.
+    RoomGone {
+        room: String,
+    },
+    /// A message to `room`, which the person is no longer in, was not sent (task T319a): keep `text` as its draft.
+    Unsent {
+        room: String,
+        text: String,
+    },
     /// Whether the server opens direct messages, and what to show for each of the person's: by room, the other person's
     /// address (task T318).
     Directs {
@@ -370,6 +384,9 @@ impl fmt::Debug for Update {
             Self::DirectOpened { room } => f.debug_struct("DirectOpened").field("room", room).finish(),
             Self::DirectNotOpened { reason } => f.debug_struct("DirectNotOpened").field("reason", reason).finish(),
             Self::RoomsAdded { rooms } => f.debug_struct("RoomsAdded").field("rooms", rooms).finish(),
+            Self::RoomsShown { rooms } => f.debug_struct("RoomsShown").field("rooms", rooms).finish(),
+            Self::RoomGone { room } => f.debug_struct("RoomGone").field("room", room).finish(),
+            Self::Unsent { room, text } => f.debug_struct("Unsent").field("room", room).field("text", &text.len()).finish(),
             Self::Meetings { from_ms, meetings, .. } => {
                 f.debug_struct("Meetings").field("from_ms", from_ms).field("meetings", &meetings.len()).finish()
             }
@@ -846,6 +863,8 @@ impl Window {
                 // Signed in again while the chat was showing: the worker resumed the session after a lost connection.
                 // Otherwise the chat is a new screen, and the status line says so: focus is on nothing until the person
                 // presses Tab, and no field is focused for them (on a phone that would raise the keyboard unasked).
+                // After a reconnect the room that was open stays open, when the person is still in it (T319a).
+                let reopen = (self.screen() == Screen::Chat).then(|| self.rooms.selected().map(str::to_owned)).flatten();
                 if self.screen() == Screen::Chat {
                     self.announce("Connected to the server again.".to_owned());
                 } else {
@@ -878,7 +897,13 @@ impl Window {
                     }
                 }
                 self.go(Screen::Chat);
-                if let Some(first) = self.rooms.rows().first().map(|row| row.name.clone()) {
+                // A room that was open and is not listed now is gone: `RoomGone` follows and says so, and no other room
+                // is opened in its place.
+                let first = match reopen {
+                    Some(room) => rooms.contains(&room).then_some(room),
+                    None => self.rooms.rows().first().map(|row| row.name.clone()),
+                };
+                if let Some(first) = first {
                     self.open_room(&first, false);
                 }
             }
@@ -1024,6 +1049,9 @@ impl Window {
             Update::RoomMade { room } => self.room_made(&room),
             Update::RoomNotMade { reason } => self.room_not_made(reason),
             Update::RoomsAdded { rooms } => self.rooms_added(&rooms),
+            Update::RoomsShown { rooms } => self.rooms_shown(&rooms),
+            Update::RoomGone { room } => self.room_gone(&room),
+            Update::Unsent { room, text } => self.unsent(&room, &text),
             Update::Directs { offered, labels } => self.directs(offered, labels),
             Update::DirectOpened { room } => self.direct_opened(&room),
             Update::DirectNotOpened { reason } => self.direct_not_opened(reason),

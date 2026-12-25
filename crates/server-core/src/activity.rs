@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use crewcraft_proto::activity::{ActivityFilter, ActivityItem, ActivityKind, ActivitySnapshot, MAX_ACTIVITY_HISTORY, MAX_ACTIVITY_ITEMS};
+use crewcraft_proto::members::MemberChange;
 use crewcraft_proto::request::{MAX_AUTHOR, MAX_SNIPPET};
 
 use crate::calls::Calls;
@@ -102,7 +103,7 @@ impl Activity {
                 self.edited_mentions(&view, MessageEvent { slug, actor, target: *target, parent: None, text, at_ms: *now_ms });
             }
             Op::React { .. } => self.reaction(&view, op, was_reacting),
-            Op::RemoveMember { slug, user, .. } => {
+            Op::RemoveMember { slug, user, .. } | Op::Member { slug, person: user, change: MemberChange::Remove, .. } => {
                 if let Some(person) = self.people.get_mut(user) {
                     person.items.retain(|item| &item.room != slug);
                 }
@@ -371,6 +372,7 @@ pub(crate) fn observed_op(op: &Op) -> Option<Op> {
         | Op::RemoveMember { .. }
         | Op::Delete { .. }
         | Op::CallEnd { .. }
+        | Op::Member { change: MemberChange::Remove, .. }
         | Op::MarkActivitySeen { .. } => Some(op.clone()),
         _ => None,
     }

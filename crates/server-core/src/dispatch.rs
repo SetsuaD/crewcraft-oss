@@ -51,6 +51,12 @@ pub const E_NO_SUCH_PERSON: u16 = 20;
 pub const E_BAD_NAME: u16 = 21;
 /// The person made as many rooms in the last day as one person may (`new_room::MAX_ROOMS_A_DAY`, task T317).
 pub const E_TOO_MANY_ROOMS: u16 = 22;
+/// The room's people cannot be changed that way: a direct message, someone's notes or an archive (task T319a).
+pub const E_FIXED_ROOM: u16 = 23;
+/// The room would be left without an owner who can sign in (task T319a).
+pub const E_LAST_OWNER: u16 = 24;
+/// The room has as many people as one may be filled to (`members::MAX_ROOM_MEMBERS`, task T319a).
+pub const E_ROOM_FULL: u16 = 25;
 /// Anything else (`AlreadyMember`, `LastOwner`, `BadName`).
 pub const E_OTHER: u16 = 99;
 
@@ -230,6 +236,8 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::FindPeople { .. }
         | Request::CreateRoom { .. }
         | Request::OpenDirect { .. }
+        | Request::ListMembers { .. }
+        | Request::ChangeMember { .. }
         | Request::Reply { .. } => {
             return Ok(refusal(E_NO_STORAGE));
         }

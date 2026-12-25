@@ -15,10 +15,12 @@ use std::time::{Duration, Instant};
 
 use crewcraft::bootstrap_transport::BootstrapEndpoint;
 use crewcraft::enroll_client::{FirstTotpCode, TotpSetup};
+use crewcraft::lab_client::LabSession;
 use crewcraft::lab_device::{LabDevice, LabDeviceKey};
 use crewcraft_client_core::room_view::Shown;
 use crewcraft_enroll::EnrollmentCode;
 use crewcraft_enroll::server_trust::RootFingerprint;
+use crewcraft_proto::members::{Changes, MemberChange, MemberRole};
 use crewcraft_proto::message::MAX_BODY;
 use crewcraft_proto::signin::{MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES};
 use zeroize::Zeroizing;
@@ -238,7 +240,7 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
                 Ok(open) => {
                     session = Some(open);
                     println!("Signed in.");
-                    println!("Commands: post <message>, edit <cursor> <message>, delete <cursor>, sync, quit.");
+                    println!("Commands: post <message>, edit <cursor> <message>, delete <cursor>, sync, {MEMBER_COMMANDS}, quit.");
                 }
                 Err(error) => eprintln!("Sign-in failed ({error:?}). Try a fresh code."),
             }
@@ -280,12 +282,75 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
                     }
                     Err(error) => eprintln!("Sync failed ({error:?})."),
                 }
+            } else if command == "members" {
+                match active.list_members(room) {
+                    Ok(members) => {
+                        for (person, role) in &members.people {
+                            println!("{} {}", role_word(*role), printable(person));
+                        }
+                        let more = if members.more { ", and more" } else { "" };
+                        println!("{} people{more}. {}", members.people.len(), changes_sentence(members.changes));
+                    }
+                    Err(error) => eprintln!("Members failed ({error:?})."),
+                }
+            } else if let Some(arguments) = command.strip_prefix("member ") {
+                member_command(active, room, arguments);
             } else {
-                println!("Commands: post <message>, edit <cursor> <message>, delete <cursor>, sync, signin, quit.");
+                println!("Commands: post <message>, edit <cursor> <message>, delete <cursor>, sync, {MEMBER_COMMANDS}, signin, quit.");
             }
         } else {
             println!("Type signin to connect.");
         }
+    }
+}
+
+const MEMBER_COMMANDS: &str = "members, member add|remove|member|admin|owner <email>";
+
+fn role_word(role: MemberRole) -> &'static str {
+    match role {
+        MemberRole::Guest => "guest",
+        MemberRole::Member => "member",
+        MemberRole::Admin => "admin",
+        MemberRole::Owner => "owner",
+    }
+}
+
+fn changes_sentence(changes: Changes) -> &'static str {
+    match changes {
+        Changes::Any => "Admins and owners can add, remove and change people.",
+        Changes::RemovalOnly => "Nobody can be added here; people can leave or be removed.",
+        Changes::Fixed => "Who is in this conversation cannot be changed.",
+    }
+}
+
+/// `member <change> <email>`: add or remove someone (one's own address: leave), or give them another role. The role
+/// the person has now is read first, because the server refuses a role change made against an old list.
+fn member_command(active: &mut LabSession, room: &str, arguments: &str) {
+    let change = arguments.split_once(' ').and_then(|(word, person)| {
+        let change = match word {
+            "add" => MemberChange::Add,
+            "remove" => MemberChange::Remove,
+            "member" => MemberChange::MakeMember,
+            "admin" => MemberChange::MakeAdmin,
+            "owner" => MemberChange::MakeOwner,
+            _ => return None,
+        };
+        Some((change, person.trim()))
+    });
+    let Some((change, person)) = change else {
+        eprintln!("Use member add|remove|member|admin|owner <email>.");
+        return;
+    };
+    let seen = match active.list_members(room) {
+        Ok(members) => members.people.iter().find(|(member, _)| member == person).map_or(MemberRole::Member, |(_, role)| *role),
+        Err(error) => {
+            eprintln!("Members failed ({error:?}).");
+            return;
+        }
+    };
+    match active.change_member(room, person, change, seen) {
+        Ok(cursor) => println!("Done at {cursor}."),
+        Err(error) => eprintln!("Member change failed ({error:?})."),
     }
 }
 

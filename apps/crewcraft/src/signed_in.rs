@@ -16,6 +16,7 @@ use crewcraft_client_core::notify::Settings;
 use crewcraft_client_core::room_view::{GuestLobbyState, Shown, Unloaded};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
 use crewcraft_proto::handshake::Hello;
+use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::MAX_NAME;
 use crewcraft_proto::new_room::{FoundPeople, MAX_ROOM_NAME, MAX_ROOM_PEOPLE};
 use crewcraft_proto::push::AttachedFile;
@@ -167,7 +168,8 @@ pub(crate) fn sign_in(stream: Transport, credentials: &SignIn<'_>, client: &str)
             | crewcraft_proto::request::FEATURE_GUEST_MEETINGS
             | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
             | crewcraft_proto::request::FEATURE_CREATE_ROOMS
-            | crewcraft_proto::request::FEATURE_DIRECT,
+            | crewcraft_proto::request::FEATURE_DIRECT
+            | crewcraft_proto::request::FEATURE_MEMBERS,
         client: client.into(),
     };
     let settings = Settings::new(credentials.email);
@@ -201,7 +203,8 @@ pub(crate) fn resume(stream: Transport, ticket: &ResumeTicket, client: &str) -> 
             | crewcraft_proto::request::FEATURE_GUEST_MEETINGS
             | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
             | crewcraft_proto::request::FEATURE_CREATE_ROOMS
-            | crewcraft_proto::request::FEATURE_DIRECT,
+            | crewcraft_proto::request::FEATURE_DIRECT
+            | crewcraft_proto::request::FEATURE_MEMBERS,
         client: client.into(),
     };
     let settings = Settings::new(ticket.email());
@@ -250,7 +253,8 @@ pub(crate) fn finish_external(
             | crewcraft_proto::request::FEATURE_GUEST_MEETINGS
             | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
             | crewcraft_proto::request::FEATURE_CREATE_ROOMS
-            | crewcraft_proto::request::FEATURE_DIRECT,
+            | crewcraft_proto::request::FEATURE_DIRECT
+            | crewcraft_proto::request::FEATURE_MEMBERS,
         client: client.into(),
     };
     let settings = Settings::new(email);
@@ -593,12 +597,14 @@ impl SignedInSession {
     }
 
     /// The room's open call and its call history lines by cursor, as the server pushed them (task T360a2).
-    /// Meeting lines (task T370b2) are among the history lines, in cursor order.
+    /// Meeting lines (task T370b2) and the lines for changes to who is in the room (task T319a) are among the history
+    /// lines, in cursor order.
     pub fn calls(&mut self, room: &str) -> (Option<crewcraft_client_core::room_view::OpenCall>, Vec<(u64, String)>) {
         let meetings = self.chat.meeting_lines(room);
         let Some(view) = self.chat.view(room) else { return (None, Vec::new()) };
         let mut lines: Vec<(u64, String)> = view.call_lines().iter().map(|(cursor, line)| (*cursor, line.text.clone())).collect();
         lines.extend(meetings);
+        lines.extend(view.room_lines().iter().map(|(cursor, text)| (*cursor, text.clone())));
         lines.sort_by_key(|(cursor, _)| *cursor);
         (view.call().cloned(), lines)
     }
@@ -728,6 +734,33 @@ impl SignedInSession {
             return Err(LabError::Usage);
         }
         self.chat.open_direct(person, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server lists and changes who is in a room (task T319a).
+    pub fn manages_members(&self) -> bool {
+        self.chat.manages_members()
+    }
+
+    /// The people in `room` and their roles (task T319a).
+    pub fn list_members(&mut self, room: &str) -> Result<Members, LabError> {
+        if !valid_room(room) {
+            return Err(LabError::Usage);
+        }
+        self.chat.list_members(room, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Make one `change` to `person` in `room`, who had the role `seen` when last listed (task T319a): add them, remove
+    /// them (one's own address: leave), or give them another role. Returns the cursor of the line the change wrote.
+    pub fn change_member(&mut self, room: &str, person: &str, change: MemberChange, seen: MemberRole) -> Result<u64, LabError> {
+        if !valid_room(room) || person.is_empty() || person.len() > crewcraft_proto::request::MAX_AUTHOR {
+            return Err(LabError::Usage);
+        }
+        self.chat.change_member(room, person, change, seen, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Stop following `room`, which the person is no longer in, and drop what was kept of it (task T319a).
+    pub fn forget_room(&mut self, room: &str) {
+        self.chat.forget_room(room);
     }
 
     /// The lines in `room` that link back to the archives it continues, by cursor: `(cursor, archive, text)`, as the

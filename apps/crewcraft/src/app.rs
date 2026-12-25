@@ -36,7 +36,7 @@ use crate::lab_client::LabError;
 use crate::server_endpoint::ServerEndpoint;
 use crate::signed_in::{Credentials, valid_email};
 use crate::ticket_file::TicketFile;
-use crate::worker::{Browser, Event, Worker, WorkerConfig};
+use crate::worker::{Browser, Event, Problem, Worker, WorkerConfig};
 
 /// The one saved server profile of the first beta. Several servers come later.
 pub const PROFILE: &str = "default";
@@ -490,7 +490,7 @@ impl Controller {
                         }
                         // The one sentence made here that names a room.
                         updates.extend(worker_update(match event {
-                            Event::PostFailed { room, text, problem } => {
+                            Event::PostFailed { room, text, problem } if problem != Problem::NotInRoom => {
                                 Event::PostFailed { room: self.labels.get(&room).cloned().unwrap_or(room), text, problem }
                             }
                             event => event,
@@ -570,6 +570,8 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::RoomMade { room } => vec![Update::RoomMade { room }],
         Event::RoomNotMade { reason } => vec![Update::RoomNotMade { reason }],
         Event::RoomsAdded { rooms } => vec![Update::RoomsAdded { rooms }],
+        Event::RoomsShown { rooms } => vec![Update::RoomsShown { rooms }],
+        Event::RoomGone { room } => vec![Update::RoomGone { room }],
         Event::Directs { offered, labels } => vec![Update::Directs { offered, labels }],
         Event::DirectOpened { room } => vec![Update::DirectOpened { room }],
         Event::DirectNotOpened { reason } => vec![Update::DirectNotOpened { reason }],
@@ -606,6 +608,8 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::Unread { room, count } => vec![Update::Unread { room, unread: count }],
         Event::ReadState { room, state } => vec![Update::ReadState { room, unread: state.unread }],
         Event::MarkedUnread { room } => vec![Update::MarkedUnread { room }],
+        // The window already said the room is gone; what was typed goes back where it was typed.
+        Event::PostFailed { room, text, problem: Problem::NotInRoom } => vec![Update::Unsent { room, text }],
         Event::PostFailed { room, problem, .. } => vec![Update::Failed(format!("A message to {room} was not sent: {problem}"))],
         Event::Failed(problem) => vec![Update::Failed(problem.to_string())],
         Event::Disconnected => vec![Update::SignedOut, Update::Failed("The connection was lost. Sign in again with a new code.".to_owned())],

@@ -14,6 +14,7 @@ use crewcraft_proto::frame::{self, ReceivedFrame};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
 use crewcraft_proto::handshake::Hello;
 use crewcraft_proto::meeting::{Meeting, MeetingPage};
+use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::{CodecError, MAX_NAME};
 use crewcraft_proto::new_room::FoundPeople;
 use crewcraft_proto::request::{
@@ -687,6 +688,54 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         let room = self.room_made(Request::OpenDirect { person: person.to_owned() }, deadline)?;
         self.direct_people.insert(room.clone(), person.to_owned());
         Ok(room)
+    }
+
+    /// Whether the server agreed to listing and changing who is in a room (`request::FEATURE_MEMBERS`, task T319a).
+    pub fn manages_members(&self) -> bool {
+        self.features() & crewcraft_proto::request::FEATURE_MEMBERS != 0
+    }
+
+    /// The people in `room` and their roles (task T319a): `ListMembers`, then the members frame. `Unsupported`, with
+    /// nothing sent, without the feature. An answer that counts other people than it lists is `UnexpectedResponse` and
+    /// closes the session.
+    pub fn list_members(&mut self, room: &str, deadline: Instant) -> Result<Members, ChatError> {
+        if !self.manages_members() {
+            return Err(ChatError::Unsupported);
+        }
+        let (id, count) = match self.exchange(Request::ListMembers { room: room.to_owned() }, 0, 0, deadline)? {
+            (id, Response::Ok { cursor }) => (id, cursor),
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Members { id: answered, members } = event
+                    && answered == id
+                {
+                    if u64::try_from(members.people.len()).ok() != Some(count) {
+                        self.closed = true;
+                        return Err(ChatError::UnexpectedResponse);
+                    }
+                    return Ok(members);
+                }
+            }
+        }
+    }
+
+    /// Make one `change` to `person` in `room`, who had the role `seen` when the asker last looked (task T319a), and
+    /// return the cursor of the line it wrote there, or the room's head when there was nothing to change. `Unsupported`,
+    /// with nothing sent, without the feature.
+    pub fn change_member(&mut self, room: &str, person: &str, change: MemberChange, seen: MemberRole, deadline: Instant) -> Result<u64, ChatError> {
+        if !self.manages_members() {
+            return Err(ChatError::Unsupported);
+        }
+        self.request(Request::ChangeMember { room: room.to_owned(), person: person.to_owned(), change, seen }, 0, 0, deadline)
+    }
+
+    /// Stop following `room` and drop what this session keeps of it: the person is no longer in it (task T319a).
+    pub fn forget_room(&mut self, room: &str) {
+        self.session.client_mut().inbox_mut().unfollow(room);
+        self.meeting_lines.remove(room);
+        self.direct_people.remove(room);
     }
 
     /// Send `request` and return the room of the room frame that answers it.
