@@ -135,6 +135,11 @@ impl Inbox {
             self.views.get_mut(&room)?.thread(cursor, parent);
             return Some((Apply::Duplicate, Notify::None));
         }
+        // And what a quote reply quotes (task T342a).
+        if let Push::Quoted { room, cursor, quote } = push {
+            self.views.get_mut(&room)?.quote(cursor, quote);
+            return Some((Apply::Duplicate, Notify::None));
+        }
         // A reaction is an event of its own (task T341a): it advances the cursor, and is kept once it is applied.
         if let Push::Reacted { room, cursor, target, author, reaction, on } = push {
             let view = self.views.get_mut(&room)?;
@@ -158,7 +163,12 @@ impl Inbox {
             }
             Push::Deleted { room, cursor, target } => (room.as_str(), *cursor, Change::Deleted { target: *target }, false, None, None),
             Push::Other { room, cursor } => (room.as_str(), *cursor, Change::Other, false, None, None),
-            Push::Attached { .. } | Push::Threaded { .. } | Push::Reacted { .. } | Push::Archived { .. } | Push::Sent { .. } => return None,
+            Push::Attached { .. }
+            | Push::Threaded { .. }
+            | Push::Quoted { .. }
+            | Push::Reacted { .. }
+            | Push::Archived { .. }
+            | Push::Sent { .. } => return None,
             Push::CallLine { .. }
             | Push::CallState { .. }
             | Push::CallKeys { .. }

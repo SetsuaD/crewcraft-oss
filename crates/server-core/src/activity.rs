@@ -88,7 +88,9 @@ impl Activity {
     /// pre-mutation edge state, since an accepted repeated on=true operation is not new personal activity.
     pub(crate) fn observe(&mut self, op: &Op, view: ActivityView<'_>, was_reacting: bool) {
         match op {
-            Op::Post { slug, author, text, now_ms } | Op::PostFiles { slug, author, text, now_ms, .. } => {
+            Op::Post { slug, author, text, now_ms }
+            | Op::PostFiles { slug, author, text, now_ms, .. }
+            | Op::Quote { slug, author, text, now_ms, .. } => {
                 if let Ok(room) = view.server.room(slug) {
                     self.message(&view, MessageEvent { slug, actor: author, target: room.head(), parent: None, text, at_ms: *now_ms });
                 }
@@ -356,7 +358,7 @@ pub(crate) fn was_reacting(server: &Server, op: &Op) -> bool {
 
 pub(crate) fn message_source(op: &Op) -> Option<&str> {
     match op {
-        Op::Post { text, .. } | Op::PostFiles { text, .. } | Op::Reply { text, .. } | Op::Edit { text, .. } => Some(text),
+        Op::Post { text, .. } | Op::PostFiles { text, .. } | Op::Reply { text, .. } | Op::Quote { text, .. } | Op::Edit { text, .. } => Some(text),
         _ => None,
     }
 }
@@ -366,6 +368,7 @@ pub(crate) fn observed_op(op: &Op) -> Option<Op> {
         Op::Post { .. }
         | Op::PostFiles { .. }
         | Op::Reply { .. }
+        | Op::Quote { .. }
         | Op::Edit { .. }
         | Op::React { .. }
         | Op::RemoveMember { .. }

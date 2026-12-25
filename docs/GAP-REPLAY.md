@@ -25,6 +25,9 @@ the newest **50 live current messages**, filtering deletions before applying the
 bodies and associated metadata at one room head. It builds the complete bounded reply before returning success and
 releases the mutex before network writes. It keeps no snapshot cache, generation counter or new journal record.
 
+A client that agreed to `FEATURE_QUOTES` (T342a) also gets, after a quote reply's other records, one record with what
+the quoted message says at that moment; other clients are not sent it.
+
 The acknowledgement is `Ok { cursor: captured_head }`, followed by one or more CurrentPage frames with the same
 request ID, room, head, archive flag and `older` flag. `older` means live current messages exist outside this
 window; it does not mean those messages were deleted or irretrievably lost. Page indexes start at zero and advance
