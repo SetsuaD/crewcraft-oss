@@ -1,0 +1,27 @@
+{
+  "id": "T354-more-rooms",
+  "title": "The app follows every room its person is in, and asks once which of them changed",
+  "crate": "crewcraft-server",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/server_install.rs",
+    "apps/crewcraft-server/tests/t354_more_rooms.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/request.rs",
+    "crates/proto/src/room_stamps.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/tests/t354_room_stamps.rs"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t354_more_rooms.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t354_more_rooms",
+  "depends_on": ["T233-list-rooms", "T346-room-settings"],
+  "spec": "The app followed only the first 64 rooms the server listed and left the rest out without a word, because it asked for every followed room in every poll. A server after an import can list hundreds of rooms for one person. Now one request tells the app which rooms changed, and it follows every room the server lists. Protocol: FEATURE_ROOM_STAMPS (4194304) announces request RoomStamps (tag 61, no fields), answered Ok { cursor: n } and one stamps frame (tag 151): u16 n, then n rows of str room, u64 head, u64 stamp, strictly ordered by room, the same rooms ListRooms lists (at most MAX_ROOMS). head is the room's event head. stamp is the server's own number for the asking person: it changes when what follows a Sync of that room for them changes while the head stays the same (their read position, their settings for the room, guests waiting in its lobby, its open call with who is in it and its keys). A client only compares a row with the one it saw before. A connection that did not agree to the feature is refused E_NOT_ALLOWED; a frame with rows out of order, a repeated room, more than MAX_ROOMS rows, an empty or over-long room, or bytes after its last row is refused by the codec. App: on a server with the feature the worker follows every listed room (MAX_ROOMS) instead of MAX_FOLLOWED (64), asks for the stamps once at the start of each poll, and syncs a followed room only when its row differs from the one seen just before the room was last synced to its end without a failure; the open room and the room of the call the app is in are synced in every poll, a room with no row is synced, and the forced poll at sign-in syncs every room. The row recorded is the one read before the sync, so a change between the two costs one more sync and is never missed; a sync that fails or stops at a history gap records nothing. A failed stamps request is reported and that poll syncs every room. With a server that does not announce the feature nothing changes: 64 rooms, each synced in every poll. The messages that say the app is in as many rooms as it can show name the limit in use.",
+  "status": "done",
+  "context": ["docs/REQUIREMENTS.md", "docs/SPEC.md"]
+}

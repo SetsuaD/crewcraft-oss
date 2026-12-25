@@ -51,7 +51,9 @@ use crate::loopback::LoopbackError;
 use crate::server_endpoint::ServerEndpoint;
 use crate::signed_in::{Credentials, MeetingSave, ResumeTicket, SignedInSession, valid_room};
 
-/// The most rooms one worker follows (and polls).
+/// The most rooms one worker follows on a server that cannot say which rooms changed (task T354): each of them is
+/// asked for in every poll. On a server that can, the worker follows every room the server lists
+/// (`crewcraft_proto::request::MAX_ROOMS`).
 pub const MAX_FOLLOWED: usize = 64;
 /// The server is asked which rooms the person is in once in this many polls: every ten seconds (task T317).
 const LIST_EVERY: u32 = 5;
@@ -373,7 +375,7 @@ pub enum Problem {
     NotSignedIn,
     /// The room name is empty, too long, or contains spaces or control characters.
     InvalidRoom,
-    /// The worker already follows `MAX_FOLLOWED` rooms.
+    /// The worker already follows as many rooms as it can (`Worker::room_limit`).
     TooManyRooms,
     /// The request could not be encoded, for example a message too long for the protocol.
     InvalidRequest,
@@ -678,6 +680,7 @@ impl Worker {
             me: String::new(),
             open: None,
             followed: BTreeSet::new(),
+            synced: BTreeMap::new(),
             shown: BTreeMap::new(),
             seen: BTreeMap::new(),
             unread: BTreeMap::new(),
@@ -783,6 +786,9 @@ struct Run {
     me: String,
     open: Option<String>,
     followed: BTreeSet<String>,
+    /// What the server's stamps said of each room just before it was last read to its end without a failure (task
+    /// T354): while they say the same, reading the room again would bring nothing new.
+    synced: BTreeMap<String, (u64, u64)>,
     /// The open room's last snapshot sent, per room.
     shown: BTreeMap<String, Vec<Shown>>,
     /// The highest message cursor shown while each room was open.
@@ -987,6 +993,7 @@ impl Run {
     fn end_session(&mut self) {
         let had_session = self.session.is_some();
         self.session = None;
+        self.synced.clear();
         self.guest_lobbies_seen.clear();
         self.open_guest_lobby = None;
         self.activity_filter = None;
@@ -1194,14 +1201,22 @@ impl Run {
         }
     }
 
-    /// Follow exactly the rooms the server listed for the person (valid names, at most `MAX_FOLLOWED`), and forget
+    /// The most rooms this worker follows: every room the server lists when one request tells it which of them
+    /// changed, `MAX_FOLLOWED` when each has to be asked for in every poll (task T354).
+    fn room_limit(&self) -> usize {
+        if self.session.as_ref().is_some_and(SignedInSession::room_stamps_offered) { crewcraft_proto::request::MAX_ROOMS } else { MAX_FOLLOWED }
+    }
+
+    /// Follow exactly the rooms the server listed for the person (valid names, at most `room_limit`), and forget
     /// what was kept for any other room.
     fn adopt(&mut self, rooms: Vec<String>) {
-        self.followed = rooms.into_iter().filter(|room| valid_room(room)).take(MAX_FOLLOWED).collect();
+        let limit = self.room_limit();
+        self.followed = rooms.into_iter().filter(|room| valid_room(room)).take(limit).collect();
         if self.open.as_ref().is_some_and(|open| !self.followed.contains(open)) {
             self.open = None;
         }
         let followed = &self.followed;
+        self.synced.clear();
         self.shown.retain(|room, _| followed.contains(room));
         self.seen.retain(|room, _| followed.contains(room));
         self.unread.retain(|room, _| followed.contains(room));
@@ -1217,7 +1232,7 @@ impl Run {
             return Err(Problem::InvalidRoom);
         }
         if !self.followed.contains(room) {
-            if self.followed.len() >= MAX_FOLLOWED {
+            if self.followed.len() >= self.room_limit() {
                 return Err(Problem::TooManyRooms);
             }
             self.followed.insert(room.to_owned());
@@ -1583,11 +1598,12 @@ impl Run {
 
     /// Make a group room (task T317), which is followed; the window opens it. One the app could not follow is not made.
     fn create_room(&mut self, name: &str, people: &[String]) {
+        let limit = self.room_limit();
         let reason = match self.session.as_mut() {
             None => "The app is not connected to the server right now, so no room was made. Try again once it is.".to_owned(),
             Some(session) if !session.creates_rooms() => Problem::CreateRoomsNotOffered.to_string(),
-            Some(_) if self.followed.len() >= MAX_FOLLOWED => {
-                format!("You are in {MAX_FOLLOWED} rooms, the most this app can show, so no room was made.")
+            Some(_) if self.followed.len() >= limit => {
+                format!("You are in {limit} rooms, the most this app can show, so no room was made.")
             }
             Some(session) => match session.create_room(name, people) {
                 Ok(room) => match self.follow(&room) {
@@ -1632,12 +1648,13 @@ impl Run {
     /// window opens it. A new one the app could not follow is not made.
     fn open_direct(&mut self, person: &str) {
         let followed = |session: &SignedInSession| session.direct_people().iter().any(|(room, of)| of == person && self.followed.contains(room));
-        let full = self.followed.len() >= MAX_FOLLOWED && !self.session.as_ref().is_some_and(followed);
+        let limit = self.room_limit();
+        let full = self.followed.len() >= limit && !self.session.as_ref().is_some_and(followed);
         let reason = match self.session.as_mut() {
             None => "The app is not connected to the server right now. Try again once it is.".to_owned(),
             Some(session) if !session.opens_directs() => Problem::DirectsNotOffered.to_string(),
             Some(_) if full => {
-                format!("You are in {MAX_FOLLOWED} rooms, the most this app can show, so this one was not opened.")
+                format!("You are in {limit} rooms, the most this app can show, so this one was not opened.")
             }
             Some(session) => match session.open_direct(person) {
                 Ok(room) => match self.follow(&room) {
@@ -2147,16 +2164,49 @@ impl Run {
             }
             return;
         }
+        // One request says which rooms changed (task T354). A server that cannot say, or a failed request, leaves
+        // every room to be read, as before.
+        let stamps = self.room_stamps();
         let mut rooms: Vec<String> = self.open.iter().cloned().collect();
         rooms.extend(self.followed.iter().filter(|room| Some(*room) != self.open.as_ref()).cloned());
         for room in rooms {
             if self.session.is_none() || self.gone || self.shared.stopped() {
                 return;
             }
-            self.sync_room(&room, force);
+            let stamp = stamps.as_ref().and_then(|stamps| stamps.get(&room).copied());
+            if !force && self.nothing_new(&room, stamp) {
+                continue;
+            }
+            // The stamp was read before the room: a change between the two shows as a difference at the next poll
+            // and costs one more read, never a missed change.
+            let read = self.sync_to_end(&room, force);
+            match stamp.filter(|_| read) {
+                Some(stamp) => self.synced.insert(room, stamp),
+                None => self.synced.remove(&room),
+            };
         }
         self.poll_open_guest_lobby();
         self.next_poll = Instant::now() + self.config.poll_interval;
+    }
+
+    /// The server's stamp for each of the person's rooms: its head and their change stamp (task T354). `None` from a
+    /// server that cannot say, and after a failed request, which is reported.
+    fn room_stamps(&mut self) -> Option<BTreeMap<String, (u64, u64)>> {
+        match self.session.as_mut()?.room_stamps() {
+            Ok(rows) => Some(rows?.into_iter().map(|row| (row.room, (row.head, row.stamp))).collect()),
+            Err(error) => {
+                self.request_failed(error);
+                None
+            }
+        }
+    }
+
+    /// Whether reading `room` again would bring nothing new: the server's stamp for it is the one it had when the
+    /// room was last read to its end. The open room and the room of the call this app is in are always read: the
+    /// person is looking at the first, and the second exchanges the call's keys.
+    fn nothing_new(&self, room: &str, stamp: Option<(u64, u64)>) -> bool {
+        let watched = self.open.as_deref() == Some(room) || self.in_call.as_ref().is_some_and(|(in_room, _)| in_room == room);
+        !watched && stamp.is_some() && self.synced.get(room).copied() == stamp
     }
 
     fn poll_open_guest_lobby(&mut self) {
@@ -2179,8 +2229,14 @@ impl Run {
     /// Sync one room. The open room's snapshot is sent when it changed (or always with `force`); every followed
     /// room's unread count is sent when it changed.
     fn sync_room(&mut self, room: &str, force: bool) {
+        self.sync_to_end(room, force);
+    }
+
+    /// As `sync_room`; whether the room was read to its end without a failure, so that nothing is left to ask for
+    /// until the server says it changed (task T354).
+    fn sync_to_end(&mut self, room: &str, force: bool) -> bool {
         let Some(session) = self.session.as_mut() else {
-            return;
+            return false;
         };
         let result = session.sync(room);
         let epoch = session.recovery_epoch(room);
@@ -2223,7 +2279,7 @@ impl Run {
                 }
                 self.publish_read_state(room, force);
                 self.emit(Event::Failed(Problem::HistoryGap));
-                return;
+                return false;
             }
             Err(error) => {
                 // A room the server refuses (for example one the person is not in) is not polled again.
@@ -2234,7 +2290,7 @@ impl Run {
                         self.open = None;
                     }
                 }
-                return;
+                return false;
             }
         };
         self.publish_guest_waiting(room);
@@ -2329,13 +2385,13 @@ impl Run {
         let authoritative = self.publish_read_state(room, force || recovered);
         if let Some(error) = failure {
             self.request_failed(error);
-            return;
+            return false;
         }
         if recovered && self.saved_requested {
             self.refresh_saved(true);
         }
         if authoritative {
-            return;
+            return true;
         }
         let seen = self.seen.get(room).copied().unwrap_or(0);
         let count = if is_open {
@@ -2351,6 +2407,7 @@ impl Run {
             self.unread.insert(room.to_owned(), count);
             self.emit(Event::Unread { room: room.to_owned(), count });
         }
+        true
     }
 }
 

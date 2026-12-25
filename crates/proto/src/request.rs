@@ -55,6 +55,9 @@
 //! - tags 41 `SetRoomSetting` and 42 `ListRoomSettings` (task T346), announced by `FEATURE_ROOM_SETTINGS`: a person's
 //!   own pin, mute and hide settings for a room. See `room_settings` for their fields and the settings frame (141).
 //!   Tags 32 to 40 belong to the enrollment and sign-in openings (`bootstrap`, `signin`) and are never chat requests.
+//! - tag 61 `RoomStamps` (task T354), announced by `FEATURE_ROOM_STAMPS`: no fields. For every room `ListRooms`
+//!   lists, whether a `Sync` of it would bring anything new. See `room_stamps` for its answer and the stamps frame
+//!   (151).
 //! - tags 48 and 49 (T347), announced by `FEATURE_ACTIVITY`: `ListActivity` carries `u8 filter`; `Ok.cursor` is the
 //!   person's activity head, followed by one `activity::ActivitySnapshot`. `MarkActivitySeen` carries `u64 through`;
 //!   `Ok.cursor` is the resulting seen position.
@@ -171,6 +174,9 @@ pub const FEATURE_OLDER_MESSAGES: u32 = 131_072;
 pub const FEATURE_CREATE_ROOMS: u32 = 262_144;
 /// Direct messages: `OpenDirect`, and the directs frame after every room list (task T318).
 pub const FEATURE_DIRECT: u32 = 524_288;
+/// One request that says which rooms changed: `RoomStamps` and its stamps frame (task T354). 1_048_576 and 2_097_152 are
+/// taken by room membership and naming.
+pub const FEATURE_ROOM_STAMPS: u32 = 4_194_304;
 /// The first byte of a saved-message page.
 pub const SAVED_TAG: u8 = 136;
 /// Sixteen full rendered bodies, including their metadata, fit inside `frame::MAX_FRAME`.
@@ -232,6 +238,8 @@ const CONTINUE: u8 = 43;
 pub const SET_ROOM_SETTING: u8 = 41;
 /// `ListRoomSettings` (task T346).
 pub const LIST_ROOM_SETTINGS: u8 = 42;
+/// `RoomStamps` (task T354).
+pub const ROOM_STAMPS: u8 = 61;
 const MEETING_SAVE: u8 = 44;
 const MEETING_CANCEL: u8 = 45;
 const MEETING_LIST: u8 = 46;
@@ -302,6 +310,8 @@ pub enum Request {
     },
     /// The asking person's settings for every room `ListRooms` lists (task T346).
     ListRoomSettings,
+    /// For every room `ListRooms` lists, its head and the asking person's change stamp (task T354).
+    RoomStamps,
     Ping,
     ListRooms,
     /// Messages the signed-in person can read, by the words they begin with (task T320b).
@@ -690,6 +700,10 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.push(LIST_ROOM_SETTINGS);
             out.extend_from_slice(&id.to_be_bytes());
         }
+        Request::RoomStamps => {
+            out.push(ROOM_STAMPS);
+            out.extend_from_slice(&id.to_be_bytes());
+        }
         Request::Ping => {
             out.push(6);
             out.extend_from_slice(&id.to_be_bytes());
@@ -954,6 +968,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
                 | CONTINUE
                 | SET_ROOM_SETTING
                 | LIST_ROOM_SETTINGS
+                | ROOM_STAMPS
                 | LIST_ACTIVITY
                 | MARK_ACTIVITY_SEEN
         )
@@ -1031,6 +1046,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             Request::SetRoomSetting { room, setting, on }
         }
         LIST_ROOM_SETTINGS => Request::ListRoomSettings,
+        ROOM_STAMPS => Request::RoomStamps,
         6 => Request::Ping,
         LIST_ROOMS => Request::ListRooms,
         SEARCH => Request::Search { query: read_string(bytes, &mut pos, 1, MAX_QUERY)? },
