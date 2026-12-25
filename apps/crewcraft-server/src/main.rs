@@ -82,6 +82,11 @@ crewcraft-server service-join <data-directory> <service-name> <room> <owner>
 crewcraft-server service-leave <data-directory> <service-name> <room> <owner>
     Put a service in a room as a member, or take it out, in the name of one of the room's owners, as add-member
     does. Only these commands put a service in a room. A direct message is refused.
+crewcraft-server service-read <data-directory> <service-name> <room> <owner> on|off
+    Let a service that is in a room read what is written there from now on, or end that, in the name of one of the
+    room's owners. The room gets a line that says so. Without it a service can only post.
+crewcraft-server service-rooms <data-directory> <service-name>
+    List the rooms a service is in: short name, reads or posts (only posts), one of the owners, and the room's name.
 crewcraft-server import <data-directory> --bundle <bundle-directory> [--map-domain <old>=<new>]... [--dry-run]
     Import history from another system as read-only archive rooms (docs/IMPORT.md), with the server stopped. Safe to
     run again: a second run adds nothing, a later export adds what is new. Writes import-report.json into the bundle
@@ -150,6 +155,15 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [command, data, name, room, owner] if command == "service-join" => {
             service_room(Path::new(data), text_arg(name)?, text_arg(room)?, &lab_email(owner)?, true)?
         }
+        [command, data, name, room, owner, on] if command == "service-read" => {
+            let on = match text_arg(on)? {
+                "on" => true,
+                "off" => false,
+                _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "say on or off")),
+            };
+            service_read(Path::new(data), text_arg(name)?, text_arg(room)?, &lab_email(owner)?, on)?
+        }
+        [command, data, name] if command == "service-rooms" => service_rooms(Path::new(data), text_arg(name)?)?,
         [command, data, name, room, owner] if command == "service-leave" => {
             service_room(Path::new(data), text_arg(name)?, text_arg(room)?, &lab_email(owner)?, false)?
         }
@@ -512,6 +526,44 @@ fn service_room(data: &Path, name: &str, room: &str, owner: &str, join: bool) ->
         println!("Service {name} is in {room}.");
     } else {
         println!("Service {name} is out of {room}.");
+    }
+    Ok(())
+}
+
+/// `service-read` (task T622b): the service may read the room from now on, or no longer.
+fn service_read(data: &Path, name: &str, room: &str, owner: &str, on: bool) -> io::Result<()> {
+    let changed = 'changed: {
+        #[cfg(unix)]
+        if let Some(running) = ControlClient::connect(data) {
+            break 'changed running.service_read(name, room, owner, on)?;
+        }
+        let (mut installation, _) = open_offline(data)?;
+        let (accounts, rooms) = (&installation.accounts, &mut installation.rooms);
+        service_admin::reading(accounts, rooms, now_in(&Audit::open(data)), name, room, owner, on).map_err(io::Error::other)?
+    };
+    match (on, changed) {
+        (true, true) => println!("Service {name} may read what is written in {room} from now on. The room was told."),
+        (true, false) => println!("Service {name} may read {room} already."),
+        (false, true) => println!("Service {name} may no longer read {room}. The room was told."),
+        (false, false) => println!("Service {name} was not reading {room}."),
+    }
+    Ok(())
+}
+
+/// `service-rooms` (task T622b): the rooms the service is in, one a line.
+fn service_rooms(data: &Path, name: &str) -> io::Result<()> {
+    let lines = 'lines: {
+        #[cfg(unix)]
+        if let Some(running) = ControlClient::connect(data) {
+            break 'lines running.service_rooms(name)?;
+        }
+        let (installation, _) = open_offline(data)?;
+        service_admin::rooms_of(&installation.accounts, &installation.rooms, name, usize::MAX).map_err(io::Error::other)?
+    };
+    if lines.is_empty() {
+        println!("The service {name} is in no room.");
+    } else {
+        print!("{lines}");
     }
     Ok(())
 }

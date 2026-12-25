@@ -2,7 +2,8 @@
 //! the service. A service account is another program's identity (`crewcraft_server_core::service`); its invitations
 //! are issued by `lab_admin::invite_service`. Task T620e adds putting a service in a room and taking it out (`join`,
 //! `leave`): only the operator does that, and no other way of adding a member accepts a service's address. Since task
-//! T620i, removing a service also takes it out of the rooms it is in.
+//! T620i, removing a service also takes it out of the rooms it is in. Task T622b adds letting a service read a room it
+//! is in (`reading`), and the list of its rooms (`rooms_of`).
 //!
 //! Owns: these operations on an open account store and room store, their lines in the audit log (`Record`, task
 //! T620k), and the sentence an operator reads when one is refused.
@@ -16,6 +17,7 @@ use crewcraft_server_core::room::{Role, RoomError};
 use crewcraft_server_core::room_service::ServiceError;
 use crewcraft_server_core::server::ServerError;
 use crewcraft_server_core::service;
+use crewcraft_server_core::service_reads::LetReadError;
 
 use crate::audit_file::{Audit, operator_name};
 use crate::lab_admin::AdminError;
@@ -57,6 +59,7 @@ pub fn explain_invite(name: &str, error: &AdminError) -> String {
 /// - `service.code <service>`: an invitation for a device was shown
 /// - `service.revoke <service> device <number>`
 /// - `service.join <service> <room> by <owner>`, `service.leave <service> <room> by <owner or the service>`
+/// - `service.read <service> <room> on by <owner>`, or `off`
 /// - `service.enroll <service> device <number>`, by the service itself (`lab_bootstrap`).
 #[derive(Clone, Copy)]
 pub struct Record<'a> {
@@ -184,6 +187,50 @@ pub fn leave<L: AppendLog>(
     record.operator(&format!("the service {name} is out of {room}"), &["service.leave", name, room, "by", owner])
 }
 
+/// Let the service `name` read `room` from now on, or end that, in the name of `owner`, who must be an owner there (task
+/// T622b). The room gets a line that says it. `Ok(false)` when it was so already. Reading by a removed service can still
+/// be ended.
+pub fn reading<L: AppendLog>(
+    accounts: &AccountStore<L>,
+    rooms: &mut DurableServer,
+    record: Record<'_>,
+    name: &str,
+    room: &str,
+    owner: &str,
+    on: bool,
+) -> Result<bool, String> {
+    if !accounts.service(name).is_some_and(|account| !on || !account.removed) {
+        return Err(explain(name, &StoreError::NoSuchService));
+    }
+    let changed = rooms.let_service_read(room, owner, &service::address(name), on, record.now_ms).map_err(|error| match error {
+        LetReadError::NoSuchRoom => format!("there is no room {room}"),
+        LetReadError::NotOwner => format!("{owner} is not an owner of {room}; only an owner decides which service reads it"),
+        LetReadError::NotInRoom => format!("the service {name} is not in {room}; put it there first with service-join"),
+        LetReadError::Durable(error) => format!("the room store refused: {error:?}"),
+    })?;
+    if changed {
+        let done = format!("the service {name} {} {room}", if on { "may read" } else { "may no longer read" });
+        record.operator(&done, &["service.read", name, room, if on { "on" } else { "off" }, "by", owner])?;
+    }
+    Ok(changed)
+}
+
+/// The rooms the service `name` is in, as the lines `service-rooms` prints (task T622b): `room TAB reads or posts TAB
+/// one of its owners TAB the room's name`, as many as fit in `budget` bytes, and then how many did not. The room's short
+/// name and an owner are what the other service commands ask for, also for a room the service made for a person.
+pub fn rooms_of<L: AppendLog>(accounts: &AccountStore<L>, rooms: &DurableServer, name: &str, budget: usize) -> Result<String, String> {
+    if accounts.service(name).is_none() {
+        return Err(explain(name, &StoreError::NoSuchService));
+    }
+    let line = |found: &crewcraft_server_core::service_reads::ServiceRoom| {
+        let members = rooms.server().room(&found.slug).map(|room| room.members()).unwrap_or_default();
+        let owner = members.into_iter().find(|(_, role)| *role == Role::Owner).map(|(owner, _)| owner).unwrap_or_default();
+        let reads = if found.reads { "reads" } else { "posts" };
+        format!("{}\t{reads}\t{owner}\t{}\n", found.slug, rooms.server().room_name(&found.slug).unwrap_or_default())
+    };
+    Ok(fitting(&rooms.service_rooms(&service::address(name)).iter().map(line).collect::<Vec<_>>(), budget))
+}
+
 /// Why the room store refused, in words for the operator. `absent` says who was not in the room.
 fn explain_room(absent: &str, name: &str, room: &str, owner: &str, error: &DurableError) -> String {
     match error {
@@ -202,14 +249,19 @@ fn explain_room(absent: &str, name: &str, room: &str, owner: &str, error: &Durab
 /// A service's devices as the lines `service-devices` prints, `number TAB live or revoked TAB name`: as many as fit in
 /// `budget` bytes, and then how many did not.
 pub fn device_lines(devices: &[ServiceDevice], budget: usize) -> String {
+    let line = |device: &ServiceDevice| format!("{}\t{}\t{}\n", device.id, if device.revoked { "revoked" } else { "live" }, device.name);
+    fitting(&devices.iter().map(line).collect::<Vec<_>>(), budget)
+}
+
+/// As many of `lines` as fit in `budget` bytes, and then how many did not.
+fn fitting(lines: &[String], budget: usize) -> String {
     let mut text = String::new();
-    for (shown, device) in devices.iter().enumerate() {
-        let line = format!("{}\t{}\t{}\n", device.id, if device.revoked { "revoked" } else { "live" }, device.name);
+    for (shown, line) in lines.iter().enumerate() {
         if text.len() + line.len() > budget {
-            text.push_str(&format!("{} more not shown\n", devices.len() - shown));
+            text.push_str(&format!("{} more not shown\n", lines.len() - shown));
             break;
         }
-        text.push_str(&line);
+        text.push_str(line);
     }
     text
 }

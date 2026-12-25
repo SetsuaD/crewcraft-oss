@@ -1,9 +1,9 @@
 //! A service account's connection to its server (task T620e). A service does not sign in: the device certificate the
 //! transport presented is its credential, so the first frame is the `Hello`, and requests follow.
 //!
-//! Owns: the greeting, one request with its answer, a post with the frame that follows its answer (task T620f), and a
-//! certificate request with the certificate that follows its answer (task T620h), over a stream that has already
-//! authenticated both ends.
+//! Owns: the greeting, one request with its answer, a post with the frame that follows its answer (task T620f), a page of
+//! a room with its answer (task T622b), and a certificate request with the certificate that follows its answer (task
+//! T620h), over a stream that has already authenticated both ends.
 //! Called by `service_cli`. The server decides what a service may ask (`Connection::for_service` in the server's
 //! core); nothing here is a gate.
 //! Does not own: the transport and its deadline (`connect`), the device record (`device_store`).
@@ -15,6 +15,7 @@ use crewcraft_proto::handshake::{Hello, Reply, decode_reply, encode_hello};
 use crewcraft_proto::renewal::{Renewed, decode_renewed};
 use crewcraft_proto::request::{FEATURE_RENEWAL, Request, Response, decode_response, encode_request};
 use crewcraft_proto::service_post::decode_posted;
+use crewcraft_proto::service_read::{MAX_ROW_BYTES, ReadPage, decode_page};
 
 /// The client name a service's connection gives in its `Hello`.
 pub const CLIENT_NAME: &str = "crewcraft-service";
@@ -22,6 +23,8 @@ pub const CLIENT_NAME: &str = "crewcraft-service";
 const MAX_ANSWER: usize = 1024;
 /// The largest renewed frame read: two certificates, their lengths, the tag and the request's id.
 const MAX_RENEWED: usize = 2 * crewcraft_proto::bootstrap::MAX_CERT + 16;
+/// The largest read page read: its rows and what is before them.
+const MAX_PAGE: usize = MAX_ROW_BYTES + 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkError {
@@ -82,6 +85,21 @@ impl<S: Read + Write> ServiceLink<S> {
     pub fn notify(&mut self, person: &str, room_name: &str, key: &str, text: &str) -> Result<(u64, bool), LinkError> {
         let (person, room_name) = (person.to_owned(), room_name.to_owned());
         self.posted(&Request::ServiceNotify { person, room_name, key: key.to_owned(), text: text.to_owned() })
+    }
+
+    /// Post `text` in `room` as this service, quoting the message at `quoted`, once for `key` (task T622b). Answers as
+    /// `post` does.
+    pub fn reply(&mut self, room: &str, quoted: u64, key: &str, text: &str) -> Result<(u64, bool), LinkError> {
+        self.posted(&Request::ServiceReply { room: room.to_owned(), quoted, key: key.to_owned(), text: text.to_owned() })
+    }
+
+    /// The messages of `room` that changed after the position `after`, and the position to ask after next (task T622b).
+    pub fn read(&mut self, room: &str, after: u64) -> Result<(u64, ReadPage), LinkError> {
+        let (id, next) = self.answered(&Request::ServiceRead { room: room.to_owned(), after })?;
+        match decode_page(&receive(&mut self.stream, MAX_PAGE)?).map_err(|_| LinkError::Protocol)? {
+            (answered, page) if answered == id => Ok((next, page)),
+            _ => Err(LinkError::Protocol),
+        }
     }
 
     /// Send a request that posts; its message's cursor, and whether the message was there already.

@@ -119,6 +119,8 @@ sudo -u crewcraft crewcraft-server service-revoke /var/lib/crewcraft billing 4
 sudo -u crewcraft crewcraft-server service-remove /var/lib/crewcraft billing
 sudo -u crewcraft crewcraft-server service-join /var/lib/crewcraft billing invoices owner@example.org
 sudo -u crewcraft crewcraft-server service-leave /var/lib/crewcraft billing invoices owner@example.org
+sudo -u crewcraft crewcraft-server service-read /var/lib/crewcraft billing invoices owner@example.org on      # or off
+sudo -u crewcraft crewcraft-server service-rooms /var/lib/crewcraft billing
 ```
 
 `service` makes the account and an invitation for its first device; `service-code` makes an invitation for one more.
@@ -132,6 +134,13 @@ owners, as `add-member` does. They are the only way a service gets into a room: 
 `service-remove` also takes the service out of every room it is in, and says how many that was; each room shows that
 the service left. If it stops with a room left over (it says which), run it again: it finishes the rooms of a service
 that is already removed.
+
+A service that is in a room can post there and cannot read it. `service-read` with `on` lets it read what is written
+there from now on, in the name of one of the room's owners, and `off` ends that. The room gets a line that says so, and
+the service never sees what was written before that line. A service that leaves the room and is put back has to be
+allowed again. `service-rooms` lists the rooms a service is in, one a line: the room's short name, `reads` or `posts`
+(it may only post), one of its owners, and the name people see. It is also how to find the room that `service notify`
+(below) made for a person, whose short name appears nowhere else.
 
 On the host the service runs on, the `crewcraft` program enrolls with the invitation file and keeps the device's key
 and certificate in a new folder (owner-only):
@@ -186,16 +195,57 @@ The command exits with an error and posts nothing when nobody with that address 
 was invited and has not enrolled a device yet has none), when the person took the service out of the room, or for a
 reason `service post` is refused.
 
-When the server refuses a post or a notice, the command also prints `refused` and a code on standard output, for the
-program that runs it:
+```sh
+crewcraft service read /var/lib/billing/crewcraft invoices 0
+echo "Billed: 2 h" | crewcraft service reply /var/lib/billing/crewcraft invoices 118 bill-118
+```
+
+`service read` prints the messages of a room the service may read that were posted, edited or deleted after a position:
+0 the first time, and after that the `next` it printed last. Each message is one JSON object on a line of its own, as it
+is now, in the order of the last change:
+
+```json
+{"author":"ana@example.org","changed":121,"deleted":false,"edited_ms":1800000060000,"files":false,"message":118,"parent":null,"posted_ms":1800000000000,"quoted":null,"revision":1,"text":"2h at Smith"}
+{"from":97,"more":false,"next":123}
+```
+
+| Field | What it is |
+|---|---|
+| `message` | The message's number in the room. |
+| `changed` | The position of its last change: the message itself, an edit or its deletion. |
+| `revision` | How many times it was edited. |
+| `posted_ms`, `edited_ms` | When it was posted and last edited, in Unix milliseconds; `null` for never edited. |
+| `deleted` | It was deleted. The line is still there, without text. |
+| `files` | It has files. Their names and contents are not shown. |
+| `author` | The person's address, or `service:` and a service's name. The service's own messages are listed too. |
+| `parent`, `quoted` | The number of the message it answers in a thread, and of the one it quotes. |
+| `text` | What the author wrote, markup included. |
+
+The last line says how to go on. Keep `next` and give it as the position the next time; when `more` is true there is
+more to read now. Going by position rather than by time means that nothing is missed or printed twice, whatever the
+clocks say: keep `next` only once you have dealt with the lines before it. `from` is where the service's reading began.
+When it is larger than the position you gave (other than 0), reading was ended and allowed again in between, and what
+was written in that time is not shown.
+
+`service reply` posts the text on standard input as an answer to one message, which it quotes. The key works as it does
+for `service post`, and stands for the message quoted as well as the text. The service must be allowed to read the room,
+and the message must not be deleted; asking again for a reply that was made finds it even so.
+
+When the server refuses to show a room, `service read` prints `{"refused":code}`, with a code from the table below, and
+exits with an error.
+
+When the server refuses a post, a notice or a reply, the command also prints `refused` and a code on standard output,
+for the program that runs it:
 
 | Code | Why |
 |---|---|
 | 1 | There is no such room, or the service is not in it. |
 | 2 | Too many posts in a short time. Try again in a moment. |
-| 3 | The room takes no posts from the service. For a notice: the person took the service out of the room. |
+| 3 | The room takes no posts from the service. For a notice: the person took the service out of the room. For `service read` and `service reply`: the service may not read the room. |
 | 4 | The text is empty or too long. |
-| 13 | The key was used for another text. |
+| 5 | For a reply: the message is deleted, or not one the service may read. |
+| 13 | The key was used for another text, or for a reply to another message. |
+| 17 | For `service read`: the position is past the room's last change. It is from another room, or the server was restored from an older copy. Read from 0 and compare. |
 | 20 | Nobody with that address has an account they can use. |
 | 21 | A room cannot have that name. |
 | 22 | The service has as many rooms for that person as it may make. |
@@ -204,20 +254,21 @@ program that runs it:
 Any other failure prints nothing on standard output: the message may or may not have been posted, so run the command
 again with the same key and text.
 
-A service may post and nothing else: every other request is refused. It cannot read a room, edit or delete what it
-posted, or attach a file.
+A service may post, and read a room it was allowed to read, and nothing else: every other request is refused. It cannot
+edit or delete what it posted, or attach or download a file.
 
-A host's certificate lasts 90 days. From day 60, `service post` and `service check` ask the server for the next one
-when their own work is done, and save it in the store folder in place of the old one; they say so on standard error.
-So a service that runs either command at least once in those 30 days never runs out, and nothing has to be
-scheduled for it. A service that posts rarely can run `service check` once a week from a timer. If the certificate
-could not be renewed, the command still succeeds and prints a warning, and the next command asks again. A host
-whose certificate did run out is enrolled again with `service-code`. A service has no sign-in, so its certificate
-alone gets the next one: when a host is lost or retired, revoke its device with `service-revoke` at once.
+A host's certificate lasts 90 days. From day 60, every service command but `service enroll` asks the server for the next
+one when its own work is done, and saves it in the store folder in place of the old one; it says so on standard error.
+So a service that runs one of them at least once in those 30 days never runs out, and nothing has to be scheduled for
+it. A service that posts rarely can run `service check` once a week from a timer. If the certificate could not be
+renewed, the command still succeeds and prints a warning, and the next command asks again. A host whose certificate did
+run out is enrolled again with `service-code`. A service has no sign-in, so its certificate alone gets the next one:
+when a host is lost or retired, revoke its device with `service-revoke` at once.
 
-What you do to a service is written to the server's audit log, whether a server is running or not: making it, showing
-an invitation for it, revoking a device, putting it in a room or taking it out, and removing it. A device that a
-service enrolls is recorded too, as done by the service. Read the log, and check that nobody changed it, with:
+What you do to a service is written to the server's audit log, whether a server is running or not: making it, showing an
+invitation for it, revoking a device, putting it in a room or taking it out, letting it read a room or ending that, and
+removing it. A device that a service enrolls is recorded too, as done by the service. Read the log, and check that
+nobody changed it, with:
 
 ```sh
 sudo -u crewcraft crewcraft-server audit /var/lib/crewcraft
@@ -271,13 +322,15 @@ look at a screen, so this is where to see that one keeps asking for something it
 
 | Reason | What the service asked for |
 |---|---|
-| `no_such_room` | A post to a room it is not in, or that does not exist. |
-| `conflict` | A post with a key it already used for another text. |
+| `no_such_room` | A post to, or a read of, a room it is not in or that does not exist. |
+| `conflict` | A post or a reply with a key it already used for another. |
 | `rate_limited` | More posts than a person could make in a short time. |
 | `bad_key`, `bad_text` | A post whose key or text the server does not take. |
+| `no_such_message` | A reply to a message that is deleted or that it may not read. |
+| `past_end` | A read after a position the room has not reached. |
 | `no_such_person` | A notice for someone who has no account they can use here. |
 | `bad_name`, `too_many_rooms` | A notice in a room with a name no room can have, or in a ninth room for one person. |
-| `not_allowed` | Something a service may not do at all, which is anything but posting; or a notice in a room its person took the service out of. |
+| `not_allowed` | Something a service may not do at all, which is anything but posting and reading; a read or a reply in a room it may not read; or a notice in a room its person took the service out of. |
 | `no_storage` | A post the server could not write to disk. The `rooms` or `disk` check usually fails with it. |
 
 A reason shown as `code_` and a number is one this list does not name yet. The counts are informational: they fail

@@ -35,7 +35,10 @@
 //!   revoked TAB name`, at most `DEVICE_LINES_BYTES` of them, then a last line that says how many were left out;
 //! - `[VERSION, "service-revoke", name, number]` is answered `["ok", "revoked"]` or `["ok", "already revoked"]`;
 //! - `[VERSION, "service-join", name, room, owner]` and `[VERSION, "service-leave", name, room, owner]` are answered
-//!   `["ok"]` (task T620e).
+//!   `["ok"]` (task T620e);
+//! - `[VERSION, "service-read", name, room, owner, "on" or "off"]` is answered `["ok", "changed"]` or `["ok", "already so"]`,
+//!   and `[VERSION, "service-rooms", name]` `["rooms", lines]`, one line per room as `service_admin::rooms_of` writes them,
+//!   at most `DEVICE_LINES_BYTES` of them (task T622b).
 //!
 //! Any request the server cannot carry out is answered `["error", text]`, with the text the offline command prints.
 //!
@@ -75,7 +78,7 @@ pub const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The command's budget: the server's, plus a moment to show the invitation and hear the server's last word.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 const IDLE_POLL: Duration = Duration::from_millis(20);
-/// The most bytes of device lines one `service-devices` answer carries, so it always fits a frame.
+/// The most bytes of lines one `service-devices` or `service-rooms` answer carries, so it always fits a frame.
 pub const DEVICE_LINES_BYTES: usize = 3000;
 
 /// The server listening on its data directory's control socket. Dropping it removes the socket file, if it is still
@@ -204,6 +207,16 @@ fn answer(
         }
         [VERSION, "service-leave", name, room, owner] => {
             both(accounts, rooms, |accounts, rooms| service_admin::leave(accounts, rooms, record, name, room, &canonical(owner)?)).map(|()| ok())
+        }
+        [VERSION, "service-read", name, room, owner, on @ ("on" | "off")] => {
+            let change = |accounts: &mut AccountStore, rooms: &mut DurableServer| {
+                service_admin::reading(accounts, rooms, record, name, room, &canonical(owner)?, *on == "on")
+            };
+            both(accounts, rooms, change).map(|changed| vec!["ok".to_owned(), if changed { "changed" } else { "already so" }.to_owned()])
+        }
+        [VERSION, "service-rooms", name] => {
+            both(accounts, rooms, |accounts, rooms| service_admin::rooms_of(accounts, rooms, name, DEVICE_LINES_BYTES))
+                .map(|lines| vec!["rooms".to_owned(), lines])
         }
         [VERSION, "room", owner, name] => {
             rooms_change(rooms, |rooms| rooms.create_room(&canonical(owner)?, name).map_err(debug_text)).map(|slug| vec!["ok".to_owned(), slug])
@@ -426,6 +439,28 @@ impl ControlClient {
     pub fn service_leave(mut self, name: &str, room: &str, owner: &str) -> io::Result<()> {
         write_message(&mut self.0, &[VERSION, "service-leave", name, room, owner])?;
         finished(read_message(&mut self.0)?)
+    }
+
+    /// Let the service `name` read `room`, or end that, in the name of its owner `owner`; `false` when it was so already
+    /// (task T622b).
+    pub fn service_read(mut self, name: &str, room: &str, owner: &str, on: bool) -> io::Result<bool> {
+        write_message(&mut self.0, &[VERSION, "service-read", name, room, owner, if on { "on" } else { "off" }])?;
+        let reply = read_message(&mut self.0)?;
+        match reply.as_slice() {
+            [ok, done] if ok == "ok" && done == "changed" => Ok(true),
+            [ok, done] if ok == "ok" && done == "already so" => Ok(false),
+            other => Err(refused(other)),
+        }
+    }
+
+    /// The rooms the service `name` is in, as the lines of `service_admin::rooms_of` (task T622b).
+    pub fn service_rooms(mut self, name: &str) -> io::Result<String> {
+        write_message(&mut self.0, &[VERSION, "service-rooms", name])?;
+        let reply = read_message(&mut self.0)?;
+        match reply.as_slice() {
+            [tag, lines] if tag == "rooms" => Ok(lines.clone()),
+            other => Err(refused(other)),
+        }
     }
 
     fn code_exchange(mut self, request: &[&str], show: impl FnOnce(&str, &str) -> bool) -> io::Result<()> {
