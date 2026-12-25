@@ -14,6 +14,7 @@
 //! - tag 40 `ConfirmExternal` (task T611i): `str code (1 to signin::MAX_AUTH_CODE_BYTES) | str verifier
 //!   (signin::MIN_VERIFIER_LEN to signin::MAX_VERIFIER_LEN) | str redirect_uri (1 to signin::MAX_REDIRECT_BYTES)`, each
 //!   printable ASCII
+//! - tag 63 `EnrollService` (task T620b): `str device_name (1 to MAX_DEVICE_NAME bytes) | bytes csr (1 to MAX_CSR)`
 //!
 //! A response is `u8 tag | u32 id | fields`, where `id` repeats the request's:
 //! - tag 160 `Setup`: `str totp_uri (1 to MAX_URI)`
@@ -28,6 +29,10 @@
 //! On a server that signs people in through an organization's identity provider (docs/SECURITY-DESIGN.md section 9),
 //! enrollment is `RedeemExternal`, answered `ExternalStart`, then `ConfirmExternal` with the provider's code, answered
 //! `Activated`; `Redeem` and `ConfirmTotp` are the path for every other server.
+//!
+//! A service account's device (task T620b) enrolls with the one request `EnrollService`, answered `Activated`: a
+//! service has no password and no authenticator. The server takes it only on a connection whose invitation it recorded
+//! for a service, and takes nothing else there.
 //!
 //! Send `Setup` after staging the signing request and password. Send `Activated` only after committing the
 //! exact issued certificate and activation state. Its two DER certificates form the device chain, leaf first.
@@ -72,6 +77,11 @@ pub enum BootstrapRequest {
         verifier: String,
         redirect_uri: String,
     },
+    /// Enroll a device of the service account this invitation is for (task T620b).
+    EnrollService {
+        device_name: String,
+        csr: Vec<u8>,
+    },
 }
 
 // A password and a code are secrets: they never reach logs or panics.
@@ -87,6 +97,9 @@ impl std::fmt::Debug for BootstrapRequest {
             }
             BootstrapRequest::ConfirmExternal { redirect_uri, .. } => {
                 write!(f, "ConfirmExternal {{ code: .., verifier: .., redirect_uri: {redirect_uri:?} }}")
+            }
+            BootstrapRequest::EnrollService { device_name, csr } => {
+                write!(f, "EnrollService {{ device_name: {device_name:?}, csr: <{} bytes> }}", csr.len())
             }
         }
     }
@@ -137,6 +150,7 @@ const ERROR: u8 = 162;
 const REDEEM_EXTERNAL: u8 = 39;
 const CONFIRM_EXTERNAL: u8 = 40;
 const EXTERNAL_START: u8 = 167;
+const ENROLL_SERVICE: u8 = 63;
 
 fn header(tag: u8, id: u32) -> Vec<u8> {
     let mut out = vec![tag];
@@ -224,12 +238,17 @@ pub fn encode_bootstrap_request(id: u32, request: &BootstrapRequest) -> Result<V
             put_ascii(&mut out, verifier, MIN_VERIFIER_LEN, MAX_VERIFIER_LEN)?;
             put_ascii(&mut out, redirect_uri, 1, MAX_REDIRECT_BYTES)?;
         }
+        BootstrapRequest::EnrollService { device_name, csr } => {
+            out = header(ENROLL_SERVICE, id);
+            put_field(&mut out, device_name.as_bytes(), 1, MAX_DEVICE_NAME)?;
+            put_field(&mut out, csr, 1, MAX_CSR)?;
+        }
     }
     Ok(out)
 }
 
 pub fn decode_bootstrap_request(mut input: &[u8]) -> Result<(u32, BootstrapRequest), CodecError> {
-    let (tag, id) = read_header(&mut input, &[REDEEM, CONFIRM_TOTP, REDEEM_EXTERNAL, CONFIRM_EXTERNAL])?;
+    let (tag, id) = read_header(&mut input, &[REDEEM, CONFIRM_TOTP, REDEEM_EXTERNAL, CONFIRM_EXTERNAL, ENROLL_SERVICE])?;
     let request = match tag {
         REDEEM => BootstrapRequest::Redeem {
             device_name: read_string(&mut input, 1, MAX_DEVICE_NAME)?,
@@ -245,6 +264,10 @@ pub fn decode_bootstrap_request(mut input: &[u8]) -> Result<(u32, BootstrapReque
             code: read_ascii(&mut input, 1, MAX_AUTH_CODE_BYTES)?,
             verifier: read_ascii(&mut input, MIN_VERIFIER_LEN, MAX_VERIFIER_LEN)?,
             redirect_uri: read_ascii(&mut input, 1, MAX_REDIRECT_BYTES)?,
+        },
+        ENROLL_SERVICE => BootstrapRequest::EnrollService {
+            device_name: read_string(&mut input, 1, MAX_DEVICE_NAME)?,
+            csr: read_field(&mut input, 1, MAX_CSR)?.to_vec(),
         },
         _ => return Err(CodecError::BadKind(tag)),
     };

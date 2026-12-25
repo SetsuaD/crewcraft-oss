@@ -56,7 +56,8 @@
 //!   See `renewal` for its field and the frame that follows its answer.
 //! - tags 41 `SetRoomSetting` and 42 `ListRoomSettings` (task T346), announced by `FEATURE_ROOM_SETTINGS`: a person's
 //!   own pin, mute and hide settings for a room. See `room_settings` for their fields and the settings frame (141).
-//!   Tags 32 to 40 belong to the enrollment and sign-in openings (`bootstrap`, `signin`) and are never chat requests.
+//!   Tags 32 to 40 and 63 belong to the enrollment and sign-in openings (`bootstrap`, `signin`) and are never chat
+//!   requests.
 //! - tags 48 and 49 (T347), announced by `FEATURE_ACTIVITY`: `ListActivity` carries `u8 filter`; `Ok.cursor` is the
 //!   person's activity head, followed by one `activity::ActivitySnapshot`. `MarkActivitySeen` carries `u64 through`;
 //!   `Ok.cursor` is the resulting seen position.
