@@ -25,6 +25,7 @@ pub mod text;
 pub use calendar::parse_start;
 pub use notifications::Notification;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 
@@ -2023,7 +2024,7 @@ impl Window {
             }
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 for result in &results {
-                    let who = if result.author.is_empty() { String::new() } else { format!("{} ", result.author) };
+                    let who = if result.author.is_empty() { String::new() } else { format!("{} ", author_text(&result.author)) };
                     let text = format!("{who}in {}: {}", self.rooms.label(&result.room), result.snippet);
                     if ui.add(egui::Button::new(text).wrap()).clicked() {
                         open = Some((result.room.clone(), result.cursor));
@@ -2400,7 +2401,7 @@ impl Window {
                                 ActivityKind::MissedCall => "Missed call".to_owned(),
                             };
                             ui.strong(kind);
-                            ui.label(format!("{} in {}", item.actor, self.rooms.label(&item.room)));
+                            ui.label(format!("{} in {}", author_text(&item.actor), self.rooms.label(&item.room)));
                             ui.weak(utc_time(item.at_ms));
                             if item.id > seen {
                                 ui.label("New activity");
@@ -2532,7 +2533,7 @@ impl Window {
                     for message in &messages {
                         ui.push_id((&message.room, message.cursor), |ui| {
                             ui.horizontal(|ui| {
-                                ui.strong(&message.author);
+                                author_name_ui(ui, &message.author);
                                 ui.weak(format!("in {}", self.rooms.label(&message.room)));
                                 if message.edited {
                                     ui.weak("Edited");
@@ -3180,8 +3181,33 @@ fn author_ui(ui: &mut Ui, row: &FeedRow, me: &str) {
     if let FeedRow::Message { author, first_of_group: true, .. } = row {
         ui.add_space(6.0);
         if side(row, me) != Side::Mine {
+            ui.horizontal(|ui| author_name_ui(ui, author));
+        }
+    }
+}
+
+/// Who wrote a message, as widgets in a row. A person is their address. A service account (task T620g) is its name
+/// and the word Service, in words so that it does not depend on colour, and as text so that a screen reader says it.
+/// Only an address that is exactly a service's counts (`service::name_of`): text that merely starts like one, which
+/// an imported message may carry, is shown as it is.
+fn author_name_ui(ui: &mut Ui, author: &str) {
+    match crewcraft_proto::service::name_of(author) {
+        Some(name) => {
+            ui.strong(name);
+            ui.weak("Service");
+        }
+        None => {
             ui.strong(author);
         }
+    }
+}
+
+/// Who wrote or did something, inside a line of text: a service account's name says what it is (task T620g), under
+/// the same rule as `author_name_ui`.
+fn author_text(author: &str) -> Cow<'_, str> {
+    match crewcraft_proto::service::name_of(author) {
+        Some(name) => Cow::Owned(format!("{name} (service)")),
+        None => Cow::Borrowed(author),
     }
 }
 

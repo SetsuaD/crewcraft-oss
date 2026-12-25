@@ -155,6 +155,7 @@ echo "Invoice 2041 is paid" | crewcraft service post /var/lib/billing/crewcraft 
 ```
 
 `service post` posts the text on standard input in a room the service is in, as a message from `service:billing`. The
+apps show such a message as from `billing` with the word Service, so nobody takes it for a person's. The
 last argument is a key: your own name for this message, 1 to 64 printable characters with no space. The server makes
 the message once for a key. Run the same command again, after a timeout or a crash, and it posts nothing new: it
 prints the first message's number and `found`, where the first run printed `posted`. So a program that is not sure
