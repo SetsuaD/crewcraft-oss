@@ -52,6 +52,9 @@ pub(crate) struct MembersPane {
     focus_leave: bool,
     /// Nothing had keyboard focus when the pane was last drawn.
     focus_free: bool,
+    /// The pane was drawn when the window last was: it is what the person is looking at, not behind a form, another
+    /// area or, on a phone, the room list.
+    pub(crate) drawn: bool,
     /// The room the person just left with Leave room, until it goes.
     left: Option<String>,
 }
@@ -322,9 +325,9 @@ impl Window {
         open
     }
 
-    /// Whether the pane is what the person is looking at, not behind a form or another area.
+    /// Whether the pane is what the person is looking at.
     fn members_show(&self) -> bool {
-        self.form_shows(self.members.room.is_some()) && !self.new_room.open && !self.direct.open && self.results.is_none()
+        self.members.drawn
     }
 
     /// Whether the pane lets the person add people to a room with these `members`.
@@ -363,7 +366,11 @@ impl Window {
         let on_leave = std::mem::take(&mut pane.focus_leave) && show;
         let no_leave = members.changes == Changes::Fixed || only_owner(&members);
         if no_leave {
-            pane.asking.take_if(|(person, change)| person == me && *change == MemberChange::Remove);
+            // The only owner neither leaves nor steps down, whatever was open for it; nobody leaves a fixed room.
+            let own = pane.asking.take_if(|(person, change)| person == me && (*change == MemberChange::Remove || only_owner(&members))).is_some();
+            if own | pane.choosing.take_if(|person| *person == *me && only_owner(&members)).is_some() {
+                closed = Some(me.clone());
+            }
         }
         pane.focus_to = match pane.focus_to.take() {
             Some(Return::Change(person)) if !offers(&members, &person, me) => Some(Return::Close),
@@ -460,6 +467,7 @@ impl Window {
 
     pub(crate) fn members_ui(&mut self, ui: &mut Ui, room: &str) {
         let label = self.label(room);
+        self.members.drawn = true;
         let me = self.email.clone();
         let archive = self.archived.contains(room);
         let adds = self.members.list.as_deref().is_some_and(|list| self.adds_to(list));

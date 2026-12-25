@@ -1217,6 +1217,7 @@ impl Window {
         self.prepare_previews(ui.ctx());
         // What is drawn now has been said: rooms that go later are a new announcement.
         self.gone.clear();
+        self.members.drawn = false;
         let screen = self.screen();
         // A new screen starts with nothing focused. The control that had focus is gone, and egui would otherwise hand
         // focus to whatever on the new screen happens to share its id. The first Tab then reaches the first field.
@@ -2043,6 +2044,8 @@ impl Window {
         self.close_activity();
         self.results = None;
         self.saved_view = false;
+        // The message is what the person asked to see: who is in its room would cover it, or its thread.
+        self.put_members_away();
         self.open_room(room, true);
         let parent = self.parent_of(room, cursor);
         self.open_thread = parent.map(|parent| (room.to_owned(), parent));
@@ -2381,6 +2384,7 @@ impl Window {
     fn open_activity_item(&mut self, item: &ActivityItem, thread: bool) {
         self.close_activity();
         self.results = None;
+        self.put_members_away();
         self.open_room(&item.room, true);
         self.opening = None;
         self.open_thread = if thread { item.parent.map(|parent| (item.room.clone(), parent)) } else { None };

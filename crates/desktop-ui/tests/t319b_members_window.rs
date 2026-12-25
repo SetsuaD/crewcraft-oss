@@ -5,7 +5,7 @@
 
 use crewcraft_client_core::room_view::Shown;
 use crewcraft_client_core::timeline::Line;
-use crewcraft_desktop_ui::{Action, PhonePane, Update, Window, fonts};
+use crewcraft_desktop_ui::{Action, PhonePane, SearchResult, Update, Window, fonts};
 use crewcraft_proto::members::{Changes, MemberChange, MemberRole, Members};
 use crewcraft_proto::new_room::FoundPeople;
 use crewcraft_ui_model::Command;
@@ -288,6 +288,16 @@ fn the_only_owner_is_told_why_they_cannot_leave_or_step_down() {
 }
 
 #[test]
+fn stepping_down_goes_away_when_the_other_owner_leaves() {
+    let mut h = pane(DESKTOP, Owner, Changes::Any, &[(ANA, Owner), (BO, Owner)]);
+    activate(&mut h, "Change ana@example.org");
+    assert!(h.get_by_label("Become an admin").is_focused());
+    apply(&mut h, listed(Owner, Changes::Any, &[(ANA, Owner)]));
+    assert!(!shown(&h, "Become an admin") && !shown(&h, "Cancel"), "nothing is offered that the server would refuse");
+    assert!(h.get_by_label("Close members").is_focused(), "focus is on a control that is there");
+}
+
+#[test]
 fn an_admin_is_offered_only_what_an_admin_may_do() {
     let mut h = pane(DESKTOP, Admin, Changes::Any, &[(ANA, Admin), (BO, Owner), (CY, Member), (DEE, Guest)]);
     assert!(!shown(&h, "Change bo@example.org") && !shown(&h, "Change ana@example.org"), "not an owner, and not their own role");
@@ -385,6 +395,11 @@ fn another_room_or_a_room_that_went_closes_the_pane() {
     apply(&mut h, Update::RoomGone { room: "plans".into() });
     assert!(!shown(&h, "Close members"));
     assert_eq!(h.state().announcement(), Some("You are no longer in plans."), "they were taken out: they did not leave");
+
+    // Put back in the room later, they do not find the pane open on the list from before.
+    apply(&mut h, Update::RoomsAdded { rooms: vec!["plans".into()] });
+    activate(&mut h, "plans");
+    assert!(shown(&h, "Message") && !shown(&h, "Close members"));
 }
 
 #[test]
@@ -405,6 +420,35 @@ fn a_thread_and_the_pane_share_one_place() {
     settle(&mut h);
     assert!(shown(&h, "Close thread") && !shown(&h, "Close members"));
     assert_eq!(asked(&mut h), [show(None)]);
+}
+
+#[test]
+fn a_message_opened_from_a_search_is_not_left_behind_the_pane() {
+    let line = |cursor, author: &str, html: &str| Shown::Line(Line { cursor, author: author.to_owned(), html: html.to_owned(), edited: false });
+    let mut h = pane(DESKTOP, Member, Changes::Any, &[(ANA, Member), (BO, Owner)]);
+    apply(&mut h, Update::Snapshot { room: ROOM.into(), shown: vec![line(5, BO, "<p>the plan</p>"), line(6, ANA, "<p>first reply</p>")] });
+    apply(&mut h, Update::Threads { room: ROOM.into(), parents: vec![(6, 5)] });
+    let found = SearchResult { room: ROOM.into(), cursor: 6, author: ANA.into(), snippet: "first reply".into() };
+    apply(&mut h, Update::SearchResults { query: "reply".into(), results: vec![found] });
+    asked(&mut h);
+    h.get_by_label("ana@example.org in general: first reply").click();
+    settle(&mut h);
+    assert_eq!(h.state().open_thread(), Some((ROOM, 5)));
+    assert!(shown(&h, "Close thread") && !shown(&h, "Close members"), "the reply's thread shows where the pane was");
+    assert_eq!(asked(&mut h), [show(None)]);
+}
+
+#[test]
+fn a_refusal_that_comes_while_the_phone_shows_the_room_list_is_a_notice() {
+    let mut h = pane(PHONE, Owner, Changes::Any, &[(ANA, Owner), (BO, Member)]);
+    activate(&mut h, "Change bo@example.org");
+    activate(&mut h, "Remove from room: bo@example.org");
+    activate(&mut h, "Remove: bo@example.org");
+    activate(&mut h, "< Chats");
+    assert_eq!(h.state().phone_pane(), PhonePane::Chats);
+    let reason = "You cannot make that change in this room.";
+    apply(&mut h, Update::MemberNotChanged { room: ROOM.into(), person: BO.into(), change: MemberChange::Remove, reason: reason.into() });
+    assert_eq!(h.state().notice(), Some(reason), "the pane that would say it is not on screen");
 }
 
 #[test]

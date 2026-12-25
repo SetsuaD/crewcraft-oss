@@ -568,7 +568,9 @@ fn member_refusal(code: u16, person: &str, change: MemberChange) -> String {
         E_NOT_ALLOWED => "You cannot make that change in this room.".to_owned(),
         E_CONFLICT => format!("{person} has another role now. Look at the list and try again."),
         E_NO_SUCH_PERSON if change == MemberChange::Add => format!("{person} cannot be added: they cannot use this server."),
-        E_NO_SUCH_PERSON if change == MemberChange::MakeOwner => format!("{person} cannot be made an owner: they cannot use this server."),
+        E_NO_SUCH_PERSON if change == MemberChange::MakeOwner => {
+            format!("{person} cannot be made an owner: they are no longer in this room, or cannot use this server.")
+        }
         E_NO_SUCH_PERSON => format!("{person} is no longer in this room."),
         E_FIXED_ROOM => "Who is in this conversation cannot be changed.".to_owned(),
         E_LAST_OWNER => "A room needs an owner. Make someone else an owner first.".to_owned(),
@@ -1235,6 +1237,8 @@ impl Run {
         self.emit(Event::Failed(problem));
         let resumable = self.ticket.is_some() && problem.retryable();
         if was_signed_in && !resumable {
+            // The window starts again from the sign-in: no pane is open.
+            self.members_open = None;
             self.emit(Event::Disconnected);
         }
         self.retry = problem.retryable().then(|| Retry { at: Instant::now() + self.config.first_retry, wait: self.config.first_retry });
@@ -1278,6 +1282,7 @@ impl Run {
                             self.ticket = None;
                             self.keeper.clear();
                             self.shared.set_socket(None);
+                            self.members_open = None;
                             self.emit(Event::SessionEnded);
                             self.emit(Event::Connected);
                             return;
