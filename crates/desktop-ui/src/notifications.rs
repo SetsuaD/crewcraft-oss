@@ -7,6 +7,10 @@
 //! result with `Window::take_notifications` and hands it to the system; nothing is shown from here.
 //! `Window::open_notified` is what choosing a notification does.
 //!
+//! The same news asks for attention in the taskbar or dock while the window does not have the keyboard (T349): once
+//! for a message that gets a notification, more urgently for a call that starts ringing. It stops when the window
+//! has the keyboard again.
+//!
 //! The rule: a message from someone else, in a room the person neither muted nor hid, unless that room's
 //! conversation is what the window draws and the window has the keyboard. One notification a room: a newer one
 //! replaces it. It goes when the person looks at the room, writes in it or reads it on another device, mutes or
@@ -45,6 +49,13 @@ impl std::fmt::Debug for Notification {
     }
 }
 
+/// How hard the window asks for attention in the taskbar or dock (T349). The later one is the more urgent.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Attention {
+    Message,
+    Call,
+}
+
 /// What the window was told of each room, and what it asked the system to show.
 #[derive(Default)]
 pub(crate) struct Watch {
@@ -57,9 +68,18 @@ pub(crate) struct Watch {
     queued: Vec<Notification>,
     /// Whether the window had the keyboard when it was last drawn.
     focused: bool,
+    /// The attention news since the last frame calls for, the most urgent.
+    wanted: Option<Attention>,
+    /// Whether the taskbar or dock was asked for attention and has not been told to stop.
+    asking: bool,
 }
 
 impl Watch {
+    /// News that calls for attention when the window does not have the keyboard.
+    fn want(&mut self, attention: Attention) {
+        self.wanted = self.wanted.max(Some(attention));
+    }
+
     /// The notification for `room` goes, if one is up.
     fn take_down(&mut self, room: &str) {
         if self.up.remove(room) {
@@ -122,6 +142,12 @@ impl Window {
         };
         self.watch.up.insert(room.to_owned());
         self.watch.queued.push(Notification::Show { room: room.to_owned(), title, body });
+        self.watch.want(Attention::Message);
+    }
+
+    /// A call someone else started is ringing: that asks for attention whatever the room's settings are.
+    pub(crate) fn watch_ring(&mut self) {
+        self.watch.want(Attention::Call);
     }
 
     /// `room` has `unread` messages left to read. None left in a room that is not the open one means it was read on
@@ -145,6 +171,25 @@ impl Window {
         self.watch.focused = ui.input(|input| input.focused);
         if let Some(room) = self.rooms.selected().filter(|room| self.in_front(room)).map(str::to_owned) {
             self.watch.take_down(&room);
+        }
+        // The taskbar or dock (T349). News that came while the window has the keyboard asks for nothing.
+        let wanted = self.watch.wanted.take();
+        if !cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux")) {
+            return;
+        }
+        let ask = if self.watch.focused {
+            std::mem::take(&mut self.watch.asking).then_some(egui::UserAttentionType::Reset)
+        } else {
+            wanted.map(|attention| {
+                self.watch.asking = true;
+                match attention {
+                    Attention::Message => egui::UserAttentionType::Informational,
+                    Attention::Call => egui::UserAttentionType::Critical,
+                }
+            })
+        };
+        if let Some(ask) = ask {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(ask));
         }
     }
 

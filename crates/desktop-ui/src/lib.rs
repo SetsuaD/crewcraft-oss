@@ -995,6 +995,7 @@ impl Window {
                     && self.in_call.as_ref().is_none_or(|(_, call)| *call != open.call)
                 {
                     self.notice = Some(format!("{} started a call in {}.", open.started_by, self.rooms.label(&room)));
+                    self.watch_ring();
                 }
                 match open {
                     Some(open) => {
