@@ -1,7 +1,8 @@
 //! The operator's operations on service accounts (task T620c): make one, list its devices, revoke one device, remove
 //! the service. A service account is another program's identity (`crewcraft_server_core::service`); its invitations
 //! are issued by `lab_admin::invite_service`. Task T620e adds putting a service in a room and taking it out (`join`,
-//! `leave`): only the operator does that, and no other way of adding a member accepts a service's address.
+//! `leave`): only the operator does that, and no other way of adding a member accepts a service's address. Since task
+//! T620i, removing a service also takes it out of the rooms it is in.
 //!
 //! Owns: these operations on an open account store and room store, and the sentence an operator reads when one is
 //! refused.
@@ -71,10 +72,33 @@ pub fn revoke<L: AppendLog>(accounts: &mut AccountStore<L>, name: &str, device: 
     accounts.revoke_device(&service::address(name), device).map_err(|error| explain(name, &error))
 }
 
-/// Remove the service `name` for good: its devices stop working, its unused invitation is withdrawn, and its name
-/// stays taken.
-pub fn remove<L: AppendLog>(accounts: &mut AccountStore<L>, name: &str) -> Result<(), String> {
-    accounts.remove_service(name).map_err(|error| explain(name, &error))
+/// Remove the service `name` for good: its devices stop working, its unused invitation is withdrawn, its name stays
+/// taken, and it is taken out of every room it is in (task T620i). Returns how many rooms that was.
+///
+/// The account goes first, so that nothing connects as the service while its rooms are worked through. In each room
+/// the service leaves in its own name, which every member may, so no room owner has to be named. If the work stopped
+/// between the two steps, or a room could not be changed, the service is gone and still listed: running this again
+/// for the removed service takes it out of the rooms that are left, and it is refused only once nothing is.
+pub fn remove<L: AppendLog>(accounts: &mut AccountStore<L>, rooms: &mut DurableServer, name: &str) -> Result<usize, String> {
+    let Some(account) = accounts.service(name) else {
+        return Err(explain(name, &StoreError::NoSuchService));
+    };
+    let address = service::address(name);
+    let listed: Vec<String> = rooms.server().rooms_of(&address).into_iter().map(|room| room.slug).collect();
+    if !account.removed {
+        accounts.remove_service(name).map_err(|error| explain(name, &error))?;
+    } else if listed.is_empty() {
+        return Err(explain(name, &StoreError::NoSuchService));
+    }
+    let kept: Vec<&str> = listed.iter().filter(|room| rooms.remove_member(room, &address, &address).is_err()).map(String::as_str).collect();
+    if kept.is_empty() {
+        Ok(listed.len())
+    } else {
+        Err(format!(
+            "the service {name} is removed and its devices no longer work, but it could not be taken out of {}; run service-remove again",
+            kept.join(", ")
+        ))
+    }
 }
 
 /// Put the service `name` in `room` as a member, in the name of `owner`, who must be an owner or moderator there (as
