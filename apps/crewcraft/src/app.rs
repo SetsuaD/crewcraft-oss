@@ -696,13 +696,15 @@ pub fn no_key_store(dir: &Path) -> String {
     )
 }
 
-/// The eframe app: the window plus the controller, and the tray icon (`crate::tray`).
+/// The eframe app: the window plus the controller, the tray icon (`crate::tray`) and the system's notifications
+/// (`crate::notices`).
 pub struct DesktopApp {
     window: Window,
     controller: Controller,
     status: crate::tray::TrayStatus,
     tray: TraySlot,
     wake: crate::tray::Wake,
+    notices: crate::notices::Notices,
 }
 
 /// The tray, started on the first frame (its event loop must already run on Windows and macOS).
@@ -755,8 +757,14 @@ impl DesktopApp {
         let (controller, updates) = start(wake);
         let tray_repaint = context.clone();
         let tray_wake: crate::tray::Wake = Arc::new(move || tray_repaint.request_repaint());
-        let mut app =
-            Self { window: Window::new(), controller, status: crate::tray::TrayStatus::default(), tray: TraySlot::NotStarted, wake: tray_wake };
+        let mut app = Self {
+            window: Window::new(),
+            controller,
+            status: crate::tray::TrayStatus::default(),
+            tray: TraySlot::NotStarted,
+            notices: crate::notices::Notices::new(tray_wake.clone()),
+            wake: tray_wake,
+        };
         app.window.set_title(appearance.title());
         if let Some(colors) = appearance.bubble_colors() {
             app.window.set_bubble_colors(colors);
@@ -794,15 +802,28 @@ impl DesktopApp {
         tray.show(&self.status);
         for action in tray.poll() {
             match action {
-                crate::tray::TrayAction::Open => {
-                    context.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
-                    context.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(false));
-                    context.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
-                }
+                crate::tray::TrayAction::Open => show_window(context),
                 crate::tray::TrayAction::Exit => context.send_viewport_cmd(eframe::egui::ViewportCommand::Close),
             }
         }
     }
+
+    /// Show the notifications the window asks for, and open the room of each one the person chose (T348). A room
+    /// that has left the list since (signed out, left, hidden) is not opened, and the window is left where it is.
+    fn run_notices(&mut self, context: &eframe::egui::Context) {
+        for room in self.notices.run(self.window.take_notifications()) {
+            if self.window.open_notified(&room) {
+                show_window(context);
+            }
+        }
+    }
+}
+
+/// Bring the window back from the tray or the taskbar and give it the keyboard.
+fn show_window(context: &eframe::egui::Context) {
+    context.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
+    context.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(false));
+    context.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
 }
 
 impl eframe::App for DesktopApp {
@@ -818,5 +839,6 @@ impl eframe::App for DesktopApp {
         }
         let context = ui.ctx().clone();
         self.run_tray(&context);
+        self.run_notices(&context);
     }
 }

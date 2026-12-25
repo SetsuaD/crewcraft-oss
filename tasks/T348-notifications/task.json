@@ -1,0 +1,36 @@
+{
+  "id": "T348-notifications",
+  "title": "A system notification for a new message in a room that is not on screen",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "docs/ACCESSIBILITY.md",
+    "docs/NON-RUST-DEPENDENCIES.md",
+    "Cargo.toml",
+    "Cargo.lock",
+    "crates/notify/Cargo.toml",
+    "crates/notify/src/lib.rs",
+    "crates/notify/src/text.rs",
+    "crates/notify/src/linux.rs",
+    "crates/notify/src/windows.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/notifications.rs",
+    "crates/desktop-ui/tests/t348_notifications_window.rs",
+    "apps/crewcraft/Cargo.toml",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/notices.rs"
+  ],
+  "test_path": "crates/desktop-ui/tests/t348_notifications_window.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t348_notifications_window",
+  "depends_on": [
+    "T344-mark-unread",
+    "T346-room-settings"
+  ],
+  "spec": "REQUIREMENTS 2.7, 'While a client is open': the desktop app shows a system notification for a new message in a room that is not on screen, and choosing it switches the app that is already open to that room. The window decides (crates/desktop-ui/src/notifications.rs): when a room's messages arrive it asks for one notification for the newest message that is newer than any it has seen there, was written by someone else, and is in a room that is neither muted nor hidden; the open room counts as on screen only while the window has the keyboard. What a room held at sign-in, an edit, and an older message loaded later ask for nothing. Several messages at once ask for one notification. The title is the room's name as the list shows it (for a direct message, the person); the body is the sender and the message cut to one line of at most 120 characters, and the text alone when the title is already the sender. One notification a room: the next takes its place. Looking at the room with the window focused takes its notification down, and signing out takes down all of them. Choosing a notification opens the room only if it is still in the list, with focus on its entry and the status line saying which room was opened; it never opens anything else, so a notification grants nothing. The Debug form of a notification shows no name and no words. A new crate shows them (crates/notify), on a thread of its own so a slow or missing notification service never holds up the window: on Linux through the desktop's notification service over D-Bus (org.freedesktop.Notifications; the body is escaped when the service reads markup, the default action is offered when it has actions, and a signal counts only for a notification this app put up, from the owner of the service's name), on Windows through toast notifications, with the app's name registered for the signed-in person. Control characters never reach a system. A desktop without a notification service, macOS and the phones show none: the reason is written once to standard error and the app works the same. Not done: macOS; a setting to turn notifications off or hide the words; sound of our own; calls and lobby knocks (their own tasks).",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/ACCESSIBILITY.md"
+  ]
+}

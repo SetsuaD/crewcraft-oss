@@ -75,6 +75,8 @@ under `tasks/`.
   rooms, and per-person storage quotas.
 - Personal room settings shared across your devices: pin a room to the top, mute it, hide it.
 - An activity feed of mentions, replies, reactions and missed calls.
+- A system notification for a new message in a room you are not looking at, on Linux and Windows; choosing it opens
+  that room in the app that is already running. Not on macOS yet.
 
 **Calls and meetings**
 - Start and join a call in a room, with ringing, missed calls and history lines. Media is end-to-end encrypted
