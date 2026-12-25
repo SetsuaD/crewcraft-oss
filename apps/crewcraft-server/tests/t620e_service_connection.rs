@@ -207,8 +207,9 @@ fn a_service_is_answered_without_signing_in_and_only_what_it_may_ask() {
     assert!(service_cli::check(&file("store-2"), WAIT).is_err());
     serving.terminate();
 
-    // Nothing a refused request asked for happened.
-    assert_eq!(room_state(&data, "invoices"), before);
+    // Nothing a refused request asked for happened: the room's one event since is the removed service leaving it
+    // (task T620i).
+    assert_eq!(room_state(&data, "invoices"), (vec![OWNER.to_owned()], before.1 + 1));
 }
 
 /// Everyone is known: the room store is asked directly, with no account store beside it.
@@ -256,12 +257,12 @@ fn only_the_operators_commands_put_a_service_in_a_room() {
     refused(&leave("nosuch", "invoices"), "there is no service named nosuch");
     assert_eq!(succeeded(&leave("billing", "invoices")), "Service billing is out of invoices.\n");
     assert_eq!(room_state(&data, "invoices").0, [OWNER]);
-    // A removed service is not put in a room, and one that was in a room can still be taken out.
+    // A removed service is out of its rooms (task T620i) and is not put in one again.
     succeeded(&join("ledger", "invoices", OWNER));
     succeeded(&server(&["service-remove", d, "ledger"]));
-    refused(&join("ledger", "invoices", OWNER), "there is no service named ledger");
-    succeeded(&leave("ledger", "invoices"));
     assert_eq!(room_state(&data, "invoices").0, [OWNER]);
+    refused(&join("ledger", "invoices", OWNER), "there is no service named ledger");
+    refused(&leave("ledger", "invoices"), "is not in invoices");
 
     // The running server answers alike, and what it changed is there after a restart.
     let serving = Serving::start(&data);
