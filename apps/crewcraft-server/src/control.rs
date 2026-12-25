@@ -1,5 +1,5 @@
 //! The local control channel: `invite`, `room`, `add-member`, `health` and the service account commands while `serve`
-//! runs (Unix). Tasks T238, T241, T620c.
+//! runs (Unix). Tasks T238, T241, T620c, T620e.
 //!
 //! Owns: the control socket in the data directory (`control.sock`): creating it owner-only, replacing one a crash left
 //! behind, removing it when serving stops; the small framed request/response format spoken over it; and applying a
@@ -30,7 +30,9 @@
 //! - `[VERSION, "service-code", name]` is answered as `invite` is, with the service's address in place of the email;
 //! - `[VERSION, "service-devices", name]` is answered `["devices", lines]`, one line per device, `number TAB live or
 //!   revoked TAB name`, at most `DEVICE_LINES_BYTES` of them, then a last line that says how many were left out;
-//! - `[VERSION, "service-revoke", name, number]` is answered `["ok", "revoked"]` or `["ok", "already revoked"]`.
+//! - `[VERSION, "service-revoke", name, number]` is answered `["ok", "revoked"]` or `["ok", "already revoked"]`;
+//! - `[VERSION, "service-join", name, room, owner]` and `[VERSION, "service-leave", name, room, owner]` are answered
+//!   `["ok"]` (task T620e).
 //!
 //! Any request the server cannot carry out is answered `["error", text]`, with the text the offline command prints.
 //!
@@ -185,6 +187,12 @@ fn answer(
                 .map(|revoked| vec!["ok".to_owned(), if revoked { "revoked" } else { "already revoked" }.to_owned()]),
             Err(_) => Err("a device number is a whole number".to_owned()),
         },
+        [VERSION, "service-join", name, room, owner] => {
+            both(accounts, rooms, |accounts, rooms| service_admin::join(accounts, rooms, name, room, &canonical(owner)?)).map(|()| ok())
+        }
+        [VERSION, "service-leave", name, room, owner] => {
+            both(accounts, rooms, |accounts, rooms| service_admin::leave(accounts, rooms, name, room, &canonical(owner)?)).map(|()| ok())
+        }
         [VERSION, "room", owner, name] => {
             rooms_change(rooms, |rooms| rooms.create_room(&canonical(owner)?, name).map_err(debug_text)).map(|slug| vec!["ok".to_owned(), slug])
         }
@@ -214,6 +222,17 @@ fn accounts_change<T>(accounts: &Mutex<AccountStore>, change: impl FnOnce(&mut A
 fn rooms_change<T>(rooms: &Mutex<DurableServer>, change: impl FnOnce(&mut DurableServer) -> Result<T, String>) -> Result<T, String> {
     let mut rooms = rooms.lock().map_err(|_| STORE_UNAVAILABLE.to_owned())?;
     change(&mut rooms)
+}
+
+/// A change to the rooms that first asks the accounts. Locked account first, then rooms, as the device sessions do.
+fn both<T>(
+    accounts: &Mutex<AccountStore>,
+    rooms: &Mutex<DurableServer>,
+    change: impl FnOnce(&AccountStore, &mut DurableServer) -> Result<T, String>,
+) -> Result<T, String> {
+    let accounts = accounts.lock().map_err(|_| STORE_UNAVAILABLE.to_owned())?;
+    let mut rooms = rooms.lock().map_err(|_| STORE_UNAVAILABLE.to_owned())?;
+    change(&accounts, &mut rooms)
 }
 
 /// The command canonicalises addresses before it sends them; the server does again rather than trust that.
@@ -354,6 +373,18 @@ impl ControlClient {
     /// Remove the service `name` for good.
     pub fn service_remove(mut self, name: &str) -> io::Result<()> {
         write_message(&mut self.0, &[VERSION, "service-remove", name])?;
+        finished(read_message(&mut self.0)?)
+    }
+
+    /// Put the service `name` in `room`, in the name of its owner `owner` (task T620e).
+    pub fn service_join(mut self, name: &str, room: &str, owner: &str) -> io::Result<()> {
+        write_message(&mut self.0, &[VERSION, "service-join", name, room, owner])?;
+        finished(read_message(&mut self.0)?)
+    }
+
+    /// Take the service `name` out of `room`, in the name of its owner `owner` (task T620e).
+    pub fn service_leave(mut self, name: &str, room: &str, owner: &str) -> io::Result<()> {
+        write_message(&mut self.0, &[VERSION, "service-leave", name, room, owner])?;
         finished(read_message(&mut self.0)?)
     }
 

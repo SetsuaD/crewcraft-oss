@@ -100,6 +100,8 @@ pub struct Connection {
     offer: Option<PendingOffer>,
     /// A `RenewCertificate` waiting for the caller, which knows the device and holds the issuer (task T242).
     renewal: Option<PendingRenewal>,
+    /// A service account's connection (task T620e): only the requests on its allow-list are answered.
+    service: bool,
 }
 
 /// A device's request for a new certificate (task T242). The connection only checked that the session agreed to
@@ -125,12 +127,20 @@ pub struct PendingOffer {
 impl Connection {
     /// A connection for `user` (already signed in), with nothing buffered.
     pub fn new(user: &str) -> Self {
-        Self { user: user.to_string(), decoder: Decoder::new(), features: 0, device: None, offer: None, renewal: None }
+        Self { user: user.to_string(), decoder: Decoder::new(), features: 0, device: None, offer: None, renewal: None, service: false }
     }
 
     /// As `new`, for a session whose handshake agreed on `features` (task T330c).
     pub fn with_features(user: &str, features: u32) -> Self {
-        Self { user: user.to_string(), decoder: Decoder::new(), features, device: None, offer: None, renewal: None }
+        Self { user: user.to_string(), decoder: Decoder::new(), features, device: None, offer: None, renewal: None, service: false }
+    }
+
+    /// The same connection, for a service account's device (task T620e). It has an allow-list, `Ping` alone so far:
+    /// every other request, of today or added later, is refused with `E_NOT_ALLOWED` before anything looks at it. The
+    /// list does not depend on the features of the handshake, which the client chooses.
+    pub fn for_service(mut self) -> Self {
+        self.service = true;
+        self
     }
 
     /// The `CallOffer` the last `receive_durable` stopped at, if any (task T360b6). Its answer has not been written:
@@ -225,6 +235,11 @@ impl Connection {
 
         while let Some(payload) = self.decoder.next_frame().map_err(ConnError::Frame)? {
             let (id, request) = decode_request(&payload).map_err(ConnError::Request)?;
+            if self.service && !matches!(request, Request::Ping) {
+                let refused = encode_response(id, &refusal_of(crate::dispatch::E_NOT_ALLOWED)).map_err(ConnError::Request)?;
+                out.extend_from_slice(&encode(&refused).map_err(ConnError::Frame)?);
+                continue;
+            }
             let pins_saved = self.features & crewcraft_proto::request::FEATURE_PINS_SAVED != 0;
             let reads = self.features & crewcraft_proto::request::FEATURE_READ_STATE != 0;
             let gap_replay = self.features & crewcraft_proto::request::FEATURE_GAP_REPLAY != 0;

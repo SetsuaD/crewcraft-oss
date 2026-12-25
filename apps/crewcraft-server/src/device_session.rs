@@ -1,4 +1,8 @@
 //! Serve one CrewCraft connection after the transport has verified its enrolled device. Task T214.
+//!
+//! A service account's device (task T620e, `serve_service`) has no sign-in: its certificate is its credential, its
+//! first frame is the `Hello`, and the device is admitted again before every frame, so a revoked device or a removed
+//! service stops at its next request. What such a connection may ask is `Connection::for_service`'s allow-list.
 
 use std::io::{self, Read, Write};
 use std::sync::Mutex;
@@ -95,6 +99,20 @@ pub trait DeviceAuth {
     /// The enrolled device the transport verified, when known: media credentials name it (task T360b2).
     fn device(&self) -> Option<u64> {
         None
+    }
+
+    /// The service account this device belongs to, as its address (task T620e); `None` for a person's device, and by
+    /// default.
+    fn service(&self) -> Option<&str> {
+        None
+    }
+
+    /// For a service's device: check that it is still admitted at `now_ms` and hold that through `action`. A revoked
+    /// device, a removed service or a certificate past its end returns `Ok(None)` without calling `action`. The default
+    /// admits none.
+    fn with_live_service<T>(&self, now_ms: u64, action: impl FnOnce() -> T) -> Result<Option<T>, AuthError> {
+        let _ = (now_ms, action);
+        Ok(None)
     }
 
     /// Whether a session ended because the person's access was withdrawn (the authorizer refused them, task T611j),
@@ -232,6 +250,9 @@ pub fn serve_with_media<S: Read + Write, A: DeviceAuth>(
     mut reset_deadline: impl FnMut(&mut S) -> io::Result<()>,
     mut now_ms: impl FnMut() -> u64,
 ) -> Result<(), DeviceSessionError> {
+    if let Some(service) = auth.service().map(str::to_owned) {
+        return serve_service(stream, auth, rooms, &service, server_side, reset_deadline, now_ms);
+    }
     reset_deadline(stream)?;
     let (user, handle) = {
         let signed_in = {
@@ -336,6 +357,45 @@ pub fn serve_with_media<S: Read + Write, A: DeviceAuth>(
             let answer = answer_renewal(&renewal, outcome)?;
             reset_deadline(stream)?;
             stream.write_all(&answer)?;
+            stream.flush()?;
+        }
+        if session.phase() == Phase::Closed {
+            return Ok(());
+        }
+    }
+}
+
+/// Serve the device of the service account `service` (task T620e). Nothing is read as a sign-in: a sign-in frame is not
+/// a `Hello`, so it closes the connection unanswered. Locks are taken account first, then rooms, as for a person.
+fn serve_service<S: Read + Write, A: DeviceAuth>(
+    stream: &mut S,
+    auth: &A,
+    rooms: &Mutex<DurableServer>,
+    service: &str,
+    server_side: ServerSide,
+    mut reset_deadline: impl FnMut(&mut S) -> io::Result<()>,
+    mut now_ms: impl FnMut() -> u64,
+) -> Result<(), DeviceSessionError> {
+    let mut session = Session::new(service, server_side).with_device(auth.device()).for_service();
+    loop {
+        reset_deadline(stream)?;
+        let Some(request) = frame::read_frame(stream, MAX_FRAME)? else {
+            return Ok(());
+        };
+        let received_at = now_ms();
+        let live = auth
+            .with_live_service(received_at, || {
+                let mut rooms = rooms.lock().map_err(|_| DeviceSessionError::RoomsUnavailable)?;
+                session.receive_durable(&mut rooms, request.as_bytes(), received_at).map_err(DeviceSessionError::Chat)
+            })
+            .map_err(DeviceSessionError::Auth)?;
+        let Some(output) = live else {
+            return Err(DeviceSessionError::SessionEnded);
+        };
+        let output = output?;
+        if !output.is_empty() {
+            reset_deadline(stream)?;
+            stream.write_all(&output)?;
             stream.flush()?;
         }
         if session.phase() == Phase::Closed {

@@ -737,6 +737,13 @@ impl DurableServer {
         Ok(cursor)
     }
 
+    /// Whether `room` is a direct message now: someone's notes, or two people's room with only the two in it. One more
+    /// member would make it an ordinary room, and the pair would be given a new direct message (task T620e asks before
+    /// a service is put in a room).
+    pub fn is_direct(&self, room: &str) -> bool {
+        crate::direct::is_direct(&self.server, room)
+    }
+
     pub fn remove_member(&mut self, slug: &str, actor: &str, user: &str) -> Result<u64, DurableError> {
         self.check_alive()?;
         let cursor = self.server.remove_member(slug, actor, user).map_err(DurableError::Server)?;
