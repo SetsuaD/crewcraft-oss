@@ -71,6 +71,8 @@
 //! - tag 64 `ServicePost` (task T620f): a service account's message, made once for its key. No feature bit announces
 //!   it: only a service account's connection may send it. See `service_post` for its fields and the posted frame (153).
 //! - tag 65 `ServiceNotify` (task T621): the same, in a person's own room. See `service_post`.
+//! - tags 67 `ServiceRead` and 68 `ServiceReply` (task T622a): a service account reads a room it may read, and replies
+//!   to one message there, once for its key. See `service_read` for their fields and the read page (154).
 //! - tags 48 and 49 (T347), announced by `FEATURE_ACTIVITY`: `ListActivity` carries `u8 filter`; `Ok.cursor` is the
 //!   person's activity head, followed by one `activity::ActivitySnapshot`. `MarkActivitySeen` carries `u64 through`;
 //!   `Ok.cursor` is the resulting seen position.
@@ -290,6 +292,10 @@ pub const RENEW_CERTIFICATE: u8 = 62;
 pub const SERVICE_POST: u8 = 64;
 /// `ServiceNotify` (task T621).
 pub const SERVICE_NOTIFY: u8 = 65;
+/// `ServiceRead` (task T622a).
+pub const SERVICE_READ: u8 = 67;
+/// `ServiceReply` (task T622a).
+pub const SERVICE_REPLY: u8 = 68;
 /// `Quote` (task T342a).
 pub const QUOTE: u8 = 66;
 /// The largest sealed sender key a `CallSeal` carries.
@@ -512,6 +518,19 @@ pub enum Request {
     ServiceNotify {
         person: String,
         room_name: String,
+        key: String,
+        text: String,
+    },
+    /// The messages of `room` that changed after the position `after`, for a service account (task T622a).
+    ServiceRead {
+        room: String,
+        after: u64,
+    },
+    /// Post `text` in `room` as this connection's service account, quoting the message at `quoted`, once for `key`
+    /// (task T622a).
+    ServiceReply {
+        room: String,
+        quoted: u64,
         key: String,
         text: String,
     },
@@ -795,6 +814,20 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.push(SERVICE_POST);
             out.extend_from_slice(&id.to_be_bytes());
             write_str(&mut out, room, 1, MAX_NAME)?;
+            write_str(&mut out, key, 1, crate::service_post::MAX_KEY)?;
+            write_str(&mut out, text, 0, MAX_BODY)?;
+        }
+        Request::ServiceRead { room, after } => {
+            out.push(SERVICE_READ);
+            out.extend_from_slice(&id.to_be_bytes());
+            write_str(&mut out, room, 1, MAX_NAME)?;
+            out.extend_from_slice(&after.to_be_bytes());
+        }
+        Request::ServiceReply { room, quoted, key, text } => {
+            out.push(SERVICE_REPLY);
+            out.extend_from_slice(&id.to_be_bytes());
+            write_str(&mut out, room, 1, MAX_NAME)?;
+            out.extend_from_slice(&quoted.to_be_bytes());
             write_str(&mut out, key, 1, crate::service_post::MAX_KEY)?;
             write_str(&mut out, text, 0, MAX_BODY)?;
         }
@@ -1102,6 +1135,8 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
                 | RENEW_CERTIFICATE
                 | SERVICE_POST
                 | SERVICE_NOTIFY
+                | SERVICE_READ
+                | SERVICE_REPLY
                 | CONTINUE
                 | SET_ROOM_SETTING
                 | LIST_ROOM_SETTINGS
@@ -1196,6 +1231,16 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
             let key = read_string(bytes, &mut pos, 1, crate::service_post::MAX_KEY)?;
             Request::ServicePost { room, key, text: read_string(bytes, &mut pos, 0, MAX_BODY)? }
+        }
+        SERVICE_READ => {
+            let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
+            Request::ServiceRead { room, after: read_u64(bytes, &mut pos)? }
+        }
+        SERVICE_REPLY => {
+            let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
+            let quoted = read_u64(bytes, &mut pos)?;
+            let key = read_string(bytes, &mut pos, 1, crate::service_post::MAX_KEY)?;
+            Request::ServiceReply { room, quoted, key, text: read_string(bytes, &mut pos, 0, MAX_BODY)? }
         }
         SERVICE_NOTIFY => {
             let person = read_string(bytes, &mut pos, 1, MAX_AUTHOR)?;

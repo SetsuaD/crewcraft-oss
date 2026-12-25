@@ -5,7 +5,8 @@
 //! Owns: `ServicePosts` (which key made which message, rebuilt from the journal on every start), the service post
 //! record's replay (`unwrap`, called by `DurableServer::open`) and `DurableServer::service_post`. Calls
 //! `server::Server` (membership, the post, the per-author rate limit) and `durable` (the record, search, previews).
-//! Called by `connection`, for a service account's connection only, and by `service_notice`.
+//! Called by `connection`, for a service account's connection only, and by `service_notice`. A service's reply to a
+//! message (`service_reads`) has a key by the same rules, kept here with the rest.
 //!
 //! One journal record holds the message and its key, so a crash cannot leave one without the other. It replays as
 //! the plain `Post` it is, through everything a post goes through.
@@ -32,11 +33,11 @@ pub struct ServicePosts {
     made: HashMap<(String, String, String), Made>,
 }
 
-/// The message a key made: its cursor, and the SHA-256 of the text it was posted with.
+/// The message a key made: its cursor, and what it was made with (`text_print`, `reply_print`).
 #[derive(Debug, Clone, Copy)]
 struct Made {
     cursor: u64,
-    text_hash: [u8; 32],
+    print: [u8; 32],
 }
 
 /// A key on its way into `ServicePosts`, waiting for its message's cursor.
@@ -44,7 +45,7 @@ pub(crate) struct Keyed {
     slug: String,
     author: String,
     key: String,
-    text_hash: [u8; 32],
+    print: [u8; 32],
 }
 
 impl ServicePosts {
@@ -52,33 +53,49 @@ impl ServicePosts {
         self.made.get(&(slug.to_owned(), author.to_owned(), key.to_owned())).copied()
     }
 
-    /// What `author` asking again in room `slug` with `key` and `text` is told: the first message, or `Conflict` when
-    /// that had another text. `None` for a key not used there yet.
-    pub(crate) fn answer(&self, slug: &str, author: &str, key: &str, text: &str) -> Option<Result<Posted, ServicePostError>> {
+    /// What `author` asking again in room `slug` with `key`, for the message `print` stands for, is told: the first
+    /// message, or `Conflict` when that was another. `None` for a key not used there yet.
+    pub(crate) fn answer(&self, slug: &str, author: &str, key: &str, print: &[u8; 32]) -> Option<Result<Posted, ServicePostError>> {
         let made = self.made_for(slug, author, key)?;
-        Some(if made.text_hash == hash(text) { Ok(Posted { cursor: made.cursor, found: true }) } else { Err(ServicePostError::Conflict) })
+        Some(if made.print == *print { Ok(Posted { cursor: made.cursor, found: true }) } else { Err(ServicePostError::Conflict) })
     }
 
     /// Remember that `keyed` made the message at `cursor`.
     pub(crate) fn keep(&mut self, keyed: Keyed, cursor: u64) {
-        self.made.insert((keyed.slug, keyed.author, keyed.key), Made { cursor, text_hash: keyed.text_hash });
+        self.made.insert((keyed.slug, keyed.author, keyed.key), Made { cursor, print: keyed.print });
+    }
+
+    /// Remember that the reply `print` stands for, made for `key`, is the message at `cursor` (task T622a).
+    pub(crate) fn keep_reply(&mut self, slug: &str, author: &str, key: &str, print: [u8; 32], cursor: u64) {
+        self.keep(Keyed { slug: slug.to_owned(), author: author.to_owned(), key: key.to_owned(), print }, cursor);
     }
 }
 
-/// At start-up: a service post record as the plain post it replays as, with the key to keep once that post has its
-/// cursor. Any other record comes back untouched.
+/// At start-up: the record of a service's post or reply as the plain post or quote reply it replays as, with the key to
+/// keep once that has its cursor. Any other record comes back untouched.
 pub(crate) fn unwrap(op: Op) -> (Op, Option<Keyed>) {
     match op {
         Op::ServicePost { slug, author, key, text, now_ms } => {
-            let keyed = Keyed { slug: slug.clone(), author: author.clone(), key, text_hash: hash(&text) };
+            let keyed = Keyed { slug: slug.clone(), author: author.clone(), key, print: text_print(&text) };
             (Op::Post { slug, author, text, now_ms }, Some(keyed))
+        }
+        Op::ServiceReply { slug, author, key, quoted, text, now_ms } => {
+            let keyed = Keyed { slug: slug.clone(), author: author.clone(), key, print: reply_print(quoted, &text) };
+            (Op::Quote { slug, author, quoted, text, now_ms, files: Vec::new() }, Some(keyed))
         }
         other => (other, None),
     }
 }
 
-fn hash(text: &str) -> [u8; 32] {
+/// What stands for a message with `text`.
+pub(crate) fn text_print(text: &str) -> [u8; 32] {
     Sha256::digest(text.as_bytes()).into()
+}
+
+/// What stands for a reply with `text` to the message at `quoted` (task T622a): never what stands for a plain message
+/// with that text, nor for a reply to another message.
+pub(crate) fn reply_print(quoted: u64, text: &str) -> [u8; 32] {
+    Sha256::new().chain_update(quoted.to_be_bytes()).chain_update(text_print(text)).finalize().into()
 }
 
 /// Why a service's post was not made. Nothing changed.
@@ -118,7 +135,7 @@ impl DurableServer {
         if self.server.room(slug).map_err(refused)?.role(author).is_none() {
             return Err(refused(ServerError::Service(ServiceError::Room(RoomError::NotMember))));
         }
-        if let Some(answer) = self.service_posts.answer(slug, author, key, text) {
+        if let Some(answer) = self.service_posts.answer(slug, author, key, &text_print(text)) {
             return answer;
         }
         let cursor = self.server.post(slug, author, text, now_ms).map_err(refused)?;
@@ -127,7 +144,7 @@ impl DurableServer {
         let written = Op::ServicePost { slug: slug_s.clone(), author: author_s.clone(), key: key.to_owned(), text: text.to_owned(), now_ms };
         self.record_as(&written, &plain).map_err(ServicePostError::Durable)?;
         index_event_with_source(&self.server, &mut self.search, &mut self.previews, slug, author, cursor, Some(text));
-        self.service_posts.keep(Keyed { slug: slug_s, author: author_s, key: key.to_owned(), text_hash: hash(text) }, cursor);
+        self.service_posts.keep(Keyed { slug: slug_s, author: author_s, key: key.to_owned(), print: text_print(text) }, cursor);
         Ok(Posted { cursor, found: false })
     }
 }

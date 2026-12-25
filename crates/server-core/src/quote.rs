@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use crewcraft_proto::quote::{Quote, Said};
 use crewcraft_proto::request::{MAX_AUTHOR, MAX_SNIPPET};
 
-use crate::durable::{AttachError, DurableError, DurableServer, clip};
+use crate::durable::{AttachError, DurableError, DurableServer, Quoting, clip};
 use crate::html_text::html_text;
 
 /// The message each quote reply quotes, by room and the reply's cursor.
@@ -37,7 +37,7 @@ impl DurableServer {
         if !self.is_live_post(slug, author, quoted) {
             return Err(QuoteError::NoSuchMessage);
         }
-        let cursor = self.add_post(slug, author, text, files, now_ms, Some(quoted)).map_err(|error| match error {
+        let cursor = self.add_post(slug, author, text, files, now_ms, Some(Quoting { of: quoted, key: None })).map_err(|error| match error {
             AttachError::BadAttachment => QuoteError::BadAttachment,
             AttachError::Durable(error) => QuoteError::Durable(error),
         })?;

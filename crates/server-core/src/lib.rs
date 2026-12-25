@@ -52,6 +52,7 @@ pub mod server;
 pub mod service;
 pub mod service_notice;
 pub mod service_post;
+pub mod service_reads;
 pub mod session;
 pub mod unread;
 pub mod upload;
