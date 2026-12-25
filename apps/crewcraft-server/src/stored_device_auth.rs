@@ -235,6 +235,43 @@ impl DeviceAuth for StoredDeviceAuth {
     }
 
     fn with_live_service<T>(&self, now_ms: u64, action: impl FnOnce() -> T) -> Result<Option<T>, AuthError> {
+        self.with_live_service_store(now_ms, |_| action())
+    }
+
+    fn renew_service(&self, csr: &[u8], now_ms: u64) -> Result<Option<Renewal>, AuthError> {
+        self.renew_for(&Holder::Service, csr, now_ms)
+    }
+
+    fn with_live_people<T>(&self, session: &Self::Session, now_ms: u64, action: impl FnOnce(&dyn People) -> T) -> Result<Option<T>, AuthError> {
+        let authorizer = self.external.as_ref().is_some_and(|external| external.authorizer().is_some());
+        self.with_live_store(session, now_ms, |store| action(&Accounts { store: &*store, authorizer }))
+    }
+
+    fn renew(&self, session: &Self::Session, csr: &[u8], now_ms: u64) -> Result<Option<Renewal>, AuthError> {
+        self.renew_for(&Holder::Session(session), csr, now_ms)
+    }
+}
+
+/// Whose certificate is renewed: a person's device, in its signed-in session, or a service's device, which has none
+/// (task T620h).
+enum Holder<'a> {
+    Session(&'a StoredSession),
+    Service,
+}
+
+impl StoredDeviceAuth {
+    /// Check that `holder` is still let in at `now_ms`, then run `action` on the account store while it is held.
+    fn with_live_holder<T>(&self, holder: &Holder<'_>, now_ms: u64, action: impl FnOnce(&mut AccountStore) -> T) -> Result<Option<T>, AuthError> {
+        match holder {
+            Holder::Session(session) => self.with_live_store(session, now_ms, action),
+            Holder::Service => self.with_live_service_store(now_ms, action),
+        }
+    }
+
+    /// For a service's device: admit it again at `now_ms`, then run `action` on the account store while it is held.
+    /// `Ok(None)` without running it for a person's device, a revoked device, a removed service or a certificate past
+    /// its end.
+    fn with_live_service_store<T>(&self, now_ms: u64, action: impl FnOnce(&mut AccountStore) -> T) -> Result<Option<T>, AuthError> {
         if !self.service || !self.validity.contains(&unix_seconds(now_ms)) {
             return Ok(None);
         }
@@ -246,22 +283,17 @@ impl DeviceAuth for StoredDeviceAuth {
             Ok(device) if device.id == self.device_id && device.user == self.user => {}
             _ => return Ok(None),
         }
-        // Keep the account guard live until the admitted operation returns.
-        let result = action();
-        drop(store);
-        Ok(Some(result))
+        // The account guard stays live until the admitted operation returns.
+        Ok(Some(action(&mut store)))
     }
 
-    fn with_live_people<T>(&self, session: &Self::Session, now_ms: u64, action: impl FnOnce(&dyn People) -> T) -> Result<Option<T>, AuthError> {
-        let authorizer = self.external.as_ref().is_some_and(|external| external.authorizer().is_some());
-        self.with_live_store(session, now_ms, |store| action(&Accounts { store: &*store, authorizer }))
-    }
-
-    fn renew(&self, session: &Self::Session, csr: &[u8], now_ms: u64) -> Result<Option<Renewal>, AuthError> {
+    /// A new certificate for this device's own key (tasks T242, T620h), recorded before it is returned. `Ok(None)`
+    /// when `holder` is no longer let in.
+    fn renew_for(&self, holder: &Holder<'_>, csr: &[u8], now_ms: u64) -> Result<Option<Renewal>, AuthError> {
         let Some(issuer) = &self.renewals else {
             return Ok(Some(Renewal::Refused));
         };
-        let Some(claimed) = self.with_live_store(session, now_ms, |store| store.renewal_claims(&self.leaf_der, now_ms))? else {
+        let Some(claimed) = self.with_live_holder(holder, now_ms, |store| store.renewal_claims(&self.leaf_der, now_ms))? else {
             return Ok(None);
         };
         let device = match claimed {
@@ -279,9 +311,9 @@ impl DeviceAuth for StoredDeviceAuth {
         let (Some(issuer_certificate), Ok(not_after)) = (issued.chain.get(1).cloned(), u64::try_from(issued.not_after)) else {
             return Err(AuthError::Unavailable);
         };
-        // Recorded before the device sees it, and only if the session is still live now.
+        // Recorded before the device sees it, and only if the session, or the service's device, is still let in now.
         let Some(recorded) =
-            self.with_live_store(session, now_ms, |store| store.renew_device(&self.leaf_der, &issued.certificate, issued.key_id, now_ms))?
+            self.with_live_holder(holder, now_ms, |store| store.renew_device(&self.leaf_der, &issued.certificate, issued.key_id, now_ms))?
         else {
             return Ok(None);
         };
@@ -292,9 +324,7 @@ impl DeviceAuth for StoredDeviceAuth {
             Err(_) => Ok(Some(Renewal::Refused)),
         }
     }
-}
 
-impl StoredDeviceAuth {
     /// Check that `session` and this device are still authorized at `now_ms`, then run `action` on the account store
     /// while it is held. `Ok(None)` without running it when they are not.
     fn with_live_store<T>(&self, session: &StoredSession, now_ms: u64, action: impl FnOnce(&mut AccountStore) -> T) -> Result<Option<T>, AuthError> {

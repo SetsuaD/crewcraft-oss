@@ -5,6 +5,10 @@
 //! issued chain to that exact key, and rebuilding a TLS client identity from a record. Called by the window (enroll
 //! once, then load at each start) and by `worker`. Calls `server_endpoint` for the enrollment and sign-in connections.
 //! The in-process lab device (`lab_device`, T229) is separate and still never exports its key.
+//!
+//! Renewal (task T242b): `StoredDevice::renewal_due` says when the certificate should be replaced,
+//! `StoredDevice::renewal_request` signs a certificate request with the device's own key, and `StoredDevice::renewed`
+//! is the record with the certificate the server answered with, after checking it is for that key. `renewal` uses them.
 
 use std::fmt;
 use std::sync::Arc;
@@ -16,6 +20,7 @@ use rustls::client::ResolvesClientCert;
 use rustls::crypto::ring::sign::any_ecdsa_type;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use rustls::sign::{CertifiedKey, SigningKey, SingleCertAndKey};
+use x509_parser::prelude::{FromDer, X509Certificate};
 use zeroize::Zeroizing;
 
 use crate::bootstrap_transport::BootstrapTransportError;
@@ -52,6 +57,14 @@ pub(crate) enum DeviceKey {
 }
 
 impl DeviceKey {
+    /// The same key again: a copy of a software key's bytes, or another handle on a hardware key.
+    fn duplicate(&self) -> Self {
+        match self {
+            Self::Software(pkcs8) => Self::Software(pkcs8.clone()),
+            Self::Hardware(key) => Self::Hardware(key.clone()),
+        }
+    }
+
     fn signing_key(&self) -> Option<Arc<dyn SigningKey>> {
         match self {
             Self::Software(pkcs8) => {
@@ -239,8 +252,56 @@ impl StoredDevice {
         Ok(device)
     }
 
+    /// A device from its parts, with a software key in PKCS#8: for a device that was registered some other way than
+    /// by `NewDevice::enroll` (tests register theirs with the server directly). Checked as a loaded record is.
+    pub fn with_software_key(endpoint: ServerEndpoint, leaf: Vec<u8>, issuer: Vec<u8>, key_pkcs8: Vec<u8>) -> Result<Self, DeviceError> {
+        Self::from_parts(endpoint, leaf, issuer, DeviceKey::Software(Zeroizing::new(key_pkcs8)))
+    }
+
     pub fn endpoint(&self) -> &ServerEndpoint {
         &self.endpoint
+    }
+
+    /// The moment, in Unix seconds, from which this device's certificate should be replaced: when a third of its life
+    /// is left (task T242b). `None` for a certificate whose dates cannot be read.
+    pub fn renewal_due(&self) -> Option<i64> {
+        let (_, certificate) = X509Certificate::from_der(&self.leaf).ok()?;
+        let (start, end) = (certificate.validity().not_before.timestamp(), certificate.validity().not_after.timestamp());
+        end.checked_sub(end.checked_sub(start)? / 3)
+    }
+
+    /// A certificate request signed with this device's own key, for `SignedInSession::renew_certificate` (task
+    /// T242b). A hardware key signs it inside its key store.
+    pub fn renewal_request(&self) -> Result<Vec<u8>, DeviceError> {
+        let request = match &self.key {
+            DeviceKey::Software(pkcs8) => {
+                let key = KeyPair::from_pkcs8_der_and_sign_algo(&PrivatePkcs8KeyDer::from(pkcs8.as_slice()), &PKCS_ECDSA_P256_SHA256)
+                    .map_err(|_| DeviceError::Invalid)?;
+                CertificateParams::default().serialize_request(&key)
+            }
+            DeviceKey::Hardware(key) => {
+                let signer = RequestSigner::new(key.clone()).map_err(|_| DeviceError::Invalid)?;
+                CertificateParams::default().serialize_request(&signer)
+            }
+        };
+        Ok(request.map_err(|_| DeviceError::Generate)?.der().to_vec())
+    }
+
+    /// This device with the certificate a renewal returned in place of the one it has (task T242b). `Invalid` when
+    /// the certificate does not come from this server's root through `issuer`, `KeyMismatch` when it is not for this
+    /// device's key: the record a device saves must be one the server will accept.
+    pub fn renewed(&self, leaf: Vec<u8>, issuer: Vec<u8>) -> Result<Self, DeviceError> {
+        let signed = {
+            let parsed = (X509Certificate::from_der(&leaf), X509Certificate::from_der(&issuer), X509Certificate::from_der(self.endpoint.root_der()));
+            let (Ok((_, leaf)), Ok((_, issuer)), Ok((_, root))) = parsed else {
+                return Err(DeviceError::Invalid);
+            };
+            issuer.verify_signature(Some(root.public_key())).is_ok() && leaf.verify_signature(Some(issuer.public_key())).is_ok()
+        };
+        if !signed {
+            return Err(DeviceError::Invalid);
+        }
+        Self::from_parts(self.endpoint.clone(), leaf, issuer, self.key.duplicate()).map_err(|_| DeviceError::KeyMismatch)
     }
 
     /// The device certificate, DER. Public: the server sees it in every handshake.
@@ -290,4 +351,38 @@ impl StoredDevice {
 
 fn load_key(pkcs8: &[u8]) -> Option<Arc<dyn SigningKey>> {
     any_ecdsa_type(&PrivatePkcs8KeyDer::from(pkcs8).into()).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use crewcraft_enroll::server_trust::RootFingerprint;
+    use crewcraft_pki::{Authority, Claims};
+
+    use super::*;
+    use crate::hardware_key::{MemoryKeys, new_alias};
+
+    /// A device enrolled at a made-up authority with `new`'s key, then renewed there with the request the device
+    /// itself makes: the device with its next certificate, and the certificate it had before.
+    fn renewed_at_its_authority(new: NewDevice) -> Option<(StoredDevice, Vec<u8>)> {
+        let now_ms = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_millis()).ok()?;
+        let root = Authority::create_root("Test Root", now_ms).ok()?;
+        let mut issuing = root.create_issuing("Test Issuing", now_ms).ok()?;
+        let endpoint = ServerEndpoint::new("localhost:4242", "localhost", RootFingerprint::from_der(root.certificate()), root.certificate()).ok()?;
+        let claims = Claims { person: "reader@example.org", device_id: 1 };
+        let first = issuing.issue_device(&new.csr, &claims, now_ms).ok()?;
+        let device = StoredDevice::from_parts(endpoint, first.certificate.clone(), first.chain.get(1)?.clone(), new.key).ok()?;
+        let next = issuing.issue_device(&device.renewal_request().ok()?, &claims, now_ms).ok()?;
+        Some((device.renewed(next.certificate, next.chain.get(1)?.clone()).ok()?, first.certificate))
+    }
+
+    #[test]
+    fn a_device_asks_for_its_next_certificate_with_the_key_it_has_wherever_that_key_lives() {
+        let keys: Arc<dyn HardwareKeys> = Arc::new(MemoryKeys::new());
+        for new in [NewDevice::generate(), NewDevice::generate_in(keys.clone(), &new_alias("default"))] {
+            let renewed = new.ok().and_then(renewed_at_its_authority);
+            assert!(renewed.is_some_and(|(device, first)| device.certificate() != first.as_slice() && device.identity().is_ok()));
+        }
+    }
 }

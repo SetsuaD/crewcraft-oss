@@ -307,7 +307,7 @@ fn what_a_service_may_ask_does_not_depend_on_the_features_it_asked_for() {
         Request::ListRooms,
         Request::Sync { room: room.clone(), cursor: 0 },
         Request::Post { room: room.clone(), text: "an invoice".to_owned() },
-        Request::RenewCertificate { csr: vec![1] },
+        Request::Delete { room: room.clone(), target: 1 },
     ];
     for (id, request) in (1..).zip(&asked) {
         let answer = session.receive(&mut server, &frame::encode(&encode_request(id, request).unwrap()).unwrap(), 0).unwrap();
@@ -316,6 +316,10 @@ fn what_a_service_may_ask_does_not_depend_on_the_features_it_asked_for() {
         // Nothing is left for the caller to answer later.
         assert!(session.take_renewal().is_none() && session.take_offer().is_none());
     }
+    // A certificate request is on the list (task T620h). It is left for the caller, which knows the device.
+    let renew = encode_request(8, &Request::RenewCertificate { csr: vec![1] }).unwrap();
+    assert!(session.receive(&mut server, &frame::encode(&renew).unwrap(), 0).unwrap().is_empty());
+    assert!(session.take_renewal().is_some());
     let answer = session.receive(&mut server, &frame::encode(&encode_request(9, &Request::Ping).unwrap()).unwrap(), 0).unwrap();
     assert_eq!(decode_response(&one_frame(&answer)).unwrap(), (9, Response::Ok { cursor: 0 }));
     assert_eq!(server.room(&room).unwrap().head(), head);

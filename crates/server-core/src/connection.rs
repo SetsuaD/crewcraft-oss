@@ -135,10 +135,10 @@ impl Connection {
         Self { user: user.to_string(), decoder: Decoder::new(), features, device: None, offer: None, renewal: None, service: false }
     }
 
-    /// The same connection, for a service account's device (task T620e). It has an allow-list, `Ping` and
-    /// `ServicePost` (task T620f): every other request, of today or added later, is refused with `E_NOT_ALLOWED`
-    /// before anything looks at it. The list does not depend on the features of the handshake, which the client
-    /// chooses. A person's connection is refused `ServicePost`.
+    /// The same connection, for a service account's device (task T620e). It has an allow-list, `Ping`,
+    /// `ServicePost` (task T620f) and `RenewCertificate` (task T620h): every other request, of today or added later,
+    /// is refused with `E_NOT_ALLOWED` before anything looks at it. The list does not depend on the features of the
+    /// handshake, which the client chooses. A person's connection is refused `ServicePost`.
     pub fn for_service(mut self) -> Self {
         self.service = true;
         self
@@ -240,7 +240,8 @@ impl Connection {
             // A service's connection answers only its allow-list (task T620e), and only a service's connection may post
             // as one (task T620f).
             let service_post = matches!(request, Request::ServicePost { .. });
-            let allowed = if self.service { service_post || matches!(request, Request::Ping) } else { !service_post };
+            let allowed =
+                if self.service { service_post || matches!(request, Request::Ping | Request::RenewCertificate { .. }) } else { !service_post };
             if !allowed {
                 let refused = encode_response(id, &refusal_of(crate::dispatch::E_NOT_ALLOWED)).map_err(ConnError::Request)?;
                 out.extend_from_slice(&encode(&refused).map_err(ConnError::Frame)?);

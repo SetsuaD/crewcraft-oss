@@ -169,8 +169,15 @@ more than a person could in a short time. When the server's answer is lost, the 
 or may not be in the room: run it again with the same key and text.
 
 A service may post and nothing else: every other request is refused. It cannot read a room, edit or delete what it
-posted, or attach a file. Renewing a service's certificate is not part of this release: it lasts 90 days; until then,
-enroll the host again with `service-code` before it runs out.
+posted, or attach a file.
+
+A host's certificate lasts 90 days. From day 60, `service post` and `service check` ask the server for the next one
+when their own work is done, and save it in the store folder in place of the old one; they say so on standard error.
+So a service that runs either command at least once in those 30 days never runs out, and nothing has to be
+scheduled for it. A service that posts rarely can run `service check` once a week from a timer. If the certificate
+could not be renewed, the command still succeeds and prints a warning, and the next command asks again. A host
+whose certificate did run out is enrolled again with `service-code`. A service has no sign-in, so its certificate
+alone gets the next one: when a host is lost or retired, revoke its device with `service-revoke` at once.
 
 On Windows the server has no control socket yet: stop the service, run the commands, and start it again. Otherwise they
 say the folder is in use. The same message on Linux or macOS means the server could not open its control socket (it

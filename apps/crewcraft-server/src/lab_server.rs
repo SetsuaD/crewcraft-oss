@@ -305,6 +305,11 @@ impl<A: DeviceAuth> DeviceAuth for BeforeSignIn<A> {
         self.inner.with_live_service(now_ms, action)
     }
 
+    // The default would renew nothing (task T620h).
+    fn renew_service(&self, csr: &[u8], now_ms: u64) -> Result<Option<crate::device_session::Renewal>, AuthError> {
+        self.inner.renew_service(csr, now_ms)
+    }
+
     // The default would renew nothing (task T242).
     fn renew(&self, session: &Self::Session, csr: &[u8], now_ms: u64) -> Result<Option<crate::device_session::Renewal>, AuthError> {
         self.inner.renew(session, csr, now_ms)
