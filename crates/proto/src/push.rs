@@ -44,6 +44,10 @@
 //!   room that continues the archive room `archive` (docs/REQUIREMENTS.md "Continuing a conversation"), by `author`,
 //!   who continued it. An event of its own that advances the cursor; a client that did not agree to
 //!   `request::FEATURE_CONTINUE` is sent `Other` in its place.
+//! - tag 88 `RoomLine` (task T319a): `str text (0 to MAX_HTML)`. The line the server wrote when someone was added to
+//!   the room, removed from it, left it or got another role. It names the people by address, so it has no author field:
+//!   an address may be longer than one fits. An event of its own that advances the cursor; a client that did not agree
+//!   to `request::FEATURE_MEMBERS` is sent `Other` in its place.
 //! - tag 83 `RoomSettings` (task T346): `u64 revision | u8 flags`. With `request::FEATURE_ROOM_SETTINGS`, the asking
 //!   person's own pin, mute and hide settings for the room, after every successful Sync and before any `Gap`. Its
 //!   cursor is the room head and advances no timeline. Flags are `room_settings::RoomSettings::flags`.
@@ -90,6 +94,8 @@ pub const ROOM_SETTINGS: u8 = 83;
 pub const MEETING_LINE: u8 = 85;
 /// The tag of `Push::GuestLobbyState` (T370c).
 pub const GUEST_LOBBY_STATE: u8 = 87;
+/// The tag of `Push::RoomLine` (task T319a).
+pub const ROOM_LINE: u8 = 88;
 /// The most participants a `CallState` lists.
 pub const MAX_PARTICIPANTS: usize = 255;
 /// The tag of `Push::Reacted` (task T341a).
@@ -214,6 +220,12 @@ pub enum Push {
         cursor: u64,
         archive: String,
         author: String,
+        text: String,
+    },
+    /// The line the server wrote for a change to who is in the room (task T319a). The text is the server's.
+    RoomLine {
+        room: String,
+        cursor: u64,
         text: String,
     },
     /// A call's history line by `author` (task T360a1): its start, or its end (`ended`).
@@ -427,6 +439,12 @@ pub fn encode_push(push: &Push) -> Result<Vec<u8>, CodecError> {
             write_str(&mut out, author, 1, MAX_NAME)?;
             write_str(&mut out, text, 0, MAX_HTML)?;
         }
+        Push::RoomLine { room, cursor, text } => {
+            out.push(ROOM_LINE);
+            write_str(&mut out, room, 1, MAX_NAME)?;
+            out.extend_from_slice(&cursor.to_be_bytes());
+            write_str(&mut out, text, 0, MAX_HTML)?;
+        }
         Push::CallLine { room, cursor, call, ended, author, text } => {
             out.push(CALL_LINE);
             write_str(&mut out, room, 1, MAX_NAME)?;
@@ -559,6 +577,7 @@ pub fn decode_push(bytes: &[u8]) -> Result<Push, CodecError> {
         && tag != ROOM_SETTINGS
         && tag != MEETING_LINE
         && tag != GUEST_LOBBY_STATE
+        && tag != ROOM_LINE
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -632,6 +651,7 @@ pub fn decode_push(bytes: &[u8]) -> Result<Push, CodecError> {
         THREADED => Push::Threaded { room, cursor, parent: read_u64(bytes, &mut pos)? },
         ARCHIVED => Push::Archived { room, cursor },
         SENT => Push::Sent { room, cursor, sent_ms: read_u64(bytes, &mut pos)? },
+        ROOM_LINE => Push::RoomLine { room, cursor, text: read_string(bytes, &mut pos, 0, MAX_HTML)? },
         CONTINUED => {
             let archive = read_string(bytes, &mut pos, 1, MAX_NAME)?;
             let author = read_string(bytes, &mut pos, 1, MAX_NAME)?;

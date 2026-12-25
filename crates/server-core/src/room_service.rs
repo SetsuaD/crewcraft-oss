@@ -8,6 +8,7 @@ use crate::mentions::mentions;
 use crate::render::render;
 use crate::room::{Role, Room, RoomError};
 use crate::unread::ReadMarkers;
+use crewcraft_proto::members::MemberChange;
 use crewcraft_proto::room_settings::{RoomSetting, RoomSettings};
 
 /// Longest message, in chars after trimming.
@@ -57,6 +58,9 @@ pub enum EventKind {
         change: crewcraft_proto::meeting::MeetingChange,
         version: u64,
     },
+    /// The line for a change to who is in the room, made by the event's actor (task T319a). The text is in the event's
+    /// `html`.
+    RoomLine,
 }
 
 /// Who reacted to one message: by reaction code, the people, sorted (task T341a).
@@ -408,6 +412,52 @@ impl RoomService {
             mentions: Vec::new(),
         };
         self.log.append(event)
+    }
+
+    /// Whether `actor` may make `change` to `person` by the roles' rules (`room::Room`), changing nothing (task T319a).
+    pub(crate) fn may_change_member(&self, actor: &str, person: &str, change: MemberChange) -> Result<(), RoomError> {
+        match change {
+            MemberChange::Add => self.room.may_add(actor, person, Role::Member),
+            MemberChange::Remove => self.room.may_remove(actor, person),
+            MemberChange::MakeMember => self.room.may_set_role(actor, person, Role::Member),
+            MemberChange::MakeAdmin => self.room.may_set_role(actor, person, Role::Admin),
+            MemberChange::MakeOwner => self.room.may_set_role(actor, person, Role::Owner),
+        }
+    }
+
+    /// Make `change` to `person` as `actor`, by the roles' rules, and append the one line that says so, whose words are
+    /// `text` (task T319a). Unlike `add_member` and `remove_member` this makes no `Joined` or `Left` event: the line is
+    /// the change's only event, so the room's cursor moves by one. Someone added is shown the room again if they had
+    /// hidden it. A line never counts as unread.
+    pub(crate) fn change_member(&mut self, actor: &str, person: &str, change: MemberChange, text: &str) -> Result<u64, ServiceError> {
+        self.may_change_member(actor, person, change).map_err(ServiceError::Room)?;
+        let done = match change {
+            MemberChange::Add => self.room.add(actor, person, Role::Member),
+            MemberChange::Remove => self.room.remove(actor, person),
+            MemberChange::MakeMember => self.room.set_role(actor, person, Role::Member),
+            MemberChange::MakeAdmin => self.room.set_role(actor, person, Role::Admin),
+            MemberChange::MakeOwner => self.room.set_role(actor, person, Role::Owner),
+        };
+        done.map_err(ServiceError::Room)?;
+        let event = Event {
+            cursor: self.log.head() + 1,
+            actor: actor.to_owned(),
+            kind: EventKind::RoomLine,
+            html: crate::render::escape_html(text),
+            mentions: Vec::new(),
+        };
+        let cursor = self.log.append(event);
+        match change {
+            MemberChange::Add => {
+                self.joined.insert(person.to_owned(), cursor);
+                self.set_room_setting(person, RoomSetting::Hidden, false)?;
+            }
+            MemberChange::Remove => {
+                self.joined.remove(person);
+            }
+            MemberChange::MakeMember | MemberChange::MakeAdmin | MemberChange::MakeOwner => {}
+        }
+        Ok(cursor)
     }
 
     /// Who reacted to the message at `target` (task T341a); empty when no one has.

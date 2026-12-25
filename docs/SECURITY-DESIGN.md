@@ -276,6 +276,22 @@ conversation counts towards that but is never refused. Nobody can block another 
 direct message have the same rights over it. Notes to oneself are kept on the server like any room: private from other
 people, not from whoever runs the server.
 
+Who is in a room (T319a). Every member can list a room's people and their roles; someone outside is answered exactly
+as for a room that does not exist. Adding, removing and roles are for the room's admins and owners: an admin changes
+nobody at or above their own role, and a room keeps at least one owner who can still sign in. Anyone can leave. Only
+someone with an account who can still use the server is added or made an owner, and a room is filled to 251 people. A
+direct message, notes and an archive keep their people; a room that was a direct message and has someone else in it
+lets people go and takes nobody new. A role change names the role the asker last saw, and is refused when it is no
+longer that, so two admins cannot undo each other without seeing it.
+
+Each change is one journal record and one line in the room, in the server's words. A line is text, never markup, is
+nothing to read (no unread count, no notification) and is not searched. A change takes one message from the person's
+message allowance, and a refused one takes none, so the refusals cannot be used to use up or to measure anything.
+Someone removed is out of the room's call at once, the open guest links of the meetings they made there close, what
+their activity kept of the room goes, and continuing an archive is no way back into a room someone took them out of.
+Their app is told nothing it could not ask: its next request for the room is answered as for a room that does not
+exist, and it drops the room. An app from before this is told only that something happened in the room.
+
 ## 8. Standalone accounts, and a shared 2FA for mail clients (proposal)
 
 CrewCraft owns its accounts. It needs no outside identity system to run; the OIDC and authorizer plug-ins (SPEC.md

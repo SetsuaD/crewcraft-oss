@@ -49,6 +49,8 @@ pub struct Server {
     pub(crate) rooms_made: HashMap<String, Vec<u64>>,
     /// Which room each two people have (task T318, `direct`).
     pub(crate) directs: crate::direct::Directs,
+    /// By room, the people someone else took out of it who have not been put back since (task T319a, `members`).
+    pub(crate) taken_out: HashMap<String, std::collections::BTreeSet<String>>,
 }
 
 impl Default for Server {
@@ -67,6 +69,7 @@ impl Server {
             presence: Presence::new(),
             rooms_made: HashMap::new(),
             directs: crate::direct::Directs::default(),
+            taken_out: HashMap::new(),
         }
     }
 
@@ -189,7 +192,28 @@ impl Server {
     /// `RoomService::add_member` in the room. `NoSuchRoom` first. No rate limit.
     pub fn add_member(&mut self, slug: &str, actor: &str, user: &str, role: Role) -> Result<u64, ServerError> {
         let service = self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?;
-        service.add_member(actor, user, role).map_err(ServerError::Service)
+        let cursor = service.add_member(actor, user, role).map_err(ServerError::Service)?;
+        crate::members::put_back(&mut self.taken_out, slug, user);
+        Ok(cursor)
+    }
+
+    /// `RoomService::change_member` in the room (task T319a). `NoSuchRoom` first. No rate limit: `take_token` is the
+    /// caller's to ask.
+    pub(crate) fn change_member(
+        &mut self,
+        slug: &str,
+        actor: &str,
+        person: &str,
+        change: crewcraft_proto::members::MemberChange,
+        text: &str,
+    ) -> Result<u64, ServerError> {
+        let service = self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?;
+        service.change_member(actor, person, change, text).map_err(ServerError::Service)
+    }
+
+    /// Take one token from `user`'s message bucket at `now_ms`; false when it is empty.
+    pub(crate) fn take_token(&mut self, user: &str, now_ms: u64) -> bool {
+        self.limiter.check(&user.to_owned(), now_ms)
     }
 
     /// `RoomService::remove_member` in the room. `NoSuchRoom` first. No rate limit.

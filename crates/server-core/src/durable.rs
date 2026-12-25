@@ -293,6 +293,19 @@ impl DurableServer {
                 Ok(Some(op)) => op,
                 Err(()) => return Err(DurableError::Corrupt { index }),
             };
+            // And a change to who is in a room (task T319a).
+            let op = match crate::members::replay(&mut server, op) {
+                Ok(None) => {
+                    activity.replayed(
+                        activity_op.as_ref(),
+                        ActivityView { server: &server, messages: &previews, parents: &parents, calls: &calls, guests: &guests },
+                        was_reacting,
+                    );
+                    continue;
+                }
+                Ok(Some(op)) => op,
+                Err(()) => return Err(DurableError::Corrupt { index }),
+            };
             // And a meeting record (task T370a).
             let op = match crate::meetings::replay(&mut server, &mut meetings, op) {
                 Ok(crate::meetings::Replayed::Done) => continue,
@@ -998,6 +1011,8 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         Op::CreateGroup { .. } => Ok(0),
         // Handled by `direct::replay` (task T318).
         Op::Direct { .. } => Ok(0),
+        // Handled by `members::replay` (task T319a).
+        Op::Member { .. } => Ok(0),
         // Handled by `meetings::replay` (task T370a).
         Op::Meeting(_) | Op::Guest(_) => Ok(0),
     }
@@ -1123,6 +1138,8 @@ fn index_event_with_source(
         // A continuation's line is not a message (task T352).
         EventKind::Continued { .. } => {}
         EventKind::MeetingLine { .. } => {}
+        // Nor is the line for a change to who is in the room (task T319a).
+        EventKind::RoomLine => {}
     }
 }
 

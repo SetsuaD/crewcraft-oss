@@ -32,6 +32,7 @@ pub mod invites;
 pub mod journal;
 pub mod media;
 pub mod meetings;
+pub mod members;
 pub mod mentions;
 pub mod new_room;
 pub mod op;

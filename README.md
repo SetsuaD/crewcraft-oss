@@ -68,6 +68,9 @@ under `tasks/`.
 **Chat**
 - Write to one person: the two of you have one direct message, whoever opens it first. Keep notes to yourself, which no other user sees.
 - Make a group room: name it, find the people by their address, and it appears in their list within seconds.
+- A room's owners and admins add and remove people and give roles, and anyone can leave. The room says each change in
+  a line, and a room you are no longer in leaves your list. For now this is done from the command-line chat (`members`,
+  `member add|remove|member|admin|owner <email>`); the window has no Members pane yet.
 - Rooms with unread counts kept across your devices, and recovery of the current state after a gap in history.
 - Send, edit and delete your own messages; threaded replies; reactions; pinned messages and a Saved list.
 - Scroll back to a room's first message, and message search that opens the room on the hit, however old it is.

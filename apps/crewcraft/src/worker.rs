@@ -216,6 +216,16 @@ pub enum Event {
     RoomsAdded {
         rooms: Vec<String>,
     },
+    /// Rooms the person was in all along that are followed from now on, because one of the `MAX_FOLLOWED` places came
+    /// free (task T319a).
+    RoomsShown {
+        rooms: Vec<String>,
+    },
+    /// The person is no longer in `room`: they left it or were taken out of it. It is not followed any more (task
+    /// T319a).
+    RoomGone {
+        room: String,
+    },
     /// Whether the server opens direct messages, and what to show for each of the person's instead of its name: by room,
     /// the other person's address. Before every `SignedIn`, and whenever it changes (task T318).
     Directs {
@@ -420,6 +430,8 @@ pub enum Problem {
     CreateRoomsNotOffered,
     /// The server does not open direct messages (task T318).
     DirectsNotOffered,
+    /// The person is no longer in the room (task T319a).
+    NotInRoom,
     /// The server does not offer meetings (task T370b).
     MeetingsNotOffered,
     /// The server does not keep personal room settings (T346).
@@ -460,6 +472,7 @@ impl std::fmt::Display for Problem {
             Self::ContinueNotOffered => "This server does not offer continuing archived conversations.",
             Self::CreateRoomsNotOffered => "This server does not offer making rooms.",
             Self::DirectsNotOffered => "This server does not offer direct messages.",
+            Self::NotInRoom => "You are no longer in this room.",
             Self::MeetingsNotOffered => "This server does not offer meetings.",
             Self::RoomSettingsNotOffered => "This server does not keep pinned, muted or hidden rooms.",
             Self::ActivityNotOffered => "This server does not offer Activity.",
@@ -492,6 +505,7 @@ impl Problem {
                 | Self::ContinueNotOffered
                 | Self::CreateRoomsNotOffered
                 | Self::DirectsNotOffered
+                | Self::NotInRoom
                 | Self::MeetingsNotOffered
                 | Self::RoomSettingsNotOffered
                 | Self::ActivityNotOffered
@@ -505,6 +519,8 @@ impl Problem {
     }
 }
 
+/// No such room, or the person is not in it.
+const E_NO_SUCH_ROOM: u16 = 1;
 /// A stale meeting version (docs/MEETINGS.md "Wire": `E_CONFLICT`).
 const E_CONFLICT: u16 = 13;
 /// Why a room was not made (task T317).
@@ -678,6 +694,9 @@ impl Worker {
             me: String::new(),
             open: None,
             followed: BTreeSet::new(),
+            synced: BTreeSet::new(),
+            left: BTreeSet::new(),
+            listed: BTreeSet::new(),
             shown: BTreeMap::new(),
             seen: BTreeMap::new(),
             unread: BTreeMap::new(),
@@ -783,6 +802,14 @@ struct Run {
     me: String,
     open: Option<String>,
     followed: BTreeSet<String>,
+    /// The followed rooms that have synced: the server refusing one of these means the person is no longer in it
+    /// (task T319a).
+    synced: BTreeSet<String>,
+    /// Rooms the person is no longer in, until the server lists one again or they make or open it (task T319a). A
+    /// command for one of them, sent before the window heard, does not follow it again.
+    left: BTreeSet<String>,
+    /// Every room the server last listed, also those past `MAX_FOLLOWED` (task T319a).
+    listed: BTreeSet<String>,
     /// The open room's last snapshot sent, per room.
     shown: BTreeMap<String, Vec<Shown>>,
     /// The highest message cursor shown while each room was open.
@@ -1106,8 +1133,20 @@ impl Run {
         let creates_rooms = session.creates_rooms();
         self.polls = 0;
         self.session = Some(session);
+        let same_person = self.me == email;
+        if !same_person {
+            self.left.clear();
+            self.synced.clear();
+            self.followed.clear();
+        }
         self.me = email.to_owned();
+        // The rooms this person's app had synced before the connection was lost that the whole list no longer has: they
+        // left them or were taken out of them meanwhile (task T319a).
+        let mut gone = Vec::new();
         if let Some(rooms) = listed {
+            if same_person && rooms.len() < crewcraft_proto::request::MAX_ROOMS {
+                gone = self.followed.iter().filter(|room| self.synced.contains(*room) && !rooms.contains(room)).cloned().collect();
+            }
             self.adopt(rooms);
         }
         for row in settings {
@@ -1120,6 +1159,9 @@ impl Run {
         self.emit(Event::CreateRoomsOffered(creates_rooms));
         self.publish_directs();
         self.emit(Event::SignedIn { email: self.me.clone(), rooms });
+        for room in gone {
+            self.drop_room(&room);
+        }
         if guests_offered {
             self.emit(Event::GuestLobby(GuestUpdate::Available(true)));
         }
@@ -1194,14 +1236,22 @@ impl Run {
         }
     }
 
-    /// Follow exactly the rooms the server listed for the person (valid names, at most `MAX_FOLLOWED`), and forget
-    /// what was kept for any other room.
+    /// Follow only rooms the server listed for the person (valid names, at most `MAX_FOLLOWED`), and forget what was
+    /// kept for any other room. With more listed than that, the rooms followed until now keep their places, so a
+    /// reconnection does not take a room off the screen that the person is still in; the first by name fill the rest.
     fn adopt(&mut self, rooms: Vec<String>) {
-        self.followed = rooms.into_iter().filter(|room| valid_room(room)).take(MAX_FOLLOWED).collect();
+        self.listed = rooms.into_iter().filter(|room| valid_room(room)).collect();
+        self.followed.retain(|room| self.listed.contains(room));
+        let free = MAX_FOLLOWED.saturating_sub(self.followed.len());
+        let fill: Vec<String> = self.listed.iter().filter(|room| !self.followed.contains(*room)).take(free).cloned().collect();
+        self.followed.extend(fill);
+        let listed = &self.listed;
+        self.left.retain(|room| !listed.contains(room));
         if self.open.as_ref().is_some_and(|open| !self.followed.contains(open)) {
             self.open = None;
         }
         let followed = &self.followed;
+        self.synced.retain(|room| followed.contains(room));
         self.shown.retain(|room, _| followed.contains(room));
         self.seen.retain(|room, _| followed.contains(room));
         self.unread.retain(|room, _| followed.contains(room));
@@ -1212,9 +1262,58 @@ impl Run {
         self.recovery_epochs.retain(|room, _| followed.contains(room));
     }
 
+    /// The person is no longer in `room`: stop following it, forget everything kept for it, and say so (task T319a).
+    fn drop_room(&mut self, room: &str) {
+        self.clear_guest_room(room);
+        self.followed.remove(room);
+        self.synced.remove(room);
+        self.listed.remove(room);
+        self.left.insert(room.to_owned());
+        if self.open.as_deref() == Some(room) {
+            self.open = None;
+        }
+        self.shown.remove(room);
+        self.seen.remove(room);
+        self.unread.remove(room);
+        self.read_states_sent.remove(room);
+        self.room_settings_sent.remove(room);
+        self.gaps_sent.remove(room);
+        self.unloaded_sent.remove(room);
+        self.recovery_epochs.remove(room);
+        self.files_sent.remove(room);
+        self.threads_sent.remove(room);
+        self.calls_sent.remove(room);
+        self.archive_sent.remove(room);
+        self.continued_sent.remove(room);
+        self.reactions_sent.remove(room);
+        self.pins_sent.remove(room);
+        if let Some(session) = self.session.as_mut() {
+            session.forget_room(room);
+        }
+        if self.in_call.as_ref().is_some_and(|(in_room, _)| in_room == room) {
+            self.in_call = None;
+            self.crypto = None;
+            self.emit(Event::LeftCall { room: room.to_owned(), reason: Some("You are no longer in this room, so you left the call.".to_owned()) });
+        }
+        // Whoever adds up unread messages (the tray does) stops counting this room's.
+        self.emit(Event::Unread { room: room.to_owned(), count: 0 });
+        self.emit(Event::RoomGone { room: room.to_owned() });
+        // An open calendar no longer shows the room's meetings.
+        self.refresh_meetings();
+    }
+
+    /// Follow `room`, which the person just made, opened or continued, whatever happened to it before.
+    fn follow_own(&mut self, room: &str) -> Result<(), Problem> {
+        self.left.remove(room);
+        self.follow(room)
+    }
+
     fn follow(&mut self, room: &str) -> Result<(), Problem> {
         if !valid_room(room) {
             return Err(Problem::InvalidRoom);
+        }
+        if self.left.contains(room) {
+            return Err(Problem::NotInRoom);
         }
         if !self.followed.contains(room) {
             if self.followed.len() >= MAX_FOLLOWED {
@@ -1554,7 +1653,7 @@ impl Run {
             return self.emit(Event::Failed(Problem::ContinueNotOffered));
         }
         match session.continue_archive(&archive) {
-            Ok(room) => match self.follow(&room) {
+            Ok(room) => match self.follow_own(&room) {
                 Ok(()) => {
                     // It may be a direct message this app has no name for yet (task T318).
                     self.follow_new_rooms();
@@ -1590,7 +1689,7 @@ impl Run {
                 format!("You are in {MAX_FOLLOWED} rooms, the most this app can show, so no room was made.")
             }
             Some(session) => match session.create_room(name, people) {
-                Ok(room) => match self.follow(&room) {
+                Ok(room) => match self.follow_own(&room) {
                     Ok(()) => return self.emit(Event::RoomMade { room }),
                     Err(problem) => problem.to_string(),
                 },
@@ -1640,7 +1739,7 @@ impl Run {
                 format!("You are in {MAX_FOLLOWED} rooms, the most this app can show, so this one was not opened.")
             }
             Some(session) => match session.open_direct(person) {
-                Ok(room) => match self.follow(&room) {
+                Ok(room) => match self.follow_own(&room) {
                     Ok(()) => {
                         // Named before it is opened, without waiting for the next room list.
                         self.publish_directs();
@@ -1677,9 +1776,17 @@ impl Run {
             }
         };
         self.publish_directs();
-        let rooms: Vec<String> = listed.into_iter().filter(|room| self.follow_new(room)).collect();
+        let known = std::mem::replace(&mut self.listed, listed.iter().filter(|room| valid_room(room)).cloned().collect());
+        let now_listed = &self.listed;
+        self.left.retain(|room| !now_listed.contains(room));
+        // A room listed before that had no place among the followed is not one the person was just put in.
+        let (shown, rooms): (Vec<String>, Vec<String>) =
+            listed.into_iter().filter(|room| self.follow_new(room)).partition(|room| known.contains(room));
         if !rooms.is_empty() {
             self.emit(Event::RoomsAdded { rooms });
+        }
+        if !shown.is_empty() {
+            self.emit(Event::RoomsShown { rooms: shown });
         }
     }
 
@@ -1751,6 +1858,11 @@ impl Run {
             Ok(cursor) => {
                 self.emit(Event::Posted { room: room.clone(), cursor });
                 self.sync_room(&room, false);
+            }
+            // The person was taken out of the room before the app heard (task T319a).
+            Err(LabError::Chat(ChatError::Rejected(E_NO_SUCH_ROOM))) if self.synced.contains(&room) => {
+                self.drop_room(&room);
+                self.emit(Event::PostFailed { room, text, problem: Problem::NotInRoom });
             }
             Err(error) => {
                 let problem = problem(error);
@@ -1898,6 +2010,11 @@ impl Run {
                 self.emit(Event::Posted { room: room.clone(), cursor });
                 self.sync_room(&room, false);
             }
+            // The person was taken out of the room before the app heard (task T319a).
+            Err(LabError::Chat(ChatError::Rejected(E_NO_SUCH_ROOM))) if self.synced.contains(&room) => {
+                self.drop_room(&room);
+                self.emit(Event::PostFailed { room, text, problem: Problem::NotInRoom });
+            }
             Err(error) => {
                 let problem = problem(error);
                 self.emit(Event::PostFailed { room, text, problem });
@@ -1920,6 +2037,11 @@ impl Run {
             Ok(cursor) => {
                 self.emit(Event::Posted { room: room.clone(), cursor });
                 self.sync_room(&room, false);
+            }
+            // The person was taken out of the room before the app heard (task T319a).
+            Err(LabError::Chat(ChatError::Rejected(E_NO_SUCH_ROOM))) if self.synced.contains(&room) => {
+                self.drop_room(&room);
+                self.emit(Event::PostFailed { room, text, problem: Problem::NotInRoom });
             }
             Err(error) => {
                 let problem = problem(error);
@@ -2209,7 +2331,10 @@ impl Run {
         self.publish_room_settings(room, force);
         let mut failure = None;
         let lines = match result {
-            Ok((_, lines)) => lines,
+            Ok((_, lines)) => {
+                self.synced.insert(room.to_owned());
+                lines
+            }
             Err(error) if recovered => {
                 failure = Some(error);
                 recovered_lines.unwrap_or_default()
@@ -2225,6 +2350,9 @@ impl Run {
                 self.emit(Event::Failed(Problem::HistoryGap));
                 return;
             }
+            // The server no longer knows the person in a room it synced for them: they left it or were taken out of it
+            // (task T319a).
+            Err(LabError::Chat(ChatError::Rejected(E_NO_SUCH_ROOM))) if self.synced.contains(room) => return self.drop_room(room),
             Err(error) => {
                 // A room the server refuses (for example one the person is not in) is not polled again.
                 if let Problem::Refused(_) = self.request_failed(error) {

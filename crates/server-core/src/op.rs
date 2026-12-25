@@ -21,6 +21,9 @@
 //! - tag 43 `CreateGroup` (T317): `u64 now_ms | str owner | str name | u32 count | count × str person`, a group room and its members
 //! - tag 44 `Direct` (T318): `u64 now_ms | str actor | str person`, `actor` opened their direct message with `person`
 //!   (their notes when both are the same), made with this record if they had none
+//! - tag 45 `Member` (T319a): `u64 now_ms | str slug | str actor | str person | u8 change` (1 added as a member, 2
+//!   removed, or left when `actor` is `person`, 3 made a member, 4 made an admin, 5 made an owner), one change to who
+//!   is in a room, with the line that says so
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -72,6 +75,14 @@ pub enum Op {
     Direct {
         actor: String,
         person: String,
+        now_ms: u64,
+    },
+    /// `actor` made one `change` to `person` in the room `slug`, which got the line that says so (task T319a).
+    Member {
+        slug: String,
+        actor: String,
+        person: String,
+        change: crewcraft_proto::members::MemberChange,
         now_ms: u64,
     },
     MarkActivitySeen {
@@ -478,6 +489,14 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             encode_str(&mut out, actor)?;
             encode_str(&mut out, person)?;
         }
+        Op::Member { slug, actor, person, change, now_ms } => {
+            out.push(MEMBER);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            encode_str(&mut out, slug)?;
+            encode_str(&mut out, actor)?;
+            encode_str(&mut out, person)?;
+            out.push(change.code());
+        }
         Op::ArchiveDirect { slug } => {
             out.extend_from_slice(&[CONTINUATION, ARCHIVE_DIRECT]);
             encode_str(&mut out, slug)?;
@@ -838,6 +857,18 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(Op::Direct { actor, person, now_ms })
         }
+        MEMBER => {
+            let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            let slug = decode_str(bytes, &mut pos)?;
+            let actor = decode_str(bytes, &mut pos)?;
+            let person = decode_str(bytes, &mut pos)?;
+            let [code] = decode_array::<1>(bytes, &mut pos)?;
+            let change = crewcraft_proto::members::MemberChange::from_code(code).ok_or(CodecError::BadKind(code))?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Member { slug, actor, person, change, now_ms })
+        }
         CONTINUATION => {
             let op = match decode_array::<1>(bytes, &mut pos)? {
                 [ARCHIVE_DIRECT] => Op::ArchiveDirect { slug: decode_str(bytes, &mut pos)? },
@@ -905,6 +936,8 @@ const GUEST: u8 = 42;
 const CREATE_GROUP: u8 = 43;
 /// The tag of `Op::Direct` (task T318).
 const DIRECT: u8 = 44;
+/// The tag of `Op::Member` (task T319a).
+const MEMBER: u8 = 45;
 
 fn encode_guest(out: &mut Vec<u8>, record: &crate::guests::GuestOp) -> Result<(), CodecError> {
     use crate::guests::GuestOp;

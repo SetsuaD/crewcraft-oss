@@ -52,6 +52,8 @@
 //!   account here, and make a group room with some of them. See `new_room` for their fields and the frames that follow.
 //! - tag 57 `OpenDirect` (task T318), announced by `FEATURE_DIRECT`: find or make the direct message with one person.
 //!   See `direct` for its field, its answer and the frame that then follows every room list.
+//! - tags 58 `ListMembers` and 59 `ChangeMember` (task T319a), announced by `FEATURE_MEMBERS`: who is in a room, and
+//!   adding, removing and changing them. See `members` for their fields and the frame that follows the first.
 //! - tags 41 `SetRoomSetting` and 42 `ListRoomSettings` (task T346), announced by `FEATURE_ROOM_SETTINGS`: a person's
 //!   own pin, mute and hide settings for a room. See `room_settings` for their fields and the settings frame (141).
 //!   Tags 32 to 40 belong to the enrollment and sign-in openings (`bootstrap`, `signin`) and are never chat requests.
@@ -171,6 +173,8 @@ pub const FEATURE_OLDER_MESSAGES: u32 = 131_072;
 pub const FEATURE_CREATE_ROOMS: u32 = 262_144;
 /// Direct messages: `OpenDirect`, and the directs frame after every room list (task T318).
 pub const FEATURE_DIRECT: u32 = 524_288;
+/// Who is in a room: `ListMembers`, `ChangeMember` and the `push::Push::RoomLine` a change writes (task T319a).
+pub const FEATURE_MEMBERS: u32 = 1_048_576;
 /// The first byte of a saved-message page.
 pub const SAVED_TAG: u8 = 136;
 /// Sixteen full rendered bodies, including their metadata, fit inside `frame::MAX_FRAME`.
@@ -249,6 +253,10 @@ pub const FIND_PEOPLE: u8 = 55;
 pub const CREATE_ROOM: u8 = 56;
 /// `OpenDirect` (task T318).
 pub const OPEN_DIRECT: u8 = 57;
+/// `ListMembers` (task T319a).
+pub const LIST_MEMBERS: u8 = 58;
+/// `ChangeMember` (task T319a).
+pub const CHANGE_MEMBER: u8 = 59;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -426,6 +434,18 @@ pub enum Request {
     /// Find or make the direct message with `person`; empty for the asking person's own notes (task T318).
     OpenDirect {
         person: String,
+    },
+    /// Who is in `room`, with their roles (task T319a).
+    ListMembers {
+        room: String,
+    },
+    /// Make one `change` to `person` in `room` (task T319a).
+    ChangeMember {
+        room: String,
+        person: String,
+        change: crate::members::MemberChange,
+        /// The role the asker last saw `person` have.
+        seen: crate::members::MemberRole,
     },
     /// Continue the archive room `archive` as an active conversation (task T352).
     Continue {
@@ -673,6 +693,18 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.push(OPEN_DIRECT);
             out.extend_from_slice(&id.to_be_bytes());
             write_str(&mut out, person, 0, MAX_AUTHOR)?;
+        }
+        Request::ListMembers { room } => {
+            out.push(LIST_MEMBERS);
+            out.extend_from_slice(&id.to_be_bytes());
+            write_str(&mut out, room, 1, MAX_NAME)?;
+        }
+        Request::ChangeMember { room, person, change, seen } => {
+            out.push(CHANGE_MEMBER);
+            out.extend_from_slice(&id.to_be_bytes());
+            write_str(&mut out, room, 1, MAX_NAME)?;
+            write_str(&mut out, person, 1, MAX_AUTHOR)?;
+            out.extend_from_slice(&[change.code(), seen.code()]);
         }
         Request::Continue { archive } => {
             out.push(CONTINUE);
@@ -959,7 +991,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         )
         && !(CALL_START..=STORAGE_USE).contains(&tag)
         && !(MEETING_SAVE..=MEETING_JOIN).contains(&tag)
-        && !(GUEST_MEETING_SAVE..=OPEN_DIRECT).contains(&tag)
+        && !(GUEST_MEETING_SAVE..=CHANGE_MEMBER).contains(&tag)
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -1018,6 +1050,15 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             Request::CreateRoom { name, people }
         }
         OPEN_DIRECT => Request::OpenDirect { person: read_string(bytes, &mut pos, 0, MAX_AUTHOR)? },
+        LIST_MEMBERS => Request::ListMembers { room: read_string(bytes, &mut pos, 1, MAX_NAME)? },
+        CHANGE_MEMBER => {
+            let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
+            let person = read_string(bytes, &mut pos, 1, MAX_AUTHOR)?;
+            let [code, seen] = read_array(bytes, &mut pos)?;
+            let change = crate::members::MemberChange::from_code(code).ok_or(CodecError::BadKind(code))?;
+            let seen = crate::members::MemberRole::from_code(seen).ok_or(CodecError::BadKind(seen))?;
+            Request::ChangeMember { room, person, change, seen }
+        }
         CONTINUE => Request::Continue { archive: read_string(bytes, &mut pos, 1, MAX_NAME)? },
         SET_ROOM_SETTING => {
             let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
@@ -1881,7 +1922,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 58, 63, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 60, 63, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

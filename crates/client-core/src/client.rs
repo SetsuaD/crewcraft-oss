@@ -57,6 +57,8 @@ pub enum ClientEvent {
     Continued { id: u32, room: String },
     /// The people `FindPeople` request `id` found, after its `Ok` (task T317).
     People { id: u32, found: crewcraft_proto::new_room::FoundPeople },
+    /// The people of a room, after the `Ok` answering `ListMembers` request `id` (task T319a).
+    Members { id: u32, members: crewcraft_proto::members::Members },
     /// The room `CreateRoom` request `id` made (task T317) or `OpenDirect` request `id` opened (task T318), after its `Ok`.
     RoomMade { id: u32, room: String },
     /// The meetings frame answering `MeetingSave` or `MeetingList` request `id` (task T370a).
@@ -159,6 +161,7 @@ impl Client {
                 || first == crewcraft_proto::push::ROOM_SETTINGS
                 || first == crewcraft_proto::push::MEETING_LINE
                 || first == crewcraft_proto::push::GUEST_LOBBY_STATE
+                || first == crewcraft_proto::push::ROOM_LINE
             {
                 let push = decode_push(&payload).map_err(ClientError::Malformed)?;
                 if let Push::Gap { room, cursor, after, oldest } = push {
@@ -182,6 +185,7 @@ impl Client {
                     Push::RoomSettings { room, .. } => room.clone(),
                     Push::MeetingLine { room, .. } => room.clone(),
                     Push::GuestLobbyState { room, .. } => room.clone(),
+                    Push::RoomLine { room, .. } => room.clone(),
                 };
                 let line = match &push {
                     Push::MeetingLine { room, cursor, meeting, change, version, author, text } => Some(ClientEvent::MeetingLine {
@@ -243,6 +247,9 @@ impl Client {
             } else if first == crewcraft_proto::new_room::PEOPLE_TAG {
                 let (id, found) = crewcraft_proto::new_room::decode_people(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::People { id, found });
+            } else if first == crewcraft_proto::members::MEMBERS_TAG {
+                let (id, members) = crewcraft_proto::members::decode_members(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Members { id, members });
             } else if first == crewcraft_proto::new_room::ROOM_TAG {
                 let (id, room) = crewcraft_proto::new_room::decode_room(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::RoomMade { id, room });

@@ -39,6 +39,8 @@ impl Inbox {
     pub fn unfollow(&mut self, room: &str) -> bool {
         if self.views.remove(room).is_some() {
             self.direct.remove(room);
+            // Someone put back in the room later starts from the server's settings, not from an old mute.
+            self.muted.remove(room);
             true
         } else {
             false
@@ -125,6 +127,15 @@ impl Inbox {
             }
             return Some((apply, Notify::None));
         }
+        // So is the line for a change to who is in the room (task T319a).
+        if let Push::RoomLine { room, cursor, text } = push {
+            let view = self.views.get_mut(&room)?;
+            let apply = view.event(cursor, Change::Other);
+            if apply == Apply::Applied {
+                view.room_line(cursor, text);
+            }
+            return Some((apply, Notify::None));
+        }
         // So is a meeting's system line (task T370a); the client reports it as its own event.
         if let Push::MeetingLine { room, cursor, .. } = push {
             let apply = self.views.get_mut(&room)?.event(cursor, Change::Other);
@@ -167,7 +178,7 @@ impl Inbox {
             | Push::ReadState { .. }
             | Push::GuestLobbyState { .. }
             | Push::RoomSettings { .. } => return None,
-            Push::Gap { .. } | Push::Continued { .. } | Push::MeetingLine { .. } => return None,
+            Push::Gap { .. } | Push::Continued { .. } | Push::MeetingLine { .. } | Push::RoomLine { .. } => return None,
         };
 
         let is_direct = self.direct.get(room).copied().unwrap_or(false);

@@ -341,6 +341,8 @@ pub struct RoomView {
     call_lines: BTreeMap<u64, CallLineRow>,
     /// The lines that link back to the archives this room continues, by cursor (task T352).
     continued: BTreeMap<u64, ContinuedLine>,
+    /// The lines for changes to who is in the room, by cursor (task T319a).
+    room_lines: BTreeMap<u64, String>,
     /// The open call's participants' call keys, for the call they belong to (task T360d2).
     call_keys: Option<(u64, BTreeMap<String, [u8; 32]>)>,
     /// Sender keys sealed to me, by call, then (sender, kid) (task T360d2).
@@ -385,6 +387,7 @@ impl RoomView {
             call: None,
             call_lines: BTreeMap::new(),
             continued: BTreeMap::new(),
+            room_lines: BTreeMap::new(),
             call_keys: None,
             sealed: BTreeMap::new(),
             pinned: None,
@@ -539,6 +542,16 @@ impl RoomView {
     /// The lines that link back to the archives this room continues, by cursor (task T352).
     pub fn continued_lines(&self) -> &BTreeMap<u64, ContinuedLine> {
         &self.continued
+    }
+
+    /// Keep the line at `cursor` for a change to who is in the room (task T319a).
+    pub fn room_line(&mut self, cursor: u64, text: String) {
+        self.room_lines.insert(cursor, text);
+    }
+
+    /// The lines for changes to who is in the room, by cursor (task T319a).
+    pub fn room_lines(&self) -> &BTreeMap<u64, String> {
+        &self.room_lines
     }
 
     /// Keep the participants' call keys for `call` (task T360d2): the latest list replaces the last.
@@ -755,6 +768,7 @@ impl RoomView {
         self.call = None;
         self.call_lines.clear();
         self.continued.clear();
+        self.room_lines.clear();
         self.call_keys = None;
         self.sealed.clear();
         self.recovery_epoch = self.recovery_epoch.saturating_add(1);

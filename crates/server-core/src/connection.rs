@@ -79,6 +79,7 @@ pub fn to_push(room: &str, cursor: u64, event: &Event) -> Push {
             author: event.actor.clone(),
             text: crate::html_text::html_text(&event.html),
         },
+        EventKind::RoomLine => Push::RoomLine { room: room.to_string(), cursor, text: crate::html_text::html_text(&event.html) },
         EventKind::Reacted { target, reaction, on } => {
             Push::Reacted { room: room.to_string(), cursor, target: *target, author: event.actor.clone(), reaction: *reaction, on: *on }
         }
@@ -187,6 +188,7 @@ impl Connection {
                 .or_else(|| calls(s, user, request, now, media_device, guests_on))
                 .or_else(|| continuation(s, user, request, now))
                 .or_else(|| new_room(s, people, user, request, now))
+                .or_else(|| members(s, people, user, request, now))
                 .or_else(|| meetings(s, user, request, now, media_device, guests_on))
                 .or_else(|| guest_meetings(s, user, request, now))
             {
@@ -215,6 +217,7 @@ impl Connection {
             let continues = self.features & crewcraft_proto::request::FEATURE_CONTINUE != 0;
             let creates_rooms = self.features & crewcraft_proto::request::FEATURE_CREATE_ROOMS != 0;
             let directs = self.features & crewcraft_proto::request::FEATURE_DIRECT != 0;
+            let members_on = self.features & crewcraft_proto::request::FEATURE_MEMBERS != 0;
             let room_settings = self.features & crewcraft_proto::request::FEATURE_ROOM_SETTINGS != 0;
             let meetings_on = self.features & crewcraft_proto::request::FEATURE_MEETINGS != 0;
             let guests_on = guest_meetings_enabled(self.features);
@@ -227,6 +230,7 @@ impl Connection {
                 || (matches!(request, Request::Continue { .. }) && !continues)
                 || (matches!(request, Request::FindPeople { .. } | Request::CreateRoom { .. }) && !creates_rooms)
                 || (matches!(request, Request::OpenDirect { .. }) && !directs)
+                || (matches!(request, Request::ListMembers { .. } | Request::ChangeMember { .. }) && !members_on)
                 || (matches!(request, Request::SetRoomSetting { .. } | Request::ListRoomSettings) && !room_settings)
                 || (is_meeting(&request) && !meetings_on)
                 || (is_guest_meeting(&request) && !guests_on)
@@ -281,6 +285,10 @@ impl Connection {
                     let frame = crewcraft_proto::new_room::encode_room(id, &room).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
+                Some(Follow::Members(members)) => {
+                    let frame = crewcraft_proto::members::encode_members(id, &members).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
                 Some(Follow::Meetings(page)) => {
                     let frame = crewcraft_proto::meeting::encode_meetings(id, &page).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
@@ -325,6 +333,10 @@ impl Connection {
                     }
                     // Nor to continuing archives, past the line that links back to one (task T352).
                     if matches!(push, Push::Continued { .. }) && !continues {
+                        push = Push::Other { room: room.clone(), cursor: ev_cursor };
+                    }
+                    // Nor to who is in a room, past the lines for its changes (task T319a).
+                    if matches!(push, Push::RoomLine { .. }) && self.features & crewcraft_proto::request::FEATURE_MEMBERS == 0 {
                         push = Push::Other { room: room.clone(), cursor: ev_cursor };
                     }
                     // Nor to meetings, past their system lines (task T370a).
@@ -661,7 +673,7 @@ fn continuation(server: &mut DurableServer, user: &str, request: &Request, now_m
         Ok(room) if room.is_empty() || room.len() > crewcraft_proto::message::MAX_NAME => Ok((refusal_of(crate::dispatch::E_OTHER), None)),
         Ok(room) => Ok((Response::Ok { cursor: 0 }, Some(Follow::Continued(room)))),
         Err(ContinueError::NotReadable) => Ok((refusal_of(crate::dispatch::E_NO_SUCH_ROOM), None)),
-        Err(ContinueError::NotArchive) => Ok((refusal_of(crate::dispatch::E_NOT_ALLOWED), None)),
+        Err(ContinueError::NotArchive | ContinueError::TakenOut) => Ok((refusal_of(crate::dispatch::E_NOT_ALLOWED), None)),
         Err(ContinueError::Durable(DurableError::Server(error))) => Ok((refusal_of(crate::dispatch::error_code(error)), None)),
         Err(ContinueError::Durable(error)) => Err(DurableConnError::Storage(error)),
     })
@@ -687,6 +699,37 @@ fn new_room(s: &mut DurableServer, people: &dyn People, user: &str, request: &Re
         Err(NewRoomError::TooMany) => Ok((refusal_of(crate::dispatch::E_TOO_MANY_ROOMS), None)),
         Err(NewRoomError::Durable(DurableError::Server(error))) => Ok((refusal_of(crate::dispatch::error_code(error)), None)),
         Err(NewRoomError::Durable(error)) => Err(DurableConnError::Storage(error)),
+    })
+}
+
+/// Answer `ListMembers` and `ChangeMember` (task T319a) over a durable server: `None` for any other request. A storage
+/// failure is fatal.
+fn members(s: &mut DurableServer, people: &dyn People, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+    use crate::dispatch as code;
+    use crate::members::MemberError;
+    let answered = match request {
+        Request::ListMembers { room } => {
+            s.members_of(user, room).map(|members| (Response::Ok { cursor: members.people.len() as u64 }, Some(Follow::Members(members))))
+        }
+        Request::ChangeMember { room, person, change, seen } => {
+            let asked = crate::members::Asked { room, person, change: *change, seen: *seen };
+            s.change_member(user, &asked, people, now_ms).map(|cursor| (Response::Ok { cursor }, None))
+        }
+        _ => return None,
+    };
+    let refused = |code: u16| Ok((refusal_of(code), None));
+    Some(match answered {
+        Ok(answered) => Ok(answered),
+        Err(MemberError::NoSuchRoom) => refused(code::E_NO_SUCH_ROOM),
+        Err(MemberError::Fixed) => refused(code::E_FIXED_ROOM),
+        Err(MemberError::NotAllowed) => refused(code::E_NOT_ALLOWED),
+        Err(MemberError::NoSuchPerson) => refused(code::E_NO_SUCH_PERSON),
+        Err(MemberError::Changed) => refused(code::E_CONFLICT),
+        Err(MemberError::LastOwner) => refused(code::E_LAST_OWNER),
+        Err(MemberError::Full) => refused(code::E_ROOM_FULL),
+        Err(MemberError::RateLimited) => refused(code::E_RATE_LIMITED),
+        Err(MemberError::Durable(DurableError::Server(error))) => refused(code::error_code(error)),
+        Err(MemberError::Durable(error)) => Err(DurableConnError::Storage(error)),
     })
 }
 
@@ -914,6 +957,8 @@ enum Follow {
     /// The people frame answering `FindPeople` and the room frame answering `CreateRoom` (task T317).
     People(crewcraft_proto::new_room::FoundPeople),
     Room(String),
+    /// The members frame answering `ListMembers` (task T319a).
+    Members(crewcraft_proto::members::Members),
     /// The meetings frame after a saved meeting or a list (task T370a).
     Meetings(crewcraft_proto::meeting::MeetingPage),
     Guest(GuestReply),

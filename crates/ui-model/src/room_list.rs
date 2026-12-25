@@ -36,6 +36,18 @@ impl RoomList {
         true
     }
 
+    /// Take a room out of the list, with its unread count, settings and selection (T319a): the person is no longer in
+    /// it. Returns whether it was listed.
+    pub fn remove(&mut self, name: &str) -> bool {
+        let Some(index) = self.position(name) else {
+            return false;
+        };
+        self.rooms.remove(index);
+        self.settings.remove(name);
+        self.clear_selection(name);
+        true
+    }
+
     /// Every room the person has not hidden: pinned rooms first, then the rest, each part sorted by label (the name of
     /// a room without one) ignoring ASCII case, then by the exact label and name to break ties.
     pub fn rows(&self) -> Vec<RoomRow> {
