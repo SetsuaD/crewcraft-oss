@@ -182,7 +182,7 @@ impl Connection {
         let guests_on = guest_meetings_enabled(self.features);
         let quotes = self.features & crewcraft_proto::request::FEATURE_QUOTES != 0;
         self.receive_with(server, bytes, now_ms, |s, user, id, request, now| {
-            match activity_answer(s, user, request)
+            match activity_answer(s, user, request, quotes)
                 .or_else(|| current_answer(s, user, id, request, quotes))
                 .or_else(|| upload(s, user, request, now))
                 .or_else(|| calls(s, user, request, now, media_device, guests_on))
@@ -585,11 +585,11 @@ fn current_answer(server: &DurableServer, user: &str, id: u32, request: &Request
 }
 
 /// Activity identity comes only from the authenticated connection; no request can name another person.
-fn activity_answer(server: &mut DurableServer, user: &str, request: &Request) -> Option<Result<Answered, DurableConnError>> {
+fn activity_answer(server: &mut DurableServer, user: &str, request: &Request, quotes: bool) -> Option<Result<Answered, DurableConnError>> {
     use crate::activity::ActivityError;
     Some(match request {
         Request::ListActivity { filter } => {
-            let snapshot = server.activity(user, *filter);
+            let snapshot = server.activity_for(user, *filter, quotes);
             Ok((Response::Ok { cursor: snapshot.head }, Some(Follow::Activity(snapshot))))
         }
         Request::MarkActivitySeen { through } => match server.mark_activity_seen(user, *through) {

@@ -421,7 +421,10 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         let wrong_filter = match filter {
             ActivityFilter::Badge => !snapshot.items.is_empty() || snapshot.more,
             ActivityFilter::Unread => snapshot.items.iter().any(|item| item.id <= snapshot.seen),
-            ActivityFilter::Mentions => snapshot.items.iter().any(|item| !matches!(item.kind, ActivityKind::Message { mentioned: true, .. })),
+            ActivityFilter::Mentions => {
+                let mentions = |kind| matches!(kind, ActivityKind::Message { mentioned: true, .. } | ActivityKind::Quote { mentioned: true });
+                snapshot.items.iter().any(|item| !mentions(item.kind))
+            }
             ActivityFilter::Saved => snapshot.items.iter().any(|item| matches!(item.kind, ActivityKind::MissedCall)),
             ActivityFilter::All => false,
         };
