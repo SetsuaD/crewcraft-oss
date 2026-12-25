@@ -1,5 +1,6 @@
 //! A service account's commands: `crewcraft service enroll` (task T620d), `crewcraft service check` (task T620e) and
-//! `crewcraft service post` (task T620f).
+//! `crewcraft service post` (task T620f). `check` and `post` also get the device's next certificate when the one it
+//! has is in the last third of its life (task T620h, `keep_certificate`).
 //! A service is another program's identity on a CrewCraft server; the server's owner makes it and hands over a
 //! one-time invitation (`crewcraft-server service`).
 //!
@@ -20,7 +21,7 @@ use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crewcraft_enroll::InvitationLink;
 use x509_parser::prelude::{FromDer, X509Certificate};
@@ -29,8 +30,10 @@ use crate::device::{DeviceError, NewDevice, StoredDevice};
 use crate::device_store::{DeviceStore, StoreError};
 use crate::enroll_client::{EnrollmentError, ExchangeProblem};
 use crate::lab_client::LabError;
+use crate::renewal::SavedCertificate;
 use crate::server_endpoint::ServerEndpoint;
 use crate::service_link::{LinkError, ServiceLink};
+use crate::worker::CertificateKeeper;
 
 /// The one record's name in a service's store folder.
 pub const PROFILE: &str = "service";
@@ -223,9 +226,83 @@ pub fn connect(store_dir: &Path, timeout: Duration) -> Result<ServiceLink<impl R
 /// Ask the server whether it still admits this host as its service: connect, and wait for an answer to a ping.
 /// Returns the name in the device's certificate (`service:<name>`).
 pub fn check(store_dir: &Path, timeout: Duration) -> Result<String, ServiceError> {
+    check_keeping(store_dir, timeout).map(|(subject, _)| subject)
+}
+
+/// As `check`, and then `keep_certificate`: the name, and what became of the certificate.
+pub fn check_keeping(store_dir: &Path, timeout: Duration) -> Result<(String, Certificate), ServiceError> {
     let subject = subject_name(load(store_dir)?.certificate());
-    connect(store_dir, timeout)?.ping().map_err(ServiceError::Link)?;
-    Ok(subject)
+    let mut link = connect(store_dir, timeout)?;
+    link.ping().map_err(ServiceError::Link)?;
+    Ok((subject, keep_certificate(store_dir, &mut link, unix_now())))
+}
+
+/// What became of the service's certificate after a command (task T620h).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Certificate {
+    /// It is not in the last third of its life yet: the server was asked for nothing.
+    NotDue,
+    /// The server issued the next one, good until `until` (Unix seconds), and it is saved in place of the old one.
+    Renewed { until: u64 },
+    /// It is due and was not renewed. The one in the store stays, the server still admits it, and the next command
+    /// asks again.
+    NotRenewed(NotRenewed),
+}
+
+/// Why a certificate that is due was not renewed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotRenewed {
+    /// This server does not renew certificates.
+    NotOffered,
+    /// The server issued none: it refused, with its code (a device is renewed at most once a day), or its answer was
+    /// lost.
+    Link(LinkError),
+    /// What the server sent is not a certificate for this device's key from this server, or it could not be saved.
+    NotKept,
+}
+
+impl fmt::Display for NotRenewed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotOffered => f.write_str("this server does not renew certificates"),
+            Self::Link(LinkError::Refused(_)) => f.write_str("the server refused (it renews a device at most once a day)"),
+            Self::Link(error) => write!(f, "the server's answer was lost ({error:?})"),
+            Self::NotKept => {
+                f.write_str("what the server sent is not a certificate for this host's key, or it could not be saved in the store folder")
+            }
+        }
+    }
+}
+
+/// Get the next certificate for the service's device in `store_dir` over `link`, when the one it has is in the last
+/// third of its life at `now_secs` (Unix seconds), and save it in place of the old one (task T620h). A certificate
+/// lasts 90 days, so a service that runs a command at least once in its last 30 days never runs out.
+///
+/// It is the app's own renewal (`renewal::SavedCertificate`): the record is replaced only by a certificate for the
+/// device's own key that comes from its server's root. The new certificate is first used by the next connection; the
+/// server stops admitting the old one then, which is why nothing here uses a certificate that is not saved.
+pub fn keep_certificate<S: Read + Write>(store_dir: &Path, link: &mut ServiceLink<S>, now_secs: i64) -> Certificate {
+    let Ok(store) = DeviceStore::open(store_dir) else {
+        return Certificate::NotDue;
+    };
+    let mut saved = SavedCertificate::new(store, PROFILE);
+    let Some(request) = saved.request(now_secs) else {
+        return Certificate::NotDue;
+    };
+    if !link.renewal_offered() {
+        return Certificate::NotRenewed(NotRenewed::NotOffered);
+    }
+    match link.renew(&request) {
+        Ok((renewed, until)) => match saved.renewed(renewed.certificate, renewed.issuer_certificate) {
+            Some(_) => Certificate::Renewed { until },
+            None => Certificate::NotRenewed(NotRenewed::NotKept),
+        },
+        Err(error) => Certificate::NotRenewed(NotRenewed::Link(error)),
+    }
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|now| i64::try_from(now.as_secs()).ok()).unwrap_or(0)
 }
 
 /// A message a service posted.
@@ -252,8 +329,15 @@ pub fn read_text(source: &mut dyn Read) -> Result<String, ServiceError> {
 /// Post `text` in `room` as the service whose record is in `store_dir`, once for `key`: posting again with the same
 /// key and the same text finds the first message and makes no second one.
 pub fn post(store_dir: &Path, room: &str, key: &str, text: &str, timeout: Duration) -> Result<Posted, ServiceError> {
-    match connect(store_dir, timeout)?.post(room, key, text) {
-        Ok((cursor, found)) => Ok(Posted { cursor, found }),
+    post_keeping(store_dir, room, key, text, timeout).map(|(posted, _)| posted)
+}
+
+/// As `post`, and then, when the post is made or found, `keep_certificate`: what became of the certificate. A
+/// certificate that could not be renewed never undoes or hides the post.
+pub fn post_keeping(store_dir: &Path, room: &str, key: &str, text: &str, timeout: Duration) -> Result<(Posted, Certificate), ServiceError> {
+    let mut link = connect(store_dir, timeout)?;
+    match link.post(room, key, text) {
+        Ok((cursor, found)) => Ok((Posted { cursor, found }, keep_certificate(store_dir, &mut link, unix_now()))),
         Err(LinkError::Refused(code)) => Err(ServiceError::NotPosted(code)),
         Err(LinkError::Unsendable) => Err(ServiceError::Link(LinkError::Unsendable)),
         Err(error) => Err(ServiceError::PostUnknown(error)),

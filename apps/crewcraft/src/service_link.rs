@@ -1,8 +1,9 @@
 //! A service account's connection to its server (task T620e). A service does not sign in: the device certificate the
 //! transport presented is its credential, so the first frame is the `Hello`, and requests follow.
 //!
-//! Owns: the greeting, one request with its answer, and a post with the frame that follows its answer (task T620f),
-//! over a stream that has already authenticated both ends.
+//! Owns: the greeting, one request with its answer, a post with the frame that follows its answer (task T620f), and a
+//! certificate request with the certificate that follows its answer (task T620h), over a stream that has already
+//! authenticated both ends.
 //! Called by `service_cli`. The server decides what a service may ask (`Connection::for_service` in the server's
 //! core); nothing here is a gate.
 //! Does not own: the transport and its deadline (`connect`), the device record (`device_store`).
@@ -11,13 +12,16 @@ use std::io::{self, Read, Write};
 
 use crewcraft_proto::frame;
 use crewcraft_proto::handshake::{Hello, Reply, decode_reply, encode_hello};
-use crewcraft_proto::request::{Request, Response, decode_response, encode_request};
+use crewcraft_proto::renewal::{Renewed, decode_renewed};
+use crewcraft_proto::request::{FEATURE_RENEWAL, Request, Response, decode_response, encode_request};
 use crewcraft_proto::service_post::decode_posted;
 
 /// The client name a service's connection gives in its `Hello`.
 pub const CLIENT_NAME: &str = "crewcraft-service";
 /// The largest answer read: a reply to the `Hello`, or a response.
 const MAX_ANSWER: usize = 1024;
+/// The largest renewed frame read: two certificates, their lengths, the tag and the request's id.
+const MAX_RENEWED: usize = 2 * crewcraft_proto::bootstrap::MAX_CERT + 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkError {
@@ -39,15 +43,18 @@ pub enum LinkError {
 pub struct ServiceLink<S> {
     stream: S,
     next_id: u32,
+    /// The server renews this device's certificate over this connection.
+    renewal: bool,
 }
 
 impl<S: Read + Write> ServiceLink<S> {
-    /// Greet the server over `stream`. No features are asked for: what a service may do does not depend on them.
+    /// Greet the server over `stream`. The one feature asked for is certificate renewal (task T620h), which a server
+    /// may not have; what a service may do does not depend on features.
     pub fn open(mut stream: S) -> Result<Self, LinkError> {
-        let hello = Hello { min_version: 1, max_version: 1, features: 0, client: CLIENT_NAME.to_owned() };
+        let hello = Hello { min_version: 1, max_version: 1, features: FEATURE_RENEWAL, client: CLIENT_NAME.to_owned() };
         send(&mut stream, &encode_hello(&hello).map_err(|_| LinkError::Protocol)?)?;
-        match decode_reply(&receive(&mut stream)?).map_err(|_| LinkError::Protocol)? {
-            Reply::Welcome { version: 1, .. } => Ok(Self { stream, next_id: 1 }),
+        match decode_reply(&receive(&mut stream, MAX_ANSWER)?).map_err(|_| LinkError::Protocol)? {
+            Reply::Welcome { version: 1, features, .. } => Ok(Self { stream, next_id: 1, renewal: features & FEATURE_RENEWAL != 0 }),
             Reply::Welcome { .. } => Err(LinkError::Protocol),
             Reply::Refuse { .. } => Err(LinkError::Version),
         }
@@ -69,8 +76,25 @@ impl<S: Read + Write> ServiceLink<S> {
     pub fn post(&mut self, room: &str, key: &str, text: &str) -> Result<(u64, bool), LinkError> {
         let request = Request::ServicePost { room: room.to_owned(), key: key.to_owned(), text: text.to_owned() };
         let (id, cursor) = self.answered(&request)?;
-        match decode_posted(&receive(&mut self.stream)?).map_err(|_| LinkError::Protocol)? {
+        match decode_posted(&receive(&mut self.stream, MAX_ANSWER)?).map_err(|_| LinkError::Protocol)? {
             (answered, found) if answered == id => Ok((cursor, found)),
+            _ => Err(LinkError::Protocol),
+        }
+    }
+
+    /// Whether the server renews this device's certificate over this connection (task T620h).
+    pub fn renewal_offered(&self) -> bool {
+        self.renewal
+    }
+
+    /// Ask for this device's next certificate with `csr`, a certificate request signed with the device's own key (task
+    /// T620h). Returns the certificate with its issuer's, and its end in Unix seconds. The caller checks that it is
+    /// for its key before it keeps it. After an error the device still has the certificate it came with, and the
+    /// server still admits it.
+    pub fn renew(&mut self, csr: &[u8]) -> Result<(Renewed, u64), LinkError> {
+        let (id, not_after) = self.answered(&Request::RenewCertificate { csr: csr.to_vec() })?;
+        match decode_renewed(&receive(&mut self.stream, MAX_RENEWED)?).map_err(|_| LinkError::Protocol)? {
+            (answered, renewed) if answered == id => Ok((renewed, not_after)),
             _ => Err(LinkError::Protocol),
         }
     }
@@ -81,7 +105,7 @@ impl<S: Read + Write> ServiceLink<S> {
         let payload = encode_request(id, request).map_err(|_| LinkError::Unsendable)?;
         self.next_id = self.next_id.wrapping_add(1);
         send(&mut self.stream, &payload)?;
-        match decode_response(&receive(&mut self.stream)?).map_err(|_| LinkError::Protocol)? {
+        match decode_response(&receive(&mut self.stream, MAX_ANSWER)?).map_err(|_| LinkError::Protocol)? {
             (answered, Response::Ok { cursor }) if answered == id => Ok((id, cursor)),
             (answered, Response::Error { code, .. }) if answered == id => Err(LinkError::Refused(code)),
             _ => Err(LinkError::Protocol),
@@ -94,8 +118,8 @@ fn send(stream: &mut impl Write, payload: &[u8]) -> Result<(), LinkError> {
     stream.write_all(&framed).and_then(|()| stream.flush()).map_err(closed_or_io)
 }
 
-fn receive(stream: &mut impl Read) -> Result<Vec<u8>, LinkError> {
-    match frame::read_frame(stream, MAX_ANSWER) {
+fn receive(stream: &mut impl Read, longest: usize) -> Result<Vec<u8>, LinkError> {
+    match frame::read_frame(stream, longest) {
         Ok(Some(answer)) => Ok(answer.payload().to_vec()),
         Ok(None) => Err(LinkError::Closed),
         Err(error) => Err(closed_or_io(error)),

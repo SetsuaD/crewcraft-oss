@@ -115,6 +115,13 @@ pub trait DeviceAuth {
         Ok(None)
     }
 
+    /// As `renew`, for a service's device, which has no session (task T620h): `Ok(None)` when the device is no longer
+    /// admitted, as `with_live_service`. The default renews nothing.
+    fn renew_service(&self, csr: &[u8], now_ms: u64) -> Result<Option<Renewal>, AuthError> {
+        let _ = (csr, now_ms);
+        Ok(Some(Renewal::Refused))
+    }
+
     /// Whether a session ended because the person's access was withdrawn (the authorizer refused them, task T611j),
     /// rather than for an ordinary reason such as signing out or an expired certificate (task T360b4).
     fn revoked(&self) -> bool {
@@ -396,6 +403,16 @@ fn serve_service<S: Read + Write, A: DeviceAuth>(
         if !output.is_empty() {
             reset_deadline(stream)?;
             stream.write_all(&output)?;
+            stream.flush()?;
+        }
+        // A certificate request is answered with no room lock held, as a person's is (tasks T242, T620h).
+        if let Some(renewal) = session.take_renewal() {
+            let Some(outcome) = auth.renew_service(&renewal.csr, now_ms()).map_err(DeviceSessionError::Auth)? else {
+                return Err(DeviceSessionError::SessionEnded);
+            };
+            let answer = answer_renewal(&renewal, outcome)?;
+            reset_deadline(stream)?;
+            stream.write_all(&answer)?;
             stream.flush()?;
         }
         if session.phase() == Phase::Closed {

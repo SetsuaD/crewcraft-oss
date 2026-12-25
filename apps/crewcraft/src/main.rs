@@ -85,8 +85,9 @@ fn run(args: &[OsString]) -> io::Result<()> {
             service_enroll(Path::new(invitation), Path::new(store), text_arg(name)?)?
         }
         [service, check, store] if service == "service" && check == "check" => {
-            let subject = crewcraft::service_cli::check(Path::new(store), SERVICE_ENROLL_TIMEOUT).map_err(io::Error::other)?;
+            let (subject, certificate) = crewcraft::service_cli::check_keeping(Path::new(store), SERVICE_ENROLL_TIMEOUT).map_err(io::Error::other)?;
             println!("The server answered: it admits this host as {subject}.");
+            certificate_note(certificate);
         }
         [service, post, store, room, key] if service == "service" && post == "post" => {
             service_post(Path::new(store), text_arg(room)?, text_arg(key)?)?
@@ -98,6 +99,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
             eprintln!("crewcraft service check <store-folder>");
             eprintln!("    Connect as the service enrolled in that folder and wait for the server's answer. It answers only while");
             eprintln!("    it admits this host; the command fails once the device is revoked or the service removed.");
+            eprintln!("    This command and service post also renew the host's certificate when it is in its last 30 days.");
             eprintln!("crewcraft service post <store-folder> <room> <key>");
             eprintln!("    Post the text on standard input in a room the service is in, once for the key: 1 to 64 printable");
             eprintln!("    characters of your choosing, with no space. Running it again with the same key and text posts nothing");
@@ -127,9 +129,25 @@ fn service_enroll(invitation: &Path, store: &Path, device_name: &str) -> io::Res
 /// line ends at its end are not part of the message.
 fn service_post(store: &Path, room: &str, key: &str) -> io::Result<()> {
     let text = crewcraft::service_cli::read_text(&mut io::stdin().lock()).map_err(io::Error::other)?;
-    let posted = crewcraft::service_cli::post(store, room, key, &text, SERVICE_ENROLL_TIMEOUT).map_err(io::Error::other)?;
+    let (posted, certificate) = crewcraft::service_cli::post_keeping(store, room, key, &text, SERVICE_ENROLL_TIMEOUT).map_err(io::Error::other)?;
     println!("{} {}", posted.cursor, if posted.found { "found" } else { "posted" });
+    certificate_note(certificate);
     Ok(())
+}
+
+/// Say what became of the service's certificate (task T620h), on standard error: a script reads the command's own
+/// answer from standard output. A certificate that was not renewed is a warning, not a failure of the command.
+fn certificate_note(certificate: crewcraft::service_cli::Certificate) {
+    use crewcraft::service_cli::Certificate;
+    match certificate {
+        Certificate::NotDue => {}
+        Certificate::Renewed { .. } => eprintln!("crewcraft: this host's certificate was renewed and saved."),
+        Certificate::NotRenewed(why) => {
+            eprintln!("crewcraft: warning: this host's certificate is due for renewal and was not renewed: {why}.");
+            eprintln!("    The next service command asks again. If this warning stays, enroll this host again before the");
+            eprintln!("    certificate runs out (the server's owner makes a new invitation with crewcraft-server service-code).");
+        }
+    }
 }
 
 /// The app's icon, decoded for the window title bar and task bar.

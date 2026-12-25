@@ -127,6 +127,15 @@ its server's root, saves it in place of the old one, and reopens its session on 
 saved certificate is ever used. After a refusal it asks again a day later. A device that is not signed in at all
 during those last 30 days still runs out and enrolls again; the app does not yet warn before that.
 
+A service account's device renews the same way, with one difference (task T620h): a service has no person and no
+sign-in, so its certificate alone asks for the next one, on the service's own connection. The server admits the device
+again before it issues and again before it records, as it does before every request of a service. Whoever holds a
+service's key can therefore keep it renewed for as long as the device is not revoked: revoke a service's device
+(`service-revoke`) or remove the service (`service-remove`) as soon as its host is lost or retired. The rest is the
+same: only the device's own key, the old certificate good until the new one is first used, at most one renewal a day.
+The `crewcraft service check` and `crewcraft service post` commands ask from day 60, after their own work is done, and
+save the answer before anything uses it.
+
 **Clock skew (task T221b).** Every certificate the server's authority issues (`crewcraft-pki`: the root, the issuing
 CA, the server certificate, the media link certificates and device certificates) starts 5 minutes before the moment
 of issue (`CLOCK_SKEW_SECS`, the margin public CAs commonly use); its end is still the moment of issue plus its
