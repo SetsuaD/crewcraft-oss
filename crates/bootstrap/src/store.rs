@@ -57,7 +57,12 @@ impl Environment for SystemEnvironment {
 pub struct StoreServices<L: AppendLog, E: Environment> {
     store: Arc<Mutex<AccountStore<L>>>,
     env: E,
+    /// Told of each service device that is enrolled (`on_service_enrolled`).
+    service_enrolled: Option<ServiceEnrolled>,
 }
+
+/// The service's name, its new device's number, and when.
+type ServiceEnrolled = Box<dyn Fn(&str, u64, u64) + Send>;
 
 impl<L: AppendLog, E: Environment> std::fmt::Debug for StoreServices<L, E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -68,12 +73,19 @@ impl<L: AppendLog, E: Environment> std::fmt::Debug for StoreServices<L, E> {
 impl<L: AppendLog, E: Environment> StoreServices<L, E> {
     /// Take sole ownership of `store`; `shared()` hands the same writer to the other paths.
     pub fn new(store: AccountStore<L>, env: E) -> Self {
-        Self { store: Arc::new(Mutex::new(store)), env }
+        Self::new_shared(Arc::new(Mutex::new(store)), env)
     }
 
     /// Use a store that the sign-in path and admission also hold.
     pub fn new_shared(store: Arc<Mutex<AccountStore<L>>>, env: E) -> Self {
-        Self { store, env }
+        Self { store, env, service_enrolled: None }
+    }
+
+    /// Call `told` with the service's name, the device's number and the time, after each service device is durably
+    /// enrolled (task T620k: the server's audit log). The account store is not locked during the call.
+    pub fn on_service_enrolled(mut self, told: impl Fn(&str, u64, u64) + Send + 'static) -> Self {
+        self.service_enrolled = Some(Box::new(told));
+        self
     }
 
     /// The one durable writer, for the paths that must use the same store.
@@ -183,7 +195,14 @@ impl<L: AppendLog, E: Environment> Services for StoreServices<L, E> {
             expected_device_id: Some(record.device_id),
         };
         let Ok(mut store) = self.store.lock() else { return Err(CommitFailure::Ambiguous) };
-        store.enroll_service(enrollment, now_ms).map_err(|e| classify(&e))
+        // Enrolling uses the invitation up, so its service is read first.
+        let service = store.preview_service(&record.bootstrap_pub, now_ms).ok().map(|(name, _)| name);
+        let device = store.enroll_service(enrollment, now_ms).map_err(|e| classify(&e))?;
+        drop(store);
+        if let (Some(told), Some(name)) = (&self.service_enrolled, service) {
+            told(&name, device, now_ms);
+        }
+        Ok(device)
     }
 
     fn activate(&mut self, record: &ActivationRecord, now_ms: u64) -> Result<u64, CommitFailure> {

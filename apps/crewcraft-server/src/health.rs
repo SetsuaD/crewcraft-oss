@@ -2,7 +2,7 @@
 //!
 //! Owns: the checks, what each one reports, and the JSON report. The running server makes the checks only it can make
 //! (`HealthProbe::run`, asked over the control socket): its two stores, a real write and read in the data directory,
-//! and, when `identity.toml` configures them, the identity provider and the external authorizer. The command makes the
+//! the audit log (task T620k), and, when `identity.toml` configures them, the identity provider and the external authorizer. The command makes the
 //! one that has to come from outside the server (`listener`): its own listen address, tried from this machine, completes a
 //! TLS handshake with a certificate clients accept. DNS, port forwarding and firewalls are not covered.
 //! Does not own: the control socket's format (`control`), how the provider and the authorizer are asked
@@ -40,6 +40,7 @@ use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConnection, RootCertStore};
 use serde_json::{Map, Value, json};
 
+use crate::audit_file::Audit;
 use crate::external_signin::ExternalSignIn;
 use crate::lab_installation::{ACCOUNTS, ROOMS};
 use crate::server_install::{self, ServerConfig};
@@ -56,6 +57,8 @@ const LOCK_RETRY: Duration = Duration::from_millis(5);
 pub const LISTENER_WAIT: Duration = Duration::from_secs(5);
 /// The longest detail in a report, in characters. It keeps the server's report inside one control message.
 const MAX_DETAIL: usize = 300;
+/// The longest detail of the audit log's check. Shorter, so that the whole report still fits one control message.
+pub(crate) const MAX_AUDIT_DETAIL: usize = 100;
 /// The most bytes of the report that service accounts' refusals take, so that it still fits one control message with
 /// every check failing at full length. Services that do not fit are counted instead of shown.
 pub const REFUSALS_BYTES: usize = 600;
@@ -172,17 +175,24 @@ pub struct HealthProbe {
     provider: Background,
     authorizer: Background,
     refusals: Option<Arc<ServiceRefusals>>,
+    audit: Option<Arc<Audit>>,
 }
 
 impl HealthProbe {
     pub fn new(data: &Path, external: Option<Arc<ExternalSignIn>>) -> Self {
         let (disk, provider, authorizer) = Default::default();
-        Self { data: data.to_path_buf(), external, disk, provider, authorizer, refusals: None }
+        Self { data: data.to_path_buf(), external, disk, provider, authorizer, refusals: None, audit: None }
     }
 
     /// Also report the refused requests of service accounts counted in `refusals` (task T620j).
     pub fn with_service_refusals(mut self, refusals: Arc<ServiceRefusals>) -> Self {
         self.refusals = Some(refusals);
+        self
+    }
+
+    /// Also check that administrative actions can be, and were, recorded in `audit` (task T620k).
+    pub fn with_audit(mut self, audit: Arc<Audit>) -> Self {
+        self.audit = Some(audit);
         self
     }
 
@@ -205,6 +215,10 @@ impl HealthProbe {
         let look = |store: &DurableServer| (store.healthy(), store.journal_size(), store.journal_metadata());
         report.add("rooms", check_store(rooms, &self.data.join(ROOMS), deadline, look));
         report.add("disk", self.disk.wait(deadline));
+        if let Some(audit) = &self.audit {
+            let checked = lock_until(audit.shared(), deadline).and_then(|audit| audit.check());
+            report.add("audit", checked.map_err(|why| why.chars().take(MAX_AUDIT_DETAIL).collect::<String>()));
+        }
         report.add("identity_provider", if external.is_some() { self.provider.wait(deadline).into() } else { State::NotConfigured });
         report.add("authorizer", if deciding.is_some() { self.authorizer.wait(deadline).into() } else { State::NotConfigured });
         if let Some(refusals) = &self.refusals {

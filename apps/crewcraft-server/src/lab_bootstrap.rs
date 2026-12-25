@@ -10,8 +10,11 @@ use crewcraft_pki::Authority;
 use crewcraft_proto::bootstrap::{MAX_CSR, MAX_DEVICE_NAME, MAX_PASSWORD};
 use crewcraft_proto::frame::read_frame;
 use crewcraft_proto::signin::{MAX_AUTH_CODE_BYTES, MAX_REDIRECT_BYTES, MAX_VERIFIER_LEN};
+use crewcraft_server_core::account_journal::AccountJournal;
 use crewcraft_server_core::account_store::AccountStore;
+use crewcraft_server_core::service;
 
+use crate::audit_file::Audit;
 use crate::lab_server::BootstrapStream;
 
 // One tag, a request id and three length-prefixed fields.
@@ -35,7 +38,30 @@ pub fn bootstrap_handler_with(
     environment: impl Environment + Send + 'static,
     external: Option<Arc<dyn ExternalEnrollment>>,
 ) -> impl Fn([u8; 32], &mut BootstrapStream) + Send + Sync + 'static {
-    let enroller = Enroller::new(authority, StoreServices::new_shared(accounts, environment));
+    handler(Enroller::new(authority, StoreServices::new_shared(accounts, environment)), external)
+}
+
+/// As `bootstrap_handler_with`, and record each service device enrolled in `audit` (task T620k), as done by the service.
+/// The device's own name is not in the line: the enrolling program chose it, and `service-devices` lists it.
+pub fn bootstrap_handler_audited(
+    accounts: Arc<Mutex<AccountStore>>,
+    authority: Authority,
+    environment: impl Environment + Send + 'static,
+    external: Option<Arc<dyn ExternalEnrollment>>,
+    audit: Arc<Audit>,
+) -> impl Fn([u8; 32], &mut BootstrapStream) + Send + Sync + 'static {
+    // The device is enrolled by now and nobody is at a terminal: what cannot be recorded is counted and shown by `health`.
+    let enrolled = move |name: &str, device: u64, now_ms: u64| {
+        let _ = audit.record(&service::address(name), &["service.enroll", name, "device", &device.to_string()], now_ms);
+    };
+    let services = StoreServices::new_shared(accounts, environment).on_service_enrolled(enrolled);
+    handler(Enroller::new(authority, services), external)
+}
+
+fn handler<E: Environment + Send + 'static>(
+    enroller: Enroller<StoreServices<AccountJournal, E>>,
+    external: Option<Arc<dyn ExternalEnrollment>>,
+) -> impl Fn([u8; 32], &mut BootstrapStream) + Send + Sync + 'static {
     let handler = Mutex::new(match external {
         Some(external) => enroller.with_external(external),
         None => enroller,
