@@ -250,7 +250,7 @@ impl DeviceAuth for StoredDeviceAuth {
         }
     }
 
-    fn with_live_service<T>(&self, now_ms: u64, action: impl FnOnce() -> T) -> Result<Option<T>, AuthError> {
+    fn with_live_service<T>(&self, now_ms: u64, action: impl FnOnce(&dyn People) -> T) -> Result<Option<T>, AuthError> {
         if !self.service || !self.validity.contains(&unix_seconds(now_ms)) {
             return Ok(None);
         }
@@ -262,14 +262,15 @@ impl DeviceAuth for StoredDeviceAuth {
             Ok(device) if device.id == self.device_id && device.user == self.user => {}
             _ => return Ok(None),
         }
-        // Keep the account guard live until the admitted operation returns.
-        let result = action();
+        // Keep the account guard live until the admitted operation returns. The people are whom a notice may go to
+        // (task T621).
+        let result = action(&Accounts { store: &*store, authorizer: self.asks_authorizer() });
         drop(store);
         Ok(Some(result))
     }
 
     fn with_live_people<T>(&self, session: &Self::Session, now_ms: u64, action: impl FnOnce(&dyn People) -> T) -> Result<Option<T>, AuthError> {
-        let authorizer = self.external.as_ref().is_some_and(|external| external.authorizer().is_some());
+        let authorizer = self.asks_authorizer();
         self.with_live_store(session, now_ms, |store| action(&Accounts { store: &*store, authorizer }))
     }
 
@@ -311,6 +312,11 @@ impl DeviceAuth for StoredDeviceAuth {
 }
 
 impl StoredDeviceAuth {
+    /// Whether an external authorizer decides who may use the server, besides having an account.
+    fn asks_authorizer(&self) -> bool {
+        self.external.as_ref().is_some_and(|external| external.authorizer().is_some())
+    }
+
     /// Check that `session` and this device are still authorized at `now_ms`, then run `action` on the account store
     /// while it is held. `Ok(None)` without running it when they are not.
     fn with_live_store<T>(&self, session: &StoredSession, now_ms: u64, action: impl FnOnce(&mut AccountStore) -> T) -> Result<Option<T>, AuthError> {

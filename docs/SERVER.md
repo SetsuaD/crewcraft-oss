@@ -168,6 +168,40 @@ two are told apart for no one), when the text is empty or too long for one messa
 more than a person could in a short time. When the server's answer is lost, the command says so and the message may
 or may not be in the room: run it again with the same key and text.
 
+```sh
+echo "Ticket 118: 45 minutes" | crewcraft service notify /var/lib/billing/crewcraft ana@example.org "After Action" ticket-118-closed
+```
+
+`service notify` posts a notice for one person, in a room of their own, so you need not make a room for each person or
+put the service in it. Name the person by the address of their account, then the room, then a key, which works as it
+does for `service post`. The first notice makes the room; later ones with the same room name go to the same room. The
+person owns it: they can add others, and they can take the service out, after which its notices for that room are
+refused. If the person leaves the room, the next notice makes them a new one, because the old one is no longer theirs.
+A service has its own rooms: two services that use one name for one person make two rooms. It can make 8 for each
+person, so do not put a date or a number in the room's name.
+
+The command exits with an error and posts nothing when nobody with that address has an account they can use (someone who
+was invited and has not enrolled a device yet has none), when the person took the service out of the room, or for a
+reason `service post` is refused.
+
+When the server refuses a post or a notice, the command also prints `refused` and a code on standard output, for the
+program that runs it:
+
+| Code | Why |
+|---|---|
+| 1 | There is no such room, or the service is not in it. |
+| 2 | Too many posts in a short time. Try again in a moment. |
+| 3 | The room takes no posts from the service. For a notice: the person took the service out of the room. |
+| 4 | The text is empty or too long. |
+| 13 | The key was used for another text. |
+| 20 | Nobody with that address has an account they can use. |
+| 21 | A room cannot have that name. |
+| 22 | The service has as many rooms for that person as it may make. |
+| 26 | The key is not 1 to 64 printable characters. |
+
+Any other failure prints nothing on standard output: the message may or may not have been posted, so run the command
+again with the same key and text.
+
 A service may post and nothing else: every other request is refused. It cannot read a room, edit or delete what it
 posted, or attach a file. Renewing a service's certificate is not part of this release: it lasts 90 days; until then,
 enroll the host again with `service-code` before it runs out.
@@ -220,7 +254,9 @@ look at a screen, so this is where to see that one keeps asking for something it
 | `conflict` | A post with a key it already used for another text. |
 | `rate_limited` | More posts than a person could make in a short time. |
 | `bad_key`, `bad_text` | A post whose key or text the server does not take. |
-| `not_allowed` | Something a service may not do at all: anything but posting. |
+| `no_such_person` | A notice for someone who has no account they can use here. |
+| `bad_name`, `too_many_rooms` | A notice in a room with a name no room can have, or in a ninth room for one person. |
+| `not_allowed` | Something a service may not do at all, which is anything but posting; or a notice in a room its person took the service out of. |
 | `no_storage` | A post the server could not write to disk. The `rooms` or `disk` check usually fails with it. |
 
 A reason shown as `code_` and a number is one this list does not name yet. The counts are informational: they fail

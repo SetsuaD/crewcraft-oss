@@ -23,6 +23,8 @@
 //!   (their notes when both are the same), made with this record if they had none
 //! - tag 47 `ServicePost` (T620f): `str slug | str author | str key | str text | u64 now_ms`, a service account's
 //!   post and the key it was made for, in one record
+//! - tag 48 `NoticeRoom` (T621): `str service | str person | str name`, `person`'s own room `name` for the notices of the
+//!   service account `service`, made with this record
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -84,6 +86,12 @@ pub enum Op {
         key: String,
         text: String,
         now_ms: u64,
+    },
+    /// `person`'s own room `name` for the notices of `service`, made in place of any they had (task T621).
+    NoticeRoom {
+        service: String,
+        person: String,
+        name: String,
     },
     MarkActivitySeen {
         user: String,
@@ -496,6 +504,12 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             }
             out.extend_from_slice(&now_ms.to_be_bytes());
         }
+        Op::NoticeRoom { service, person, name } => {
+            out.push(NOTICE_ROOM);
+            for field in [service, person, name] {
+                encode_str(&mut out, field)?;
+            }
+        }
         Op::ArchiveDirect { slug } => {
             out.extend_from_slice(&[CONTINUATION, ARCHIVE_DIRECT]);
             encode_str(&mut out, slug)?;
@@ -867,6 +881,15 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(Op::ServicePost { slug, author, key, text, now_ms })
         }
+        NOTICE_ROOM => {
+            let service = decode_str(bytes, &mut pos)?;
+            let person = decode_str(bytes, &mut pos)?;
+            let name = decode_str(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::NoticeRoom { service, person, name })
+        }
         CONTINUATION => {
             let op = match decode_array::<1>(bytes, &mut pos)? {
                 [ARCHIVE_DIRECT] => Op::ArchiveDirect { slug: decode_str(bytes, &mut pos)? },
@@ -936,6 +959,8 @@ const CREATE_GROUP: u8 = 43;
 const DIRECT: u8 = 44;
 /// A service account's post with its key (task T620f; 45 and 46 are taken by changes not merged yet).
 const SERVICE_POST: u8 = 47;
+/// The tag of `Op::NoticeRoom` (task T621).
+const NOTICE_ROOM: u8 = 48;
 
 fn encode_guest(out: &mut Vec<u8>, record: &crate::guests::GuestOp) -> Result<(), CodecError> {
     use crate::guests::GuestOp;
@@ -1359,7 +1384,8 @@ mod new_room_tests {
         let direct = Op::Direct { actor: "bo@example.org".into(), person: "ana@example.org".into(), now_ms: 7 };
         let service_post =
             Op::ServicePost { slug: "invoices".into(), author: "service:billing".into(), key: "inv-1".into(), text: "Invoice 1".into(), now_ms: 9 };
-        for op in [group, direct, service_post] {
+        let notice_room = Op::NoticeRoom { service: "service:billing".into(), person: "ana@example.org".into(), name: "Notices".into() };
+        for op in [group, direct, service_post, notice_room] {
             let mut bytes = encode_op(&op)?;
             assert_eq!(decode_op(&bytes)?, op);
             assert!((0..bytes.len()).all(|end| decode_op(&bytes[..end]).is_err()));

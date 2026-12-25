@@ -14,7 +14,9 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use crewcraft_server_core::dispatch::{E_BAD_KEY, E_BAD_TEXT, E_CONFLICT, E_NO_STORAGE, E_NO_SUCH_ROOM, E_NOT_ALLOWED, E_RATE_LIMITED};
+use crewcraft_server_core::dispatch::{
+    E_BAD_KEY, E_BAD_NAME, E_BAD_TEXT, E_CONFLICT, E_NO_STORAGE, E_NO_SUCH_PERSON, E_NO_SUCH_ROOM, E_NOT_ALLOWED, E_RATE_LIMITED, E_TOO_MANY_ROOMS,
+};
 use serde_json::{Map, Value};
 
 /// Refusals by service name and refusal code.
@@ -92,6 +94,9 @@ pub fn reason(code: u16) -> String {
         E_NO_STORAGE => "no_storage".to_owned(),
         E_CONFLICT => "conflict".to_owned(),
         E_BAD_KEY => "bad_key".to_owned(),
+        E_NO_SUCH_PERSON => "no_such_person".to_owned(),
+        E_BAD_NAME => "bad_name".to_owned(),
+        E_TOO_MANY_ROOMS => "too_many_rooms".to_owned(),
         other => format!("code_{other}"),
     }
 }
