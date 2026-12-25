@@ -2290,6 +2290,8 @@ impl Window {
                                     format!("Reaction: {}", crewcraft_proto::push::reaction_name(*reaction).unwrap_or("Reaction"))
                                 }
                                 ActivityKind::MissedCall => "Missed call".to_owned(),
+                                ActivityKind::Quote { mentioned: true } => "Mention and quote".to_owned(),
+                                ActivityKind::Quote { .. } => "Quoted your message".to_owned(),
                             };
                             ui.strong(kind);
                             ui.label(format!("{} in {}", item.actor, self.rooms.label(&item.room)));

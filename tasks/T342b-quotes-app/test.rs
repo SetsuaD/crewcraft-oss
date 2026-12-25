@@ -28,8 +28,9 @@ use crewcraft_desktop_ui::{Action, Update};
 use crewcraft_enroll::EnrollmentCode;
 use crewcraft_enroll::server_trust::RootFingerprint;
 use crewcraft_oidc::{Key, parse_jwks};
+use crewcraft_proto::activity::{ActivityFilter, ActivityKind};
 use crewcraft_proto::handshake::ServerSide;
-use crewcraft_proto::request::{FEATURE_LIST_ROOMS, FEATURE_QUOTES};
+use crewcraft_proto::request::{FEATURE_ACTIVITY, FEATURE_LIST_ROOMS, FEATURE_QUOTES};
 use crewcraft_server::external_signin::{ExternalSignIn, Provider};
 use crewcraft_server::lab_bootstrap::bootstrap_handler_with;
 use crewcraft_server::lab_installation::LabInstallation;
@@ -329,15 +330,22 @@ impl Office {
 
 #[test]
 fn a_quote_reaches_the_other_person_and_follows_the_quoted_message() {
-    let mut office = office(FEATURE_LIST_ROOMS | FEATURE_QUOTES);
+    let mut office = office(FEATURE_LIST_ROOMS | FEATURE_QUOTES | FEATURE_ACTIVITY);
     let room = office.room.clone();
     let plan = office.alice_posts("meet at nine");
 
-    office.bob(Command::Quote { room: room.clone(), quoted: plan, text: "works for me".into(), files: Vec::new() });
+    office.bob(Command::Quote { room: room.clone(), quoted: plan, text: "works for me @alice".into(), files: Vec::new() });
     let updates = poll_until(&mut office.alice, "Bob's quote", |update| matches!(update, Update::Quotes { quotes, .. } if !quotes.is_empty()));
     let reply = cursor_of(&updates, "works for me").unwrap();
     let quote = updates.iter().find_map(|update| quote_in(update, reply)).unwrap();
     assert_eq!(*quote, QuoteLine { of: plan, author: ALICE.into(), says: Quoted::Text("meet at nine".into()) });
+
+    // Her Activity says that Bob quoted her, also among her mentions (T342c).
+    office.alice(Command::ListActivity { filter: ActivityFilter::Mentions });
+    poll_until(&mut office.alice, "the Activity row", |update| {
+        matches!(update, Update::Activity { filter: ActivityFilter::Mentions, snapshot }
+            if snapshot.items.iter().any(|item| item.target == reply && item.kind == ActivityKind::Quote { mentioned: true }))
+    });
 
     // Alice corrects her message: the quote in Bob's app says so too.
     office.alice(Command::Edit { room: room.clone(), target: plan, text: "meet at ten".into() });
