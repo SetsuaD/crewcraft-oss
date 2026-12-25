@@ -51,6 +51,8 @@
 //!   now_ms | u64 version`; kind 4 call linked: `u64 call`
 //! - tag 24 `ImportFiles` (task T350e): `str slug | str key | u8 count | count × (str name | u64 size | u8 stored (0 or
 //!   1) | [16 file id when stored])`, the message's whole file list
+//! - tag 52 `ImportDetails` (task T350g): `str slug | str key | u64 quoted (0 for none, or as it was) | u16 count | count
+//!   × (u8 reaction | str person)`, the message an imported one quotes and everyone who reacted to it
 //! - tag 34, continuing archives (task T352), then `u8 kind`: kind 1 `ArchiveDirect`: `str slug`, an archive room that
 //!   was a one-to-one conversation in its source; kind 2 `Continue`: `str archive | str actor | u8 direct (0 or 1) |
 //!   u32 count | count × str person | u64 now_ms`, the archive continued by `actor` and who it makes sure are members
@@ -243,6 +245,13 @@ pub enum Op {
         slug: String,
         key: String,
         files: Vec<(String, u64, Option<[u8; 16]>)>,
+    },
+    /// The message an imported one quotes (0: unchanged) and all its reactions, by code and person (task T350g).
+    ImportDetails {
+        slug: String,
+        key: String,
+        quoted: u64,
+        reactions: Vec<(u8, String)>,
     },
     /// A call started (task T360a1).
     CallStart {
@@ -501,6 +510,17 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
                     }
                     None => out.push(0),
                 }
+            }
+        }
+        Op::ImportDetails { slug, key, quoted, reactions } => {
+            out.push(IMPORT_DETAILS);
+            encode_str(&mut out, slug)?;
+            encode_str(&mut out, key)?;
+            out.extend_from_slice(&quoted.to_be_bytes());
+            out.extend_from_slice(&u16::try_from(reactions.len()).map_err(|_| CodecError::FieldLength)?.to_be_bytes());
+            for (reaction, person) in reactions {
+                out.push(*reaction);
+                encode_str(&mut out, person)?;
             }
         }
         Op::React { slug, actor, target, reaction, on, now_ms } => {
@@ -958,6 +978,21 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(Op::ImportFiles { slug, key, files })
         }
+        IMPORT_DETAILS => {
+            let slug = decode_str(bytes, &mut pos)?;
+            let key = decode_str(bytes, &mut pos)?;
+            let quoted = decode_u64(bytes, &mut pos)?;
+            let count = u16::from_be_bytes(decode_array::<2>(bytes, &mut pos)?);
+            let mut reactions = Vec::new();
+            for _ in 0..count {
+                let [reaction] = decode_array::<1>(bytes, &mut pos)?;
+                reactions.push((reaction, decode_str(bytes, &mut pos)?));
+            }
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::ImportDetails { slug, key, quoted, reactions })
+        }
         CREATE_GROUP => {
             let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
             let owner = decode_str(bytes, &mut pos)?;
@@ -1133,6 +1168,8 @@ const QUOTE: u8 = 49;
 /// The tags of `Op::ServiceReads` and `Op::ServiceReply` (task T622a).
 const SERVICE_READS: u8 = 50;
 const SERVICE_REPLY: u8 = 51;
+/// The tag of `Op::ImportDetails` (task T350g).
+const IMPORT_DETAILS: u8 = 52;
 
 fn encode_guest(out: &mut Vec<u8>, record: &crate::guests::GuestOp) -> Result<(), CodecError> {
     use crate::guests::GuestOp;

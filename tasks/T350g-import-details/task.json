@@ -1,0 +1,43 @@
+{
+  "id": "T350g-import-details",
+  "title": "An import keeps quotes, reactions and edits",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "apps/crewcraft-server/src/import_bundle.rs",
+    "apps/crewcraft-server/src/import_teams.rs",
+    "apps/crewcraft-server/tests/t344_mark_unread.rs",
+    "apps/crewcraft-server/tests/t346_room_settings.rs",
+    "apps/crewcraft-server/tests/t347_activity_feed.rs",
+    "apps/crewcraft-server/tests/t350c_teams_reader.rs",
+    "apps/crewcraft-server/tests/t350d2_archive.rs",
+    "apps/crewcraft-server/tests/t350g_import_details.rs",
+    "apps/crewcraft-server/tests/t352_continue_archive.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/import.rs",
+    "crates/server-core/src/import_details.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/src/room_service.rs",
+    "crates/server-core/src/server.rs",
+    "crates/server-core/tests/t331a_file_list.rs",
+    "crates/server-core/tests/t350a_import.rs",
+    "crates/server-core/tests/t350d1_archive_push.rs",
+    "crates/server-core/tests/t350e_imported_media.rs",
+    "crates/server-core/tests/t350f_import_old_messages.rs",
+    "docs/IMPORT.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t350g_import_details.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t350g_import_details",
+  "depends_on": [
+    "T341a-reactions",
+    "T342a-quotes",
+    "T350b-import-command",
+    "T350f-import-old-messages"
+  ],
+  "spec": "docs/IMPORT.md. A bundle's message may say which earlier message of its room it quotes (quotes), everyone who reacted to it (reactions, by the names of push::REACTIONS in any case) and the texts it had before its edits (earlier, oldest first). The engine writes a message with earlier texts as its first text and then each edit, and one that only has edited_ms as an edit to the same text, so it shows as edited and the room's record holds what it said. The quote and the reactions are one journal record, ImportDetails (tag 52): the quoted message's cursor (0 for unchanged) and the message's whole set of reactions; replay compares the set with the room's and takes the same steps. A quote of a deleted message is kept and says nothing; one of a message not in the room, or by a reply in a thread, is left out and listed in the report (quotes_left_out). A later run sets a quote that was missing, adds and takes back reactions to match the bundle, and leaves them alone when the bundle does not mention reactions. The people who reacted need no account, and an imported reaction makes no Activity row. Refused: a reaction by something that is not an address or with an unknown name, more than 500 reactions or 100 earlier texts, an earlier text that is empty or over 4,000 characters. A dry run reports the same counts (reactions_added, reactions_taken_back) and changes nothing. Because an edited message now shows as edited, import-teams takes its edit time from lastEditedDateTime instead of lastModifiedDateTime, which a reaction changes too. Not in this task: import-teams filling the quotes and reactions.",
+  "status": "done",
+  "context": [
+    "docs/IMPORT.md",
+    "crates/server-core/src/import_media.rs"
+  ]
+}

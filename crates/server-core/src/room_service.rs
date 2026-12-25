@@ -237,6 +237,21 @@ impl RoomService {
         Ok(self.redact(actor, target))
     }
 
+    /// Add or take back `person`'s reaction to the imported message at `target` (task T350g); the person need not be a
+    /// member. Only in an archive room, whose people cannot react themselves; the message must not be a deleted one.
+    pub(crate) fn import_react(&mut self, person: &str, target: u64, reaction: u8, on: bool) -> Result<u64, ServiceError> {
+        if !self.read_only {
+            return Err(ServiceError::NotAllowed);
+        }
+        if crewcraft_proto::push::reaction_name(reaction).is_none() {
+            return Err(ServiceError::BadReaction);
+        }
+        if self.is_deleted(target) {
+            return Err(ServiceError::NoSuchMessage);
+        }
+        Ok(self.append_reaction(person, target, reaction, on))
+    }
+
     /// Replace the text of the message posted at `target`. Checks, in order: a non-member is `Room(NotMember)`; the
     /// target must be a live (held, not deleted) `Posted` event, else `NoSuchMessage`; only its author may edit it, even
     /// an Owner may not (`NotAllowed`); then the text rules of `post`. Appends `Edited { target }`.
