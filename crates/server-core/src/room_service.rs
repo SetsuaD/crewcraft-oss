@@ -674,7 +674,8 @@ impl RoomService {
         self.joined.get(user).copied()
     }
 
-    fn check_text(text: &str) -> Result<String, ServiceError> {
+    /// `text` as a message stores it, or why no message may have it.
+    pub(crate) fn check_text(text: &str) -> Result<String, ServiceError> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return Err(ServiceError::EmptyText);

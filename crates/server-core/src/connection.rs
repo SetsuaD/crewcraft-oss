@@ -233,7 +233,7 @@ impl Connection {
                 .or_else(|| upload(s, user, request, now))
                 .or_else(|| calls(s, user, request, now, media_device, guests_on))
                 .or_else(|| continuation(s, user, request, now))
-                .or_else(|| service_post(s, user, request, now))
+                .or_else(|| service_post(s, people, user, request, now))
                 .or_else(|| new_room(s, people, user, request, now))
                 .or_else(|| members(s, people, user, request, now))
                 .or_else(|| describe(s, user, request, now))
@@ -260,7 +260,7 @@ impl Connection {
             let (id, request) = decode_request(&payload).map_err(ConnError::Request)?;
             // A service's connection answers only its allow-list (task T620e), and only a service's connection may post
             // as one (task T620f).
-            let service_post = matches!(request, Request::ServicePost { .. });
+            let service_post = matches!(request, Request::ServicePost { .. } | Request::ServiceNotify { .. });
             let allowed =
                 if self.service { service_post || matches!(request, Request::Ping | Request::RenewCertificate { .. }) } else { !service_post };
             if !allowed {
@@ -801,19 +801,37 @@ fn continuation(server: &mut DurableServer, user: &str, request: &Request, now_m
     })
 }
 
-/// Answer a service account's `ServicePost` (task T620f) over a durable server: `None` for any other request. The
-/// connection has already checked that it is a service's. A storage failure is fatal.
-fn service_post(server: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
-    use crate::dispatch::{E_BAD_KEY, E_CONFLICT, error_code};
+/// Answer a service account's `ServicePost` (task T620f) and `ServiceNotify` (task T621) over a durable server: `None`
+/// for any other request. The connection has already checked that it is a service's. A storage failure is fatal.
+fn service_post(
+    server: &mut DurableServer,
+    people: &dyn People,
+    user: &str,
+    request: &Request,
+    now_ms: u64,
+) -> Option<Result<Answered, DurableConnError>> {
+    use crate::dispatch::{E_BAD_KEY, E_BAD_NAME, E_CONFLICT, E_NO_SUCH_PERSON, E_NOT_ALLOWED, E_TOO_MANY_ROOMS, error_code};
+    use crate::service_notice::{Notice, NoticeError};
     use crate::service_post::ServicePostError;
-    let Request::ServicePost { room, key, text } = request else { return None };
-    Some(match server.service_post(room, user, key, text, now_ms) {
-        Ok(posted) => Ok((Response::Ok { cursor: posted.cursor }, Some(Follow::ServicePosted(posted.found)))),
-        Err(ServicePostError::BadKey) => Ok((refusal_of(E_BAD_KEY), None)),
-        Err(ServicePostError::Conflict) => Ok((refusal_of(E_CONFLICT), None)),
-        Err(ServicePostError::Durable(DurableError::Server(error))) => Ok((refusal_of(error_code(error)), None)),
-        Err(ServicePostError::Durable(error)) => Err(DurableConnError::Storage(error)),
-    })
+    let posted = match request {
+        Request::ServicePost { room, key, text } => server.service_post(room, user, key, text, now_ms).map_err(NoticeError::Post),
+        Request::ServiceNotify { person, room_name, key, text } => {
+            server.service_notify(user, Notice { person, room_name, key, text }, people, now_ms)
+        }
+        _ => return None,
+    };
+    let code = match posted {
+        Ok(posted) => return Some(Ok((Response::Ok { cursor: posted.cursor }, Some(Follow::ServicePosted(posted.found))))),
+        Err(NoticeError::BadName(_)) => E_BAD_NAME,
+        Err(NoticeError::NoSuchPerson) => E_NO_SUCH_PERSON,
+        Err(NoticeError::TooManyRooms) => E_TOO_MANY_ROOMS,
+        Err(NoticeError::TakenOut) => E_NOT_ALLOWED,
+        Err(NoticeError::Post(ServicePostError::BadKey)) => E_BAD_KEY,
+        Err(NoticeError::Post(ServicePostError::Conflict)) => E_CONFLICT,
+        Err(NoticeError::Post(ServicePostError::Durable(DurableError::Server(error)))) => error_code(error),
+        Err(NoticeError::Post(ServicePostError::Durable(error))) => return Some(Err(DurableConnError::Storage(error))),
+    };
+    Some(Ok((refusal_of(code), None)))
 }
 
 /// Answer `FindPeople` and `CreateRoom` (task T317) and `OpenDirect` (task T318) over a durable server: `None` for any

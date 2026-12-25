@@ -1,6 +1,6 @@
-//! A service account's commands: `crewcraft service enroll` (task T620d), `crewcraft service check` (task T620e) and
-//! `crewcraft service post` (task T620f). `check` and `post` also get the device's next certificate when the one it
-//! has is in the last third of its life (task T620h, `keep_certificate`).
+//! A service account's commands: `crewcraft service enroll` (task T620d), `crewcraft service check` (task T620e),
+//! `crewcraft service post` (task T620f) and `crewcraft service notify` (task T621). All but `enroll` also get the
+//! device's next certificate when the one it has is in the last third of its life (task T620h, `keep_certificate`).
 //! A service is another program's identity on a CrewCraft server; the server's owner makes it and hands over a
 //! one-time invitation (`crewcraft-server service`).
 //!
@@ -47,13 +47,17 @@ const LINK_PREFIX: &str = "crewcraft://";
 const ERR_BAD_REQUEST: u16 = 1;
 /// The server's refusal codes a post can get (`crewcraft_server_core::dispatch`): no such room, or the service is not
 /// in it; too many posts in a short time; the room takes no posts; the text is empty or too long; the key was used
-/// for another text; the key is not 1 to 64 printable characters without a space.
+/// for another text; the key is not 1 to 64 printable characters without a space. And a notice: nobody with that
+/// address has an account; a room cannot have that name; the service has no more rooms to make for that person.
 const E_NO_SUCH_ROOM: u16 = 1;
 const E_RATE_LIMITED: u16 = 2;
 const E_NOT_ALLOWED: u16 = 3;
 const E_BAD_TEXT: u16 = 4;
 const E_CONFLICT: u16 = 13;
 const E_BAD_KEY: u16 = 26;
+const E_NO_SUCH_PERSON: u16 = 20;
+const E_BAD_NAME: u16 = 21;
+const E_TOO_MANY_ROOMS: u16 = 22;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceError {
@@ -142,7 +146,7 @@ impl fmt::Display for ServiceError {
             Self::Link(LinkError::Version) => f.write_str("the server speaks another version of the protocol; update this program"),
             Self::Link(LinkError::Refused(code)) => write!(f, "the server refused the request (code {code})"),
             Self::Link(LinkError::Unsendable) => {
-                f.write_str("the room name, the key or the text is empty or longer than the protocol allows; nothing was sent")
+                f.write_str("the person, the room name, the key or the text is empty or longer than the protocol allows; nothing was sent")
             }
             Self::ReadText(kind) => write!(f, "the text to post could not be read ({kind}); nothing was sent"),
             Self::TextTooLong => f.write_str("the text is too long for one message; nothing was sent"),
@@ -151,7 +155,16 @@ impl fmt::Display for ServiceError {
                  crewcraft-server service-join)",
             ),
             Self::NotPosted(E_RATE_LIMITED) => f.write_str("nothing was posted: the service posted too much in a short time; try again in a moment"),
-            Self::NotPosted(E_NOT_ALLOWED) => f.write_str("nothing was posted: the room takes no posts from this service"),
+            Self::NotPosted(E_NOT_ALLOWED) => f.write_str(
+                "nothing was posted: the room takes no posts from this service. For a notice: the person took the service out of that room",
+            ),
+            Self::NotPosted(E_NO_SUCH_PERSON) => {
+                f.write_str("nothing was posted: nobody with that address has an account they can use on this server")
+            }
+            Self::NotPosted(E_BAD_NAME) => f.write_str("nothing was posted: a room cannot have that name"),
+            Self::NotPosted(E_TOO_MANY_ROOMS) => {
+                f.write_str("nothing was posted: the service has as many rooms for that person as it may make. Use a room name it has used before")
+            }
             Self::NotPosted(E_BAD_TEXT) => f.write_str("nothing was posted: the text is empty or too long for one message"),
             Self::NotPosted(E_CONFLICT) => f.write_str(
                 "nothing was posted: that key was already used for a message with another text. A key names one message; use a new key for a \
@@ -335,8 +348,33 @@ pub fn post(store_dir: &Path, room: &str, key: &str, text: &str, timeout: Durati
 /// As `post`, and then, when the post is made or found, `keep_certificate`: what became of the certificate. A
 /// certificate that could not be renewed never undoes or hides the post.
 pub fn post_keeping(store_dir: &Path, room: &str, key: &str, text: &str, timeout: Duration) -> Result<(Posted, Certificate), ServiceError> {
-    let mut link = connect(store_dir, timeout)?;
-    match link.post(room, key, text) {
+    posted_keeping(store_dir, connect(store_dir, timeout)?, |link| link.post(room, key, text))
+}
+
+/// Post `text` for `person` as the service whose record is in `store_dir`, in their own room `room_name`, once for
+/// `key`. The server makes the room if the service has none of that name for them.
+pub fn notify(store_dir: &Path, person: &str, room_name: &str, key: &str, text: &str, timeout: Duration) -> Result<Posted, ServiceError> {
+    notify_keeping(store_dir, person, room_name, key, text, timeout).map(|(posted, _)| posted)
+}
+
+/// As `notify`, and then `keep_certificate`, as `post_keeping`.
+pub fn notify_keeping(
+    store_dir: &Path,
+    person: &str,
+    room_name: &str,
+    key: &str,
+    text: &str,
+    timeout: Duration,
+) -> Result<(Posted, Certificate), ServiceError> {
+    posted_keeping(store_dir, connect(store_dir, timeout)?, |link| link.notify(person, room_name, key, text))
+}
+
+fn posted_keeping<S: Read + Write>(
+    store_dir: &Path,
+    mut link: ServiceLink<S>,
+    post: impl FnOnce(&mut ServiceLink<S>) -> Result<(u64, bool), LinkError>,
+) -> Result<(Posted, Certificate), ServiceError> {
+    match post(&mut link) {
         Ok((cursor, found)) => Ok((Posted { cursor, found }, keep_certificate(store_dir, &mut link, unix_now()))),
         Err(LinkError::Refused(code)) => Err(ServiceError::NotPosted(code)),
         Err(LinkError::Unsendable) => Err(ServiceError::Link(LinkError::Unsendable)),

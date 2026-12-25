@@ -7,6 +7,10 @@
 //!   `u8 tag (153) | u32 id | u8 found`, where `found` is 0 when this request made the message and 1 when an earlier
 //!   request with the same key and the same text had made it.
 //!
+//! - request `ServiceNotify` (`request::SERVICE_NOTIFY`, tag 65, task T621): `str person (1 to MAX_AUTHOR) | str room
+//!   name (1 to MAX_NAME) | str key (1 to MAX_KEY) | str text (0 to MAX_BODY)`: the same, in the person's own room of
+//!   that name, which the server makes if there is none. Answered as `ServicePost` is.
+//!
 //! The key is the caller's own name for the message: `valid_key`. A key that was used with another text is refused
 //! (the server's `E_CONFLICT`), so a retry is safe and a key can never stand for two messages.
 
@@ -46,7 +50,7 @@ pub fn decode_posted(bytes: &[u8]) -> Result<(u32, bool), CodecError> {
 mod tests {
     use super::*;
     use crate::message::{MAX_BODY, MAX_NAME};
-    use crate::request::{Request, decode_request, encode_request};
+    use crate::request::{MAX_AUTHOR, Request, decode_request, encode_request};
 
     #[test]
     fn the_request_and_its_frame_come_back_as_they_were_sent() -> Result<(), CodecError> {
@@ -63,6 +67,26 @@ mod tests {
             assert!((0..frame.len()).all(|end| decode_posted(&frame[..end]).is_err()));
             frame.push(0);
             assert_eq!(decode_posted(&frame), Err(CodecError::TrailingBytes));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_notice_comes_back_as_it_was_sent_and_every_field_but_the_text_must_be_there() -> Result<(), CodecError> {
+        let notice = |person: &str, room: &str, key: &str| Request::ServiceNotify {
+            person: person.to_owned(),
+            room_name: room.to_owned(),
+            key: key.to_owned(),
+            text: String::new(),
+        };
+        let request = notice(&"p".repeat(MAX_AUTHOR), &"r".repeat(MAX_NAME), &"k".repeat(MAX_KEY));
+        let mut bytes = encode_request(9, &request)?;
+        assert_eq!(decode_request(&bytes)?, (9, request));
+        assert!((0..bytes.len()).all(|end| decode_request(&bytes[..end]).is_err()));
+        bytes.push(0);
+        assert_eq!(decode_request(&bytes), Err(CodecError::TrailingBytes));
+        for request in [notice("", "r", "k"), notice("p", "", "k"), notice("p", "r", "")] {
+            assert_eq!(encode_request(1, &request), Err(CodecError::FieldLength));
         }
         Ok(())
     }

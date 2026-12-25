@@ -257,6 +257,11 @@ impl Server {
         service.remove_member(actor, user).map_err(ServerError::Service)
     }
 
+    /// Whether `author` has a post left in their rate limit at `now_ms`. Takes nothing from it.
+    pub(crate) fn may_post_now(&self, author: &str, now_ms: u64) -> bool {
+        self.limiter.ready(&author.to_owned(), now_ms)
+    }
+
     /// `Ok` when `user` is a member of the room. A missing room is `NoSuchRoom`; a room `user` is not in is
     /// `Service(Room(NotMember))`, which the wire answers exactly like `NoSuchRoom`. Checked before any rate-limit
     /// token is taken, so the limiter cannot be used to learn that a room exists.

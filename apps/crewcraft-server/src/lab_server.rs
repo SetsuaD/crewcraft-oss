@@ -301,7 +301,7 @@ impl<A: DeviceAuth> DeviceAuth for BeforeSignIn<A> {
         self.inner.service()
     }
 
-    fn with_live_service<T>(&self, now_ms: u64, action: impl FnOnce() -> T) -> Result<Option<T>, AuthError> {
+    fn with_live_service<T>(&self, now_ms: u64, action: impl FnOnce(&dyn People) -> T) -> Result<Option<T>, AuthError> {
         self.inner.with_live_service(now_ms, action)
     }
 

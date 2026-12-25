@@ -67,6 +67,7 @@
 //!   See `renewal` for its field and the frame that follows its answer.
 //! - tag 64 `ServicePost` (task T620f): a service account's message, made once for its key. No feature bit announces
 //!   it: only a service account's connection may send it. See `service_post` for its fields and the posted frame (153).
+//! - tag 65 `ServiceNotify` (task T621): the same, in a person's own room. See `service_post`.
 //! - tags 48 and 49 (T347), announced by `FEATURE_ACTIVITY`: `ListActivity` carries `u8 filter`; `Ok.cursor` is the
 //!   person's activity head, followed by one `activity::ActivitySnapshot`. `MarkActivitySeen` carries `u64 through`;
 //!   `Ok.cursor` is the resulting seen position.
@@ -282,6 +283,8 @@ pub const DESCRIBE_ROOM: u8 = 60;
 pub const RENEW_CERTIFICATE: u8 = 62;
 /// `ServicePost` (task T620f; tag 63 is a bootstrap request).
 pub const SERVICE_POST: u8 = 64;
+/// `ServiceNotify` (task T621).
+pub const SERVICE_NOTIFY: u8 = 65;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -487,6 +490,14 @@ pub enum Request {
     /// Post `text` in `room` as the service account this connection belongs to, once for `key` (task T620f).
     ServicePost {
         room: String,
+        key: String,
+        text: String,
+    },
+    /// Post `text` for `person`, in their own room `room_name`, as the service account this connection belongs to, once
+    /// for `key` (task T621).
+    ServiceNotify {
+        person: String,
+        room_name: String,
         key: String,
         text: String,
     },
@@ -773,6 +784,14 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             write_str(&mut out, key, 1, crate::service_post::MAX_KEY)?;
             write_str(&mut out, text, 0, MAX_BODY)?;
         }
+        Request::ServiceNotify { person, room_name, key, text } => {
+            out.push(SERVICE_NOTIFY);
+            out.extend_from_slice(&id.to_be_bytes());
+            write_str(&mut out, person, 1, MAX_AUTHOR)?;
+            write_str(&mut out, room_name, 1, MAX_NAME)?;
+            write_str(&mut out, key, 1, crate::service_post::MAX_KEY)?;
+            write_str(&mut out, text, 0, MAX_BODY)?;
+        }
         Request::Continue { archive } => {
             out.push(CONTINUE);
             out.extend_from_slice(&id.to_be_bytes());
@@ -1056,6 +1075,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
                 | CALL_OFFER
                 | RENEW_CERTIFICATE
                 | SERVICE_POST
+                | SERVICE_NOTIFY
                 | CONTINUE
                 | SET_ROOM_SETTING
                 | LIST_ROOM_SETTINGS
@@ -1149,6 +1169,12 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
             let key = read_string(bytes, &mut pos, 1, crate::service_post::MAX_KEY)?;
             Request::ServicePost { room, key, text: read_string(bytes, &mut pos, 0, MAX_BODY)? }
+        }
+        SERVICE_NOTIFY => {
+            let person = read_string(bytes, &mut pos, 1, MAX_AUTHOR)?;
+            let room_name = read_string(bytes, &mut pos, 1, MAX_NAME)?;
+            let key = read_string(bytes, &mut pos, 1, crate::service_post::MAX_KEY)?;
+            Request::ServiceNotify { person, room_name, key, text: read_string(bytes, &mut pos, 0, MAX_BODY)? }
         }
         CONTINUE => Request::Continue { archive: read_string(bytes, &mut pos, 1, MAX_NAME)? },
         SET_ROOM_SETTING => {

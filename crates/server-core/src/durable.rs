@@ -80,6 +80,8 @@ pub struct DurableServer {
     pub(crate) guests: crate::guests::Guests,
     /// Which key made which of the service accounts' messages (task T620f).
     pub(crate) service_posts: crate::service_post::ServicePosts,
+    /// Which room each service account's notices to each person go in (task T621).
+    pub(crate) notice_rooms: crate::service_notice::NoticeRooms,
 }
 
 #[derive(Debug, Clone)]
@@ -235,6 +237,7 @@ impl DurableServer {
         let mut guests = crate::guests::Guests::default();
         let mut activity = Activity::default();
         let mut service_posts = crate::service_post::ServicePosts::default();
+        let mut notice_rooms = crate::service_notice::NoticeRooms::default();
         for (index, record) in records.iter().enumerate() {
             let op = decode_op(record).map_err(|_| DurableError::Corrupt { index })?;
             // A service account's post is a post from here on; its key is kept once the post has its cursor (task T620f).
@@ -313,6 +316,12 @@ impl DurableServer {
             };
             // And a room's new name or topic (task T319c).
             let op = match crate::room_details::replay(&mut server, op) {
+                Ok(None) => continue,
+                Ok(Some(op)) => op,
+                Err(()) => return Err(DurableError::Corrupt { index }),
+            };
+            // And a person's room for a service's notices (task T621).
+            let op = match crate::service_notice::replay(&mut server, &mut notice_rooms, op) {
                 Ok(None) => continue,
                 Ok(Some(op)) => op,
                 Err(()) => return Err(DurableError::Corrupt { index }),
@@ -417,6 +426,7 @@ impl DurableServer {
             meetings,
             guests,
             service_posts,
+            notice_rooms,
         })
     }
 
@@ -1048,6 +1058,8 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         Op::Describe { .. } => Ok(0),
         // `service_post::unwrap` has made it the `Post` it replays as (task T620f).
         Op::ServicePost { .. } => Ok(0),
+        // Handled by `service_notice::replay` (task T621).
+        Op::NoticeRoom { .. } => Ok(0),
         // Handled by `meetings::replay` (task T370a).
         Op::Meeting(_) | Op::Guest(_) => Ok(0),
     }

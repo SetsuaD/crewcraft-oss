@@ -5,7 +5,7 @@
 //! Owns: `ServicePosts` (which key made which message, rebuilt from the journal on every start), the service post
 //! record's replay (`unwrap`, called by `DurableServer::open`) and `DurableServer::service_post`. Calls
 //! `server::Server` (membership, the post, the per-author rate limit) and `durable` (the record, search, previews).
-//! Called by `connection`, for a service account's connection only.
+//! Called by `connection`, for a service account's connection only, and by `service_notice`.
 //!
 //! One journal record holds the message and its key, so a crash cannot leave one without the other. It replays as
 //! the plain `Post` it is, through everything a post goes through.
@@ -50,6 +50,13 @@ pub(crate) struct Keyed {
 impl ServicePosts {
     fn made_for(&self, slug: &str, author: &str, key: &str) -> Option<Made> {
         self.made.get(&(slug.to_owned(), author.to_owned(), key.to_owned())).copied()
+    }
+
+    /// What `author` asking again in room `slug` with `key` and `text` is told: the first message, or `Conflict` when
+    /// that had another text. `None` for a key not used there yet.
+    pub(crate) fn answer(&self, slug: &str, author: &str, key: &str, text: &str) -> Option<Result<Posted, ServicePostError>> {
+        let made = self.made_for(slug, author, key)?;
+        Some(if made.text_hash == hash(text) { Ok(Posted { cursor: made.cursor, found: true }) } else { Err(ServicePostError::Conflict) })
     }
 
     /// Remember that `keyed` made the message at `cursor`.
@@ -111,9 +118,8 @@ impl DurableServer {
         if self.server.room(slug).map_err(refused)?.role(author).is_none() {
             return Err(refused(ServerError::Service(ServiceError::Room(RoomError::NotMember))));
         }
-        let text_hash = hash(text);
-        if let Some(made) = self.service_posts.made_for(slug, author, key) {
-            return if made.text_hash == text_hash { Ok(Posted { cursor: made.cursor, found: true }) } else { Err(ServicePostError::Conflict) };
+        if let Some(answer) = self.service_posts.answer(slug, author, key, text) {
+            return answer;
         }
         let cursor = self.server.post(slug, author, text, now_ms).map_err(refused)?;
         let (slug_s, author_s) = (slug.to_owned(), author.to_owned());
@@ -121,7 +127,7 @@ impl DurableServer {
         let written = Op::ServicePost { slug: slug_s.clone(), author: author_s.clone(), key: key.to_owned(), text: text.to_owned(), now_ms };
         self.record_as(&written, &plain).map_err(ServicePostError::Durable)?;
         index_event_with_source(&self.server, &mut self.search, &mut self.previews, slug, author, cursor, Some(text));
-        self.service_posts.keep(Keyed { slug: slug_s, author: author_s, key: key.to_owned(), text_hash }, cursor);
+        self.service_posts.keep(Keyed { slug: slug_s, author: author_s, key: key.to_owned(), text_hash: hash(text) }, cursor);
         Ok(Posted { cursor, found: false })
     }
 }

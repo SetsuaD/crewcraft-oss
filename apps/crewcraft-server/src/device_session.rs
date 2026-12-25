@@ -113,9 +113,9 @@ pub trait DeviceAuth {
     }
 
     /// For a service's device: check that it is still admitted at `now_ms` and hold that through `action`. A revoked
-    /// device, a removed service or a certificate past its end returns `Ok(None)` without calling `action`. The default
-    /// admits none.
-    fn with_live_service<T>(&self, now_ms: u64, action: impl FnOnce() -> T) -> Result<Option<T>, AuthError> {
+    /// device, a removed service or a certificate past its end returns `Ok(None)` without calling `action`, which gets
+    /// the server's people: whom a notice may go to (task T621). The default admits none.
+    fn with_live_service<T>(&self, now_ms: u64, action: impl FnOnce(&dyn People) -> T) -> Result<Option<T>, AuthError> {
         let _ = (now_ms, action);
         Ok(None)
     }
@@ -396,9 +396,9 @@ fn serve_service<S: Read + Write, A: DeviceAuth>(
         };
         let received_at = now_ms();
         let live = auth
-            .with_live_service(received_at, || {
+            .with_live_service(received_at, |people| {
                 let mut rooms = rooms.lock().map_err(|_| DeviceSessionError::RoomsUnavailable)?;
-                session.receive_durable(&mut rooms, request.as_bytes(), received_at).map_err(DeviceSessionError::Chat)
+                session.receive_durable_with(&mut rooms, people, request.as_bytes(), received_at).map_err(DeviceSessionError::Chat)
             })
             .map_err(DeviceSessionError::Auth)?;
         let Some(output) = live else {

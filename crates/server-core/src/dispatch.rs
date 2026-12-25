@@ -16,7 +16,7 @@ use crate::server::{Server, ServerError};
 /// non-member cannot probe which rooms exist.
 pub const E_NO_SUCH_ROOM: u16 = 1;
 pub const E_RATE_LIMITED: u16 = 2;
-/// `Service(NotAllowed)` and `Service(Room(Forbidden))`.
+/// `Service(NotAllowed)` and `Service(Room(Forbidden))`; a notice's person took the service out of its room (task T621).
 pub const E_NOT_ALLOWED: u16 = 3;
 /// `Service(EmptyText)` and `Service(TooLong)`.
 pub const E_BAD_TEXT: u16 = 4;
@@ -50,7 +50,8 @@ pub const E_NO_SUCH_PERSON: u16 = 20;
 /// A room's name is empty, too long or has a control character (task T317), or its topic is too long or has one
 /// (task T319c).
 pub const E_BAD_NAME: u16 = 21;
-/// The person made as many rooms in the last day as one person may (`new_room::MAX_ROOMS_A_DAY`, task T317).
+/// The person made as many rooms in the last day as one person may (`new_room::MAX_ROOMS_A_DAY`, task T317), or the
+/// service has as many for this person as it may (`service_notice::MAX_NOTICE_ROOMS`, task T621).
 pub const E_TOO_MANY_ROOMS: u16 = 22;
 /// The room's people cannot be changed that way: a direct message, someone's notes or an archive (task T319a). Such
 /// a room's name and topic cannot be changed either (task T319c).
@@ -258,6 +259,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::ChangeMember { .. }
         | Request::DescribeRoom { .. }
         | Request::ServicePost { .. }
+        | Request::ServiceNotify { .. }
         | Request::Reply { .. } => {
             return Ok(refusal(E_NO_STORAGE));
         }

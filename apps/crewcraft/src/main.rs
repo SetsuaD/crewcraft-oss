@@ -2,7 +2,8 @@
 //! reads or sets whether it starts when its person signs in to the computer (T355); `--version` and the loopback
 //! `lab chat` terminal client stay for development. On iOS the same window opens through `crewcraft::ios`
 //! (task T421). `service enroll` enrolls this host as a device of a service account (task T620d), `service check`
-//! asks the server whether it still admits it (task T620e), and `service post` posts a message as it (task T620f).
+//! asks the server whether it still admits it (task T620e), `service post` posts a message as it (task T620f), and
+//! `service notify` posts one in a person's own room (task T621).
 
 // A release build on Windows is a GUI program: no console window opens behind it.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -96,7 +97,12 @@ fn run(args: &[OsString]) -> io::Result<()> {
             certificate_note(certificate);
         }
         [service, post, store, room, key] if service == "service" && post == "post" => {
-            service_post(Path::new(store), text_arg(room)?, text_arg(key)?)?
+            let (room, key) = (text_arg(room)?, text_arg(key)?);
+            service_post(|text| crewcraft::service_cli::post_keeping(Path::new(store), room, key, text, SERVICE_ENROLL_TIMEOUT))?
+        }
+        [service, notify, store, person, room_name, key] if service == "service" && notify == "notify" => {
+            let (person, room_name, key) = (text_arg(person)?, text_arg(room_name)?, text_arg(key)?);
+            service_post(|text| crewcraft::service_cli::notify_keeping(Path::new(store), person, room_name, key, text, SERVICE_ENROLL_TIMEOUT))?
         }
         _ => {
             eprintln!("crewcraft start-with-system [on|off]");
@@ -106,11 +112,14 @@ fn run(args: &[OsString]) -> io::Result<()> {
             eprintln!("crewcraft service check <store-folder>");
             eprintln!("    Connect as the service enrolled in that folder and wait for the server's answer. It answers only while");
             eprintln!("    it admits this host; the command fails once the device is revoked or the service removed.");
-            eprintln!("    This command and service post also renew the host's certificate when it is in its last 30 days.");
+            eprintln!("    This command, service post and service notify also renew the host's certificate when it is in its last 30 days.");
             eprintln!("crewcraft service post <store-folder> <room> <key>");
             eprintln!("    Post the text on standard input in a room the service is in, once for the key: 1 to 64 printable");
             eprintln!("    characters of your choosing, with no space. Running it again with the same key and text posts nothing");
-            eprintln!("    new. Prints the message's number and \"posted\" or \"found\".");
+            eprintln!("    new. Prints the message's number and \"posted\" or \"found\", or \"refused\" and the refusal's code.");
+            eprintln!("crewcraft service notify <store-folder> <email> <room-name> <key>");
+            eprintln!("    Post the text on standard input for one person, in a room of their own with that name, once for the");
+            eprintln!("    key. The server makes the room the first time. Prints what service post prints.");
             eprintln!("crewcraft lab chat <loopback-address> <root.der> <root-sha256> <email> <room>");
             return Err(invalid("unknown command"));
         }
@@ -132,11 +141,17 @@ fn service_enroll(invitation: &Path, store: &Path, device_name: &str) -> io::Res
     Ok(())
 }
 
-/// `service post` (task T620f). The text comes from standard input, so it can be long and is in no command line. The
-/// line ends at its end are not part of the message.
-fn service_post(store: &Path, room: &str, key: &str) -> io::Result<()> {
+/// `service post` (task T620f) and `service notify` (task T621), which `send` tells apart. The text comes from standard
+/// input, so it can be long and is in no command line. The line ends at its end are not part of the message. A refusal
+/// prints its code too, for a program that runs the command and must tell one from another.
+fn service_post(send: impl FnOnce(&str) -> Result<(crewcraft::service_cli::Posted, crewcraft::service_cli::Certificate), crewcraft::service_cli::ServiceError>) -> io::Result<()> {
     let text = crewcraft::service_cli::read_text(&mut io::stdin().lock()).map_err(io::Error::other)?;
-    let (posted, certificate) = crewcraft::service_cli::post_keeping(store, room, key, &text, SERVICE_ENROLL_TIMEOUT).map_err(io::Error::other)?;
+    let (posted, certificate) = send(&text).map_err(|error| {
+        if let crewcraft::service_cli::ServiceError::NotPosted(code) = error {
+            println!("refused {code}");
+        }
+        io::Error::other(error)
+    })?;
     println!("{} {}", posted.cursor, if posted.found { "found" } else { "posted" });
     certificate_note(certificate);
     Ok(())

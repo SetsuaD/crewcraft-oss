@@ -74,8 +74,19 @@ impl<S: Read + Write> ServiceLink<S> {
     /// an earlier post with this key and this text had made it already. After an error that is not a refusal the
     /// outcome is unknown: asking again with the same key and text is safe.
     pub fn post(&mut self, room: &str, key: &str, text: &str) -> Result<(u64, bool), LinkError> {
-        let request = Request::ServicePost { room: room.to_owned(), key: key.to_owned(), text: text.to_owned() };
-        let (id, cursor) = self.answered(&request)?;
+        self.posted(&Request::ServicePost { room: room.to_owned(), key: key.to_owned(), text: text.to_owned() })
+    }
+
+    /// Post `text` for `person` as this service, in their own room `room_name`, once for `key` (task T621). Answers as
+    /// `post` does.
+    pub fn notify(&mut self, person: &str, room_name: &str, key: &str, text: &str) -> Result<(u64, bool), LinkError> {
+        let (person, room_name) = (person.to_owned(), room_name.to_owned());
+        self.posted(&Request::ServiceNotify { person, room_name, key: key.to_owned(), text: text.to_owned() })
+    }
+
+    /// Send a request that posts; its message's cursor, and whether the message was there already.
+    fn posted(&mut self, request: &Request) -> Result<(u64, bool), LinkError> {
+        let (id, cursor) = self.answered(request)?;
         match decode_posted(&receive(&mut self.stream, MAX_ANSWER)?).map_err(|_| LinkError::Protocol)? {
             (answered, found) if answered == id => Ok((cursor, found)),
             _ => Err(LinkError::Protocol),

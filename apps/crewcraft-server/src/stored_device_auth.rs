@@ -250,8 +250,10 @@ impl DeviceAuth for StoredDeviceAuth {
         }
     }
 
-    fn with_live_service<T>(&self, now_ms: u64, action: impl FnOnce() -> T) -> Result<Option<T>, AuthError> {
-        self.with_live_service_store(now_ms, |_| action())
+    // The people are whom a notice may go to (task T621).
+    fn with_live_service<T>(&self, now_ms: u64, action: impl FnOnce(&dyn People) -> T) -> Result<Option<T>, AuthError> {
+        let authorizer = self.asks_authorizer();
+        self.with_live_service_store(now_ms, |store| action(&Accounts { store: &*store, authorizer }))
     }
 
     fn renew_service(&self, csr: &[u8], now_ms: u64) -> Result<Option<Renewal>, AuthError> {
@@ -259,7 +261,7 @@ impl DeviceAuth for StoredDeviceAuth {
     }
 
     fn with_live_people<T>(&self, session: &Self::Session, now_ms: u64, action: impl FnOnce(&dyn People) -> T) -> Result<Option<T>, AuthError> {
-        let authorizer = self.external.as_ref().is_some_and(|external| external.authorizer().is_some());
+        let authorizer = self.asks_authorizer();
         self.with_live_store(session, now_ms, |store| action(&Accounts { store: &*store, authorizer }))
     }
 
@@ -339,6 +341,11 @@ impl StoredDeviceAuth {
             Err(StoreError::Append(_) | StoreError::Poisoned) => Err(AuthError::Unavailable),
             Err(_) => Ok(Some(Renewal::Refused)),
         }
+    }
+
+    /// Whether an external authorizer decides who may use the server, besides having an account.
+    fn asks_authorizer(&self) -> bool {
+        self.external.as_ref().is_some_and(|external| external.authorizer().is_some())
     }
 
     /// Check that `session` and this device are still authorized at `now_ms`, then run `action` on the account store
