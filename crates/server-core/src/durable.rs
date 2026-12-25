@@ -276,7 +276,7 @@ impl DurableServer {
                 continue;
             }
             // An import record (task T350a) changes the import's own bookkeeping as well as a room.
-            let op = match crate::import::replay(&mut server, &mut imports, &mut parents, op) {
+            let op = match crate::import::replay(&mut server, &mut imports, &mut parents, &previews, op) {
                 Ok(crate::import::Replayed::Done { slug, cursor }) => {
                     if cursor != 0 {
                         index_event(&server, &mut search, &mut previews, &slug, crate::import::ARCHIVE_OWNER, cursor);
