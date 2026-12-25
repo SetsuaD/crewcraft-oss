@@ -46,6 +46,7 @@ pub mod room_service;
 pub mod seal;
 pub mod search;
 pub mod server;
+pub mod service;
 pub mod session;
 pub mod unread;
 pub mod upload;

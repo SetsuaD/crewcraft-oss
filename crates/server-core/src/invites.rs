@@ -67,6 +67,13 @@ impl InviteBook {
         before != self.invites.len()
     }
 
+    /// Withdraw every invitation for `email`, live or expired; how many there were.
+    pub fn revoke_for(&mut self, email: &str) -> usize {
+        let before = self.invites.len();
+        self.invites.retain(|i| i.email != email);
+        before - self.invites.len()
+    }
+
     /// Single use: a live invitation is removed and returned; an expired one is removed and `Expired`; no match is
     /// `Unknown`.
     pub fn redeem(&mut self, bootstrap_pub: &[u8; 32], now_ms: u64) -> Result<Invite, InviteError> {
