@@ -55,18 +55,12 @@ impl Notices {
             }
         }
         let mut chosen = Vec::new();
-        let mut gone = false;
         for event in notifier.poll() {
             match event {
                 Event::Chosen(room) => chosen.push(room),
-                Event::Unavailable(reason) => {
-                    eprintln!("crewcraft: no notifications: {reason}");
-                    gone = true;
-                }
+                // Said once. The notifier stays: a service that was away for one notification shows the next.
+                Event::Unavailable(reason) => eprintln!("crewcraft: no notifications: {reason}"),
             }
-        }
-        if gone {
-            self.slot = Slot::Unavailable;
         }
         chosen
     }

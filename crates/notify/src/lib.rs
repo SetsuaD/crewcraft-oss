@@ -8,6 +8,7 @@
 //!
 //! Everything asked of the system happens on one thread of this crate's own, so a slow or absent notification
 //! service never holds up the window. What the person chose comes back through `Notifier::poll`, after `wake`.
+//! A notification that could not be shown is not tried again: the next one is.
 //!
 //! A key names what a notification is about (the app uses the room). There is one notification a key: showing a key
 //! again takes the place of what is up for it.
@@ -136,7 +137,10 @@ fn serve(made: Result<Box<dyn System>, String>, asked: &mpsc::Receiver<Ask>, eve
 
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
 fn system(app: &App, chosen: Chosen) -> Result<Box<dyn System>, String> {
-    let connection = zbus::blocking::Connection::session().map_err(|error| format!("no session bus for notifications: {error}"))?;
+    // A service that does not answer is an error after `ANSWER_WITHIN`, not a wait without end.
+    let connection = zbus::blocking::connection::Builder::session()
+        .and_then(|builder| builder.method_timeout(linux::ANSWER_WITHIN).build())
+        .map_err(|error| format!("no session bus for notifications: {error}"))?;
     Ok(Box::new(linux::Service::start(connection, app, chosen)?))
 }
 

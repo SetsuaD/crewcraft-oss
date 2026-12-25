@@ -7,6 +7,7 @@ use crewcraft_client_core::room_view::{RoomSettings, Shown};
 use crewcraft_client_core::timeline::Line;
 use crewcraft_desktop_ui::{Notification, PhonePane, Update, Window, fonts};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 
 const ANA: &str = "ana@example.org";
 const BO: &str = "bo@example.org";
@@ -68,6 +69,8 @@ fn a_new_message_in_a_room_that_is_not_open_is_asked_for_once_and_what_was_there
     messages(&mut h, "plans", &[both[0].clone(), both[1].clone(), line(3, "Ana@Example.org", "<p>yes</p>")]);
     messages(&mut h, "plans", &[line(1, BO, "<p>before, edited</p>"), both[1].clone(), line(3, ANA, "<p>yes</p>")]);
     messages(&mut h, "plans", &[line(1, BO, "<p>before</p>")]);
+    // What she was given once is not news when the window is given it again.
+    messages(&mut h, "plans", &both);
     assert_eq!(asked(&mut h), []);
 
     // Several at once are one notification, of the newest.
@@ -148,6 +151,7 @@ fn choosing_a_notification_opens_its_room_and_nothing_she_no_longer_has() {
     assert_eq!(h.state().selected_room(), Some("plans"));
     assert_eq!(h.state().phone_pane(), PhonePane::Conversation, "on a narrow window the conversation is what shows");
     assert_eq!(h.state().announcement(), Some("Opened plans."));
+    assert!(h.query_all_by_label_contains("plans").any(|node| node.is_focused()), "the keyboard is on the room's entry in the list");
 
     // Signing out takes down what is up, and a notification chosen afterwards opens nothing.
     focus(&mut h, false);

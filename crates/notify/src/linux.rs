@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::zvariant::Value;
@@ -18,6 +19,8 @@ use crate::{App, Chosen, System, text};
 
 const NAME: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
+/// How long the service has to answer a call, before the call is an error.
+pub(crate) const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 /// The action a click on the notification itself invokes.
 const DEFAULT_ACTION: &str = "default";
 
@@ -167,7 +170,8 @@ mod tests {
         let guid = zbus::Guid::generate();
         let serving =
             std::thread::spawn(move || zbus::blocking::connection::Builder::async_io_unix_stream(a).server(guid).unwrap().p2p().build().unwrap());
-        let app = zbus::blocking::connection::Builder::async_io_unix_stream(b).p2p().build().unwrap();
+        // A test whose service stops answering fails; it does not wait without end.
+        let app = zbus::blocking::connection::Builder::async_io_unix_stream(b).p2p().method_timeout(WAIT).build().unwrap();
         let service = serving.join().unwrap();
         let (calls, called) = mpsc::channel();
         let able: Vec<String> = able.iter().map(|able| (*able).to_owned()).collect();
