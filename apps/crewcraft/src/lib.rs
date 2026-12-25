@@ -18,6 +18,7 @@ pub mod key_vault;
 pub mod lab_client;
 pub mod lab_device;
 pub mod loopback;
+mod notices;
 #[cfg(feature = "selftest")]
 pub mod selftest;
 pub mod server_endpoint;

@@ -17,11 +17,13 @@ mod direct;
 mod guest_lobby;
 mod members;
 mod new_room;
+mod notifications;
 mod room_details;
 mod room_gone;
 pub mod text;
 
 pub use calendar::parse_start;
+pub use notifications::Notification;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -125,6 +127,11 @@ pub enum Update {
     Snapshot {
         room: String,
         shown: Vec<Shown>,
+    },
+    /// The newest message of a room, open or not, when a newer one arrived since the person signed in (T348).
+    Newest {
+        room: String,
+        line: crewcraft_client_core::timeline::Line,
     },
     Recovered {
         room: String,
@@ -392,6 +399,7 @@ impl fmt::Debug for Update {
             Self::Enrolled { server } => f.debug_struct("Enrolled").field("server", server).finish(),
             Self::SignedIn { email, rooms } => f.debug_struct("SignedIn").field("email", email).field("rooms", rooms).finish(),
             Self::Snapshot { room, shown } => f.debug_struct("Snapshot").field("room", room).field("rows", &shown.len()).finish(),
+            Self::Newest { room, line } => f.debug_struct("Newest").field("room", room).field("cursor", &line.cursor).finish(),
             Self::Unread { room, unread } => f.debug_struct("Unread").field("room", room).field("unread", unread).finish(),
             Self::ReadState { room, unread } => f.debug_struct("ReadState").field("room", room).field("unread", unread).finish(),
             Self::Recovered { room } => f.debug_struct("Recovered").field("room", room).finish(),
@@ -643,6 +651,8 @@ pub struct Window {
     new_room: new_room::NewRoom,
     members: members::MembersPane,
     details: room_details::RoomDetails,
+    /// New messages the person is not looking at, for the system to show (T348).
+    watch: notifications::Watch,
     /// The Direct message form (T318).
     direct: direct::DirectForm,
     /// What to show for each direct message instead of its name, kept across a new room list (T318).
@@ -1009,14 +1019,18 @@ impl Window {
                 if self.rooms.set_unread(&room, unread) && away && before.is_some_and(|before| unread > before) {
                     self.announce(format!("New messages in {}: {unread} unread", self.label(&room)));
                 }
+                self.watch_read(&room, u64::from(unread));
             }
+            Update::Newest { room, line } => self.watch_newest(&room, &line),
             Update::ReadState { room, unread } => {
                 self.rooms.set_read_state(&room, unread);
+                self.watch_read(&room, unread);
             }
             Update::RoomSettings { room, settings } => {
                 let was_hidden = self.rooms.settings(&room).hidden;
                 self.room_settings.insert(room.clone(), settings);
                 self.rooms.set_settings(&room, settings);
+                self.watch_settings(&room, settings);
                 // A room the person hides leaves the list, and its conversation closes with it. A room already hidden
                 // and opened from the room search stays open when its settings are reported again.
                 if settings.hidden && !was_hidden && self.rooms.selected() == Some(room.as_str()) {
@@ -1067,6 +1081,7 @@ impl Window {
                     && self.in_call.as_ref().is_none_or(|(_, call)| *call != open.call)
                 {
                     self.notice = Some(format!("{} started a call in {}.", open.started_by, self.rooms.label(&room)));
+                    self.watch_ring();
                 }
                 match open {
                     Some(open) => {
@@ -1109,7 +1124,6 @@ impl Window {
             Update::People { query, found } => self.found_people(query, found),
             Update::RoomMade { room } => self.room_made(&room),
             Update::RoomNotMade { reason } => self.room_not_made(reason),
-            Update::RoomsAdded { rooms } => self.rooms_added(&rooms),
             Update::RoomsShown { rooms } => self.rooms_shown(&rooms),
             Update::MembersOffered(offered) => self.members_offered(offered),
             Update::Members { room, members } => self.members_listed(&room, members),
@@ -1118,6 +1132,9 @@ impl Window {
             Update::MemberNotChanged { room, person, change, reason } => self.member_not_changed(&room, &person, change, reason),
             Update::RoomGone { room } => self.room_gone(&room),
             Update::Unsent { room, text } => self.unsent(&room, &text),
+            Update::RoomsAdded { rooms } => {
+                self.rooms_added(&rooms);
+            }
             Update::Directs { offered, labels } => self.directs(offered, labels),
             Update::RoomDetails { offered, details } => self.room_details(offered, details),
             Update::RoomDescribed { room, what } => self.room_described(&room, what),
@@ -1182,6 +1199,7 @@ impl Window {
             Update::Failed(text) => self.notice = Some(text),
             Update::SignedOut => {
                 self.reset_guest_lobby();
+                self.watch.signed_out();
                 self.announcement = None;
                 self.arrival = false;
                 self.focus_to = None;
@@ -1262,6 +1280,7 @@ impl Window {
         }
         if screen == Screen::Chat {
             self.lobby_attention(ui);
+            self.watch_focus(ui);
             // The status line: the last problem or hint, and the last change away from focus. Both are live regions,
             // so a screen reader speaks them when they appear or change, wherever focus is.
             if self.notice.is_some() || self.announcement.is_some() {

@@ -41,6 +41,9 @@ sha2.workspace = true
 time.workspace = true
 x509-parser = { workspace = true, features = ["verify"] }
 zeroize.workspace = true
+# System notifications for new messages (src/notices.rs, T348): the Linux notification service and Windows toasts.
+# On macOS and the phones the crate has no backend and no dependencies, and says so when asked.
+crewcraft-notify.workspace = true
 
 # The window. default_fonts stays off (docs/CLEAN-ROOM.md rule 3): crewcraft-desktop-ui installs the bundled Inter.
 # Desktop: wgpu first, glow (OpenGL) as the fallback, and the screen reader.
