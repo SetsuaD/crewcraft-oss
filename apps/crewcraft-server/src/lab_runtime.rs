@@ -19,13 +19,14 @@ use crewcraft_tls::Identity;
 use rustls::RootCertStore;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 
+use crate::audit_file::Audit;
 #[cfg(unix)]
 use crate::control::ControlSocket;
 use crate::external_signin::ExternalSignIn;
 use crate::guest_lab::GuestLab;
 #[cfg(unix)]
 use crate::health::HealthProbe;
-use crate::lab_bootstrap::bootstrap_handler_with;
+use crate::lab_bootstrap::bootstrap_handler_audited;
 use crate::lab_installation::LabInstallation;
 use crate::lab_server::{BootstrapStream, LabOptions, LabServer};
 use crate::lab_state::LabState;
@@ -50,6 +51,8 @@ pub struct LabRuntime {
     guest_lab: Option<GuestLab>,
     /// Service accounts' refused requests, counted by the device sessions and shown by `health` (task T620j).
     refusals: Arc<ServiceRefusals>,
+    /// The audit log, written by the control socket's commands and by enrollment, and checked by `health` (task T620k).
+    audit: Arc<Audit>,
 }
 
 impl LabRuntime {
@@ -108,7 +111,8 @@ impl LabRuntime {
         let accounts = Arc::new(Mutex::new(accounts));
         let admission: Arc<dyn Admission> = Arc::new(InstalledAdmission { accounts: accounts.clone(), now_ms: now_ms.clone() });
         let server = bind(options, identity, roots, admission, rooms)?;
-        Ok(Self { server, accounts, issuer, now_ms, ownership, external: None, media: None, guest_lab: None, refusals: Arc::default() })
+        let audit = Arc::new(Audit::open(ownership.path()));
+        Ok(Self { server, accounts, issuer, now_ms, ownership, external: None, media: None, guest_lab: None, refusals: Arc::default(), audit })
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -117,8 +121,8 @@ impl LabRuntime {
 
     /// Serve normal device sign-in and the explicitly admitted invitation flow.
     pub fn serve_enrolled(self, shutdown: &AtomicBool) -> io::Result<()> {
-        let external = self.enrollment();
-        self.serve(shutdown, move |accounts, issuer| Ok(bootstrap_handler_with(accounts, issuer, SystemEnvironment, external)))
+        let (external, audit) = (self.enrollment(), self.audit.clone());
+        self.serve(shutdown, move |accounts, issuer| Ok(bootstrap_handler_audited(accounts, issuer, SystemEnvironment, external, audit)))
     }
 
     /// The provider invitations are redeemed through, if `identity.toml` configures one (task T611i).
@@ -131,12 +135,16 @@ impl LabRuntime {
     /// The socket is removed when serving stops, before the data directory is released.
     #[cfg(unix)]
     pub fn serve_enrolled_with_control(self, shutdown: &AtomicBool, control: ControlSocket) -> io::Result<()> {
-        let health = HealthProbe::new(self.ownership.path(), self.external.clone()).with_service_refusals(self.refusals.clone());
+        let health = HealthProbe::new(self.ownership.path(), self.external.clone())
+            .with_service_refusals(self.refusals.clone())
+            .with_audit(self.audit.clone());
+        let audit = self.audit.clone();
         let beside = move |stopped: &dyn Fn() -> bool, accounts: &Mutex<AccountStore>, rooms: &Mutex<DurableServer>, now_ms: &dyn Fn() -> u64| {
-            control.serve(stopped, accounts, rooms, now_ms, health)
+            control.serve(stopped, accounts, rooms, now_ms, health, &audit)
         };
-        let external = self.enrollment();
-        self.serve_beside(shutdown, move |accounts, issuer| Ok(bootstrap_handler_with(accounts, issuer, SystemEnvironment, external)), Some(beside))
+        let (external, audit) = (self.enrollment(), self.audit.clone());
+        let handler = move |accounts, issuer| Ok(bootstrap_handler_audited(accounts, issuer, SystemEnvironment, external, audit));
+        self.serve_beside(shutdown, handler, Some(beside))
     }
 
     /// Build the handler with the same account store used by TLS admission and chat authentication.
@@ -160,7 +168,7 @@ impl LabRuntime {
         B: Fn([u8; 32], &mut BootstrapStream) + Send + Sync + 'static,
         S: FnOnce(&dyn Fn() -> bool, &Mutex<AccountStore>, &Mutex<DurableServer>, &dyn Fn() -> u64) + Send,
     {
-        let Self { server, accounts, issuer, now_ms, ownership, external, media, guest_lab, refusals } = self;
+        let Self { server, accounts, issuer, now_ms, ownership, external, media, guest_lab, refusals, audit: _ } = self;
         // Device sessions renew certificates with the same key enrollment issues them with (task T242).
         let renewals = issuer.device_issuer();
         let bootstrap = make_bootstrap(accounts.clone(), issuer)?;

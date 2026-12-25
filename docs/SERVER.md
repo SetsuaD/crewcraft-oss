@@ -173,6 +173,17 @@ A service may post and nothing else: every other request is refused. It cannot r
 posted, or attach a file. Renewing a service's certificate is not part of this release: it lasts 90 days; until then,
 enroll the host again with `service-code` before it runs out.
 
+What you do to a service is written to the server's audit log, whether a server is running or not: making it, showing
+an invitation for it, revoking a device, putting it in a room or taking it out, and removing it. A device that a
+service enrolls is recorded too, as done by the service. Read the log, and check that nobody changed it, with:
+
+```sh
+sudo -u crewcraft crewcraft-server audit /var/lib/crewcraft
+```
+
+A post is not in the log (the message is the record), and neither is a request the server refused (section 5 counts
+those). Invitations for people, and rooms and members you add with `room` and `add-member`, are not recorded yet.
+
 On Windows the server has no control socket yet: stop the service, run the commands, and start it again. Otherwise they
 say the folder is in use. The same message on Linux or macOS means the server could not open its control socket (it
 says why when it starts; a data folder path longer than about 100 characters is too long for one) or another command
@@ -189,13 +200,14 @@ It prints one line of JSON and exits non-zero when anything failed, so a timer o
 raise the alarm:
 
 ```json
-{"checks":{"accounts":{"state":"ok"},"authorizer":{"state":"not configured"},"disk":{"state":"ok"},"identity_provider":{"state":"not configured"},"listener":{"state":"ok"},"rooms":{"state":"ok"}},"status":"ok"}
+{"checks":{"accounts":{"state":"ok"},"audit":{"state":"ok"},"authorizer":{"state":"not configured"},"disk":{"state":"ok"},"identity_provider":{"state":"not configured"},"listener":{"state":"ok"},"rooms":{"state":"ok"}},"status":"ok"}
 ```
 
 | Check | What it shows |
 |---|---|
 | `accounts`, `rooms` | The running server's two stores took their last change, and their files on disk are the ones it has open, at the length it wrote. |
 | `disk` | A record written to the data folder, synced and read back. It uses a file of its own (`health.probe`, removed again), never the stores. |
+| `audit` | The audit log (section 4) checked out when the server started, every action since then was recorded, and the file is as long as the server left it. A damaged log never stops an action, because revoking a device matters more than the line about it: the command says that it was not recorded, and this check fails until the log is dealt with and the server started again. |
 | `listener` | The address the server listens on, tried from this machine, answers with a certificate clients accept: signed by this server's root, for its name, not expired. DNS, port forwarding and firewalls need a check from outside. |
 | `identity_provider` | With `identity.toml`: the provider's discovery document and signing keys, fetched now rather than from a cache. |
 | `authorizer` | With an `[authorizer]`: it answers a question with a decision ([AUTHORIZER.md](AUTHORIZER.md)). |

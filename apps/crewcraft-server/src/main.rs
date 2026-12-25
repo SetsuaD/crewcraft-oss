@@ -27,6 +27,7 @@ use crewcraft_proto::request::{
     FEATURE_LIST_ROOMS, FEATURE_MEETINGS, FEATURE_PINS_SAVED, FEATURE_REACTIONS, FEATURE_READ_STATE, FEATURE_ROOM_SETTINGS, FEATURE_SEARCH,
     FEATURE_THREADS,
 };
+use crewcraft_server::audit_file::{Audit, operator_name};
 #[cfg(unix)]
 use crewcraft_server::control::{self, ControlClient, ControlSocket};
 use crewcraft_server::guest_lab;
@@ -39,7 +40,7 @@ use crewcraft_server::lab_runtime::LabRuntime;
 use crewcraft_server::lab_server::{LabOptions, Timeouts};
 use crewcraft_server::server_install::{self, ServerConfig};
 use crewcraft_server::server_name::ServerName;
-use crewcraft_server::service_admin;
+use crewcraft_server::service_admin::{self, Record};
 use crewcraft_server_core::room::Role;
 use sha2::{Digest, Sha256};
 
@@ -413,13 +414,20 @@ fn make_service(data: &Path, name: &str, invitation_file: Option<&Path>) -> io::
         .map_err(|error| io::Error::new(error.kind(), format!("{error}; the service {name} exists, so get its invitation with service-code")))
 }
 
+/// An operation done now by a command with no running server, recorded in `audit` (task T620k). The command holds the
+/// data directory, so nothing else writes the log meanwhile.
+fn now_in(audit: &Audit) -> Record<'_> {
+    Record { audit, now_ms: now_ms() }
+}
+
 fn create_service(data: &Path, name: &str) -> io::Result<()> {
     #[cfg(unix)]
     if let Some(running) = ControlClient::connect(data) {
         return running.service_create(name);
     }
     let (mut installation, _) = open_offline(data)?;
-    service_admin::create(&mut installation.accounts, name, now_ms()).map_err(io::Error::other)
+    let audit = Audit::open(data);
+    service_admin::create(&mut installation.accounts, now_in(&audit), name).map_err(io::Error::other)
 }
 
 /// `service-code`: an invitation for one more device of the service `name`.
@@ -438,8 +446,9 @@ fn show_service_invitation(data: &Path, name: &str, out: InvitationOut, invitati
         }
         let (mut installation, _) = open_offline(data)?;
         lab_admin::invite_service(&mut installation.accounts, name, None, now_ms(), &mut display)
-            .map(|_| ())
-            .map_err(|error| io::Error::other(service_admin::explain_invite(name, &error)))
+            .map_err(|error| service_admin::explain_invite(name, &error))
+            .and_then(|_| service_admin::code_shown(now_in(&Audit::open(data)), name))
+            .map_err(io::Error::other)
     };
     issued?;
     if let Some(path) = invitation_file {
@@ -476,7 +485,7 @@ fn service_revoke(data: &Path, name: &str, device: &str) -> io::Result<()> {
             break 'revoked running.service_revoke(name, device)?;
         }
         let (mut installation, _) = open_offline(data)?;
-        service_admin::revoke(&mut installation.accounts, name, device).map_err(io::Error::other)?
+        service_admin::revoke(&mut installation.accounts, now_in(&Audit::open(data)), name, device).map_err(io::Error::other)?
     };
     if revoked {
         println!("Device {device} of the service {name} is revoked.");
@@ -495,9 +504,9 @@ fn service_room(data: &Path, name: &str, room: &str, owner: &str, join: bool) ->
         }
         let (mut installation, _) = open_offline(data)?;
         let (accounts, rooms) = (&installation.accounts, &mut installation.rooms);
-        let changed =
-            if join { service_admin::join(accounts, rooms, name, room, owner) } else { service_admin::leave(accounts, rooms, name, room, owner) };
-        changed.map_err(io::Error::other)?;
+        let audit = Audit::open(data);
+        let change = if join { service_admin::join } else { service_admin::leave };
+        change(accounts, rooms, now_in(&audit), name, room, owner).map_err(io::Error::other)?;
     }
     if join {
         println!("Service {name} is in {room}.");
@@ -515,7 +524,9 @@ fn service_remove(data: &Path, name: &str) -> io::Result<()> {
             break 'removed running.service_remove(name)?;
         }
         let (mut installation, _) = open_offline(data)?;
-        Some(service_admin::remove(&mut installation.accounts, &mut installation.rooms, name).map_err(io::Error::other)?)
+        let audit = Audit::open(data);
+        let removed = service_admin::remove(&mut installation.accounts, &mut installation.rooms, now_in(&audit), name);
+        Some(removed.map_err(io::Error::other)?)
     };
     println!("Service {name} removed. Its devices no longer work, and its name stays taken.");
     match rooms {
@@ -580,13 +591,6 @@ fn create_room(data: &Path, owner: &OsString, name: &OsString) -> io::Result<Str
     }
     let (mut installation, _) = open_offline(data)?;
     installation.rooms.create_room(&lab_email(owner)?, text_arg(name)?).map_err(lab_error)
-}
-
-/// Who is acting at this terminal, for the audit log (task T611l): the operating system's user name, or "operator".
-fn operator_name() -> String {
-    let name = env::var("USER").or_else(|_| env::var("USERNAME")).unwrap_or_default();
-    let name: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
-    if name.is_empty() { "operator".to_owned() } else { format!("operator {name}") }
 }
 
 /// `rebind` (task T611l): bind `email`'s person to `(issuer, subject)`, offline, and record it in the audit log.

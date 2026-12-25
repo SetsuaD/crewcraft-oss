@@ -56,9 +56,10 @@ use crewcraft_server_core::account_store::AccountStore;
 use crewcraft_server_core::durable::DurableServer;
 use crewcraft_server_core::room::Role;
 
+use crate::audit_file::Audit;
 use crate::health::{HealthProbe, Report};
 use crate::lab_admin::{self, AdminError, DisplayFailed, InviteReceipt, IssuedCode, ProtectedDisplay};
-use crate::service_admin;
+use crate::service_admin::{self, Record};
 use crate::service_refusals::Shown;
 
 /// The control socket's name in the data directory.
@@ -133,11 +134,12 @@ impl ControlSocket {
         rooms: &Mutex<DurableServer>,
         now_ms: &dyn Fn() -> u64,
         mut health: HealthProbe,
+        audit: &Audit,
     ) {
         while !stopped() {
             match self.listener.accept() {
                 Ok((stream, _)) => {
-                    let _ = answer(stream, accounts, rooms, now_ms, &mut health);
+                    let _ = answer(stream, accounts, rooms, now_ms, &mut health, audit);
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => thread::sleep(IDLE_POLL),
                 Err(error) if matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted) => {}
@@ -165,38 +167,43 @@ fn answer(
     rooms: &Mutex<DurableServer>,
     now_ms: &dyn Fn() -> u64,
     health: &mut HealthProbe,
+    audit: &Audit,
 ) -> io::Result<()> {
     // An accepted socket may inherit the listener's non-blocking mode.
     stream.set_nonblocking(false)?;
     let mut peer = Deadlined { stream, deadline: Instant::now() + EXCHANGE_TIMEOUT };
     let request = read_message(&mut peer)?;
     let fields: Vec<&str> = request.iter().map(String::as_str).collect();
+    let record = Record { audit, now_ms: now_ms() };
     let outcome = match fields.as_slice() {
         [VERSION, "invite", email] => {
             let now = now_ms();
-            return invite(&mut peer, accounts, |accounts, display| lab_admin::invite(accounts, email, None, now, display).map_err(debug_text));
+            let issue = |accounts: &mut AccountStore, display: &mut dyn ProtectedDisplay| {
+                lab_admin::invite(accounts, email, None, now, display).map_err(debug_text)
+            };
+            return invite(&mut peer, accounts, issue, || Ok(()));
         }
         [VERSION, "service-code", name] => {
-            let now = now_ms();
-            return invite(&mut peer, accounts, |accounts, display| {
-                lab_admin::invite_service(accounts, name, None, now, display).map_err(|error| service_admin::explain_invite(name, &error))
-            });
+            let issue = |accounts: &mut AccountStore, display: &mut dyn ProtectedDisplay| {
+                lab_admin::invite_service(accounts, name, None, record.now_ms, display).map_err(|error| service_admin::explain_invite(name, &error))
+            };
+            return invite(&mut peer, accounts, issue, || service_admin::code_shown(record, name));
         }
-        [VERSION, "service-create", name] => accounts_change(accounts, |accounts| service_admin::create(accounts, name, now_ms())).map(|()| ok()),
-        [VERSION, "service-remove", name] => both(accounts, rooms, |accounts, rooms| service_admin::remove(accounts, rooms, name))
+        [VERSION, "service-create", name] => accounts_change(accounts, |accounts| service_admin::create(accounts, record, name)).map(|()| ok()),
+        [VERSION, "service-remove", name] => both(accounts, rooms, |accounts, rooms| service_admin::remove(accounts, rooms, record, name))
             .map(|rooms| vec!["ok".to_owned(), rooms.to_string()]),
         [VERSION, "service-devices", name] => accounts_change(accounts, |accounts| service_admin::devices(accounts, name))
             .map(|devices| vec!["devices".to_owned(), service_admin::device_lines(&devices, DEVICE_LINES_BYTES)]),
         [VERSION, "service-revoke", name, number] => match number.parse::<u64>() {
-            Ok(device) => accounts_change(accounts, |accounts| service_admin::revoke(accounts, name, device))
+            Ok(device) => accounts_change(accounts, |accounts| service_admin::revoke(accounts, record, name, device))
                 .map(|revoked| vec!["ok".to_owned(), if revoked { "revoked" } else { "already revoked" }.to_owned()]),
             Err(_) => Err("a device number is a whole number".to_owned()),
         },
         [VERSION, "service-join", name, room, owner] => {
-            both(accounts, rooms, |accounts, rooms| service_admin::join(accounts, rooms, name, room, &canonical(owner)?)).map(|()| ok())
+            both(accounts, rooms, |accounts, rooms| service_admin::join(accounts, rooms, record, name, room, &canonical(owner)?)).map(|()| ok())
         }
         [VERSION, "service-leave", name, room, owner] => {
-            both(accounts, rooms, |accounts, rooms| service_admin::leave(accounts, rooms, name, room, &canonical(owner)?)).map(|()| ok())
+            both(accounts, rooms, |accounts, rooms| service_admin::leave(accounts, rooms, record, name, room, &canonical(owner)?)).map(|()| ok())
         }
         [VERSION, "room", owner, name] => {
             rooms_change(rooms, |rooms| rooms.create_room(&canonical(owner)?, name).map_err(debug_text)).map(|slug| vec!["ok".to_owned(), slug])
@@ -268,11 +275,13 @@ impl ProtectedDisplay for Captured {
     }
 }
 
-/// Issue an invitation with `issue` (for a person, or for a service's device) and hand its code to the command.
+/// Issue an invitation with `issue` (for a person, or for a service's device) and hand its code to the command. Once
+/// the command has shown it, `record` records that; what it could not record is the command's answer.
 fn invite(
     peer: &mut Deadlined,
     accounts: &Mutex<AccountStore>,
     issue: impl FnOnce(&mut AccountStore, &mut dyn ProtectedDisplay) -> Result<InviteReceipt, String>,
+    record: impl FnOnce() -> Result<(), String>,
 ) -> io::Result<()> {
     let mut captured = Captured(None);
     let issued = match accounts.lock() {
@@ -290,7 +299,10 @@ fn invite(
         None => false,
     };
     if shown {
-        return write_message(peer, &["ok"]);
+        return match record() {
+            Ok(()) => write_message(peer, &["ok"]),
+            Err(text) => write_message(peer, &["error", &text]),
+        };
     }
     // Nobody saw the code: take the invitation back, as the offline command does when its display fails.
     let withdrawn = accounts.lock().is_ok_and(|mut accounts| matches!(accounts.revoke_invite(&receipt.bootstrap_pub), Ok(true)));
@@ -569,7 +581,8 @@ mod tests {
     use std::os::unix::net::UnixStream;
     use std::time::{Duration, Instant};
 
-    use super::{Deadlined, read_message, write_message};
+    use super::{Deadlined, MAX_FRAME, encode, read_message, write_message};
+    use crate::health::{MAX_AUDIT_DETAIL, REFUSALS_BYTES, Report};
 
     fn deadlined(stream: UnixStream) -> Deadlined {
         Deadlined { stream, deadline: Instant::now() + Duration::from_secs(5) }
@@ -584,6 +597,20 @@ mod tests {
         let mut client = deadlined(client);
         assert_eq!(read_message(&mut client).unwrap(), ["ok", "slug"]);
         assert_eq!(read_message(&mut client).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    /// The health answer when it matters most: every check failing at length, with the longest details there can be
+    /// (quotes, which JSON writes as two bytes each) and as many service refusals as are sent.
+    #[test]
+    fn a_health_answer_with_everything_failing_fits_one_message() {
+        let mut report = Report::default();
+        for name in ["accounts", "rooms", "disk", "identity_provider", "authorizer"] {
+            report.add(name, Err("\"".repeat(1000)));
+        }
+        report.add("audit", Err("\"".repeat(MAX_AUDIT_DETAIL)));
+        let refusals = "x".repeat(REFUSALS_BYTES);
+        let not_shown = u64::MAX.to_string();
+        assert!(encode(&["health", &report.encode(), &refusals, &not_shown]).unwrap().len() <= MAX_FRAME);
     }
 
     /// Writing to a peer that has gone fails at once rather than waiting out the deadline.
