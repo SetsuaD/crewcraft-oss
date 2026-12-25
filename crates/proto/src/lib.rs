@@ -21,5 +21,6 @@ pub mod push;
 pub mod renewal;
 pub mod request;
 pub mod room_settings;
+pub mod service;
 pub mod service_post;
 pub mod signin;
