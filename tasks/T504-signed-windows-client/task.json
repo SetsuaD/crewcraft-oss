@@ -1,0 +1,22 @@
+{
+  "id": "T504-signed-windows-client",
+  "title": "The MSI can carry a signed crewcraft.exe",
+  "crate": "xtask",
+  "files": [
+    "xtask/src/authenticode.rs",
+    "xtask/src/dist.rs",
+    "xtask/src/lib.rs",
+    "docs/RELEASE.md"
+  ],
+  "test_path": "xtask/tests/t504_signed_windows_client.rs",
+  "test_cmd": "cargo test -p xtask --test t504_signed_windows_client",
+  "depends_on": [
+    "T307-release-packages"
+  ],
+  "spec": "docs/RELEASE.md, \"Signing the Windows package\". Whoever publishes their own signed Windows package has to sign crewcraft.exe before it goes into the MSI, and the MSI after. cargo xtask dist gets --signed-windows-client <file>: the MSI carries that file in place of the client the build made. It is taken only when it is that client with an Authenticode signature added: a 64-bit PE file whose certificate table ends the file, and whose bytes before it equal the build's, apart from the header checksum, the certificate table's directory entry and zero padding up to a multiple of 8. A file without a signature is refused before the build starts, one that differs from the build after it. Who signed it and whether the signature is valid are not checked here; the guide says how to. The option needs the windows-x86_64 target. No signing key or signing tool comes into the repository.",
+  "status": "done",
+  "context": [
+    "docs/RELEASE.md",
+    "xtask/src/dist.rs"
+  ]
+}
