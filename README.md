@@ -68,7 +68,8 @@ under `tasks/`.
 **Chat**
 - Write to one person: the two of you have one direct message, whoever opens it first. Keep notes to yourself, which no other user sees.
 - Make a group room: name it, find the people by their address, and it appears in their list within seconds.
-- Rooms with unread counts kept across your devices, and recovery of the current state after a gap in history.
+- Every room you are in, hundreds if need be, with unread counts kept across your devices, and recovery of the
+  current state after a gap in history.
 - Send, edit and delete your own messages; threaded replies; reactions; pinned messages and a Saved list.
 - Scroll back to a room's first message, and message search that opens the room on the hit, however old it is.
 - Files: attach them (also from the keyboard), download them, image previews, a Files area for every file in your
