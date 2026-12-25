@@ -1,7 +1,8 @@
 //! A service account's connection to its server (task T620e). A service does not sign in: the device certificate the
 //! transport presented is its credential, so the first frame is the `Hello`, and requests follow.
 //!
-//! Owns: the greeting and one request with its answer, over a stream that has already authenticated both ends.
+//! Owns: the greeting, one request with its answer, and a post with the frame that follows its answer (task T620f),
+//! over a stream that has already authenticated both ends.
 //! Called by `service_cli`. The server decides what a service may ask (`Connection::for_service` in the server's
 //! core); nothing here is a gate.
 //! Does not own: the transport and its deadline (`connect`), the device record (`device_store`).
@@ -11,6 +12,7 @@ use std::io::{self, Read, Write};
 use crewcraft_proto::frame;
 use crewcraft_proto::handshake::{Hello, Reply, decode_reply, encode_hello};
 use crewcraft_proto::request::{Request, Response, decode_response, encode_request};
+use crewcraft_proto::service_post::decode_posted;
 
 /// The client name a service's connection gives in its `Hello`.
 pub const CLIENT_NAME: &str = "crewcraft-service";
@@ -29,6 +31,8 @@ pub enum LinkError {
     Protocol,
     /// The server refused the request, with one of its `E_` codes.
     Refused(u16),
+    /// The request does not fit the protocol (a name, a key or a text of no length or too much). Nothing was sent.
+    Unsendable,
 }
 
 /// An open connection of a service account's device.
@@ -56,11 +60,29 @@ impl<S: Read + Write> ServiceLink<S> {
 
     /// Send `request` and return the cursor of the `Ok` that answers it. A refusal is `Refused` with the server's code.
     pub fn request(&mut self, request: &Request) -> Result<u64, LinkError> {
+        self.answered(request).map(|(_, cursor)| cursor)
+    }
+
+    /// Post `text` in `room` as this service, once for `key` (task T620f). Returns the message's cursor, and whether
+    /// an earlier post with this key and this text had made it already. After an error that is not a refusal the
+    /// outcome is unknown: asking again with the same key and text is safe.
+    pub fn post(&mut self, room: &str, key: &str, text: &str) -> Result<(u64, bool), LinkError> {
+        let request = Request::ServicePost { room: room.to_owned(), key: key.to_owned(), text: text.to_owned() };
+        let (id, cursor) = self.answered(&request)?;
+        match decode_posted(&receive(&mut self.stream)?).map_err(|_| LinkError::Protocol)? {
+            (answered, found) if answered == id => Ok((cursor, found)),
+            _ => Err(LinkError::Protocol),
+        }
+    }
+
+    /// Send `request`; its id and the cursor of the `Ok` that answers it.
+    fn answered(&mut self, request: &Request) -> Result<(u32, u64), LinkError> {
         let id = self.next_id;
+        let payload = encode_request(id, request).map_err(|_| LinkError::Unsendable)?;
         self.next_id = self.next_id.wrapping_add(1);
-        send(&mut self.stream, &encode_request(id, request).map_err(|_| LinkError::Protocol)?)?;
+        send(&mut self.stream, &payload)?;
         match decode_response(&receive(&mut self.stream)?).map_err(|_| LinkError::Protocol)? {
-            (answered, Response::Ok { cursor }) if answered == id => Ok(cursor),
+            (answered, Response::Ok { cursor }) if answered == id => Ok((id, cursor)),
             (answered, Response::Error { code, .. }) if answered == id => Err(LinkError::Refused(code)),
             _ => Err(LinkError::Protocol),
         }

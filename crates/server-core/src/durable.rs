@@ -78,6 +78,8 @@ pub struct DurableServer {
     /// Meetings, scheduled, held and cancelled (docs/MEETINGS.md, task T370a).
     pub(crate) meetings: crate::meetings::Meetings,
     pub(crate) guests: crate::guests::Guests,
+    /// Which key made which of the service accounts' messages (task T620f).
+    pub(crate) service_posts: crate::service_post::ServicePosts,
 }
 
 #[derive(Debug, Clone)]
@@ -232,8 +234,11 @@ impl DurableServer {
         let mut meetings = crate::meetings::Meetings::default();
         let mut guests = crate::guests::Guests::default();
         let mut activity = Activity::default();
+        let mut service_posts = crate::service_post::ServicePosts::default();
         for (index, record) in records.iter().enumerate() {
             let op = decode_op(record).map_err(|_| DurableError::Corrupt { index })?;
+            // A service account's post is a post from here on; its key is kept once the post has its cursor (task T620f).
+            let (op, service_key) = crate::service_post::unwrap(op);
             if let Op::Guest(record) = &op {
                 crate::guests::apply(&mut server, &mut meetings, &mut calls, &mut guests, record).map_err(|_| DurableError::Corrupt { index })?;
                 continue;
@@ -350,6 +355,9 @@ impl DurableServer {
             }
             let indexed = searchable(&op);
             let cursor = replay(&mut server, op, &previews).map_err(|_| DurableError::Corrupt { index })?;
+            if let Some(keyed) = service_key {
+                service_posts.keep(keyed, cursor);
+            }
             activity.replayed(
                 activity_op.as_ref(),
                 ActivityView { server: &server, messages: &previews, parents: &parents, calls: &calls, guests: &guests },
@@ -389,6 +397,7 @@ impl DurableServer {
             continuations,
             meetings,
             guests,
+            service_posts,
         })
     }
 
@@ -940,7 +949,16 @@ impl DurableServer {
     }
 
     fn record_observed(&mut self, op: &Op, was_reacting: bool) -> Result<(), DurableError> {
-        let result = match encode_op(op) {
+        self.record_seen_as(op, op, was_reacting)
+    }
+
+    /// Append `written` to the journal, and let activity see `plain`, the change `written` replays as (task T620f).
+    pub(crate) fn record_as(&mut self, written: &Op, plain: &Op) -> Result<(), DurableError> {
+        self.record_seen_as(written, plain, false)
+    }
+
+    fn record_seen_as(&mut self, written: &Op, op: &Op, was_reacting: bool) -> Result<(), DurableError> {
+        let result = match encode_op(written) {
             Ok(bytes) => self.journal.append(&bytes),
             Err(_) => Err(JournalError::TooLarge),
         };
@@ -1005,6 +1023,8 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         Op::CreateGroup { .. } => Ok(0),
         // Handled by `direct::replay` (task T318).
         Op::Direct { .. } => Ok(0),
+        // `service_post::unwrap` has made it the `Post` it replays as (task T620f).
+        Op::ServicePost { .. } => Ok(0),
         // Handled by `meetings::replay` (task T370a).
         Op::Meeting(_) | Op::Guest(_) => Ok(0),
     }
@@ -1088,7 +1108,7 @@ pub(crate) fn index_event(
     index_event_with_source(server, search, previews, slug, actor, cursor, None);
 }
 
-fn index_event_with_source(
+pub(crate) fn index_event_with_source(
     server: &Server,
     search: &mut RoomSearch,
     previews: &mut HashMap<String, BTreeMap<u64, CurrentMessage>>,

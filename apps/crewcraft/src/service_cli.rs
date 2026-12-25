@@ -1,4 +1,5 @@
-//! A service account's commands: `crewcraft service enroll` (task T620d) and `crewcraft service check` (task T620e).
+//! A service account's commands: `crewcraft service enroll` (task T620d), `crewcraft service check` (task T620e) and
+//! `crewcraft service post` (task T620f).
 //! A service is another program's identity on a CrewCraft server; the server's owner makes it and hands over a
 //! one-time invitation (`crewcraft-server service`).
 //!
@@ -35,9 +36,21 @@ use crate::service_link::{LinkError, ServiceLink};
 pub const PROFILE: &str = "service";
 /// The most bytes read from an invitation file.
 pub const MAX_INVITATION_BYTES: u64 = 8 * 1024;
+/// The most bytes of text `read_text` takes: what one message holds and its line end, so a longer text is refused and
+/// never cut.
+const MAX_TEXT_BYTES: u64 = crewcraft_proto::message::MAX_BODY as u64 + 2;
 const LINK_PREFIX: &str = "crewcraft://";
 /// `crewcraft_bootstrap::ERR_BAD_REQUEST`: the server refused the device name or the certificate request.
 const ERR_BAD_REQUEST: u16 = 1;
+/// The server's refusal codes a post can get (`crewcraft_server_core::dispatch`): no such room, or the service is not
+/// in it; too many posts in a short time; the room takes no posts; the text is empty or too long; the key was used
+/// for another text; the key is not 1 to 64 printable characters without a space.
+const E_NO_SUCH_ROOM: u16 = 1;
+const E_RATE_LIMITED: u16 = 2;
+const E_NOT_ALLOWED: u16 = 3;
+const E_BAD_TEXT: u16 = 4;
+const E_CONFLICT: u16 = 13;
+const E_BAD_KEY: u16 = 26;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceError {
@@ -67,6 +80,14 @@ pub enum ServiceError {
     Connect(LabError),
     /// The server did not answer the service's connection as expected.
     Link(LinkError),
+    /// The text to post could not be read, or is not UTF-8.
+    ReadText(io::ErrorKind),
+    /// The text to post is longer than one message holds.
+    TextTooLong,
+    /// The server refused the post, with its code. Nothing was posted.
+    NotPosted(u16),
+    /// The post's answer was lost, so it may or may not be in the room: post again with the same key and text.
+    PostUnknown(LinkError),
 }
 
 impl fmt::Display for ServiceError {
@@ -117,6 +138,29 @@ impl fmt::Display for ServiceError {
             ),
             Self::Link(LinkError::Version) => f.write_str("the server speaks another version of the protocol; update this program"),
             Self::Link(LinkError::Refused(code)) => write!(f, "the server refused the request (code {code})"),
+            Self::Link(LinkError::Unsendable) => {
+                f.write_str("the room name, the key or the text is empty or longer than the protocol allows; nothing was sent")
+            }
+            Self::ReadText(kind) => write!(f, "the text to post could not be read ({kind}); nothing was sent"),
+            Self::TextTooLong => f.write_str("the text is too long for one message; nothing was sent"),
+            Self::NotPosted(E_NO_SUCH_ROOM) => f.write_str(
+                "nothing was posted: there is no such room, or the service is not in it (the server's owner puts it in one with \
+                 crewcraft-server service-join)",
+            ),
+            Self::NotPosted(E_RATE_LIMITED) => f.write_str("nothing was posted: the service posted too much in a short time; try again in a moment"),
+            Self::NotPosted(E_NOT_ALLOWED) => f.write_str("nothing was posted: the room takes no posts from this service"),
+            Self::NotPosted(E_BAD_TEXT) => f.write_str("nothing was posted: the text is empty or too long for one message"),
+            Self::NotPosted(E_CONFLICT) => f.write_str(
+                "nothing was posted: that key was already used for a message with another text. A key names one message; use a new key for a \
+                 new message",
+            ),
+            Self::NotPosted(E_BAD_KEY) => f.write_str("nothing was posted: a key is 1 to 64 printable characters, with no space"),
+            Self::NotPosted(code) => write!(f, "nothing was posted: the server refused (code {code})"),
+            Self::PostUnknown(error) => write!(
+                f,
+                "the server's answer was lost ({error:?}), so the message may or may not be in the room: run the same command again, with the \
+                 same key and text. It cannot post twice"
+            ),
             Self::Link(error) => write!(f, "the server's answer could not be read ({error:?})"),
         }
     }
@@ -182,6 +226,38 @@ pub fn check(store_dir: &Path, timeout: Duration) -> Result<String, ServiceError
     let subject = subject_name(load(store_dir)?.certificate());
     connect(store_dir, timeout)?.ping().map_err(ServiceError::Link)?;
     Ok(subject)
+}
+
+/// A message a service posted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Posted {
+    /// Where the message is in its room.
+    pub cursor: u64,
+    /// An earlier post with this key and this text had made it; this one changed nothing.
+    pub found: bool,
+}
+
+/// The text `crewcraft service post` posts, from what it was given on standard input: all of it but the line ends at
+/// its end, which a shell adds and a message does not need.
+pub fn read_text(source: &mut dyn Read) -> Result<String, ServiceError> {
+    let mut text = String::new();
+    let read = source.take(MAX_TEXT_BYTES + 1).read_to_string(&mut text).map_err(|error| ServiceError::ReadText(error.kind()))?;
+    if read as u64 > MAX_TEXT_BYTES {
+        return Err(ServiceError::TextTooLong);
+    }
+    text.truncate(text.trim_end_matches(['\n', '\r']).len());
+    Ok(text)
+}
+
+/// Post `text` in `room` as the service whose record is in `store_dir`, once for `key`: posting again with the same
+/// key and the same text finds the first message and makes no second one.
+pub fn post(store_dir: &Path, room: &str, key: &str, text: &str, timeout: Duration) -> Result<Posted, ServiceError> {
+    match connect(store_dir, timeout)?.post(room, key, text) {
+        Ok((cursor, found)) => Ok(Posted { cursor, found }),
+        Err(LinkError::Refused(code)) => Err(ServiceError::NotPosted(code)),
+        Err(LinkError::Unsendable) => Err(ServiceError::Link(LinkError::Unsendable)),
+        Err(error) => Err(ServiceError::PostUnknown(error)),
+    }
 }
 
 /// The record in `store_dir`. A folder that is not there is not made.

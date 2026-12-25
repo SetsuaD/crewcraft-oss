@@ -1,7 +1,7 @@
 //! CrewCraft client executable: with no arguments it opens the desktop window (`app`, task T309); `--version` and the
 //! loopback `lab chat` terminal client stay for development. On iOS the same window opens through `crewcraft::ios`
-//! (task T421). `service enroll` enrolls this host as a device of a service account (task T620d), and `service check`
-//! asks the server whether it still admits it (task T620e).
+//! (task T421). `service enroll` enrolls this host as a device of a service account (task T620d), `service check`
+//! asks the server whether it still admits it (task T620e), and `service post` posts a message as it (task T620f).
 
 // A release build on Windows is a GUI program: no console window opens behind it.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -88,6 +88,9 @@ fn run(args: &[OsString]) -> io::Result<()> {
             let subject = crewcraft::service_cli::check(Path::new(store), SERVICE_ENROLL_TIMEOUT).map_err(io::Error::other)?;
             println!("The server answered: it admits this host as {subject}.");
         }
+        [service, post, store, room, key] if service == "service" && post == "post" => {
+            service_post(Path::new(store), text_arg(room)?, text_arg(key)?)?
+        }
         _ => {
             eprintln!("crewcraft service enroll <invitation-file> <new-store-folder> <device-name>");
             eprintln!("    Enroll this host as a device of a service account, with the invitation file the server's owner made");
@@ -95,6 +98,10 @@ fn run(args: &[OsString]) -> io::Result<()> {
             eprintln!("crewcraft service check <store-folder>");
             eprintln!("    Connect as the service enrolled in that folder and wait for the server's answer. It answers only while");
             eprintln!("    it admits this host; the command fails once the device is revoked or the service removed.");
+            eprintln!("crewcraft service post <store-folder> <room> <key>");
+            eprintln!("    Post the text on standard input in a room the service is in, once for the key: 1 to 64 printable");
+            eprintln!("    characters of your choosing, with no space. Running it again with the same key and text posts nothing");
+            eprintln!("    new. Prints the message's number and \"posted\" or \"found\".");
             eprintln!("crewcraft lab chat <loopback-address> <root.der> <root-sha256> <email> <room>");
             return Err(invalid("unknown command"));
         }
@@ -113,6 +120,15 @@ fn service_enroll(invitation: &Path, store: &Path, device_name: &str) -> io::Res
     .map_err(io::Error::other)?;
     let enrolled = crewcraft::service_cli::enroll(&link, store, device_name, SERVICE_ENROLL_TIMEOUT).map_err(io::Error::other)?;
     println!("Enrolled as {}. The device record is {} (it holds the private key; keep it owner-only).", enrolled.subject, enrolled.record.display());
+    Ok(())
+}
+
+/// `service post` (task T620f). The text comes from standard input, so it can be long and is in no command line. The
+/// line ends at its end are not part of the message.
+fn service_post(store: &Path, room: &str, key: &str) -> io::Result<()> {
+    let text = crewcraft::service_cli::read_text(&mut io::stdin().lock()).map_err(io::Error::other)?;
+    let posted = crewcraft::service_cli::post(store, room, key, &text, SERVICE_ENROLL_TIMEOUT).map_err(io::Error::other)?;
+    println!("{} {}", posted.cursor, if posted.found { "found" } else { "posted" });
     Ok(())
 }
 

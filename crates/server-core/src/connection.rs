@@ -135,9 +135,10 @@ impl Connection {
         Self { user: user.to_string(), decoder: Decoder::new(), features, device: None, offer: None, renewal: None, service: false }
     }
 
-    /// The same connection, for a service account's device (task T620e). It has an allow-list, `Ping` alone so far:
-    /// every other request, of today or added later, is refused with `E_NOT_ALLOWED` before anything looks at it. The
-    /// list does not depend on the features of the handshake, which the client chooses.
+    /// The same connection, for a service account's device (task T620e). It has an allow-list, `Ping` and
+    /// `ServicePost` (task T620f): every other request, of today or added later, is refused with `E_NOT_ALLOWED`
+    /// before anything looks at it. The list does not depend on the features of the handshake, which the client
+    /// chooses. A person's connection is refused `ServicePost`.
     pub fn for_service(mut self) -> Self {
         self.service = true;
         self
@@ -213,6 +214,7 @@ impl Connection {
                 .or_else(|| upload(s, user, request, now))
                 .or_else(|| calls(s, user, request, now, media_device, guests_on))
                 .or_else(|| continuation(s, user, request, now))
+                .or_else(|| service_post(s, user, request, now))
                 .or_else(|| new_room(s, people, user, request, now))
                 .or_else(|| meetings(s, user, request, now, media_device, guests_on))
                 .or_else(|| guest_meetings(s, user, request, now))
@@ -235,7 +237,11 @@ impl Connection {
 
         while let Some(payload) = self.decoder.next_frame().map_err(ConnError::Frame)? {
             let (id, request) = decode_request(&payload).map_err(ConnError::Request)?;
-            if self.service && !matches!(request, Request::Ping) {
+            // A service's connection answers only its allow-list (task T620e), and only a service's connection may post
+            // as one (task T620f).
+            let service_post = matches!(request, Request::ServicePost { .. });
+            let allowed = if self.service { service_post || matches!(request, Request::Ping) } else { !service_post };
+            if !allowed {
                 let refused = encode_response(id, &refusal_of(crate::dispatch::E_NOT_ALLOWED)).map_err(ConnError::Request)?;
                 out.extend_from_slice(&encode(&refused).map_err(ConnError::Frame)?);
                 continue;
@@ -309,6 +315,9 @@ impl Connection {
                 Some(Follow::Media { address, credential }) => {
                     let frame = crewcraft_proto::request::encode_media(id, &address, &credential).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::ServicePosted(found)) => {
+                    out.extend_from_slice(&encode(&crewcraft_proto::service_post::encode_posted(id, found)).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Continued(room)) => {
                     let frame = crewcraft_proto::request::encode_continued(id, &room).map_err(ConnError::Request)?;
@@ -708,6 +717,21 @@ fn continuation(server: &mut DurableServer, user: &str, request: &Request, now_m
     })
 }
 
+/// Answer a service account's `ServicePost` (task T620f) over a durable server: `None` for any other request. The
+/// connection has already checked that it is a service's. A storage failure is fatal.
+fn service_post(server: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+    use crate::dispatch::{E_BAD_KEY, E_CONFLICT, error_code};
+    use crate::service_post::ServicePostError;
+    let Request::ServicePost { room, key, text } = request else { return None };
+    Some(match server.service_post(room, user, key, text, now_ms) {
+        Ok(posted) => Ok((Response::Ok { cursor: posted.cursor }, Some(Follow::ServicePosted(posted.found)))),
+        Err(ServicePostError::BadKey) => Ok((refusal_of(E_BAD_KEY), None)),
+        Err(ServicePostError::Conflict) => Ok((refusal_of(E_CONFLICT), None)),
+        Err(ServicePostError::Durable(DurableError::Server(error))) => Ok((refusal_of(error_code(error)), None)),
+        Err(ServicePostError::Durable(error)) => Err(DurableConnError::Storage(error)),
+    })
+}
+
 /// Answer `FindPeople` and `CreateRoom` (task T317) and `OpenDirect` (task T318) over a durable server: `None` for any
 /// other request. A storage failure is fatal.
 fn new_room(s: &mut DurableServer, people: &dyn People, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
@@ -952,6 +976,8 @@ enum Follow {
     },
     /// The continued frame: the room an archive continues in (task T352).
     Continued(String),
+    /// The posted frame: whether a service's message was there already (task T620f).
+    ServicePosted(bool),
     /// The people frame answering `FindPeople` and the room frame answering `CreateRoom` (task T317).
     People(crewcraft_proto::new_room::FoundPeople),
     Room(String),
