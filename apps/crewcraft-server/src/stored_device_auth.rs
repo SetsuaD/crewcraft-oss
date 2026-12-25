@@ -39,6 +39,7 @@ use x509_parser::parse_x509_certificate;
 
 use crate::device_session::{AuthError, CommittedSignIn, DeviceAuth, Renewal};
 use crate::external_signin::{ExternalSignIn, Redirect, Start};
+use crate::service_refusals::ServiceRefusals;
 
 /// An opaque, server-side handle to the committed session. The client token is never retained here.
 pub struct StoredSession([u8; 32]);
@@ -58,9 +59,17 @@ pub struct StoredDeviceAuth {
     revoked: AtomicBool,
     /// Issues this device's next certificate (task T242); `None` on a server that renews nothing.
     renewals: Option<DeviceIssuer>,
+    /// Where a service's refused requests are counted (task T620j); `None` counts nothing.
+    refusals: Option<Arc<ServiceRefusals>>,
 }
 
 impl StoredDeviceAuth {
+    /// Count this service's refused requests in `refusals`, which `health` shows (task T620j).
+    pub fn with_service_refusals(mut self, refusals: Arc<ServiceRefusals>) -> Self {
+        self.refusals = Some(refusals);
+        self
+    }
+
     /// Also offer sign-in through an external identity provider (task T611e).
     pub fn with_external(mut self, external: Arc<ExternalSignIn>) -> Self {
         self.external = Some(external);
@@ -99,6 +108,7 @@ impl StoredDeviceAuth {
             external: None,
             revoked: AtomicBool::new(false),
             renewals: None,
+            refusals: None,
         })
     }
 }
@@ -232,6 +242,12 @@ impl DeviceAuth for StoredDeviceAuth {
 
     fn service(&self) -> Option<&str> {
         self.service.then_some(self.user.as_str())
+    }
+
+    fn service_refused(&self, code: u16) {
+        if let (Some(refusals), Some(name)) = (&self.refusals, service::name_of(&self.user).filter(|_| self.service)) {
+            refusals.count(name, code);
+        }
     }
 
     fn with_live_service<T>(&self, now_ms: u64, action: impl FnOnce() -> T) -> Result<Option<T>, AuthError> {

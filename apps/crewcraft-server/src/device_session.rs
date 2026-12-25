@@ -107,6 +107,11 @@ pub trait DeviceAuth {
         None
     }
 
+    /// A request on this service's connection was refused with `code` (task T620j). The default counts nothing.
+    fn service_refused(&self, code: u16) {
+        let _ = code;
+    }
+
     /// For a service's device: check that it is still admitted at `now_ms` and hold that through `action`. A revoked
     /// device, a removed service or a certificate past its end returns `Ok(None)` without calling `action`. The default
     /// admits none.
@@ -393,6 +398,9 @@ fn serve_service<S: Read + Write, A: DeviceAuth>(
             return Err(DeviceSessionError::SessionEnded);
         };
         let output = output?;
+        for code in session.take_refusals() {
+            auth.service_refused(code);
+        }
         if !output.is_empty() {
             reset_deadline(stream)?;
             stream.write_all(&output)?;
