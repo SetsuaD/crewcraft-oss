@@ -129,8 +129,9 @@ service can never be mistaken for the old one. These commands, too, work while t
 `service-join` puts a service in a room as a member and `service-leave` takes it out, in the name of one of the room's
 owners, as `add-member` does. They are the only way a service gets into a room: nobody can add one from an app, and
 `add-member` takes only people. A direct message is refused, because a third member would make it an ordinary room.
-`service-remove` does not take a service out of its rooms: it stays listed there, and can do nothing, until
-`service-leave`.
+`service-remove` also takes the service out of every room it is in, and says how many that was; each room shows that
+the service left. If it stops with a room left over (it says which), run it again: it finishes the rooms of a service
+that is already removed.
 
 On the host the service runs on, the `crewcraft` program enrolls with the invitation file and keeps the device's key
 and certificate in a new folder (owner-only):

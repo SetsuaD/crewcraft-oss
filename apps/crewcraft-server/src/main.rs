@@ -507,17 +507,26 @@ fn service_room(data: &Path, name: &str, room: &str, owner: &str, join: bool) ->
     Ok(())
 }
 
-/// `service-remove`: the service is gone for good.
+/// `service-remove`: the service is gone for good, and out of its rooms.
 fn service_remove(data: &Path, name: &str) -> io::Result<()> {
-    'removed: {
+    let rooms = 'removed: {
         #[cfg(unix)]
         if let Some(running) = ControlClient::connect(data) {
             break 'removed running.service_remove(name)?;
         }
         let (mut installation, _) = open_offline(data)?;
-        service_admin::remove(&mut installation.accounts, name).map_err(io::Error::other)?;
-    }
+        Some(service_admin::remove(&mut installation.accounts, &mut installation.rooms, name).map_err(io::Error::other)?)
+    };
     println!("Service {name} removed. Its devices no longer work, and its name stays taken.");
+    match rooms {
+        Some(0) => println!("It was in no room."),
+        Some(1) => println!("It was taken out of the 1 room it was in."),
+        Some(rooms) => println!("It was taken out of the {rooms} rooms it was in."),
+        None => {
+            println!("The running server is older than this command and left the service listed in its rooms.");
+            println!("Take it out of each with service-leave, or restart the server and run service-remove again.");
+        }
+    }
     Ok(())
 }
 

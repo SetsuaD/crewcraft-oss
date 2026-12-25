@@ -26,7 +26,8 @@
 //! - `[VERSION, "invite", email]` is answered `["code", email, code]`; the command shows or writes the code and
 //!   answers `["shown"]` (anything else, or silence, withdraws the invitation, as a failed display does offline),
 //!   and the server ends with `["ok"]`;
-//! - `[VERSION, "service-create", name]` and `[VERSION, "service-remove", name]` are answered `["ok"]` (task T620c);
+//! - `[VERSION, "service-create", name]` is answered `["ok"]` (task T620c), and `[VERSION, "service-remove", name]`
+//!   `["ok", rooms]`, the number of rooms the service was taken out of (task T620i);
 //! - `[VERSION, "service-code", name]` is answered as `invite` is, with the service's address in place of the email;
 //! - `[VERSION, "service-devices", name]` is answered `["devices", lines]`, one line per device, `number TAB live or
 //!   revoked TAB name`, at most `DEVICE_LINES_BYTES` of them, then a last line that says how many were left out;
@@ -179,7 +180,8 @@ fn answer(
             });
         }
         [VERSION, "service-create", name] => accounts_change(accounts, |accounts| service_admin::create(accounts, name, now_ms())).map(|()| ok()),
-        [VERSION, "service-remove", name] => accounts_change(accounts, |accounts| service_admin::remove(accounts, name)).map(|()| ok()),
+        [VERSION, "service-remove", name] => both(accounts, rooms, |accounts, rooms| service_admin::remove(accounts, rooms, name))
+            .map(|rooms| vec!["ok".to_owned(), rooms.to_string()]),
         [VERSION, "service-devices", name] => accounts_change(accounts, |accounts| service_admin::devices(accounts, name))
             .map(|devices| vec!["devices".to_owned(), service_admin::device_lines(&devices, DEVICE_LINES_BYTES)]),
         [VERSION, "service-revoke", name, number] => match number.parse::<u64>() {
@@ -224,15 +226,16 @@ fn rooms_change<T>(rooms: &Mutex<DurableServer>, change: impl FnOnce(&mut Durabl
     change(&mut rooms)
 }
 
-/// A change to the rooms that first asks the accounts. Locked account first, then rooms, as the device sessions do.
+/// A change to the rooms that first asks, or changes, the accounts. Locked account first, then rooms, as the device
+/// sessions do.
 fn both<T>(
     accounts: &Mutex<AccountStore>,
     rooms: &Mutex<DurableServer>,
-    change: impl FnOnce(&AccountStore, &mut DurableServer) -> Result<T, String>,
+    change: impl FnOnce(&mut AccountStore, &mut DurableServer) -> Result<T, String>,
 ) -> Result<T, String> {
-    let accounts = accounts.lock().map_err(|_| STORE_UNAVAILABLE.to_owned())?;
+    let mut accounts = accounts.lock().map_err(|_| STORE_UNAVAILABLE.to_owned())?;
     let mut rooms = rooms.lock().map_err(|_| STORE_UNAVAILABLE.to_owned())?;
-    change(&accounts, &mut rooms)
+    change(&mut accounts, &mut rooms)
 }
 
 /// The command canonicalises addresses before it sends them; the server does again rather than trust that.
@@ -370,10 +373,16 @@ impl ControlClient {
         }
     }
 
-    /// Remove the service `name` for good.
-    pub fn service_remove(mut self, name: &str) -> io::Result<()> {
+    /// Remove the service `name` for good. Returns how many rooms it was taken out of (task T620i); `None` from a
+    /// running server that is older than that and left it listed in its rooms.
+    pub fn service_remove(mut self, name: &str) -> io::Result<Option<usize>> {
         write_message(&mut self.0, &[VERSION, "service-remove", name])?;
-        finished(read_message(&mut self.0)?)
+        let reply = read_message(&mut self.0)?;
+        match reply.as_slice() {
+            [ok] if ok == "ok" => Ok(None),
+            [ok, rooms] if ok == "ok" => rooms.parse().map(Some).map_err(|_| invalid("the running server sent an unexpected control reply")),
+            other => Err(refused(other)),
+        }
     }
 
     /// Put the service `name` in `room`, in the name of its owner `owner` (task T620e).
