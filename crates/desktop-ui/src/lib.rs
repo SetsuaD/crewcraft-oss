@@ -482,6 +482,8 @@ pub struct Window {
     /// A change that happened away from focus (a new message in another room, the connection coming back), shown in
     /// the status line and announced by screen readers through a live region.
     announcement: Option<String>,
+    /// The rooms that went since the window was last drawn, by label: one announcement says them all (`room_gone`).
+    gone: Vec<String>,
     busy: bool,
     /// An external sign-in is waiting for the person to finish in the browser (T611h).
     waiting_for_browser: bool,
@@ -1173,6 +1175,8 @@ impl Window {
     /// The app hands over the whole window area; each screen paints its own panels.
     pub fn ui(&mut self, ui: &mut Ui) {
         self.prepare_previews(ui.ctx());
+        // What is drawn now has been said: rooms that go later are a new announcement.
+        self.gone.clear();
         let screen = self.screen();
         // A new screen starts with nothing focused. The control that had focus is gone, and egui would otherwise hand
         // focus to whatever on the new screen happens to share its id. The first Tab then reaches the first field.

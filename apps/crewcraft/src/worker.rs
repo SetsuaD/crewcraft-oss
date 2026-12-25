@@ -1137,6 +1137,7 @@ impl Run {
         if !same_person {
             self.left.clear();
             self.synced.clear();
+            self.followed.clear();
         }
         self.me = email.to_owned();
         // The rooms this person's app had synced before the connection was lost that the whole list no longer has: they
@@ -1235,11 +1236,15 @@ impl Run {
         }
     }
 
-    /// Follow exactly the rooms the server listed for the person (valid names, at most `MAX_FOLLOWED`), and forget
-    /// what was kept for any other room.
+    /// Follow only rooms the server listed for the person (valid names, at most `MAX_FOLLOWED`), and forget what was
+    /// kept for any other room. With more listed than that, the rooms followed until now keep their places, so a
+    /// reconnection does not take a room off the screen that the person is still in; the first by name fill the rest.
     fn adopt(&mut self, rooms: Vec<String>) {
         self.listed = rooms.into_iter().filter(|room| valid_room(room)).collect();
-        self.followed = self.listed.iter().take(MAX_FOLLOWED).cloned().collect();
+        self.followed.retain(|room| self.listed.contains(room));
+        let free = MAX_FOLLOWED.saturating_sub(self.followed.len());
+        let fill: Vec<String> = self.listed.iter().filter(|room| !self.followed.contains(*room)).take(free).cloned().collect();
+        self.followed.extend(fill);
         let listed = &self.listed;
         self.left.retain(|room| !listed.contains(room));
         if self.open.as_ref().is_some_and(|open| !self.followed.contains(open)) {
@@ -1290,6 +1295,8 @@ impl Run {
             self.crypto = None;
             self.emit(Event::LeftCall { room: room.to_owned(), reason: Some("You are no longer in this room, so you left the call.".to_owned()) });
         }
+        // Whoever adds up unread messages (the tray does) stops counting this room's.
+        self.emit(Event::Unread { room: room.to_owned(), count: 0 });
         self.emit(Event::RoomGone { room: room.to_owned() });
         // An open calendar no longer shows the room's meetings.
         self.refresh_meetings();

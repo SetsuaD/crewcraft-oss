@@ -152,6 +152,42 @@ fn a_message_that_was_not_sent_waits_in_the_room_for_the_person_to_be_back() {
 }
 
 #[test]
+fn a_message_that_was_not_sent_is_kept_with_what_was_typed_after_it() {
+    let mut h = chat(DESKTOP, &["general", "plans"]);
+    tab_to(&mut h, "plans");
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    h.get_by_label("Message").focus();
+    h.get_by_label("Message").type_text("and bring the keys");
+    settle(&mut h);
+    apply(&mut h, gone("plans"));
+    apply(&mut h, Update::Unsent { room: "plans".into(), text: "see you at nine".into() });
+
+    apply(&mut h, Update::RoomsAdded { rooms: vec!["plans".into()] });
+    tab_to(&mut h, "plans");
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    let kept = message(&h).unwrap_or_default();
+    assert!(kept.contains("see you at nine") && kept.contains("and bring the keys"), "both are kept: {kept:?}");
+    assert!(kept.find("see you at nine") < kept.find("and bring the keys"), "in the order they were written: {kept:?}");
+}
+
+#[test]
+fn rooms_that_go_in_the_same_moment_are_announced_together() {
+    let mut h = chat(DESKTOP, &["general", "ops", "plans"]);
+    // Both arrive before the window draws again, as they do after a reconnection.
+    h.state_mut().apply(gone("ops"));
+    h.state_mut().apply(gone("plans"));
+    settle(&mut h);
+    let said = h.state().announcement().unwrap_or_default().to_owned();
+    assert!(said.contains('2') && !said.contains("plans"), "one line for both, not only the last: {said:?}");
+
+    // One that goes later is said by its name.
+    apply(&mut h, gone("general"));
+    assert!(h.state().announcement().is_some_and(|said| said.contains("general")), "{:?}", h.state().announcement());
+}
+
+#[test]
 fn a_room_shown_because_there_is_space_now_is_not_called_new() {
     let mut h = chat(DESKTOP, &["general"]);
     apply(&mut h, Update::RoomsShown { rooms: vec!["plans".into()] });

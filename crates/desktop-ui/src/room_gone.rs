@@ -3,13 +3,21 @@
 //! Owns: taking the room out of the window and saying so. Called by `lib.rs` with the worker's `RoomGone`, `RoomsShown`
 //! and `Unsent`. The worker has already stopped following the room and has cleared its guest lobby, its call and the
 //! calendar; this only drops what the window itself kept for it. What the person had typed there stays that room's
-//! draft, and is there again if they are put back in the room.
+//! draft, and is there again if they are put back in the room. A message that was not sent goes in front of it.
 //!
 //! Keyboard focus is never moved here. Someone else can take the person out while they type in another room, and a
 //! status line (a live region) tells them; a focus jump would interrupt what they are doing. When the conversation
 //! that was showing goes away, focus is on nothing until Tab, as it is when the chat first appears.
 
 use crate::Window;
+
+/// The status line for the rooms that went, by their labels.
+fn gone_text(rooms: &[String]) -> String {
+    match rooms {
+        [room] => format!("You are no longer in {room}."),
+        rooms => format!("You are no longer in {} rooms.", rooms.len()),
+    }
+}
 
 impl Window {
     /// The person is no longer in `room`: unlist it, forget what was kept for it, and announce it.
@@ -64,7 +72,9 @@ impl Window {
             self.attach_path = None;
             self.after_load = None;
         }
-        self.announce(format!("You are no longer in {label}."));
+        // Several rooms can go in one moment, after a reconnection for one: the status line says so once, for all.
+        self.gone.push(label);
+        self.announce(gone_text(&self.gone));
     }
 
     /// Rooms the person was in all along that the app shows from now on: list them, and say nothing, because nobody
@@ -78,9 +88,12 @@ impl Window {
     /// A message was not sent because the person is no longer in `room`. What they typed is kept as that room's
     /// draft, where it is again if they are put back in the room.
     pub(crate) fn unsent(&mut self, room: &str, text: &str) {
-        if self.composer.draft(room).is_empty() {
-            self.composer.set(room, text);
-        }
+        // What they went on to type there after sending follows it.
+        let kept = match self.composer.draft(room) {
+            "" => text.to_owned(),
+            typed_since => format!("{text}\n{typed_since}"),
+        };
+        self.composer.set(room, &kept);
         self.notice = Some(format!("Your message to {} was not sent, because you are no longer in it.", self.label(room)));
     }
 }

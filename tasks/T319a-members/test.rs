@@ -21,7 +21,7 @@ use crewcraft::enroll_client::{EnrollmentRequest, FirstTotpCode};
 use crewcraft::lab_client::LabError;
 use crewcraft::server_endpoint::ServerEndpoint;
 use crewcraft::signed_in::{Credentials, SignedInSession};
-use crewcraft::worker::{Event, Problem, Worker, WorkerConfig};
+use crewcraft::worker::{Event, MAX_FOLLOWED, Problem, Worker, WorkerConfig};
 use crewcraft_bootstrap::Environment;
 use crewcraft_enroll::EnrollmentCode;
 use crewcraft_enroll::server_trust::RootFingerprint;
@@ -34,6 +34,7 @@ use crewcraft_server::lab_runtime::LabRuntime;
 use crewcraft_server::lab_server::{LabOptions, Timeouts};
 use crewcraft_server_core::dispatch::{E_LAST_OWNER, E_NO_SUCH_PERSON, E_NO_SUCH_ROOM, E_NOT_ALLOWED};
 use crewcraft_server_core::invites::Invite;
+use crewcraft_server_core::room::Role;
 use crewcraft_tls::client_config;
 use crewcraft_totp::Totp;
 use crewcraft_ui_model::Command;
@@ -321,6 +322,8 @@ fn the_app_drops_a_room_the_person_was_taken_out_of_and_lists_it_when_they_are_b
     next(&bob_sees, "unread message", unread_in(&room));
 
     alice.change_member(&room, BOB, Remove, MemberRole::Member).unwrap();
+    // Its unread messages stop counting before it goes, or the tray would count them for good.
+    next(&bob_sees, "unread cleared", |event| matches!(event, Event::Unread { room: of, count: 0 } if of == room).then_some(()));
     assert_eq!(next(&bob_sees, "room gone", gone), room, "only the room he was taken out of");
     // What he sends there now is handed back, not lost and not sent.
     assert!(bob.send(Command::Post { room: room.clone(), text: "are you there".into() }));
@@ -368,6 +371,35 @@ fn after_a_lost_connection_the_app_says_which_room_went_meanwhile() {
     let rooms = next(&bob_sees, "session resumed", |event| if let Event::SignedIn { rooms, .. } = event { Some(rooms) } else { None });
     assert_eq!(rooms, [kept.as_str()]);
     assert_eq!(next(&bob_sees, "room gone", gone), room);
+    drop(bob);
+    running.stop();
+}
+
+#[test]
+fn a_reconnection_keeps_the_rooms_on_screen_when_the_person_is_in_more_than_the_app_shows() {
+    let (fixture, running) = Fixture::new(OFFERED);
+    let (address, was) = (running.address.to_string(), clock_now(&running.clock));
+    running.stop();
+    let mut state = fixture.reopen();
+    for n in 0..MAX_FOLLOWED {
+        let room = state.rooms.create_room(ALICE, &format!("Room {n:02}")).unwrap();
+        state.rooms.add_member(&room, ALICE, BOB, Role::Member).unwrap();
+    }
+    let running = start_at(&address, state, was.saturating_add(STEP_MS), OFFERED, Vec::new());
+    let (bob, bob_sees) = fixture.app(&running, 1, POLL);
+    let signed_in = |event| if let Event::SignedIn { rooms, .. } = event { Some(rooms) } else { None };
+    let shown = next(&bob_sees, "signed in", signed_in);
+    assert_eq!(shown.len(), MAX_FOLLOWED);
+
+    // While the server is away he is put in one more room, whose name sorts before all of them.
+    let was = clock_now(&running.clock);
+    running.stop();
+    let mut state = fixture.reopen();
+    let extra = state.rooms.create_room(ALICE, "A first").unwrap();
+    state.rooms.add_member(&extra, ALICE, BOB, Role::Member).unwrap();
+    assert!(shown.iter().all(|room| extra < *room), "the new room would take a place by its name");
+    let running = start_at(&address, state, was.saturating_add(STEP_MS), OFFERED, Vec::new());
+    assert_eq!(next(&bob_sees, "session resumed", signed_in), shown, "no room he is still in left the screen");
     drop(bob);
     running.stop();
 }
