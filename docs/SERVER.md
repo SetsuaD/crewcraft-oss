@@ -106,6 +106,26 @@ folder (`control.sock`), which only the server's own account can use, and the co
 person can enroll at once, and a new member sees the room the next time their app lists rooms. With the server stopped,
 the commands open the data folder themselves, as before. Run them as any other account and they are refused.
 
+### Service accounts
+
+A service account is the identity of another program, such as a billing system, that will post into chat under its own
+name. It has no password and cannot sign in; each host it runs on is one device with its own certificate.
+
+```sh
+sudo -u crewcraft crewcraft-server service /var/lib/crewcraft billing --invitation-file /var/lib/crewcraft-setup/billing.txt
+sudo -u crewcraft crewcraft-server service-code /var/lib/crewcraft billing --invitation-file /var/lib/crewcraft-setup/billing-2.txt
+sudo -u crewcraft crewcraft-server service-devices /var/lib/crewcraft billing      # number, live or revoked, name
+sudo -u crewcraft crewcraft-server service-revoke /var/lib/crewcraft billing 4
+sudo -u crewcraft crewcraft-server service-remove /var/lib/crewcraft billing
+```
+
+`service` makes the account and an invitation for its first device; `service-code` makes an invitation for one more.
+A service has one unused invitation at a time, so a new one replaces the last. A name is 1 to 32 characters of `a-z`,
+`0-9` and `-`, starting with a letter, and is never used twice: after `service-remove` the name stays taken, so a new
+service can never be mistaken for the old one. These commands, too, work while the server runs.
+
+The program that enrolls with the invitation and posts is not part of this release yet.
+
 On Windows the server has no control socket yet: stop the service, run the commands, and start it again. Otherwise they
 say the folder is in use. The same message on Linux or macOS means the server could not open its control socket (it
 says why when it starts; a data folder path longer than about 100 characters is too long for one) or another command

@@ -4,7 +4,8 @@
 //! settings (`server.conf`) name the server and the address it listens on (task T231). The `lab` commands keep the
 //! loopback-only lab, which pins its root from a separate file. While `serve` runs, `invite`, `room` and `add-member`
 //! send their request to it over its control socket (Unix, task T238) instead of opening the directory. `health` only
-//! asks a running server, over the same socket, and tries its listener (task T241).
+//! asks a running server, over the same socket, and tries its listener (task T241). The `service` commands (task
+//! T620c) manage service accounts the same two ways.
 
 use std::env;
 use std::ffi::OsString;
@@ -38,6 +39,7 @@ use crewcraft_server::lab_runtime::LabRuntime;
 use crewcraft_server::lab_server::{LabOptions, Timeouts};
 use crewcraft_server::server_install::{self, ServerConfig};
 use crewcraft_server::server_name::ServerName;
+use crewcraft_server::service_admin;
 use crewcraft_server_core::room::Role;
 use sha2::{Digest, Sha256};
 
@@ -63,6 +65,18 @@ crewcraft-server invite <data-directory> <email> [--invitation-file <new-file>]
     file.
 crewcraft-server room <data-directory> <owner> <name>
 crewcraft-server add-member <data-directory> <room> <owner> <member>
+crewcraft-server service <data-directory> <service-name> [--invitation-file <new-file>]
+    Make a service account, the identity of another program, and show an invitation for its first device, as invite
+    does. A name is 1 to 32 characters of a-z, 0-9 and '-', starting with a letter, and is never used twice.
+crewcraft-server service-code <data-directory> <service-name> [--invitation-file <new-file>]
+    Show an invitation for one more device of a service. A service has one unused invitation at a time: a new one
+    replaces it.
+crewcraft-server service-devices <data-directory> <service-name>
+    List a service's devices: number, live or revoked, and name.
+crewcraft-server service-revoke <data-directory> <service-name> <device-number>
+    Revoke one device of a service.
+crewcraft-server service-remove <data-directory> <service-name>
+    Remove a service for good: its devices stop working, its unused invitation is withdrawn, its name stays taken.
 crewcraft-server import <data-directory> --bundle <bundle-directory> [--map-domain <old>=<new>]... [--dry-run]
     Import history from another system as read-only archive rooms (docs/IMPORT.md), with the server stopped. Safe to
     run again: a second run adds nothing, a later export adds what is new. Writes import-report.json into the bundle
@@ -117,6 +131,17 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [command, data, email, flag, path] if command == "invite" && flag == "--invitation-file" => {
             invite(Path::new(data), text_arg(email)?, Some(Path::new(path)))?
         }
+        [command, data, name] if command == "service" => make_service(Path::new(data), text_arg(name)?, None)?,
+        [command, data, name, flag, path] if command == "service" && flag == "--invitation-file" => {
+            make_service(Path::new(data), text_arg(name)?, Some(Path::new(path)))?
+        }
+        [command, data, name] if command == "service-code" => invite_service(Path::new(data), text_arg(name)?, None)?,
+        [command, data, name, flag, path] if command == "service-code" && flag == "--invitation-file" => {
+            invite_service(Path::new(data), text_arg(name)?, Some(Path::new(path)))?
+        }
+        [command, data, name] if command == "service-devices" => service_devices(Path::new(data), text_arg(name)?)?,
+        [command, data, name, device] if command == "service-revoke" => service_revoke(Path::new(data), text_arg(name)?, text_arg(device)?)?,
+        [command, data, name] if command == "service-remove" => service_remove(Path::new(data), text_arg(name)?)?,
         [command, data, rest @ ..] if command == "import" => import(Path::new(data), rest)?,
         [command, data, email, f1, issuer, f2, subject] if command == "rebind" && f1 == "--issuer" && f2 == "--subject" => {
             rebind(Path::new(data), &lab_email(email)?, text_arg(issuer)?, text_arg(subject)?)?
@@ -354,17 +379,119 @@ fn check_health(_: &Path) -> io::Result<()> {
     ))
 }
 
-fn invite(data: &Path, email: &str, invitation_file: Option<&Path>) -> io::Result<()> {
-    let out = match invitation_file {
+/// Where an invitation will be shown. Checked before anything is made or issued.
+fn invitation_out(invitation_file: Option<&Path>) -> io::Result<InvitationOut> {
+    match invitation_file {
         Some(path) => {
             server_install::check_invitation_file(path)?;
-            InvitationOut::File(path.to_path_buf())
+            Ok(InvitationOut::File(path.to_path_buf()))
         }
         None => {
             require_private_terminal("show invitations in a private interactive terminal, or pass --invitation-file")?;
-            InvitationOut::Terminal(io::stdout())
+            Ok(InvitationOut::Terminal(io::stdout()))
         }
+    }
+}
+
+/// `service` (task T620c): make the service account `name`, then show an invitation for its first device.
+fn make_service(data: &Path, name: &str, invitation_file: Option<&Path>) -> io::Result<()> {
+    let out = invitation_out(invitation_file)?;
+    create_service(data, name)?;
+    println!("Service {name} made.");
+    // The account exists from here on, and its name is taken for good: say so if the invitation fails.
+    show_service_invitation(data, name, out, invitation_file)
+        .map_err(|error| io::Error::new(error.kind(), format!("{error}; the service {name} exists, so get its invitation with service-code")))
+}
+
+fn create_service(data: &Path, name: &str) -> io::Result<()> {
+    #[cfg(unix)]
+    if let Some(running) = ControlClient::connect(data) {
+        return running.service_create(name);
+    }
+    let (mut installation, _) = open_offline(data)?;
+    service_admin::create(&mut installation.accounts, name, now_ms()).map_err(io::Error::other)
+}
+
+/// `service-code`: an invitation for one more device of the service `name`.
+fn invite_service(data: &Path, name: &str, invitation_file: Option<&Path>) -> io::Result<()> {
+    let out = invitation_out(invitation_file)?;
+    show_service_invitation(data, name, out, invitation_file)
+}
+
+fn show_service_invitation(data: &Path, name: &str, out: InvitationOut, invitation_file: Option<&Path>) -> io::Result<()> {
+    // A service never signs in, whichever way this server's people do, so its link does not say how.
+    let mut display = LinkTerminal { signin: None, ..link_display(data, out)? };
+    let issued = 'issued: {
+        #[cfg(unix)]
+        if let Some(running) = ControlClient::connect(data) {
+            break 'issued running.service_code(name, |address, code| display.show_text(address, code).is_ok());
+        }
+        let (mut installation, _) = open_offline(data)?;
+        lab_admin::invite_service(&mut installation.accounts, name, None, now_ms(), &mut display)
+            .map(|_| ())
+            .map_err(|error| io::Error::other(service_admin::explain_invite(name, &error)))
     };
+    issued?;
+    if let Some(path) = invitation_file {
+        println!("Invitation for the service {name} written to {} (readable by its owner only)", path.display());
+    }
+    Ok(())
+}
+
+/// `service-devices`: the service's devices, one a line.
+fn service_devices(data: &Path, name: &str) -> io::Result<()> {
+    let lines = 'lines: {
+        #[cfg(unix)]
+        if let Some(running) = ControlClient::connect(data) {
+            break 'lines running.service_devices(name)?;
+        }
+        let (installation, _) = open_offline(data)?;
+        let devices = service_admin::devices(&installation.accounts, name).map_err(io::Error::other)?;
+        service_admin::device_lines(&devices, usize::MAX)
+    };
+    if lines.is_empty() {
+        println!("The service {name} has no devices.");
+    } else {
+        print!("{lines}");
+    }
+    Ok(())
+}
+
+/// `service-revoke`: one device of the service stops working.
+fn service_revoke(data: &Path, name: &str, device: &str) -> io::Result<()> {
+    let device: u64 = device.parse().map_err(|_| usage("a device number is a whole number"))?;
+    let revoked = 'revoked: {
+        #[cfg(unix)]
+        if let Some(running) = ControlClient::connect(data) {
+            break 'revoked running.service_revoke(name, device)?;
+        }
+        let (mut installation, _) = open_offline(data)?;
+        service_admin::revoke(&mut installation.accounts, name, device).map_err(io::Error::other)?
+    };
+    if revoked {
+        println!("Device {device} of the service {name} is revoked.");
+    } else {
+        println!("Device {device} of the service {name} was already revoked.");
+    }
+    Ok(())
+}
+
+/// `service-remove`: the service is gone for good.
+fn service_remove(data: &Path, name: &str) -> io::Result<()> {
+    'removed: {
+        #[cfg(unix)]
+        if let Some(running) = ControlClient::connect(data) {
+            break 'removed running.service_remove(name)?;
+        }
+        let (mut installation, _) = open_offline(data)?;
+        service_admin::remove(&mut installation.accounts, name).map_err(io::Error::other)?;
+    }
+    println!("Service {name} removed. Its devices no longer work, and its name stays taken.");
+    Ok(())
+}
+
+fn invite(data: &Path, email: &str, invitation_file: Option<&Path>) -> io::Result<()> {
+    let out = invitation_out(invitation_file)?;
     // A running server issues the invitation itself (T238); the code comes back over its owner-only socket.
     #[cfg(unix)]
     if let Some(running) = ControlClient::connect(data) {
