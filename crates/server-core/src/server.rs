@@ -175,6 +175,12 @@ impl Server {
         service.import_delete(crate::import::ARCHIVE_OWNER, target).map_err(ServerError::Service)
     }
 
+    /// `RoomService::import_react` in the room (task T350g).
+    pub(crate) fn import_react(&mut self, slug: &str, person: &str, target: u64, reaction: u8, on: bool) -> Result<u64, ServerError> {
+        let service = self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?;
+        service.import_react(person, target, reaction, on).map_err(ServerError::Service)
+    }
+
     /// The room with this slug, for reads (`sync`, `unread`, `head`); `NoSuchRoom` if none.
     pub fn room(&self, slug: &str) -> Result<&RoomService, ServerError> {
         self.rooms.get(slug).ok_or(ServerError::NoSuchRoom)

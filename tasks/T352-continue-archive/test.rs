@@ -172,10 +172,7 @@ fn message(room: &str, key: &str, author: &str, text: &str) -> BundleMessage {
         author: author.into(),
         sent_ms: 1_709_647_629_123,
         text: text.into(),
-        reply_to: None,
-        edited_ms: None,
-        deleted: false,
-        files: Vec::new(),
+        ..BundleMessage::default()
     }
 }
 

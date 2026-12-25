@@ -276,7 +276,7 @@ impl DurableServer {
                 continue;
             }
             // An import record (task T350a) changes the import's own bookkeeping as well as a room.
-            let op = match crate::import::replay(&mut server, &mut imports, &mut parents, &previews, op) {
+            let op = match crate::import::replay(&mut server, &mut imports, &mut parents, &mut quotes, &previews, op) {
                 Ok(crate::import::Replayed::Done { slug, cursor }) => {
                     if cursor != 0 {
                         index_event(&server, &mut search, &mut previews, &slug, crate::import::ARCHIVE_OWNER, cursor);
@@ -1107,7 +1107,12 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         // Handled before `replay` is called: a file record changes no room, and a post with files needs the records.
         Op::FileStored { .. } | Op::PostFiles { .. } | Op::Reply { .. } | Op::Quote { .. } => Ok(0),
         // Handled by `import::replay` (task T350a).
-        Op::ImportRoom { .. } | Op::ImportMessage { .. } | Op::ImportEdit { .. } | Op::ImportDelete { .. } | Op::ImportFiles { .. } => Ok(0),
+        Op::ImportRoom { .. }
+        | Op::ImportMessage { .. }
+        | Op::ImportEdit { .. }
+        | Op::ImportDelete { .. }
+        | Op::ImportFiles { .. }
+        | Op::ImportDetails { .. } => Ok(0),
         // Handled by `calls::replay` (task T360a1).
         Op::CallStart { .. } | Op::CallJoin { .. } | Op::CallLeave { .. } | Op::CallEnd { .. } => Ok(0),
         // Handled by `continuation::replay` (task T352).

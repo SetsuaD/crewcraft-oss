@@ -64,10 +64,8 @@ fn bundle(files: Vec<BundleFile>) -> Bundle {
             author: "bo@example.org".into(),
             sent_ms: T0,
             text: "the files".into(),
-            reply_to: None,
-            edited_ms: None,
-            deleted: false,
             files,
+            ..BundleMessage::default()
         }],
     }
 }

@@ -218,10 +218,7 @@ impl Fixture {
                 author: BOB.into(),
                 sent_ms: setup_time,
                 text: "archived message".into(),
-                reply_to: None,
-                edited_ms: None,
-                deleted: false,
-                files: Vec::new(),
+                ..BundleMessage::default()
             }],
         };
         let first = start(state, setup_time, people.iter().map(|person| person.secret).collect());

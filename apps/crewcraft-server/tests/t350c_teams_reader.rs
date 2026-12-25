@@ -45,10 +45,10 @@ fn export(dir: &Path, with_stranger: bool) -> PathBuf {
         ]),
     );
     let mut chat_messages = vec![
-        json!({"id": "1001", "messageType": "message", "createdDateTime": "2024-03-05T14:07:09.123Z", "lastModifiedDateTime": "2024-03-05T14:07:09.123Z",
+        json!({"id": "1001", "messageType": "message", "createdDateTime": "2024-03-05T14:07:09.123Z", "lastModifiedDateTime": "2024-03-05T14:09:00Z", "lastEditedDateTime": null,
                "deletedDateTime": null, "from": from("u-ana"), "body": {"contentType": "html", "content": "<p>Hi Bo &amp; welcome!</p><p>Plan:</p><ul><li>one</li><li>two&nbsp;&#8212; done</li></ul>"},
                "attachments": [{"id": "a1", "contentType": "reference", "name": "plan.pdf"}, {"id": "a2", "name": "lost.png"}], "importance": "normal"}),
-        json!({"id": "1002", "messageType": "message", "createdDateTime": "2024-03-05T16:08:00+02:00", "lastModifiedDateTime": "2024-03-05T15:00:00Z",
+        json!({"id": "1002", "messageType": "message", "createdDateTime": "2024-03-05T16:08:00+02:00", "lastEditedDateTime": "2024-03-05T15:00:00Z",
                "deletedDateTime": null, "from": from("u-bo"), "body": {"contentType": "text", "content": "  thanks  "}}),
         json!({"id": "1003", "messageType": "message", "createdDateTime": "2024-03-05T15:01:00Z", "deletedDateTime": "2024-03-06T09:00:00Z",
                "from": from("u-bo"), "body": {"contentType": "html", "content": ""}}),
@@ -134,7 +134,7 @@ fn an_export_becomes_a_bundle_that_imports() {
     assert_eq!(first.author, "ana@example.org");
     assert_eq!(first.text, "Hi Bo & welcome!\nPlan:\n- one\n- two \u{2014} done");
     assert_eq!(first.sent_ms, 1_709_647_629_123);
-    assert_eq!(first.edited_ms, None, "same as created");
+    assert_eq!(first.edited_ms, None, "changed since, by a reaction, but not edited");
     let files: Vec<(&str, bool)> = first.files.iter().map(|f| (f.name.as_str(), f.captured)).collect();
     assert_eq!(files, vec![("plan.pdf", true), ("lost.png", false)]);
     let thanks = &bundle.messages[1];

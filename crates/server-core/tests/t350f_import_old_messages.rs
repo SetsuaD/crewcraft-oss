@@ -20,10 +20,7 @@ fn a_later_import_reaches_messages_older_than_the_rooms_log() {
         author: ANA.into(),
         sent_ms: 1_700_000_000_000 + n as u64,
         text: ["first", "second", "third"].get(n).copied().unwrap_or("later").into(),
-        reply_to: None,
-        edited_ms: None,
-        deleted: false,
-        files: Vec::new(),
+        ..BundleMessage::default()
     };
     let mut bundle = Bundle {
         source: "test".into(),

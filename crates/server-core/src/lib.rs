@@ -27,6 +27,7 @@ pub mod file_store;
 pub mod guests;
 pub mod html_text;
 pub mod import;
+pub mod import_details;
 pub mod import_media;
 pub mod invites;
 pub mod journal;
