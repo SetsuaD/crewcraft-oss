@@ -193,8 +193,6 @@ pub struct AccountStore<L: AppendLog = AccountJournal> {
     /// The certificate a device's last renewal came in on, good beside the newest until the device connects with the
     /// newest (task T242).
     previous: BTreeMap<u64, Vec<u8>>,
-    /// When each device's newest certificate was issued.
-    issued_ms: BTreeMap<u64, u64>,
     sessions: Sessions,
     /// The person each external `(issuer, subject)` signs in as, and the reverse (T611b).
     external: BTreeMap<(String, String), String>,
@@ -262,7 +260,6 @@ impl<L: AppendLog> AccountStore<L> {
             keys: BTreeMap::new(),
             certificates: BTreeMap::new(),
             previous: BTreeMap::new(),
-            issued_ms: BTreeMap::new(),
             sessions: Sessions::new(),
             external: BTreeMap::new(),
             bound: BTreeMap::new(),
@@ -389,7 +386,7 @@ impl<L: AppendLog> AccountStore<L> {
                     }
                     _ => {}
                 }
-                let next = self.devices.check_enroll(email, device_name, &fingerprint(certificate)).map_err(StoreError::Device)?;
+                let next = self.devices.check_enroll(email, device_name, &fingerprint(certificate), *now_ms).map_err(StoreError::Device)?;
                 if next != *device_id {
                     return Err(StoreError::Device(DeviceError::NoSuchDevice));
                 }
@@ -524,7 +521,6 @@ impl<L: AppendLog> AccountStore<L> {
                 }
                 self.keys.insert(*spki_sha256, id);
                 self.certificates.insert(id, certificate.clone());
-                self.issued_ms.insert(id, *now_ms);
                 match new_person {
                     Some(NewPerson { password_phc, totp }) => {
                         self.people.insert(email, Person { password_phc: password_phc.clone(), totp: totp.clone(), last_counter: *counter });
@@ -548,10 +544,9 @@ impl<L: AppendLog> AccountStore<L> {
             }
             AccountOp::DeviceRenewed { email, device_id, certificate, kept, now_ms, .. } => {
                 let stays = self.held(*device_id, kept).ok_or(StoreError::NotActiveLeaf)?.to_vec();
-                self.devices.renew(email, *device_id, fingerprint(certificate), *kept).map_err(StoreError::Device)?;
+                self.devices.renew(email, *device_id, fingerprint(certificate), *kept, *now_ms).map_err(StoreError::Device)?;
                 self.previous.insert(*device_id, stays);
                 self.certificates.insert(*device_id, certificate.clone());
-                self.issued_ms.insert(*device_id, *now_ms);
                 Ok(())
             }
             AccountOp::DeviceRevoked { email, device_id } => {
@@ -645,7 +640,7 @@ impl<L: AppendLog> AccountStore<L> {
             }),
         };
         let device_id =
-            self.devices.check_enroll(&email, activation.device_name, &fingerprint(activation.certificate)).map_err(StoreError::Device)?;
+            self.devices.check_enroll(&email, activation.device_name, &fingerprint(activation.certificate), now_ms).map_err(StoreError::Device)?;
         if let Some(expected) = activation.expected_device_id
             && expected != device_id
         {
@@ -857,7 +852,7 @@ impl<L: AppendLog> AccountStore<L> {
     /// does, and with `RenewedTooSoon` while the device's newest certificate is younger than `RENEWAL_REST_MS`.
     pub fn renewal_claims(&mut self, leaf_der: &[u8], now_ms: u64) -> Result<Device, StoreError> {
         let device = self.admit(leaf_der, now_ms)?;
-        if self.issued_ms.get(&device.id).is_some_and(|issued| now_ms.saturating_sub(*issued) < RENEWAL_REST_MS) {
+        if now_ms.saturating_sub(device.certificate_ms) < RENEWAL_REST_MS {
             return Err(StoreError::RenewedTooSoon);
         }
         Ok(device)
