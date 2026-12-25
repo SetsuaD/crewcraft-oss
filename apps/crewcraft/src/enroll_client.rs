@@ -2,6 +2,8 @@
 //!
 //! `enroll_external` is the same exchange through the server's identity provider (task T611i): `RedeemExternal`, the
 //! browser part (`browse`, passed in), `ConfirmExternal`, `Activated`.
+//!
+//! `enroll_service` enrolls a device of a service account (task T620d): one `EnrollService`, then `Activated`.
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -176,6 +178,48 @@ pub fn enroll(
 
     send(&mut stream, CONFIRM_ID, &BootstrapRequest::ConfirmTotp { code: code.0 }).map_err(EnrollmentError::ConfirmationUnknown)?;
     match receive(&mut stream, CONFIRM_ID, MAX_CONFIRM_REPLY).map_err(EnrollmentError::ConfirmationUnknown)? {
+        BootstrapResponse::Activated { certificate, issuer_certificate } => {
+            verify_device_chain(certificate, issuer_certificate, request.expected_spki, &root, &*verifier)
+                .map_err(EnrollmentError::ActivatedCertificateRejected)
+        }
+        BootstrapResponse::Error { code } => Err(EnrollmentError::ConfirmRefused(code)),
+        BootstrapResponse::Setup { .. } | BootstrapResponse::ExternalStart { .. } => {
+            Err(EnrollmentError::ConfirmationUnknown(ExchangeProblem::UnexpectedReply))
+        }
+    }
+}
+
+/// What a service account's device sends to enroll (task T620d). A service has no password and no authenticator.
+pub struct ServiceEnrollmentRequest<'a> {
+    pub device_name: &'a str,
+    pub csr: &'a [u8],
+    pub expected_spki: &'a [u8],
+}
+
+/// Enroll a device of a service account on a server-authenticated TLS stream (task T620d): one `EnrollService`,
+/// answered `Activated`. The stream is consumed, and nothing is saved.
+///
+/// The server takes the request only on a connection opened with a service's invitation. With a person's it closes
+/// the connection without a reply, which arrives here as `ConfirmationUnknown(Io(UnexpectedEof))`, exactly as a lost
+/// answer does. A request that could not be built is `Setup` (nothing was sent); a refusal is `ConfirmRefused`.
+pub fn enroll_service(
+    mut stream: impl Read + Write,
+    request: ServiceEnrollmentRequest<'_>,
+    pinned_root_der: &[u8],
+) -> Result<VerifiedDeviceChain, EnrollmentError> {
+    let root = parse_der(pinned_root_der).map_err(|_| EnrollmentError::InvalidTrust)?;
+    let mut roots = RootCertStore::empty();
+    roots.add(CertificateDer::from(pinned_root_der)).map_err(|_| EnrollmentError::InvalidTrust)?;
+    let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), Arc::new(ring::default_provider()))
+        .build()
+        .map_err(|_| EnrollmentError::InvalidTrust)?;
+
+    let enroll = BootstrapRequest::EnrollService { device_name: request.device_name.into(), csr: request.csr.to_vec() };
+    send(&mut stream, REDEEM_ID, &enroll).map_err(|problem| match problem {
+        ExchangeProblem::Codec(_) => EnrollmentError::Setup(problem),
+        _ => EnrollmentError::ConfirmationUnknown(problem),
+    })?;
+    match receive(&mut stream, REDEEM_ID, MAX_CONFIRM_REPLY).map_err(EnrollmentError::ConfirmationUnknown)? {
         BootstrapResponse::Activated { certificate, issuer_certificate } => {
             verify_device_chain(certificate, issuer_certificate, request.expected_spki, &root, &*verifier)
                 .map_err(EnrollmentError::ActivatedCertificateRejected)

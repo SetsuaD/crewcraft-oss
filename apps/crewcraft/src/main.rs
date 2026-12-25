@@ -1,6 +1,6 @@
 //! CrewCraft client executable: with no arguments it opens the desktop window (`app`, task T309); `--version` and the
 //! loopback `lab chat` terminal client stay for development. On iOS the same window opens through `crewcraft::ios`
-//! (task T421).
+//! (task T421). `service enroll` enrolls this host as a device of a service account (task T620d).
 
 // A release build on Windows is a GUI program: no console window opens behind it.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -26,13 +26,15 @@ use zeroize::Zeroizing;
 const MAX_ROOT_DER: u64 = 16 * 1024;
 /// Entries the lab command accepts at the confirmation prompt before it gives up.
 const CONFIRM_ATTEMPTS: u32 = 3;
+/// How long `service enroll` waits for the server, for its root and then for the enrollment.
+const SERVICE_ENROLL_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("CrewCraft lab: {error}");
+            eprintln!("crewcraft: {error}");
             ExitCode::FAILURE
         }
     }
@@ -77,11 +79,31 @@ fn run(args: &[OsString]) -> io::Result<()> {
             println!("Keep this client open to retain its lab device key across server restarts.");
             chat_loop(&device, email, room)?;
         }
+        [service, enroll, invitation, store, name] if service == "service" && enroll == "enroll" => {
+            service_enroll(Path::new(invitation), Path::new(store), text_arg(name)?)?
+        }
         _ => {
+            eprintln!("crewcraft service enroll <invitation-file> <new-store-folder> <device-name>");
+            eprintln!("    Enroll this host as a device of a service account, with the invitation file the server's owner made");
+            eprintln!("    (crewcraft-server service). Use - to read the invitation from standard input.");
             eprintln!("crewcraft lab chat <loopback-address> <root.der> <root-sha256> <email> <room>");
             return Err(invalid("unknown command"));
         }
     }
+    Ok(())
+}
+
+/// `service enroll` (task T620d). The invitation holds a one-time code, so it comes from a file or standard input,
+/// never from the command line, where other accounts on the host could read it.
+fn service_enroll(invitation: &Path, store: &Path, device_name: &str) -> io::Result<()> {
+    let link = if invitation == Path::new("-") {
+        crewcraft::service_cli::read_invitation(&mut io::stdin().lock())
+    } else {
+        crewcraft::service_cli::read_invitation(&mut File::open(invitation)?)
+    }
+    .map_err(io::Error::other)?;
+    let enrolled = crewcraft::service_cli::enroll(&link, store, device_name, SERVICE_ENROLL_TIMEOUT).map_err(io::Error::other)?;
+    println!("Enrolled as {}. The device record is {} (it holds the private key; keep it owner-only).", enrolled.subject, enrolled.record.display());
     Ok(())
 }
 

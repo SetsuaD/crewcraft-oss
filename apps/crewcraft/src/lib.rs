@@ -21,6 +21,7 @@ pub mod loopback;
 #[cfg(feature = "selftest")]
 pub mod selftest;
 pub mod server_endpoint;
+pub mod service_cli;
 pub mod signed_in;
 pub mod ticket_file;
 pub mod tray;

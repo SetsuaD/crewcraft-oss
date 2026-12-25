@@ -20,7 +20,9 @@ use zeroize::Zeroizing;
 
 use crate::bootstrap_transport::BootstrapTransportError;
 use crate::chat_session::ExternalStart;
-use crate::enroll_client::{BrowserProblem, EnrollmentError, EnrollmentRequest, ExternalEnrollmentRequest, FirstTotpCode, TotpSetup};
+use crate::enroll_client::{
+    BrowserProblem, EnrollmentError, EnrollmentRequest, ExternalEnrollmentRequest, FirstTotpCode, ServiceEnrollmentRequest, TotpSetup,
+};
 use crate::external_flow::Redirect;
 use crate::hardware_key::{HardwareKey, HardwareKeys, RequestSigner, TlsSigningKey, valid_alias};
 use crate::lab_client::LabError;
@@ -134,6 +136,35 @@ impl NewDevice {
             let connection = endpoint.open_bootstrap_external(code, confirmation_window).map_err(DeviceError::Bootstrap)?;
             let request = ExternalEnrollmentRequest { device_name, csr: &csr, expected_spki: &spki };
             let chain = connection.enroll_external(request, browse).map_err(DeviceError::Enrollment)?;
+            let identity = CertifiedKey::new(vec![chain.leaf.clone(), chain.issuer.clone()], signing_key);
+            identity.keys_match().map_err(|_| DeviceError::KeyMismatch)?;
+            Ok((chain.leaf.to_vec(), chain.issuer.to_vec()))
+        })();
+        match enrolled {
+            Ok((leaf, issuer)) => Ok(StoredDevice { endpoint: endpoint.clone(), leaf, issuer, key }),
+            Err(error) => {
+                if let (DeviceKey::Hardware(key), Some(store)) = (&key, &store) {
+                    let _ = store.delete(key.alias());
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// As `enroll`, for a device of a service account (task T620d): the invitation code is a service's, and there is
+    /// no password, authenticator or browser.
+    pub fn enroll_service(
+        self,
+        endpoint: &ServerEndpoint,
+        code: &EnrollmentCode,
+        window: Duration,
+        device_name: &str,
+    ) -> Result<StoredDevice, DeviceError> {
+        let Self { key, signing_key, csr, spki, store } = self;
+        let enrolled = (|| {
+            let connection = endpoint.open_bootstrap(code, window).map_err(DeviceError::Bootstrap)?;
+            let request = ServiceEnrollmentRequest { device_name, csr: &csr, expected_spki: &spki };
+            let chain = connection.enroll_service(request).map_err(DeviceError::Enrollment)?;
             let identity = CertifiedKey::new(vec![chain.leaf.clone(), chain.issuer.clone()], signing_key);
             identity.keys_match().map_err(|_| DeviceError::KeyMismatch)?;
             Ok((chain.leaf.to_vec(), chain.issuer.to_vec()))

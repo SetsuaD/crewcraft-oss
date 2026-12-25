@@ -124,7 +124,16 @@ A service has one unused invitation at a time, so a new one replaces the last. A
 `0-9` and `-`, starting with a letter, and is never used twice: after `service-remove` the name stays taken, so a new
 service can never be mistaken for the old one. These commands, too, work while the server runs.
 
-The program that enrolls with the invitation and posts is not part of this release yet.
+On the host the service runs on, the `crewcraft` program enrolls with the invitation file and keeps the device's key
+and certificate in a new folder (owner-only):
+
+```sh
+crewcraft service enroll billing.txt /var/lib/billing/crewcraft "billing host 1"
+```
+
+The invitation holds a one-time code, so it is read from the file (or from standard input, with `-`), never from the
+command line. If the command fails before the server enrolled anything, the invitation still works. Posting as the
+service is not part of this release yet.
 
 On Windows the server has no control socket yet: stop the service, run the commands, and start it again. Otherwise they
 say the folder is in use. The same message on Linux or macOS means the server could not open its control socket (it
