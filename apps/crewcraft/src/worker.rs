@@ -111,6 +111,12 @@ pub enum Event {
         room: String,
         shown: Vec<Shown>,
     },
+    /// The newest message of a followed room, open or not, each time a newer one arrives (T348). What a room the
+    /// person already had holds when the worker first reads it is where that room starts, and is not sent.
+    Newest {
+        room: String,
+        line: crewcraft_client_core::timeline::Line,
+    },
     /// An atomic recovered window replaced this room's side metadata, including empty lists (T345).
     Recovered {
         room: String,
@@ -681,6 +687,7 @@ impl Worker {
             shown: BTreeMap::new(),
             seen: BTreeMap::new(),
             unread: BTreeMap::new(),
+            newest_sent: BTreeMap::new(),
             read_states_sent: BTreeMap::new(),
             gaps_sent: BTreeMap::new(),
             unloaded_sent: BTreeMap::new(),
@@ -789,6 +796,9 @@ struct Run {
     seen: BTreeMap<String, u64>,
     /// The last unread count sent, per room.
     unread: BTreeMap<String, u32>,
+    /// By room, the cursor of the newest message `Event::Newest` was sent for, or that the room held when it was
+    /// first read (T348). A room the person is put in later starts at 0, so what it holds is news.
+    newest_sent: BTreeMap<String, u64>,
     read_states_sent: BTreeMap<String, ReadState>,
     gaps_sent: BTreeMap<String, GapNotice>,
     /// The last unloaded ranges sent, per room (task T353).
@@ -965,6 +975,8 @@ impl Run {
                     let was_signed_in = self.session.is_some();
                     self.end_session();
                     self.end_remote_session();
+                    // Whoever signs in next starts from what the rooms hold then (T348).
+                    self.newest_sent.clear();
                     if was_signed_in {
                         self.emit(Event::Disconnected);
                     }
@@ -1205,6 +1217,7 @@ impl Run {
         self.shown.retain(|room, _| followed.contains(room));
         self.seen.retain(|room, _| followed.contains(room));
         self.unread.retain(|room, _| followed.contains(room));
+        self.newest_sent.retain(|room, _| followed.contains(room));
         self.read_states_sent.retain(|room, _| followed.contains(room));
         self.room_settings_sent.retain(|room, _| followed.contains(room));
         self.gaps_sent.retain(|room, _| followed.contains(room));
@@ -1692,6 +1705,8 @@ impl Run {
         // list it yet.
         self.unread.remove(room);
         self.room_settings_sent.remove(room);
+        // The person did not have this room: its newest message is news to them (T348).
+        self.newest_sent.insert(room.to_owned(), 0);
         true
     }
 
@@ -2325,6 +2340,23 @@ impl Run {
                 self.shown.insert(room.to_owned(), lines.clone());
                 self.emit(Event::Room { room: room.to_owned(), shown: lines.clone() });
             }
+        }
+        // The room's newest message, for a notification (T348): every followed room, whether or not it is open.
+        let newest = lines.iter().filter_map(|entry| if let Shown::Line(line) = entry { Some(line) } else { None }).max_by_key(|line| line.cursor);
+        let top = newest.map_or(0, |line| line.cursor);
+        // A room that is read without being followed (a meeting's room during its call) is not in the person's list.
+        match self.newest_sent.get(room).copied().filter(|_| self.followed.contains(room)) {
+            // The first read of a room the person already had: where it starts.
+            None => {
+                self.newest_sent.insert(room.to_owned(), top);
+            }
+            Some(sent) if top > sent => {
+                self.newest_sent.insert(room.to_owned(), top);
+                if let Some(line) = newest {
+                    self.emit(Event::Newest { room: room.to_owned(), line: line.clone() });
+                }
+            }
+            Some(_) => {}
         }
         let authoritative = self.publish_read_state(room, force || recovered);
         if let Some(error) = failure {

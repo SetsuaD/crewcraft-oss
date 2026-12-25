@@ -66,6 +66,13 @@ standard egui widgets that should work this way, with no test that proves it. "N
 - **Announcements.** Changes away from focus go to the status line, a polite AccessKit live region: new messages in
   another room, a call someone starts, the connection lost and back, errors and hints, and arriving in the chat after
   signing in. That last line goes once focus lands on a control.
+- **System notifications add to the announcements; they replace none.** A new message in a room that is not on
+  screen is shown as a notification by the operating system (Linux and Windows, T348), which its own screen reader
+  and keyboard reach. The status line and the room list's unread count say the same inside the app, so nothing
+  depends on seeing the notification. Choosing one opens the room with real focus on its entry in the room list and
+  the status line says which room was opened. A notification has the room's name and the sender's line, never a
+  control of its own. Where the system has no notifications to give, the status line says so once. Not tried with a
+  screen reader on either system.
 - **Colour is not the only signal for presence.** The contrast rules exempt presence colours because presence is also
   shown by the icon's shape (`crates/theme/src/lib.rs`).
 
