@@ -79,6 +79,8 @@ under `tasks/`.
   that room in the app that is already running. The Windows part is built but has not been tried on a Windows desktop
   yet, and a Wayland desktop that does not say which window has the keyboard may notify for the room you are reading.
   Not on macOS yet.
+- The taskbar entry flashes (on macOS the dock icon bounces) for a new message or a ringing call while you are in
+  another program, until you come back to the app.
 
 **Calls and meetings**
 - Start and join a call in a room, with ringing, missed calls and history lines. Media is end-to-end encrypted
