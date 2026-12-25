@@ -50,6 +50,9 @@
 //!   Asking again answers the same room.
 //! - tags 55 `FindPeople` and 56 `CreateRoom` (task T317), announced by `FEATURE_CREATE_ROOMS`: find people with an
 //!   account here, and make a group room with some of them. See `new_room` for their fields and the frames that follow.
+//! - tag 66 `Quote` (task T342a), announced by `FEATURE_QUOTES`: `str room | u64 quoted | str text (0 to MAX_BODY) |
+//!   u8 n (0 to MAX_POST_FILES) | n × 16 file`, answered as `Post`: a message that quotes the live message at `quoted` in
+//!   the same room, with files as `PostFiles` has them.
 //! - tag 57 `OpenDirect` (task T318), announced by `FEATURE_DIRECT`: find or make the direct message with one person.
 //!   See `direct` for its field, its answer and the frame that then follows every room list.
 //! - tags 58 `ListMembers` and 59 `ChangeMember` (task T319a), announced by `FEATURE_MEMBERS`: who is in a room, and
@@ -193,6 +196,8 @@ pub const FEATURE_ROOM_DETAILS: u32 = 2_097_152;
 pub const FEATURE_ROOM_STAMPS: u32 = 4_194_304;
 /// Renewing a device certificate: `RenewCertificate` (task T242).
 pub const FEATURE_RENEWAL: u32 = 8_388_608;
+/// Quote replies: `Quote`, the `Quoted` push, and quote records in current pages (task T342a).
+pub const FEATURE_QUOTES: u32 = 16_777_216;
 /// The first byte of a saved-message page.
 pub const SAVED_TAG: u8 = 136;
 /// Sixteen full rendered bodies, including their metadata, fit inside `frame::MAX_FRAME`.
@@ -285,6 +290,8 @@ pub const RENEW_CERTIFICATE: u8 = 62;
 pub const SERVICE_POST: u8 = 64;
 /// `ServiceNotify` (task T621).
 pub const SERVICE_NOTIFY: u8 = 65;
+/// `Quote` (task T342a).
+pub const QUOTE: u8 = 66;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -366,6 +373,13 @@ pub enum Request {
     /// Post `text` with `files`, the poster's own unattached uploads in `room` (task T330c). `text` may be empty.
     PostFiles {
         room: String,
+        text: String,
+        files: Vec<[u8; 16]>,
+    },
+    /// Post `text` in `room` with `files` (there may be none), quoting the live message at `quoted` there (task T342a).
+    Quote {
+        room: String,
+        quoted: u64,
         text: String,
         files: Vec<[u8; 16]>,
     },
@@ -869,6 +883,18 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.extend_from_slice(&parent.to_be_bytes());
             write_str(&mut out, text, 0, MAX_BODY)?;
         }
+        Request::Quote { room, quoted, text, files } => {
+            if files.len() > MAX_POST_FILES {
+                return Err(CodecError::FieldLength);
+            }
+            out.push(QUOTE);
+            out.extend_from_slice(&id.to_be_bytes());
+            write_str(&mut out, room, 1, MAX_NAME)?;
+            out.extend_from_slice(&quoted.to_be_bytes());
+            write_str(&mut out, text, 0, MAX_BODY)?;
+            out.push(files.len() as u8);
+            files.iter().for_each(|file| out.extend_from_slice(file));
+        }
         Request::React { room, target, reaction, on } => {
             if crate::push::reaction_name(*reaction).is_none() {
                 return Err(CodecError::BadKind(*reaction));
@@ -1086,6 +1112,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && !(CALL_START..=STORAGE_USE).contains(&tag)
         && !(MEETING_SAVE..=MEETING_JOIN).contains(&tag)
         && !(GUEST_MEETING_SAVE..=DESCRIBE_ROOM).contains(&tag)
+        && tag != QUOTE
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -1232,6 +1259,17 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             let parent = read_u64(bytes, &mut pos)?;
             let text = read_string(bytes, &mut pos, 0, MAX_BODY)?;
             Request::Reply { room, parent, text }
+        }
+        QUOTE => {
+            let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
+            let quoted = read_u64(bytes, &mut pos)?;
+            let text = read_string(bytes, &mut pos, 0, MAX_BODY)?;
+            let [count] = read_array::<1>(bytes, &mut pos)?;
+            if usize::from(count) > MAX_POST_FILES {
+                return Err(CodecError::FieldLength);
+            }
+            let files = (0..count).map(|_| read_array::<16>(bytes, &mut pos)).collect::<Result<_, _>>()?;
+            Request::Quote { room, quoted, text, files }
         }
         REACT => {
             let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;

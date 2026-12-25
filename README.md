@@ -79,7 +79,7 @@ under `tasks/`.
   people.
 - Every room you are in, hundreds if need be, with unread counts kept across your devices, and recovery of the
   current state after a gap in history.
-- Send, edit and delete your own messages; threaded replies; reactions; pinned messages and a Saved list.
+- Send, edit and delete your own messages; threaded replies; quote replies; reactions; pinned messages and a Saved list.
 - Scroll back to a room's first message, and message search that opens the room on the hit, however old it is.
 - Files: attach them (also from the keyboard), download them, image previews, a Files area for every file in your
   rooms, and per-person storage quotas.

@@ -58,6 +58,10 @@
 //! - tag 87 `GuestLobbyState` (T370c): `u64 revision | u32 waiting`, aggregate waiting guests for the room.
 //!   Sent after a successful Sync by a client with the guest meeting feature. Its room-head cursor advances nothing.
 //!
+//! - tag 89 `Quoted` (task T342a): `quote::Quote`. Its `cursor` is the quote reply's own; it follows the reply's
+//!   `Posted` and advances nothing. The quote says what the quoted message says now. Only a client that agreed to
+//!   `request::FEATURE_QUOTES` is sent it.
+//!
 //! `room`, `author` and each mention are 1 to `message::MAX_NAME` bytes; `html` is 0 to `MAX_HTML` bytes; at most
 //! `MAX_MENTIONS` mentions.
 
@@ -96,6 +100,8 @@ pub const MEETING_LINE: u8 = 85;
 pub const GUEST_LOBBY_STATE: u8 = 87;
 /// The tag of `Push::RoomLine` (task T319a).
 pub const ROOM_LINE: u8 = 88;
+/// The tag of `Push::Quoted` (task T342a).
+pub const QUOTED: u8 = 89;
 /// The most participants a `CallState` lists.
 pub const MAX_PARTICIPANTS: usize = 255;
 /// The tag of `Push::Reacted` (task T341a).
@@ -190,6 +196,12 @@ pub enum Push {
         room: String,
         cursor: u64,
         parent: u64,
+    },
+    /// The message at `cursor` quotes an older one in the room (task T342a).
+    Quoted {
+        room: String,
+        cursor: u64,
+        quote: crate::quote::Quote,
     },
     /// `author` added (`on`) or took back their `reaction` (a code, see `REACTIONS`) on the message at `target`
     /// (task T341a). The event's own cursor is `cursor`.
@@ -526,6 +538,13 @@ pub fn encode_push(push: &Push) -> Result<Vec<u8>, CodecError> {
             out.extend_from_slice(&cursor.to_be_bytes());
             out.extend_from_slice(&parent.to_be_bytes());
         }
+        Push::Quoted { room, cursor, quote } => {
+            check_quote(*cursor, quote)?;
+            out.push(QUOTED);
+            write_str(&mut out, room, 1, MAX_NAME)?;
+            out.extend_from_slice(&cursor.to_be_bytes());
+            crate::quote::write(&mut out, quote)?;
+        }
         Push::Attached { room, cursor, files } => {
             if files.is_empty() || files.len() > MAX_ATTACHMENTS {
                 return Err(CodecError::FieldLength);
@@ -578,6 +597,7 @@ pub fn decode_push(bytes: &[u8]) -> Result<Push, CodecError> {
         && tag != MEETING_LINE
         && tag != GUEST_LOBBY_STATE
         && tag != ROOM_LINE
+        && tag != QUOTED
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -649,6 +669,11 @@ pub fn decode_push(bytes: &[u8]) -> Result<Push, CodecError> {
         }
         67 => Push::Other { room, cursor },
         THREADED => Push::Threaded { room, cursor, parent: read_u64(bytes, &mut pos)? },
+        QUOTED => {
+            let quote = crate::quote::read(bytes, &mut pos)?;
+            check_quote(cursor, &quote)?;
+            Push::Quoted { room, cursor, quote }
+        }
         ARCHIVED => Push::Archived { room, cursor },
         SENT => Push::Sent { room, cursor, sent_ms: read_u64(bytes, &mut pos)? },
         ROOM_LINE => Push::RoomLine { room, cursor, text: read_string(bytes, &mut pos, 0, MAX_HTML)? },
@@ -783,6 +808,10 @@ fn read_u32(bytes: &[u8], pos: &mut usize) -> Result<u32, CodecError> {
     let value = u32::from_be_bytes([bytes[*pos], bytes[*pos + 1], bytes[*pos + 2], bytes[*pos + 3]]);
     *pos = end;
     Ok(value)
+}
+
+fn check_quote(cursor: u64, quote: &crate::quote::Quote) -> Result<(), CodecError> {
+    if quote.of < cursor { Ok(()) } else { Err(CodecError::FieldLength) }
 }
 
 fn check_gap(head: u64, after: u64, oldest: u64) -> Result<(), CodecError> {

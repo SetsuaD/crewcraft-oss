@@ -172,7 +172,8 @@ pub(crate) fn sign_in(stream: Transport, credentials: &SignIn<'_>, client: &str)
             | crewcraft_proto::request::FEATURE_MEMBERS
             | crewcraft_proto::request::FEATURE_ROOM_DETAILS
             | crewcraft_proto::request::FEATURE_ROOM_STAMPS
-            | crewcraft_proto::request::FEATURE_RENEWAL,
+            | crewcraft_proto::request::FEATURE_RENEWAL
+            | crewcraft_proto::request::FEATURE_QUOTES,
         client: client.into(),
     };
     let settings = Settings::new(credentials.email);
@@ -210,7 +211,8 @@ pub(crate) fn resume(stream: Transport, ticket: &ResumeTicket, client: &str) -> 
             | crewcraft_proto::request::FEATURE_MEMBERS
             | crewcraft_proto::request::FEATURE_ROOM_DETAILS
             | crewcraft_proto::request::FEATURE_ROOM_STAMPS
-            | crewcraft_proto::request::FEATURE_RENEWAL,
+            | crewcraft_proto::request::FEATURE_RENEWAL
+            | crewcraft_proto::request::FEATURE_QUOTES,
         client: client.into(),
     };
     let settings = Settings::new(ticket.email());
@@ -263,7 +265,8 @@ pub(crate) fn finish_external(
             | crewcraft_proto::request::FEATURE_MEMBERS
             | crewcraft_proto::request::FEATURE_ROOM_DETAILS
             | crewcraft_proto::request::FEATURE_ROOM_STAMPS
-            | crewcraft_proto::request::FEATURE_RENEWAL,
+            | crewcraft_proto::request::FEATURE_RENEWAL
+            | crewcraft_proto::request::FEATURE_QUOTES,
         client: client.into(),
     };
     let settings = Settings::new(email);
@@ -410,6 +413,19 @@ impl SignedInSession {
             return Err(LabError::Usage);
         }
         self.chat.reply(room, parent, text, 0, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server takes quote replies (task T342b).
+    pub fn quotes_offered(&self) -> bool {
+        self.chat.quotes()
+    }
+
+    /// Post `text` with `files` in `room`, quoting the message at `quoted` there (task T342b).
+    pub fn quote(&mut self, room: &str, quoted: u64, text: &str, files: Vec<[u8; 16]>) -> Result<u64, LabError> {
+        if !valid_room(room) || quoted == 0 {
+            return Err(LabError::Usage);
+        }
+        self.chat.quote(room, quoted, text, files, 0, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Add (`on`) or take back `reaction` on the message at `target` in `room` (task T341b).
@@ -838,6 +854,11 @@ impl SignedInSession {
     /// Each reply's parent in `room`, by the reply's cursor, as the server pushed them (task T340b).
     pub fn parents(&mut self, room: &str) -> BTreeMap<u64, u64> {
         self.chat.view(room).map(|view| view.parents().clone()).unwrap_or_default()
+    }
+
+    /// What each quote reply in `room` quotes, by the reply's cursor (task T342b).
+    pub fn quotes(&mut self, room: &str) -> Vec<(u64, crewcraft_client_core::room_view::QuoteLine)> {
+        self.chat.view(room).map(|view| view.quotes().iter().map(|(cursor, quote)| (*cursor, quote.clone())).collect()).unwrap_or_default()
     }
 
     /// The files each message in `room` carries, as the server pushed them (task T330e).

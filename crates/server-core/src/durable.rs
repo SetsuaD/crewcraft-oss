@@ -67,6 +67,8 @@ pub struct DurableServer {
     detached: HashSet<[u8; 16]>,
     /// Each reply's parent, by room and the reply's cursor (task T340a).
     pub(crate) parents: HashMap<(String, u64), u64>,
+    /// The message each quote reply quotes (task T342a).
+    pub(crate) quotes: crate::quote::Quotes,
     /// What imports have made: archive rooms and messages by external key (docs/IMPORT.md, task T350a).
     pub(crate) imports: crate::import::Imports,
     /// Calls, open and ended (docs/CALLS.md, task T360a1).
@@ -230,6 +232,7 @@ impl DurableServer {
         let mut attached: HashMap<[u8; 16], (String, u64)> = HashMap::new();
         let mut detached: HashSet<[u8; 16]> = HashSet::new();
         let mut parents: HashMap<(String, u64), u64> = HashMap::new();
+        let mut quotes = crate::quote::Quotes::new();
         let mut imports = crate::import::Imports::default();
         let mut calls = crate::calls::Calls::default();
         let mut continuations = crate::continuation::Continuations::default();
@@ -337,9 +340,14 @@ impl DurableServer {
                 files.insert(file, StoredFile { room: slug, uploader, sha256, size, name, image });
                 continue;
             }
-            if let Op::PostFiles { slug, author, text, now_ms, files: posted } = op {
-                check_attachments(&files, &attached, &slug, &author, &posted).map_err(|_| DurableError::Corrupt { index })?;
-                let body = attachment_body(&files, &text, &posted);
+            // A quote reply (task T342a) is a post with a quoted message, and with files or none.
+            let quoted = if let Op::Quote { quoted, .. } = &op { Some(*quoted) } else { None };
+            if let Op::PostFiles { slug, author, text, now_ms, files: posted } | Op::Quote { slug, author, text, now_ms, files: posted, .. } = op {
+                if quoted.is_some_and(|of| !live_message(&server, &previews, &slug, &author, of).is_ok_and(|message| !message.html.is_empty())) {
+                    return Err(DurableError::Corrupt { index });
+                }
+                let body =
+                    post_body(&files, &attached, &slug, &author, &text, &posted, quoted.is_some()).map_err(|_| DurableError::Corrupt { index })?;
                 let cursor = server.post(&slug, &author, &body, now_ms).map_err(|_| DurableError::Corrupt { index })?;
                 activity.replayed(
                     activity_op.as_ref(),
@@ -350,7 +358,12 @@ impl DurableServer {
                 for file in &posted {
                     attached.insert(*file, (slug.clone(), cursor));
                 }
-                attachments.insert((slug, cursor), posted);
+                if let Some(of) = quoted {
+                    quotes.insert((slug.clone(), cursor), of);
+                }
+                if !posted.is_empty() {
+                    attachments.insert((slug, cursor), posted);
+                }
                 continue;
             }
             if let Op::Reply { slug, author, parent, text, now_ms } = op {
@@ -419,6 +432,7 @@ impl DurableServer {
             attached,
             detached,
             parents,
+            quotes,
             imports,
             calls,
             media: crate::media::Media::default(),
@@ -550,16 +564,35 @@ impl DurableServer {
     /// reads as its files' names. Returns the message's cursor.
     pub fn post_files(&mut self, slug: &str, author: &str, text: &str, files: &[[u8; 16]], now_ms: u64) -> Result<u64, AttachError> {
         self.check_alive().map_err(AttachError::Durable)?;
-        check_attachments(&self.files, &self.attached, slug, author, files)?;
-        let body = attachment_body(&self.files, text, files);
+        self.add_post(slug, author, text, files, now_ms, None)
+    }
+
+    /// Post `text` with `files` in one record: as `PostFiles`, or, quoting the message at `quoted`, as `Quote`, which may
+    /// have no files (task T342a).
+    pub(crate) fn add_post(
+        &mut self,
+        slug: &str,
+        author: &str,
+        text: &str,
+        files: &[[u8; 16]],
+        now_ms: u64,
+        quoted: Option<u64>,
+    ) -> Result<u64, AttachError> {
+        let body = post_body(&self.files, &self.attached, slug, author, text, files, quoted.is_some())?;
         let cursor = self.server.post(slug, author, &body, now_ms).map_err(|error| AttachError::Durable(DurableError::Server(error)))?;
-        let op = Op::PostFiles { slug: slug.to_owned(), author: author.to_owned(), text: text.to_owned(), now_ms, files: files.to_vec() };
+        let (slug_of, author_of, text_of, files_of) = (slug.to_owned(), author.to_owned(), text.to_owned(), files.to_vec());
+        let op = match quoted {
+            Some(quoted) => Op::Quote { slug: slug_of, author: author_of, quoted, text: text_of, now_ms, files: files_of },
+            None => Op::PostFiles { slug: slug_of, author: author_of, text: text_of, now_ms, files: files_of },
+        };
         self.record(&op).map_err(AttachError::Durable)?;
         index_event_with_source(&self.server, &mut self.search, &mut self.previews, slug, author, cursor, Some(text));
         for file in files {
             self.attached.insert(*file, (slug.to_owned(), cursor));
         }
-        self.attachments.insert((slug.to_owned(), cursor), files.to_vec());
+        if !files.is_empty() {
+            self.attachments.insert((slug.to_owned(), cursor), files.to_vec());
+        }
         Ok(cursor)
     }
 
@@ -590,7 +623,7 @@ impl DurableServer {
     }
 
     /// Whether `cursor` is a live current message the person can read, including outside the event tail (T345).
-    fn is_live_post(&self, slug: &str, user: &str, cursor: u64) -> bool {
+    pub(crate) fn is_live_post(&self, slug: &str, user: &str, cursor: u64) -> bool {
         live_message(&self.server, &self.previews, slug, user, cursor).is_ok_and(|message| !message.html.is_empty())
     }
 
@@ -1041,7 +1074,7 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
             server.react_validated(&slug, &actor, target, reaction, on, now_ms)
         }
         // Handled before `replay` is called: a file record changes no room, and a post with files needs the records.
-        Op::FileStored { .. } | Op::PostFiles { .. } | Op::Reply { .. } => Ok(0),
+        Op::FileStored { .. } | Op::PostFiles { .. } | Op::Reply { .. } | Op::Quote { .. } => Ok(0),
         // Handled by `import::replay` (task T350a).
         Op::ImportRoom { .. } | Op::ImportMessage { .. } | Op::ImportEdit { .. } | Op::ImportDelete { .. } | Op::ImportFiles { .. } => Ok(0),
         // Handled by `calls::replay` (task T360a1).
@@ -1109,6 +1142,23 @@ fn check_attachments(
         }
     }
     Ok(())
+}
+
+/// The body of a post with files, once they are checked. A quote reply (task T342a) may have none.
+fn post_body(
+    files: &HashMap<[u8; 16], StoredFile>,
+    attached: &HashMap<[u8; 16], (String, u64)>,
+    slug: &str,
+    author: &str,
+    text: &str,
+    posted: &[[u8; 16]],
+    quoting: bool,
+) -> Result<String, AttachError> {
+    if quoting && posted.is_empty() {
+        return Ok(text.to_owned());
+    }
+    check_attachments(files, attached, slug, author, posted)?;
+    Ok(attachment_body(files, text, posted))
 }
 
 /// The body of a post with files: its text, or, when that is empty, the files' names (so every client, also one that
@@ -1258,7 +1308,7 @@ fn unread_target(
 }
 
 /// At most `max` bytes of `text`, cut at a character boundary.
-fn clip(text: &str, max: usize) -> String {
+pub(crate) fn clip(text: &str, max: usize) -> String {
     let mut end = text.len().min(max);
     while !text.is_char_boundary(end) {
         end -= 1;

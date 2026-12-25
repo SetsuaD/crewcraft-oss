@@ -1,0 +1,38 @@
+{
+  "id": "T342a-quotes",
+  "title": "Quote replies: server and protocol",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/server_install.rs",
+    "crates/client-core/src/client.rs",
+    "crates/client-core/src/inbox.rs",
+    "crates/client-core/src/room_view.rs",
+    "crates/proto/src/current.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/push.rs",
+    "crates/proto/src/request.rs",
+    "crates/server-core/src/activity.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/current.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/op.rs",
+    "docs/GAP-REPLAY.md",
+    "crates/proto/src/quote.rs",
+    "crates/server-core/src/quote.rs"
+  ],
+  "test_path": "crates/server-core/tests/t342a_quotes.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t342a_quotes",
+  "depends_on": [
+    "T340a-threads",
+    "T353-older-messages"
+  ],
+  "spec": "Request 66 Quote { room, quoted, text, files } (answered as Post; files 0 to MAX_POST_FILES, checked as PostFiles) and push 89 Quoted { room, cursor of the quote reply, quote }, announced by FEATURE_QUOTES (16,777,216). A quote (proto quote::Quote) is the quoted message's cursor and, while that message is live, its author and the beginning of its plain text (MAX_SNIPPET). DurableServer::quote accepts only a live message of a room the person can read (NoSuchMessage, E_NO_SUCH_MESSAGE, for a missing, deleted or foreign one; a message in a thread may be quoted), posts an ordinary top-level message, and records it with the quoted cursor in one journal record (Op::Quote, tag 49) that survives a restart. The quoted words are never stored: quote_of reads them from the quoted message whenever a quote is sent, so an edit changes the quote and a deletion empties it. After a Sync, Quoted follows its Posted push, and the Current and Window pages carry a quote record (kind 3) after the message's other records, only on a connection that agreed to FEATURE_QUOTES. The client's RoomView::quotes keeps each quote and changes it when the quoted message is edited or deleted, also when that message is not loaded. The network server advertises FEATURE_QUOTES. The app is T342b; activity rows for quotes are T342c.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/GAP-REPLAY.md"
+  ]
+}

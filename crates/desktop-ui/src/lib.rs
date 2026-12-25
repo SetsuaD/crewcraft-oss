@@ -20,6 +20,7 @@ mod new_room;
 mod notifications;
 mod room_details;
 mod room_gone;
+mod quote;
 pub mod text;
 
 pub use calendar::parse_start;
@@ -191,6 +192,13 @@ pub enum Update {
     Threads {
         room: String,
         parents: Vec<(u64, u64)>,
+    },
+    /// Whether the server takes quote replies (task T342b).
+    QuotesOffered(bool),
+    /// What each quote reply in `room` quotes, by the reply's cursor (task T342b).
+    Quotes {
+        room: String,
+        quotes: Vec<(u64, crewcraft_client_core::room_view::QuoteLine)>,
     },
     /// The files in the person's rooms, newest message first (task T331b).
     Files {
@@ -415,6 +423,8 @@ impl fmt::Debug for Update {
             Self::SearchResults { query, results } => f.debug_struct("SearchResults").field("query", query).field("results", &results.len()).finish(),
             Self::Uploaded { room, file } => f.debug_struct("Uploaded").field("room", room).field("name", &file.name).finish(),
             Self::Attachments { room, files } => f.debug_struct("Attachments").field("room", room).field("messages", &files.len()).finish(),
+            Self::QuotesOffered(offered) => f.debug_tuple("QuotesOffered").field(offered).finish(),
+            Self::Quotes { room, quotes } => f.debug_struct("Quotes").field("room", room).field("quotes", &quotes.len()).finish(),
             Self::Threads { room, parents } => f.debug_struct("Threads").field("room", room).field("replies", &parents.len()).finish(),
             Self::Files { files } => f.debug_struct("Files").field("files", &files.len()).finish(),
             Self::Preview { file, bytes } => f.debug_struct("Preview").field("file", &file[0]).field("bytes", &bytes.len()).finish(),
@@ -586,6 +596,8 @@ pub struct Window {
     message_files: HashMap<String, std::collections::BTreeMap<u64, Vec<FileChip>>>,
     /// Each reply's parent, per room, by the reply's cursor (T340b).
     threads: HashMap<String, std::collections::BTreeMap<u64, u64>>,
+    /// Quote replies (T342b).
+    quotes: quote::Quotes,
     /// The thread shown beside the conversation: `(room, parent)` (T340b).
     open_thread: Option<(String, u64)>,
     /// The thread composer's text (T340b).
@@ -694,6 +706,8 @@ enum Return {
     KeepMessage(u64),
     /// The control that loads more of this range, from its oldest end or its newest (T353).
     Load(Unloaded, bool),
+    /// The composer (T342b).
+    Composer,
 }
 
 /// A message in the conversation, and how far below the top of the view its bubble starts and it ends (T353).
@@ -801,6 +815,9 @@ struct Bubbles<'a> {
     /// Image previews by file id (T333).
     previews: &'a HashMap<[u8; 16], egui::TextureHandle>,
     replies: &'a std::collections::BTreeMap<u64, usize>,
+    /// What the room's quote replies quote (T342b), and whether a message can be quoted.
+    quotes: &'a std::collections::BTreeMap<u64, quote::Block>,
+    can_quote: bool,
     /// Who reacted to each message with what (T341b).
     reactions: &'a std::collections::BTreeMap<u64, crewcraft_ui_model::MessageReactions>,
     pinned: Option<u64>,
@@ -827,6 +844,10 @@ enum MessageAction {
     /// Open the thread of the message at this cursor (T340b), from this control, which focus returns to when it
     /// closes (T407).
     OpenThread(u64, Return),
+    /// Quote the message at this cursor in the next message (T342b).
+    Quote(u64),
+    /// Show the quoted message at this cursor (T342b).
+    OpenQuoted(u64),
     /// Add (`true`) or take back a reaction on the message at this cursor (T341b).
     React(u64, u8, bool),
     Pin(u64, bool),
@@ -1000,6 +1021,7 @@ impl Window {
                 }
                 self.message_files.remove(&room);
                 self.threads.remove(&room);
+                self.quotes.forget(&room);
                 self.reactions.remove(&room);
                 self.archived.remove(&room);
                 self.sent_times.remove(&room);
@@ -1061,6 +1083,8 @@ impl Window {
             Update::Threads { room, parents } => {
                 self.threads.insert(room, parents.into_iter().collect());
             }
+            Update::QuotesOffered(offered) => self.quotes.offered = offered,
+            Update::Quotes { room, quotes } => self.quotes.set(room, quotes),
             Update::Storage { used, quota } => self.storage = Some((used, quota)),
             Update::Preview { file, bytes } => {
                 let state = match decode_preview(&bytes) {
@@ -1225,6 +1249,7 @@ impl Window {
                 self.attach_focus = None;
                 self.message_files.clear();
                 self.threads.clear();
+                self.quotes = quote::Quotes::default();
                 self.reactions.clear();
                 self.archived.clear();
                 self.sent_times.clear();
@@ -1650,6 +1675,7 @@ impl Window {
         let files = self.message_files.get(&room).cloned().unwrap_or_default();
         let previews = self.shown_previews();
         let replies = self.reply_counts(&room);
+        let quotes = self.quotes.in_room(&room);
         let reactions = self.reactions.get(&room).cloned().unwrap_or_default();
         let saved = self.saved_in(&room);
         let times = self.sent_times.get(&room).cloned().unwrap_or_default();
@@ -1667,6 +1693,8 @@ impl Window {
             files: &files,
             previews: &previews,
             replies: &replies,
+            quotes: &quotes,
+            can_quote: self.quotes.offered,
             reactions: &reactions,
             pinned: self.pins.get(&room).map(|pin| pin.target),
             saved: &saved,
@@ -1853,6 +1881,7 @@ impl Window {
                 let files = self.message_files.get(&room).cloned().unwrap_or_default();
                 let previews = self.shown_previews();
                 let replies = self.reply_counts(&room);
+                let quotes = self.quotes.in_room(&room);
                 let reactions = self.reactions.get(&room).cloned().unwrap_or_default();
                 let saved = self.saved_in(&room);
                 let times = self.sent_times.get(&room).cloned().unwrap_or_default();
@@ -1870,6 +1899,8 @@ impl Window {
                     files: &files,
                     previews: &previews,
                     replies: &replies,
+                    quotes: &quotes,
+                    can_quote: self.quotes.offered,
                     reactions: &reactions,
                     pinned: self.pins.get(&room).map(|pin| pin.target),
                     saved: &saved,
@@ -2056,7 +2087,7 @@ impl Window {
     /// Esc in the wide chat window closes the innermost thing open, and focus goes back to the control that opened it
     /// (rule 1 of the Craft accessibility standard, T407): the Activity, Saved or Files pane, else the search results,
     /// else a message's Delete confirmation, else the Members pane (a question in it first, then a person's choices),
-    /// else the thread pane. The Calendar and the attach path entry handle their
+    /// else the composer's quote (T342b), else the thread pane. The Calendar and the attach path entry handle their
     /// own Esc, and an open drop-down list takes its own.
     fn chat_escape(&mut self, ui: &Ui) {
         if self.calendar.open || (self.attach_path.is_some() && self.attach_focused) {
@@ -2086,6 +2117,8 @@ impl Window {
             self.focus_to = Some(Return::Delete(cursor));
         } else if selected.as_ref().is_some_and(|room| self.members.shows(room)) {
             self.members_escape();
+        } else if let Some(room) = selected.as_deref().filter(|room| self.quoting(room).is_some()) {
+            self.cancel_quote(room);
         } else if self.open_thread.as_ref().is_some_and(|(room, _)| Some(room) == selected.as_ref()) {
             self.close_thread();
         }
@@ -2399,6 +2432,8 @@ impl Window {
                                     format!("Reaction: {}", crewcraft_proto::push::reaction_name(*reaction).unwrap_or("Reaction"))
                                 }
                                 ActivityKind::MissedCall => "Missed call".to_owned(),
+                                ActivityKind::Quote { mentioned: true } => "Mention and quote".to_owned(),
+                                ActivityKind::Quote { .. } => "Quoted your message".to_owned(),
                             };
                             ui.strong(kind);
                             ui.label(format!("{} in {}", author_text(&item.actor), self.rooms.label(&item.room)));
@@ -2746,6 +2781,7 @@ impl Window {
         let files = self.message_files.get(room).cloned().unwrap_or_default();
         let previews = self.shown_previews();
         let replies = std::collections::BTreeMap::new();
+        let quotes = self.quotes.in_room(room);
         let reactions = self.reactions.get(room).cloned().unwrap_or_default();
         let saved = self.saved_in(room);
         let times = self.sent_times.get(room).cloned().unwrap_or_default();
@@ -2758,6 +2794,8 @@ impl Window {
             files: &files,
             previews: &previews,
             replies: &replies,
+            quotes: &quotes,
+            can_quote: self.quotes.offered,
             reactions: &reactions,
             pinned: self.pins.get(room).map(|pin| pin.target),
             saved: &saved,
@@ -2812,6 +2850,7 @@ impl Window {
                 self.confirm_delete = false;
             }
             Some(MessageAction::Edit(cursor, text)) => {
+                self.quotes.writing.remove(room);
                 self.editing = Some((room.to_owned(), cursor));
                 self.draft = text;
                 self.selected_message = None;
@@ -2853,6 +2892,8 @@ impl Window {
                 self.thread_opener = Some(opener);
                 self.selected_message = None;
             }
+            Some(MessageAction::Quote(cursor)) => self.start_quote(room, cursor),
+            Some(MessageAction::OpenQuoted(cursor)) => self.open_quoted(room, cursor),
             Some(MessageAction::Load(range, oldest, control)) => {
                 self.loading.insert(room.to_owned(), (range, oldest, control));
                 self.announce("Loading messages...".to_owned());
@@ -2907,6 +2948,7 @@ impl Window {
             });
         }
         let editing = self.editing.as_ref().filter(|(edited_room, _)| edited_room == room).map(|(_, cursor)| *cursor);
+        self.quoting_ui(ui, room);
         // Files to attach to this post (T330e): each with a way to take it off again.
         let pending = self.pending_files(room).to_vec();
         if !pending.is_empty() {
@@ -2940,7 +2982,8 @@ impl Window {
                 .desired_rows(2)
                 .hint_text("Write a message (Enter sends, Shift+Enter for a new line)")
                 .desired_width(ui.available_width() - 80.0);
-            ui.add(edit).labelled_by(label.id);
+            let composer = ui.add(edit).labelled_by(label.id);
+            self.focus_composer(&composer);
             self.composer.set(room, &self.draft);
             let send = if editing.is_some() { "Save" } else { "Send" };
             if ui.button(send).clicked() || enter {
@@ -2956,18 +2999,24 @@ impl Window {
                     self.composer.set(room, "");
                     self.pending_files.remove(room);
                     self.notice = None;
-                    self.actions.push(Action::Room(Command::PostFiles { room: room.to_owned(), text, files }));
+                    let room = room.to_owned();
+                    self.actions.push(Action::Room(match self.quotes.writing.remove(&room) {
+                        Some(quoted) => Command::Quote { room, quoted, text, files },
+                        None => Command::PostFiles { room, text, files },
+                    }));
                     return;
                 }
-                let submitted = match editing {
-                    Some(cursor) => self.composer.submit_edit(room, cursor),
-                    None => self.composer.submit(room),
+                let submitted = match (editing, self.quoting(room)) {
+                    (Some(cursor), _) => self.composer.submit_edit(room, cursor),
+                    (None, Some(quoted)) => self.composer.submit_quote(room, quoted),
+                    (None, None) => self.composer.submit(room),
                 };
                 match submitted {
                     Ok(command) => {
                         self.draft.clear();
                         self.notice = None;
                         self.editing = None;
+                        self.quotes.writing.remove(room);
                         self.actions.push(Action::Room(command));
                     }
                     Err(DraftError::Empty) => {}
@@ -3128,8 +3177,12 @@ pub fn visible_rooms(rows: Vec<RoomRow>, filter: &str) -> Vec<RoomRow> {
 
 /// A text label for a live message, including valid file-only messages (T343).
 fn message_text(html: &str) -> String {
-    let text = text::html_to_text(html);
-    if text.trim().is_empty() { "Message with attachments".to_owned() } else { text }
+    or_attachments(&text::html_to_text(html)).to_owned()
+}
+
+/// What stands for a message whose words are `text`: one without words has files.
+fn or_attachments(text: &str) -> &str {
+    if text.trim().is_empty() { "Message with attachments" } else { text }
 }
 
 /// Where messages are not loaded (T353), the controls that load more of them. Above the oldest loaded message there is
@@ -3256,6 +3309,10 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
         let stroke = if focused { egui::Stroke::new(2.0, ui.visuals().selection.stroke.color) } else { egui::Stroke::NONE };
         let shown = egui::Frame::new().fill(fill).stroke(stroke).corner_radius(radius).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
             ui.set_max_width(max);
+            // What the message quotes, above its own words (T342b).
+            if let Some(block) = message_cursor.and_then(|cursor| look.quotes.get(&cursor)) {
+                action = quote::block_ui(ui, block);
+            }
             let rich = RichText::new(text);
             let rich = if failed {
                 rich.color(ui.visuals().error_fg_color)
@@ -3395,6 +3452,9 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
             if ui.button("Reply").clicked() {
                 action = Some(MessageAction::OpenThread(cursor, Return::Message(cursor)));
             }
+            if look.can_quote && ui.button("Quote").clicked() {
+                action = Some(MessageAction::Quote(cursor));
+            }
         });
     }
     if let Some((cursor, text)) = own_message.filter(|(cursor, _)| Some(*cursor) == selected && look.actions && !look.read_only) {
@@ -3420,6 +3480,9 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
                 }
                 if ui.button("Reply").clicked() {
                     action = Some(MessageAction::OpenThread(cursor, Return::Message(cursor)));
+                }
+                if look.can_quote && ui.button("Quote").clicked() {
+                    action = Some(MessageAction::Quote(cursor));
                 }
             }
         });

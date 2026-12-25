@@ -954,6 +954,7 @@ fn serve_lab(state: &Path, trusted_root: &Path, port: u16) -> io::Result<()> {
                 | crewcraft_proto::request::FEATURE_ROOM_DETAILS
                 | crewcraft_proto::request::FEATURE_ROOM_STAMPS
                 | crewcraft_proto::request::FEATURE_RENEWAL
+                | crewcraft_proto::request::FEATURE_QUOTES
                 | FEATURE_ACTIVITY,
             name: "CrewCraft Lab".into(),
         },

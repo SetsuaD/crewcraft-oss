@@ -1,0 +1,28 @@
+{
+  "id": "T342c-quote-activity",
+  "title": "Being quoted shows in Activity",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "apps/crewcraft-server/tests/t342b_quotes.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/tests/t342c_quote_activity_window.rs",
+    "crates/proto/src/activity.rs",
+    "crates/server-core/src/activity.rs",
+    "crates/server-core/src/connection.rs",
+    "docs/ACTIVITY.md",
+    "tasks/T342b-quotes-app/test.rs"
+  ],
+  "test_path": "crates/server-core/tests/t342c_quote_activity.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t342c_quote_activity",
+  "depends_on": [
+    "T342a-quotes",
+    "T342b-quotes-app"
+  ],
+  "spec": "A quote reply gives the author of the quoted message one Activity row, ActivityKind::Quote { mentioned } (kind byte 6, or 7 with a mention; never a parent), when they are still in the room and did not write the quote reply themselves. Someone who is only mentioned gets the mention row as before. An edit that adds a mention of the quoted person turns their row into a quote with a mention, not a second row. The row stays when the quoted message is deleted and goes when the quote reply is. The Mentions filter includes quotes with a mention. A client that did not agree to FEATURE_QUOTES gets a quote with a mention as a mention, and a plain quote neither as a row nor in its unread count. A restart issues the same rows with the same ids. The window says 'Quoted your message' or 'Mention and quote'.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/ACTIVITY.md"
+  ]
+}

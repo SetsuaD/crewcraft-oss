@@ -58,6 +58,8 @@ struct MessageEvent<'a> {
     actor: &'a str,
     target: u64,
     parent: Option<u64>,
+    /// The message it quotes (task T342c).
+    quoted: Option<u64>,
     text: &'a str,
     at_ms: u64,
 }
@@ -91,16 +93,24 @@ impl Activity {
         match op {
             Op::Post { slug, author, text, now_ms } | Op::PostFiles { slug, author, text, now_ms, .. } => {
                 if let Ok(room) = view.server.room(slug) {
-                    self.message(&view, MessageEvent { slug, actor: author, target: room.head(), parent: None, text, at_ms: *now_ms });
+                    let target = room.head();
+                    self.message(&view, MessageEvent { slug, actor: author, target, parent: None, quoted: None, text, at_ms: *now_ms });
+                }
+            }
+            Op::Quote { slug, author, quoted, text, now_ms, .. } => {
+                if let Ok(room) = view.server.room(slug) {
+                    let target = room.head();
+                    self.message(&view, MessageEvent { slug, actor: author, target, parent: None, quoted: Some(*quoted), text, at_ms: *now_ms });
                 }
             }
             Op::Reply { slug, author, parent, text, now_ms } => {
                 if let Ok(room) = view.server.room(slug) {
-                    self.message(&view, MessageEvent { slug, actor: author, target: room.head(), parent: Some(*parent), text, at_ms: *now_ms });
+                    let target = room.head();
+                    self.message(&view, MessageEvent { slug, actor: author, target, parent: Some(*parent), quoted: None, text, at_ms: *now_ms });
                 }
             }
             Op::Edit { slug, actor, target, text, now_ms } => {
-                self.edited_mentions(&view, MessageEvent { slug, actor, target: *target, parent: None, text, at_ms: *now_ms });
+                self.edited_mentions(&view, MessageEvent { slug, actor, target: *target, parent: None, quoted: None, text, at_ms: *now_ms });
             }
             Op::React { .. } => self.reaction(&view, op, was_reacting),
             Op::RemoveMember { slug, user, .. } | Op::Member { slug, person: user, change: MemberChange::Remove, .. } => {
@@ -126,7 +136,7 @@ impl Activity {
     }
 
     fn message(&mut self, view: &ActivityView<'_>, event: MessageEvent<'_>) {
-        let MessageEvent { slug, actor, target, parent, text, at_ms } = event;
+        let MessageEvent { slug, actor, target, parent, quoted, text, at_ms } = event;
         let Ok(room) = view.server.room(slug) else { return };
         if room.is_read_only() || actor.is_empty() || actor.len() > MAX_AUTHOR {
             return;
@@ -141,25 +151,18 @@ impl Activity {
                 }
             }
         }
-        if let Some(author) = parent.and_then(|parent| view.messages.get(slug)?.get(&parent)).map(|message| &message.author)
+        if let Some(author) = parent.or(quoted).and_then(|answered| view.messages.get(slug)?.get(&answered)).map(|message| &message.author)
             && author != actor
             && room.role(author).is_some()
         {
             recipients.entry(author.clone()).or_default().1 = true;
         }
-        for (user, (mentioned, replied)) in recipients {
-            self.push(
-                &user,
-                Reference {
-                    id: 0,
-                    room: slug.to_owned(),
-                    actor: actor.to_owned(),
-                    at_ms,
-                    target,
-                    parent,
-                    kind: ActivityKind::Message { mentioned, replied },
-                },
-            );
+        for (user, (mentioned, answered)) in recipients {
+            let kind = match quoted {
+                Some(_) if answered => ActivityKind::Quote { mentioned },
+                _ => ActivityKind::Message { mentioned, replied: answered },
+            };
+            self.push(&user, Reference { id: 0, room: slug.to_owned(), actor: actor.to_owned(), at_ms, target, parent, kind });
         }
     }
 
@@ -178,25 +181,16 @@ impl Activity {
         let members: Vec<_> = room.members().into_iter().map(|(member, _)| member).collect();
         for user in resolve_tokens(tokens, &members).into_iter().filter(|member| member != actor) {
             let old = self.people.get_mut(&user).and_then(|person| {
-                let index = person
-                    .items
-                    .iter()
-                    .position(|item| item.room == slug && item.target == target && matches!(item.kind, ActivityKind::Message { .. }))?;
+                let index = person.items.iter().position(|item| {
+                    item.room == slug && item.target == target && matches!(item.kind, ActivityKind::Message { .. } | ActivityKind::Quote { .. })
+                })?;
                 person.items.remove(index)
             });
-            let replied = old.as_ref().is_some_and(|item| matches!(item.kind, ActivityKind::Message { replied: true, .. }));
-            self.push(
-                &user,
-                Reference {
-                    id: 0,
-                    room: slug.to_owned(),
-                    actor: actor.to_owned(),
-                    at_ms,
-                    target,
-                    parent,
-                    kind: ActivityKind::Message { mentioned: true, replied },
-                },
-            );
+            let kind = match old.map(|item| item.kind) {
+                Some(ActivityKind::Quote { .. }) => ActivityKind::Quote { mentioned: true },
+                old => ActivityKind::Message { mentioned: true, replied: matches!(old, Some(ActivityKind::Message { replied: true, .. })) },
+            };
+            self.push(&user, Reference { id: 0, room: slug.to_owned(), actor: actor.to_owned(), at_ms, target, parent, kind });
         }
     }
 
@@ -276,26 +270,40 @@ impl Activity {
         }
     }
 
-    pub(crate) fn snapshot(&self, user: &str, filter: ActivityFilter, view: ActivityView<'_>, saved: impl Fn(&str, u64) -> bool) -> ActivitySnapshot {
+    /// With `quotes`, the client reads quote rows; without, a quote with a mention is a mention and a plain one is left
+    /// out (task T342c).
+    pub(crate) fn snapshot(
+        &self,
+        user: &str,
+        filter: ActivityFilter,
+        quotes: bool,
+        view: ActivityView<'_>,
+        saved: impl Fn(&str, u64) -> bool,
+    ) -> ActivitySnapshot {
         let Some(person) = self.people.get(user) else { return ActivitySnapshot::default() };
         let mut unread = 0;
         let mut matching = 0;
         let mut items = Vec::new();
         for item in person.items.iter().rev().filter(|item| item.eligible(user, &view)) {
+            let kind = match item.kind {
+                ActivityKind::Quote { mentioned: false } if !quotes => continue,
+                ActivityKind::Quote { mentioned: true } if !quotes => ActivityKind::Message { mentioned: true, replied: false },
+                kind => kind,
+            };
             if item.id > person.seen {
                 unread += 1;
             }
             let matches = match filter {
                 ActivityFilter::All => true,
                 ActivityFilter::Unread => item.id > person.seen,
-                ActivityFilter::Mentions => matches!(item.kind, ActivityKind::Message { mentioned: true, .. }),
+                ActivityFilter::Mentions => matches!(kind, ActivityKind::Message { mentioned: true, .. } | ActivityKind::Quote { mentioned: true }),
                 ActivityFilter::Saved => !matches!(item.kind, ActivityKind::MissedCall) && saved(&item.room, item.target),
                 ActivityFilter::Badge => false,
             };
             if matches {
                 matching += 1;
                 if items.len() < MAX_ACTIVITY_ITEMS {
-                    items.push(item.render(&view));
+                    items.push(ActivityItem { kind, ..item.render(&view) });
                 }
             }
         }
@@ -316,7 +324,7 @@ impl Reference {
                     && !call.joined.contains(user)
                     && room.joined_at(user).is_some_and(|joined| joined < call.start_cursor)
             }),
-            ActivityKind::Message { .. } | ActivityKind::Reaction { .. } => {
+            ActivityKind::Message { .. } | ActivityKind::Quote { .. } | ActivityKind::Reaction { .. } => {
                 let Some(message) = view.messages.get(&self.room).and_then(|messages| messages.get(&self.target)) else { return false };
                 match self.kind {
                     ActivityKind::Reaction { reaction } => {
@@ -357,7 +365,7 @@ pub(crate) fn was_reacting(server: &Server, op: &Op) -> bool {
 
 pub(crate) fn message_source(op: &Op) -> Option<&str> {
     match op {
-        Op::Post { text, .. } | Op::PostFiles { text, .. } | Op::Reply { text, .. } | Op::Edit { text, .. } => Some(text),
+        Op::Post { text, .. } | Op::PostFiles { text, .. } | Op::Reply { text, .. } | Op::Quote { text, .. } | Op::Edit { text, .. } => Some(text),
         _ => None,
     }
 }
@@ -367,6 +375,7 @@ pub(crate) fn observed_op(op: &Op) -> Option<Op> {
         Op::Post { .. }
         | Op::PostFiles { .. }
         | Op::Reply { .. }
+        | Op::Quote { .. }
         | Op::Edit { .. }
         | Op::React { .. }
         | Op::RemoveMember { .. }
@@ -388,9 +397,15 @@ fn clip(text: &str, limit: usize) -> String {
 
 impl DurableServer {
     pub fn activity(&self, user: &str, filter: ActivityFilter) -> ActivitySnapshot {
+        self.activity_for(user, filter, true)
+    }
+
+    /// As `activity`, for a client that reads quote rows only if `quotes` (task T342c).
+    pub(crate) fn activity_for(&self, user: &str, filter: ActivityFilter, quotes: bool) -> ActivitySnapshot {
         self.activity.snapshot(
             user,
             filter,
+            quotes,
             ActivityView { server: &self.server, messages: &self.previews, parents: &self.parents, calls: &self.calls, guests: &self.guests },
             |room, target| self.has_saved(user, room, target),
         )

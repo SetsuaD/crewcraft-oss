@@ -32,6 +32,7 @@ impl Window {
         self.message_files.remove(room);
         self.threads.remove(room);
         self.reactions.remove(room);
+        self.quotes.forget(room);
         self.pins.remove(room);
         self.gaps.remove(room);
         self.unloaded.remove(room);

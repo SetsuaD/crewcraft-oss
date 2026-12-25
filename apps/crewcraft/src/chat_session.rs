@@ -363,6 +363,11 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.features() & FEATURE_THREADS != 0
     }
 
+    /// Whether the server agreed to quote replies (`request::FEATURE_QUOTES`, task T342b).
+    pub fn quotes(&self) -> bool {
+        self.features() & crewcraft_proto::request::FEATURE_QUOTES != 0
+    }
+
     /// Whether the server agreed to calls (`request::FEATURE_CALLS`, task T360a2).
     pub fn calls(&self) -> bool {
         self.features() & FEATURE_CALLS != 0
@@ -422,7 +427,10 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         let wrong_filter = match filter {
             ActivityFilter::Badge => !snapshot.items.is_empty() || snapshot.more,
             ActivityFilter::Unread => snapshot.items.iter().any(|item| item.id <= snapshot.seen),
-            ActivityFilter::Mentions => snapshot.items.iter().any(|item| !matches!(item.kind, ActivityKind::Message { mentioned: true, .. })),
+            ActivityFilter::Mentions => {
+                let mentions = |kind| matches!(kind, ActivityKind::Message { mentioned: true, .. } | ActivityKind::Quote { mentioned: true });
+                snapshot.items.iter().any(|item| !mentions(item.kind))
+            }
             ActivityFilter::Saved => snapshot.items.iter().any(|item| matches!(item.kind, ActivityKind::MissedCall)),
             ActivityFilter::All => false,
         };
@@ -980,6 +988,15 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             return Err(ChatError::Unsupported);
         }
         self.request(Request::Reply { room: room.to_owned(), parent, text: text.to_owned() }, now_ms, 0, deadline)
+    }
+
+    /// Post `text` with `files`, quoting the message at `quoted` (task T342b); returns the new message's cursor.
+    /// `Unsupported` without the feature.
+    pub fn quote(&mut self, room: &str, quoted: u64, text: &str, files: Vec<[u8; 16]>, now_ms: u64, deadline: Instant) -> Result<u64, ChatError> {
+        if !self.quotes() {
+            return Err(ChatError::Unsupported);
+        }
+        self.request(Request::Quote { room: room.to_owned(), quoted, text: text.to_owned(), files }, now_ms, 0, deadline)
     }
 
     /// The bytes the signed-in person's files take and their quota (task T332b). `Unsupported` without files.

@@ -30,6 +30,9 @@
 //!   post and the key it was made for, in one record
 //! - tag 48 `NoticeRoom` (T621): `str service | str person | str name`, `person`'s own room `name` for the notices of the
 //!   service account `service`, made with this record
+//! - tag 49 `Quote` (T342a): `str slug | str author | u64 quoted | str text | u64 now_ms | u8 count | count × 16 file`, a
+//!   post, with its files, that quotes the message at `quoted`; the quoted words are not kept here, they are read from
+//!   that message
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -286,6 +289,15 @@ pub enum Op {
         text: String,
         now_ms: u64,
     },
+    /// A post that quotes the message at `quoted` (task T342a).
+    Quote {
+        slug: String,
+        author: String,
+        quoted: u64,
+        text: String,
+        now_ms: u64,
+        files: Vec<[u8; 16]>,
+    },
     /// The archive room `slug` was a one-to-one conversation in its source (task T352).
     ArchiveDirect {
         slug: String,
@@ -501,6 +513,16 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             out.extend_from_slice(&parent.to_be_bytes());
             encode_str(&mut out, text)?;
             out.extend_from_slice(&now_ms.to_be_bytes());
+        }
+        Op::Quote { slug, author, quoted, text, now_ms, files } => {
+            out.push(QUOTE);
+            encode_str(&mut out, slug)?;
+            encode_str(&mut out, author)?;
+            out.extend_from_slice(&quoted.to_be_bytes());
+            encode_str(&mut out, text)?;
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            out.push(u8::try_from(files.len()).map_err(|_| CodecError::FieldLength)?);
+            files.iter().for_each(|file| out.extend_from_slice(file));
         }
         Op::CreateGroup { owner, name, people, now_ms } => {
             out.push(CREATE_GROUP);
@@ -750,6 +772,19 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
                 return Err(CodecError::TrailingBytes);
             }
             Ok(Op::Reply { slug, author, parent, text, now_ms })
+        }
+        QUOTE => {
+            let slug = decode_str(bytes, &mut pos)?;
+            let author = decode_str(bytes, &mut pos)?;
+            let quoted = decode_u64(bytes, &mut pos)?;
+            let text = decode_str(bytes, &mut pos)?;
+            let now_ms = decode_u64(bytes, &mut pos)?;
+            let [count] = decode_array::<1>(bytes, &mut pos)?;
+            let files = (0..count).map(|_| decode_array::<16>(bytes, &mut pos)).collect::<Result<_, _>>()?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Quote { slug, author, quoted, text, now_ms, files })
         }
         REACT => {
             let slug = decode_str(bytes, &mut pos)?;
@@ -1026,6 +1061,8 @@ const DESCRIBE: u8 = 46;
 const SERVICE_POST: u8 = 47;
 /// The tag of `Op::NoticeRoom` (task T621).
 const NOTICE_ROOM: u8 = 48;
+/// The tag of `Op::Quote` (task T342a).
+const QUOTE: u8 = 49;
 
 fn encode_guest(out: &mut Vec<u8>, record: &crate::guests::GuestOp) -> Result<(), CodecError> {
     use crate::guests::GuestOp;
@@ -1450,7 +1487,15 @@ mod new_room_tests {
         let service_post =
             Op::ServicePost { slug: "invoices".into(), author: "service:billing".into(), key: "inv-1".into(), text: "Invoice 1".into(), now_ms: 9 };
         let notice_room = Op::NoticeRoom { service: "service:billing".into(), person: "ana@example.org".into(), name: "Notices".into() };
-        for op in [group, direct, service_post, notice_room] {
+        let quote = Op::Quote {
+            slug: "plans".into(),
+            author: "bo@example.org".into(),
+            quoted: 3,
+            text: "yes".into(),
+            now_ms: 7,
+            files: vec![[1; 16], [2; 16]],
+        };
+        for op in [group, direct, service_post, notice_room, quote] {
             let mut bytes = encode_op(&op)?;
             assert_eq!(decode_op(&bytes)?, op);
             assert!((0..bytes.len()).all(|end| decode_op(&bytes[..end]).is_err()));

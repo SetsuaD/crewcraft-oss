@@ -20,6 +20,7 @@ pub mod message;
 pub mod new_room;
 pub mod push;
 pub mod renewal;
+pub mod quote;
 pub mod request;
 pub mod room_details;
 pub mod room_settings;

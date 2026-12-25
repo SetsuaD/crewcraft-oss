@@ -260,6 +260,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::DescribeRoom { .. }
         | Request::ServicePost { .. }
         | Request::ServiceNotify { .. }
+        | Request::Quote { .. }
         | Request::Reply { .. } => {
             return Ok(refusal(E_NO_STORAGE));
         }
