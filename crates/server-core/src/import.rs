@@ -10,12 +10,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
-use crate::durable::{DurableError, DurableServer, index_event};
+use crate::durable::{CurrentMessage, DurableError, DurableServer, index_event};
 use crate::import_media::{ImportedFile, merge_files};
 use crate::op::Op;
 use crate::room::Role;
-use crate::room_service::MAX_TEXT_CHARS;
-use crate::server::Server;
+use crate::room_service::{MAX_TEXT_CHARS, ServiceError};
+use crate::server::{Server, ServerError};
 
 /// The owner of every archive room. Not an email address, so no account can ever be it.
 pub const ARCHIVE_OWNER: &str = "archive";
@@ -205,9 +205,25 @@ pub(crate) enum Replayed {
     NotImport(Op),
 }
 
+/// Every live message, by room and cursor, however old.
+pub(crate) type CurrentMessages = HashMap<String, BTreeMap<u64, CurrentMessage>>;
+
+/// Who wrote the live message at `cursor` in `slug`. A room's log keeps only its newest events, so an import that comes
+/// back for an old message finds it here (task T350f).
+fn author_of(messages: &CurrentMessages, slug: &str, cursor: u64) -> Result<String, ServerError> {
+    let message = messages.get(slug).and_then(|room| room.get(&cursor));
+    message.map(|message| message.author.clone()).ok_or(ServerError::Service(ServiceError::NoSuchMessage))
+}
+
 /// Apply an import record at start-up, as `DurableServer::import` did when it wrote it. `Err` means the journal does
 /// not match what it rebuilds (corrupt).
-pub(crate) fn replay(server: &mut Server, imports: &mut Imports, parents: &mut HashMap<(String, u64), u64>, op: Op) -> Result<Replayed, ()> {
+pub(crate) fn replay(
+    server: &mut Server,
+    imports: &mut Imports,
+    parents: &mut HashMap<(String, u64), u64>,
+    messages: &CurrentMessages,
+    op: Op,
+) -> Result<Replayed, ()> {
     match op {
         Op::ImportRoom { key, name } => {
             let slug = server.create_archive_room(&name).map_err(|_| ())?;
@@ -230,12 +246,14 @@ pub(crate) fn replay(server: &mut Server, imports: &mut Imports, parents: &mut H
         }
         Op::ImportEdit { slug, key, text, .. } => {
             let imported = imports.messages.get_mut(&key).filter(|m| m.slug == slug).ok_or(())?;
-            let cursor = server.import_edit(&slug, imported.cursor, &text).map_err(|_| ())?;
+            let author = author_of(messages, &slug, imported.cursor).map_err(|_| ())?;
+            let cursor = server.import_edit(&slug, imported.cursor, &author, &text).map_err(|_| ())?;
             imported.text = text;
             Ok(Replayed::Done { slug, cursor })
         }
         Op::ImportDelete { slug, key } => {
             let imported = imports.messages.get_mut(&key).filter(|m| m.slug == slug).ok_or(())?;
+            author_of(messages, &slug, imported.cursor).map_err(|_| ())?;
             let cursor = server.import_delete(&slug, imported.cursor).map_err(|_| ())?;
             imported.deleted = true;
             imported.text.clear();
@@ -556,12 +574,13 @@ impl DurableServer {
 
     fn update_imported(&mut self, external: &str, existing: &Imported, message: &BundleMessage, text: &str) -> Result<(), DurableError> {
         let (slug, deleted) = (existing.slug.clone(), message.deleted);
+        let author = author_of(&self.previews, &slug, existing.cursor).map_err(DurableError::Server)?;
         let cursor = if deleted {
             let cursor = self.server.import_delete(&slug, existing.cursor).map_err(DurableError::Server)?;
             self.record(&Op::ImportDelete { slug: slug.clone(), key: external.to_owned() })?;
             cursor
         } else {
-            let cursor = self.server.import_edit(&slug, existing.cursor, text).map_err(DurableError::Server)?;
+            let cursor = self.server.import_edit(&slug, existing.cursor, &author, text).map_err(DurableError::Server)?;
             self.record(&Op::ImportEdit {
                 slug: slug.clone(),
                 key: external.to_owned(),

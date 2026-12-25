@@ -214,27 +214,26 @@ impl RoomService {
         Ok(self.append_post(author, &trimmed))
     }
 
-    /// Replace an imported message's text with what the source now says (task T350a), as its author. Only in an
-    /// archive room; the target must be a live `Posted` event (`NoSuchMessage`).
-    pub fn import_edit(&mut self, target: u64, text: &str) -> Result<u64, ServiceError> {
+    /// Replace the text of the imported message at `target`, by `author`, with what the source now says (task T350a).
+    /// Only in an archive room. The caller found the live message among the room's current ones, which reach further
+    /// back than the log does (task T350f).
+    pub(crate) fn import_edit(&mut self, target: u64, author: &str, text: &str) -> Result<u64, ServiceError> {
         if !self.read_only {
             return Err(ServiceError::NotAllowed);
         }
-        let event = self.find_posted(target).ok_or(ServiceError::NoSuchMessage)?;
         let trimmed = Self::check_text(text)?;
         let html = render(&trimmed);
-        let mentions: Vec<String> = mentions(&trimmed).into_iter().filter(|m| self.room.role(m).is_some()).filter(|m| *m != event.actor).collect();
-        let new_event = Event { cursor: self.log.head() + 1, actor: event.actor, kind: EventKind::Edited { target }, html, mentions };
+        let mentions: Vec<String> = mentions(&trimmed).into_iter().filter(|m| self.room.role(m).is_some()).filter(|m| m != author).collect();
+        let new_event = Event { cursor: self.log.head() + 1, actor: author.to_owned(), kind: EventKind::Edited { target }, html, mentions };
         Ok(self.log.append(new_event))
     }
 
     /// Redact an imported message the source has since deleted (task T350a), by `actor`. Only in an archive room; the
-    /// target must be a live `Posted` event (`NoSuchMessage`).
-    pub fn import_delete(&mut self, actor: &str, target: u64) -> Result<u64, ServiceError> {
+    /// caller found the live message, as for `import_edit`.
+    pub(crate) fn import_delete(&mut self, actor: &str, target: u64) -> Result<u64, ServiceError> {
         if !self.read_only {
             return Err(ServiceError::NotAllowed);
         }
-        self.find_posted(target).ok_or(ServiceError::NoSuchMessage)?;
         Ok(self.redact(actor, target))
     }
 

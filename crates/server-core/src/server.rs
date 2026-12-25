@@ -164,13 +164,13 @@ impl Server {
     }
 
     /// `RoomService::import_edit` in the room (task T350a).
-    pub fn import_edit(&mut self, slug: &str, target: u64, text: &str) -> Result<u64, ServerError> {
+    pub(crate) fn import_edit(&mut self, slug: &str, target: u64, author: &str, text: &str) -> Result<u64, ServerError> {
         let service = self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?;
-        service.import_edit(target, text).map_err(ServerError::Service)
+        service.import_edit(target, author, text).map_err(ServerError::Service)
     }
 
     /// `RoomService::import_delete` in the room, by `ARCHIVE_OWNER` (task T350a).
-    pub fn import_delete(&mut self, slug: &str, target: u64) -> Result<u64, ServerError> {
+    pub(crate) fn import_delete(&mut self, slug: &str, target: u64) -> Result<u64, ServerError> {
         let service = self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?;
         service.import_delete(crate::import::ARCHIVE_OWNER, target).map_err(ServerError::Service)
     }
