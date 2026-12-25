@@ -17,6 +17,7 @@ use crate::timeline::Apply;
 
 /// The Activity selection shared with the I/O-free UI command model (T347).
 pub use crewcraft_proto::activity::ActivityFilter;
+pub use crewcraft_proto::members::{Changes, MemberChange, MemberRole, Members};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientEvent {

@@ -81,6 +81,17 @@ pub enum Command {
     CreateRoom { name: String, people: Vec<String> },
     /// Open the direct message with `person`, or, when it is empty, the person's own notes (task T318).
     OpenDirect { person: String },
+    /// Say who is in `room`, and again whenever that changes, until another room or `None` is named: the Members pane
+    /// shows that room, or is closed (task T319b).
+    ShowMembers { room: Option<String> },
+    /// Make one `change` to `person` in `room`, who had the role `seen` when the person chose it (task T319b). One's
+    /// own address with `Remove` leaves the room.
+    ChangeMember {
+        room: String,
+        person: String,
+        change: crewcraft_client_core::client::MemberChange,
+        seen: crewcraft_client_core::client::MemberRole,
+    },
     /// Show the calendar's work week `weeks` after this one (negative: before it), and keep it current after each
     /// change (task T370b).
     ListMeetings { weeks: i64 },

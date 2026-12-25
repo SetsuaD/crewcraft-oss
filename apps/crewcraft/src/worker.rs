@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 use crewcraft_client_core::guest::GuestReply;
 use crewcraft_client_core::room_view::{GapNotice, GuestLobbyState, PinnedMessage, ReadState, Shown, Unloaded};
 use crewcraft_proto::activity::{ActivityFilter, ActivitySnapshot};
+use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::new_room::FoundPeople;
 use crewcraft_ui_model::Command;
 use crewcraft_ui_model::guest::{GuestCommand, GuestMeetingChange, GuestUpdate};
@@ -225,6 +226,31 @@ pub enum Event {
     /// T319a).
     RoomGone {
         room: String,
+    },
+    /// Whether the server says and changes who is in a room, before every `SignedIn` (task T319b).
+    MembersOffered(bool),
+    /// Who is in `room`, whose Members pane is open: after `ShowMembers`, and whenever it changed (task T319b).
+    Members {
+        room: String,
+        members: Members,
+    },
+    /// Who is in `room` could not be read, and why (task T319b).
+    MembersFailed {
+        room: String,
+        reason: String,
+    },
+    /// The change the person asked for was made (task T319b). After their own leaving, `RoomGone` follows.
+    MemberChanged {
+        room: String,
+        person: String,
+        change: MemberChange,
+    },
+    /// The change was not made, or the app cannot tell; `reason` says which and why (task T319b).
+    MemberNotChanged {
+        room: String,
+        person: String,
+        change: MemberChange,
+        reason: String,
     },
     /// Whether the server opens direct messages, and what to show for each of the person's instead of its name: by room,
     /// the other person's address. Before every `SignedIn`, and whenever it changes (task T318).
@@ -521,12 +547,37 @@ impl Problem {
 
 /// No such room, or the person is not in it.
 const E_NO_SUCH_ROOM: u16 = 1;
+const E_RATE_LIMITED: u16 = 2;
+const E_NOT_ALLOWED: u16 = 3;
 /// A stale meeting version (docs/MEETINGS.md "Wire": `E_CONFLICT`).
 const E_CONFLICT: u16 = 13;
 /// Why a room was not made (task T317).
 const E_NO_SUCH_PERSON: u16 = 20;
 const E_BAD_NAME: u16 = 21;
 const E_TOO_MANY_ROOMS: u16 = 22;
+const E_FIXED_ROOM: u16 = 23;
+const E_LAST_OWNER: u16 = 24;
+const E_ROOM_FULL: u16 = 25;
+
+/// Why the server did not make `change` to `person`, or did not say who is in a room, in the person's words (task
+/// T319b).
+fn member_refusal(code: u16, person: &str, change: MemberChange) -> String {
+    match code {
+        E_NO_SUCH_ROOM => "You are no longer in this room.".to_owned(),
+        E_RATE_LIMITED => "Too many changes at once. Try again in a moment.".to_owned(),
+        E_NOT_ALLOWED => "You cannot make that change in this room.".to_owned(),
+        E_CONFLICT => format!("{person} has another role now. Look at the list and try again."),
+        E_NO_SUCH_PERSON if change == MemberChange::Add => format!("{person} cannot be added: they cannot use this server."),
+        E_NO_SUCH_PERSON if change == MemberChange::MakeOwner => {
+            format!("{person} cannot be made an owner: they are no longer in this room, or cannot use this server.")
+        }
+        E_NO_SUCH_PERSON => format!("{person} is no longer in this room."),
+        E_FIXED_ROOM => "Who is in this conversation cannot be changed.".to_owned(),
+        E_LAST_OWNER => "A room needs an owner. Make someone else an owner first.".to_owned(),
+        E_ROOM_FULL => "This room is full.".to_owned(),
+        _ => "The server did not make the change.".to_owned(),
+    }
+}
 
 /// What to tell the person when the server refuses a meeting change with `code` (docs/MEETINGS.md "Wire").
 fn meeting_refusal(code: u16) -> &'static str {
@@ -697,6 +748,7 @@ impl Worker {
             synced: BTreeSet::new(),
             left: BTreeSet::new(),
             listed: BTreeSet::new(),
+            members_open: None,
             shown: BTreeMap::new(),
             seen: BTreeMap::new(),
             unread: BTreeMap::new(),
@@ -810,6 +862,8 @@ struct Run {
     left: BTreeSet<String>,
     /// Every room the server last listed, also those past `MAX_FOLLOWED` (task T319a).
     listed: BTreeSet<String>,
+    /// The room whose Members pane is open, and who was last said to be in it (task T319b).
+    members_open: Option<(String, Option<Members>)>,
     /// The open room's last snapshot sent, per room.
     shown: BTreeMap<String, Vec<Shown>>,
     /// The highest message cursor shown while each room was open.
@@ -969,6 +1023,8 @@ impl Run {
                 Some(Input::Command(Command::FindPeople { query })) => self.find_people(query),
                 Some(Input::Command(Command::CreateRoom { name, people })) => self.create_room(&name, &people),
                 Some(Input::Command(Command::OpenDirect { person })) => self.open_direct(&person),
+                Some(Input::Command(Command::ShowMembers { room })) => self.show_members(room),
+                Some(Input::Command(Command::ChangeMember { room, person, change, seen })) => self.change_member(room, person, change, seen),
                 Some(Input::Command(Command::ListMeetings { weeks })) => {
                     self.calendar_weeks = Some(weeks);
                     self.refresh_meetings();
@@ -989,6 +1045,7 @@ impl Run {
                 Some(Input::Command(Command::GuestLobby(action))) => self.guest_action(action),
                 Some(Input::SignOut) => {
                     self.retry = None;
+                    self.members_open = None;
                     let was_signed_in = self.session.is_some();
                     self.end_session();
                     self.end_remote_session();
@@ -1131,6 +1188,7 @@ impl Run {
         };
         let guests_offered = session.guest_meetings_offered();
         let creates_rooms = session.creates_rooms();
+        let manages_members = session.manages_members();
         self.polls = 0;
         self.session = Some(session);
         let same_person = self.me == email;
@@ -1138,6 +1196,7 @@ impl Run {
             self.left.clear();
             self.synced.clear();
             self.followed.clear();
+            self.members_open = None;
         }
         self.me = email.to_owned();
         // The rooms this person's app had synced before the connection was lost that the whole list no longer has: they
@@ -1157,11 +1216,14 @@ impl Run {
         }
         let rooms = self.followed.iter().cloned().collect();
         self.emit(Event::CreateRoomsOffered(creates_rooms));
+        self.emit(Event::MembersOffered(manages_members));
         self.publish_directs();
         self.emit(Event::SignedIn { email: self.me.clone(), rooms });
         for room in gone {
             self.drop_room(&room);
         }
+        // An open Members pane shows what is so now: people may have changed while the connection was away.
+        self.list_members(true);
         if guests_offered {
             self.emit(Event::GuestLobby(GuestUpdate::Available(true)));
         }
@@ -1175,6 +1237,8 @@ impl Run {
         self.emit(Event::Failed(problem));
         let resumable = self.ticket.is_some() && problem.retryable();
         if was_signed_in && !resumable {
+            // The window starts again from the sign-in: no pane is open.
+            self.members_open = None;
             self.emit(Event::Disconnected);
         }
         self.retry = problem.retryable().then(|| Retry { at: Instant::now() + self.config.first_retry, wait: self.config.first_retry });
@@ -1218,6 +1282,7 @@ impl Run {
                             self.ticket = None;
                             self.keeper.clear();
                             self.shared.set_socket(None);
+                            self.members_open = None;
                             self.emit(Event::SessionEnded);
                             self.emit(Event::Connected);
                             return;
@@ -1271,6 +1336,9 @@ impl Run {
         self.left.insert(room.to_owned());
         if self.open.as_deref() == Some(room) {
             self.open = None;
+        }
+        if self.members_open.as_ref().is_some_and(|(open, _)| open == room) {
+            self.members_open = None;
         }
         self.shown.remove(room);
         self.seen.remove(room);
@@ -1714,6 +1782,72 @@ impl Run {
             },
         };
         self.emit(Event::RoomNotMade { reason });
+    }
+
+    /// The Members pane shows `room` from now on, or is closed (task T319b).
+    fn show_members(&mut self, room: Option<String>) {
+        self.members_open = room.map(|room| (room, None));
+        self.list_members(true);
+    }
+
+    /// Read who is in the room whose Members pane is open, and say so when it is news; with `asked`, say also why it
+    /// could not be read (task T319b). A room the person turns out not to be in any more is dropped.
+    fn list_members(&mut self, asked: bool) {
+        let Some((room, sent)) = self.members_open.clone() else { return };
+        let reason = match self.session.as_mut() {
+            None => "The app is not connected to the server right now. Try again once it is.".to_owned(),
+            Some(session) if !session.manages_members() => "This server does not say who is in a room.".to_owned(),
+            Some(session) => match session.list_members(&room) {
+                Ok(members) => {
+                    if sent.as_ref() != Some(&members) {
+                        self.members_open = Some((room.clone(), Some(members.clone())));
+                        self.emit(Event::Members { room, members });
+                    }
+                    return;
+                }
+                Err(LabError::Chat(ChatError::Rejected(E_NO_SUCH_ROOM))) if self.synced.contains(&room) => return self.drop_room(&room),
+                Err(LabError::Chat(ChatError::Rejected(code))) => member_refusal(code, "", MemberChange::Remove),
+                Err(error) => {
+                    let problem = self.request_failed(error);
+                    if problem.ends_session() { "The connection to the server was lost.".to_owned() } else { problem.to_string() }
+                }
+            },
+        };
+        if asked {
+            self.emit(Event::MembersFailed { room, reason });
+        }
+    }
+
+    /// Make one change to who is in `room` (task T319b). The window always gets an answer; a change that may or may
+    /// not have been made is never sent again.
+    fn change_member(&mut self, room: String, person: String, change: MemberChange, seen: MemberRole) {
+        let reason = match self.session.as_mut() {
+            None => "The app is not connected to the server right now, so nothing was changed. Try again once it is.".to_owned(),
+            Some(session) if !session.manages_members() => "This server does not let the app change who is in a room.".to_owned(),
+            Some(session) => match session.change_member(&room, &person, change, seen) {
+                Ok(_) => {
+                    let left = change == MemberChange::Remove && person == self.me;
+                    self.emit(Event::MemberChanged { room: room.clone(), person, change });
+                    return if left { self.drop_room(&room) } else { self.list_members(false) };
+                }
+                Err(LabError::Chat(ChatError::Rejected(E_NO_SUCH_ROOM))) if self.synced.contains(&room) => {
+                    self.emit(Event::MemberNotChanged { room: room.clone(), person, change, reason: member_refusal(E_NO_SUCH_ROOM, "", change) });
+                    return self.drop_room(&room);
+                }
+                Err(LabError::Chat(ChatError::Rejected(code))) => member_refusal(code, &person, change),
+                Err(error) => {
+                    let problem = self.request_failed(error);
+                    if problem.ends_session() {
+                        "The connection was lost before the server answered. The change may have been made.".to_owned()
+                    } else {
+                        problem.to_string()
+                    }
+                }
+            },
+        };
+        self.emit(Event::MemberNotChanged { room, person, change, reason });
+        // What the person acted on may be old.
+        self.list_members(false);
     }
 
     /// Say which rooms are direct messages, and with whom, as the last room list had it, if that changed (task T318).
@@ -2260,6 +2394,8 @@ impl Run {
         if self.polls >= LIST_EVERY {
             self.polls = 0;
             self.follow_new_rooms();
+            // Not every change to who is in a room writes a line there (the operator's tool, a continued archive).
+            self.list_members(false);
         }
         if self.followed.is_empty() && self.open_guest_lobby.is_none() {
             if let Some(session) = self.session.as_mut()
@@ -2393,6 +2529,10 @@ impl Run {
             if changed {
                 self.calls_sent.insert(room.to_owned(), calls.clone());
                 self.emit(Event::Calls { room: room.to_owned(), open: calls.0, lines: calls.1 });
+                // A new line may say that someone was added, removed or given a role.
+                if self.members_open.as_ref().is_some_and(|(open, _)| open == room) {
+                    self.list_members(false);
+                }
             }
         }
         // The lines that link back to the archives the room continues, when they change (task T352).
