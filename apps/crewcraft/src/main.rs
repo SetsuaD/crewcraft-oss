@@ -2,8 +2,9 @@
 //! reads or sets whether it starts when its person signs in to the computer (T355); `--version` and the loopback
 //! `lab chat` terminal client stay for development. On iOS the same window opens through `crewcraft::ios`
 //! (task T421). `service enroll` enrolls this host as a device of a service account (task T620d), `service check`
-//! asks the server whether it still admits it (task T620e), `service post` posts a message as it (task T620f), and
-//! `service notify` posts one in a person's own room (task T621).
+//! asks the server whether it still admits it (task T620e), `service post` posts a message as it (task T620f),
+//! `service notify` posts one in a person's own room (task T621), and `service read` and `service reply` follow a room
+//! and answer a message there (task T622b).
 
 // A release build on Windows is a GUI program: no console window opens behind it.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -104,6 +105,13 @@ fn run(args: &[OsString]) -> io::Result<()> {
             let (person, room_name, key) = (text_arg(person)?, text_arg(room_name)?, text_arg(key)?);
             service_post(|text| crewcraft::service_cli::notify_keeping(Path::new(store), person, room_name, key, text, SERVICE_ENROLL_TIMEOUT))?
         }
+        [service, read, store, room, after] if service == "service" && read == "read" => {
+            service_read(Path::new(store), text_arg(room)?, position(text_arg(after)?)?)?
+        }
+        [service, reply, store, room, message, key] if service == "service" && reply == "reply" => {
+            let (room, message, key) = (text_arg(room)?, position(text_arg(message)?)?, text_arg(key)?);
+            service_post(|text| crewcraft::service_cli::reply_keeping(Path::new(store), room, message, key, text, SERVICE_ENROLL_TIMEOUT))?
+        }
         _ => {
             eprintln!("crewcraft start-with-system [on|off]");
             eprintln!("crewcraft service enroll <invitation-file> <new-store-folder> <device-name>");
@@ -112,7 +120,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
             eprintln!("crewcraft service check <store-folder>");
             eprintln!("    Connect as the service enrolled in that folder and wait for the server's answer. It answers only while");
             eprintln!("    it admits this host; the command fails once the device is revoked or the service removed.");
-            eprintln!("    This command, service post and service notify also renew the host's certificate when it is in its last 30 days.");
+            eprintln!("    Every service command but enroll also renews the host's certificate when it is in its last 30 days.");
             eprintln!("crewcraft service post <store-folder> <room> <key>");
             eprintln!("    Post the text on standard input in a room the service is in, once for the key: 1 to 64 printable");
             eprintln!("    characters of your choosing, with no space. Running it again with the same key and text posts nothing");
@@ -120,6 +128,14 @@ fn run(args: &[OsString]) -> io::Result<()> {
             eprintln!("crewcraft service notify <store-folder> <email> <room-name> <key>");
             eprintln!("    Post the text on standard input for one person, in a room of their own with that name, once for the");
             eprintln!("    key. The server makes the room the first time. Prints what service post prints.");
+            eprintln!("crewcraft service read <store-folder> <room> <position>");
+            eprintln!("    Print the messages of a room the service may read that were posted, edited or deleted after the");
+            eprintln!("    position, 0 the first time: one JSON object a line, and a last one with \"next\", the position for the");
+            eprintln!("    next time, and \"more\", whether to ask again now. An owner lets a service read a room");
+            eprintln!("    (crewcraft-server service-read).");
+            eprintln!("crewcraft service reply <store-folder> <room> <message-number> <key>");
+            eprintln!("    Post the text on standard input in a room the service may read, as an answer to that message, once for");
+            eprintln!("    the key. Prints what service post prints.");
             eprintln!("crewcraft lab chat <loopback-address> <root.der> <root-sha256> <email> <room>");
             return Err(invalid("unknown command"));
         }
@@ -141,10 +157,12 @@ fn service_enroll(invitation: &Path, store: &Path, device_name: &str) -> io::Res
     Ok(())
 }
 
-/// `service post` (task T620f) and `service notify` (task T621), which `send` tells apart. The text comes from standard
+/// `service post` (task T620f), `service notify` (task T621) and `service reply` (task T622b), which `send` tells apart. The text comes from standard
 /// input, so it can be long and is in no command line. The line ends at its end are not part of the message. A refusal
 /// prints its code too, for a program that runs the command and must tell one from another.
-fn service_post(send: impl FnOnce(&str) -> Result<(crewcraft::service_cli::Posted, crewcraft::service_cli::Certificate), crewcraft::service_cli::ServiceError>) -> io::Result<()> {
+fn service_post(
+    send: impl FnOnce(&str) -> Result<(crewcraft::service_cli::Posted, crewcraft::service_cli::Certificate), crewcraft::service_cli::ServiceError>,
+) -> io::Result<()> {
     let text = crewcraft::service_cli::read_text(&mut io::stdin().lock()).map_err(io::Error::other)?;
     let (posted, certificate) = send(&text).map_err(|error| {
         if let crewcraft::service_cli::ServiceError::NotPosted(code) = error {
@@ -155,6 +173,26 @@ fn service_post(send: impl FnOnce(&str) -> Result<(crewcraft::service_cli::Poste
     println!("{} {}", posted.cursor, if posted.found { "found" } else { "posted" });
     certificate_note(certificate);
     Ok(())
+}
+
+/// `service read` (task T622b): what changed in the room, for a program. It prints everything or, when it fails, nothing
+/// but the refusal's code.
+fn service_read(store: &Path, room: &str, after: u64) -> io::Result<()> {
+    use crewcraft::service_cli::{ServiceError, read_keeping};
+    let (read, certificate) = read_keeping(store, room, after, SERVICE_ENROLL_TIMEOUT).map_err(|error| {
+        if let ServiceError::NotRead(code) = error {
+            print!("{}", crewcraft::service_read_json::refused(code));
+        }
+        io::Error::other(error)
+    })?;
+    print!("{}", crewcraft::service_read_json::lines(&read));
+    certificate_note(certificate);
+    Ok(())
+}
+
+/// A position in a room, or a message's number, which is one.
+fn position(text: &str) -> io::Result<u64> {
+    text.parse().map_err(|_| invalid("a position or a message number is a whole number"))
 }
 
 /// Say what became of the service's certificate (task T620h), on standard error: a script reads the command's own

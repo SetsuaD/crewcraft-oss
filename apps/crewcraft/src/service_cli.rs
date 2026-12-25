@@ -1,6 +1,7 @@
 //! A service account's commands: `crewcraft service enroll` (task T620d), `crewcraft service check` (task T620e),
-//! `crewcraft service post` (task T620f) and `crewcraft service notify` (task T621). All but `enroll` also get the
-//! device's next certificate when the one it has is in the last third of its life (task T620h, `keep_certificate`).
+//! `crewcraft service post` (task T620f), `crewcraft service notify` (task T621), and `crewcraft service read` and
+//! `crewcraft service reply` (task T622b). All but `enroll` also get the device's next certificate when the one it has is
+//! in the last third of its life (task T620h, `keep_certificate`).
 //! A service is another program's identity on a CrewCraft server; the server's owner makes it and hands over a
 //! one-time invitation (`crewcraft-server service`).
 //!
@@ -24,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crewcraft_enroll::InvitationLink;
+use crewcraft_proto::service_read::ReadPage;
 use x509_parser::prelude::{FromDer, X509Certificate};
 
 use crate::device::{DeviceError, NewDevice, StoredDevice};
@@ -48,12 +50,15 @@ const ERR_BAD_REQUEST: u16 = 1;
 /// The server's refusal codes a post can get (`crewcraft_server_core::dispatch`): no such room, or the service is not
 /// in it; too many posts in a short time; the room takes no posts; the text is empty or too long; the key was used
 /// for another text; the key is not 1 to 64 printable characters without a space. And a notice: nobody with that
-/// address has an account; a room cannot have that name; the service has no more rooms to make for that person.
+/// address has an account; a room cannot have that name; the service has no more rooms to make for that person. And a
+/// reply: no such message, or not one the service may read. And a read: the position is past the room's last change.
 const E_NO_SUCH_ROOM: u16 = 1;
 const E_RATE_LIMITED: u16 = 2;
 const E_NOT_ALLOWED: u16 = 3;
 const E_BAD_TEXT: u16 = 4;
+const E_NO_SUCH_MESSAGE: u16 = 5;
 const E_CONFLICT: u16 = 13;
+const E_PAST_END: u16 = 17;
 const E_BAD_KEY: u16 = 26;
 const E_NO_SUCH_PERSON: u16 = 20;
 const E_BAD_NAME: u16 = 21;
@@ -91,6 +96,8 @@ pub enum ServiceError {
     ReadText(io::ErrorKind),
     /// The text to post is longer than one message holds.
     TextTooLong,
+    /// The server refused to show the room, with its code.
+    NotRead(u16),
     /// The server refused the post, with its code. Nothing was posted.
     NotPosted(u16),
     /// The post's answer was lost, so it may or may not be in the room: post again with the same key and text.
@@ -150,13 +157,29 @@ impl fmt::Display for ServiceError {
             }
             Self::ReadText(kind) => write!(f, "the text to post could not be read ({kind}); nothing was sent"),
             Self::TextTooLong => f.write_str("the text is too long for one message; nothing was sent"),
+            Self::NotRead(E_NO_SUCH_ROOM) => f.write_str(
+                "there is no such room, or the service is not in it (the server's owner puts it in one with crewcraft-server service-join)",
+            ),
+            Self::NotRead(E_NOT_ALLOWED) => f.write_str(
+                "the service may not read this room: being in it is not enough. An owner of the room lets it, through the server's owner \
+                 (crewcraft-server service-read)",
+            ),
+            Self::NotRead(E_PAST_END) => f.write_str(
+                "the position is past the room's last change, so it is not from this room, or the server was restored from an older copy: \
+                 read from 0 and compare with what you have",
+            ),
+            Self::NotRead(code) => write!(f, "the server refused to show the room (code {code})"),
+            Self::NotPosted(E_NO_SUCH_MESSAGE) => {
+                f.write_str("nothing was posted: the message to reply to is deleted, or is not one the service may read")
+            }
             Self::NotPosted(E_NO_SUCH_ROOM) => f.write_str(
                 "nothing was posted: there is no such room, or the service is not in it (the server's owner puts it in one with \
                  crewcraft-server service-join)",
             ),
             Self::NotPosted(E_RATE_LIMITED) => f.write_str("nothing was posted: the service posted too much in a short time; try again in a moment"),
             Self::NotPosted(E_NOT_ALLOWED) => f.write_str(
-                "nothing was posted: the room takes no posts from this service. For a notice: the person took the service out of that room",
+                "nothing was posted: the room takes no posts from this service. For a notice: the person took the service out of that room. \
+                 For a reply: the service may not read the room",
             ),
             Self::NotPosted(E_NO_SUCH_PERSON) => {
                 f.write_str("nothing was posted: nobody with that address has an account they can use on this server")
@@ -167,7 +190,7 @@ impl fmt::Display for ServiceError {
             }
             Self::NotPosted(E_BAD_TEXT) => f.write_str("nothing was posted: the text is empty or too long for one message"),
             Self::NotPosted(E_CONFLICT) => f.write_str(
-                "nothing was posted: that key was already used for a message with another text. A key names one message; use a new key for a \
+                "nothing was posted: that key was already used for another message. A key names one message; use a new key for a \
                  new message",
             ),
             Self::NotPosted(E_BAD_KEY) => f.write_str("nothing was posted: a key is 1 to 64 printable characters, with no space"),
@@ -367,6 +390,39 @@ pub fn notify_keeping(
     timeout: Duration,
 ) -> Result<(Posted, Certificate), ServiceError> {
     posted_keeping(store_dir, connect(store_dir, timeout)?, |link| link.notify(person, room_name, key, text))
+}
+
+/// Post `text` in `room` as the service whose record is in `store_dir`, quoting the message at `quoted`, once for `key`
+/// (task T622b). The service must be allowed to read the room. Then `keep_certificate`, as `post_keeping`.
+pub fn reply_keeping(
+    store_dir: &Path,
+    room: &str,
+    quoted: u64,
+    key: &str,
+    text: &str,
+    timeout: Duration,
+) -> Result<(Posted, Certificate), ServiceError> {
+    posted_keeping(store_dir, connect(store_dir, timeout)?, |link| link.reply(room, quoted, key, text))
+}
+
+/// What a service read of a room.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoomChanges {
+    /// The position to read after next time.
+    pub next: u64,
+    pub page: ReadPage,
+}
+
+/// Read, as the service whose record is in `store_dir`, what changed in `room` after the position `after` (0: from the
+/// start of what it may read), and then `keep_certificate` (task T622b). One page: when `page.more` is set, the rest
+/// comes after `next`.
+pub fn read_keeping(store_dir: &Path, room: &str, after: u64, timeout: Duration) -> Result<(RoomChanges, Certificate), ServiceError> {
+    let mut link = connect(store_dir, timeout)?;
+    let (next, page) = link.read(room, after).map_err(|error| match error {
+        LinkError::Refused(code) => ServiceError::NotRead(code),
+        other => ServiceError::Link(other),
+    })?;
+    Ok((RoomChanges { next, page }, keep_certificate(store_dir, &mut link, unix_now())))
 }
 
 fn posted_keeping<S: Read + Write>(

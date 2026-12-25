@@ -25,6 +25,7 @@ pub mod selftest;
 pub mod server_endpoint;
 pub mod service_cli;
 pub mod service_link;
+pub mod service_read_json;
 pub mod signed_in;
 pub mod ticket_file;
 pub mod tray;
