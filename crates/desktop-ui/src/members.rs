@@ -471,6 +471,7 @@ impl Window {
         let me = self.email.clone();
         let archive = self.archived.contains(room);
         let adds = self.members.list.as_deref().is_some_and(|list| self.adds_to(list));
+        let details = &mut self.details;
         let pane = &mut self.members;
         let busy = pane.changing.is_some();
         let warn = ui.visuals().warn_fg_color;
@@ -498,6 +499,11 @@ impl Window {
                 (None, None) => {}
             }
             let Some(list) = pane.list.clone() else { return };
+            // An admin or an owner gives the room another name or topic here (T319c): a direct message, someone's
+            // notes and an archive are named for their people.
+            if details.offered && list.mine >= MemberRole::Admin && list.changes != Changes::Fixed {
+                part(ui, ("members-details", ""), |ui| details.fields_ui(ui, room, &mut commands));
+            }
             if adds {
                 ui.add_space(8.0);
                 let find_label = ui.label("Find people by email address");

@@ -51,6 +51,8 @@ pub struct Server {
     pub(crate) directs: crate::direct::Directs,
     /// By room, the people someone else took out of it who have not been put back since (task T319a, `members`).
     pub(crate) taken_out: HashMap<String, std::collections::BTreeSet<String>>,
+    /// The topic of each room that has one (task T319c, `room_details`).
+    room_topics: HashMap<String, String>,
 }
 
 impl Default for Server {
@@ -70,6 +72,7 @@ impl Server {
             rooms_made: HashMap::new(),
             directs: crate::direct::Directs::default(),
             taken_out: HashMap::new(),
+            room_topics: HashMap::new(),
         }
     }
 
@@ -209,6 +212,38 @@ impl Server {
     ) -> Result<u64, ServerError> {
         let service = self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?;
         service.change_member(actor, person, change, text).map_err(ServerError::Service)
+    }
+
+    /// Give the room `slug` the name or the topic `text` (an empty topic: none), and append `line` by `actor`, which
+    /// says so (task T319c). `NoSuchRoom` first. No other check and no rate limit: they are `room_details`'s.
+    pub(crate) fn describe_room(
+        &mut self,
+        slug: &str,
+        what: crewcraft_proto::room_details::Detail,
+        text: &str,
+        actor: &str,
+        line: &str,
+    ) -> Result<u64, ServerError> {
+        use crewcraft_proto::room_details::Detail;
+        let service = self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?;
+        let cursor = service.room_line(actor, line);
+        match what {
+            Detail::Name => {
+                self.room_names.insert(slug.to_owned(), text.to_owned());
+            }
+            Detail::Topic if text.is_empty() => {
+                self.room_topics.remove(slug);
+            }
+            Detail::Topic => {
+                self.room_topics.insert(slug.to_owned(), text.to_owned());
+            }
+        }
+        Ok(cursor)
+    }
+
+    /// The topic of the room with this slug; empty when it has none, or there is no such room (task T319c).
+    pub fn room_topic(&self, slug: &str) -> &str {
+        self.room_topics.get(slug).map_or("", String::as_str)
     }
 
     /// Take one token from `user`'s message bucket at `now_ms`; false when it is empty.

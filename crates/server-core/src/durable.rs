@@ -306,6 +306,12 @@ impl DurableServer {
                 Ok(Some(op)) => op,
                 Err(()) => return Err(DurableError::Corrupt { index }),
             };
+            // And a room's new name or topic (task T319c).
+            let op = match crate::room_details::replay(&mut server, op) {
+                Ok(None) => continue,
+                Ok(Some(op)) => op,
+                Err(()) => return Err(DurableError::Corrupt { index }),
+            };
             // And a meeting record (task T370a).
             let op = match crate::meetings::replay(&mut server, &mut meetings, op) {
                 Ok(crate::meetings::Replayed::Done) => continue,
@@ -1013,6 +1019,8 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         Op::Direct { .. } => Ok(0),
         // Handled by `members::replay` (task T319a).
         Op::Member { .. } => Ok(0),
+        // Handled by `room_details::replay` (task T319c).
+        Op::Describe { .. } => Ok(0),
         // Handled by `meetings::replay` (task T370a).
         Op::Meeting(_) | Op::Guest(_) => Ok(0),
     }

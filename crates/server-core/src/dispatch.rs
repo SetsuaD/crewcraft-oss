@@ -47,11 +47,13 @@ pub const E_NO_SUCH_GUEST: u16 = 18;
 pub const E_GUEST_LINK_CLOSED: u16 = 19;
 /// Someone named has no account here they can use (task T317).
 pub const E_NO_SUCH_PERSON: u16 = 20;
-/// A new room's name is empty, too long or has a control character (task T317).
+/// A room's name is empty, too long or has a control character (task T317), or its topic is too long or has one
+/// (task T319c).
 pub const E_BAD_NAME: u16 = 21;
 /// The person made as many rooms in the last day as one person may (`new_room::MAX_ROOMS_A_DAY`, task T317).
 pub const E_TOO_MANY_ROOMS: u16 = 22;
-/// The room's people cannot be changed that way: a direct message, someone's notes or an archive (task T319a).
+/// The room's people cannot be changed that way: a direct message, someone's notes or an archive (task T319a). Such
+/// a room's name and topic cannot be changed either (task T319c).
 pub const E_FIXED_ROOM: u16 = 23;
 /// The room would be left without an owner who can sign in (task T319a).
 pub const E_LAST_OWNER: u16 = 24;
@@ -238,6 +240,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::OpenDirect { .. }
         | Request::ListMembers { .. }
         | Request::ChangeMember { .. }
+        | Request::DescribeRoom { .. }
         | Request::Reply { .. } => {
             return Ok(refusal(E_NO_STORAGE));
         }

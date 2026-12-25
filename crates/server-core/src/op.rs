@@ -24,6 +24,8 @@
 //! - tag 45 `Member` (T319a): `u64 now_ms | str slug | str actor | str person | u8 change` (1 added as a member, 2
 //!   removed, or left when `actor` is `person`, 3 made a member, 4 made an admin, 5 made an owner), one change to who
 //!   is in a room, with the line that says so
+//! - tag 46 `Describe` (T319c): `u64 now_ms | str slug | str actor | u8 what (1 name, 2 topic) | str text`, the room's
+//!   new name or topic (empty: none), with the line that says so
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -83,6 +85,14 @@ pub enum Op {
         actor: String,
         person: String,
         change: crewcraft_proto::members::MemberChange,
+        now_ms: u64,
+    },
+    /// `actor` gave the room `slug` the name or the topic `text`, and the room got the line that says so (task T319c).
+    Describe {
+        slug: String,
+        actor: String,
+        what: crewcraft_proto::room_details::Detail,
+        text: String,
         now_ms: u64,
     },
     MarkActivitySeen {
@@ -497,6 +507,14 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             encode_str(&mut out, person)?;
             out.push(change.code());
         }
+        Op::Describe { slug, actor, what, text, now_ms } => {
+            out.push(DESCRIBE);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            encode_str(&mut out, slug)?;
+            encode_str(&mut out, actor)?;
+            out.push(what.code());
+            encode_str(&mut out, text)?;
+        }
         Op::ArchiveDirect { slug } => {
             out.extend_from_slice(&[CONTINUATION, ARCHIVE_DIRECT]);
             encode_str(&mut out, slug)?;
@@ -869,6 +887,18 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(Op::Member { slug, actor, person, change, now_ms })
         }
+        DESCRIBE => {
+            let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            let slug = decode_str(bytes, &mut pos)?;
+            let actor = decode_str(bytes, &mut pos)?;
+            let [code] = decode_array::<1>(bytes, &mut pos)?;
+            let what = crewcraft_proto::room_details::Detail::from_code(code).ok_or(CodecError::BadKind(code))?;
+            let text = decode_str(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Describe { slug, actor, what, text, now_ms })
+        }
         CONTINUATION => {
             let op = match decode_array::<1>(bytes, &mut pos)? {
                 [ARCHIVE_DIRECT] => Op::ArchiveDirect { slug: decode_str(bytes, &mut pos)? },
@@ -938,6 +968,8 @@ const CREATE_GROUP: u8 = 43;
 const DIRECT: u8 = 44;
 /// The tag of `Op::Member` (task T319a).
 const MEMBER: u8 = 45;
+/// The tag of `Op::Describe` (task T319c).
+const DESCRIBE: u8 = 46;
 
 fn encode_guest(out: &mut Vec<u8>, record: &crate::guests::GuestOp) -> Result<(), CodecError> {
     use crate::guests::GuestOp;

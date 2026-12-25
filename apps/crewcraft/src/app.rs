@@ -224,6 +224,8 @@ pub struct Controller {
     worker: Option<(Worker, Receiver<Event>)>,
     /// What the window shows for each direct message instead of its name (task T318).
     labels: BTreeMap<String, String>,
+    /// The name people gave each room, by its short name (task T319c).
+    names: BTreeMap<String, String>,
     /// The hardware key store new device keys are made in; `None` on the desktop (software keys, sealed records).
     hardware: Option<Arc<dyn HardwareKeys>>,
     /// Opens an organization's sign-in page (tasks T611h, T611i): the system browser, or a test's or a phone's own.
@@ -289,6 +291,7 @@ impl Controller {
             enrollment: None,
             worker: None,
             labels: BTreeMap::new(),
+            names: BTreeMap::new(),
             hardware,
             browser,
         };
@@ -488,10 +491,14 @@ impl Controller {
                         if let Event::Directs { labels, .. } = &event {
                             self.labels.clone_from(labels);
                         }
+                        if let Event::RoomDetails { details, .. } = &event {
+                            self.names = details.iter().map(|(room, (name, _))| (room.clone(), name.clone())).collect();
+                        }
                         // The one sentence made here that names a room.
                         updates.extend(worker_update(match event {
                             Event::PostFailed { room, text, problem } if problem != Problem::NotInRoom => {
-                                Event::PostFailed { room: self.labels.get(&room).cloned().unwrap_or(room), text, problem }
+                                let label = self.labels.get(&room).or_else(|| self.names.get(&room)).cloned();
+                                Event::PostFailed { room: label.unwrap_or(room), text, problem }
                             }
                             event => event,
                         }));
@@ -578,6 +585,9 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::MemberChanged { room, person, change } => vec![Update::MemberChanged { room, person, change }],
         Event::MemberNotChanged { room, person, change, reason } => vec![Update::MemberNotChanged { room, person, change, reason }],
         Event::Directs { offered, labels } => vec![Update::Directs { offered, labels }],
+        Event::RoomDetails { offered, details } => vec![Update::RoomDetails { offered, details }],
+        Event::RoomDescribed { room, what } => vec![Update::RoomDescribed { room, what }],
+        Event::RoomNotDescribed { room, what, reason } => vec![Update::RoomNotDescribed { room, what, reason }],
         Event::DirectOpened { room } => vec![Update::DirectOpened { room }],
         Event::DirectNotOpened { reason } => vec![Update::DirectNotOpened { reason }],
         Event::Meetings { from_ms, to_ms, now_ms, meetings, more } => vec![Update::Meetings { from_ms, to_ms, now_ms, meetings, more }],

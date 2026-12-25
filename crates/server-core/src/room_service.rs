@@ -401,6 +401,19 @@ impl RoomService {
         self.log.append(event)
     }
 
+    /// Append a line by `actor` that says what changed about the room itself (task T319c): `text`, which the caller
+    /// builds, as plain words. Like the line for a change to who is in the room, it never counts as unread.
+    pub(crate) fn room_line(&mut self, actor: &str, text: &str) -> u64 {
+        let event = Event {
+            cursor: self.log.head() + 1,
+            actor: actor.to_owned(),
+            kind: EventKind::RoomLine,
+            html: crate::render::escape_html(text),
+            mentions: Vec::new(),
+        };
+        self.log.append(event)
+    }
+
     /// Append a meeting's system line by `actor` (task T370a), rendered from `text`, which the caller builds from the
     /// meeting record. Like a call line it never counts as unread.
     pub fn meeting_line(&mut self, actor: &str, meeting: u64, change: crewcraft_proto::meeting::MeetingChange, version: u64, text: &str) -> u64 {

@@ -169,7 +169,8 @@ pub(crate) fn sign_in(stream: Transport, credentials: &SignIn<'_>, client: &str)
             | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
             | crewcraft_proto::request::FEATURE_CREATE_ROOMS
             | crewcraft_proto::request::FEATURE_DIRECT
-            | crewcraft_proto::request::FEATURE_MEMBERS,
+            | crewcraft_proto::request::FEATURE_MEMBERS
+            | crewcraft_proto::request::FEATURE_ROOM_DETAILS,
         client: client.into(),
     };
     let settings = Settings::new(credentials.email);
@@ -204,7 +205,8 @@ pub(crate) fn resume(stream: Transport, ticket: &ResumeTicket, client: &str) -> 
             | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
             | crewcraft_proto::request::FEATURE_CREATE_ROOMS
             | crewcraft_proto::request::FEATURE_DIRECT
-            | crewcraft_proto::request::FEATURE_MEMBERS,
+            | crewcraft_proto::request::FEATURE_MEMBERS
+            | crewcraft_proto::request::FEATURE_ROOM_DETAILS,
         client: client.into(),
     };
     let settings = Settings::new(ticket.email());
@@ -254,7 +256,8 @@ pub(crate) fn finish_external(
             | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
             | crewcraft_proto::request::FEATURE_CREATE_ROOMS
             | crewcraft_proto::request::FEATURE_DIRECT
-            | crewcraft_proto::request::FEATURE_MEMBERS,
+            | crewcraft_proto::request::FEATURE_MEMBERS
+            | crewcraft_proto::request::FEATURE_ROOM_DETAILS,
         client: client.into(),
     };
     let settings = Settings::new(email);
@@ -761,6 +764,26 @@ impl SignedInSession {
     /// Stop following `room`, which the person is no longer in, and drop what was kept of it (task T319a).
     pub fn forget_room(&mut self, room: &str) {
         self.chat.forget_room(room);
+    }
+
+    /// Whether the server names rooms and takes a new name or topic for one (task T319c).
+    pub fn describes_rooms(&self) -> bool {
+        self.chat.describes_rooms()
+    }
+
+    /// The name and the topic (empty: none) of each room of the last room list (task T319c).
+    pub fn room_details(&self) -> &std::collections::BTreeMap<String, (String, String)> {
+        self.chat.room_details()
+    }
+
+    /// Give `room` the name or the topic `text`; an empty topic removes it (task T319c). Returns the cursor of the line
+    /// the change wrote.
+    pub fn describe_room(&mut self, room: &str, what: crewcraft_proto::room_details::Detail, text: &str) -> Result<u64, LabError> {
+        let (least, most) = what.bounds();
+        if !valid_room(room) || !(least..=most).contains(&text.len()) {
+            return Err(LabError::Usage);
+        }
+        self.chat.describe_room(room, what, text, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// The lines in `room` that link back to the archives it continues, by cursor: `(cursor, archive, text)`, as the

@@ -292,6 +292,21 @@ their activity kept of the room goes, and continuing an archive is no way back i
 Their app is told nothing it could not ask: its next request for the room is answered as for a room that does not
 exist, and it drops the room. An app from before this is told only that something happened in the room.
 
+A room's name and topic (T319c). A room's admins and owners give it another name (1 to 64 characters) and a topic (up
+to 200, or none); both are one line of plain text with no control characters, shown as typed and never as markup.
+Someone outside the room is answered as for a room that does not exist, before anything they sent is looked at. A
+direct message, notes and an archive are named for their people and are refused. The short name every request knows a
+room by never changes, so a rename moves no message, file, link or permission. Each change is one journal record and
+one line in the room, takes one message from the person's allowance, and a refusal or the text the room already has
+takes none. A person's apps are told the names and topics of their own rooms only, with each room list. The app shows
+no two rooms with the same text: a room that shares its name with another room, or with the person a direct message
+is with, is followed by its short name. A name or topic with a character that draws nothing or turns the text around
+(zero-width spaces, word joiners, soft hyphens, fillers, direction marks and overrides) is refused, in the name a room
+is made with too, so a name is not made to read like another by a character nobody sees; the joiners and selectors
+that shape letters and emoji are kept. Look-alike letters of another alphabet are not detected: two names can be
+different text and look the same. Only a room's admins and owners name it and only its people see the name, so such a
+name reaches the people its author already shares that room with.
+
 ## 8. Standalone accounts, and a shared 2FA for mail clients (proposal)
 
 CrewCraft owns its accounts. It needs no outside identity system to run; the OIDC and authorizer plug-ins (SPEC.md

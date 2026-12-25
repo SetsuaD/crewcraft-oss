@@ -41,6 +41,7 @@ pub mod rate_limit;
 pub mod render;
 pub mod retention;
 pub mod room;
+pub mod room_details;
 pub mod room_name;
 pub mod room_search;
 pub mod room_service;

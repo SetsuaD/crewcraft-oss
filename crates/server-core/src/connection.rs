@@ -189,6 +189,7 @@ impl Connection {
                 .or_else(|| continuation(s, user, request, now))
                 .or_else(|| new_room(s, people, user, request, now))
                 .or_else(|| members(s, people, user, request, now))
+                .or_else(|| describe(s, user, request, now))
                 .or_else(|| meetings(s, user, request, now, media_device, guests_on))
                 .or_else(|| guest_meetings(s, user, request, now))
             {
@@ -218,6 +219,7 @@ impl Connection {
             let creates_rooms = self.features & crewcraft_proto::request::FEATURE_CREATE_ROOMS != 0;
             let directs = self.features & crewcraft_proto::request::FEATURE_DIRECT != 0;
             let members_on = self.features & crewcraft_proto::request::FEATURE_MEMBERS != 0;
+            let details_on = self.features & crewcraft_proto::request::FEATURE_ROOM_DETAILS != 0;
             let room_settings = self.features & crewcraft_proto::request::FEATURE_ROOM_SETTINGS != 0;
             let meetings_on = self.features & crewcraft_proto::request::FEATURE_MEETINGS != 0;
             let guests_on = guest_meetings_enabled(self.features);
@@ -231,6 +233,7 @@ impl Connection {
                 || (matches!(request, Request::FindPeople { .. } | Request::CreateRoom { .. }) && !creates_rooms)
                 || (matches!(request, Request::OpenDirect { .. }) && !directs)
                 || (matches!(request, Request::ListMembers { .. } | Request::ChangeMember { .. }) && !members_on)
+                || (matches!(request, Request::DescribeRoom { .. }) && !details_on)
                 || (matches!(request, Request::SetRoomSetting { .. } | Request::ListRoomSettings) && !room_settings)
                 || (is_meeting(&request) && !meetings_on)
                 || (is_guest_meeting(&request) && !guests_on)
@@ -382,9 +385,14 @@ impl Connection {
                 let listed = listed_rooms(server.server(), &self.user);
                 let rooms = encode_rooms(id, &listed).map_err(ConnError::Request)?;
                 out.extend_from_slice(&encode(&rooms).map_err(ConnError::Frame)?);
+                let details = details_on.then(|| crate::room_details::of(server.server(), &listed));
                 if directs {
                     let among = crate::direct::among(server.server(), &self.user, listed);
                     let frame = crewcraft_proto::direct::encode_directs(id, &among).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                if let Some(details) = details {
+                    let frame = crewcraft_proto::room_details::encode_details(id, &details).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
             }
@@ -730,6 +738,24 @@ fn members(s: &mut DurableServer, people: &dyn People, user: &str, request: &Req
         Err(MemberError::RateLimited) => refused(code::E_RATE_LIMITED),
         Err(MemberError::Durable(DurableError::Server(error))) => refused(code::error_code(error)),
         Err(MemberError::Durable(error)) => Err(DurableConnError::Storage(error)),
+    })
+}
+
+/// Answer `DescribeRoom` (task T319c) over a durable server: `None` for any other request. A storage failure is fatal.
+fn describe(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+    use crate::dispatch as code;
+    use crate::room_details::DescribeError;
+    let Request::DescribeRoom { room, what, text } = request else { return None };
+    let refused = |code: u16| Ok((refusal_of(code), None));
+    Some(match s.describe_room(user, room, *what, text, now_ms) {
+        Ok(cursor) => Ok((Response::Ok { cursor }, None)),
+        Err(DescribeError::NoSuchRoom) => refused(code::E_NO_SUCH_ROOM),
+        Err(DescribeError::Fixed) => refused(code::E_FIXED_ROOM),
+        Err(DescribeError::NotAllowed) => refused(code::E_NOT_ALLOWED),
+        Err(DescribeError::BadText) => refused(code::E_BAD_NAME),
+        Err(DescribeError::RateLimited) => refused(code::E_RATE_LIMITED),
+        Err(DescribeError::Durable(DurableError::Server(error))) => refused(code::error_code(error)),
+        Err(DescribeError::Durable(error)) => Err(DurableConnError::Storage(error)),
     })
 }
 

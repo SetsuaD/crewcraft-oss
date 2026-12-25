@@ -17,6 +17,7 @@ mod direct;
 mod guest_lobby;
 mod members;
 mod new_room;
+mod room_details;
 mod room_gone;
 pub mod text;
 
@@ -285,6 +286,23 @@ pub enum Update {
         change: crewcraft_proto::members::MemberChange,
         reason: String,
     },
+    /// Whether the server names rooms and takes a new name or topic for one, and each of the person's rooms' name and
+    /// topic (empty: none), by room (task T319c).
+    RoomDetails {
+        offered: bool,
+        details: std::collections::BTreeMap<String, (String, String)>,
+    },
+    /// The room's name or topic was changed as the person asked; `RoomDetails` came first with it (task T319c).
+    RoomDescribed {
+        room: String,
+        what: crewcraft_proto::room_details::Detail,
+    },
+    /// It was not changed, or the app cannot tell; `reason` says which and why (task T319c).
+    RoomNotDescribed {
+        room: String,
+        what: crewcraft_proto::room_details::Detail,
+        reason: String,
+    },
     /// Whether the server opens direct messages, and what to show for each of the person's: by room, the other person's
     /// address (task T318).
     Directs {
@@ -407,6 +425,11 @@ impl fmt::Debug for Update {
             Self::RoomMade { room } => f.debug_struct("RoomMade").field("room", room).finish(),
             Self::RoomNotMade { reason } => f.debug_struct("RoomNotMade").field("reason", reason).finish(),
             Self::Directs { offered, labels } => f.debug_struct("Directs").field("offered", offered).field("labels", &labels.len()).finish(),
+            Self::RoomDetails { offered, details } => f.debug_struct("RoomDetails").field("offered", offered).field("rooms", &details.len()).finish(),
+            Self::RoomDescribed { room, what } => f.debug_struct("RoomDescribed").field("room", room).field("what", what).finish(),
+            Self::RoomNotDescribed { room, what, reason } => {
+                f.debug_struct("RoomNotDescribed").field("room", room).field("what", what).field("reason", reason).finish()
+            }
             Self::DirectOpened { room } => f.debug_struct("DirectOpened").field("room", room).finish(),
             Self::DirectNotOpened { reason } => f.debug_struct("DirectNotOpened").field("reason", reason).finish(),
             Self::RoomsAdded { rooms } => f.debug_struct("RoomsAdded").field("rooms", rooms).finish(),
@@ -619,6 +642,7 @@ pub struct Window {
     /// The New room form (T317).
     new_room: new_room::NewRoom,
     members: members::MembersPane,
+    details: room_details::RoomDetails,
     /// The Direct message form (T318).
     direct: direct::DirectForm,
     /// What to show for each direct message instead of its name, kept across a new room list (T318).
@@ -926,6 +950,7 @@ impl Window {
                 self.forms_reconnected();
                 self.rooms = RoomList::new();
                 self.rooms.set_labels(self.room_labels.clone());
+                self.rooms.set_names(self.details.names());
                 for room in &rooms {
                     self.rooms.add(room);
                     if let Some(settings) = self.room_settings.get(room) {
@@ -1094,6 +1119,9 @@ impl Window {
             Update::RoomGone { room } => self.room_gone(&room),
             Update::Unsent { room, text } => self.unsent(&room, &text),
             Update::Directs { offered, labels } => self.directs(offered, labels),
+            Update::RoomDetails { offered, details } => self.room_details(offered, details),
+            Update::RoomDescribed { room, what } => self.room_described(&room, what),
+            Update::RoomNotDescribed { room, what, reason } => self.room_not_described(&room, what, reason),
             Update::DirectOpened { room } => self.direct_opened(&room),
             Update::DirectNotOpened { reason } => self.direct_not_opened(reason),
             Update::Continuations { room, lines } => {
@@ -1193,6 +1221,7 @@ impl Window {
                 self.calendar = calendar::Calendar::default();
                 self.new_room = new_room::NewRoom::default();
                 self.members = members::MembersPane::default();
+                self.details = room_details::RoomDetails::default();
                 self.direct = direct::DirectForm::default();
                 self.room_labels.clear();
                 self.in_call = None;
@@ -1582,6 +1611,7 @@ impl Window {
                 direct::room_heading(ui, RichText::new(self.rooms.label(&room)).heading(), 0.6);
                 self.call_controls(ui, &room);
             });
+            self.topic_line(ui, &room);
             self.pin_bar(ui, &room);
             self.read_controls(ui, &room);
             self.room_settings_controls(ui, &room);
@@ -1776,6 +1806,7 @@ impl Window {
                         direct::room_heading(ui, RichText::new(self.rooms.label(&room)).strong(), 0.5);
                         self.call_controls(ui, &room);
                     });
+                    self.topic_line(ui, &room);
                     self.pin_bar(ui, &room);
                     self.read_controls(ui, &room);
                     self.room_settings_controls(ui, &room);

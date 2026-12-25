@@ -92,6 +92,8 @@ pub enum Command {
         change: crewcraft_client_core::client::MemberChange,
         seen: crewcraft_client_core::client::MemberRole,
     },
+    /// Give `room` the name or the topic `text`; an empty topic removes it (task T319c).
+    DescribeRoom { room: String, what: crewcraft_client_core::client::Detail, text: String },
     /// Show the calendar's work week `weeks` after this one (negative: before it), and keep it current after each
     /// change (task T370b).
     ListMeetings { weeks: i64 },

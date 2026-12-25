@@ -71,7 +71,7 @@ fn role_given(change: MemberChange) -> Option<Role> {
 /// What `slug` allows to be changed, whoever asks. A direct message and someone's notes are their people; an archive is
 /// who was in the conversation. A room that was a direct message and has someone else in it by now takes nobody new and
 /// keeps its roles, so neither of the two can show their conversation to more people.
-fn changes_of(server: &Server, slug: &str) -> Changes {
+pub(crate) fn changes_of(server: &Server, slug: &str) -> Changes {
     if server.room(slug).is_ok_and(|room| room.is_read_only()) {
         return Changes::Fixed;
     }

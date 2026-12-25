@@ -83,6 +83,8 @@ pub struct ChatSession<S, D> {
     meeting_changes: u64,
     /// The direct messages among the rooms last listed: by room, the other person, or nobody (task T318).
     direct_people: std::collections::BTreeMap<String, String>,
+    /// The name and the topic of each room last listed (task T319c).
+    room_details: std::collections::BTreeMap<String, (String, String)>,
 }
 
 impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
@@ -143,6 +145,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             meeting_lines: std::collections::BTreeMap::new(),
             meeting_changes: 0,
             direct_people: std::collections::BTreeMap::new(),
+            room_details: std::collections::BTreeMap::new(),
         };
         chat.token = chat.authenticate(opening, deadline)?;
 
@@ -186,7 +189,8 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     /// The rooms the signed-in person is a member of, as the server lists them. `Unsupported`, with nothing sent, when
     /// the server did not agree to `FEATURE_LIST_ROOMS`. The answer announces how many rooms follow; a room list of
     /// another length is `UnexpectedResponse` and closes the session. Where direct messages were agreed on, which of them
-    /// are such rooms follows, and `direct_people` has it (task T318).
+    /// are such rooms follows, and `direct_people` has it (task T318). Where room details were agreed on, each room's
+    /// name and topic follow, and `room_details` has them (task T319c).
     pub fn list_rooms(&mut self, now_ms: u64, deadline: Instant) -> Result<Vec<String>, ChatError> {
         if !self.lists_rooms() {
             return Err(ChatError::Unsupported);
@@ -197,6 +201,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         };
         let mut listed = None;
         let mut among = (!self.directs()).then(Vec::new);
+        let mut details = (!self.describes_rooms()).then(Vec::new);
         loop {
             for event in self.receive(now_ms, 0, deadline)? {
                 match event {
@@ -208,13 +213,13 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                         listed = Some(rooms);
                     }
                     ClientEvent::Directs { id: answered, directs } if answered == id => among = Some(directs),
+                    ClientEvent::RoomDetails { id: answered, rooms } if answered == id => details = Some(rooms),
                     _ => {}
                 }
             }
-            if listed.is_some()
-                && let Some(directs) = among.take()
-            {
-                self.direct_people = directs.into_iter().map(|direct| (direct.room, direct.person)).collect();
+            if listed.is_some() && among.is_some() && details.is_some() {
+                self.direct_people = among.unwrap_or_default().into_iter().map(|direct| (direct.room, direct.person)).collect();
+                self.room_details = details.unwrap_or_default().into_iter().map(|detail| (detail.room, (detail.name, detail.topic))).collect();
                 return Ok(listed.unwrap_or_default());
             }
         }
@@ -736,6 +741,32 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.session.client_mut().inbox_mut().unfollow(room);
         self.meeting_lines.remove(room);
         self.direct_people.remove(room);
+        self.room_details.remove(room);
+    }
+
+    /// Whether the server agreed to room names and topics (`request::FEATURE_ROOM_DETAILS`, task T319c).
+    pub fn describes_rooms(&self) -> bool {
+        self.features() & crewcraft_proto::request::FEATURE_ROOM_DETAILS != 0
+    }
+
+    /// The name and the topic (empty: none) of each room of the last room list; nothing without the feature.
+    pub fn room_details(&self) -> &std::collections::BTreeMap<String, (String, String)> {
+        &self.room_details
+    }
+
+    /// Give `room` the name or the topic `text` (task T319c), and return the cursor of the line that wrote in the
+    /// room, or the room's head when the room already had it. `Unsupported`, with nothing sent, without the feature.
+    pub fn describe_room(
+        &mut self,
+        room: &str,
+        what: crewcraft_proto::room_details::Detail,
+        text: &str,
+        deadline: Instant,
+    ) -> Result<u64, ChatError> {
+        if !self.describes_rooms() {
+            return Err(ChatError::Unsupported);
+        }
+        self.request(Request::DescribeRoom { room: room.to_owned(), what, text: text.to_owned() }, 0, 0, deadline)
     }
 
     /// Send `request` and return the room of the room frame that answers it.
