@@ -145,6 +145,7 @@ impl Client {
             } else if (64..=67).contains(&first)
                 || first == crewcraft_proto::push::ATTACHED
                 || first == crewcraft_proto::push::THREADED
+                || first == crewcraft_proto::push::QUOTED
                 || first == crewcraft_proto::push::REACTED
                 || first == crewcraft_proto::push::ARCHIVED
                 || first == crewcraft_proto::push::SENT
@@ -171,7 +172,9 @@ impl Client {
                     Push::Edited { room, .. } => room.clone(),
                     Push::Deleted { room, .. } => room.clone(),
                     Push::Other { room, .. } => room.clone(),
-                    Push::Attached { room, .. } | Push::Threaded { room, .. } | Push::Reacted { room, .. } => room.clone(),
+                    Push::Attached { room, .. } | Push::Threaded { room, .. } | Push::Quoted { room, .. } | Push::Reacted { room, .. } => {
+                        room.clone()
+                    }
                     Push::Archived { room, .. } | Push::Sent { room, .. } => room.clone(),
                     Push::CallLine { room, .. } | Push::CallState { room, .. } => room.clone(),
                     Push::CallKeys { room, .. } | Push::CallSealed { room, .. } => room.clone(),
