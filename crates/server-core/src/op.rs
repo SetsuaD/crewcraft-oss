@@ -21,6 +21,8 @@
 //! - tag 43 `CreateGroup` (T317): `u64 now_ms | str owner | str name | u32 count | count × str person`, a group room and its members
 //! - tag 44 `Direct` (T318): `u64 now_ms | str actor | str person`, `actor` opened their direct message with `person`
 //!   (their notes when both are the same), made with this record if they had none
+//! - tag 47 `ServicePost` (T620f): `str slug | str author | str key | str text | u64 now_ms`, a service account's
+//!   post and the key it was made for, in one record
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -72,6 +74,15 @@ pub enum Op {
     Direct {
         actor: String,
         person: String,
+        now_ms: u64,
+    },
+    /// The service account `author` posted `text` in the room, for its own `key` (task T620f). It replays as the
+    /// `Post` it is, and the key is kept with the message's cursor (`service_post`).
+    ServicePost {
+        slug: String,
+        author: String,
+        key: String,
+        text: String,
         now_ms: u64,
     },
     MarkActivitySeen {
@@ -478,6 +489,13 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             encode_str(&mut out, actor)?;
             encode_str(&mut out, person)?;
         }
+        Op::ServicePost { slug, author, key, text, now_ms } => {
+            out.push(SERVICE_POST);
+            for field in [slug, author, key, text] {
+                encode_str(&mut out, field)?;
+            }
+            out.extend_from_slice(&now_ms.to_be_bytes());
+        }
         Op::ArchiveDirect { slug } => {
             out.extend_from_slice(&[CONTINUATION, ARCHIVE_DIRECT]);
             encode_str(&mut out, slug)?;
@@ -838,6 +856,17 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(Op::Direct { actor, person, now_ms })
         }
+        SERVICE_POST => {
+            let slug = decode_str(bytes, &mut pos)?;
+            let author = decode_str(bytes, &mut pos)?;
+            let key = decode_str(bytes, &mut pos)?;
+            let text = decode_str(bytes, &mut pos)?;
+            let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::ServicePost { slug, author, key, text, now_ms })
+        }
         CONTINUATION => {
             let op = match decode_array::<1>(bytes, &mut pos)? {
                 [ARCHIVE_DIRECT] => Op::ArchiveDirect { slug: decode_str(bytes, &mut pos)? },
@@ -905,6 +934,8 @@ const GUEST: u8 = 42;
 const CREATE_GROUP: u8 = 43;
 /// The tag of `Op::Direct` (task T318).
 const DIRECT: u8 = 44;
+/// A service account's post with its key (task T620f; 45 and 46 are taken by changes not merged yet).
+const SERVICE_POST: u8 = 47;
 
 fn encode_guest(out: &mut Vec<u8>, record: &crate::guests::GuestOp) -> Result<(), CodecError> {
     use crate::guests::GuestOp;
@@ -1326,7 +1357,9 @@ mod new_room_tests {
         let people = vec!["bo@example.org".into(), "cy@example.org".into()];
         let group = Op::CreateGroup { owner: "ana@example.org".into(), name: "Plans".into(), people, now_ms: 7 };
         let direct = Op::Direct { actor: "bo@example.org".into(), person: "ana@example.org".into(), now_ms: 7 };
-        for op in [group, direct] {
+        let service_post =
+            Op::ServicePost { slug: "invoices".into(), author: "service:billing".into(), key: "inv-1".into(), text: "Invoice 1".into(), now_ms: 9 };
+        for op in [group, direct, service_post] {
             let mut bytes = encode_op(&op)?;
             assert_eq!(decode_op(&bytes)?, op);
             assert!((0..bytes.len()).all(|end| decode_op(&bytes[..end]).is_err()));

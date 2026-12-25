@@ -148,9 +148,29 @@ crewcraft service check /var/lib/billing/crewcraft
 
 `service check` connects as the service and waits for the server's answer. A service does not sign in: its device
 certificate is all it has, and the server checks before every request that the device is still good. So the command
-fails as soon as the device is revoked or the service removed. An enrolled service may ask the server for nothing else
-yet: every other request is refused. Posting as the service is not part of this release, and neither is renewing a
-service's certificate, which lasts 90 days; until then, enroll the host again with `service-code` before it runs out.
+fails as soon as the device is revoked or the service removed.
+
+```sh
+echo "Invoice 2041 is paid" | crewcraft service post /var/lib/billing/crewcraft invoices invoice-2041-paid
+```
+
+`service post` posts the text on standard input in a room the service is in, as a message from `service:billing`. The
+last argument is a key: your own name for this message, 1 to 64 printable characters with no space. The server makes
+the message once for a key. Run the same command again, after a timeout or a crash, and it posts nothing new: it
+prints the first message's number and `found`, where the first run printed `posted`. So a program that is not sure
+its post arrived can simply send it again. A key stands for one text: the same key with another text is refused, and
+nothing is posted. Keys are kept for good, also after someone deletes the message, and each service has its own keys
+in each room. Derive the key from what the message is about (a record's number and what happened to it), not from the
+time of the attempt, or a retry will post twice.
+
+The command exits with an error and posts nothing when the service is not in the room (or there is no such room; the
+two are told apart for no one), when the text is empty or too long for one message, and when the service has posted
+more than a person could in a short time. When the server's answer is lost, the command says so and the message may
+or may not be in the room: run it again with the same key and text.
+
+A service may post and nothing else: every other request is refused. It cannot read a room, edit or delete what it
+posted, or attach a file. Renewing a service's certificate is not part of this release: it lasts 90 days; until then,
+enroll the host again with `service-code` before it runs out.
 
 On Windows the server has no control socket yet: stop the service, run the commands, and start it again. Otherwise they
 say the folder is in use. The same message on Linux or macOS means the server could not open its control socket (it
