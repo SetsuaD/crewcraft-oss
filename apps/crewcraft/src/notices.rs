@@ -1,12 +1,17 @@
 //! System notifications for new messages (T348): the window decides, this shows.
 //!
 //! Owns: starting the system's notifications the first time one is wanted, handing over what the window asks
-//! (`crewcraft_desktop_ui::Notification`), and reporting the rooms whose notification the person chose. Called by
-//! `app::DesktopApp` each frame. Calls `crewcraft-notify` (the Linux notification service, Windows toasts).
+//! (`crewcraft_desktop_ui::Notification`), reporting the rooms whose notification the person chose, and taking down
+//! what is up when the app closes. Called by `app::DesktopApp` each frame. Calls `crewcraft-notify` (the Linux
+//! notification service, Windows toasts).
 //!
-//! A system without notifications (a desktop with no notification service, macOS for now, a phone, where the
-//! system's own push notifications do this) shows none, says why once on standard error, and the app works the same:
-//! the room list and the tray still show what is unread.
+//! macOS and the phones have no notifications from here (the phones have the system's own push notifications), and
+//! nothing is started there. Where the system should have them and does not (a Linux desktop with no notification
+//! service), the reason is reported once, for the window's status line, and the app works the same: the room list
+//! and the tray still show what is unread.
+
+use std::collections::BTreeSet;
+use std::time::Duration;
 
 use crewcraft_desktop_ui::Notification;
 use crewcraft_notify::{App, Event, Notifier, Wake};
@@ -15,10 +20,14 @@ use crewcraft_notify::{App, Event, Notifier, Wake};
 const WINDOWS_APP_ID: &str = "CrewCraft.Desktop";
 /// The desktop entry and icon name the Linux packages install (`xtask/assets/crewcraft.desktop`).
 const DESKTOP_ENTRY: &str = "crewcraft";
+/// How long closing the app waits for its notifications to be taken down.
+const CLOSING: Duration = Duration::from_secs(1);
 
 pub struct Notices {
     wake: Wake,
     slot: Slot,
+    /// The rooms a notification is up for, to take down when the app closes.
+    up: BTreeSet<String>,
 }
 
 enum Slot {
@@ -27,18 +36,26 @@ enum Slot {
     Unavailable,
 }
 
+/// What `Notices::run` found.
+#[derive(Default)]
+pub struct Heard {
+    /// The rooms whose notification the person chose since the last call, oldest first.
+    pub chosen: Vec<String>,
+    /// The system shows no notifications, and why. Reported once.
+    pub unavailable: Option<String>,
+}
+
 impl Notices {
     /// Nothing is asked of the system until the first notification is wanted.
     pub fn new(wake: Wake) -> Self {
-        Self { wake, slot: Slot::NotStarted }
+        Self { wake, slot: Slot::NotStarted, up: BTreeSet::new() }
     }
 
-    /// Show and take down what the window `asked`; the rooms whose notification the person chose since the last
-    /// call, oldest first.
-    pub fn run(&mut self, asked: Vec<Notification>) -> Vec<String> {
+    /// Show and take down what the window `asked`, and report what the system said since the last call.
+    pub fn run(&mut self, asked: Vec<Notification>) -> Heard {
         let wanted = asked.iter().any(|ask| matches!(ask, Notification::Show { .. }));
         if wanted && matches!(self.slot, Slot::NotStarted) {
-            self.slot = if cfg!(any(target_os = "android", target_os = "ios")) {
+            self.slot = if cfg!(any(target_os = "android", target_os = "ios", target_os = "macos")) {
                 Slot::Unavailable
             } else {
                 let app = App { name: "CrewCraft".to_owned(), id: WINDOWS_APP_ID.to_owned(), desktop_entry: DESKTOP_ENTRY.to_owned() };
@@ -46,22 +63,42 @@ impl Notices {
             };
         }
         let Slot::Running(notifier) = &self.slot else {
-            return Vec::new();
+            return Heard::default();
         };
         for ask in asked {
             match ask {
-                Notification::Show { room, title, body } => notifier.show(&room, &title, &body),
-                Notification::Clear { room } => notifier.clear(&room),
+                Notification::Show { room, title, body } => {
+                    notifier.show(&room, &title, &body);
+                    self.up.insert(room);
+                }
+                Notification::Clear { room } => {
+                    notifier.clear(&room);
+                    self.up.remove(&room);
+                }
             }
         }
-        let mut chosen = Vec::new();
+        let mut heard = Heard::default();
         for event in notifier.poll() {
             match event {
-                Event::Chosen(room) => chosen.push(room),
-                // Said once. The notifier stays: a service that was away for one notification shows the next.
-                Event::Unavailable(reason) => eprintln!("crewcraft: no notifications: {reason}"),
+                Event::Chosen(room) => heard.chosen.push(room),
+                // Said once by the notifier. It stays: a service that was away for one notification shows the next.
+                Event::Unavailable(reason) => heard.unavailable = Some(reason),
             }
         }
-        chosen
+        heard
+    }
+}
+
+impl Drop for Notices {
+    /// The app is closing: a notification nobody listens for any more would open nothing, so each goes.
+    fn drop(&mut self) {
+        if let Slot::Running(notifier) = &self.slot {
+            for room in &self.up {
+                notifier.clear(room);
+            }
+            if !self.up.is_empty() {
+                notifier.settle(CLOSING);
+            }
+        }
     }
 }

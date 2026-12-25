@@ -598,6 +598,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::ActivityReset => vec![Update::ActivityReset],
         Event::WaitingForBrowser => vec![Update::WaitingForBrowser],
         Event::Room { room, shown } => vec![Update::Snapshot { room, shown }],
+        Event::Newest { room, line } => vec![Update::Newest { room, line }],
         Event::Recovered { room } => vec![Update::Recovered { room }],
         Event::Gap { room, notice } => vec![Update::Gap { room, notice }],
         Event::Unloaded { room, ranges } => vec![Update::Unloaded { room, ranges }],
@@ -811,7 +812,11 @@ impl DesktopApp {
     /// Show the notifications the window asks for, and open the room of each one the person chose (T348). A room
     /// that has left the list since (signed out, left, hidden) is not opened, and the window is left where it is.
     fn run_notices(&mut self, context: &eframe::egui::Context) {
-        for room in self.notices.run(self.window.take_notifications()) {
+        let heard = self.notices.run(self.window.take_notifications());
+        if let Some(reason) = heard.unavailable {
+            self.window.no_notifications(&reason);
+        }
+        for room in heard.chosen {
             if self.window.open_notified(&room) {
                 show_window(context);
             }

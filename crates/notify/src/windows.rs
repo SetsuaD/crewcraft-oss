@@ -6,8 +6,8 @@
 //!
 //! An app without a package is known to the toast system by an application user model id. The id is registered for
 //! the signed-in person (`HKCU\Software\Classes\AppUserModelId\<id>`, value `DisplayName`), which is what puts the
-//! app's name on the toast; nothing else is written. A toast is heard only while the app runs: one chosen from the
-//! notification centre after the app closed does nothing.
+//! app's name on the toast; nothing else is written. A toast is heard only while the app runs, so the app takes its
+//! toasts down as it closes, and at start takes down any an earlier run left.
 
 use std::collections::HashMap;
 
@@ -28,6 +28,8 @@ pub(crate) struct Toasts {
     /// By key, the tag of its toast. A tag is short, as the system requires; a key need not be.
     tags: HashMap<String, u32>,
     last: u32,
+    /// By key, the toast that is up, kept so that what listens for its being chosen lives as long as it shows.
+    shown: HashMap<String, ToastNotification>,
 }
 
 fn said(what: &str) -> impl Fn(windows::core::Error) -> String + '_ {
@@ -43,7 +45,11 @@ impl Toasts {
             .map_err(|error| format!("the app's name for notifications could not be registered: {error}"))?;
         let id = HSTRING::from(app.id.as_str());
         let notifier = ToastNotificationManager::CreateToastNotifierWithId(&id).map_err(said("Windows gave no notifier"))?;
-        Ok(Self { id, notifier, chosen, tags: HashMap::new(), last: 0 })
+        // Toasts left by an earlier run cannot be chosen any more (nothing listens for them): take them down.
+        if let Ok(history) = ToastNotificationManager::History() {
+            let _ = history.ClearWithId(&id);
+        }
+        Ok(Self { id, notifier, chosen, tags: HashMap::new(), last: 0, shown: HashMap::new() })
     }
 
     fn tag(&mut self, key: &str) -> HSTRING {
@@ -66,16 +72,19 @@ impl System for Toasts {
         // A toast with the same tag and group takes the place of the one that is up.
         toast.SetTag(&tag).map_err(&failed)?;
         toast.SetGroup(&HSTRING::from(GROUP)).map_err(&failed)?;
-        let (chosen, key) = (self.chosen.clone(), key.to_owned());
+        let (chosen, told) = (self.chosen.clone(), key.to_owned());
         let heard = TypedEventHandler::<ToastNotification, IInspectable>::new(move |_, _| {
-            chosen(key.clone());
+            chosen(told.clone());
             Ok(())
         });
         toast.Activated(&heard).map_err(&failed)?;
-        self.notifier.Show(&toast).map_err(&failed)
+        self.notifier.Show(&toast).map_err(&failed)?;
+        self.shown.insert(key.to_owned(), toast);
+        Ok(())
     }
 
     fn clear(&mut self, key: &str) {
+        self.shown.remove(key);
         let Some(tag) = self.tags.get(key) else { return };
         let tag = HSTRING::from(tag.to_string());
         if let Ok(history) = ToastNotificationManager::History() {

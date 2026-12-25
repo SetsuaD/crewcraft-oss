@@ -1,21 +1,24 @@
 //! New messages the person is not looking at (T348, REQUIREMENTS 2.7 "While a client is open").
 //!
-//! Owns: deciding which new message the system should show a notification for, and when one that is up has been seen.
-//! Called by `lib.rs`: each `Update::Snapshot`, each `Update::RoomsAdded`, each frame (for whether the window has the
-//! keyboard) and sign-out. The app takes the result with `Window::take_notifications` and hands it to the system;
-//! nothing is shown from here. `Window::open_notified` is what choosing a notification does.
+//! Owns: deciding which new message the system should show a notification for, and when one that is up has been
+//! seen. Called by `lib.rs`: each `Update::Newest` (the app's worker sends a room's newest message when a newer one
+//! arrives after sign-in, for every room, open or not), `Update::Unread`, `Update::ReadState`,
+//! `Update::RoomSettings`, sign-out, and each frame (for whether the window has the keyboard). The app takes the
+//! result with `Window::take_notifications` and hands it to the system; nothing is shown from here.
+//! `Window::open_notified` is what choosing a notification does.
 //!
-//! The rule: a message from someone else, newer than every message the window had of that room, in a room the person
-//! neither muted nor hid, while that room is not the open one or the window does not have the keyboard. The messages
-//! a room has when the person signs in are where it starts and are not news; a room they are put in afterwards starts
-//! empty, so what is in it is. One notification a room: a newer one replaces it.
+//! The rule: a message from someone else, in a room the person neither muted nor hid, unless that room's
+//! conversation is what the window draws and the window has the keyboard. One notification a room: a newer one
+//! replaces it. It goes when the person looks at the room, writes in it or reads it on another device, mutes or
+//! hides it, or signs out.
 //!
 //! A notification carries what the window already shows the person: the room as the room list reads it, who wrote,
 //! and the start of the message as plain text.
 
 use std::collections::{BTreeSet, HashMap};
 
-use crewcraft_client_core::room_view::Shown;
+use crewcraft_client_core::room_view::RoomSettings;
+use crewcraft_client_core::timeline::Line;
 use egui::Ui;
 
 use crate::text::html_to_text;
@@ -42,11 +45,11 @@ impl std::fmt::Debug for Notification {
     }
 }
 
-/// What the window has seen of each room, and what it asked the system to show.
+/// What the window was told of each room, and what it asked the system to show.
 #[derive(Default)]
 pub(crate) struct Watch {
-    /// By room, the cursor of the newest message the window was given. A room that is not here has not shown its
-    /// messages since the person signed in.
+    /// By room, the cursor of the newest message the window was told of. The same message told again (the app
+    /// reconnected) is not news twice.
     newest: HashMap<String, u64>,
     /// The rooms a notification is up for.
     up: BTreeSet<String>,
@@ -57,10 +60,10 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
-    /// The person was put in `rooms` after they signed in: what those hold is news.
-    pub(crate) fn arrived(&mut self, rooms: &[String]) {
-        for room in rooms {
-            self.newest.entry(room.clone()).or_insert(0);
+    /// The notification for `room` goes, if one is up.
+    fn take_down(&mut self, room: &str) {
+        if self.up.remove(room) {
+            self.queued.push(Notification::Clear { room: room.to_owned() });
         }
     }
 
@@ -83,20 +86,29 @@ fn brief(text: &str) -> String {
 }
 
 impl Window {
-    /// The window was given `room`'s messages: ask for a notification when the newest is news the person is not
-    /// looking at.
-    pub(crate) fn watch_messages(&mut self, room: &str, shown: &[Shown]) {
-        let lines = || shown.iter().filter_map(|entry| if let Shown::Line(line) = entry { Some(line) } else { None });
-        let top = lines().map(|line| line.cursor).max().unwrap_or(0);
-        let before = self.watch.newest.get(room).copied();
-        // Older messages loaded on request never lower it.
-        self.watch.newest.insert(room.to_owned(), before.map_or(top, |before| before.max(top)));
-        let Some(before) = before else { return };
-        let news = lines().filter(|line| line.cursor > before && !line.author.eq_ignore_ascii_case(&self.email)).max_by_key(|line| line.cursor);
-        let Some(line) = news else { return };
-        let settings = self.rooms.settings(room);
-        let in_front = self.watch.focused && self.rooms.selected() == Some(room);
-        if settings.muted || settings.hidden || in_front {
+    /// Whether `room` is in front of the person: its conversation is what the window drew last, and the window has
+    /// the keyboard. A room that is selected behind the calendar, a search or the narrow layout's room list is not.
+    fn in_front(&self, room: &str) -> bool {
+        self.watch.focused && self.conversation_drawn && self.rooms.selected() == Some(room)
+    }
+
+    /// `line` is the newest message of `room` and arrived since the person signed in: ask for a notification when
+    /// it is news they are not looking at.
+    pub(crate) fn watch_newest(&mut self, room: &str, line: &Line) {
+        // A room that is not in her list (one she hid, or a meeting's room she is only visiting) has no entry to open,
+        // so it has no notification either.
+        if !self.rooms.rows().iter().any(|row| row.name == room) {
+            return;
+        }
+        if self.watch.newest.get(room).is_some_and(|told| *told >= line.cursor) {
+            return;
+        }
+        self.watch.newest.insert(room.to_owned(), line.cursor);
+        if line.author.eq_ignore_ascii_case(&self.email) {
+            // They wrote, here or on another device, so they have seen what came before it.
+            return self.watch.take_down(room);
+        }
+        if self.rooms.settings(room).muted || self.in_front(room) {
             return;
         }
         let title = self.label(room);
@@ -112,18 +124,34 @@ impl Window {
         self.watch.queued.push(Notification::Show { room: room.to_owned(), title, body });
     }
 
-    /// Each frame: whether the window has the keyboard. While it has, the open room is in front of the person, and a
-    /// notification that is up for it goes.
+    /// `room` has `unread` messages left to read. None left in a room that is not the open one means it was read on
+    /// another device. The open room always counts none; whether it is looked at is `watch_focus`'s to say.
+    pub(crate) fn watch_read(&mut self, room: &str, unread: u64) {
+        if unread == 0 && self.rooms.selected() != Some(room) {
+            self.watch.take_down(room);
+        }
+    }
+
+    /// The person's settings for `room` changed: a room they mute or hide has nothing to show them.
+    pub(crate) fn watch_settings(&mut self, room: &str, settings: RoomSettings) {
+        if settings.muted || settings.hidden {
+            self.watch.take_down(room);
+        }
+    }
+
+    /// Each frame: whether the window has the keyboard. While it has, the room whose conversation is drawn is in
+    /// front of the person, and a notification that is up for it goes.
     pub(crate) fn watch_focus(&mut self, ui: &Ui) {
-        let focused = ui.input(|input| input.focused);
-        self.watch.focused = focused;
-        if !focused {
-            return;
+        self.watch.focused = ui.input(|input| input.focused);
+        if let Some(room) = self.rooms.selected().filter(|room| self.in_front(room)).map(str::to_owned) {
+            self.watch.take_down(&room);
         }
-        if let Some(room) = self.rooms.selected().filter(|room| self.watch.up.contains(*room)).map(str::to_owned) {
-            self.watch.up.remove(&room);
-            self.watch.queued.push(Notification::Clear { room });
-        }
+    }
+
+    /// The system shows no notifications, and why: said once in the status line, so the person does not wait for
+    /// one. The room list and the status line go on saying what is new.
+    pub fn no_notifications(&mut self, reason: &str) {
+        self.announce(format!("System notifications are off: {reason}"));
     }
 
     /// What the system should show or stop showing, since the last call, oldest first.

@@ -4,9 +4,11 @@
 //! which key, and the thread that hears the service say one was chosen or closed. Called by `lib.rs` on its thread.
 //! A desktop without the service gets no notifications and the app works the same.
 //!
-//! The service is another program: a body is escaped when it reads bodies as markup, the action is offered only when
-//! it has actions, and a signal counts only for a notification this app put up. On a bus a choice also counts only
-//! from the program that owns the service's name at that moment, so another program cannot say that one was chosen.
+//! The service is another program, and it can be replaced while the app runs. So it is asked what it can do at each
+//! notification: a body is escaped when it reads bodies as markup, and the action is offered only when it has
+//! actions. A signal counts only for a notification this app put up, and on a bus only from the program that owns
+//! the service's name at that moment, so another program cannot say that one was chosen or closed. When the name
+//! changes hands, what was up is forgotten: the new service's numbers are its own.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -30,21 +32,31 @@ type Up = Arc<Mutex<HashMap<u32, String>>>;
 pub(crate) struct Service {
     connection: Connection,
     app: App,
-    /// The service reads a body as markup.
-    markup: bool,
-    /// The service lets a notification be chosen.
-    actions: bool,
+    /// On a bus, the program that owned the service's name at the last notification.
+    owner: Option<String>,
     up: Up,
 }
 
+/// What the service can do: whether it reads a body as markup, and whether a notification can be chosen.
+fn able(connection: &Connection) -> zbus::Result<(bool, bool)> {
+    let able: Vec<String> = connection.call_method(Some(NAME), PATH, Some(NAME), "GetCapabilities", &())?.body().deserialize()?;
+    let has = |what: &str| able.iter().any(|able| able == what);
+    Ok((has("body-markup"), has("actions")))
+}
+
+/// On a bus, the program that owns the service's name now.
+fn owner(connection: &Connection) -> Option<String> {
+    if !connection.inner().is_bus() {
+        return None;
+    }
+    let bus = "org.freedesktop.DBus";
+    connection.call_method(Some(bus), "/org/freedesktop/DBus", Some(bus), "GetNameOwner", &(NAME,)).and_then(|reply| reply.body().deserialize()).ok()
+}
+
 impl Service {
-    /// Ask the service on `connection` what it can do, and start hearing what it says.
+    /// Check that `connection` has a notification service, and start hearing what it says.
     pub(crate) fn start(connection: Connection, app: &App, chosen: Chosen) -> Result<Self, String> {
-        let able: Vec<String> = connection
-            .call_method(Some(NAME), PATH, Some(NAME), "GetCapabilities", &())
-            .and_then(|reply| reply.body().deserialize())
-            .map_err(|error| format!("this desktop has no notification service: {error}"))?;
-        let has = |what: &str| able.iter().any(|able| able == what);
+        able(&connection).map_err(|error| format!("this desktop has no notification service: {error}"))?;
         let up = Up::default();
         let said = signals(&connection).map_err(|error| format!("the notification service cannot be heard: {error}"))?;
         let (heard, from) = (up.clone(), connection.clone());
@@ -52,7 +64,8 @@ impl Service {
             .name("crewcraft-notify-signals".to_owned())
             .spawn(move || hear(said, &from, &heard, &chosen))
             .map_err(|error| format!("no thread for notifications: {error}"))?;
-        Ok(Self { connection, app: app.clone(), markup: has("body-markup"), actions: has("actions"), up })
+        let owner = owner(&connection);
+        Ok(Self { connection, app: app.clone(), owner, up })
     }
 
     /// The service's id of what is up for `key`.
@@ -72,13 +85,7 @@ fn signals(connection: &Connection) -> zbus::Result<MessageIterator> {
 /// Whether `sender` is the service. A peer-to-peer connection has one other end. On a bus, a program can send a
 /// signal straight to this app whatever the match rule says, so the sender must own the service's name now.
 fn is_service(connection: &Connection, sender: Option<&str>) -> bool {
-    if !connection.inner().is_bus() {
-        return true;
-    }
-    let bus = "org.freedesktop.DBus";
-    let owner: zbus::Result<String> =
-        connection.call_method(Some(bus), "/org/freedesktop/DBus", Some(bus), "GetNameOwner", &(NAME,)).and_then(|reply| reply.body().deserialize());
-    matches!((owner, sender), (Ok(owner), Some(sender)) if owner == sender)
+    !connection.inner().is_bus() || matches!((owner(connection), sender), (Some(owner), Some(sender)) if owner == sender)
 }
 
 /// Until the connection ends: a chosen notification is told to the app, and a closed one is no longer up.
@@ -86,18 +93,22 @@ fn hear(said: MessageIterator, connection: &Connection, up: &Up, chosen: &Chosen
     for message in said {
         let Ok(message) = message else { return };
         let header = message.header();
+        let sender = header.sender().map(|sender| sender.as_str());
         match header.member().map(|member| member.as_str()) {
             Some("ActionInvoked") => {
                 let Ok((id, action)) = message.body().deserialize::<(u32, String)>() else { continue };
                 let key = up.lock().ok().and_then(|up| up.get(&id).cloned());
-                let sender = header.sender().map(|sender| sender.as_str());
                 if let Some(key) = key.filter(|_| action == DEFAULT_ACTION && is_service(connection, sender)) {
                     chosen(key);
                 }
             }
             Some("NotificationClosed") => {
                 let Ok((id, _reason)) = message.body().deserialize::<(u32, u32)>() else { continue };
-                if let Ok(mut up) = up.lock() {
+                let ours = up.lock().is_ok_and(|up| up.contains_key(&id));
+                if ours
+                    && is_service(connection, sender)
+                    && let Ok(mut up) = up.lock()
+                {
                     up.remove(&id);
                 }
             }
@@ -108,9 +119,20 @@ fn hear(said: MessageIterator, connection: &Connection, up: &Up, chosen: &Chosen
 
 impl System for Service {
     fn show(&mut self, key: &str, title: &str, body: &str) -> Result<(), String> {
+        let failed = |error: zbus::Error| format!("the notification service did not show a notification: {error}");
+        // Another program may have taken the service's place since the last one: what is up was the old one's, and
+        // the new one is asked what it does with a body.
+        let owner = owner(&self.connection);
+        if owner != self.owner {
+            self.owner = owner;
+            if let Ok(mut up) = self.up.lock() {
+                up.clear();
+            }
+        }
+        let (markup, chooses) = able(&self.connection).map_err(failed)?;
         let replaces = self.id_of(key).unwrap_or(0);
-        let body = if self.markup { text::markup(body) } else { body.to_owned() };
-        let actions: &[&str] = if self.actions { &[DEFAULT_ACTION, "Open"] } else { &[] };
+        let body = if markup { text::markup(body) } else { body.to_owned() };
+        let actions: &[&str] = if chooses { &[DEFAULT_ACTION, "Open"] } else { &[] };
         let hints: HashMap<&str, Value<'_>> = HashMap::from([
             ("desktop-entry", Value::from(self.app.desktop_entry.as_str())),
             ("category", Value::from("im.received")),
@@ -123,7 +145,7 @@ impl System for Service {
             .connection
             .call_method(Some(NAME), PATH, Some(NAME), "Notify", &asked)
             .and_then(|reply| reply.body().deserialize())
-            .map_err(|error| format!("the notification service did not show a notification: {error}"))?;
+            .map_err(failed)?;
         if let Ok(mut up) = self.up.lock() {
             up.retain(|_, of| of.as_str() != key);
             up.insert(id, key.to_owned());
@@ -143,7 +165,7 @@ impl System for Service {
 #[cfg(test)]
 mod tests {
     use std::os::unix::net::UnixStream;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -164,8 +186,9 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(10);
 
     /// A notification service with these capabilities on one end of a socket pair, and the app's end. The service
-    /// answers on its own thread and writes down each call; ids count up from 1.
-    fn desktop(able: &[&str]) -> (Connection, Connection, mpsc::Receiver<Call>) {
+    /// answers on its own thread and writes down each call; ids count up from 1. It says "body-markup" only while
+    /// the returned switch is on, so a test can turn it into a service that reads no markup.
+    fn desktop(able: &[&str]) -> (Connection, Connection, mpsc::Receiver<Call>, Arc<AtomicBool>) {
         let (a, b) = UnixStream::pair().unwrap();
         let guid = zbus::Guid::generate();
         let serving =
@@ -174,6 +197,8 @@ mod tests {
         let app = zbus::blocking::connection::Builder::async_io_unix_stream(b).p2p().method_timeout(WAIT).build().unwrap();
         let service = serving.join().unwrap();
         let (calls, called) = mpsc::channel();
+        let markup = Arc::new(AtomicBool::new(true));
+        let reads_markup = markup.clone();
         let able: Vec<String> = able.iter().map(|able| (*able).to_owned()).collect();
         let answering = service.clone();
         let asked = MessageIterator::from(&answering);
@@ -186,7 +211,10 @@ mod tests {
                     continue;
                 }
                 match header.member().map(|member| member.as_str()) {
-                    Some("GetCapabilities") => answering.reply(&header, &able).unwrap(),
+                    Some("GetCapabilities") => {
+                        let now: Vec<&String> = able.iter().filter(|able| *able != "body-markup" || reads_markup.load(Ordering::SeqCst)).collect();
+                        answering.reply(&header, &now).unwrap();
+                    }
                     Some("Notify") => {
                         let asked: Notify = message.body().deserialize().unwrap();
                         let id = if asked.1 == 0 {
@@ -206,7 +234,7 @@ mod tests {
                 }
             }
         });
-        (service, app, called)
+        (service, app, called, markup)
     }
 
     fn app() -> App {
@@ -233,7 +261,7 @@ mod tests {
 
     #[test]
     fn a_notification_is_shown_replaced_by_the_next_for_its_key_and_taken_down() {
-        let (_service, connection, called) = desktop(&["actions", "body", "body-markup"]);
+        let (_service, connection, called, markup) = desktop(&["actions", "body", "body-markup"]);
         let (chosen, _told, _woken) = chosen();
         let mut system = Service::start(connection, &app(), chosen).unwrap();
 
@@ -262,11 +290,16 @@ mod tests {
         system.clear("never shown");
         system.show("plans", "Plans", "after it was taken down").unwrap();
         assert_eq!(notified(&called).0.1, 0, "nothing is up for the room to replace, and nothing was closed twice");
+
+        // The service is asked what it does each time: one that reads no markup gets the words as they are.
+        markup.store(false, Ordering::SeqCst);
+        system.show("general", "General", "a < b").unwrap();
+        assert_eq!(notified(&called).0.4, "a < b");
     }
 
     #[test]
     fn a_chosen_notification_is_told_once_for_its_key_and_only_when_it_is_this_apps() {
-        let (service, connection, called) = desktop(&["actions"]);
+        let (service, connection, called, _markup) = desktop(&["actions"]);
         let (chosen, told, woken) = chosen();
         let mut system = Service::start(connection, &app(), chosen).unwrap();
         system.show("plans", "Plans", "a < b").unwrap();
@@ -301,7 +334,7 @@ mod tests {
 
     #[test]
     fn a_service_without_actions_is_offered_none_and_a_desktop_without_a_service_is_an_error_in_words() {
-        let (_service, connection, called) = desktop(&["body"]);
+        let (_service, connection, called, _markup) = desktop(&["body"]);
         let (chosen, _told, _woken) = self::chosen();
         let mut system = Service::start(connection, &app(), chosen).unwrap();
         system.show("plans", "Plans", "one").unwrap();

@@ -14,6 +14,7 @@
 //! again takes the place of what is up for it.
 
 use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
 mod linux;
@@ -46,8 +47,16 @@ pub enum Event {
 }
 
 enum Ask {
-    Show { key: String, title: String, body: String },
-    Clear { key: String },
+    Show {
+        key: String,
+        title: String,
+        body: String,
+    },
+    Clear {
+        key: String,
+    },
+    /// Say when everything asked before this has been done.
+    Done(mpsc::Sender<()>),
 }
 
 /// How a backend says that the person chose the notification for a key.
@@ -61,7 +70,9 @@ pub(crate) trait System {
     fn clear(&mut self, key: &str);
 }
 
-/// The app's notifications. Dropping it stops the thread; what is up stays until the person or the system clears it.
+/// The app's notifications. Dropping it ends the thread that asks the system, once what was asked is done; what is
+/// up stays until the person or the system clears it, or `clear` and `settle` are called first. (On Linux the thread
+/// that listens to the notification service lives as long as the program.)
 pub struct Notifier {
     asks: mpsc::Sender<Ask>,
     events: mpsc::Receiver<Event>,
@@ -107,6 +118,13 @@ impl Notifier {
     pub fn poll(&self) -> Vec<Event> {
         self.events.try_iter().collect()
     }
+
+    /// Wait until the system has been asked everything so far, but no longer than `within`: for the app's last
+    /// `clear`s as it closes. Whether it got that far.
+    pub fn settle(&self, within: Duration) -> bool {
+        let (done, finished) = mpsc::channel();
+        self.asks.send(Ask::Done(done)).is_ok() && finished.recv_timeout(within).is_ok()
+    }
 }
 
 /// The thread: make the system's notifications, then do what is asked until the `Notifier` is dropped.
@@ -131,6 +149,9 @@ fn serve(made: Result<Box<dyn System>, String>, asked: &mpsc::Receiver<Ask>, eve
                 }
             }
             Ask::Clear { key } => system.clear(&key),
+            Ask::Done(done) => {
+                let _ = done.send(());
+            }
         }
     }
 }
@@ -157,7 +178,6 @@ fn system(_app: &App, _chosen: Chosen) -> Result<Box<dyn System>, String> {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
 
     use super::*;
 
@@ -206,7 +226,9 @@ mod tests {
         notifier.clear("never shown");
 
         let wait = Duration::from_secs(10);
-        let got: Vec<String> = (0..5).map(|_| written.recv_timeout(wait).unwrap()).collect();
+        assert!(notifier.settle(wait), "everything asked so far has reached the system");
+        let got: Vec<String> = written.try_iter().collect();
+        assert_eq!(got.len(), 5, "{got:?}");
         assert_eq!(got[0], "show first | Plans | bo@example.org: two lines ", "control characters are not sent to a system");
         assert_eq!(got[1..], ["clear first", "show broken | a | b", "show broken | a | b", "clear never shown"]);
         // The last thing asked was done, so everything before it has been said.
@@ -240,6 +262,7 @@ mod tests {
         assert_eq!(woken.load(Ordering::SeqCst), 1);
         notifier.show("room", "a", "b");
         notifier.clear("room");
+        assert!(!notifier.settle(Duration::from_secs(10)), "nothing is there to finish, and that is not waited for");
         assert_eq!(notifier.poll(), []);
     }
 }

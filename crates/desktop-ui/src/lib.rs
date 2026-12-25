@@ -125,6 +125,11 @@ pub enum Update {
         room: String,
         shown: Vec<Shown>,
     },
+    /// The newest message of a room, open or not, when a newer one arrived since the person signed in (T348).
+    Newest {
+        room: String,
+        line: crewcraft_client_core::timeline::Line,
+    },
     Recovered {
         room: String,
     },
@@ -336,6 +341,7 @@ impl fmt::Debug for Update {
             Self::Enrolled { server } => f.debug_struct("Enrolled").field("server", server).finish(),
             Self::SignedIn { email, rooms } => f.debug_struct("SignedIn").field("email", email).field("rooms", rooms).finish(),
             Self::Snapshot { room, shown } => f.debug_struct("Snapshot").field("room", room).field("rows", &shown.len()).finish(),
+            Self::Newest { room, line } => f.debug_struct("Newest").field("room", room).field("cursor", &line.cursor).finish(),
             Self::Unread { room, unread } => f.debug_struct("Unread").field("room", room).field("unread", unread).finish(),
             Self::ReadState { room, unread } => f.debug_struct("ReadState").field("room", room).field("unread", unread).finish(),
             Self::Recovered { room } => f.debug_struct("Recovered").field("room", room).finish(),
@@ -887,7 +893,6 @@ impl Window {
                 }
             }
             Update::Snapshot { room, shown } => {
-                self.watch_messages(&room, &shown);
                 self.feeds.insert(room.clone(), feed_rows(&shown));
                 self.stale.remove(&room);
                 self.keep_reading(&room);
@@ -928,14 +933,18 @@ impl Window {
                 if self.rooms.set_unread(&room, unread) && away && before.is_some_and(|before| unread > before) {
                     self.announce(format!("New messages in {}: {unread} unread", self.label(&room)));
                 }
+                self.watch_read(&room, u64::from(unread));
             }
+            Update::Newest { room, line } => self.watch_newest(&room, &line),
             Update::ReadState { room, unread } => {
                 self.rooms.set_read_state(&room, unread);
+                self.watch_read(&room, unread);
             }
             Update::RoomSettings { room, settings } => {
                 let was_hidden = self.rooms.settings(&room).hidden;
                 self.room_settings.insert(room.clone(), settings);
                 self.rooms.set_settings(&room, settings);
+                self.watch_settings(&room, settings);
                 // A room the person hides leaves the list, and its conversation closes with it. A room already hidden
                 // and opened from the room search stays open when its settings are reported again.
                 if settings.hidden && !was_hidden && self.rooms.selected() == Some(room.as_str()) {
@@ -1029,7 +1038,6 @@ impl Window {
             Update::RoomMade { room } => self.room_made(&room),
             Update::RoomNotMade { reason } => self.room_not_made(reason),
             Update::RoomsAdded { rooms } => {
-                self.watch.arrived(&rooms);
                 self.rooms_added(&rooms);
             }
             Update::Directs { offered, labels } => self.directs(offered, labels),
