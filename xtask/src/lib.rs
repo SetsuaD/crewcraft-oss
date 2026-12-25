@@ -14,6 +14,7 @@ pub mod android;
 pub mod apk;
 pub mod appimage;
 pub mod archive;
+pub mod authenticode;
 pub mod deb;
 pub mod dist;
 pub mod icon;

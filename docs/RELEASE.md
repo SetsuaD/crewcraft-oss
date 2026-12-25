@@ -347,6 +347,24 @@ the reason); a second launch signs in again from the saved record (`enrolled_now
 'crewcraft://enroll?...'` on the launch starts the app from a link, which logs `crewcraft: opened from an invitation
 link`. `cargo test -p xtask --test t425_ios_device_self_test` checks the archive name and the marker.
 
+## Signing the Windows package
+
+Anyone who publishes their own Windows package can sign it with their own certificate. Windows checks two files, so two
+are signed: `crewcraft.exe`, before it goes into the MSI, and the MSI itself. From one clean checkout, on one machine:
+
+```sh
+cargo xtask dist --out dist-unsigned --target windows-x86_64
+# sign target/x86_64-pc-windows-gnu/release/crewcraft.exe with your signing tool, writing signed/crewcraft.exe
+cargo xtask dist --out dist --target windows-x86_64 --signed-windows-client signed/crewcraft.exe
+# sign dist/crewcraft-<v>-windows-x86_64.msi, then write its new checksum
+(cd dist && sha256sum crewcraft-*.msi crewcraft-*.zip > SHA256SUMS.txt)
+```
+
+The second run builds the same program again and packs the signed file only when it is that program with a signature
+added: every other byte must match, so a client from another commit, or one changed after the build, stops the run.
+It does not check who signed the file or whether the signature is valid. Check both files with `signtool verify /pa /v`
+on Windows, or `osslsigncode verify` elsewhere. The server's `.zip` is not signed.
+
 ## Unsigned beta builds
 
 The beta builds are not code-signed.
