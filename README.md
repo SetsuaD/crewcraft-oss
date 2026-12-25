@@ -163,6 +163,14 @@ KWallet), and on Unix the folder and file are also owner-only. On a Linux deskto
 so and does not save the enrollment, unless you create an empty file named `plain-device-record` in that folder to
 keep it in a plain, owner-only file instead (docs/SECURITY-DESIGN.md section 2).
 
+**Start with your computer:** the tray icon's menu has *Start when I sign in to this computer*. It is off until you
+turn it on. `crewcraft start-with-system on` does the same from a terminal (`off` turns it off, and without a word it
+says which it is), for a desktop that shows no tray icon. It is your own account's setting and needs no administrator:
+the `CrewCraft` value in your `Run` key on Windows, `crewcraft.desktop` in `$XDG_CONFIG_HOME/autostart` or
+`~/.config/autostart` on Linux, and a launch agent in `~/Library/LaunchAgents` on macOS. It has been tested on Linux.
+The Windows and macOS entries are built but have not been tried on those systems yet. The app opens its window when
+it starts this way, because every sign-in asks for a code.
+
 ## Architecture
 
 | Path | Owns |

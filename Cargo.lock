@@ -1048,6 +1048,7 @@ dependencies = [
  "base64",
  "chacha20poly1305 0.10.1",
  "crewcraft-admission",
+ "crewcraft-autostart",
  "crewcraft-client-core",
  "crewcraft-desktop-ui",
  "crewcraft-enroll",
@@ -1135,6 +1136,13 @@ dependencies = [
 [[package]]
 name = "crewcraft-authz"
 version = "0.0.0"
+
+[[package]]
+name = "crewcraft-autostart"
+version = "0.0.0"
+dependencies = [
+ "winreg",
+]
 
 [[package]]
 name = "crewcraft-bootstrap"
