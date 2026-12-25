@@ -35,6 +35,11 @@ use crate::devices::{Device, DeviceError, Devices};
 use crate::invites::{Invite, InviteBook, InviteError};
 use crate::seal::{SealError, Sealed, ServiceKey};
 
+/// How long after a device's certificate was issued a renewal of it is refused (task T242): a day. A device asks
+/// weeks before its certificate runs out, so this only stops a device that asks over and over from filling the
+/// account journal.
+pub const RENEWAL_REST_MS: u64 = 24 * 60 * 60 * 1000;
+
 /// Where records go. `AccountJournal` in production; tests wrap it to force write failures.
 pub trait AppendLog {
     /// Append one record durably. `NotWritten` promises the file is exactly as before the call.
@@ -91,6 +96,10 @@ pub enum StoreError {
     },
     /// The presented leaf is not the device's exact active certificate.
     NotActiveLeaf,
+    /// A renewed certificate is for another key than the device's own (task T242).
+    NotThisKey,
+    /// The device's certificate was issued less than `RENEWAL_REST_MS` ago (task T242).
+    RenewedTooSoon,
     /// A session with this token hash already exists, or none does (for a revocation).
     Session,
     /// This provider identity is already bound to another person (T611b).
@@ -179,8 +188,13 @@ pub struct AccountStore<L: AppendLog = AccountJournal> {
     devices: Devices,
     /// Device id by SPKI SHA-256, every device ever registered (revoked ones too).
     keys: BTreeMap<[u8; 32], u64>,
-    /// The issued leaf certificate by device id.
+    /// The issued leaf certificate by device id: the newest one.
     certificates: BTreeMap<u64, Vec<u8>>,
+    /// The certificate a device's last renewal came in on, good beside the newest until the device connects with the
+    /// newest (task T242).
+    previous: BTreeMap<u64, Vec<u8>>,
+    /// When each device's newest certificate was issued.
+    issued_ms: BTreeMap<u64, u64>,
     sessions: Sessions,
     /// The person each external `(issuer, subject)` signs in as, and the reverse (T611b).
     external: BTreeMap<(String, String), String>,
@@ -247,6 +261,8 @@ impl<L: AppendLog> AccountStore<L> {
             devices: Devices::new(),
             keys: BTreeMap::new(),
             certificates: BTreeMap::new(),
+            previous: BTreeMap::new(),
+            issued_ms: BTreeMap::new(),
             sessions: Sessions::new(),
             external: BTreeMap::new(),
             bound: BTreeMap::new(),
@@ -395,6 +411,23 @@ impl<L: AppendLog> AccountStore<L> {
                 }
             }
             AccountOp::DeviceRevoked { email, device_id } => self.live_device(email, *device_id).map(|_| ()),
+            AccountOp::RenewalSettled { email, device_id } => {
+                self.live_device(email, *device_id)?;
+                if self.previous.contains_key(device_id) { Ok(()) } else { Err(StoreError::NotActiveLeaf) }
+            }
+            AccountOp::DeviceRenewed { email, device_id, certificate, spki_sha256, kept, .. } => {
+                if certificate.is_empty() || certificate.len() > MAX_CERT {
+                    return Err(StoreError::BadField);
+                }
+                self.live_device(email, *device_id)?;
+                if self.keys.get(spki_sha256) != Some(device_id) {
+                    return Err(StoreError::NotThisKey);
+                }
+                if self.held(*device_id, kept).is_none() {
+                    return Err(StoreError::NotActiveLeaf);
+                }
+                self.devices.check_renew(email, *device_id, &fingerprint(certificate), kept).map_err(StoreError::Device)
+            }
             AccountOp::SessionCreated { token_sha256, email, device_id, .. } => {
                 if !self.people.contains_key(email) {
                     return Err(StoreError::NoSuchPerson);
@@ -491,6 +524,7 @@ impl<L: AppendLog> AccountStore<L> {
                 }
                 self.keys.insert(*spki_sha256, id);
                 self.certificates.insert(id, certificate.clone());
+                self.issued_ms.insert(id, *now_ms);
                 match new_person {
                     Some(NewPerson { password_phc, totp }) => {
                         self.people.insert(email, Person { password_phc: password_phc.clone(), totp: totp.clone(), last_counter: *counter });
@@ -505,6 +539,19 @@ impl<L: AppendLog> AccountStore<L> {
             }
             AccountOp::PasswordChanged { email, phc } => {
                 self.people.get_mut(email).ok_or(StoreError::NoSuchPerson)?.password_phc = Some(phc.clone());
+                Ok(())
+            }
+            AccountOp::RenewalSettled { device_id, .. } => {
+                self.devices.forget_previous(*device_id).map_err(StoreError::Device)?;
+                self.previous.remove(device_id);
+                Ok(())
+            }
+            AccountOp::DeviceRenewed { email, device_id, certificate, kept, now_ms, .. } => {
+                let stays = self.held(*device_id, kept).ok_or(StoreError::NotActiveLeaf)?.to_vec();
+                self.devices.renew(email, *device_id, fingerprint(certificate), *kept).map_err(StoreError::Device)?;
+                self.previous.insert(*device_id, stays);
+                self.certificates.insert(*device_id, certificate.clone());
+                self.issued_ms.insert(*device_id, *now_ms);
                 Ok(())
             }
             AccountOp::DeviceRevoked { email, device_id } => {
@@ -537,6 +584,16 @@ impl<L: AppendLog> AccountStore<L> {
             Some(_) => Err(StoreError::Device(DeviceError::Revoked)),
             None => Err(StoreError::Device(DeviceError::NoSuchDevice)),
         }
+    }
+
+    /// The certificate device `device_id` is admitted with whose SHA-256 is `leaf`: its newest, or the one its last
+    /// renewal came in on.
+    fn held(&self, device_id: u64, leaf: &[u8; 32]) -> Option<&[u8]> {
+        [self.certificates.get(&device_id), self.previous.get(&device_id)]
+            .into_iter()
+            .flatten()
+            .map(Vec::as_slice)
+            .find(|held| fingerprint(held) == *leaf)
     }
 
     /// Record an invitation (only its bootstrap public key; `crewcraft_enroll` derives it from the code). The email must
@@ -785,15 +842,53 @@ impl<L: AppendLog> AccountStore<L> {
         self.key.open(&person.totp, email.as_bytes()).map_err(StoreError::Seal)
     }
 
-    /// Device admission by the presented leaf: the device must be live and `leaf_der` byte-equal to its stored active
-    /// certificate. Use this on every admission; `device.user` is the canonical person (for throttling and session
-    /// frames).
+    /// Device admission by the presented leaf: the device must be live and `leaf_der` byte-equal to a stored active
+    /// certificate of it: its newest, or until `settle_renewal` the one its last renewal came in on (task T242). Use this on every admission;
+    /// `device.user` is the canonical person (for throttling and session frames).
     pub fn admit(&mut self, leaf_der: &[u8], now_ms: u64) -> Result<Device, StoreError> {
         let device = self.authenticate(&fingerprint(leaf_der), now_ms)?;
-        match self.certificates.get(&device.id) {
-            Some(active) if active.as_slice() == leaf_der => Ok(device),
+        match self.held(device.id, &fingerprint(leaf_der)) {
+            Some(active) if active == leaf_der => Ok(device),
             _ => Err(StoreError::NotActiveLeaf),
         }
+    }
+
+    /// The device a new certificate for the one that presented `leaf_der` must name (task T242). Refuses as `admit`
+    /// does, and with `RenewedTooSoon` while the device's newest certificate is younger than `RENEWAL_REST_MS`.
+    pub fn renewal_claims(&mut self, leaf_der: &[u8], now_ms: u64) -> Result<Device, StoreError> {
+        let device = self.admit(leaf_der, now_ms)?;
+        if self.issued_ms.get(&device.id).is_some_and(|issued| now_ms.saturating_sub(*issued) < RENEWAL_REST_MS) {
+            return Err(StoreError::RenewedTooSoon);
+        }
+        Ok(device)
+    }
+
+    /// Record `certificate` (for the key `spki_sha256`, which must be the device's own) as the newest of the device that presented
+    /// `leaf_der`, in one record (task T242). Both are admitted from then on, and no other certificate of the device,
+    /// until the device connects with the new one (`settle_renewal`). Give the device the certificate only after this
+    /// returned `Ok`.
+    pub fn renew_device(&mut self, leaf_der: &[u8], certificate: &[u8], spki_sha256: [u8; 32], now_ms: u64) -> Result<(), StoreError> {
+        let device = self.renewal_claims(leaf_der, now_ms)?;
+        self.commit(AccountOp::DeviceRenewed {
+            email: device.user,
+            device_id: device.id,
+            certificate: certificate.to_vec(),
+            spki_sha256,
+            kept: fingerprint(leaf_der),
+            now_ms,
+        })
+    }
+
+    /// The device connected with `leaf_der`. If that is its newest certificate and the one its last renewal came in on
+    /// is still admitted, stop admitting that one, in one record (task T242): a device has one certificate again once
+    /// it has shown that the new one reached it. Otherwise nothing is written.
+    pub fn settle_renewal(&mut self, leaf_der: &[u8], now_ms: u64) -> Result<(), StoreError> {
+        let device = self.admit(leaf_der, now_ms)?;
+        let newest = self.certificates.get(&device.id).is_some_and(|newest| newest.as_slice() == leaf_der);
+        if !newest || !self.previous.contains_key(&device.id) {
+            return Ok(());
+        }
+        self.commit(AccountOp::RenewalSettled { email: device.user, device_id: device.id })
     }
 
     /// Device admission: the live device for a certificate fingerprint (its last-seen time is kept in memory only).

@@ -198,6 +198,8 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
                 _ => refusal(E_NO_SUCH_ROOM),
             });
         }
+        // A certificate is renewed by the transport, which knows the device (task T242): never here.
+        Request::RenewCertificate { .. } => return Ok(refusal(E_NOT_ALLOWED)),
         // Uploads (task T330b) need a journal; the connection answers them (`connection::Connection::receive_durable`)
         // because their answer carries an id frame. Without a journal there is nowhere to keep files.
         Request::UploadBegin { .. }

@@ -108,6 +108,51 @@ impl Devices {
         Ok(self.devices[idx].clone())
     }
 
+    /// What `renew` would refuse, in the same order, without changing anything (task T242). Checks, in order:
+    /// `NoSuchDevice`, `NotYours`, `Revoked`, `NoSuchDevice` when `kept` is not one of the device's fingerprints,
+    /// `FingerprintInUse` when `fingerprint` already belongs to a device.
+    pub fn check_renew(&self, user: &str, id: u64, fingerprint: &[u8; 32], kept: &[u8; 32]) -> Result<(), DeviceError> {
+        if id == 0 || id as usize > self.devices.len() {
+            return Err(DeviceError::NoSuchDevice);
+        }
+        let idx = id as usize - 1;
+        if self.devices[idx].user != user {
+            return Err(DeviceError::NotYours);
+        }
+        if self.devices[idx].revoked {
+            return Err(DeviceError::Revoked);
+        }
+        if self.by_fingerprint.get(kept) != Some(&idx) {
+            return Err(DeviceError::NoSuchDevice);
+        }
+        if self.by_fingerprint.contains_key(fingerprint) {
+            return Err(DeviceError::FingerprintInUse);
+        }
+        Ok(())
+    }
+
+    /// Device `id` is known only by its newest certificate from now on (task T242).
+    pub fn forget_previous(&mut self, id: u64) -> Result<(), DeviceError> {
+        if id == 0 || id as usize > self.devices.len() {
+            return Err(DeviceError::NoSuchDevice);
+        }
+        let idx = id as usize - 1;
+        let newest = self.devices[idx].fingerprint;
+        self.by_fingerprint.retain(|known, device| *device != idx || *known == newest);
+        Ok(())
+    }
+
+    /// Device `id` of `user` has a new certificate, `fingerprint` (task T242). From now on the device is known by it
+    /// and by `kept`, the certificate its request came in on; any other certificate it had is forgotten.
+    pub fn renew(&mut self, user: &str, id: u64, fingerprint: [u8; 32], kept: [u8; 32]) -> Result<(), DeviceError> {
+        self.check_renew(user, id, &fingerprint, &kept)?;
+        let idx = id as usize - 1;
+        self.by_fingerprint.retain(|known, device| *device != idx || *known == kept);
+        self.by_fingerprint.insert(fingerprint, idx);
+        self.devices[idx].fingerprint = fingerprint;
+        Ok(())
+    }
+
     /// `user` revokes their own device `id`. Checks, in order: `NoSuchDevice`, `NotYours`. `Ok(true)` when it was live,
     /// `Ok(false)` when it was already revoked.
     pub fn revoke(&mut self, user: &str, id: u64) -> Result<bool, DeviceError> {

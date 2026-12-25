@@ -74,6 +74,12 @@ impl Session {
         self.connection.as_mut().and_then(|connection| connection.take_offer())
     }
 
+    /// The `RenewCertificate` the connection stopped at, waiting for its answer (task T242;
+    /// `Connection::take_renewal`).
+    pub fn take_renewal(&mut self) -> Option<crate::connection::PendingRenewal> {
+        self.connection.as_mut().and_then(|connection| connection.take_renewal())
+    }
+
     pub fn phase(&self) -> Phase {
         self.phase
     }

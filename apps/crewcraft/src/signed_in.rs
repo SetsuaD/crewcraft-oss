@@ -167,7 +167,8 @@ pub(crate) fn sign_in(stream: Transport, credentials: &SignIn<'_>, client: &str)
             | crewcraft_proto::request::FEATURE_GUEST_MEETINGS
             | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
             | crewcraft_proto::request::FEATURE_CREATE_ROOMS
-            | crewcraft_proto::request::FEATURE_DIRECT,
+            | crewcraft_proto::request::FEATURE_DIRECT
+            | crewcraft_proto::request::FEATURE_RENEWAL,
         client: client.into(),
     };
     let settings = Settings::new(credentials.email);
@@ -201,7 +202,8 @@ pub(crate) fn resume(stream: Transport, ticket: &ResumeTicket, client: &str) -> 
             | crewcraft_proto::request::FEATURE_GUEST_MEETINGS
             | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
             | crewcraft_proto::request::FEATURE_CREATE_ROOMS
-            | crewcraft_proto::request::FEATURE_DIRECT,
+            | crewcraft_proto::request::FEATURE_DIRECT
+            | crewcraft_proto::request::FEATURE_RENEWAL,
         client: client.into(),
     };
     let settings = Settings::new(ticket.email());
@@ -250,7 +252,8 @@ pub(crate) fn finish_external(
             | crewcraft_proto::request::FEATURE_GUEST_MEETINGS
             | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
             | crewcraft_proto::request::FEATURE_CREATE_ROOMS
-            | crewcraft_proto::request::FEATURE_DIRECT,
+            | crewcraft_proto::request::FEATURE_DIRECT
+            | crewcraft_proto::request::FEATURE_RENEWAL,
         client: client.into(),
     };
     let settings = Settings::new(email);
@@ -457,6 +460,20 @@ impl SignedInSession {
     pub fn read_state(&mut self, room: &str) -> Option<crewcraft_client_core::room_view::ReadState> {
         let view = self.chat.view(room)?;
         if view.awaiting_read_state() { None } else { view.read_state().cloned() }
+    }
+
+    /// Whether the server renews device certificates (T242).
+    pub fn renewal_offered(&self) -> bool {
+        self.chat.renewal()
+    }
+
+    /// A new certificate for this device's key from the request `csr`, and its end in Unix seconds (T242); `None`
+    /// when the server renews none.
+    pub fn renew_certificate(&mut self, csr: &[u8]) -> Result<Option<(crewcraft_proto::renewal::Renewed, u64)>, LabError> {
+        if !self.chat.renewal() {
+            return Ok(None);
+        }
+        self.chat.renew_certificate(csr, 0, Instant::now() + OPERATION_TIMEOUT).map(Some).map_err(LabError::Chat)
     }
 
     /// Whether the server keeps personal room settings (T346).

@@ -98,6 +98,17 @@ pub struct Connection {
     device: Option<u64>,
     /// A `CallOffer` checked and waiting to be relayed to the media server (task T360b6).
     offer: Option<PendingOffer>,
+    /// A `RenewCertificate` waiting for the caller, which knows the device and holds the issuer (task T242).
+    renewal: Option<PendingRenewal>,
+}
+
+/// A device's request for a new certificate (task T242). The connection only checked that the session agreed to
+/// renewal; the caller checks the device and its key, issues, and answers request `id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingRenewal {
+    pub id: u32,
+    /// The DER PKCS#10 request.
+    pub csr: Vec<u8>,
 }
 
 /// A participant's WebRTC offer the chat server must relay to the media server, then answer request `id` with what
@@ -114,12 +125,12 @@ pub struct PendingOffer {
 impl Connection {
     /// A connection for `user` (already signed in), with nothing buffered.
     pub fn new(user: &str) -> Self {
-        Self { user: user.to_string(), decoder: Decoder::new(), features: 0, device: None, offer: None }
+        Self { user: user.to_string(), decoder: Decoder::new(), features: 0, device: None, offer: None, renewal: None }
     }
 
     /// As `new`, for a session whose handshake agreed on `features` (task T330c).
     pub fn with_features(user: &str, features: u32) -> Self {
-        Self { user: user.to_string(), decoder: Decoder::new(), features, device: None, offer: None }
+        Self { user: user.to_string(), decoder: Decoder::new(), features, device: None, offer: None, renewal: None }
     }
 
     /// The `CallOffer` the last `receive_durable` stopped at, if any (task T360b6). Its answer has not been written:
@@ -127,6 +138,12 @@ impl Connection {
     /// the connection again, which goes on with any frames buffered after it.
     pub fn take_offer(&mut self) -> Option<PendingOffer> {
         self.offer.take()
+    }
+
+    /// The `RenewCertificate` the last `receive_durable` stopped at, if any (task T242). As with `take_offer`, its
+    /// answer has not been written: the caller writes it, and only then feeds the connection again.
+    pub fn take_renewal(&mut self) -> Option<PendingRenewal> {
+        self.renewal.take()
     }
 
     /// The same connection, for the signed-in `device` (task T360b2): with `FEATURE_MEDIA` and a media server set, a
@@ -219,6 +236,14 @@ impl Connection {
             let meetings_on = self.features & crewcraft_proto::request::FEATURE_MEETINGS != 0;
             let guests_on = guest_meetings_enabled(self.features);
             let activity = self.features & crewcraft_proto::request::FEATURE_ACTIVITY != 0;
+            // A certificate request is answered by the caller (task T242). Nothing after it is read yet, so answers
+            // stay in request order.
+            if self.features & crewcraft_proto::request::FEATURE_RENEWAL != 0
+                && let Request::RenewCertificate { csr } = &request
+            {
+                self.renewal = Some(PendingRenewal { id, csr: csr.clone() });
+                break;
+            }
             let needs_pins_saved = matches!(request, Request::Pin { .. } | Request::SaveMessage { .. } | Request::ListSaved { .. });
             let (response, follow) = if (needs_pins_saved && !pins_saved)
                 || (matches!(request, Request::MarkUnread { .. }) && !reads)
@@ -231,6 +256,7 @@ impl Connection {
                 || (is_meeting(&request) && !meetings_on)
                 || (is_guest_meeting(&request) && !guests_on)
                 || (matches!(request, Request::ListActivity { .. } | Request::MarkActivitySeen { .. }) && !activity)
+                || matches!(request, Request::RenewCertificate { .. })
             {
                 (refusal_of(crate::dispatch::E_NOT_ALLOWED), None)
             } else {
