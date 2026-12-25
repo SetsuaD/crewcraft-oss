@@ -2,7 +2,7 @@ use crewcraft_ui_model::room_list::RoomList;
 use crewcraft_ui_model::{Command, RoomRow};
 
 fn row(name: &str, unread: u32, selected: bool) -> RoomRow {
-    RoomRow { name: name.to_string(), unread, selected }
+    RoomRow { name: name.to_string(), label: name.to_string(), unread, selected }
 }
 
 fn sync(room: &str) -> Option<Command> {

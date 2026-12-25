@@ -5,7 +5,7 @@
 //! request at a time, and never makes a room itself: it hands `Command::CreateRoom` to the worker.
 //!
 //! What was typed and picked stays until the room is made or the person cancels: opening a room or another area only
-//! puts the form away.
+//! puts the form away. Finding people (`PeopleSearch`) is shared with the Direct message form (`direct`).
 
 use std::collections::BTreeSet;
 
@@ -26,12 +26,8 @@ pub(crate) struct NewRoom {
     /// The form shows, unless another area covers it.
     pub(crate) open: bool,
     name: String,
-    find: String,
+    pub(crate) people: PeopleSearch,
     picked: BTreeSet<String>,
-    /// The last answer and the search it answers; `None` in it when the people could not be read.
-    found: Option<(String, Option<FoundPeople>)>,
-    /// The search that was sent and not answered yet.
-    asked: Option<String>,
     /// The room was asked for and the answer has not come.
     making: bool,
     /// How many answers are still to come for rooms asked for by a form that was cancelled since. They come in order,
@@ -43,9 +39,85 @@ pub(crate) struct NewRoom {
     focus_to: Option<Return>,
 }
 
+/// Finding people by address as it is typed, one request at a time.
+#[derive(Default)]
+pub(crate) struct PeopleSearch {
+    /// What was typed.
+    pub(crate) text: String,
+    /// The last answer and the search it answers; `None` in it when the people could not be read.
+    found: Option<(String, Option<FoundPeople>)>,
+    /// The search that was sent and not answered yet.
+    asked: Option<String>,
+}
+
+impl PeopleSearch {
+    /// The connection is new: what was asked over the last one is not answered any more, and people may have changed.
+    fn reconnected(&mut self) {
+        self.asked = None;
+        self.found = None;
+    }
+
+    /// Look again for what is typed: people may have changed since.
+    pub(crate) fn ask_again(&mut self) {
+        self.found = None;
+    }
+
+    /// Nothing typed, on the same connection.
+    pub(crate) fn cleared(self) -> Self {
+        Self { asked: self.asked, ..Self::default() }
+    }
+
+    fn answered(&mut self, query: &str, found: Option<FoundPeople>) {
+        if self.asked.as_deref() == Some(query) {
+            self.asked = None;
+        }
+        self.found = Some((query.to_owned(), found));
+    }
+
+    /// The request for what is typed now, when it is not known and nothing is being asked.
+    pub(crate) fn ask(&mut self) -> Option<Command> {
+        if self.asked.is_some() || self.matches().is_some() {
+            return None;
+        }
+        let query = self.search().to_owned();
+        self.asked = Some(query.clone());
+        Some(Command::FindPeople { query })
+    }
+
+    /// What was typed, without the space around it.
+    fn search(&self) -> &str {
+        self.text.trim()
+    }
+
+    /// What the search found, once it is about what is typed now.
+    fn matches(&self) -> Option<&Option<FoundPeople>> {
+        self.found.as_ref().filter(|(query, _)| query == self.search()).map(|(_, found)| found)
+    }
+
+    /// The people it found.
+    pub(crate) fn found(&self) -> Vec<String> {
+        self.matches().and_then(Option::as_ref).map(|found| found.people.clone()).unwrap_or_default()
+    }
+
+    /// The line under the search: how many people it found.
+    pub(crate) fn describe(&self) -> String {
+        match self.matches() {
+            None => "Looking for people...".to_owned(),
+            Some(None) => "The people here could not be loaded. Change the search to try again.".to_owned(),
+            Some(Some(found)) => match (found.people.len(), found.more) {
+                (0, _) if self.search().is_empty() => "Nobody else has an account here yet.".to_owned(),
+                (0, _) => "Nobody matches.".to_owned(),
+                (1, false) => "1 person found.".to_owned(),
+                (count, false) => format!("{count} people found."),
+                (count, true) => format!("The first {count} people. Type more of an address to find others."),
+            },
+        }
+    }
+}
+
 /// Draw part of the form with ids of its own, so a list that grows or shrinks above it does not move keyboard focus to
 /// another control.
-fn part(ui: &mut Ui, name: (&str, &str), draw: impl FnOnce(&mut Ui)) {
+pub(crate) fn part(ui: &mut Ui, name: (&str, &str), draw: impl FnOnce(&mut Ui)) {
     ui.scope_builder(UiBuilder::new().scope_id(Id::unique(("crewcraft-new-room", name))), draw);
 }
 
@@ -62,8 +134,7 @@ enum Return {
 impl NewRoom {
     /// The connection is new: what was asked over the last one is not answered any more, and people may have changed.
     pub(crate) fn reconnected(&mut self) {
-        self.asked = None;
-        self.found = None;
+        self.people.reconnected();
         self.added.clear();
     }
 
@@ -74,8 +145,8 @@ impl NewRoom {
 
     /// An empty form, put away, on the same connection.
     fn cleared(&mut self) -> Self {
-        let NewRoom { offered, asked, cancelled, added, .. } = std::mem::take(self);
-        Self { offered, asked, cancelled, added, ..Self::default() }
+        let NewRoom { offered, people, cancelled, added, .. } = std::mem::take(self);
+        Self { offered, people: people.cleared(), cancelled, added, ..Self::default() }
     }
 
     /// Whether the answer that came is for a form that was cancelled.
@@ -83,31 +154,6 @@ impl NewRoom {
         let answers = self.cancelled > 0;
         self.cancelled = self.cancelled.saturating_sub(1);
         answers
-    }
-
-    /// What was typed, without the space around it.
-    fn search(&self) -> &str {
-        self.find.trim()
-    }
-
-    /// What the search found, once it is about what is typed now.
-    fn matches(&self) -> Option<&Option<FoundPeople>> {
-        self.found.as_ref().filter(|(query, _)| query == self.search()).map(|(_, found)| found)
-    }
-
-    /// The line under the search: how many people it found.
-    fn found_text(&self) -> String {
-        match self.matches() {
-            None => "Looking for people...".to_owned(),
-            Some(None) => "The people here could not be loaded. Change the search to try again.".to_owned(),
-            Some(Some(found)) => match (found.people.len(), found.more) {
-                (0, _) if self.search().is_empty() => "Nobody else has an account here yet.".to_owned(),
-                (0, _) => "Nobody matches.".to_owned(),
-                (1, false) => "1 person found.".to_owned(),
-                (count, false) => format!("{count} people found."),
-                (count, true) => format!("The first {count} people. Type more of an address to find others."),
-            },
-        }
     }
 }
 
@@ -120,8 +166,9 @@ impl Window {
         let button = ui.add_sized([ui.available_width(), height], Button::selectable(self.new_room.open, "New room"));
         focus_if(&mut self.new_room.focus_to, Return::Open, &button);
         if button.clicked() && !self.new_room.open {
+            self.put_forms_away();
             self.new_room.open = true;
-            self.new_room.found = None;
+            self.new_room.people.ask_again();
             self.new_room.focus_to = Some(Return::Name);
         }
     }
@@ -136,23 +183,27 @@ impl Window {
     }
 
     pub(crate) fn found_people(&mut self, query: String, found: Option<FoundPeople>) {
-        if self.new_room.asked.as_ref() == Some(&query) {
-            self.new_room.asked = None;
-        }
-        self.new_room.found = Some((query, found));
+        self.new_room.people.answered(&query, found.clone());
+        self.direct.people.answered(&query, found);
     }
 
-    /// The form is what the person is looking at, not put away or behind another area.
-    fn new_room_shows(&self) -> bool {
+    /// The connection is new, for both forms.
+    pub(crate) fn forms_reconnected(&mut self) {
+        self.new_room.reconnected();
+        self.direct.people.reconnected();
+    }
+
+    /// Whether a form that is `open` is what the person is looking at, not behind another area.
+    pub(crate) fn form_shows(&self, open: bool) -> bool {
         let covered = self.activity_filter.is_some() || self.calendar.open || self.saved_view || self.files_view.is_some();
-        self.new_room.open && !covered && self.phone_pane != PhonePane::Account
+        open && !covered && self.phone_pane != PhonePane::Account
     }
 
     /// The room was made: list it, and open it if the person is still waiting for it.
     pub(crate) fn room_made(&mut self, room: &str) {
         self.list_room(room);
         if !self.new_room.answers_cancelled() {
-            let waiting = self.new_room_shows();
+            let waiting = self.form_shows(self.new_room.open);
             self.new_room = self.new_room.cleared();
             if waiting {
                 self.room_filter.clear();
@@ -173,7 +224,7 @@ impl Window {
         }
         // Kept with what was typed, wherever the person is now: the room may have been made after all.
         self.new_room.error = Some(reason.clone());
-        if self.new_room_shows() {
+        if self.form_shows(self.new_room.open) {
             self.new_room.focus_to = Some(Return::Create);
         } else {
             self.notice = Some(reason);
@@ -184,16 +235,20 @@ impl Window {
         for room in rooms {
             self.list_room(room);
         }
-        self.new_room.added.extend(rooms.iter().cloned());
-        match rooms {
-            [] => {}
-            [room] => self.announce(format!("You were added to {room}.")),
-            rooms => self.announce(format!("You were added to {} rooms.", rooms.len())),
+        // Nobody is added to a direct message: it comes with what the other person wrote, which its unread count says.
+        let (directs, rooms): (Vec<&String>, Vec<&String>) = rooms.iter().partition(|room| self.room_labels.contains_key(*room));
+        self.new_room.added.extend(rooms.iter().map(|room| (*room).clone()));
+        match (rooms.as_slice(), directs.as_slice()) {
+            ([], []) => {}
+            ([], [room]) => self.announce(format!("{} is in your room list now.", self.label(room))),
+            ([], directs) => self.announce(format!("{} direct messages are in your room list now.", directs.len())),
+            ([room], _) => self.announce(format!("You were added to {room}.")),
+            (rooms, _) => self.announce(format!("You were added to {} rooms.", rooms.len())),
         }
     }
 
     /// List a room the person is in now, with their settings for it.
-    fn list_room(&mut self, room: &str) {
+    pub(crate) fn list_room(&mut self, room: &str) {
         self.rooms.add(room);
         if let Some(settings) = self.room_settings.get(room) {
             self.rooms.set_settings(room, *settings);
@@ -205,10 +260,8 @@ impl Window {
         self.phone_pane = PhonePane::Chats;
         self.files_view = None;
         let form = &mut self.new_room;
-        if form.asked.is_none() && form.matches().is_none() {
-            let query = form.search().to_owned();
-            form.asked = Some(query.clone());
-            self.actions.push(Action::Room(Command::FindPeople { query }));
+        if let Some(command) = form.people.ask() {
+            self.actions.push(Action::Room(command));
         }
         // Create lost focus while it waited; a field the person went on to keeps it.
         if form.focus_to == Some(Return::Create) && ui.memory(|memory| memory.focused()).is_some() {
@@ -223,16 +276,16 @@ impl Window {
                 let name = ui.add(TextEdit::singleline(&mut form.name).char_limit(MAX_NAME_CHARS).desired_width(320.0)).labelled_by(label.id);
                 focus_if(&mut form.focus_to, Return::Name, &name);
                 let label = ui.label("Find people by email address");
-                let find = ui.add(TextEdit::singleline(&mut form.find).char_limit(MAX_SEARCH_BYTES).desired_width(320.0)).labelled_by(label.id);
+                let find =
+                    ui.add(TextEdit::singleline(&mut form.people.text).char_limit(MAX_SEARCH_BYTES).desired_width(320.0)).labelled_by(label.id);
                 focus_if(&mut form.focus_to, Return::Find, &find);
                 // Enter goes on to the people, and stays there: a room is only made by its button, never before the
                 // people are picked.
                 if (name.lost_focus() || find.lost_focus()) && ui.input(|input| input.key_pressed(Key::Enter)) {
                     find.request_focus();
                 }
-                live_label(ui, "crewcraft-people-found", RichText::new(form.found_text()));
-                let people = form.matches().and_then(Option::as_ref).map(|found| found.people.clone()).unwrap_or_default();
-                for person in people {
+                live_label(ui, "crewcraft-people-found", RichText::new(form.people.describe()));
+                for person in form.people.found() {
                     part(ui, ("found", &person), |ui| {
                         let mut on = form.picked.contains(&person);
                         if ui.checkbox(&mut on, &person).changed() {

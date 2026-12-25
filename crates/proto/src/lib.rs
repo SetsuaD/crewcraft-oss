@@ -9,6 +9,7 @@ pub const PROTOCOL_VERSION: (u16, u16) = (0, 1);
 pub mod activity;
 pub mod bootstrap;
 pub mod current;
+pub mod direct;
 pub mod frame;
 pub mod guest;
 pub mod handshake;

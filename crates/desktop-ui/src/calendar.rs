@@ -340,6 +340,7 @@ impl Window {
         self.calendar.opener = Some(if guest.is_some() { Return::ScheduleGuest } else { Return::Schedule });
         let start = self.calendar.week.as_ref().map(|week| start_text((week.now_ms / HOUR_MS + 1) * HOUR_MS)).unwrap_or_default();
         let room = self.rooms.selected().map(str::to_owned).or_else(|| self.rooms.rows().first().map(|row| row.name.clone())).unwrap_or_default();
+        let room = self.label(&room);
         self.calendar.form = Some(Form {
             meeting: 0,
             version: 0,
@@ -379,7 +380,7 @@ impl Window {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new(&title).strong());
-                ui.label(format!("{}, {} min, in {}", utc_time(meeting.start_ms), meeting.duration, meeting.room));
+                ui.label(format!("{}, {} min, in {}", utc_time(meeting.start_ms), meeting.duration, self.rooms.label(&meeting.room)));
                 match meeting.state {
                     MeetingState::InProgress => {
                         ui.label("In progress");
@@ -393,7 +394,7 @@ impl Window {
                     ui.label(meeting.agenda.as_str());
                 }
                 if self.calendar.confirm_cancel == Some(meeting.id) {
-                    ui.label(format!("Cancel {} for everyone in {}?", meeting.title, meeting.room));
+                    ui.label(format!("Cancel {} for everyone in {}?", meeting.title, self.rooms.label(&meeting.room)));
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("Yes, cancel the meeting").clicked() {
                             pick = Some(Pick::Cancel(meeting.room.clone(), meeting.id, meeting.version));
@@ -456,7 +457,7 @@ impl Window {
             let label = ui.label("Room");
             fields.push(ui.add(TextEdit::singleline(&mut form.room).desired_width(320.0).interactive(edit)).labelled_by(label.id));
         } else {
-            ui.label(format!("Room: {}", form.room));
+            ui.label(format!("Room: {}", self.rooms.label(&form.room)));
         }
         let label = ui.label("Title");
         let title = ui.add(TextEdit::singleline(&mut form.title).desired_width(320.0).interactive(edit)).labelled_by(label.id);
@@ -559,6 +560,8 @@ impl Window {
                 match check(form) {
                     Err(error) => form.error = Some(error),
                     Ok(Checked { room, start_ms, duration, title, agenda }) => {
+                        // The form shows a direct message by its person (T318).
+                        let room = self.rooms.named(&room).to_owned();
                         if let Some(guest) = &form.guest {
                             let host_name = guest.host_name.trim();
                             if !(1..=MAX_GUEST_NAME).contains(&host_name.chars().count()) || host_name.chars().any(char::is_control) {
@@ -618,8 +621,9 @@ impl Calendar {
         false
     }
 
-    pub(crate) fn finish_guest_creation(&mut self, room: &str) -> Option<String> {
-        let form = self.form.as_ref().filter(|form| form.guest.is_some() && form.saving && form.room.trim() == room)?;
+    /// The guest meeting being made in `room`, which the form may show as `label`, was made: its title.
+    pub(crate) fn finish_guest_creation(&mut self, room: &str, label: &str) -> Option<String> {
+        let form = self.form.as_ref().filter(|form| form.guest.is_some() && form.saving && [room, label].contains(&form.room.trim()))?;
         let title = form.title.trim().to_owned();
         self.form = None;
         Some(title)

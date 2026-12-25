@@ -166,7 +166,8 @@ pub(crate) fn sign_in(stream: Transport, credentials: &SignIn<'_>, client: &str)
             | crewcraft_proto::request::FEATURE_MEETINGS
             | crewcraft_proto::request::FEATURE_GUEST_MEETINGS
             | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
-            | crewcraft_proto::request::FEATURE_CREATE_ROOMS,
+            | crewcraft_proto::request::FEATURE_CREATE_ROOMS
+            | crewcraft_proto::request::FEATURE_DIRECT,
         client: client.into(),
     };
     let settings = Settings::new(credentials.email);
@@ -199,7 +200,8 @@ pub(crate) fn resume(stream: Transport, ticket: &ResumeTicket, client: &str) -> 
             | crewcraft_proto::request::FEATURE_MEETINGS
             | crewcraft_proto::request::FEATURE_GUEST_MEETINGS
             | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
-            | crewcraft_proto::request::FEATURE_CREATE_ROOMS,
+            | crewcraft_proto::request::FEATURE_CREATE_ROOMS
+            | crewcraft_proto::request::FEATURE_DIRECT,
         client: client.into(),
     };
     let settings = Settings::new(ticket.email());
@@ -247,7 +249,8 @@ pub(crate) fn finish_external(
             | crewcraft_proto::request::FEATURE_MEETINGS
             | crewcraft_proto::request::FEATURE_GUEST_MEETINGS
             | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
-            | crewcraft_proto::request::FEATURE_CREATE_ROOMS,
+            | crewcraft_proto::request::FEATURE_CREATE_ROOMS
+            | crewcraft_proto::request::FEATURE_DIRECT,
         client: client.into(),
     };
     let settings = Settings::new(email);
@@ -708,6 +711,25 @@ impl SignedInSession {
         self.chat.create_room(name, people, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
+    /// Whether the server opens direct messages (task T318), and finds the people to open one with.
+    pub fn opens_directs(&self) -> bool {
+        self.chat.directs() && self.chat.creates_rooms()
+    }
+
+    /// The rooms of the last room list, and those opened since, that are direct messages, and with whom: an empty person is the reader's own
+    /// notes (task T318).
+    pub fn direct_people(&self) -> &std::collections::BTreeMap<String, String> {
+        self.chat.direct_people()
+    }
+
+    /// Find or make the direct message with `person`, or, for an empty `person`, one's own notes (task T318).
+    pub fn open_direct(&mut self, person: &str) -> Result<String, LabError> {
+        if person.len() > crewcraft_proto::request::MAX_AUTHOR {
+            return Err(LabError::Usage);
+        }
+        self.chat.open_direct(person, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
     /// The lines in `room` that link back to the archives it continues, by cursor: `(cursor, archive, text)`, as the
     /// server pushed them (task T352).
     pub fn continued_lines(&mut self, room: &str) -> Vec<(u64, String, String)> {
@@ -793,7 +815,8 @@ impl SignedInSession {
         if !valid_room(room) {
             return Err(LabError::Usage);
         }
-        let head = self.chat.sync(room, false, 0, 0, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)?;
+        let direct = self.chat.direct_people().contains_key(room);
+        let head = self.chat.sync(room, direct, 0, 0, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)?;
         let lines = self.chat.view(room).ok_or(LabError::MissingTimeline)?.shown();
         Ok((head, lines))
     }

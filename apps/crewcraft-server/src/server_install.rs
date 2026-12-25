@@ -122,6 +122,7 @@ impl ServerConfig {
                     | FEATURE_GUEST_MEETINGS
                     | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
                     | crewcraft_proto::request::FEATURE_CREATE_ROOMS
+                    | crewcraft_proto::request::FEATURE_DIRECT
                     | FEATURE_ACTIVITY,
                 name: "CrewCraft".into(),
             },

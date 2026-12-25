@@ -19,6 +19,8 @@
 //! - tag 41 `MarkActivitySeen` (T347): `str user | u64 through`; private activity watermark only
 //! - tag 42 `Guest` (T370c): one atomic guest-link, lobby, closure or exclusive call-binding transition
 //! - tag 43 `CreateGroup` (T317): `u64 now_ms | str owner | str name | u32 count | count × str person`, a group room and its members
+//! - tag 44 `Direct` (T318): `u64 now_ms | str actor | str person`, `actor` opened their direct message with `person`
+//!   (their notes when both are the same), made with this record if they had none
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -64,6 +66,12 @@ pub enum Op {
         owner: String,
         name: String,
         people: Vec<String>,
+        now_ms: u64,
+    },
+    /// `actor` opened their direct message with `person`, which is made if the two have none (task T318).
+    Direct {
+        actor: String,
+        person: String,
         now_ms: u64,
     },
     MarkActivitySeen {
@@ -464,6 +472,12 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
                 encode_str(&mut out, person)?;
             }
         }
+        Op::Direct { actor, person, now_ms } => {
+            out.push(DIRECT);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            encode_str(&mut out, actor)?;
+            encode_str(&mut out, person)?;
+        }
         Op::ArchiveDirect { slug } => {
             out.extend_from_slice(&[CONTINUATION, ARCHIVE_DIRECT]);
             encode_str(&mut out, slug)?;
@@ -815,6 +829,15 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(Op::CreateGroup { owner, name, people, now_ms })
         }
+        DIRECT => {
+            let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            let actor = decode_str(bytes, &mut pos)?;
+            let person = decode_str(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Direct { actor, person, now_ms })
+        }
         CONTINUATION => {
             let op = match decode_array::<1>(bytes, &mut pos)? {
                 [ARCHIVE_DIRECT] => Op::ArchiveDirect { slug: decode_str(bytes, &mut pos)? },
@@ -880,6 +903,8 @@ const MEETING: u8 = 40;
 const GUEST: u8 = 42;
 /// The tag of `Op::CreateGroup` (task T317).
 const CREATE_GROUP: u8 = 43;
+/// The tag of `Op::Direct` (task T318).
+const DIRECT: u8 = 44;
 
 fn encode_guest(out: &mut Vec<u8>, record: &crate::guests::GuestOp) -> Result<(), CodecError> {
     use crate::guests::GuestOp;
@@ -1293,18 +1318,21 @@ mod room_settings_tests {
 }
 
 #[cfg(test)]
-mod create_group_tests {
+mod new_room_tests {
     use super::*;
 
     #[test]
-    fn a_group_room_record_round_trips_and_refuses_partial_and_trailing_bytes() -> Result<(), CodecError> {
+    fn records_of_new_rooms_round_trip_and_refuse_partial_and_trailing_bytes() -> Result<(), CodecError> {
         let people = vec!["bo@example.org".into(), "cy@example.org".into()];
-        let op = Op::CreateGroup { owner: "ana@example.org".into(), name: "Plans".into(), people, now_ms: 7 };
-        let mut bytes = encode_op(&op)?;
-        assert_eq!(decode_op(&bytes)?, op);
-        assert!((0..bytes.len()).all(|end| decode_op(&bytes[..end]).is_err()));
-        bytes.push(0);
-        assert_eq!(decode_op(&bytes), Err(CodecError::TrailingBytes));
+        let group = Op::CreateGroup { owner: "ana@example.org".into(), name: "Plans".into(), people, now_ms: 7 };
+        let direct = Op::Direct { actor: "bo@example.org".into(), person: "ana@example.org".into(), now_ms: 7 };
+        for op in [group, direct] {
+            let mut bytes = encode_op(&op)?;
+            assert_eq!(decode_op(&bytes)?, op);
+            assert!((0..bytes.len()).all(|end| decode_op(&bytes[..end]).is_err()));
+            bytes.push(0);
+            assert_eq!(decode_op(&bytes), Err(CodecError::TrailingBytes));
+        }
         Ok(())
     }
 }

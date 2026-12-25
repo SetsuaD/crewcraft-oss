@@ -13,6 +13,7 @@
 //!
 //! Everything that does not need a window is in `Controller`, so it is tested without one.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -221,6 +222,8 @@ pub struct Controller {
     config: WorkerConfig,
     enrollment: Option<(Enrollment, Receiver<EnrollmentEvent>)>,
     worker: Option<(Worker, Receiver<Event>)>,
+    /// What the window shows for each direct message instead of its name (task T318).
+    labels: BTreeMap<String, String>,
     /// The hardware key store new device keys are made in; `None` on the desktop (software keys, sealed records).
     hardware: Option<Arc<dyn HardwareKeys>>,
     /// Opens an organization's sign-in page (tasks T611h, T611i): the system browser, or a test's or a phone's own.
@@ -276,8 +279,19 @@ impl Controller {
         };
         let remembered = store.as_ref().and(dir.as_deref()).and_then(read_last_email);
         let browser: Browser = Arc::new(crate::loopback::open_browser);
-        let mut controller =
-            Self { store, dir, join: Arc::new(Mutex::new(join)), joining: None, wake, config, enrollment: None, worker: None, hardware, browser };
+        let mut controller = Self {
+            store,
+            dir,
+            join: Arc::new(Mutex::new(join)),
+            joining: None,
+            wake,
+            config,
+            enrollment: None,
+            worker: None,
+            labels: BTreeMap::new(),
+            hardware,
+            browser,
+        };
         let saved = controller.store.as_ref().map(|store| store.load(PROFILE));
         match saved {
             Some(Ok(device)) => {
@@ -471,7 +485,16 @@ impl Controller {
                         if let (Event::SignedIn { email, .. }, Some(dir)) = (&event, self.dir.as_deref()) {
                             write_last_email(dir, email);
                         }
-                        updates.extend(worker_update(event));
+                        if let Event::Directs { labels, .. } = &event {
+                            self.labels.clone_from(labels);
+                        }
+                        // The one sentence made here that names a room.
+                        updates.extend(worker_update(match event {
+                            Event::PostFailed { room, text, problem } => {
+                                Event::PostFailed { room: self.labels.get(&room).cloned().unwrap_or(room), text, problem }
+                            }
+                            event => event,
+                        }));
                     }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
@@ -547,6 +570,9 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::RoomMade { room } => vec![Update::RoomMade { room }],
         Event::RoomNotMade { reason } => vec![Update::RoomNotMade { reason }],
         Event::RoomsAdded { rooms } => vec![Update::RoomsAdded { rooms }],
+        Event::Directs { offered, labels } => vec![Update::Directs { offered, labels }],
+        Event::DirectOpened { room } => vec![Update::DirectOpened { room }],
+        Event::DirectNotOpened { reason } => vec![Update::DirectNotOpened { reason }],
         Event::Meetings { from_ms, to_ms, now_ms, meetings, more } => vec![Update::Meetings { from_ms, to_ms, now_ms, meetings, more }],
         Event::MeetingSaved { meeting } => vec![Update::MeetingSaved { meeting }],
         Event::MeetingRefused { meeting, conflict, reason } => vec![Update::MeetingRefused { meeting, conflict, reason }],

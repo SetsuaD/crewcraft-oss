@@ -28,6 +28,8 @@ pub enum ClientEvent {
     Ignored { room: String },
     /// The room list that follows the `Ok` answering `ListRooms` request `id`.
     Rooms { id: u32, rooms: Vec<String> },
+    /// Which rooms of the list answering `ListRooms` request `id` are direct messages, right after `Rooms` (task T318).
+    Directs { id: u32, directs: Vec<crewcraft_proto::direct::Direct> },
     /// The hits that follow the `Ok` answering `Search` request `id` (task T320c).
     Hits { id: u32, hits: Vec<SearchHit> },
     /// The files frame answering `ListFiles` request `id` (task T331a).
@@ -55,7 +57,7 @@ pub enum ClientEvent {
     Continued { id: u32, room: String },
     /// The people `FindPeople` request `id` found, after its `Ok` (task T317).
     People { id: u32, found: crewcraft_proto::new_room::FoundPeople },
-    /// The room `CreateRoom` request `id` made, after its `Ok` (task T317).
+    /// The room `CreateRoom` request `id` made (task T317) or `OpenDirect` request `id` opened (task T318), after its `Ok`.
     RoomMade { id: u32, room: String },
     /// The meetings frame answering `MeetingSave` or `MeetingList` request `id` (task T370a).
     Meetings { id: u32, page: crewcraft_proto::meeting::MeetingPage },
@@ -205,6 +207,9 @@ impl Client {
             } else if first == ROOMS_TAG {
                 let (id, rooms) = decode_rooms(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Rooms { id, rooms });
+            } else if first == crewcraft_proto::direct::DIRECTS_TAG {
+                let (id, directs) = crewcraft_proto::direct::decode_directs(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Directs { id, directs });
             } else if first == FILES_TAG {
                 let (id, files) = decode_files(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Files { id, files });

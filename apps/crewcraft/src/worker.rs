@@ -216,6 +216,20 @@ pub enum Event {
     RoomsAdded {
         rooms: Vec<String>,
     },
+    /// Whether the server opens direct messages, and what to show for each of the person's instead of its name: by room,
+    /// the other person's address. Before every `SignedIn`, and whenever it changes (task T318).
+    Directs {
+        offered: bool,
+        labels: BTreeMap<String, String>,
+    },
+    /// The direct message the person asked for is `room`, which is followed from now on (task T318).
+    DirectOpened {
+        room: String,
+    },
+    /// No direct message was opened; `reason` says why (task T318).
+    DirectNotOpened {
+        reason: String,
+    },
     /// The lines in `room` that link back to the archives it continues, `(cursor, archive, text)`, whenever they
     /// change (task T352).
     Continuations {
@@ -404,6 +418,8 @@ pub enum Problem {
     ContinueNotOffered,
     /// The server does not let people make rooms (task T317).
     CreateRoomsNotOffered,
+    /// The server does not open direct messages (task T318).
+    DirectsNotOffered,
     /// The server does not offer meetings (task T370b).
     MeetingsNotOffered,
     /// The server does not keep personal room settings (T346).
@@ -443,6 +459,7 @@ impl std::fmt::Display for Problem {
             Self::ReadStateNotOffered => "This server does not offer shared unread positions.",
             Self::ContinueNotOffered => "This server does not offer continuing archived conversations.",
             Self::CreateRoomsNotOffered => "This server does not offer making rooms.",
+            Self::DirectsNotOffered => "This server does not offer direct messages.",
             Self::MeetingsNotOffered => "This server does not offer meetings.",
             Self::RoomSettingsNotOffered => "This server does not keep pinned, muted or hidden rooms.",
             Self::ActivityNotOffered => "This server does not offer Activity.",
@@ -474,6 +491,7 @@ impl Problem {
                 | Self::ReadStateNotOffered
                 | Self::ContinueNotOffered
                 | Self::CreateRoomsNotOffered
+                | Self::DirectsNotOffered
                 | Self::MeetingsNotOffered
                 | Self::RoomSettingsNotOffered
                 | Self::ActivityNotOffered
@@ -510,6 +528,11 @@ fn meeting_refusal(code: u16) -> &'static str {
 /// can request attention once at a newer lobby revision, unless the room is muted.
 fn guest_waiting_increased(previous: Option<GuestLobbyState>, latest: GuestLobbyState, muted: bool) -> bool {
     !muted && previous.is_some_and(|before| latest.revision > before.revision && latest.waiting > before.waiting)
+}
+
+/// What the person reads for a direct message with `person`; an empty one is their own notes (task T318).
+fn direct_label(person: &str) -> String {
+    if person.is_empty() { "Notes (only you)".to_owned() } else { person.to_owned() }
 }
 
 /// The time now, Unix milliseconds (0 if the clock is before 1970).
@@ -667,6 +690,7 @@ impl Worker {
             reactions_sent: BTreeMap::new(),
             pins_sent: BTreeMap::new(),
             room_settings_sent: BTreeMap::new(),
+            directs_sent: None,
             saved_sent: None,
             saved_requested: false,
             activity_filter: None,
@@ -799,6 +823,8 @@ struct Run {
     pins_sent: BTreeMap<String, Option<PinnedMessage>>,
     /// The person's own room settings last sent, per room (T346).
     room_settings_sent: BTreeMap<String, crewcraft_proto::room_settings::RoomSettings>,
+    /// What the last `Directs` said, on this connection (task T318).
+    directs_sent: Option<BTreeMap<String, String>>,
     saved_sent: Option<Vec<crewcraft_proto::request::SavedMessage>>,
     /// Refresh personal bookmarks after the window first opens or changes the saved list (T343).
     saved_requested: bool,
@@ -915,6 +941,7 @@ impl Run {
                 Some(Input::Command(Command::Continue { archive })) => self.continue_archive(archive),
                 Some(Input::Command(Command::FindPeople { query })) => self.find_people(query),
                 Some(Input::Command(Command::CreateRoom { name, people })) => self.create_room(&name, &people),
+                Some(Input::Command(Command::OpenDirect { person })) => self.open_direct(&person),
                 Some(Input::Command(Command::ListMeetings { weeks })) => {
                     self.calendar_weeks = Some(weeks);
                     self.refresh_meetings();
@@ -1038,6 +1065,7 @@ impl Run {
         self.activity_polling = session.activities();
         self.pins_sent.clear();
         self.room_settings_sent.clear();
+        self.directs_sent = None;
         self.read_states_sent.clear();
         self.gaps_sent.clear();
         self.unloaded_sent.clear();
@@ -1090,6 +1118,7 @@ impl Run {
         }
         let rooms = self.followed.iter().cloned().collect();
         self.emit(Event::CreateRoomsOffered(creates_rooms));
+        self.publish_directs();
         self.emit(Event::SignedIn { email: self.me.clone(), rooms });
         if guests_offered {
             self.emit(Event::GuestLobby(GuestUpdate::Available(true)));
@@ -1526,7 +1555,11 @@ impl Run {
         }
         match session.continue_archive(&archive) {
             Ok(room) => match self.follow(&room) {
-                Ok(()) => self.emit(Event::Continued { archive, room }),
+                Ok(()) => {
+                    // It may be a direct message this app has no name for yet (task T318).
+                    self.follow_new_rooms();
+                    self.emit(Event::Continued { archive, room });
+                }
                 Err(problem) => self.emit(Event::Failed(problem)),
             },
             Err(error) => {
@@ -1584,6 +1617,55 @@ impl Run {
         self.emit(Event::RoomNotMade { reason });
     }
 
+    /// Say which rooms are direct messages, and with whom, as the last room list had it, if that changed (task T318).
+    fn publish_directs(&mut self) {
+        let Some(session) = self.session.as_ref() else { return };
+        let offered = session.opens_directs();
+        let labels: BTreeMap<String, String> = session.direct_people().iter().map(|(room, person)| (room.clone(), direct_label(person))).collect();
+        if self.directs_sent.as_ref() != Some(&labels) {
+            self.directs_sent = Some(labels.clone());
+            self.emit(Event::Directs { offered, labels });
+        }
+    }
+
+    /// Open the direct message with `person`, or, when it is empty, the person's own notes (task T318). It is followed; the
+    /// window opens it. A new one the app could not follow is not made.
+    fn open_direct(&mut self, person: &str) {
+        let followed = |session: &SignedInSession| session.direct_people().iter().any(|(room, of)| of == person && self.followed.contains(room));
+        let full = self.followed.len() >= MAX_FOLLOWED && !self.session.as_ref().is_some_and(followed);
+        let reason = match self.session.as_mut() {
+            None => "The app is not connected to the server right now. Try again once it is.".to_owned(),
+            Some(session) if !session.opens_directs() => Problem::DirectsNotOffered.to_string(),
+            Some(_) if full => {
+                format!("You are in {MAX_FOLLOWED} rooms, the most this app can show, so this one was not opened.")
+            }
+            Some(session) => match session.open_direct(person) {
+                Ok(room) => match self.follow(&room) {
+                    Ok(()) => {
+                        // Named before it is opened, without waiting for the next room list.
+                        self.publish_directs();
+                        return self.emit(Event::DirectOpened { room });
+                    }
+                    Err(problem) => problem.to_string(),
+                },
+                Err(LabError::Chat(ChatError::Rejected(code))) => match code {
+                    E_NO_SUCH_PERSON => format!("{person} cannot use this server any more, so no direct message was opened."),
+                    E_TOO_MANY_ROOMS => "You have started as many direct messages as one person can in a day. Try again tomorrow.".to_owned(),
+                    _ => "The server did not open the direct message.".to_owned(),
+                },
+                Err(error) => {
+                    let problem = self.request_failed(error);
+                    if problem.ends_session() {
+                        "The connection was lost before the server answered. Try again once it is back.".to_owned()
+                    } else {
+                        problem.to_string()
+                    }
+                }
+            },
+        };
+        self.emit(Event::DirectNotOpened { reason });
+    }
+
     /// Follow the rooms the person was put in since the last look (task T317).
     fn follow_new_rooms(&mut self) {
         let Some(session) = self.session.as_mut() else { return };
@@ -1594,6 +1676,7 @@ impl Run {
                 return;
             }
         };
+        self.publish_directs();
         let rooms: Vec<String> = listed.into_iter().filter(|room| self.follow_new(room)).collect();
         if !rooms.is_empty() {
             self.emit(Event::RoomsAdded { rooms });
