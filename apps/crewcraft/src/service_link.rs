@@ -1,0 +1,93 @@
+//! A service account's connection to its server (task T620e). A service does not sign in: the device certificate the
+//! transport presented is its credential, so the first frame is the `Hello`, and requests follow.
+//!
+//! Owns: the greeting and one request with its answer, over a stream that has already authenticated both ends.
+//! Called by `service_cli`. The server decides what a service may ask (`Connection::for_service` in the server's
+//! core); nothing here is a gate.
+//! Does not own: the transport and its deadline (`connect`), the device record (`device_store`).
+
+use std::io::{self, Read, Write};
+
+use crewcraft_proto::frame;
+use crewcraft_proto::handshake::{Hello, Reply, decode_reply, encode_hello};
+use crewcraft_proto::request::{Request, Response, decode_response, encode_request};
+
+/// The client name a service's connection gives in its `Hello`.
+pub const CLIENT_NAME: &str = "crewcraft-service";
+/// The largest answer read: a reply to the `Hello`, or a response.
+const MAX_ANSWER: usize = 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkError {
+    /// The stream failed.
+    Io(io::ErrorKind),
+    /// The server closed the connection without an answer: it does not admit this device.
+    Closed,
+    /// The server speaks no protocol version this program does.
+    Version,
+    /// What came back is not an answer to what was sent.
+    Protocol,
+    /// The server refused the request, with one of its `E_` codes.
+    Refused(u16),
+}
+
+/// An open connection of a service account's device.
+pub struct ServiceLink<S> {
+    stream: S,
+    next_id: u32,
+}
+
+impl<S: Read + Write> ServiceLink<S> {
+    /// Greet the server over `stream`. No features are asked for: what a service may do does not depend on them.
+    pub fn open(mut stream: S) -> Result<Self, LinkError> {
+        let hello = Hello { min_version: 1, max_version: 1, features: 0, client: CLIENT_NAME.to_owned() };
+        send(&mut stream, &encode_hello(&hello).map_err(|_| LinkError::Protocol)?)?;
+        match decode_reply(&receive(&mut stream)?).map_err(|_| LinkError::Protocol)? {
+            Reply::Welcome { version: 1, .. } => Ok(Self { stream, next_id: 1 }),
+            Reply::Welcome { .. } => Err(LinkError::Protocol),
+            Reply::Refuse { .. } => Err(LinkError::Version),
+        }
+    }
+
+    /// Ask the server for nothing but an answer: it gives one only while it still admits this device.
+    pub fn ping(&mut self) -> Result<(), LinkError> {
+        self.request(&Request::Ping).map(|_| ())
+    }
+
+    /// Send `request` and return the cursor of the `Ok` that answers it. A refusal is `Refused` with the server's code.
+    pub fn request(&mut self, request: &Request) -> Result<u64, LinkError> {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        send(&mut self.stream, &encode_request(id, request).map_err(|_| LinkError::Protocol)?)?;
+        match decode_response(&receive(&mut self.stream)?).map_err(|_| LinkError::Protocol)? {
+            (answered, Response::Ok { cursor }) if answered == id => Ok(cursor),
+            (answered, Response::Error { code, .. }) if answered == id => Err(LinkError::Refused(code)),
+            _ => Err(LinkError::Protocol),
+        }
+    }
+}
+
+fn send(stream: &mut impl Write, payload: &[u8]) -> Result<(), LinkError> {
+    let framed = frame::encode(payload).map_err(|_| LinkError::Protocol)?;
+    stream.write_all(&framed).and_then(|()| stream.flush()).map_err(closed_or_io)
+}
+
+fn receive(stream: &mut impl Read) -> Result<Vec<u8>, LinkError> {
+    match frame::read_frame(stream, MAX_ANSWER) {
+        Ok(Some(answer)) => Ok(answer.payload().to_vec()),
+        Ok(None) => Err(LinkError::Closed),
+        Err(error) => Err(closed_or_io(error)),
+    }
+}
+
+/// A server that does not admit the device drops the connection; how that shows depends on when the drop arrives.
+fn closed_or_io(error: io::Error) -> LinkError {
+    match error.kind() {
+        io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted | io::ErrorKind::BrokenPipe => {
+            LinkError::Closed
+        }
+        // A frame longer than any answer is.
+        io::ErrorKind::InvalidData => LinkError::Protocol,
+        kind => LinkError::Io(kind),
+    }
+}

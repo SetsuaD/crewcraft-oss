@@ -14,6 +14,9 @@
 //! The session must be live before the certificate is built and again when it is recorded; the account store records
 //! it before the device sees it, and keeps admitting the certificate the request came in on until the device connects
 //! with the new one (`bind`).
+//!
+//! A service account's device (task T620e): `bind` learns from the account store that the device is a service's. Such
+//! a connection never signs in; `with_live_service` admits the device again for each request instead.
 
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,6 +32,7 @@ use crewcraft_proto::signin::SignIn;
 use crewcraft_server_core::account_store::{AccountStore, StoreError};
 use crewcraft_server_core::devices::Device;
 use crewcraft_server_core::new_room::{Accounts, People};
+use crewcraft_server_core::service;
 use crewcraft_totp::Totp;
 use rand_core::{OsRng, RngCore};
 use x509_parser::parse_x509_certificate;
@@ -47,6 +51,8 @@ pub struct StoredDeviceAuth {
     validity: RangeInclusive<i64>,
     user: String,
     device_id: u64,
+    /// The device belongs to a service account, by the account store (task T620e).
+    service: bool,
     external: Option<Arc<ExternalSignIn>>,
     /// Set when the authorizer refused this person and their session was ended for it (task T360b4).
     revoked: AtomicBool,
@@ -74,12 +80,13 @@ impl StoredDeviceAuth {
         if !remaining.is_empty() || !validity.contains(&unix_seconds(now_ms)) {
             return Err(AuthError::UnauthorizedDevice);
         }
-        let device = {
+        let (device, service) = {
             let mut store = store.lock().map_err(|_| AuthError::Unavailable)?;
             let device = enrolled_device(&mut store, verified_peer_der, now_ms)?;
             // A device that connects with its renewed certificate has it: the one before stops being good (task T242).
             store.settle_renewal(verified_peer_der, now_ms).map_err(|_| AuthError::Unavailable)?;
-            device
+            let service = service::name_of(&device.user).is_some_and(|name| store.service(name).is_some());
+            (device, service)
         };
         Ok(Self {
             store,
@@ -88,6 +95,7 @@ impl StoredDeviceAuth {
             validity,
             user: device.user,
             device_id: device.id,
+            service,
             external: None,
             revoked: AtomicBool::new(false),
             renewals: None,
@@ -220,6 +228,28 @@ impl DeviceAuth for StoredDeviceAuth {
 
     fn with_live_session<T>(&self, session: &Self::Session, now_ms: u64, action: impl FnOnce() -> T) -> Result<Option<T>, AuthError> {
         self.with_live_people(session, now_ms, |_| action())
+    }
+
+    fn service(&self) -> Option<&str> {
+        self.service.then_some(self.user.as_str())
+    }
+
+    fn with_live_service<T>(&self, now_ms: u64, action: impl FnOnce() -> T) -> Result<Option<T>, AuthError> {
+        if !self.service || !self.validity.contains(&unix_seconds(now_ms)) {
+            return Ok(None);
+        }
+        let mut store = self.store.lock().map_err(|_| AuthError::Unavailable)?;
+        if !store.healthy() {
+            return Err(AuthError::Unavailable);
+        }
+        match store.admit(&self.leaf_der, now_ms) {
+            Ok(device) if device.id == self.device_id && device.user == self.user => {}
+            _ => return Ok(None),
+        }
+        // Keep the account guard live until the admitted operation returns.
+        let result = action();
+        drop(store);
+        Ok(Some(result))
     }
 
     fn with_live_people<T>(&self, session: &Self::Session, now_ms: u64, action: impl FnOnce(&dyn People) -> T) -> Result<Option<T>, AuthError> {

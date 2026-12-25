@@ -77,6 +77,10 @@ crewcraft-server service-revoke <data-directory> <service-name> <device-number>
     Revoke one device of a service.
 crewcraft-server service-remove <data-directory> <service-name>
     Remove a service for good: its devices stop working, its unused invitation is withdrawn, its name stays taken.
+crewcraft-server service-join <data-directory> <service-name> <room> <owner>
+crewcraft-server service-leave <data-directory> <service-name> <room> <owner>
+    Put a service in a room as a member, or take it out, in the name of one of the room's owners, as add-member
+    does. Only these commands put a service in a room. A direct message is refused.
 crewcraft-server import <data-directory> --bundle <bundle-directory> [--map-domain <old>=<new>]... [--dry-run]
     Import history from another system as read-only archive rooms (docs/IMPORT.md), with the server stopped. Safe to
     run again: a second run adds nothing, a later export adds what is new. Writes import-report.json into the bundle
@@ -142,6 +146,12 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [command, data, name] if command == "service-devices" => service_devices(Path::new(data), text_arg(name)?)?,
         [command, data, name, device] if command == "service-revoke" => service_revoke(Path::new(data), text_arg(name)?, text_arg(device)?)?,
         [command, data, name] if command == "service-remove" => service_remove(Path::new(data), text_arg(name)?)?,
+        [command, data, name, room, owner] if command == "service-join" => {
+            service_room(Path::new(data), text_arg(name)?, text_arg(room)?, &lab_email(owner)?, true)?
+        }
+        [command, data, name, room, owner] if command == "service-leave" => {
+            service_room(Path::new(data), text_arg(name)?, text_arg(room)?, &lab_email(owner)?, false)?
+        }
         [command, data, rest @ ..] if command == "import" => import(Path::new(data), rest)?,
         [command, data, email, f1, issuer, f2, subject] if command == "rebind" && f1 == "--issuer" && f2 == "--subject" => {
             rebind(Path::new(data), &lab_email(email)?, text_arg(issuer)?, text_arg(subject)?)?
@@ -472,6 +482,27 @@ fn service_revoke(data: &Path, name: &str, device: &str) -> io::Result<()> {
         println!("Device {device} of the service {name} is revoked.");
     } else {
         println!("Device {device} of the service {name} was already revoked.");
+    }
+    Ok(())
+}
+
+/// `service-join` and `service-leave`: the service is put in the room, or taken out of it.
+fn service_room(data: &Path, name: &str, room: &str, owner: &str, join: bool) -> io::Result<()> {
+    'changed: {
+        #[cfg(unix)]
+        if let Some(running) = ControlClient::connect(data) {
+            break 'changed if join { running.service_join(name, room, owner)? } else { running.service_leave(name, room, owner)? };
+        }
+        let (mut installation, _) = open_offline(data)?;
+        let (accounts, rooms) = (&installation.accounts, &mut installation.rooms);
+        let changed =
+            if join { service_admin::join(accounts, rooms, name, room, owner) } else { service_admin::leave(accounts, rooms, name, room, owner) };
+        changed.map_err(io::Error::other)?;
+    }
+    if join {
+        println!("Service {name} is in {room}.");
+    } else {
+        println!("Service {name} is out of {room}.");
     }
     Ok(())
 }

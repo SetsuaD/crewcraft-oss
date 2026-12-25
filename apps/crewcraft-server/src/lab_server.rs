@@ -180,7 +180,9 @@ impl LabServer {
                     if admitted.recheck(&*admission, now_secs()).is_err() {
                         return;
                     }
-                    let auth = BeforeSignIn { inner: auth, deadline, signed_in: Cell::new(false) };
+                    // A service's device has no sign-in to wait for (task T620e): the frame deadline applies at once.
+                    let signed_in = Cell::new(auth.service().is_some());
+                    let auth = BeforeSignIn { inner: auth, deadline, signed_in };
                     let mut stream = StreamOwned::new(admitted.stream.conn, DeadlineSocket::new(admitted.stream.sock, deadline));
                     let _ = device_session::serve_with_media(
                         &mut stream,
@@ -292,6 +294,15 @@ impl<A: DeviceAuth> DeviceAuth for BeforeSignIn<A> {
     // The default would have nobody (task T317).
     fn with_live_people<T>(&self, session: &Self::Session, now_ms: u64, action: impl FnOnce(&dyn People) -> T) -> Result<Option<T>, AuthError> {
         self.inner.with_live_people(session, now_ms, action)
+    }
+
+    // The defaults would know no service and admit none (task T620e).
+    fn service(&self) -> Option<&str> {
+        self.inner.service()
+    }
+
+    fn with_live_service<T>(&self, now_ms: u64, action: impl FnOnce() -> T) -> Result<Option<T>, AuthError> {
+        self.inner.with_live_service(now_ms, action)
     }
 
     // The default would renew nothing (task T242).

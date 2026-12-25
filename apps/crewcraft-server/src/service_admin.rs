@@ -1,13 +1,19 @@
 //! The operator's operations on service accounts (task T620c): make one, list its devices, revoke one device, remove
 //! the service. A service account is another program's identity (`crewcraft_server_core::service`); its invitations
-//! are issued by `lab_admin::invite_service`.
+//! are issued by `lab_admin::invite_service`. Task T620e adds putting a service in a room and taking it out (`join`,
+//! `leave`): only the operator does that, and no other way of adding a member accepts a service's address.
 //!
-//! Owns: these four operations on an open account store, and the sentence an operator reads when one is refused.
+//! Owns: these operations on an open account store and room store, and the sentence an operator reads when one is
+//! refused.
 //! Called by: the commands in `main` when no server runs, and by `control` for a running server, so both answer alike.
 //! Does not own: the rules themselves (`account_store`), or anything a service does once it is enrolled.
 
 use crewcraft_server_core::account_store::{AccountStore, AppendLog, StoreError};
 use crewcraft_server_core::devices::DeviceError;
+use crewcraft_server_core::durable::{DurableError, DurableServer};
+use crewcraft_server_core::room::{Role, RoomError};
+use crewcraft_server_core::room_service::ServiceError;
+use crewcraft_server_core::server::ServerError;
 use crewcraft_server_core::service;
 
 use crate::lab_admin::AdminError;
@@ -69,6 +75,44 @@ pub fn revoke<L: AppendLog>(accounts: &mut AccountStore<L>, name: &str, device: 
 /// stays taken.
 pub fn remove<L: AppendLog>(accounts: &mut AccountStore<L>, name: &str) -> Result<(), String> {
     accounts.remove_service(name).map_err(|error| explain(name, &error))
+}
+
+/// Put the service `name` in `room` as a member, in the name of `owner`, who must be an owner or moderator there (as
+/// `add-member` asks). The service must exist and not be removed. A direct message is refused: a third member would
+/// make it an ordinary room.
+pub fn join<L: AppendLog>(accounts: &AccountStore<L>, rooms: &mut DurableServer, name: &str, room: &str, owner: &str) -> Result<(), String> {
+    if !accounts.service(name).is_some_and(|account| !account.removed) {
+        return Err(explain(name, &StoreError::NoSuchService));
+    }
+    if rooms.is_direct(room) {
+        return Err(format!("{room} is a direct message; a service is put in a room"));
+    }
+    let added = rooms.add_member(room, owner, &service::address(name), Role::Member);
+    added.map(|_| ()).map_err(|error| explain_room(&format!("{owner} is not in {room}"), name, room, owner, &error))
+}
+
+/// Take the service `name` out of `room`, in the name of `owner`. A removed service can still be taken out.
+pub fn leave<L: AppendLog>(accounts: &AccountStore<L>, rooms: &mut DurableServer, name: &str, room: &str, owner: &str) -> Result<(), String> {
+    if accounts.service(name).is_none() {
+        return Err(explain(name, &StoreError::NoSuchService));
+    }
+    let removed = rooms.remove_member(room, owner, &service::address(name));
+    removed.map(|_| ()).map_err(|error| explain_room(&format!("{owner} or the service {name} is not in {room}"), name, room, owner, &error))
+}
+
+/// Why the room store refused, in words for the operator. `absent` says who was not in the room.
+fn explain_room(absent: &str, name: &str, room: &str, owner: &str, error: &DurableError) -> String {
+    match error {
+        DurableError::Server(ServerError::NoSuchRoom) => format!("there is no room {room}"),
+        DurableError::Server(ServerError::Service(ServiceError::Room(RoomError::NotMember))) => absent.to_owned(),
+        DurableError::Server(ServerError::Service(ServiceError::Room(RoomError::AlreadyMember))) => {
+            format!("the service {name} is already in {room}")
+        }
+        DurableError::Server(ServerError::Service(ServiceError::Room(RoomError::Forbidden) | ServiceError::NotAllowed)) => {
+            format!("{owner} may not change who is in {room}")
+        }
+        other => format!("the room store refused: {other:?}"),
+    }
 }
 
 /// A service's devices as the lines `service-devices` prints, `number TAB live or revoked TAB name`: as many as fit in

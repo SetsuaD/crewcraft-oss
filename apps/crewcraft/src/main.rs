@@ -1,6 +1,7 @@
 //! CrewCraft client executable: with no arguments it opens the desktop window (`app`, task T309); `--version` and the
 //! loopback `lab chat` terminal client stay for development. On iOS the same window opens through `crewcraft::ios`
-//! (task T421). `service enroll` enrolls this host as a device of a service account (task T620d).
+//! (task T421). `service enroll` enrolls this host as a device of a service account (task T620d), and `service check`
+//! asks the server whether it still admits it (task T620e).
 
 // A release build on Windows is a GUI program: no console window opens behind it.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -26,7 +27,8 @@ use zeroize::Zeroizing;
 const MAX_ROOT_DER: u64 = 16 * 1024;
 /// Entries the lab command accepts at the confirmation prompt before it gives up.
 const CONFIRM_ATTEMPTS: u32 = 3;
-/// How long `service enroll` waits for the server, for its root and then for the enrollment.
+/// How long `service enroll` waits for the server, for its root and then for the enrollment, and `service check` for
+/// its answer.
 const SERVICE_ENROLL_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn main() -> ExitCode {
@@ -82,10 +84,17 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [service, enroll, invitation, store, name] if service == "service" && enroll == "enroll" => {
             service_enroll(Path::new(invitation), Path::new(store), text_arg(name)?)?
         }
+        [service, check, store] if service == "service" && check == "check" => {
+            let subject = crewcraft::service_cli::check(Path::new(store), SERVICE_ENROLL_TIMEOUT).map_err(io::Error::other)?;
+            println!("The server answered: it admits this host as {subject}.");
+        }
         _ => {
             eprintln!("crewcraft service enroll <invitation-file> <new-store-folder> <device-name>");
             eprintln!("    Enroll this host as a device of a service account, with the invitation file the server's owner made");
             eprintln!("    (crewcraft-server service). Use - to read the invitation from standard input.");
+            eprintln!("crewcraft service check <store-folder>");
+            eprintln!("    Connect as the service enrolled in that folder and wait for the server's answer. It answers only while");
+            eprintln!("    it admits this host; the command fails once the device is revoked or the service removed.");
             eprintln!("crewcraft lab chat <loopback-address> <root.der> <root-sha256> <email> <room>");
             return Err(invalid("unknown command"));
         }

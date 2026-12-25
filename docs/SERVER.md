@@ -117,12 +117,20 @@ sudo -u crewcraft crewcraft-server service-code /var/lib/crewcraft billing --inv
 sudo -u crewcraft crewcraft-server service-devices /var/lib/crewcraft billing      # number, live or revoked, name
 sudo -u crewcraft crewcraft-server service-revoke /var/lib/crewcraft billing 4
 sudo -u crewcraft crewcraft-server service-remove /var/lib/crewcraft billing
+sudo -u crewcraft crewcraft-server service-join /var/lib/crewcraft billing invoices owner@example.org
+sudo -u crewcraft crewcraft-server service-leave /var/lib/crewcraft billing invoices owner@example.org
 ```
 
 `service` makes the account and an invitation for its first device; `service-code` makes an invitation for one more.
 A service has one unused invitation at a time, so a new one replaces the last. A name is 1 to 32 characters of `a-z`,
 `0-9` and `-`, starting with a letter, and is never used twice: after `service-remove` the name stays taken, so a new
 service can never be mistaken for the old one. These commands, too, work while the server runs.
+
+`service-join` puts a service in a room as a member and `service-leave` takes it out, in the name of one of the room's
+owners, as `add-member` does. They are the only way a service gets into a room: nobody can add one from an app, and
+`add-member` takes only people. A direct message is refused, because a third member would make it an ordinary room.
+`service-remove` does not take a service out of its rooms: it stays listed there, and can do nothing, until
+`service-leave`.
 
 On the host the service runs on, the `crewcraft` program enrolls with the invitation file and keeps the device's key
 and certificate in a new folder (owner-only):
@@ -132,8 +140,17 @@ crewcraft service enroll billing.txt /var/lib/billing/crewcraft "billing host 1"
 ```
 
 The invitation holds a one-time code, so it is read from the file (or from standard input, with `-`), never from the
-command line. If the command fails before the server enrolled anything, the invitation still works. Posting as the
-service is not part of this release yet.
+command line. If the command fails before the server enrolled anything, the invitation still works.
+
+```sh
+crewcraft service check /var/lib/billing/crewcraft
+```
+
+`service check` connects as the service and waits for the server's answer. A service does not sign in: its device
+certificate is all it has, and the server checks before every request that the device is still good. So the command
+fails as soon as the device is revoked or the service removed. An enrolled service may ask the server for nothing else
+yet: every other request is refused. Posting as the service is not part of this release, and neither is renewing a
+service's certificate, which lasts 90 days; until then, enroll the host again with `service-code` before it runs out.
 
 On Windows the server has no control socket yet: stop the service, run the commands, and start it again. Otherwise they
 say the folder is in use. The same message on Linux or macOS means the server could not open its control socket (it

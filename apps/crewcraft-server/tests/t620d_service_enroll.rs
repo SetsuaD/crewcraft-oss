@@ -19,9 +19,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crewcraft::device::DeviceError;
-use crewcraft::device_store::DeviceStore;
 use crewcraft::enroll_client::{CertificateProblem, EnrollmentError, ExchangeProblem, ServiceEnrollmentRequest, enroll_service};
-use crewcraft::service_cli::{self, Enrolled, MAX_INVITATION_BYTES, PROFILE, ServiceError};
+use crewcraft::service_cli::{self, Enrolled, MAX_INVITATION_BYTES, ServiceError};
 use crewcraft_enroll::server_trust::RootFingerprint;
 use crewcraft_enroll::{EnrollmentCode, InvitationLink};
 use crewcraft_pki::{Authority, Claims};
@@ -137,11 +136,10 @@ fn invitation(file: &Path) -> InvitationLink {
     service_cli::read_invitation(&mut File::open(file).unwrap()).unwrap()
 }
 
-/// Whether the server admits the device recorded in `store` and answers it. (A server with no identity provider
-/// answers the question "how do people sign in through the organization" with "they do not".)
+/// Whether the server admits the device recorded in `store` and answers its ping (task T620e: a service's connection
+/// has no sign-in, so it is no longer asked a sign-in question).
 fn admitted(store: &Path) -> bool {
-    let device = DeviceStore::open(store).unwrap().load(PROFILE).unwrap();
-    matches!(device.endpoint().begin_external(device.identity().unwrap()), Ok(None))
+    service_cli::check(store, WAIT).is_ok()
 }
 
 #[test]
