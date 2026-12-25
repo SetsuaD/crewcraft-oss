@@ -725,6 +725,9 @@ pub struct DesktopApp {
     tray: TraySlot,
     wake: crate::tray::Wake,
     notices: crate::notices::Notices,
+    /// The entry that starts CrewCraft when the person signs in to the computer (T355); `None` until the tray is
+    /// started, and where this system has no such entry.
+    autostart: Option<crewcraft_autostart::Autostart>,
 }
 
 /// The tray, started on the first frame (its event loop must already run on Windows and macOS).
@@ -784,6 +787,7 @@ impl DesktopApp {
             tray: TraySlot::NotStarted,
             notices: crate::notices::Notices::new(tray_wake.clone()),
             wake: tray_wake,
+            autostart: None,
         };
         app.window.set_title(appearance.title());
         if let Some(colors) = appearance.bubble_colors() {
@@ -808,7 +812,10 @@ impl DesktopApp {
     /// Start the tray on the first frame, show the status, and carry out what was chosen in its menu.
     fn run_tray(&mut self, context: &eframe::egui::Context) {
         if matches!(self.tray, TraySlot::NotStarted) {
-            self.tray = match crate::tray::start(self.wake.clone()) {
+            // The menu offers starting with the system only where its entry can be read.
+            self.autostart = crewcraft_autostart::Autostart::for_this_app().ok();
+            let start_with_system = self.autostart.as_ref().and_then(|autostart| autostart.is_on().ok());
+            self.tray = match crate::tray::start(self.wake.clone(), start_with_system) {
                 Ok(tray) => TraySlot::Running(tray),
                 Err(reason) => {
                     eprintln!("crewcraft: no tray icon: {reason}");
@@ -820,11 +827,28 @@ impl DesktopApp {
             return;
         };
         tray.show(&self.status);
+        let mut problem = None;
         for action in tray.poll() {
             match action {
                 crate::tray::TrayAction::Open => show_window(context),
+                crate::tray::TrayAction::StartWithSystem => {
+                    let Some(autostart) = &self.autostart else {
+                        continue;
+                    };
+                    // The menu shows what is set now, also when the change failed.
+                    match autostart.toggle() {
+                        Ok(on) => tray.start_with_system(on),
+                        Err(reason) => {
+                            tray.start_with_system(autostart.is_on().unwrap_or(false));
+                            problem = Some(format!("Starting CrewCraft when you sign in to this computer could not be changed: {reason}"));
+                        }
+                    }
+                }
                 crate::tray::TrayAction::Exit => context.send_viewport_cmd(eframe::egui::ViewportCommand::Close),
             }
+        }
+        if let Some(problem) = problem {
+            self.apply(Update::Failed(problem));
         }
     }
 

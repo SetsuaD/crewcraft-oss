@@ -1,5 +1,6 @@
-//! CrewCraft client executable: with no arguments it opens the desktop window (`app`, task T309); `--version` and the
-//! loopback `lab chat` terminal client stay for development. On iOS the same window opens through `crewcraft::ios`
+//! CrewCraft client executable: with no arguments it opens the desktop window (`app`, task T309); `start-with-system`
+//! reads or sets whether it starts when its person signs in to the computer (T355); `--version` and the loopback
+//! `lab chat` terminal client stay for development. On iOS the same window opens through `crewcraft::ios`
 //! (task T421).
 
 // A release build on Windows is a GUI program: no console window opens behind it.
@@ -50,6 +51,8 @@ fn run(args: &[OsString]) -> io::Result<()> {
             crewcraft::ios::run(true)?;
         }
         [flag] if flag == "--version" => version(),
+        [word] if word == "start-with-system" => start_with_system(None)?,
+        [word, choice] if word == "start-with-system" && (choice == "on" || choice == "off") => start_with_system(Some(choice == "on"))?,
         [lab, chat, address, root_path, fingerprint, email, room] if lab == "lab" && chat == "chat" => {
             if !io::stdin().is_terminal() || !io::stdout().is_terminal() || !io::stderr().is_terminal() {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, "use a private interactive terminal"));
@@ -81,6 +84,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
             chat_loop(&device, email, room)?;
         }
         _ => {
+            eprintln!("crewcraft start-with-system [on|off]");
             eprintln!("crewcraft lab chat <loopback-address> <root.der> <root-sha256> <email> <room>");
             return Err(invalid("unknown command"));
         }
@@ -139,6 +143,19 @@ fn version() {
     let (major, minor) = crewcraft_client_core::PROTOCOL_VERSION;
     // The release version `cargo xtask` stamps the build with, or the workspace's 0.0.0 for an unstamped build.
     println!("crewcraft {} (protocol {major}.{minor})", option_env!("CREWCRAFT_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")));
+}
+
+/// Say whether CrewCraft starts when its person signs in to this computer, after turning that on or off when
+/// `change` says so (T355). The tray menu's check item does the same.
+fn start_with_system(change: Option<bool>) -> io::Result<()> {
+    let failed = |reason: String| io::Error::other(format!("start with the system: {reason}"));
+    let autostart = crewcraft_autostart::Autostart::for_this_app().map_err(failed)?;
+    if let Some(on) = change {
+        autostart.set(on).map_err(failed)?;
+    }
+    let on = autostart.is_on().map_err(failed)?;
+    println!("CrewCraft starts when you sign in to this computer: {}", if on { "on" } else { "off" });
+    Ok(())
 }
 
 fn text_arg(arg: &OsString) -> io::Result<&str> {
