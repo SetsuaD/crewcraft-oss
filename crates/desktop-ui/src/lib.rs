@@ -16,9 +16,11 @@ mod calendar;
 mod direct;
 mod guest_lobby;
 mod new_room;
+mod notifications;
 pub mod text;
 
 pub use calendar::parse_start;
+pub use notifications::Notification;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -566,6 +568,8 @@ pub struct Window {
     calendar: calendar::Calendar,
     /// The New room form (T317).
     new_room: new_room::NewRoom,
+    /// New messages the person is not looking at, for the system to show (T348).
+    watch: notifications::Watch,
     /// The Direct message form (T318).
     direct: direct::DirectForm,
     /// What to show for each direct message instead of its name, kept across a new room list (T318).
@@ -883,6 +887,7 @@ impl Window {
                 }
             }
             Update::Snapshot { room, shown } => {
+                self.watch_messages(&room, &shown);
                 self.feeds.insert(room.clone(), feed_rows(&shown));
                 self.stale.remove(&room);
                 self.keep_reading(&room);
@@ -1023,7 +1028,10 @@ impl Window {
             Update::People { query, found } => self.found_people(query, found),
             Update::RoomMade { room } => self.room_made(&room),
             Update::RoomNotMade { reason } => self.room_not_made(reason),
-            Update::RoomsAdded { rooms } => self.rooms_added(&rooms),
+            Update::RoomsAdded { rooms } => {
+                self.watch.arrived(&rooms);
+                self.rooms_added(&rooms);
+            }
             Update::Directs { offered, labels } => self.directs(offered, labels),
             Update::DirectOpened { room } => self.direct_opened(&room),
             Update::DirectNotOpened { reason } => self.direct_not_opened(reason),
@@ -1085,6 +1093,7 @@ impl Window {
             Update::Failed(text) => self.notice = Some(text),
             Update::SignedOut => {
                 self.reset_guest_lobby();
+                self.watch.signed_out();
                 self.announcement = None;
                 self.arrival = false;
                 self.focus_to = None;
@@ -1160,6 +1169,7 @@ impl Window {
         }
         if screen == Screen::Chat {
             self.lobby_attention(ui);
+            self.watch_focus(ui);
             // The status line: the last problem or hint, and the last change away from focus. Both are live regions,
             // so a screen reader speaks them when they appear or change, wherever focus is.
             if self.notice.is_some() || self.announcement.is_some() {
