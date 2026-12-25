@@ -31,6 +31,7 @@ use crate::lab_server::{BootstrapStream, LabOptions, LabServer};
 use crate::lab_state::LabState;
 use crate::media_link::MediaLink;
 use crate::server_name::ServerName;
+use crate::service_refusals::ServiceRefusals;
 use crate::stored_device_auth::StoredDeviceAuth;
 
 type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -47,6 +48,8 @@ pub struct LabRuntime {
     /// The media server's control connection, when `media.toml` configures one (task T360b3).
     media: Option<MediaLink>,
     guest_lab: Option<GuestLab>,
+    /// Service accounts' refused requests, counted by the device sessions and shown by `health` (task T620j).
+    refusals: Arc<ServiceRefusals>,
 }
 
 impl LabRuntime {
@@ -105,7 +108,7 @@ impl LabRuntime {
         let accounts = Arc::new(Mutex::new(accounts));
         let admission: Arc<dyn Admission> = Arc::new(InstalledAdmission { accounts: accounts.clone(), now_ms: now_ms.clone() });
         let server = bind(options, identity, roots, admission, rooms)?;
-        Ok(Self { server, accounts, issuer, now_ms, ownership, external: None, media: None, guest_lab: None })
+        Ok(Self { server, accounts, issuer, now_ms, ownership, external: None, media: None, guest_lab: None, refusals: Arc::default() })
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -128,7 +131,7 @@ impl LabRuntime {
     /// The socket is removed when serving stops, before the data directory is released.
     #[cfg(unix)]
     pub fn serve_enrolled_with_control(self, shutdown: &AtomicBool, control: ControlSocket) -> io::Result<()> {
-        let health = HealthProbe::new(self.ownership.path(), self.external.clone());
+        let health = HealthProbe::new(self.ownership.path(), self.external.clone()).with_service_refusals(self.refusals.clone());
         let beside = move |stopped: &dyn Fn() -> bool, accounts: &Mutex<AccountStore>, rooms: &Mutex<DurableServer>, now_ms: &dyn Fn() -> u64| {
             control.serve(stopped, accounts, rooms, now_ms, health)
         };
@@ -157,7 +160,7 @@ impl LabRuntime {
         B: Fn([u8; 32], &mut BootstrapStream) + Send + Sync + 'static,
         S: FnOnce(&dyn Fn() -> bool, &Mutex<AccountStore>, &Mutex<DurableServer>, &dyn Fn() -> u64) + Send,
     {
-        let Self { server, accounts, issuer, now_ms, ownership, external, media, guest_lab } = self;
+        let Self { server, accounts, issuer, now_ms, ownership, external, media, guest_lab, refusals } = self;
         // Device sessions renew certificates with the same key enrollment issues them with (task T242).
         let renewals = issuer.device_issuer();
         let bootstrap = make_bootstrap(accounts.clone(), issuer)?;
@@ -207,7 +210,9 @@ impl LabRuntime {
                 shutdown,
                 move || clock(),
                 move |der, now| {
-                    let auth = StoredDeviceAuth::bind(device_accounts.clone(), throttle.clone(), der, now)?.with_renewals(renewals.clone());
+                    let auth = StoredDeviceAuth::bind(device_accounts.clone(), throttle.clone(), der, now)?
+                        .with_renewals(renewals.clone())
+                        .with_service_refusals(refusals.clone());
                     Ok(match &external {
                         Some(external) => auth.with_external(external.clone()),
                         None => auth,

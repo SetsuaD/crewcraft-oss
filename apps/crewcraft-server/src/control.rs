@@ -22,7 +22,9 @@
 //!
 //! - `[VERSION, "room", owner, name]` is answered `["ok", slug]`;
 //! - `[VERSION, "add-member", room, owner, member]` is answered `["ok"]`;
-//! - `[VERSION, "health"]` is answered `["health", report]`, the server's checks as JSON (`health::Report`);
+//! - `[VERSION, "health"]` is answered `["health", report, refusals, not-shown]`: the server's checks as JSON
+//!   (`health::Report`), and service accounts' refused requests as JSON with the number of services that did not fit
+//!   (task T620j, `service_refusals::Shown`);
 //! - `[VERSION, "invite", email]` is answered `["code", email, code]`; the command shows or writes the code and
 //!   answers `["shown"]` (anything else, or silence, withdraws the invitation, as a failed display does offline),
 //!   and the server ends with `["ok"]`;
@@ -56,6 +58,7 @@ use crewcraft_server_core::room::Role;
 use crate::health::{HealthProbe, Report};
 use crate::lab_admin::{self, AdminError, DisplayFailed, InviteReceipt, IssuedCode, ProtectedDisplay};
 use crate::service_admin;
+use crate::service_refusals::Shown;
 
 /// The control socket's name in the data directory.
 pub const SOCKET_FILE: &str = "control.sock";
@@ -200,7 +203,14 @@ fn answer(
             rooms_change(rooms, |rooms| rooms.add_member(room, &canonical(owner)?, &canonical(member)?, Role::Member).map_err(debug_text))
                 .map(|_| vec!["ok".to_owned()])
         }
-        [VERSION, "health"] => Ok(vec!["health".to_owned(), health.run(accounts, rooms, now_ms()).encode()]),
+        [VERSION, "health"] => {
+            let report = health.run(accounts, rooms, now_ms());
+            let mut reply = vec!["health".to_owned(), report.encode()];
+            if let Some(refusals) = report.service_refusals() {
+                reply.extend([refusals.json().to_string(), refusals.not_shown.to_string()]);
+            }
+            Ok(reply)
+        }
         [version, ..] if *version != VERSION => Err("the running server speaks another control version; use the crewcraft-server it runs".to_owned()),
         _ => Err("the running server does not know that request".to_owned()),
     };
@@ -326,7 +336,16 @@ impl ControlClient {
         write_message(&mut self.0, &[VERSION, "health"])?;
         let reply = read_message(&mut self.0)?;
         match reply.as_slice() {
+            // A server older than task T620j reports no refusals.
             [tag, report] if tag == "health" => Report::decode(report),
+            [tag, report, refusals, not_shown] if tag == "health" => {
+                let mut report = Report::decode(report)?;
+                let unreadable = || invalid("the running server sent unreadable service refusals");
+                let counts = serde_json::from_str(refusals).ok().zip(not_shown.parse().ok());
+                let shown = counts.and_then(|(counts, not_shown)| Shown::from_json(&counts, not_shown)).ok_or_else(unreadable)?;
+                report.set_service_refusals(shown);
+                Ok(report)
+            }
             other => Err(refused(other)),
         }
     }

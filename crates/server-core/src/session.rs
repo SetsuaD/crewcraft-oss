@@ -88,6 +88,12 @@ impl Session {
         self.connection.as_mut().and_then(|connection| connection.take_renewal())
     }
 
+    /// The codes of the refusals a service's connection was answered since the last call (task T620j;
+    /// `Connection::take_refusals`).
+    pub fn take_refusals(&mut self) -> Vec<u16> {
+        self.connection.as_mut().map(Connection::take_refusals).unwrap_or_default()
+    }
+
     pub fn phase(&self) -> Phase {
         self.phase
     }

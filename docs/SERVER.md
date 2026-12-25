@@ -206,6 +206,29 @@ socket, so it works only as the server's own account, and nobody on the network 
 server yet, and it is not available on Windows.
 Every few minutes is often enough: each run asks the provider and the authorizer.
 
+When a running server answered, the report also has `service_refusals`: how many requests of each service account
+(section 4) it refused since it started, by reason. A service is a program, and a program that is refused does not
+look at a screen, so this is where to see that one keeps asking for something it does not get:
+
+```json
+"service_refusals":{"billing":{"no_such_room":12,"conflict":1}},"service_refusals_not_shown":0
+```
+
+| Reason | What the service asked for |
+|---|---|
+| `no_such_room` | A post to a room it is not in, or that does not exist. |
+| `conflict` | A post with a key it already used for another text. |
+| `rate_limited` | More posts than a person could make in a short time. |
+| `bad_key`, `bad_text` | A post whose key or text the server does not take. |
+| `not_allowed` | Something a service may not do at all: anything but posting. |
+| `no_storage` | A post the server could not write to disk. The `rooms` or `disk` check usually fails with it. |
+
+A reason shown as `code_` and a number is one this list does not name yet. The counts are informational: they fail
+no check and do not change the exit status, so watch the numbers themselves if you want an alarm. They are kept in
+memory only and start at zero when the server starts. The services with the most refusals are shown first; when
+there are too many to fit the answer, `service_refusals_not_shown` says how many were left out. A report with no
+`service_refusals` at all means no running server answered, not that nothing was refused.
+
 ## 6. Check that it is dark
 
 From another machine, a client without an enrolled certificate gets nothing:
