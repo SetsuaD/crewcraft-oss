@@ -39,6 +39,7 @@ use crewcraft_client_core::room_view::{GapNotice, GuestLobbyState, PinnedMessage
 use crewcraft_proto::activity::{ActivityFilter, ActivitySnapshot};
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::new_room::FoundPeople;
+use crewcraft_proto::room_details::Detail;
 use crewcraft_ui_model::Command;
 use crewcraft_ui_model::guest::{GuestCommand, GuestMeetingChange, GuestUpdate};
 use rand_core::{OsRng, RngCore};
@@ -250,6 +251,23 @@ pub enum Event {
         room: String,
         person: String,
         change: MemberChange,
+        reason: String,
+    },
+    /// Whether the server names rooms and takes a new name or topic for one, and each followed room's name and topic
+    /// (empty: none), by room. Before every `SignedIn`, and whenever it changes (task T319c).
+    RoomDetails {
+        offered: bool,
+        details: BTreeMap<String, (String, String)>,
+    },
+    /// The room's name or topic was changed as the person asked (task T319c). `RoomDetails` has it already.
+    RoomDescribed {
+        room: String,
+        what: Detail,
+    },
+    /// It was not changed, or the app cannot tell; `reason` says which and why (task T319c).
+    RoomNotDescribed {
+        room: String,
+        what: Detail,
         reason: String,
     },
     /// Whether the server opens direct messages, and what to show for each of the person's instead of its name: by room,
@@ -579,6 +597,19 @@ fn member_refusal(code: u16, person: &str, change: MemberChange) -> String {
     }
 }
 
+/// Why the server did not give a room another name or topic, in the person's words (task T319c).
+fn describe_refusal(code: u16, what: Detail) -> &'static str {
+    match (code, what) {
+        (E_NO_SUCH_ROOM, _) => "You are no longer in this room.",
+        (E_RATE_LIMITED, _) => "Too many changes at once. Try again in a moment.",
+        (E_NOT_ALLOWED, _) => "Only an admin or an owner of this room can change its name or topic.",
+        (E_FIXED_ROOM, _) => "This conversation is named for its people. Its name and topic cannot be changed.",
+        (E_BAD_NAME, Detail::Name) => "A room name is 1 to 64 characters on one line, none of them invisible. The room was not renamed.",
+        (E_BAD_NAME, Detail::Topic) => "A topic is at most 200 characters on one line, none of them invisible. The topic was not changed.",
+        _ => "The server did not make the change.",
+    }
+}
+
 /// What to tell the person when the server refuses a meeting change with `code` (docs/MEETINGS.md "Wire").
 fn meeting_refusal(code: u16) -> &'static str {
     match code {
@@ -762,6 +793,7 @@ impl Worker {
             pins_sent: BTreeMap::new(),
             room_settings_sent: BTreeMap::new(),
             directs_sent: None,
+            details_sent: None,
             saved_sent: None,
             saved_requested: false,
             activity_filter: None,
@@ -906,6 +938,8 @@ struct Run {
     room_settings_sent: BTreeMap<String, crewcraft_proto::room_settings::RoomSettings>,
     /// What the last `Directs` said, on this connection (task T318).
     directs_sent: Option<BTreeMap<String, String>>,
+    /// What the last `RoomDetails` said, on this connection (task T319c).
+    details_sent: Option<BTreeMap<String, (String, String)>>,
     saved_sent: Option<Vec<crewcraft_proto::request::SavedMessage>>,
     /// Refresh personal bookmarks after the window first opens or changes the saved list (T343).
     saved_requested: bool,
@@ -1025,6 +1059,7 @@ impl Run {
                 Some(Input::Command(Command::OpenDirect { person })) => self.open_direct(&person),
                 Some(Input::Command(Command::ShowMembers { room })) => self.show_members(room),
                 Some(Input::Command(Command::ChangeMember { room, person, change, seen })) => self.change_member(room, person, change, seen),
+                Some(Input::Command(Command::DescribeRoom { room, what, text })) => self.describe_room(room, what, &text),
                 Some(Input::Command(Command::ListMeetings { weeks })) => {
                     self.calendar_weeks = Some(weeks);
                     self.refresh_meetings();
@@ -1150,6 +1185,7 @@ impl Run {
         self.pins_sent.clear();
         self.room_settings_sent.clear();
         self.directs_sent = None;
+        self.details_sent = None;
         self.read_states_sent.clear();
         self.gaps_sent.clear();
         self.unloaded_sent.clear();
@@ -1218,6 +1254,7 @@ impl Run {
         self.emit(Event::CreateRoomsOffered(creates_rooms));
         self.emit(Event::MembersOffered(manages_members));
         self.publish_directs();
+        self.publish_details();
         self.emit(Event::SignedIn { email: self.me.clone(), rooms });
         for room in gone {
             self.drop_room(&room);
@@ -1758,7 +1795,13 @@ impl Run {
             }
             Some(session) => match session.create_room(name, people) {
                 Ok(room) => match self.follow_own(&room) {
-                    Ok(()) => return self.emit(Event::RoomMade { room }),
+                    Ok(()) => {
+                        // Named before the window opens it, without waiting for the next room list (task T319c).
+                        if self.session.as_ref().is_some_and(SignedInSession::describes_rooms) {
+                            self.follow_new_rooms();
+                        }
+                        return self.emit(Event::RoomMade { room });
+                    }
                     Err(problem) => problem.to_string(),
                 },
                 Err(LabError::Chat(ChatError::Rejected(E_NO_SUCH_PERSON))) => {
@@ -1767,7 +1810,7 @@ impl Run {
                     format!("{who} cannot be put in a room any more, so no room was made. Take them out and try again.")
                 }
                 Err(LabError::Chat(ChatError::Rejected(code))) => match code {
-                    E_BAD_NAME => "A room name is 1 to 64 characters on one line. No room was made.".to_owned(),
+                    E_BAD_NAME => "A room name is 1 to 64 characters on one line, none of them invisible. No room was made.".to_owned(),
                     E_TOO_MANY_ROOMS => "You have made as many rooms as one person can in a day, so no room was made.".to_owned(),
                     _ => "The server did not make the room.".to_owned(),
                 },
@@ -1861,6 +1904,53 @@ impl Run {
         }
     }
 
+    /// Say each followed room's name and topic, as the last room list had them, if that changed (task T319c).
+    fn publish_details(&mut self) {
+        let Some(session) = self.session.as_ref() else { return };
+        let offered = session.describes_rooms();
+        let details: BTreeMap<String, (String, String)> = session
+            .room_details()
+            .iter()
+            .filter(|(room, _)| self.followed.contains(*room))
+            .map(|(room, detail)| (room.clone(), detail.clone()))
+            .collect();
+        if self.details_sent.as_ref() != Some(&details) {
+            self.details_sent = Some(details.clone());
+            self.emit(Event::RoomDetails { offered, details });
+        }
+    }
+
+    /// Give `room` another name or topic (task T319c). The window always gets one answer; a change that may or may not
+    /// have been made is never sent again.
+    fn describe_room(&mut self, room: String, what: Detail, text: &str) {
+        let reason = match self.session.as_mut() {
+            None => "The app is not connected to the server right now, so nothing was changed. Try again once it is.".to_owned(),
+            Some(session) if !session.describes_rooms() => "This server does not let the app change a room's name or topic.".to_owned(),
+            Some(session) => match session.describe_room(&room, what, text) {
+                Ok(_) => {
+                    // The window shows what the server stored, so the list is read before it is told.
+                    self.follow_new_rooms();
+                    return self.emit(Event::RoomDescribed { room, what });
+                }
+                Err(LabError::Usage) => describe_refusal(E_BAD_NAME, what).to_owned(),
+                Err(LabError::Chat(ChatError::Rejected(E_NO_SUCH_ROOM))) if self.synced.contains(&room) => {
+                    self.emit(Event::RoomNotDescribed { room: room.clone(), what, reason: describe_refusal(E_NO_SUCH_ROOM, what).to_owned() });
+                    return self.drop_room(&room);
+                }
+                Err(LabError::Chat(ChatError::Rejected(code))) => describe_refusal(code, what).to_owned(),
+                Err(error) => {
+                    let problem = self.request_failed(error);
+                    if problem.ends_session() {
+                        "The connection was lost before the server answered. The change may have been made.".to_owned()
+                    } else {
+                        problem.to_string()
+                    }
+                }
+            },
+        };
+        self.emit(Event::RoomNotDescribed { room, what, reason });
+    }
+
     /// Open the direct message with `person`, or, when it is empty, the person's own notes (task T318). It is followed; the
     /// window opens it. A new one the app could not follow is not made.
     fn open_direct(&mut self, person: &str) {
@@ -1916,6 +2006,8 @@ impl Run {
         // A room listed before that had no place among the followed is not one the person was just put in.
         let (shown, rooms): (Vec<String>, Vec<String>) =
             listed.into_iter().filter(|room| self.follow_new(room)).partition(|room| known.contains(room));
+        // Once the new rooms are followed and before the window lists them, so each is named from the start.
+        self.publish_details();
         if !rooms.is_empty() {
             self.emit(Event::RoomsAdded { rooms });
         }
@@ -2521,6 +2613,7 @@ impl Run {
         // The room's open call and its history lines, when they change (task T360a2).
         if let Some(session) = self.session.as_mut() {
             let calls = session.calls(room);
+            let describes = session.describes_rooms();
             let changed = recovered
                 || match self.calls_sent.get(room) {
                     Some(last) => *last != calls,
@@ -2532,6 +2625,10 @@ impl Run {
                 // A new line may say that someone was added, removed or given a role.
                 if self.members_open.as_ref().is_some_and(|(open, _)| open == room) {
                     self.list_members(false);
+                }
+                // Or that the room has another name or topic: the next poll reads the list (task T319c).
+                if describes {
+                    self.polls = LIST_EVERY;
                 }
             }
         }

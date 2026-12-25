@@ -54,6 +54,8 @@
 //!   See `direct` for its field, its answer and the frame that then follows every room list.
 //! - tags 58 `ListMembers` and 59 `ChangeMember` (task T319a), announced by `FEATURE_MEMBERS`: who is in a room, and
 //!   adding, removing and changing them. See `members` for their fields and the frame that follows the first.
+//! - tag 60 `DescribeRoom` (task T319c), announced by `FEATURE_ROOM_DETAILS`: give a room another name or topic. See
+//!   `room_details` for its fields and the frame that then follows every room list.
 //! - tags 41 `SetRoomSetting` and 42 `ListRoomSettings` (task T346), announced by `FEATURE_ROOM_SETTINGS`: a person's
 //!   own pin, mute and hide settings for a room. See `room_settings` for their fields and the settings frame (141).
 //!   Tags 32 to 40 belong to the enrollment and sign-in openings (`bootstrap`, `signin`) and are never chat requests.
@@ -175,6 +177,8 @@ pub const FEATURE_CREATE_ROOMS: u32 = 262_144;
 pub const FEATURE_DIRECT: u32 = 524_288;
 /// Who is in a room: `ListMembers`, `ChangeMember` and the `push::Push::RoomLine` a change writes (task T319a).
 pub const FEATURE_MEMBERS: u32 = 1_048_576;
+/// A room's name and topic: `DescribeRoom`, and the details frame after every room list (task T319c).
+pub const FEATURE_ROOM_DETAILS: u32 = 2_097_152;
 /// The first byte of a saved-message page.
 pub const SAVED_TAG: u8 = 136;
 /// Sixteen full rendered bodies, including their metadata, fit inside `frame::MAX_FRAME`.
@@ -257,6 +261,8 @@ pub const OPEN_DIRECT: u8 = 57;
 pub const LIST_MEMBERS: u8 = 58;
 /// `ChangeMember` (task T319a).
 pub const CHANGE_MEMBER: u8 = 59;
+/// `DescribeRoom` (task T319c).
+pub const DESCRIBE_ROOM: u8 = 60;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -446,6 +452,12 @@ pub enum Request {
         change: crate::members::MemberChange,
         /// The role the asker last saw `person` have.
         seen: crate::members::MemberRole,
+    },
+    /// Give `room` the name or the topic `text` (task T319c).
+    DescribeRoom {
+        room: String,
+        what: crate::room_details::Detail,
+        text: String,
     },
     /// Continue the archive room `archive` as an active conversation (task T352).
     Continue {
@@ -705,6 +717,14 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             write_str(&mut out, room, 1, MAX_NAME)?;
             write_str(&mut out, person, 1, MAX_AUTHOR)?;
             out.extend_from_slice(&[change.code(), seen.code()]);
+        }
+        Request::DescribeRoom { room, what, text } => {
+            out.push(DESCRIBE_ROOM);
+            out.extend_from_slice(&id.to_be_bytes());
+            write_str(&mut out, room, 1, MAX_NAME)?;
+            out.push(what.code());
+            let (least, most) = what.bounds();
+            write_str(&mut out, text, least, most)?;
         }
         Request::Continue { archive } => {
             out.push(CONTINUE);
@@ -991,7 +1011,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         )
         && !(CALL_START..=STORAGE_USE).contains(&tag)
         && !(MEETING_SAVE..=MEETING_JOIN).contains(&tag)
-        && !(GUEST_MEETING_SAVE..=CHANGE_MEMBER).contains(&tag)
+        && !(GUEST_MEETING_SAVE..=DESCRIBE_ROOM).contains(&tag)
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -1058,6 +1078,13 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             let change = crate::members::MemberChange::from_code(code).ok_or(CodecError::BadKind(code))?;
             let seen = crate::members::MemberRole::from_code(seen).ok_or(CodecError::BadKind(seen))?;
             Request::ChangeMember { room, person, change, seen }
+        }
+        DESCRIBE_ROOM => {
+            let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
+            let [code] = read_array(bytes, &mut pos)?;
+            let what = crate::room_details::Detail::from_code(code).ok_or(CodecError::BadKind(code))?;
+            let (least, most) = what.bounds();
+            Request::DescribeRoom { room, what, text: read_string(bytes, &mut pos, least, most)? }
         }
         CONTINUE => Request::Continue { archive: read_string(bytes, &mut pos, 1, MAX_NAME)? },
         SET_ROOM_SETTING => {
@@ -1922,7 +1949,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 60, 63, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 61, 63, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

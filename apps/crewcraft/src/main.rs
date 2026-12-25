@@ -22,6 +22,7 @@ use crewcraft_enroll::EnrollmentCode;
 use crewcraft_enroll::server_trust::RootFingerprint;
 use crewcraft_proto::members::{Changes, MemberChange, MemberRole};
 use crewcraft_proto::message::MAX_BODY;
+use crewcraft_proto::room_details::Detail;
 use crewcraft_proto::signin::{MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES};
 use zeroize::Zeroizing;
 
@@ -240,7 +241,7 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
                 Ok(open) => {
                     session = Some(open);
                     println!("Signed in.");
-                    println!("Commands: post <message>, edit <cursor> <message>, delete <cursor>, sync, {MEMBER_COMMANDS}, quit.");
+                    println!("Commands: post <message>, edit <cursor> <message>, delete <cursor>, sync, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, quit.");
                 }
                 Err(error) => eprintln!("Sign-in failed ({error:?}). Try a fresh code."),
             }
@@ -295,8 +296,16 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
                 }
             } else if let Some(arguments) = command.strip_prefix("member ") {
                 member_command(active, room, arguments);
+            } else if command == "room" {
+                room_command(active, room);
+            } else if let Some(name) = command.strip_prefix("rename ") {
+                describe_command(active, room, Detail::Name, name.trim());
+            } else if let Some(topic) = command.strip_prefix("topic").filter(|rest| rest.is_empty() || rest.starts_with(' ')) {
+                describe_command(active, room, Detail::Topic, topic.trim());
             } else {
-                println!("Commands: post <message>, edit <cursor> <message>, delete <cursor>, sync, {MEMBER_COMMANDS}, signin, quit.");
+                println!(
+                    "Commands: post <message>, edit <cursor> <message>, delete <cursor>, sync, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, signin, quit."
+                );
             }
         } else {
             println!("Type signin to connect.");
@@ -305,6 +314,30 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
 }
 
 const MEMBER_COMMANDS: &str = "members, member add|remove|member|admin|owner <email>";
+const ROOM_COMMANDS: &str = "room, rename <name>, topic [<text>]";
+
+/// `room`: the room's name and topic, as the server lists them now.
+fn room_command(active: &mut LabSession, room: &str) {
+    if !active.describes_rooms() {
+        return eprintln!("This server does not name rooms or keep topics.");
+    }
+    if let Err(error) = active.list_rooms() {
+        return eprintln!("Room failed ({error:?}).");
+    }
+    match active.room_details().get(room) {
+        Some((name, topic)) if topic.is_empty() => println!("Name: {}. No topic.", printable(name)),
+        Some((name, topic)) => println!("Name: {}. Topic: {}", printable(name), printable(topic)),
+        None => eprintln!("You are not in {room}."),
+    }
+}
+
+/// `rename <name>` and `topic [<text>]`: give the room another name or topic; `topic` alone removes it.
+fn describe_command(active: &mut LabSession, room: &str, what: Detail, text: &str) {
+    match active.describe_room(room, what, text) {
+        Ok(cursor) => println!("Done at {cursor}."),
+        Err(error) => eprintln!("Room change failed ({error:?})."),
+    }
+}
 
 fn role_word(role: MemberRole) -> &'static str {
     match role {
@@ -355,5 +388,5 @@ fn member_command(active: &mut LabSession, room: &str, arguments: &str) {
 }
 
 fn printable(text: &str) -> String {
-    text.chars().filter(|character| !character.is_control()).collect()
+    text.chars().filter(|character| !character.is_control() && !crewcraft_proto::room_details::hidden(*character)).collect()
 }

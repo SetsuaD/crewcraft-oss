@@ -18,6 +18,7 @@ use crate::timeline::Apply;
 /// The Activity selection shared with the I/O-free UI command model (T347).
 pub use crewcraft_proto::activity::ActivityFilter;
 pub use crewcraft_proto::members::{Changes, MemberChange, MemberRole, Members};
+pub use crewcraft_proto::room_details::Detail;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientEvent {
@@ -31,6 +32,8 @@ pub enum ClientEvent {
     Rooms { id: u32, rooms: Vec<String> },
     /// Which rooms of the list answering `ListRooms` request `id` are direct messages, right after `Rooms` (task T318).
     Directs { id: u32, directs: Vec<crewcraft_proto::direct::Direct> },
+    /// The name and topic of each room of the list answering `ListRooms` request `id`, after `Rooms` (task T319c).
+    RoomDetails { id: u32, rooms: Vec<crewcraft_proto::room_details::RoomDetail> },
     /// The hits that follow the `Ok` answering `Search` request `id` (task T320c).
     Hits { id: u32, hits: Vec<SearchHit> },
     /// The files frame answering `ListFiles` request `id` (task T331a).
@@ -215,6 +218,9 @@ impl Client {
             } else if first == crewcraft_proto::direct::DIRECTS_TAG {
                 let (id, directs) = crewcraft_proto::direct::decode_directs(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Directs { id, directs });
+            } else if first == crewcraft_proto::room_details::DETAILS_TAG {
+                let (id, rooms) = crewcraft_proto::room_details::decode_details(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::RoomDetails { id, rooms });
             } else if first == FILES_TAG {
                 let (id, files) = decode_files(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Files { id, files });
