@@ -126,6 +126,7 @@ impl ServerConfig {
                     | crewcraft_proto::request::FEATURE_MEMBERS
                     | crewcraft_proto::request::FEATURE_ROOM_DETAILS
                     | crewcraft_proto::request::FEATURE_ROOM_STAMPS
+                    | crewcraft_proto::request::FEATURE_RENEWAL
                     | FEATURE_ACTIVITY,
                 name: "CrewCraft".into(),
             },

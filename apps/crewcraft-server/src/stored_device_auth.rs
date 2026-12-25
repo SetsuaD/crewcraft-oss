@@ -9,6 +9,14 @@
 //! resumed either; the person's other devices stop at their own next request, by the same record. The session layer then
 //! also takes the person out of any open call, so the media server drops them at once (`DeviceAuth::revoked`, task
 //! T360b4).
+//!
+//! Renewal (task T242, `with_renewals`): a signed-in device gets a new 90-day certificate for the key it already has.
+//! The session must be live before the certificate is built and again when it is recorded; the account store records
+//! it before the device sees it, and keeps admitting the certificate the request came in on until the device connects
+//! with the new one (`bind`).
+//!
+//! A service account's device (task T620e): `bind` learns from the account store that the device is a service's. Such
+//! a connection never signs in; `with_live_service` admits the device again for each request instead.
 
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,15 +27,17 @@ use crewcraft_accounts::sign_in::{Credentials, OwnAccount, verify_own};
 use crewcraft_accounts::throttle::Throttle;
 use crewcraft_authz::{Access, Area, Capability, commit_decision};
 use crewcraft_oidc::Identity;
+use crewcraft_pki::{Claims, DeviceIssuer};
 use crewcraft_proto::signin::SignIn;
-use crewcraft_server_core::account_store::AccountStore;
+use crewcraft_server_core::account_store::{AccountStore, StoreError};
 use crewcraft_server_core::devices::Device;
 use crewcraft_server_core::new_room::{Accounts, People};
+use crewcraft_server_core::service;
 use crewcraft_totp::Totp;
 use rand_core::{OsRng, RngCore};
 use x509_parser::parse_x509_certificate;
 
-use crate::device_session::{AuthError, CommittedSignIn, DeviceAuth};
+use crate::device_session::{AuthError, CommittedSignIn, DeviceAuth, Renewal};
 use crate::external_signin::{ExternalSignIn, Redirect, Start};
 
 /// An opaque, server-side handle to the committed session. The client token is never retained here.
@@ -41,15 +51,25 @@ pub struct StoredDeviceAuth {
     validity: RangeInclusive<i64>,
     user: String,
     device_id: u64,
+    /// The device belongs to a service account, by the account store (task T620e).
+    service: bool,
     external: Option<Arc<ExternalSignIn>>,
     /// Set when the authorizer refused this person and their session was ended for it (task T360b4).
     revoked: AtomicBool,
+    /// Issues this device's next certificate (task T242); `None` on a server that renews nothing.
+    renewals: Option<DeviceIssuer>,
 }
 
 impl StoredDeviceAuth {
     /// Also offer sign-in through an external identity provider (task T611e).
     pub fn with_external(mut self, external: Arc<ExternalSignIn>) -> Self {
         self.external = Some(external);
+        self
+    }
+
+    /// Also renew this device's certificate when it asks (task T242).
+    pub fn with_renewals(mut self, issuer: DeviceIssuer) -> Self {
+        self.renewals = Some(issuer);
         self
     }
 
@@ -60,9 +80,13 @@ impl StoredDeviceAuth {
         if !remaining.is_empty() || !validity.contains(&unix_seconds(now_ms)) {
             return Err(AuthError::UnauthorizedDevice);
         }
-        let device = {
+        let (device, service) = {
             let mut store = store.lock().map_err(|_| AuthError::Unavailable)?;
-            enrolled_device(&mut store, verified_peer_der, now_ms)?
+            let device = enrolled_device(&mut store, verified_peer_der, now_ms)?;
+            // A device that connects with its renewed certificate has it: the one before stops being good (task T242).
+            store.settle_renewal(verified_peer_der, now_ms).map_err(|_| AuthError::Unavailable)?;
+            let service = service::name_of(&device.user).is_some_and(|name| store.service(name).is_some());
+            (device, service)
         };
         Ok(Self {
             store,
@@ -71,8 +95,10 @@ impl StoredDeviceAuth {
             validity,
             user: device.user,
             device_id: device.id,
+            service,
             external: None,
             revoked: AtomicBool::new(false),
+            renewals: None,
         })
     }
 }
@@ -204,7 +230,104 @@ impl DeviceAuth for StoredDeviceAuth {
         self.with_live_people(session, now_ms, |_| action())
     }
 
+    fn service(&self) -> Option<&str> {
+        self.service.then_some(self.user.as_str())
+    }
+
+    fn with_live_service<T>(&self, now_ms: u64, action: impl FnOnce() -> T) -> Result<Option<T>, AuthError> {
+        self.with_live_service_store(now_ms, |_| action())
+    }
+
+    fn renew_service(&self, csr: &[u8], now_ms: u64) -> Result<Option<Renewal>, AuthError> {
+        self.renew_for(&Holder::Service, csr, now_ms)
+    }
+
     fn with_live_people<T>(&self, session: &Self::Session, now_ms: u64, action: impl FnOnce(&dyn People) -> T) -> Result<Option<T>, AuthError> {
+        let authorizer = self.external.as_ref().is_some_and(|external| external.authorizer().is_some());
+        self.with_live_store(session, now_ms, |store| action(&Accounts { store: &*store, authorizer }))
+    }
+
+    fn renew(&self, session: &Self::Session, csr: &[u8], now_ms: u64) -> Result<Option<Renewal>, AuthError> {
+        self.renew_for(&Holder::Session(session), csr, now_ms)
+    }
+}
+
+/// Whose certificate is renewed: a person's device, in its signed-in session, or a service's device, which has none
+/// (task T620h).
+enum Holder<'a> {
+    Session(&'a StoredSession),
+    Service,
+}
+
+impl StoredDeviceAuth {
+    /// Check that `holder` is still let in at `now_ms`, then run `action` on the account store while it is held.
+    fn with_live_holder<T>(&self, holder: &Holder<'_>, now_ms: u64, action: impl FnOnce(&mut AccountStore) -> T) -> Result<Option<T>, AuthError> {
+        match holder {
+            Holder::Session(session) => self.with_live_store(session, now_ms, action),
+            Holder::Service => self.with_live_service_store(now_ms, action),
+        }
+    }
+
+    /// For a service's device: admit it again at `now_ms`, then run `action` on the account store while it is held.
+    /// `Ok(None)` without running it for a person's device, a revoked device, a removed service or a certificate past
+    /// its end.
+    fn with_live_service_store<T>(&self, now_ms: u64, action: impl FnOnce(&mut AccountStore) -> T) -> Result<Option<T>, AuthError> {
+        if !self.service || !self.validity.contains(&unix_seconds(now_ms)) {
+            return Ok(None);
+        }
+        let mut store = self.store.lock().map_err(|_| AuthError::Unavailable)?;
+        if !store.healthy() {
+            return Err(AuthError::Unavailable);
+        }
+        match store.admit(&self.leaf_der, now_ms) {
+            Ok(device) if device.id == self.device_id && device.user == self.user => {}
+            _ => return Ok(None),
+        }
+        // The account guard stays live until the admitted operation returns.
+        Ok(Some(action(&mut store)))
+    }
+
+    /// A new certificate for this device's own key (tasks T242, T620h), recorded before it is returned. `Ok(None)`
+    /// when `holder` is no longer let in.
+    fn renew_for(&self, holder: &Holder<'_>, csr: &[u8], now_ms: u64) -> Result<Option<Renewal>, AuthError> {
+        let Some(issuer) = &self.renewals else {
+            return Ok(Some(Renewal::Refused));
+        };
+        let Some(claimed) = self.with_live_holder(holder, now_ms, |store| store.renewal_claims(&self.leaf_der, now_ms))? else {
+            return Ok(None);
+        };
+        let device = match claimed {
+            Ok(device) => device,
+            Err(StoreError::RenewedTooSoon) => return Ok(Some(Renewal::TooSoon)),
+            Err(_) => return Ok(Some(Renewal::Refused)),
+        };
+        // Signing takes time: no lock is held for it. The person and the device come from the server's own record of
+        // the certificate this connection presented; the request supplies only its key, and the store refuses any key
+        // but the device's own.
+        let claims = Claims { person: &device.user, device_id: device.id };
+        let Ok(issued) = issuer.prepare_device(csr, &claims, now_ms) else {
+            return Ok(Some(Renewal::Refused));
+        };
+        let (Some(issuer_certificate), Ok(not_after)) = (issued.chain.get(1).cloned(), u64::try_from(issued.not_after)) else {
+            return Err(AuthError::Unavailable);
+        };
+        // Recorded before the device sees it, and only if the session, or the service's device, is still let in now.
+        let Some(recorded) =
+            self.with_live_holder(holder, now_ms, |store| store.renew_device(&self.leaf_der, &issued.certificate, issued.key_id, now_ms))?
+        else {
+            return Ok(None);
+        };
+        match recorded {
+            Ok(()) => Ok(Some(Renewal::Issued { certificate: issued.certificate, issuer_certificate, not_after })),
+            Err(StoreError::RenewedTooSoon) => Ok(Some(Renewal::TooSoon)),
+            Err(StoreError::Append(_) | StoreError::Poisoned) => Err(AuthError::Unavailable),
+            Err(_) => Ok(Some(Renewal::Refused)),
+        }
+    }
+
+    /// Check that `session` and this device are still authorized at `now_ms`, then run `action` on the account store
+    /// while it is held. `Ok(None)` without running it when they are not.
+    fn with_live_store<T>(&self, session: &StoredSession, now_ms: u64, action: impl FnOnce(&mut AccountStore) -> T) -> Result<Option<T>, AuthError> {
         if !self.validity.contains(&unix_seconds(now_ms)) {
             return Ok(None);
         }
@@ -221,15 +344,12 @@ impl DeviceAuth for StoredDeviceAuth {
         if live.user != self.user || live.device != self.device_id.to_string() {
             return Ok(None);
         }
-        // Keep the account guard live until the authorized room operation returns.
-        let authorizer = self.external.as_ref().is_some_and(|external| external.authorizer().is_some());
-        let result = action(&Accounts { store: &*store, authorizer });
+        // Keep the account guard live until the authorized operation returns.
+        let result = action(&mut store);
         drop(store);
         Ok(Some(result))
     }
-}
 
-impl StoredDeviceAuth {
     /// Whether this person may still use the session by the external authorizer (task T611j). Always true for a person
     /// not bound to the provider, or on a server without an authorizer. A refusal ends this session in the store.
     fn still_authorized(&self, session: &StoredSession, now_ms: u64) -> Result<bool, AuthError> {

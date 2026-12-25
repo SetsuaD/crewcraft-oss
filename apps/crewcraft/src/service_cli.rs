@@ -1,0 +1,359 @@
+//! A service account's commands: `crewcraft service enroll` (task T620d), `crewcraft service check` (task T620e) and
+//! `crewcraft service post` (task T620f). `check` and `post` also get the device's next certificate when the one it
+//! has is in the last third of its life (task T620h, `keep_certificate`).
+//! A service is another program's identity on a CrewCraft server; the server's owner makes it and hands over a
+//! one-time invitation (`crewcraft-server service`).
+//!
+//! Owns: reading the invitation link out of the file the server wrote, the order of the steps (below), opening the
+//! service's connection from its store folder (`connect`), and the sentence the operator reads when one fails. Called
+//! by `main`. Calls `server_endpoint` (the server's root, pinned by the link's fingerprint), `device` (the key and
+//! the enrollment), `device_store` (the record) and `service_link` (the connection).
+//!
+//! The store is a NEW folder that holds one plain record, `service.device`: the server's address, name and root, the
+//! device certificate and its issuer, and the private key, protected by file permissions (owner-only on Unix). A
+//! service host has no person to unlock a key store.
+//!
+//! Order: the folder must not exist; the server's root is fetched and pinned; the key is made; the folder is made
+//! (so a place that cannot be written fails before the one-time invitation is used); the device enrolls; the record
+//! is saved. If enrollment fails the folder is removed again, so the command can be repeated as typed.
+
+use std::fmt;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crewcraft_enroll::InvitationLink;
+use x509_parser::prelude::{FromDer, X509Certificate};
+
+use crate::device::{DeviceError, NewDevice, StoredDevice};
+use crate::device_store::{DeviceStore, StoreError};
+use crate::enroll_client::{EnrollmentError, ExchangeProblem};
+use crate::lab_client::LabError;
+use crate::renewal::SavedCertificate;
+use crate::server_endpoint::ServerEndpoint;
+use crate::service_link::{LinkError, ServiceLink};
+use crate::worker::CertificateKeeper;
+
+/// The one record's name in a service's store folder.
+pub const PROFILE: &str = "service";
+/// The most bytes read from an invitation file.
+pub const MAX_INVITATION_BYTES: u64 = 8 * 1024;
+/// The most bytes of text `read_text` takes: what one message holds and its line end, so a longer text is refused and
+/// never cut.
+const MAX_TEXT_BYTES: u64 = crewcraft_proto::message::MAX_BODY as u64 + 2;
+const LINK_PREFIX: &str = "crewcraft://";
+/// `crewcraft_bootstrap::ERR_BAD_REQUEST`: the server refused the device name or the certificate request.
+const ERR_BAD_REQUEST: u16 = 1;
+/// The server's refusal codes a post can get (`crewcraft_server_core::dispatch`): no such room, or the service is not
+/// in it; too many posts in a short time; the room takes no posts; the text is empty or too long; the key was used
+/// for another text; the key is not 1 to 64 printable characters without a space.
+const E_NO_SUCH_ROOM: u16 = 1;
+const E_RATE_LIMITED: u16 = 2;
+const E_NOT_ALLOWED: u16 = 3;
+const E_BAD_TEXT: u16 = 4;
+const E_CONFLICT: u16 = 13;
+const E_BAD_KEY: u16 = 26;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceError {
+    /// The invitation could not be read.
+    Read(io::ErrorKind),
+    /// The invitation has no `crewcraft://` line, or more than `MAX_INVITATION_BYTES`.
+    NoLink,
+    /// The `crewcraft://` line is not an invitation link.
+    BadLink,
+    /// The store folder exists already. Nothing was sent.
+    StoreExists,
+    /// The store folder could not be made. Nothing was sent.
+    Store(StoreError),
+    /// The server's root could not be fetched and pinned. The invitation was not used.
+    Server(LabError),
+    /// The enrollment failed; see `Display` for what that means for the invitation.
+    Enroll(DeviceError),
+    /// The device is enrolled on the server, but its record could not be written, so the key is lost.
+    NotSaved(StoreError),
+    /// There is no folder at the store's path.
+    NoStore,
+    /// The store folder's device record could not be read.
+    Record(StoreError),
+    /// The record's key and certificate cannot be used.
+    Device(DeviceError),
+    /// No connection to the server.
+    Connect(LabError),
+    /// The server did not answer the service's connection as expected.
+    Link(LinkError),
+    /// The text to post could not be read, or is not UTF-8.
+    ReadText(io::ErrorKind),
+    /// The text to post is longer than one message holds.
+    TextTooLong,
+    /// The server refused the post, with its code. Nothing was posted.
+    NotPosted(u16),
+    /// The post's answer was lost, so it may or may not be in the room: post again with the same key and text.
+    PostUnknown(LinkError),
+}
+
+impl fmt::Display for ServiceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read(kind) => write!(f, "the invitation could not be read ({kind})"),
+            Self::NoLink => f.write_str("the invitation has no crewcraft:// link in it"),
+            Self::BadLink => f.write_str("the crewcraft:// link in the invitation is not an invitation link"),
+            Self::StoreExists => f.write_str("the store folder exists already; name a new folder (nothing was sent to the server)"),
+            Self::Store(error) => write!(f, "the store folder could not be made ({error:?}); nothing was sent to the server"),
+            Self::Server(error) => {
+                write!(f, "the server could not be reached and checked against the invitation ({error:?}); the invitation was not used")
+            }
+            Self::Enroll(DeviceError::Bootstrap(error)) => {
+                write!(f, "the enrollment connection could not be opened ({error:?}); the invitation was not used")
+            }
+            Self::Enroll(DeviceError::Enrollment(EnrollmentError::ConfirmRefused(ERR_BAD_REQUEST))) => {
+                f.write_str("the server refused the device name; the invitation was not used, so try again with another name")
+            }
+            Self::Enroll(DeviceError::Enrollment(EnrollmentError::ConfirmRefused(code))) => {
+                write!(f, "the server could not enroll this device now (code {code}); nothing is enrolled here")
+            }
+            Self::Enroll(DeviceError::Enrollment(EnrollmentError::ConfirmationUnknown(ExchangeProblem::Io(io::ErrorKind::UnexpectedEof)))) => f
+                .write_str(
+                    "the server closed the connection without an answer. It does that when the invitation is used, replaced by a newer one, expired \
+                 or withdrawn, and when it was made for a person: a service enrolls only with an invitation from crewcraft-server service or \
+                 service-code. If it is none of these, the answer was lost: ask the server's owner whether service-devices lists a new device, \
+                 and to revoke it, before trying again",
+                ),
+            Self::Enroll(DeviceError::Enrollment(EnrollmentError::ConfirmationUnknown(problem))) => write!(
+                f,
+                "the server's answer was lost ({problem:?}), so the device may be enrolled without a record here: ask the server's owner whether \
+                 service-devices lists a new device, and to revoke it, before trying again"
+            ),
+            Self::Enroll(error) => write!(f, "the enrollment failed ({error:?}); nothing is enrolled here"),
+            Self::NotSaved(error) => write!(
+                f,
+                "the device is enrolled, but its record could not be saved ({error:?}), so its key is lost: ask the server's owner to revoke the \
+                 new device and give out another invitation"
+            ),
+            Self::NoStore => f.write_str("there is no store folder at that path; crewcraft service enroll makes one"),
+            Self::Record(error) => write!(f, "the device record in the store folder could not be read ({error:?})"),
+            Self::Device(error) => write!(f, "the key and certificate in the device record cannot be used ({error:?})"),
+            Self::Connect(error) => write!(f, "the server could not be reached ({error:?})"),
+            Self::Link(LinkError::Closed) => f.write_str(
+                "the server closed the connection without an answer: it does not admit this device. Its certificate has run out, the device \
+                 was revoked, or the service was removed; ask the server's owner (crewcraft-server service-devices)",
+            ),
+            Self::Link(LinkError::Version) => f.write_str("the server speaks another version of the protocol; update this program"),
+            Self::Link(LinkError::Refused(code)) => write!(f, "the server refused the request (code {code})"),
+            Self::Link(LinkError::Unsendable) => {
+                f.write_str("the room name, the key or the text is empty or longer than the protocol allows; nothing was sent")
+            }
+            Self::ReadText(kind) => write!(f, "the text to post could not be read ({kind}); nothing was sent"),
+            Self::TextTooLong => f.write_str("the text is too long for one message; nothing was sent"),
+            Self::NotPosted(E_NO_SUCH_ROOM) => f.write_str(
+                "nothing was posted: there is no such room, or the service is not in it (the server's owner puts it in one with \
+                 crewcraft-server service-join)",
+            ),
+            Self::NotPosted(E_RATE_LIMITED) => f.write_str("nothing was posted: the service posted too much in a short time; try again in a moment"),
+            Self::NotPosted(E_NOT_ALLOWED) => f.write_str("nothing was posted: the room takes no posts from this service"),
+            Self::NotPosted(E_BAD_TEXT) => f.write_str("nothing was posted: the text is empty or too long for one message"),
+            Self::NotPosted(E_CONFLICT) => f.write_str(
+                "nothing was posted: that key was already used for a message with another text. A key names one message; use a new key for a \
+                 new message",
+            ),
+            Self::NotPosted(E_BAD_KEY) => f.write_str("nothing was posted: a key is 1 to 64 printable characters, with no space"),
+            Self::NotPosted(code) => write!(f, "nothing was posted: the server refused (code {code})"),
+            Self::PostUnknown(error) => write!(
+                f,
+                "the server's answer was lost ({error:?}), so the message may or may not be in the room: run the same command again, with the \
+                 same key and text. It cannot post twice"
+            ),
+            Self::Link(error) => write!(f, "the server's answer could not be read ({error:?})"),
+        }
+    }
+}
+
+impl std::error::Error for ServiceError {}
+
+/// What `enroll` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Enrolled {
+    /// The name in the certificate the server issued (`service:<name>`), control characters left out.
+    pub subject: String,
+    /// The record file in the store folder.
+    pub record: PathBuf,
+}
+
+/// The invitation link in what the server's `service` command wrote: the first line that starts with `crewcraft://`.
+pub fn read_invitation(source: &mut dyn Read) -> Result<InvitationLink, ServiceError> {
+    let mut text = String::new();
+    let read = source.take(MAX_INVITATION_BYTES + 1).read_to_string(&mut text).map_err(|error| ServiceError::Read(error.kind()))?;
+    if read as u64 > MAX_INVITATION_BYTES {
+        return Err(ServiceError::NoLink);
+    }
+    let line = text.lines().map(str::trim).find(|line| line.starts_with(LINK_PREFIX)).ok_or(ServiceError::NoLink)?;
+    InvitationLink::parse(line).map_err(|_| ServiceError::BadLink)
+}
+
+/// Enroll this host as a device of the service the invitation `link` was made for, and save its record in the new
+/// folder `store_dir`. `timeout` bounds fetching the server's root, and then the enrollment exchange.
+pub fn enroll(link: &InvitationLink, store_dir: &Path, device_name: &str, timeout: Duration) -> Result<Enrolled, ServiceError> {
+    if fs::symlink_metadata(store_dir).is_ok() {
+        return Err(ServiceError::StoreExists);
+    }
+    let endpoint = ServerEndpoint::from_invitation(link, timeout).map_err(ServiceError::Server)?;
+    let device = NewDevice::generate().map_err(ServiceError::Enroll)?;
+    let store = DeviceStore::open(store_dir).map_err(ServiceError::Store)?;
+    let device = match device.enroll_service(&endpoint, link.code(), timeout, device_name) {
+        Ok(device) => device,
+        Err(error) => {
+            // Still empty: take it away, so the same command can be run again.
+            let _ = fs::remove_dir(store_dir);
+            return Err(ServiceError::Enroll(error));
+        }
+    };
+    store.save(PROFILE, &device).map_err(ServiceError::NotSaved)?;
+    let record = store.path(PROFILE).map_err(ServiceError::NotSaved)?;
+    Ok(Enrolled { subject: subject_name(device.certificate()), record })
+}
+
+/// Open the connection of the service whose record `enroll` saved in `store_dir`. `timeout` bounds everything done
+/// over it afterwards. The server answers only while it admits the device.
+pub fn connect(store_dir: &Path, timeout: Duration) -> Result<ServiceLink<impl Read + Write + use<>>, ServiceError> {
+    let device = load(store_dir)?;
+    let identity = device.identity().map_err(ServiceError::Device)?;
+    let mut transport = device.endpoint().connect(identity).map_err(ServiceError::Connect)?.transport;
+    transport.get_mut().set_deadline(Instant::now() + timeout);
+    ServiceLink::open(transport).map_err(ServiceError::Link)
+}
+
+/// Ask the server whether it still admits this host as its service: connect, and wait for an answer to a ping.
+/// Returns the name in the device's certificate (`service:<name>`).
+pub fn check(store_dir: &Path, timeout: Duration) -> Result<String, ServiceError> {
+    check_keeping(store_dir, timeout).map(|(subject, _)| subject)
+}
+
+/// As `check`, and then `keep_certificate`: the name, and what became of the certificate.
+pub fn check_keeping(store_dir: &Path, timeout: Duration) -> Result<(String, Certificate), ServiceError> {
+    let subject = subject_name(load(store_dir)?.certificate());
+    let mut link = connect(store_dir, timeout)?;
+    link.ping().map_err(ServiceError::Link)?;
+    Ok((subject, keep_certificate(store_dir, &mut link, unix_now())))
+}
+
+/// What became of the service's certificate after a command (task T620h).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Certificate {
+    /// It is not in the last third of its life yet: the server was asked for nothing.
+    NotDue,
+    /// The server issued the next one, good until `until` (Unix seconds), and it is saved in place of the old one.
+    Renewed { until: u64 },
+    /// It is due and was not renewed. The one in the store stays, the server still admits it, and the next command
+    /// asks again.
+    NotRenewed(NotRenewed),
+}
+
+/// Why a certificate that is due was not renewed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotRenewed {
+    /// This server does not renew certificates.
+    NotOffered,
+    /// The server issued none: it refused, with its code (a device is renewed at most once a day), or its answer was
+    /// lost.
+    Link(LinkError),
+    /// What the server sent is not a certificate for this device's key from this server, or it could not be saved.
+    NotKept,
+}
+
+impl fmt::Display for NotRenewed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotOffered => f.write_str("this server does not renew certificates"),
+            Self::Link(LinkError::Refused(_)) => f.write_str("the server refused (it renews a device at most once a day)"),
+            Self::Link(error) => write!(f, "the server's answer was lost ({error:?})"),
+            Self::NotKept => {
+                f.write_str("what the server sent is not a certificate for this host's key, or it could not be saved in the store folder")
+            }
+        }
+    }
+}
+
+/// Get the next certificate for the service's device in `store_dir` over `link`, when the one it has is in the last
+/// third of its life at `now_secs` (Unix seconds), and save it in place of the old one (task T620h). A certificate
+/// lasts 90 days, so a service that runs a command at least once in its last 30 days never runs out.
+///
+/// It is the app's own renewal (`renewal::SavedCertificate`): the record is replaced only by a certificate for the
+/// device's own key that comes from its server's root. The new certificate is first used by the next connection; the
+/// server stops admitting the old one then, which is why nothing here uses a certificate that is not saved.
+pub fn keep_certificate<S: Read + Write>(store_dir: &Path, link: &mut ServiceLink<S>, now_secs: i64) -> Certificate {
+    let Ok(store) = DeviceStore::open(store_dir) else {
+        return Certificate::NotDue;
+    };
+    let mut saved = SavedCertificate::new(store, PROFILE);
+    let Some(request) = saved.request(now_secs) else {
+        return Certificate::NotDue;
+    };
+    if !link.renewal_offered() {
+        return Certificate::NotRenewed(NotRenewed::NotOffered);
+    }
+    match link.renew(&request) {
+        Ok((renewed, until)) => match saved.renewed(renewed.certificate, renewed.issuer_certificate) {
+            Some(_) => Certificate::Renewed { until },
+            None => Certificate::NotRenewed(NotRenewed::NotKept),
+        },
+        Err(error) => Certificate::NotRenewed(NotRenewed::Link(error)),
+    }
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|now| i64::try_from(now.as_secs()).ok()).unwrap_or(0)
+}
+
+/// A message a service posted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Posted {
+    /// Where the message is in its room.
+    pub cursor: u64,
+    /// An earlier post with this key and this text had made it; this one changed nothing.
+    pub found: bool,
+}
+
+/// The text `crewcraft service post` posts, from what it was given on standard input: all of it but the line ends at
+/// its end, which a shell adds and a message does not need.
+pub fn read_text(source: &mut dyn Read) -> Result<String, ServiceError> {
+    let mut text = String::new();
+    let read = source.take(MAX_TEXT_BYTES + 1).read_to_string(&mut text).map_err(|error| ServiceError::ReadText(error.kind()))?;
+    if read as u64 > MAX_TEXT_BYTES {
+        return Err(ServiceError::TextTooLong);
+    }
+    text.truncate(text.trim_end_matches(['\n', '\r']).len());
+    Ok(text)
+}
+
+/// Post `text` in `room` as the service whose record is in `store_dir`, once for `key`: posting again with the same
+/// key and the same text finds the first message and makes no second one.
+pub fn post(store_dir: &Path, room: &str, key: &str, text: &str, timeout: Duration) -> Result<Posted, ServiceError> {
+    post_keeping(store_dir, room, key, text, timeout).map(|(posted, _)| posted)
+}
+
+/// As `post`, and then, when the post is made or found, `keep_certificate`: what became of the certificate. A
+/// certificate that could not be renewed never undoes or hides the post.
+pub fn post_keeping(store_dir: &Path, room: &str, key: &str, text: &str, timeout: Duration) -> Result<(Posted, Certificate), ServiceError> {
+    let mut link = connect(store_dir, timeout)?;
+    match link.post(room, key, text) {
+        Ok((cursor, found)) => Ok((Posted { cursor, found }, keep_certificate(store_dir, &mut link, unix_now()))),
+        Err(LinkError::Refused(code)) => Err(ServiceError::NotPosted(code)),
+        Err(LinkError::Unsendable) => Err(ServiceError::Link(LinkError::Unsendable)),
+        Err(error) => Err(ServiceError::PostUnknown(error)),
+    }
+}
+
+/// The record in `store_dir`. A folder that is not there is not made.
+fn load(store_dir: &Path) -> Result<StoredDevice, ServiceError> {
+    if !store_dir.is_dir() {
+        return Err(ServiceError::NoStore);
+    }
+    DeviceStore::open(store_dir).and_then(|store| store.load(PROFILE)).map_err(ServiceError::Record)
+}
+
+fn subject_name(certificate: &[u8]) -> String {
+    let Ok((_, certificate)) = X509Certificate::from_der(certificate) else { return String::new() };
+    let name = certificate.subject().iter_common_name().next().and_then(|name| name.as_str().ok()).unwrap_or_default();
+    name.chars().filter(|c| !c.is_control()).collect()
+}

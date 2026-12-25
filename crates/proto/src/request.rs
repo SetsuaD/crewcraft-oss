@@ -58,10 +58,15 @@
 //!   `room_details` for its fields and the frame that then follows every room list.
 //! - tags 41 `SetRoomSetting` and 42 `ListRoomSettings` (task T346), announced by `FEATURE_ROOM_SETTINGS`: a person's
 //!   own pin, mute and hide settings for a room. See `room_settings` for their fields and the settings frame (141).
-//!   Tags 32 to 40 belong to the enrollment and sign-in openings (`bootstrap`, `signin`) and are never chat requests.
+//!   Tags 32 to 40 and 63 belong to the enrollment and sign-in openings (`bootstrap`, `signin`) and are never chat
+//!   requests.
 //! - tag 61 `RoomStamps` (task T354), announced by `FEATURE_ROOM_STAMPS`: no fields. For every room `ListRooms`
 //!   lists, whether a `Sync` of it would bring anything new. See `room_stamps` for its answer and the stamps frame
 //!   (151).
+//! - tag 62 `RenewCertificate` (task T242), announced by `FEATURE_RENEWAL`: a new certificate for this device's key.
+//!   See `renewal` for its field and the frame that follows its answer.
+//! - tag 64 `ServicePost` (task T620f): a service account's message, made once for its key. No feature bit announces
+//!   it: only a service account's connection may send it. See `service_post` for its fields and the posted frame (153).
 //! - tags 48 and 49 (T347), announced by `FEATURE_ACTIVITY`: `ListActivity` carries `u8 filter`; `Ok.cursor` is the
 //!   person's activity head, followed by one `activity::ActivitySnapshot`. `MarkActivitySeen` carries `u64 through`;
 //!   `Ok.cursor` is the resulting seen position.
@@ -185,6 +190,8 @@ pub const FEATURE_ROOM_DETAILS: u32 = 2_097_152;
 /// One request that says which rooms changed: `RoomStamps` and its stamps frame (task T354). 1_048_576 and 2_097_152 are
 /// taken by room membership and naming.
 pub const FEATURE_ROOM_STAMPS: u32 = 4_194_304;
+/// Renewing a device certificate: `RenewCertificate` (task T242).
+pub const FEATURE_RENEWAL: u32 = 8_388_608;
 /// The first byte of a saved-message page.
 pub const SAVED_TAG: u8 = 136;
 /// Sixteen full rendered bodies, including their metadata, fit inside `frame::MAX_FRAME`.
@@ -271,6 +278,10 @@ pub const LIST_MEMBERS: u8 = 58;
 pub const CHANGE_MEMBER: u8 = 59;
 /// `DescribeRoom` (task T319c).
 pub const DESCRIBE_ROOM: u8 = 60;
+/// `RenewCertificate` (task T242).
+pub const RENEW_CERTIFICATE: u8 = 62;
+/// `ServicePost` (task T620f; tag 63 is a bootstrap request).
+pub const SERVICE_POST: u8 = 64;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -467,6 +478,16 @@ pub enum Request {
     DescribeRoom {
         room: String,
         what: crate::room_details::Detail,
+        text: String,
+    },
+    /// A new certificate for this device's key: `csr` is a DER PKCS#10 request signed with it (task T242).
+    RenewCertificate {
+        csr: Vec<u8>,
+    },
+    /// Post `text` in `room` as the service account this connection belongs to, once for `key` (task T620f).
+    ServicePost {
+        room: String,
+        key: String,
         text: String,
     },
     /// Continue the archive room `archive` as an active conversation (task T352).
@@ -735,6 +756,22 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.push(what.code());
             let (least, most) = what.bounds();
             write_str(&mut out, text, least, most)?;
+        }
+        Request::RenewCertificate { csr } => {
+            if csr.is_empty() || csr.len() > crate::bootstrap::MAX_CSR {
+                return Err(CodecError::FieldLength);
+            }
+            out.push(RENEW_CERTIFICATE);
+            out.extend_from_slice(&id.to_be_bytes());
+            out.extend_from_slice(&(csr.len() as u16).to_be_bytes());
+            out.extend_from_slice(csr);
+        }
+        Request::ServicePost { room, key, text } => {
+            out.push(SERVICE_POST);
+            out.extend_from_slice(&id.to_be_bytes());
+            write_str(&mut out, room, 1, MAX_NAME)?;
+            write_str(&mut out, key, 1, crate::service_post::MAX_KEY)?;
+            write_str(&mut out, text, 0, MAX_BODY)?;
         }
         Request::Continue { archive } => {
             out.push(CONTINUE);
@@ -1017,6 +1054,8 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
                 | MARK_UNREAD
                 | CURRENT
                 | CALL_OFFER
+                | RENEW_CERTIFICATE
+                | SERVICE_POST
                 | CONTINUE
                 | SET_ROOM_SETTING
                 | LIST_ROOM_SETTINGS
@@ -1100,6 +1139,16 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             let what = crate::room_details::Detail::from_code(code).ok_or(CodecError::BadKind(code))?;
             let (least, most) = what.bounds();
             Request::DescribeRoom { room, what, text: read_string(bytes, &mut pos, least, most)? }
+        }
+        RENEW_CERTIFICATE => {
+            let [high, low] = read_array::<2>(bytes, &mut pos)?;
+            let length = usize::from(u16::from_be_bytes([high, low]));
+            Request::RenewCertificate { csr: read_counted(bytes, &mut pos, length, crate::bootstrap::MAX_CSR)? }
+        }
+        SERVICE_POST => {
+            let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
+            let key = read_string(bytes, &mut pos, 1, crate::service_post::MAX_KEY)?;
+            Request::ServicePost { room, key, text: read_string(bytes, &mut pos, 0, MAX_BODY)? }
         }
         CONTINUE => Request::Continue { archive: read_string(bytes, &mut pos, 1, MAX_NAME)? },
         SET_ROOM_SETTING => {

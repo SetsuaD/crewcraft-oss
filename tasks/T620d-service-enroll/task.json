@@ -1,0 +1,28 @@
+{
+  "id": "T620d-service-enroll",
+  "title": "crewcraft service enroll: a service account's host enrolls with its invitation file",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft-server/tests/t620d_service_enroll.rs",
+    "apps/crewcraft/src/bootstrap_transport.rs",
+    "apps/crewcraft/src/device.rs",
+    "apps/crewcraft/src/enroll_client.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/service_cli.rs",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t620d_service_enroll.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t620d_service_enroll",
+  "depends_on": [
+    "T620c-service-commands"
+  ],
+  "spec": "T620c lets the server's owner make a service account and an invitation file for it. This task is the other side: crewcraft service enroll <invitation-file> <new-store-folder> <device-name> enrolls the host it runs on as a device of that service. The invitation holds a one-time code, so it is read from the file the server wrote (the first line that starts with crewcraft://, at most MAX_INVITATION_BYTES), or from standard input with -, never from the command line. enroll_client.rs: enroll_service sends one EnrollService and takes Activated only when the certificate is for this device's key and chains to the pinned root; a request that could not be built is Setup (nothing was sent), a refusal is ConfirmRefused, anything else leaves the outcome unknown (ConfirmationUnknown). bootstrap_transport.rs and device.rs: the same exchange on a bootstrap connection, and NewDevice::enroll_service, which returns the record to save. service_cli.rs (new): read_invitation and enroll. The store is a NEW folder holding one plain record (service.device, owner-only on Unix): a folder that exists is refused before anything is sent; the server's root is fetched and pinned from the link; the folder is made before the invitation is used, so a place that cannot be written fails first; a failed enrollment removes the folder again so the command can be repeated; a record that cannot be saved after enrolling says the key is lost and to revoke the device. The server answers a used, replaced, expired or withdrawn invitation, and a person's invitation, with no bytes at all, so one error lists what that can mean. main.rs: the command and its usage text; the program's error prefix is now crewcraft:. docs/SERVER.md: how to run it. The test is in crewcraft-server's tests because it needs the real server program and the app's library together. Not in this task: anything an enrolled service can ask the server (the test only shows the server admits the record's device and stops admitting it once revoked), renewal of a service's certificate, and a default device name.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SERVER.md",
+    "tasks/T620c-service-commands/task.json",
+    "tasks/T620b-service-enrollment/task.json"
+  ]
+}

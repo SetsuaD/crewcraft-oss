@@ -1,0 +1,33 @@
+{
+  "id": "T620h-service-renewal",
+  "title": "A service account's device gets its next certificate",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft-server/src/device_session.rs",
+    "apps/crewcraft-server/src/lab_server.rs",
+    "apps/crewcraft-server/src/stored_device_auth.rs",
+    "apps/crewcraft-server/tests/t620e_service_connection.rs",
+    "apps/crewcraft-server/tests/t620h_service_renewal.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/service_cli.rs",
+    "apps/crewcraft/src/service_link.rs",
+    "crates/server-core/src/connection.rs",
+    "docs/SECURITY-DESIGN.md",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t620h_service_renewal.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t620h_service_renewal",
+  "depends_on": [
+    "T620f-service-post",
+    "T242b-app-renewal"
+  ],
+  "spec": "T242 renews a person's device certificate inside a signed-in session, and T242b makes the app ask in time. A service account's device has no session, so until now it ran out after 90 days and had to be enrolled again. This task renews it over the service's own connection (REQUIREMENTS 2.11; docs/SECURITY-DESIGN.md, Renewal). Server: connection.rs puts RenewCertificate on a service's allow-list (it is still answered only when the handshake agreed FEATURE_RENEWAL, and left pending for the caller as for a person). device_session.rs: DeviceAuth::renew_service(csr, now) (default: refused) and serve_service answers a pending renewal with it, with no room lock held. stored_device_auth.rs: renew and renew_service share renew_for(holder, ..); a service's device is admitted again (AccountStore::admit, the certificate's validity) before the claims are read and again before the new certificate is recorded; the store's own rules are unchanged (only the device's own key, at most one renewal a day, the old certificate good until the new one is first used). lab_server.rs passes renew_service on. Client (apps/crewcraft): ServiceLink::open asks for FEATURE_RENEWAL and remembers whether the server agreed (renewal_offered); ServiceLink::renew(csr) takes the answer and the renewed frame for its own request (frames up to two certificates long). service_cli::keep_certificate(store, link, now_secs) uses the app's renewal::SavedCertificate: when the saved certificate is in the last third of its life it asks, checks the answer is for the device's key and from the server's root, and saves it; it returns Certificate::{NotDue, Renewed{until}, NotRenewed(NotOffered | Link(e) | NotKept)}. check_keeping and post_keeping do their own work first and then keep the certificate; check and post are those without the second value. main.rs says on standard error when the certificate was renewed, and warns when it was due and not renewed; the command's own result stands. One earlier test changes: T620e's in-process test listed RenewCertificate among the refused requests of a service; it is now on the list and left pending, and the test says so. Not in this task: a warning before a certificate runs out, and a timer of the program's own.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SECURITY-DESIGN.md",
+    "docs/SERVER.md",
+    "tasks/T242b-app-renewal/task.json",
+    "tasks/T620e-service-connection/task.json"
+  ]
+}

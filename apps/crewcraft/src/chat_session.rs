@@ -791,6 +791,32 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.request(Request::MarkRead { room: room.to_owned(), cursor }, now_ms, 0, deadline)
     }
 
+    /// Whether the server renews device certificates (`request::FEATURE_RENEWAL`, T242).
+    pub fn renewal(&self) -> bool {
+        self.features() & crewcraft_proto::request::FEATURE_RENEWAL != 0
+    }
+
+    /// Ask for a new certificate for this device's key with the request `csr`; returns it and its end in Unix seconds
+    /// (T242). The certificate this session connected with stays good until it runs out.
+    pub fn renew_certificate(&mut self, csr: &[u8], now_ms: u64, deadline: Instant) -> Result<(crewcraft_proto::renewal::Renewed, u64), ChatError> {
+        if !self.renewal() {
+            return Err(ChatError::Unsupported);
+        }
+        let (id, not_after) = match self.exchange(Request::RenewCertificate { csr: csr.to_vec() }, now_ms, 0, deadline)? {
+            (id, Response::Ok { cursor }) => (id, cursor),
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(now_ms, 0, deadline)? {
+                if let ClientEvent::Renewed { id: answered, renewed } = event
+                    && answered == id
+                {
+                    return Ok((renewed, not_after));
+                }
+            }
+        }
+    }
+
     /// Whether personal room settings were negotiated (T346).
     pub fn room_settings(&self) -> bool {
         self.features() & crewcraft_proto::request::FEATURE_ROOM_SETTINGS != 0

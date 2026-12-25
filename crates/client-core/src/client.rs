@@ -34,6 +34,8 @@ pub enum ClientEvent {
     Directs { id: u32, directs: Vec<crewcraft_proto::direct::Direct> },
     /// The name and topic of each room of the list answering `ListRooms` request `id`, after `Rooms` (task T319c).
     RoomDetails { id: u32, rooms: Vec<crewcraft_proto::room_details::RoomDetail> },
+    /// This device's new certificate, answering `RenewCertificate` request `id` (task T242).
+    Renewed { id: u32, renewed: crewcraft_proto::renewal::Renewed },
     /// The hits that follow the `Ok` answering `Search` request `id` (task T320c).
     Hits { id: u32, hits: Vec<SearchHit> },
     /// The files frame answering `ListFiles` request `id` (task T331a).
@@ -223,6 +225,9 @@ impl Client {
             } else if first == crewcraft_proto::room_details::DETAILS_TAG {
                 let (id, rooms) = crewcraft_proto::room_details::decode_details(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::RoomDetails { id, rooms });
+            } else if first == crewcraft_proto::renewal::RENEWED_TAG {
+                let (id, renewed) = crewcraft_proto::renewal::decode_renewed(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Renewed { id, renewed });
             } else if first == FILES_TAG {
                 let (id, files) = decode_files(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Files { id, files });

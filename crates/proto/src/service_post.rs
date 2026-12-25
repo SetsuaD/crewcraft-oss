@@ -1,0 +1,79 @@
+//! Posting as a service account (T620f): another program's message in a room, made exactly once however often the
+//! program retries. Only a service account's connection may ask for it (docs/REQUIREMENTS.md 2.11).
+//!
+//! Wire (integers big-endian; `str` is a `u16` length then that many bytes of UTF-8):
+//! - request `ServicePost` (`request::SERVICE_POST`, tag 64): `str room (1 to MAX_NAME) | str key (1 to MAX_KEY) |
+//!   str text (0 to MAX_BODY)`. Answered `Ok { cursor }`, the message's cursor, and then one posted frame:
+//!   `u8 tag (153) | u32 id | u8 found`, where `found` is 0 when this request made the message and 1 when an earlier
+//!   request with the same key and the same text had made it.
+//!
+//! The key is the caller's own name for the message: `valid_key`. A key that was used with another text is refused
+//! (the server's `E_CONFLICT`), so a retry is safe and a key can never stand for two messages.
+
+use crate::message::CodecError;
+
+/// The longest key, in bytes.
+pub const MAX_KEY: usize = 64;
+/// The first byte of a posted frame.
+pub const POSTED_TAG: u8 = 153;
+
+/// Whether `key` may name a service's message: 1 to `MAX_KEY` printable ASCII characters, none of them a space.
+pub fn valid_key(key: &str) -> bool {
+    (1..=MAX_KEY).contains(&key.len()) && key.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+/// Encode the posted frame answering `ServicePost` request `id`.
+pub fn encode_posted(id: u32, found: bool) -> Vec<u8> {
+    let mut out = vec![POSTED_TAG];
+    out.extend_from_slice(&id.to_be_bytes());
+    out.push(u8::from(found));
+    out
+}
+
+/// Decode exactly one posted frame: its request id and whether the message was there already.
+pub fn decode_posted(bytes: &[u8]) -> Result<(u32, bool), CodecError> {
+    match bytes {
+        [] => Err(CodecError::Truncated),
+        [tag, ..] if *tag != POSTED_TAG => Err(CodecError::BadKind(*tag)),
+        [_, a, b, c, d, found @ (0 | 1)] => Ok((u32::from_be_bytes([*a, *b, *c, *d]), *found == 1)),
+        [_, _, _, _, _, other] => Err(CodecError::BadKind(*other)),
+        short if short.len() < 6 => Err(CodecError::Truncated),
+        _ => Err(CodecError::TrailingBytes),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message::{MAX_BODY, MAX_NAME};
+    use crate::request::{Request, decode_request, encode_request};
+
+    #[test]
+    fn the_request_and_its_frame_come_back_as_they_were_sent() -> Result<(), CodecError> {
+        let request = Request::ServicePost { room: "r".repeat(MAX_NAME), key: "k".repeat(MAX_KEY), text: "t".repeat(MAX_BODY) };
+        let mut bytes = encode_request(9, &request)?;
+        assert_eq!(decode_request(&bytes)?, (9, request));
+        assert!((0..bytes.len()).all(|end| decode_request(&bytes[..end]).is_err()));
+        bytes.push(0);
+        assert_eq!(decode_request(&bytes), Err(CodecError::TrailingBytes));
+
+        for found in [false, true] {
+            let mut frame = encode_posted(7, found);
+            assert_eq!(decode_posted(&frame)?, (7, found));
+            assert!((0..frame.len()).all(|end| decode_posted(&frame[..end]).is_err()));
+            frame.push(0);
+            assert_eq!(decode_posted(&frame), Err(CodecError::TrailingBytes));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_key_or_a_room_of_no_length_or_too_much_is_not_sent() {
+        let post = |room: &str, key: &str| Request::ServicePost { room: room.to_owned(), key: key.to_owned(), text: String::new() };
+        for request in [post("", "k"), post("r", ""), post(&"r".repeat(MAX_NAME + 1), "k"), post("r", &"k".repeat(MAX_KEY + 1))] {
+            assert_eq!(encode_request(1, &request), Err(CodecError::FieldLength));
+        }
+        assert!(valid_key("invoice-2041/a") && valid_key(&"k".repeat(MAX_KEY)));
+        assert!(!valid_key("") && !valid_key(&"k".repeat(MAX_KEY + 1)) && !valid_key("two words") && !valid_key("caf\u{e9}"));
+    }
+}

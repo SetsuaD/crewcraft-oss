@@ -107,8 +107,34 @@ supports nothing else). The bootstrap key is Ed25519 (software only, short-lived
 
 Device certificates carry: the person id, the device id, and an extended key usage for TLS client authentication.
 The server forces the subject from its own records; anything the client puts in the request's subject is ignored.
-Default lifetime 90 days with automatic renewal from the device; revocation is immediate on the server (a revoked
-serial fails the handshake) and published as a CRL for any reverse proxy in front.
+Default lifetime 90 days; the device renews it (below). Revocation is immediate on the server (a revoked serial fails
+the handshake) and published as a CRL for any reverse proxy in front.
+
+**Renewal (task T242).** A device asks for its next certificate inside a signed-in session (`RenewCertificate`, on a
+server that announces `FEATURE_RENEWAL`), with a certificate request signed by the key it already has. The server
+takes only the public key from the request, and it must be that device's own key: the person and the device come from
+the server's record of the connection, so a device cannot get a certificate for another key, person or device, and a
+stolen device that is not revoked still cannot renew without its person's sign-in. The new certificate is recorded
+before the device sees it. The certificate the request came in on stays good until the device first connects with the
+new one, so a lost answer locks nobody out; from that connection on only the new one is accepted, and the device has
+one certificate again. A device whose newest certificate is less than a day old is refused, so asking over and over
+cannot fill the account journal. A certificate that has run out cannot be renewed: that device enrolls again, with a
+new key. Revoking a device ends every certificate it has.
+
+Asking in time is the app's part (task T242b). A signed-in desktop or phone app looks every hour whether a third of
+its certificate's life is left (day 60 of 90). If so it asks, checks that the answer is for its own key and comes from
+its server's root, saves it in place of the old one, and reopens its session on a connection that presents it; only a
+saved certificate is ever used. After a refusal it asks again a day later. A device that is not signed in at all
+during those last 30 days still runs out and enrolls again; the app does not yet warn before that.
+
+A service account's device renews the same way, with one difference (task T620h): a service has no person and no
+sign-in, so its certificate alone asks for the next one, on the service's own connection. The server admits the device
+again before it issues and again before it records, as it does before every request of a service. Whoever holds a
+service's key can therefore keep it renewed for as long as the device is not revoked: revoke a service's device
+(`service-revoke`) or remove the service (`service-remove`) as soon as its host is lost or retired. The rest is the
+same: only the device's own key, the old certificate good until the new one is first used, at most one renewal a day.
+The `crewcraft service check` and `crewcraft service post` commands ask from day 60, after their own work is done, and
+save the answer before anything uses it.
 
 **Clock skew (task T221b).** Every certificate the server's authority issues (`crewcraft-pki`: the root, the issuing
 CA, the server certificate, the media link certificates and device certificates) starts 5 minutes before the moment

@@ -59,6 +59,9 @@ pub const E_FIXED_ROOM: u16 = 23;
 pub const E_LAST_OWNER: u16 = 24;
 /// The room has as many people as one may be filled to (`members::MAX_ROOM_MEMBERS`, task T319a).
 pub const E_ROOM_FULL: u16 = 25;
+/// A service's post has a key that is not `crewcraft_proto::service_post::valid_key` (task T620f; 23 to 25 are in
+/// use by open pull requests).
+pub const E_BAD_KEY: u16 = 26;
 /// Anything else (`AlreadyMember`, `LastOwner`, `BadName`).
 pub const E_OTHER: u16 = 99;
 
@@ -217,6 +220,8 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
                 _ => refusal(E_NO_SUCH_ROOM),
             });
         }
+        // A certificate is renewed by the transport, which knows the device (task T242): never here.
+        Request::RenewCertificate { .. } => return Ok(refusal(E_NOT_ALLOWED)),
         // Uploads (task T330b) need a journal; the connection answers them (`connection::Connection::receive_durable`)
         // because their answer carries an id frame. Without a journal there is nowhere to keep files.
         Request::UploadBegin { .. }
@@ -252,6 +257,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::ListMembers { .. }
         | Request::ChangeMember { .. }
         | Request::DescribeRoom { .. }
+        | Request::ServicePost { .. }
         | Request::Reply { .. } => {
             return Ok(refusal(E_NO_STORAGE));
         }

@@ -1,7 +1,8 @@
 //! CrewCraft client executable: with no arguments it opens the desktop window (`app`, task T309); `start-with-system`
 //! reads or sets whether it starts when its person signs in to the computer (T355); `--version` and the loopback
 //! `lab chat` terminal client stay for development. On iOS the same window opens through `crewcraft::ios`
-//! (task T421).
+//! (task T421). `service enroll` enrolls this host as a device of a service account (task T620d), `service check`
+//! asks the server whether it still admits it (task T620e), and `service post` posts a message as it (task T620f).
 
 // A release build on Windows is a GUI program: no console window opens behind it.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -30,13 +31,16 @@ use zeroize::Zeroizing;
 const MAX_ROOT_DER: u64 = 16 * 1024;
 /// Entries the lab command accepts at the confirmation prompt before it gives up.
 const CONFIRM_ATTEMPTS: u32 = 3;
+/// How long `service enroll` waits for the server, for its root and then for the enrollment, and `service check` for
+/// its answer.
+const SERVICE_ENROLL_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("CrewCraft lab: {error}");
+            eprintln!("crewcraft: {error}");
             ExitCode::FAILURE
         }
     }
@@ -83,13 +87,74 @@ fn run(args: &[OsString]) -> io::Result<()> {
             println!("Keep this client open to retain its lab device key across server restarts.");
             chat_loop(&device, email, room)?;
         }
+        [service, enroll, invitation, store, name] if service == "service" && enroll == "enroll" => {
+            service_enroll(Path::new(invitation), Path::new(store), text_arg(name)?)?
+        }
+        [service, check, store] if service == "service" && check == "check" => {
+            let (subject, certificate) = crewcraft::service_cli::check_keeping(Path::new(store), SERVICE_ENROLL_TIMEOUT).map_err(io::Error::other)?;
+            println!("The server answered: it admits this host as {subject}.");
+            certificate_note(certificate);
+        }
+        [service, post, store, room, key] if service == "service" && post == "post" => {
+            service_post(Path::new(store), text_arg(room)?, text_arg(key)?)?
+        }
         _ => {
             eprintln!("crewcraft start-with-system [on|off]");
+            eprintln!("crewcraft service enroll <invitation-file> <new-store-folder> <device-name>");
+            eprintln!("    Enroll this host as a device of a service account, with the invitation file the server's owner made");
+            eprintln!("    (crewcraft-server service). Use - to read the invitation from standard input.");
+            eprintln!("crewcraft service check <store-folder>");
+            eprintln!("    Connect as the service enrolled in that folder and wait for the server's answer. It answers only while");
+            eprintln!("    it admits this host; the command fails once the device is revoked or the service removed.");
+            eprintln!("    This command and service post also renew the host's certificate when it is in its last 30 days.");
+            eprintln!("crewcraft service post <store-folder> <room> <key>");
+            eprintln!("    Post the text on standard input in a room the service is in, once for the key: 1 to 64 printable");
+            eprintln!("    characters of your choosing, with no space. Running it again with the same key and text posts nothing");
+            eprintln!("    new. Prints the message's number and \"posted\" or \"found\".");
             eprintln!("crewcraft lab chat <loopback-address> <root.der> <root-sha256> <email> <room>");
             return Err(invalid("unknown command"));
         }
     }
     Ok(())
+}
+
+/// `service enroll` (task T620d). The invitation holds a one-time code, so it comes from a file or standard input,
+/// never from the command line, where other accounts on the host could read it.
+fn service_enroll(invitation: &Path, store: &Path, device_name: &str) -> io::Result<()> {
+    let link = if invitation == Path::new("-") {
+        crewcraft::service_cli::read_invitation(&mut io::stdin().lock())
+    } else {
+        crewcraft::service_cli::read_invitation(&mut File::open(invitation)?)
+    }
+    .map_err(io::Error::other)?;
+    let enrolled = crewcraft::service_cli::enroll(&link, store, device_name, SERVICE_ENROLL_TIMEOUT).map_err(io::Error::other)?;
+    println!("Enrolled as {}. The device record is {} (it holds the private key; keep it owner-only).", enrolled.subject, enrolled.record.display());
+    Ok(())
+}
+
+/// `service post` (task T620f). The text comes from standard input, so it can be long and is in no command line. The
+/// line ends at its end are not part of the message.
+fn service_post(store: &Path, room: &str, key: &str) -> io::Result<()> {
+    let text = crewcraft::service_cli::read_text(&mut io::stdin().lock()).map_err(io::Error::other)?;
+    let (posted, certificate) = crewcraft::service_cli::post_keeping(store, room, key, &text, SERVICE_ENROLL_TIMEOUT).map_err(io::Error::other)?;
+    println!("{} {}", posted.cursor, if posted.found { "found" } else { "posted" });
+    certificate_note(certificate);
+    Ok(())
+}
+
+/// Say what became of the service's certificate (task T620h), on standard error: a script reads the command's own
+/// answer from standard output. A certificate that was not renewed is a warning, not a failure of the command.
+fn certificate_note(certificate: crewcraft::service_cli::Certificate) {
+    use crewcraft::service_cli::Certificate;
+    match certificate {
+        Certificate::NotDue => {}
+        Certificate::Renewed { .. } => eprintln!("crewcraft: this host's certificate was renewed and saved."),
+        Certificate::NotRenewed(why) => {
+            eprintln!("crewcraft: warning: this host's certificate is due for renewal and was not renewed: {why}.");
+            eprintln!("    The next service command asks again. If this warning stays, enroll this host again before the");
+            eprintln!("    certificate runs out (the server's owner makes a new invitation with crewcraft-server service-code).");
+        }
+    }
 }
 
 /// The app's icon, decoded for the window title bar and task bar.

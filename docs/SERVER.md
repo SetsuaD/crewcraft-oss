@@ -106,6 +106,79 @@ folder (`control.sock`), which only the server's own account can use, and the co
 person can enroll at once, and a new member sees the room the next time their app lists rooms. With the server stopped,
 the commands open the data folder themselves, as before. Run them as any other account and they are refused.
 
+### Service accounts
+
+A service account is the identity of another program, such as a billing system, that will post into chat under its own
+name. It has no password and cannot sign in; each host it runs on is one device with its own certificate.
+
+```sh
+sudo -u crewcraft crewcraft-server service /var/lib/crewcraft billing --invitation-file /var/lib/crewcraft-setup/billing.txt
+sudo -u crewcraft crewcraft-server service-code /var/lib/crewcraft billing --invitation-file /var/lib/crewcraft-setup/billing-2.txt
+sudo -u crewcraft crewcraft-server service-devices /var/lib/crewcraft billing      # number, live or revoked, name
+sudo -u crewcraft crewcraft-server service-revoke /var/lib/crewcraft billing 4
+sudo -u crewcraft crewcraft-server service-remove /var/lib/crewcraft billing
+sudo -u crewcraft crewcraft-server service-join /var/lib/crewcraft billing invoices owner@example.org
+sudo -u crewcraft crewcraft-server service-leave /var/lib/crewcraft billing invoices owner@example.org
+```
+
+`service` makes the account and an invitation for its first device; `service-code` makes an invitation for one more.
+A service has one unused invitation at a time, so a new one replaces the last. A name is 1 to 32 characters of `a-z`,
+`0-9` and `-`, starting with a letter, and is never used twice: after `service-remove` the name stays taken, so a new
+service can never be mistaken for the old one. These commands, too, work while the server runs.
+
+`service-join` puts a service in a room as a member and `service-leave` takes it out, in the name of one of the room's
+owners, as `add-member` does. They are the only way a service gets into a room: nobody can add one from an app, and
+`add-member` takes only people. A direct message is refused, because a third member would make it an ordinary room.
+`service-remove` does not take a service out of its rooms: it stays listed there, and can do nothing, until
+`service-leave`.
+
+On the host the service runs on, the `crewcraft` program enrolls with the invitation file and keeps the device's key
+and certificate in a new folder (owner-only):
+
+```sh
+crewcraft service enroll billing.txt /var/lib/billing/crewcraft "billing host 1"
+```
+
+The invitation holds a one-time code, so it is read from the file (or from standard input, with `-`), never from the
+command line. If the command fails before the server enrolled anything, the invitation still works.
+
+```sh
+crewcraft service check /var/lib/billing/crewcraft
+```
+
+`service check` connects as the service and waits for the server's answer. A service does not sign in: its device
+certificate is all it has, and the server checks before every request that the device is still good. So the command
+fails as soon as the device is revoked or the service removed.
+
+```sh
+echo "Invoice 2041 is paid" | crewcraft service post /var/lib/billing/crewcraft invoices invoice-2041-paid
+```
+
+`service post` posts the text on standard input in a room the service is in, as a message from `service:billing`. The
+last argument is a key: your own name for this message, 1 to 64 printable characters with no space. The server makes
+the message once for a key. Run the same command again, after a timeout or a crash, and it posts nothing new: it
+prints the first message's number and `found`, where the first run printed `posted`. So a program that is not sure
+its post arrived can simply send it again. A key stands for one text: the same key with another text is refused, and
+nothing is posted. Keys are kept for good, also after someone deletes the message, and each service has its own keys
+in each room. Derive the key from what the message is about (a record's number and what happened to it), not from the
+time of the attempt, or a retry will post twice.
+
+The command exits with an error and posts nothing when the service is not in the room (or there is no such room; the
+two are told apart for no one), when the text is empty or too long for one message, and when the service has posted
+more than a person could in a short time. When the server's answer is lost, the command says so and the message may
+or may not be in the room: run it again with the same key and text.
+
+A service may post and nothing else: every other request is refused. It cannot read a room, edit or delete what it
+posted, or attach a file.
+
+A host's certificate lasts 90 days. From day 60, `service post` and `service check` ask the server for the next one
+when their own work is done, and save it in the store folder in place of the old one; they say so on standard error.
+So a service that runs either command at least once in those 30 days never runs out, and nothing has to be
+scheduled for it. A service that posts rarely can run `service check` once a week from a timer. If the certificate
+could not be renewed, the command still succeeds and prints a warning, and the next command asks again. A host
+whose certificate did run out is enrolled again with `service-code`. A service has no sign-in, so its certificate
+alone gets the next one: when a host is lost or retired, revoke its device with `service-revoke` at once.
+
 On Windows the server has no control socket yet: stop the service, run the commands, and start it again. Otherwise they
 say the folder is in use. The same message on Linux or macOS means the server could not open its control socket (it
 says why when it starts; a data folder path longer than about 100 characters is too long for one) or another command

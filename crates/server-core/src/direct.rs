@@ -91,6 +91,11 @@ pub(crate) fn room_of(server: &Server, a: &str, b: &str) -> Option<String> {
     current(server, &pair(a, b)).map(|kept| kept.room.clone())
 }
 
+/// Whether `room` is a direct message now: someone's own notes, or two people's room with exactly the two in it.
+pub(crate) fn is_direct(server: &Server, room: &str) -> bool {
+    server.directs.by_room.get(room).is_some_and(|pair| current(server, pair).is_some())
+}
+
 /// Whether `room` is a direct message someone else opened for `user` and nothing is in it yet: `user` is not shown it.
 pub(crate) fn still_empty_for(server: &Server, room: &str, user: &str) -> bool {
     let kept = server.directs.by_room.get(room).and_then(|pair| current(server, pair));

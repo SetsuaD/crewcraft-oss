@@ -33,6 +33,7 @@ use crate::enrollment::{Enrollment, EnrollmentEvent, KeySource};
 use crate::hardware_key::{HardwareKeys, new_alias};
 use crate::key_vault::{OpenVault, SystemVault};
 use crate::lab_client::LabError;
+use crate::renewal::SavedCertificate;
 use crate::server_endpoint::ServerEndpoint;
 use crate::signed_in::{Credentials, valid_email};
 use crate::ticket_file::TicketFile;
@@ -527,11 +528,13 @@ impl Controller {
         // The resume ticket (T240) is kept next to the saved device, so a restart can reopen the session without a
         // code; with nowhere to keep the device, it is kept in memory only.
         let started = match (&self.store, self.dir.as_deref()) {
-            (Some(_), Some(dir)) => Worker::start_with_browser(
+            // With a saved device, its certificate is also renewed before it runs out (T242b).
+            (Some(store), Some(dir)) => Worker::start_renewing(
                 device.endpoint().clone(),
                 identity,
                 self.config,
                 Box::new(TicketFile::new(dir)),
+                Box::new(SavedCertificate::new(store.clone(), PROFILE)),
                 self.browser.clone(),
                 move || wake(),
             ),
