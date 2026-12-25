@@ -23,4 +23,6 @@ pub mod listener;
 pub mod media_link;
 pub mod server_install;
 pub mod server_name;
+pub mod service_admin;
+pub mod service_refusals;
 pub mod stored_device_auth;

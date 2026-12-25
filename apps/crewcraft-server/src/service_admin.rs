@@ -1,0 +1,232 @@
+//! The operator's operations on service accounts (task T620c): make one, list its devices, revoke one device, remove
+//! the service. A service account is another program's identity (`crewcraft_server_core::service`); its invitations
+//! are issued by `lab_admin::invite_service`. Task T620e adds putting a service in a room and taking it out (`join`,
+//! `leave`): only the operator does that, and no other way of adding a member accepts a service's address. Since task
+//! T620i, removing a service also takes it out of the rooms it is in.
+//!
+//! Owns: these operations on an open account store and room store, their lines in the audit log (`Record`, task
+//! T620k), and the sentence an operator reads when one is refused.
+//! Called by: the commands in `main` when no server runs, and by `control` for a running server, so both answer alike.
+//! Does not own: the rules themselves (`account_store`), or anything a service does once it is enrolled.
+
+use crewcraft_server_core::account_store::{AccountStore, AppendLog, StoreError};
+use crewcraft_server_core::devices::DeviceError;
+use crewcraft_server_core::durable::{DurableError, DurableServer};
+use crewcraft_server_core::room::{Role, RoomError};
+use crewcraft_server_core::room_service::ServiceError;
+use crewcraft_server_core::server::ServerError;
+use crewcraft_server_core::service;
+
+use crate::audit_file::{Audit, operator_name};
+use crate::lab_admin::AdminError;
+
+/// One device of a service, as `devices` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceDevice {
+    pub id: u64,
+    pub name: String,
+    pub revoked: bool,
+}
+
+/// Why the store refused, in words for the operator.
+pub fn explain(name: &str, error: &StoreError) -> String {
+    match error {
+        StoreError::BadField => {
+            format!("{name:?} is not a service name: use 1 to {} characters of a-z, 0-9 and '-', starting with a letter", service::MAX_NAME)
+        }
+        StoreError::ServiceExists => format!("a service named {name} was made before; a name is never used twice, a removed service's included"),
+        StoreError::NoSuchService => format!("there is no service named {name}"),
+        StoreError::Device(DeviceError::NoSuchDevice) => format!("the service {name} has no device with that number"),
+        StoreError::Device(DeviceError::TooMany) => format!("the service {name} has as many devices as an account may have; revoke one first"),
+        other => format!("the account store refused: {other}"),
+    }
+}
+
+/// Why `lab_admin::invite_service` did not show an invitation for the service `name`.
+pub fn explain_invite(name: &str, error: &AdminError) -> String {
+    match error {
+        AdminError::Store(refusal) => explain(name, refusal),
+        AdminError::BadServiceName => explain(name, &StoreError::BadField),
+        other => other.to_string(),
+    }
+}
+
+/// The audit log an operation records itself in, and the time it happens (task T620k). Each operation that changed
+/// something leaves one line per change; a refusal, or an operation that changed nothing, leaves none:
+/// - `service.create <service>`, `service.remove <service>`
+/// - `service.code <service>`: an invitation for a device was shown
+/// - `service.revoke <service> device <number>`
+/// - `service.join <service> <room> by <owner>`, `service.leave <service> <room> by <owner or the service>`
+/// - `service.enroll <service> device <number>`, by the service itself (`lab_bootstrap`).
+#[derive(Clone, Copy)]
+pub struct Record<'a> {
+    pub audit: &'a Audit,
+    pub now_ms: u64,
+}
+
+impl Record<'_> {
+    /// Record `parts` as the operator's action. `done` says what is so by now, for the case that it cannot be recorded.
+    fn operator(self, done: &str, parts: &[&str]) -> Result<(), String> {
+        let written = self.audit.record(&operator_name(), parts, self.now_ms);
+        written.map_err(|error| format!("{done}, but the audit entry could not be written: {error}"))
+    }
+}
+
+/// Record that an invitation for a device of the service `name` was shown.
+pub fn code_shown(record: Record<'_>, name: &str) -> Result<(), String> {
+    record.operator(&format!("the invitation for the service {name} was shown and works"), &["service.code", name])
+}
+
+/// Make the service account `name`.
+pub fn create<L: AppendLog>(accounts: &mut AccountStore<L>, record: Record<'_>, name: &str) -> Result<(), String> {
+    accounts.create_service(name, record.now_ms).map_err(|error| explain(name, &error))?;
+    record.operator(&format!("the service {name} is made"), &["service.create", name])
+}
+
+/// The devices of the service `name`, by number, revoked ones included.
+pub fn devices<L: AppendLog>(accounts: &AccountStore<L>, name: &str) -> Result<Vec<ServiceDevice>, String> {
+    if accounts.service(name).is_none() {
+        return Err(explain(name, &StoreError::NoSuchService));
+    }
+    let listed = accounts.devices_of(&service::address(name));
+    Ok(listed.into_iter().map(|device| ServiceDevice { id: device.id, name: device.name, revoked: device.revoked }).collect())
+}
+
+/// Revoke device `device` of the service `name`. `Ok(false)` when it was revoked already.
+pub fn revoke<L: AppendLog>(accounts: &mut AccountStore<L>, record: Record<'_>, name: &str, device: u64) -> Result<bool, String> {
+    if accounts.service(name).is_none() {
+        return Err(explain(name, &StoreError::NoSuchService));
+    }
+    let revoked = accounts.revoke_device(&service::address(name), device).map_err(|error| explain(name, &error))?;
+    if revoked {
+        let done = format!("device {device} of the service {name} is revoked");
+        record.operator(&done, &["service.revoke", name, "device", &device.to_string()])?;
+    }
+    Ok(revoked)
+}
+
+/// Remove the service `name` for good: its devices stop working, its unused invitation is withdrawn, its name stays
+/// taken, and it is taken out of every room it is in (task T620i). Returns how many rooms that was.
+///
+/// The account goes first, so that nothing connects as the service while its rooms are worked through. In each room
+/// the service leaves in its own name, which every member may, so no room owner has to be named. If the work stopped
+/// between the two steps, or a room could not be changed, the service is gone and still listed: running this again
+/// for the removed service takes it out of the rooms that are left, and it is refused only once nothing is. A line
+/// that cannot be written to the audit log stops none of it and is reported at the end.
+pub fn remove<L: AppendLog>(accounts: &mut AccountStore<L>, rooms: &mut DurableServer, record: Record<'_>, name: &str) -> Result<usize, String> {
+    let Some(account) = accounts.service(name) else {
+        return Err(explain(name, &StoreError::NoSuchService));
+    };
+    let address = service::address(name);
+    let listed: Vec<String> = rooms.server().rooms_of(&address).into_iter().map(|room| room.slug).collect();
+    let done = format!("the service {name} is removed");
+    let mut recorded = Ok(());
+    if !account.removed {
+        accounts.remove_service(name).map_err(|error| explain(name, &error))?;
+        recorded = record.operator(&done, &["service.remove", name]);
+    } else if listed.is_empty() {
+        return Err(explain(name, &StoreError::NoSuchService));
+    }
+    let mut kept = Vec::new();
+    for room in &listed {
+        if rooms.remove_member(room, &address, &address).is_err() {
+            kept.push(room.as_str());
+        } else {
+            recorded = recorded.and(record.operator(&done, &["service.leave", name, room, "by", &address]));
+        }
+    }
+    if kept.is_empty() {
+        recorded.map(|()| listed.len())
+    } else {
+        Err(format!(
+            "the service {name} is removed and its devices no longer work, but it could not be taken out of {}; run service-remove again",
+            kept.join(", ")
+        ))
+    }
+}
+
+/// Put the service `name` in `room` as a member, in the name of `owner`, who must be an owner or moderator there (as
+/// `add-member` asks). The service must exist and not be removed. A direct message is refused: a third member would
+/// make it an ordinary room.
+pub fn join<L: AppendLog>(
+    accounts: &AccountStore<L>,
+    rooms: &mut DurableServer,
+    record: Record<'_>,
+    name: &str,
+    room: &str,
+    owner: &str,
+) -> Result<(), String> {
+    if !accounts.service(name).is_some_and(|account| !account.removed) {
+        return Err(explain(name, &StoreError::NoSuchService));
+    }
+    if rooms.is_direct(room) {
+        return Err(format!("{room} is a direct message; a service is put in a room"));
+    }
+    let added = rooms.add_member(room, owner, &service::address(name), Role::Member);
+    added.map_err(|error| explain_room(&format!("{owner} is not in {room}"), name, room, owner, &error))?;
+    record.operator(&format!("the service {name} is in {room}"), &["service.join", name, room, "by", owner])
+}
+
+/// Take the service `name` out of `room`, in the name of `owner`. A removed service can still be taken out.
+pub fn leave<L: AppendLog>(
+    accounts: &AccountStore<L>,
+    rooms: &mut DurableServer,
+    record: Record<'_>,
+    name: &str,
+    room: &str,
+    owner: &str,
+) -> Result<(), String> {
+    if accounts.service(name).is_none() {
+        return Err(explain(name, &StoreError::NoSuchService));
+    }
+    let removed = rooms.remove_member(room, owner, &service::address(name));
+    removed.map_err(|error| explain_room(&format!("{owner} or the service {name} is not in {room}"), name, room, owner, &error))?;
+    record.operator(&format!("the service {name} is out of {room}"), &["service.leave", name, room, "by", owner])
+}
+
+/// Why the room store refused, in words for the operator. `absent` says who was not in the room.
+fn explain_room(absent: &str, name: &str, room: &str, owner: &str, error: &DurableError) -> String {
+    match error {
+        DurableError::Server(ServerError::NoSuchRoom) => format!("there is no room {room}"),
+        DurableError::Server(ServerError::Service(ServiceError::Room(RoomError::NotMember))) => absent.to_owned(),
+        DurableError::Server(ServerError::Service(ServiceError::Room(RoomError::AlreadyMember))) => {
+            format!("the service {name} is already in {room}")
+        }
+        DurableError::Server(ServerError::Service(ServiceError::Room(RoomError::Forbidden) | ServiceError::NotAllowed)) => {
+            format!("{owner} may not change who is in {room}")
+        }
+        other => format!("the room store refused: {other:?}"),
+    }
+}
+
+/// A service's devices as the lines `service-devices` prints, `number TAB live or revoked TAB name`: as many as fit in
+/// `budget` bytes, and then how many did not.
+pub fn device_lines(devices: &[ServiceDevice], budget: usize) -> String {
+    let mut text = String::new();
+    for (shown, device) in devices.iter().enumerate() {
+        let line = format!("{}\t{}\t{}\n", device.id, if device.revoked { "revoked" } else { "live" }, device.name);
+        if text.len() + line.len() > budget {
+            text.push_str(&format!("{} more not shown\n", devices.len() - shown));
+            break;
+        }
+        text.push_str(&line);
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ServiceDevice, device_lines};
+
+    #[test]
+    fn device_lines_that_do_not_fit_are_counted_instead_of_shown() {
+        let devices: Vec<_> = (1..=5).map(|id| ServiceDevice { id, name: format!("host-{id}"), revoked: id == 2 }).collect();
+        let all = device_lines(&devices, usize::MAX);
+        assert_eq!(all.lines().count(), 5);
+        assert!(all.starts_with("1\tlive\thost-1\n2\trevoked\thost-2\n"), "{all}");
+        let first = "1\tlive\thost-1\n";
+        assert_eq!(device_lines(&devices, first.len()), format!("{first}4 more not shown\n"), "a line fits when it ends exactly at the budget");
+        assert_eq!(device_lines(&devices, first.len() - 1), "5 more not shown\n");
+        assert_eq!(device_lines(&[], 0), "");
+    }
+}

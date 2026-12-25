@@ -1,0 +1,29 @@
+{
+  "id": "T355-start-with-system",
+  "title": "Start CrewCraft when you sign in to the computer, from the tray menu or a command",
+  "crate": "crewcraft-autostart",
+  "files": [
+    "Cargo.toml",
+    "Cargo.lock",
+    "crates/autostart/Cargo.toml",
+    "crates/autostart/src/lib.rs",
+    "crates/autostart/src/entry.rs",
+    "crates/autostart/src/file.rs",
+    "crates/autostart/src/windows.rs",
+    "crates/autostart/tests/t355_start_with_system.rs",
+    "apps/crewcraft/Cargo.toml",
+    "apps/crewcraft/src/tray.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/main.rs",
+    "README.md"
+  ],
+  "test_path": "crates/autostart/tests/t355_start_with_system.rs",
+  "test_cmd": "cargo test -p crewcraft-autostart --test t355_start_with_system",
+  "depends_on": [],
+  "spec": "REQUIREMENTS 2.10: the desktop client starts with the operating system, and its tray offers that as a choice. A new crate, crewcraft-autostart, owns the one per-user entry each system reads at sign-in: the value CrewCraft in the person's own Run key on Windows, crewcraft.desktop in the XDG autostart folder on Linux and the BSDs, a launch agent in the person's Library/LaunchAgents on macOS. Nothing is written for another account and nothing needs elevation; the phones have no such entry and are refused. The entry starts the running program (the AppImage file when the app runs from one) and nothing else: each format's quoting carries a path with spaces, quotes, dollar signs, backticks, backslashes, percent signs, ampersands and angle brackets whole, and a path the format cannot carry (not Unicode, not a full path, a control character, on Windows a quote) is refused with the reason and nothing is written. On means an entry that starts this program: an entry left by a copy of the app in another place reads as off and turning it on points it here; turning it off removes the entry whatever it says; doing either twice is not an error. The entry file is written whole under another name and renamed, so a desktop never reads half of one and a link left at its name is replaced, not written through; no other file in the folder is touched. It is off until the person turns it on. The tray menu gets the check item 'Start when I sign in to this computer' between Open and Exit on all three systems: choosing it asks the app, which turns the entry the other way and then shows what is set, also when the change failed (the reason then goes to the window's status line). On Linux the dbusmenu item carries toggle-type and toggle-state and the menu's revision goes up with a LayoutUpdated signal when the check changes. Where the entry cannot be read the item is left out. 'crewcraft start-with-system [on|off]' reads or sets the same entry without the window, for a desktop with no tray host and for scripts. Not in this task: a switch inside the window; starting hidden in the tray (every sign-in asks for a code, so the window opens); Windows' own Startup apps switch, which can turn the entry off without removing it; removing the entry at uninstall.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "apps/crewcraft/src/tray.rs"
+  ]
+}

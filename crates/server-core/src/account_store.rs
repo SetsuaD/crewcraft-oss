@@ -15,6 +15,9 @@
 //! Task T611b adds, for sign-in through an external OpenID Connect provider (SECURITY-DESIGN.md section 9), each
 //! person's binding to one provider `(issuer, subject)` (unique across people) and their authorization record from an
 //! external authorizer (`crewcraft_authz::Record`), which the store keeps for the authorizer rules as their `Ledger`.
+//! Task T620a adds service accounts (`ServiceAccount`, `service`): the identity of another program. A service has a
+//! name that is never used twice, no password and no TOTP secret, and devices whose user is its address. An invitation
+//! is for a person or for a service, and only the stored invitation decides which of the two it enrolls.
 //! Does not own: verifying a TOTP code or a password (the caller does that and passes the accepted counter), or how the
 //! certificate reaches the client.
 //! Called by: the server's enrollment, sign-in and connection paths.
@@ -34,6 +37,12 @@ use crate::account_op::{AccountOp, FORMAT, MAX_CERT, MAX_STR, NewPerson, decode_
 use crate::devices::{Device, DeviceError, Devices};
 use crate::invites::{Invite, InviteBook, InviteError};
 use crate::seal::{SealError, Sealed, ServiceKey};
+use crate::service;
+
+/// How long after a device's certificate was issued a renewal of it is refused (task T242): a day. A device asks
+/// weeks before its certificate runs out, so this only stops a device that asks over and over from filling the
+/// account journal.
+pub const RENEWAL_REST_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// Where records go. `AccountJournal` in production; tests wrap it to force write failures.
 pub trait AppendLog {
@@ -91,6 +100,14 @@ pub enum StoreError {
     },
     /// The presented leaf is not the device's exact active certificate.
     NotActiveLeaf,
+    /// A renewed certificate is for another key than the device's own (task T242).
+    NotThisKey,
+    /// The device's certificate was issued less than `RENEWAL_REST_MS` ago (task T242).
+    RenewedTooSoon,
+    /// No service has this name, or it was removed (task T620a).
+    NoSuchService,
+    /// A service with this name was made before. A name is never used twice, a removed service's included.
+    ServiceExists,
     /// A session with this token hash already exists, or none does (for a revocation).
     Session,
     /// This provider identity is already bound to another person (T611b).
@@ -125,6 +142,28 @@ pub struct FirstDevice<'a> {
     pub password_phc: Option<&'a str>,
     /// The TOTP secret the person just confirmed. It is sealed before it is written.
     pub totp_secret: &'a [u8],
+}
+
+/// A service account (task T620a): the identity of another program that posts into chat. It has no password and no
+/// TOTP secret and none can be set, so it can never sign in. What it is admitted with is a device certificate, and its
+/// devices' user is its address, `service::address(name)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServiceAccount {
+    pub created_ms: u64,
+    /// Removed for good: its devices are revoked, its invitations withdrawn, and its name stays taken.
+    pub removed: bool,
+}
+
+/// One device of a service: the invitation (by its bootstrap key) and the device.
+pub struct ServiceEnrollment<'a> {
+    pub bootstrap_pub: [u8; 32],
+    pub device_name: &'a str,
+    /// The exact leaf certificate (DER) the server will hand out once `enroll_service` returns `Ok`.
+    pub certificate: &'a [u8],
+    /// SHA-256 of the leaf's SubjectPublicKeyInfo.
+    pub spki_sha256: [u8; 32],
+    /// The device id already written into `certificate` (from `preview_service`), when the caller has one.
+    pub expected_device_id: Option<u64>,
 }
 
 /// One activation: the invitation (by its bootstrap key), the device, and the counter of the confirmation code.
@@ -179,8 +218,13 @@ pub struct AccountStore<L: AppendLog = AccountJournal> {
     devices: Devices,
     /// Device id by SPKI SHA-256, every device ever registered (revoked ones too).
     keys: BTreeMap<[u8; 32], u64>,
-    /// The issued leaf certificate by device id.
+    /// The issued leaf certificate by device id: the newest one.
     certificates: BTreeMap<u64, Vec<u8>>,
+    /// The certificate a device's last renewal came in on, good beside the newest until the device connects with the
+    /// newest (task T242).
+    previous: BTreeMap<u64, Vec<u8>>,
+    /// Every service account ever made, by name; a removed one stays, so its name is never used again (task T620a).
+    services: BTreeMap<String, ServiceAccount>,
     sessions: Sessions,
     /// The person each external `(issuer, subject)` signs in as, and the reverse (T611b).
     external: BTreeMap<(String, String), String>,
@@ -247,6 +291,8 @@ impl<L: AppendLog> AccountStore<L> {
             devices: Devices::new(),
             keys: BTreeMap::new(),
             certificates: BTreeMap::new(),
+            previous: BTreeMap::new(),
+            services: BTreeMap::new(),
             sessions: Sessions::new(),
             external: BTreeMap::new(),
             bound: BTreeMap::new(),
@@ -343,7 +389,7 @@ impl<L: AppendLog> AccountStore<L> {
             }
             AccountOp::Created { .. } => Err(StoreError::Codec(CodecError::BadKind(1))),
             AccountOp::InviteIssued { email, bootstrap_pub, expires_ms, now_ms } => {
-                canonical(email)?;
+                self.invitable(email)?;
                 let invite = Invite { email: email.clone(), bootstrap_pub: *bootstrap_pub, expires_ms: *expires_ms };
                 self.invites.check_issue(&invite, *now_ms).map_err(StoreError::Invite)
             }
@@ -373,7 +419,7 @@ impl<L: AppendLog> AccountStore<L> {
                     }
                     _ => {}
                 }
-                let next = self.devices.check_enroll(email, device_name, &fingerprint(certificate)).map_err(StoreError::Device)?;
+                let next = self.devices.check_enroll(email, device_name, &fingerprint(certificate), *now_ms).map_err(StoreError::Device)?;
                 if next != *device_id {
                     return Err(StoreError::Device(DeviceError::NoSuchDevice));
                 }
@@ -395,6 +441,44 @@ impl<L: AppendLog> AccountStore<L> {
                 }
             }
             AccountOp::DeviceRevoked { email, device_id } => self.live_device(email, *device_id).map(|_| ()),
+            AccountOp::ServiceCreated { name, .. } => {
+                if !service::valid_name(name) {
+                    return Err(StoreError::BadField);
+                }
+                if self.services.contains_key(name) { Err(StoreError::ServiceExists) } else { Ok(()) }
+            }
+            AccountOp::ServiceRemoved { name } => self.live_service(name),
+            AccountOp::ServiceEnrolled { bootstrap_pub, device_id, device_name, certificate, spki_sha256, now_ms } => {
+                if certificate.is_empty() || certificate.len() > MAX_CERT {
+                    return Err(StoreError::BadField);
+                }
+                if self.keys.contains_key(spki_sha256) {
+                    return Err(StoreError::KeyInUse);
+                }
+                let address = service::address(&self.service_invited(bootstrap_pub, *now_ms)?);
+                let next = self.devices.check_enroll(&address, device_name, &fingerprint(certificate), *now_ms).map_err(StoreError::Device)?;
+                if next != *device_id {
+                    return Err(StoreError::Device(DeviceError::NoSuchDevice));
+                }
+                Ok(())
+            }
+            AccountOp::RenewalSettled { email, device_id } => {
+                self.live_device(email, *device_id)?;
+                if self.previous.contains_key(device_id) { Ok(()) } else { Err(StoreError::NotActiveLeaf) }
+            }
+            AccountOp::DeviceRenewed { email, device_id, certificate, spki_sha256, kept, .. } => {
+                if certificate.is_empty() || certificate.len() > MAX_CERT {
+                    return Err(StoreError::BadField);
+                }
+                self.live_device(email, *device_id)?;
+                if self.keys.get(spki_sha256) != Some(device_id) {
+                    return Err(StoreError::NotThisKey);
+                }
+                if self.held(*device_id, kept).is_none() {
+                    return Err(StoreError::NotActiveLeaf);
+                }
+                self.devices.check_renew(email, *device_id, &fingerprint(certificate), kept).map_err(StoreError::Device)
+            }
             AccountOp::SessionCreated { token_sha256, email, device_id, .. } => {
                 if !self.people.contains_key(email) {
                     return Err(StoreError::NoSuchPerson);
@@ -507,6 +591,39 @@ impl<L: AppendLog> AccountStore<L> {
                 self.people.get_mut(email).ok_or(StoreError::NoSuchPerson)?.password_phc = Some(phc.clone());
                 Ok(())
             }
+            AccountOp::ServiceCreated { name, now_ms } => {
+                self.services.insert(name.clone(), ServiceAccount { created_ms: *now_ms, removed: false });
+                Ok(())
+            }
+            AccountOp::ServiceRemoved { name } => {
+                self.services.get_mut(name).ok_or(StoreError::NoSuchService)?.removed = true;
+                let address = service::address(name);
+                self.devices.revoke_all(&address);
+                self.invites.revoke_for(&address);
+                Ok(())
+            }
+            AccountOp::ServiceEnrolled { bootstrap_pub, device_id, device_name, certificate, spki_sha256, now_ms } => {
+                let address = self.invites.redeem(bootstrap_pub, *now_ms).map_err(StoreError::Invite)?.email;
+                let id = self.devices.enroll(&address, device_name, fingerprint(certificate), *now_ms).map_err(StoreError::Device)?;
+                if id != *device_id {
+                    return Err(StoreError::Device(DeviceError::NoSuchDevice));
+                }
+                self.keys.insert(*spki_sha256, id);
+                self.certificates.insert(id, certificate.clone());
+                Ok(())
+            }
+            AccountOp::RenewalSettled { device_id, .. } => {
+                self.devices.forget_previous(*device_id).map_err(StoreError::Device)?;
+                self.previous.remove(device_id);
+                Ok(())
+            }
+            AccountOp::DeviceRenewed { email, device_id, certificate, kept, now_ms, .. } => {
+                let stays = self.held(*device_id, kept).ok_or(StoreError::NotActiveLeaf)?.to_vec();
+                self.devices.renew(email, *device_id, fingerprint(certificate), *kept, *now_ms).map_err(StoreError::Device)?;
+                self.previous.insert(*device_id, stays);
+                self.certificates.insert(*device_id, certificate.clone());
+                Ok(())
+            }
             AccountOp::DeviceRevoked { email, device_id } => {
                 self.devices.revoke(email, *device_id).map_err(StoreError::Device)?;
                 // The device's sessions end with it, in the same record.
@@ -531,6 +648,37 @@ impl<L: AppendLog> AccountStore<L> {
         }
     }
 
+    /// Who an invitation may be for: a person, by canonical email, or a service that exists, by its address.
+    fn invitable(&self, email: &str) -> Result<(), StoreError> {
+        match service::name_of(email) {
+            Some(name) => self.live_service(name),
+            None => canonical(email),
+        }
+    }
+
+    fn live_service(&self, name: &str) -> Result<(), StoreError> {
+        match self.services.get(name) {
+            Some(account) if !account.removed => Ok(()),
+            _ => Err(StoreError::NoSuchService),
+        }
+    }
+
+    /// The person the live invitation `bootstrap_pub` is for. A service's invitation is `NoInvite` here, as a person's
+    /// is in `service_invited`: which of the two an invitation enrolls is decided by the stored invitation alone,
+    /// never by what the device that redeems it asks for.
+    fn person_invited(&self, bootstrap_pub: &[u8; 32], now_ms: u64) -> Result<String, StoreError> {
+        let email = &self.invites.pending(bootstrap_pub, now_ms).ok_or(StoreError::NoInvite)?.email;
+        if service::name_of(email).is_some() { Err(StoreError::NoInvite) } else { Ok(email.clone()) }
+    }
+
+    /// The name of the service the live invitation `bootstrap_pub` is for.
+    fn service_invited(&self, bootstrap_pub: &[u8; 32], now_ms: u64) -> Result<String, StoreError> {
+        let address = &self.invites.pending(bootstrap_pub, now_ms).ok_or(StoreError::NoInvite)?.email;
+        let name = service::name_of(address).ok_or(StoreError::NoInvite)?;
+        self.live_service(name)?;
+        Ok(name.to_string())
+    }
+
     fn live_device(&self, email: &str, device_id: u64) -> Result<Device, StoreError> {
         match self.devices.list(email).into_iter().find(|d| d.id == device_id) {
             Some(device) if !device.revoked => Ok(device),
@@ -539,8 +687,19 @@ impl<L: AppendLog> AccountStore<L> {
         }
     }
 
+    /// The certificate device `device_id` is admitted with whose SHA-256 is `leaf`: its newest, or the one its last
+    /// renewal came in on.
+    fn held(&self, device_id: u64, leaf: &[u8; 32]) -> Option<&[u8]> {
+        [self.certificates.get(&device_id), self.previous.get(&device_id)]
+            .into_iter()
+            .flatten()
+            .map(Vec::as_slice)
+            .find(|held| fingerprint(held) == *leaf)
+    }
+
     /// Record an invitation (only its bootstrap public key; `crewcraft_enroll` derives it from the code). The email must
-    /// already be canonical.
+    /// already be canonical. For a service (task T620a) it is the service's address, `service::address(name)`, and the
+    /// invitation then enrolls a device of that service (`enroll_service`), never a person's.
     pub fn issue_invite(&mut self, invite: Invite, now_ms: u64) -> Result<(), StoreError> {
         self.commit(AccountOp::InviteIssued { email: invite.email, bootstrap_pub: invite.bootstrap_pub, expires_ms: invite.expires_ms, now_ms })
     }
@@ -579,7 +738,7 @@ impl<L: AppendLog> AccountStore<L> {
         if self.poisoned {
             return Err(StoreError::Poisoned);
         }
-        let email = self.invites.pending(&activation.bootstrap_pub, now_ms).ok_or(StoreError::NoInvite)?.email.clone();
+        let email = self.person_invited(&activation.bootstrap_pub, now_ms)?;
         let new_person = match activation.first_device {
             None => None,
             Some(first) => Some(NewPerson {
@@ -588,7 +747,7 @@ impl<L: AppendLog> AccountStore<L> {
             }),
         };
         let device_id =
-            self.devices.check_enroll(&email, activation.device_name, &fingerprint(activation.certificate)).map_err(StoreError::Device)?;
+            self.devices.check_enroll(&email, activation.device_name, &fingerprint(activation.certificate), now_ms).map_err(StoreError::Device)?;
         if let Some(expected) = activation.expected_device_id
             && expected != device_id
         {
@@ -645,8 +804,65 @@ impl<L: AppendLog> AccountStore<L> {
         if self.poisoned {
             return Err(StoreError::Poisoned);
         }
-        let email = self.invites.pending(bootstrap_pub, now_ms).ok_or(StoreError::NoInvite)?.email.clone();
+        let email = self.person_invited(bootstrap_pub, now_ms)?;
         Ok((email, self.devices.next_id()))
+    }
+
+    /// Make the service account `name` (task T620a). `BadField` for a name `service::valid_name` refuses,
+    /// `ServiceExists` for one that was ever used.
+    pub fn create_service(&mut self, name: &str, now_ms: u64) -> Result<(), StoreError> {
+        self.commit(AccountOp::ServiceCreated { name: name.to_string(), now_ms })
+    }
+
+    /// Remove a service for good: every device of it is revoked and every invitation for it withdrawn, in the same
+    /// record. `NoSuchService` when there is none or it is already removed.
+    pub fn remove_service(&mut self, name: &str) -> Result<(), StoreError> {
+        self.commit(AccountOp::ServiceRemoved { name: name.to_string() })
+    }
+
+    /// The service account `name`, removed or not.
+    pub fn service(&self, name: &str) -> Option<ServiceAccount> {
+        self.services.get(name).copied()
+    }
+
+    /// Every service account ever made, by name.
+    pub fn services(&self) -> Vec<(String, ServiceAccount)> {
+        self.services.iter().map(|(name, account)| (name.clone(), *account)).collect()
+    }
+
+    /// For the enrollment of a service's device: the service the live invitation is for and the device id the next
+    /// enrollment gets. `NoInvite` for a person's invitation.
+    pub fn preview_service(&self, bootstrap_pub: &[u8; 32], now_ms: u64) -> Result<(String, u64), StoreError> {
+        if self.poisoned {
+            return Err(StoreError::Poisoned);
+        }
+        Ok((self.service_invited(bootstrap_pub, now_ms)?, self.devices.next_id()))
+    }
+
+    /// Enroll a device of the service the invitation is for, in ONE record: the invitation is used up and the device,
+    /// its certificate and its key are registered. Returns the device id. Refused, with nothing written, as an
+    /// activation is, and with `NoInvite` for a person's invitation.
+    pub fn enroll_service(&mut self, enrollment: ServiceEnrollment<'_>, now_ms: u64) -> Result<u64, StoreError> {
+        if self.poisoned {
+            return Err(StoreError::Poisoned);
+        }
+        let address = service::address(&self.service_invited(&enrollment.bootstrap_pub, now_ms)?);
+        let device_id =
+            self.devices.check_enroll(&address, enrollment.device_name, &fingerprint(enrollment.certificate), now_ms).map_err(StoreError::Device)?;
+        if let Some(expected) = enrollment.expected_device_id
+            && expected != device_id
+        {
+            return Err(StoreError::DeviceIdMoved { expected, next: device_id });
+        }
+        self.commit(AccountOp::ServiceEnrolled {
+            bootstrap_pub: enrollment.bootstrap_pub,
+            device_id,
+            device_name: enrollment.device_name.trim().to_string(),
+            certificate: enrollment.certificate.to_vec(),
+            spki_sha256: enrollment.spki_sha256,
+            now_ms,
+        })?;
+        Ok(device_id)
     }
 
     /// A normal sign-in, after the password and code verified: saves the code's counter AND starts the session in ONE
@@ -785,15 +1001,53 @@ impl<L: AppendLog> AccountStore<L> {
         self.key.open(&person.totp, email.as_bytes()).map_err(StoreError::Seal)
     }
 
-    /// Device admission by the presented leaf: the device must be live and `leaf_der` byte-equal to its stored active
-    /// certificate. Use this on every admission; `device.user` is the canonical person (for throttling and session
-    /// frames).
+    /// Device admission by the presented leaf: the device must be live and `leaf_der` byte-equal to a stored active
+    /// certificate of it: its newest, or until `settle_renewal` the one its last renewal came in on (task T242). Use this on every admission;
+    /// `device.user` is the canonical person (for throttling and session frames).
     pub fn admit(&mut self, leaf_der: &[u8], now_ms: u64) -> Result<Device, StoreError> {
         let device = self.authenticate(&fingerprint(leaf_der), now_ms)?;
-        match self.certificates.get(&device.id) {
-            Some(active) if active.as_slice() == leaf_der => Ok(device),
+        match self.held(device.id, &fingerprint(leaf_der)) {
+            Some(active) if active == leaf_der => Ok(device),
             _ => Err(StoreError::NotActiveLeaf),
         }
+    }
+
+    /// The device a new certificate for the one that presented `leaf_der` must name (task T242). Refuses as `admit`
+    /// does, and with `RenewedTooSoon` while the device's newest certificate is younger than `RENEWAL_REST_MS`.
+    pub fn renewal_claims(&mut self, leaf_der: &[u8], now_ms: u64) -> Result<Device, StoreError> {
+        let device = self.admit(leaf_der, now_ms)?;
+        if now_ms.saturating_sub(device.certificate_ms) < RENEWAL_REST_MS {
+            return Err(StoreError::RenewedTooSoon);
+        }
+        Ok(device)
+    }
+
+    /// Record `certificate` (for the key `spki_sha256`, which must be the device's own) as the newest of the device that presented
+    /// `leaf_der`, in one record (task T242). Both are admitted from then on, and no other certificate of the device,
+    /// until the device connects with the new one (`settle_renewal`). Give the device the certificate only after this
+    /// returned `Ok`.
+    pub fn renew_device(&mut self, leaf_der: &[u8], certificate: &[u8], spki_sha256: [u8; 32], now_ms: u64) -> Result<(), StoreError> {
+        let device = self.renewal_claims(leaf_der, now_ms)?;
+        self.commit(AccountOp::DeviceRenewed {
+            email: device.user,
+            device_id: device.id,
+            certificate: certificate.to_vec(),
+            spki_sha256,
+            kept: fingerprint(leaf_der),
+            now_ms,
+        })
+    }
+
+    /// The device connected with `leaf_der`. If that is its newest certificate and the one its last renewal came in on
+    /// is still admitted, stop admitting that one, in one record (task T242): a device has one certificate again once
+    /// it has shown that the new one reached it. Otherwise nothing is written.
+    pub fn settle_renewal(&mut self, leaf_der: &[u8], now_ms: u64) -> Result<(), StoreError> {
+        let device = self.admit(leaf_der, now_ms)?;
+        let newest = self.certificates.get(&device.id).is_some_and(|newest| newest.as_slice() == leaf_der);
+        if !newest || !self.previous.contains_key(&device.id) {
+            return Ok(());
+        }
+        self.commit(AccountOp::RenewalSettled { email: device.user, device_id: device.id })
     }
 
     /// Device admission: the live device for a certificate fingerprint (its last-seen time is kept in memory only).

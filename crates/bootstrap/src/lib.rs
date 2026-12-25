@@ -40,6 +40,15 @@
 //!    leaf sent. A refused check closes with `ERR_EXTERNAL_REFUSED` and nothing durable; the nonce was used, so the person
 //!    starts again on a new connection.
 //!
+//! A service account's device (task T620b) enrolls with ONE request, `EnrollService`: a service has no password and no
+//! authenticator, so there is nothing to stage. Whether a connection enrolls a person's device or a service's is
+//! decided by the invitation the store holds for its bootstrap key, never by which request arrives: `EnrollService`
+//! on a person's invitation, or a person's request on a service's, enrolls nothing and closes the connection. The leaf
+//! names the service's address (`service::address`), ONE `Services::enroll_service` commits invitation, device, exact
+//! leaf and key identity together, and only then is the leaf sent. Failures are handled as for an activation, except
+//! that there is no staged state to keep: after any error the connection is closed, and an invitation that was not
+//! used can be redeemed on a new connection.
+//!
 //! Both provider calls may reach the network: the connection stops at them (`take_external_job`) so that
 //! `receive_shared` makes them with no lock held, exactly as it does the password hash.
 
@@ -61,6 +70,7 @@ use crewcraft_pki::{Authority, Claims, csr_key_id};
 use crewcraft_proto::bootstrap::{BootstrapRequest, BootstrapResponse, decode_bootstrap_request, encode_bootstrap_response};
 use crewcraft_proto::frame::{Decoder, encode};
 use crewcraft_server_core::devices::MAX_NAME_CHARS;
+use crewcraft_server_core::service;
 use rand_core::{OsRng, RngCore};
 
 use staging::{Candidate, Confirmed, StageError, Staging};
@@ -214,6 +224,28 @@ pub struct Preview {
     pub next_device_id: u64,
 }
 
+/// What a live invitation for a service will create (task T620b): a device of that service, with this id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServicePreview {
+    /// The service's name (`service::valid_name`), from the store's invitation.
+    pub name: String,
+    pub next_device_id: u64,
+}
+
+/// Everything that becomes durable together before a service's device is given its certificate (task T620b).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceRecord {
+    /// The device id the certificate carries, which the store must allocate.
+    pub device_id: u64,
+    /// SHA-256 of the device key's SubjectPublicKeyInfo.
+    pub key_id: [u8; 32],
+    pub device_name: String,
+    /// The exact leaf that will be sent.
+    pub certificate: Vec<u8>,
+    /// The bootstrap key whose invitation this consumes. The store reads the service from that invitation.
+    pub bootstrap_pub: [u8; 32],
+}
+
 /// Why `Services::activate` did not succeed. See `store` for how a store error maps onto these.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommitFailure {
@@ -252,6 +284,18 @@ pub trait Services {
     /// Commit the whole record as one durable unit and return the allocated device id. `Ok` only when it is durable; the
     /// id must equal `record.device_id` (checked before anything is written).
     fn activate(&mut self, record: &ActivationRecord, now_ms: u64) -> Result<u64, CommitFailure>;
+
+    /// The live invitation with this bootstrap key when the store holds it for a service (task T620b); `None` for a
+    /// person's invitation, as `preview` is `None` for a service's. Services that keep no service accounts keep the
+    /// default.
+    fn preview_service(&self, _bootstrap_pub: &[u8; 32], _now_ms: u64) -> Option<ServicePreview> {
+        None
+    }
+
+    /// Commit a service's device as one durable unit and return the allocated device id, under the rules of `activate`.
+    fn enroll_service(&mut self, _record: &ServiceRecord, _now_ms: u64) -> Result<u64, CommitFailure> {
+        Err(CommitFailure::Refused)
+    }
 }
 
 /// A fresh TOTP secret from the operating system's random source.
@@ -616,6 +660,7 @@ impl BootstrapConnection {
             BootstrapRequest::ConfirmExternal { code, verifier, redirect_uri } if matches!(self.state, State::StagedExternal(_)) => {
                 self.confirm_external(enroller, id, Zeroizing::new(code), Zeroizing::new(verifier), redirect_uri)
             }
+            BootstrapRequest::EnrollService { device_name, csr } if start => self.enroll_service(enroller, id, &device_name, &csr),
             _ => Step::Close,
         }
     }
@@ -810,6 +855,52 @@ impl BootstrapConnection {
                 error_open(id, ERR_UNAVAILABLE)
             }
         }
+    }
+
+    /// A service's device (task T620b): the one request of its connection, which every way out of here closes. Nothing
+    /// is answered unless the store holds this connection's invitation for a service.
+    fn enroll_service<S: Services>(&mut self, e: &mut Enroller<S>, id: u32, device_name: &str, csr: &[u8]) -> Step {
+        let now = e.services.now_ms();
+        let Some(ServicePreview { name: service_name, mut next_device_id }) = e.services.preview_service(&self.key, now) else { return Step::Close };
+        let name = device_name.trim();
+        if name.is_empty() || name.chars().count() > MAX_NAME_CHARS || name.chars().any(char::is_control) {
+            return error_close(id, ERR_BAD_REQUEST);
+        }
+        // Possession of the key and P-256 are checked here. Whether the key was ever registered is the store's to say,
+        // when it commits.
+        let Ok(key_id) = csr_key_id(csr) else { return error_close(id, ERR_BAD_REQUEST) };
+        let address = service::address(&service_name);
+        for round in 0..2 {
+            let device_id = next_device_id;
+            let issued = match e.authority.prepare_device(csr, &Claims { person: &address, device_id }, now) {
+                Ok(issued) if issued.key_id == key_id => issued,
+                _ => return error_close(id, ERR_UNAVAILABLE),
+            };
+            let record =
+                ServiceRecord { device_id, key_id, device_name: name.to_owned(), certificate: issued.certificate.clone(), bootstrap_pub: self.key };
+            match e.services.enroll_service(&record, now) {
+                Ok(allocated) if allocated == device_id => {
+                    // Durable, and the subject names the allocated id. Only now does the peer see the leaf.
+                    let reply =
+                        BootstrapResponse::Activated { certificate: issued.certificate, issuer_certificate: e.authority.certificate().to_vec() };
+                    return frame(id, reply).map_or(Step::Close, Step::ReplyAndClose);
+                }
+                Ok(_) | Err(CommitFailure::Ambiguous) => {
+                    // Durable under another id than the certificate claims, or not known to be durable: release nothing.
+                    e.poison();
+                    return error_close(id, ERR_UNAVAILABLE);
+                }
+                Err(CommitFailure::OrdinalMoved) if round == 0 => {
+                    // Nothing was written; the store says which id it would assign now.
+                    match e.services.preview_service(&self.key, now) {
+                        Some(moved) => next_device_id = moved.next_device_id,
+                        None => return Step::Close,
+                    }
+                }
+                Err(CommitFailure::NotWritten | CommitFailure::Refused | CommitFailure::OrdinalMoved) => return error_close(id, ERR_UNAVAILABLE),
+            }
+        }
+        error_close(id, ERR_UNAVAILABLE)
     }
 
     /// Build the leaf with the device id the store will allocate and commit once. If the id moved in between (nothing

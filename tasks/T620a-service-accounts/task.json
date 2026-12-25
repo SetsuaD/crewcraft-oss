@@ -1,0 +1,25 @@
+{
+  "id": "T620a-service-accounts",
+  "title": "Service accounts in the account store",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "crates/server-core/src/account_op.rs",
+    "crates/server-core/src/account_store.rs",
+    "crates/server-core/src/invites.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/service.rs",
+    "crates/server-core/tests/t620a_service_accounts.rs"
+  ],
+  "test_path": "crates/server-core/tests/t620a_service_accounts.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t620a_service_accounts",
+  "depends_on": [
+    "T242c-device-limit"
+  ],
+  "spec": "REQUIREMENTS 2.11 asks for service accounts: other programs that post into chat. This task gives the account store the account itself; nothing can reach it over the network yet. service.rs: a service has a name of 1 to 32 characters of a-z, 0-9 and '-', the first a letter (valid_name), and wherever a person has an email address it has the address 'service:<name>' (address, name_of). A person's address is a normalized email, so the two can never be the same text, and text that only starts with 'service:' is not a service's address. account_op.rs: account journal records 16 ServiceCreated { name, now_ms }, 17 ServiceEnrolled { bootstrap_pub, device_id, device_name, certificate, spki_sha256, now_ms } and 18 ServiceRemoved { name }. account_store.rs: create_service (BadField for a bad name, ServiceExists for a name that was ever used, a removed service's included), remove_service (revokes every device of the service and withdraws every invitation for it in the same record; NoSuchService when there is none or it is removed), service, services. An invitation (issue_invite) may be for a person, by canonical email, or for a service that exists, by its address (NoSuchService otherwise). Which of the two an invitation enrolls is decided by the stored invitation alone: preview_activation and activate answer NoInvite for a service's invitation, and the new preview_service and enroll_service answer NoInvite for a person's; a refusal writes nothing and uses up no invitation. enroll_service registers the device, its exact certificate and its key in one record, as an activation does, with the service's address as the device's user. A service has no password and no TOTP secret, and none can be set: every sign-in and session call for a service's address, or for a person on a service's device, is refused. A service's device is admitted, revoked and renewed like any device. invites.rs: revoke_for withdraws every invitation for one address. Done when the account store shows all of this, and the same after it is reopened from its journal.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SECURITY-DESIGN.md",
+    "tasks/T242c-device-limit/task.json"
+  ]
+}

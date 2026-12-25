@@ -114,6 +114,10 @@ impl DurableServer {
     /// made in the last day.
     pub fn create_group(&mut self, owner: &str, name: &str, people: &[String], known: &dyn People, now_ms: u64) -> Result<String, NewRoomError> {
         self.check_alive().map_err(NewRoomError::Durable)?;
+        // Asked of the live request only, so a journal written before this rule still replays (task T319c).
+        if name.chars().any(crewcraft_proto::room_details::hidden) {
+            return Err(NewRoomError::BadName(NameError::ControlCharacter));
+        }
         let name = room_name::validate(name).map_err(NewRoomError::BadName)?;
         let people: BTreeSet<&String> = people.iter().filter(|person| *person != owner).collect();
         if !people.iter().all(|person| known.includes(person)) {

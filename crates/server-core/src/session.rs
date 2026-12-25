@@ -54,12 +54,20 @@ pub struct Session {
     connection: Option<Connection>,
     /// The signed-in device, when the transport knows it (task T360b2).
     device: Option<u64>,
+    /// A service account's session (task T620e): its connection answers only its allow-list.
+    service: bool,
 }
 
 impl Session {
     /// A session for an already authenticated user. This handshake only negotiates the protocol.
     pub fn new(user: &str, server_side: ServerSide) -> Self {
-        Self { user: user.to_string(), server_side, phase: Phase::Hello, buf: Vec::new(), connection: None, device: None }
+        Self { user: user.to_string(), server_side, phase: Phase::Hello, buf: Vec::new(), connection: None, device: None, service: false }
+    }
+
+    /// The same session, for a service account `user` names (task T620e; `Connection::for_service`).
+    pub fn for_service(mut self) -> Self {
+        self.service = true;
+        self
     }
 
     /// The same session, for the signed-in `device`: media credentials name it (task T360b2).
@@ -72,6 +80,18 @@ impl Session {
     /// `Connection::take_offer`).
     pub fn take_offer(&mut self) -> Option<crate::connection::PendingOffer> {
         self.connection.as_mut().and_then(|connection| connection.take_offer())
+    }
+
+    /// The `RenewCertificate` the connection stopped at, waiting for its answer (task T242;
+    /// `Connection::take_renewal`).
+    pub fn take_renewal(&mut self) -> Option<crate::connection::PendingRenewal> {
+        self.connection.as_mut().and_then(|connection| connection.take_renewal())
+    }
+
+    /// The codes of the refusals a service's connection was answered since the last call (task T620j;
+    /// `Connection::take_refusals`).
+    pub fn take_refusals(&mut self) -> Vec<u16> {
+        self.connection.as_mut().map(Connection::take_refusals).unwrap_or_default()
     }
 
     pub fn phase(&self) -> Phase {
@@ -176,6 +196,9 @@ impl Session {
                 self.phase = Phase::Open { version, features };
                 // The connection pushes attachments only when the client agreed to files (task T330c).
                 let mut conn = Connection::with_features(&self.user, features).with_device(self.device);
+                if self.service {
+                    conn = conn.for_service();
+                }
                 // Feed any remaining bytes (from the same call) to the now-open connection.
                 if !self.buf.is_empty() {
                     let remaining = std::mem::take(&mut self.buf);

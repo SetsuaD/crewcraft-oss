@@ -1,4 +1,8 @@
 //! Serve one CrewCraft connection after the transport has verified its enrolled device. Task T214.
+//!
+//! A service account's device (task T620e, `serve_service`) has no sign-in: its certificate is its credential, its
+//! first frame is the `Hello`, and the device is admitted again before every frame, so a revoked device or a removed
+//! service stops at its next request. What such a connection may ask is `Connection::for_service`'s allow-list.
 
 use std::io::{self, Read, Write};
 use std::sync::Mutex;
@@ -9,7 +13,7 @@ use crewcraft_proto::request::{Response, encode_answer, encode_response};
 use crewcraft_proto::signin::{
     self, CODE_LEN, MAX_AUTH_CODE_BYTES, MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES, MAX_REDIRECT_BYTES, MAX_VERIFIER_LEN, Opening, SignIn,
 };
-use crewcraft_server_core::connection::PendingOffer;
+use crewcraft_server_core::connection::{PendingOffer, PendingRenewal};
 use crewcraft_server_core::durable::DurableServer;
 use crewcraft_server_core::new_room::{Nobody, People};
 use crewcraft_server_core::session::{DurableSessionError, Phase, Session};
@@ -85,9 +89,42 @@ pub trait DeviceAuth {
         self.with_live_session(session, now_ms, || action(&Nobody))
     }
 
+    /// A new certificate for this device's own key, from the request `csr` (task T242), recorded before it is
+    /// returned. `Ok(None)` when the session is no longer live, as `with_live_session`. The default renews nothing.
+    fn renew(&self, session: &Self::Session, csr: &[u8], now_ms: u64) -> Result<Option<Renewal>, AuthError> {
+        let _ = (session, csr, now_ms);
+        Ok(Some(Renewal::Refused))
+    }
+
     /// The enrolled device the transport verified, when known: media credentials name it (task T360b2).
     fn device(&self) -> Option<u64> {
         None
+    }
+
+    /// The service account this device belongs to, as its address (task T620e); `None` for a person's device, and by
+    /// default.
+    fn service(&self) -> Option<&str> {
+        None
+    }
+
+    /// A request on this service's connection was refused with `code` (task T620j). The default counts nothing.
+    fn service_refused(&self, code: u16) {
+        let _ = code;
+    }
+
+    /// For a service's device: check that it is still admitted at `now_ms` and hold that through `action`. A revoked
+    /// device, a removed service or a certificate past its end returns `Ok(None)` without calling `action`, which gets
+    /// the server's people: whom a notice may go to (task T621). The default admits none.
+    fn with_live_service<T>(&self, now_ms: u64, action: impl FnOnce(&dyn People) -> T) -> Result<Option<T>, AuthError> {
+        let _ = (now_ms, action);
+        Ok(None)
+    }
+
+    /// As `renew`, for a service's device, which has no session (task T620h): `Ok(None)` when the device is no longer
+    /// admitted, as `with_live_service`. The default renews nothing.
+    fn renew_service(&self, csr: &[u8], now_ms: u64) -> Result<Option<Renewal>, AuthError> {
+        let _ = (csr, now_ms);
+        Ok(Some(Renewal::Refused))
     }
 
     /// Whether a session ended because the person's access was withdrawn (the authorizer refused them, task T611j),
@@ -95,6 +132,22 @@ pub trait DeviceAuth {
     fn revoked(&self) -> bool {
         false
     }
+}
+
+/// What became of a device's request for a new certificate (task T242).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Renewal {
+    /// Recorded: the device may hold it.
+    Issued {
+        certificate: Vec<u8>,
+        issuer_certificate: Vec<u8>,
+        /// Its end, Unix seconds.
+        not_after: u64,
+    },
+    /// The device's certificate is too new to be renewed again.
+    TooSoon,
+    /// The request is not a valid request for this device's own key, or this server renews nothing.
+    Refused,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +161,8 @@ pub enum DeviceSessionError {
     Chat(DurableSessionError),
     /// A relayed offer's answer could not be encoded (task T360b6).
     InvalidOfferReply,
+    /// A renewed certificate's answer could not be encoded (task T242).
+    InvalidRenewalReply,
 }
 
 impl From<io::Error> for DeviceSessionError {
@@ -160,6 +215,26 @@ fn answer_offer(relay: Option<&dyn MediaRelay>, offer: &PendingOffer) -> Result<
     }
 }
 
+/// The frames answering `renewal`: `Ok` with the new certificate's end and the renewed frame, or an `Error` that says
+/// why not (task T242).
+fn answer_renewal(renewal: &PendingRenewal, outcome: Renewal) -> Result<Vec<u8>, DeviceSessionError> {
+    use crewcraft_proto::renewal::{Renewed, encode_renewed};
+    use crewcraft_server_core::dispatch::E_NOT_ALLOWED;
+    let frame = |payload: Result<Vec<u8>, crewcraft_proto::message::CodecError>| -> Result<Vec<u8>, DeviceSessionError> {
+        frame::encode(&payload.map_err(|_| DeviceSessionError::InvalidRenewalReply)?).map_err(|_| DeviceSessionError::InvalidRenewalReply)
+    };
+    let refusal = |detail: &str| frame(encode_response(renewal.id, &Response::Error { code: E_NOT_ALLOWED, detail: detail.to_owned() }));
+    match outcome {
+        Renewal::Issued { certificate, issuer_certificate, not_after } => {
+            let mut out = frame(encode_response(renewal.id, &Response::Ok { cursor: not_after }))?;
+            out.extend(frame(encode_renewed(renewal.id, &Renewed { certificate, issuer_certificate }))?);
+            Ok(out)
+        }
+        Renewal::TooSoon => refusal("this device's certificate is less than a day old"),
+        Renewal::Refused => refusal("no certificate was issued for that request"),
+    }
+}
+
 /// Require one sign-in before reading any chat frame. A live account guard covers each subsequent room operation,
 /// with locks acquired account first, then rooms. All stream I/O runs outside those guards.
 ///
@@ -187,6 +262,9 @@ pub fn serve_with_media<S: Read + Write, A: DeviceAuth>(
     mut reset_deadline: impl FnMut(&mut S) -> io::Result<()>,
     mut now_ms: impl FnMut() -> u64,
 ) -> Result<(), DeviceSessionError> {
+    if let Some(service) = auth.service().map(str::to_owned) {
+        return serve_service(stream, auth, rooms, &service, server_side, reset_deadline, now_ms);
+    }
     reset_deadline(stream)?;
     let (user, handle) = {
         let signed_in = {
@@ -278,6 +356,69 @@ pub fn serve_with_media<S: Read + Write, A: DeviceAuth>(
         }
         if let Some(offer) = session.take_offer() {
             let answer = answer_offer(relay, &offer)?;
+            reset_deadline(stream)?;
+            stream.write_all(&answer)?;
+            stream.flush()?;
+        }
+        // A certificate request is answered with no room lock held (task T242): issuing signs, and recording it
+        // writes the account journal.
+        if let Some(renewal) = session.take_renewal() {
+            let Some(outcome) = auth.renew(&handle, &renewal.csr, now_ms()).map_err(DeviceSessionError::Auth)? else {
+                return Err(DeviceSessionError::SessionEnded);
+            };
+            let answer = answer_renewal(&renewal, outcome)?;
+            reset_deadline(stream)?;
+            stream.write_all(&answer)?;
+            stream.flush()?;
+        }
+        if session.phase() == Phase::Closed {
+            return Ok(());
+        }
+    }
+}
+
+/// Serve the device of the service account `service` (task T620e). Nothing is read as a sign-in: a sign-in frame is not
+/// a `Hello`, so it closes the connection unanswered. Locks are taken account first, then rooms, as for a person.
+fn serve_service<S: Read + Write, A: DeviceAuth>(
+    stream: &mut S,
+    auth: &A,
+    rooms: &Mutex<DurableServer>,
+    service: &str,
+    server_side: ServerSide,
+    mut reset_deadline: impl FnMut(&mut S) -> io::Result<()>,
+    mut now_ms: impl FnMut() -> u64,
+) -> Result<(), DeviceSessionError> {
+    let mut session = Session::new(service, server_side).with_device(auth.device()).for_service();
+    loop {
+        reset_deadline(stream)?;
+        let Some(request) = frame::read_frame(stream, MAX_FRAME)? else {
+            return Ok(());
+        };
+        let received_at = now_ms();
+        let live = auth
+            .with_live_service(received_at, |people| {
+                let mut rooms = rooms.lock().map_err(|_| DeviceSessionError::RoomsUnavailable)?;
+                session.receive_durable_with(&mut rooms, people, request.as_bytes(), received_at).map_err(DeviceSessionError::Chat)
+            })
+            .map_err(DeviceSessionError::Auth)?;
+        let Some(output) = live else {
+            return Err(DeviceSessionError::SessionEnded);
+        };
+        let output = output?;
+        for code in session.take_refusals() {
+            auth.service_refused(code);
+        }
+        if !output.is_empty() {
+            reset_deadline(stream)?;
+            stream.write_all(&output)?;
+            stream.flush()?;
+        }
+        // A certificate request is answered with no room lock held, as a person's is (tasks T242, T620h).
+        if let Some(renewal) = session.take_renewal() {
+            let Some(outcome) = auth.renew_service(&renewal.csr, now_ms()).map_err(DeviceSessionError::Auth)? else {
+                return Err(DeviceSessionError::SessionEnded);
+            };
+            let answer = answer_renewal(&renewal, outcome)?;
             reset_deadline(stream)?;
             stream.write_all(&answer)?;
             stream.flush()?;

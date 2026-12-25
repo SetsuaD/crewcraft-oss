@@ -33,10 +33,11 @@ use crate::enrollment::{Enrollment, EnrollmentEvent, KeySource};
 use crate::hardware_key::{HardwareKeys, new_alias};
 use crate::key_vault::{OpenVault, SystemVault};
 use crate::lab_client::LabError;
+use crate::renewal::SavedCertificate;
 use crate::server_endpoint::ServerEndpoint;
 use crate::signed_in::{Credentials, valid_email};
 use crate::ticket_file::TicketFile;
-use crate::worker::{Browser, Event, Worker, WorkerConfig};
+use crate::worker::{Browser, Event, Problem, Worker, WorkerConfig};
 
 /// The one saved server profile of the first beta. Several servers come later.
 pub const PROFILE: &str = "default";
@@ -224,6 +225,8 @@ pub struct Controller {
     worker: Option<(Worker, Receiver<Event>)>,
     /// What the window shows for each direct message instead of its name (task T318).
     labels: BTreeMap<String, String>,
+    /// The name people gave each room, by its short name (task T319c).
+    names: BTreeMap<String, String>,
     /// The hardware key store new device keys are made in; `None` on the desktop (software keys, sealed records).
     hardware: Option<Arc<dyn HardwareKeys>>,
     /// Opens an organization's sign-in page (tasks T611h, T611i): the system browser, or a test's or a phone's own.
@@ -289,6 +292,7 @@ impl Controller {
             enrollment: None,
             worker: None,
             labels: BTreeMap::new(),
+            names: BTreeMap::new(),
             hardware,
             browser,
         };
@@ -488,10 +492,14 @@ impl Controller {
                         if let Event::Directs { labels, .. } = &event {
                             self.labels.clone_from(labels);
                         }
+                        if let Event::RoomDetails { details, .. } = &event {
+                            self.names = details.iter().map(|(room, (name, _))| (room.clone(), name.clone())).collect();
+                        }
                         // The one sentence made here that names a room.
                         updates.extend(worker_update(match event {
-                            Event::PostFailed { room, text, problem } => {
-                                Event::PostFailed { room: self.labels.get(&room).cloned().unwrap_or(room), text, problem }
+                            Event::PostFailed { room, text, problem } if problem != Problem::NotInRoom => {
+                                let label = self.labels.get(&room).or_else(|| self.names.get(&room)).cloned();
+                                Event::PostFailed { room: label.unwrap_or(room), text, problem }
                             }
                             event => event,
                         }));
@@ -520,11 +528,13 @@ impl Controller {
         // The resume ticket (T240) is kept next to the saved device, so a restart can reopen the session without a
         // code; with nowhere to keep the device, it is kept in memory only.
         let started = match (&self.store, self.dir.as_deref()) {
-            (Some(_), Some(dir)) => Worker::start_with_browser(
+            // With a saved device, its certificate is also renewed before it runs out (T242b).
+            (Some(store), Some(dir)) => Worker::start_renewing(
                 device.endpoint().clone(),
                 identity,
                 self.config,
                 Box::new(TicketFile::new(dir)),
+                Box::new(SavedCertificate::new(store.clone(), PROFILE)),
                 self.browser.clone(),
                 move || wake(),
             ),
@@ -558,6 +568,8 @@ pub fn worker_update(event: Event) -> Vec<Update> {
                 .collect(),
         }],
         Event::Saved { path } => vec![Update::Failed(format!("Saved to {}", path.display()))],
+        Event::QuotesOffered(offered) => vec![Update::QuotesOffered(offered)],
+        Event::Quotes { room, quotes } => vec![Update::Quotes { room, quotes }],
         Event::Threads { room, parents } => vec![Update::Threads { room, parents }],
         Event::Reactions { room, reactions } => vec![Update::Reactions { room, reactions }],
         Event::Pin { room, pinned } => vec![Update::Pin { room, pinned }],
@@ -570,7 +582,17 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::RoomMade { room } => vec![Update::RoomMade { room }],
         Event::RoomNotMade { reason } => vec![Update::RoomNotMade { reason }],
         Event::RoomsAdded { rooms } => vec![Update::RoomsAdded { rooms }],
+        Event::RoomsShown { rooms } => vec![Update::RoomsShown { rooms }],
+        Event::RoomGone { room } => vec![Update::RoomGone { room }],
+        Event::MembersOffered(offered) => vec![Update::MembersOffered(offered)],
+        Event::Members { room, members } => vec![Update::Members { room, members }],
+        Event::MembersFailed { room, reason } => vec![Update::MembersFailed { room, reason }],
+        Event::MemberChanged { room, person, change } => vec![Update::MemberChanged { room, person, change }],
+        Event::MemberNotChanged { room, person, change, reason } => vec![Update::MemberNotChanged { room, person, change, reason }],
         Event::Directs { offered, labels } => vec![Update::Directs { offered, labels }],
+        Event::RoomDetails { offered, details } => vec![Update::RoomDetails { offered, details }],
+        Event::RoomDescribed { room, what } => vec![Update::RoomDescribed { room, what }],
+        Event::RoomNotDescribed { room, what, reason } => vec![Update::RoomNotDescribed { room, what, reason }],
         Event::DirectOpened { room } => vec![Update::DirectOpened { room }],
         Event::DirectNotOpened { reason } => vec![Update::DirectNotOpened { reason }],
         Event::Meetings { from_ms, to_ms, now_ms, meetings, more } => vec![Update::Meetings { from_ms, to_ms, now_ms, meetings, more }],
@@ -598,6 +620,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::ActivityReset => vec![Update::ActivityReset],
         Event::WaitingForBrowser => vec![Update::WaitingForBrowser],
         Event::Room { room, shown } => vec![Update::Snapshot { room, shown }],
+        Event::Newest { room, line } => vec![Update::Newest { room, line }],
         Event::Recovered { room } => vec![Update::Recovered { room }],
         Event::Gap { room, notice } => vec![Update::Gap { room, notice }],
         Event::Unloaded { room, ranges } => vec![Update::Unloaded { room, ranges }],
@@ -606,6 +629,8 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::Unread { room, count } => vec![Update::Unread { room, unread: count }],
         Event::ReadState { room, state } => vec![Update::ReadState { room, unread: state.unread }],
         Event::MarkedUnread { room } => vec![Update::MarkedUnread { room }],
+        // The window already said the room is gone; what was typed goes back where it was typed.
+        Event::PostFailed { room, text, problem: Problem::NotInRoom } => vec![Update::Unsent { room, text }],
         Event::PostFailed { room, problem, .. } => vec![Update::Failed(format!("A message to {room} was not sent: {problem}"))],
         Event::Failed(problem) => vec![Update::Failed(problem.to_string())],
         Event::Disconnected => vec![Update::SignedOut, Update::Failed("The connection was lost. Sign in again with a new code.".to_owned())],
@@ -696,13 +721,18 @@ pub fn no_key_store(dir: &Path) -> String {
     )
 }
 
-/// The eframe app: the window plus the controller, and the tray icon (`crate::tray`).
+/// The eframe app: the window plus the controller, the tray icon (`crate::tray`) and the system's notifications
+/// (`crate::notices`).
 pub struct DesktopApp {
     window: Window,
     controller: Controller,
     status: crate::tray::TrayStatus,
     tray: TraySlot,
     wake: crate::tray::Wake,
+    notices: crate::notices::Notices,
+    /// The entry that starts CrewCraft when the person signs in to the computer (T355); `None` until the tray is
+    /// started, and where this system has no such entry.
+    autostart: Option<crewcraft_autostart::Autostart>,
 }
 
 /// The tray, started on the first frame (its event loop must already run on Windows and macOS).
@@ -755,8 +785,15 @@ impl DesktopApp {
         let (controller, updates) = start(wake);
         let tray_repaint = context.clone();
         let tray_wake: crate::tray::Wake = Arc::new(move || tray_repaint.request_repaint());
-        let mut app =
-            Self { window: Window::new(), controller, status: crate::tray::TrayStatus::default(), tray: TraySlot::NotStarted, wake: tray_wake };
+        let mut app = Self {
+            window: Window::new(),
+            controller,
+            status: crate::tray::TrayStatus::default(),
+            tray: TraySlot::NotStarted,
+            notices: crate::notices::Notices::new(tray_wake.clone()),
+            wake: tray_wake,
+            autostart: None,
+        };
         app.window.set_title(appearance.title());
         if let Some(colors) = appearance.bubble_colors() {
             app.window.set_bubble_colors(colors);
@@ -780,7 +817,10 @@ impl DesktopApp {
     /// Start the tray on the first frame, show the status, and carry out what was chosen in its menu.
     fn run_tray(&mut self, context: &eframe::egui::Context) {
         if matches!(self.tray, TraySlot::NotStarted) {
-            self.tray = match crate::tray::start(self.wake.clone()) {
+            // The menu offers starting with the system only where its entry can be read.
+            self.autostart = crewcraft_autostart::Autostart::for_this_app().ok();
+            let start_with_system = self.autostart.as_ref().and_then(|autostart| autostart.is_on().ok());
+            self.tray = match crate::tray::start(self.wake.clone(), start_with_system) {
                 Ok(tray) => TraySlot::Running(tray),
                 Err(reason) => {
                     eprintln!("crewcraft: no tray icon: {reason}");
@@ -792,17 +832,51 @@ impl DesktopApp {
             return;
         };
         tray.show(&self.status);
+        let mut problem = None;
         for action in tray.poll() {
             match action {
-                crate::tray::TrayAction::Open => {
-                    context.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
-                    context.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(false));
-                    context.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+                crate::tray::TrayAction::Open => show_window(context),
+                crate::tray::TrayAction::StartWithSystem => {
+                    let Some(autostart) = &self.autostart else {
+                        continue;
+                    };
+                    // The menu shows what is set now, also when the change failed.
+                    match autostart.toggle() {
+                        Ok(on) => tray.start_with_system(on),
+                        Err(reason) => {
+                            tray.start_with_system(autostart.is_on().unwrap_or(false));
+                            problem = Some(format!("Starting CrewCraft when you sign in to this computer could not be changed: {reason}"));
+                        }
+                    }
                 }
                 crate::tray::TrayAction::Exit => context.send_viewport_cmd(eframe::egui::ViewportCommand::Close),
             }
         }
+        if let Some(problem) = problem {
+            self.apply(Update::Failed(problem));
+        }
     }
+
+    /// Show the notifications the window asks for, and open the room of each one the person chose (T348). A room
+    /// that has left the list since (signed out, left, hidden) is not opened, and the window is left where it is.
+    fn run_notices(&mut self, context: &eframe::egui::Context) {
+        let heard = self.notices.run(self.window.take_notifications());
+        if let Some(reason) = heard.unavailable {
+            self.window.no_notifications(&reason);
+        }
+        for room in heard.chosen {
+            if self.window.open_notified(&room) {
+                show_window(context);
+            }
+        }
+    }
+}
+
+/// Bring the window back from the tray or the taskbar and give it the keyboard.
+fn show_window(context: &eframe::egui::Context) {
+    context.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
+    context.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(false));
+    context.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
 }
 
 impl eframe::App for DesktopApp {
@@ -818,5 +892,6 @@ impl eframe::App for DesktopApp {
         }
         let context = ui.ctx().clone();
         self.run_tray(&context);
+        self.run_notices(&context);
     }
 }
