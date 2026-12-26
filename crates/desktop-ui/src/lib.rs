@@ -18,9 +18,9 @@ mod guest_lobby;
 mod members;
 mod new_room;
 mod notifications;
+mod quote;
 mod room_details;
 mod room_gone;
-mod quote;
 pub mod text;
 
 pub use calendar::parse_start;
