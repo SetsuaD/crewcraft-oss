@@ -22,8 +22,8 @@
 
 > [!NOTE]
 > **Early development, before the first beta.** You can run a server and chat from the desktop app today (see
-> [What works today](#what-works-today)), but there are no published installers yet, call audio is not connected to
-> your speakers and microphone, and things change between commits. The plan is in [ROADMAP.md](ROADMAP.md), and
+> [What works today](#what-works-today)), but there are no published installers yet, calls have no video, and
+> things change between commits. The plan is in [ROADMAP.md](ROADMAP.md), and
 > [CONTRIBUTING.md](CONTRIBUTING.md) says how to pick up a task.
 
 <p align="center">
@@ -112,8 +112,9 @@ under `tasks/`.
 
 **Calls and meetings**
 - Start and join a call in a room, with ringing, missed calls and history lines. Media is end-to-end encrypted
-  (SFrame, RFC 9605) and goes through CrewCraft's own media server. Audio is encoded and decoded, but not yet
-  connected to your speakers and microphone.
+  (SFrame, RFC 9605) and goes through CrewCraft's own media server. On a computer you hear each other through the
+  system's microphone and speaker, and can mute yourself from anywhere in the window. No video, no echo cancellation
+  (use a headset), and no sound on phones yet.
 - A calendar showing a work week of meetings: schedule, edit, cancel and join, with conflict handling and changes made
   by others shown as they happen.
 - Guest meetings on the server: an expiring guest link, a lobby, admit, decline and remove. Guests cannot join from a

@@ -32,6 +32,8 @@ struct PersonKey {
 /// One person's voice.
 struct Stream {
     kid: u64,
+    /// The key it is under: with the same one it goes on after [`Incoming::forget`], so nothing is played twice.
+    base: Zeroizing<Vec<u8>>,
     /// The newest frame's counter, and which of the 128 up to it were here (bit 0 is the newest): each is taken once.
     newest: u64,
     taken: u128,
@@ -41,8 +43,8 @@ struct Stream {
 }
 
 impl Stream {
-    fn new(kid: u64) -> Option<Self> {
-        Some(Self { kid, newest: 0, taken: 0, receiver: Receiver::with_defaults().ok()?, behind: 0, level: 0.0 })
+    fn new(kid: u64, base: Zeroizing<Vec<u8>>) -> Option<Self> {
+        Some(Self { kid, base, newest: 0, taken: 0, receiver: Receiver::with_defaults().ok()?, behind: 0, level: 0.0 })
     }
 
     fn take(&mut self, counter: u64, packet: &[u8]) {
@@ -104,7 +106,6 @@ impl Incoming {
         // Another key under an id there was: they left and came back, and count from the start again.
         if keys.iter().any(|key| key.kid == kid) {
             keys.clear();
-            self.streams.remove(person);
         }
         keys.push(PersonKey { kid, base: Zeroizing::new(base.to_vec()), key });
         keys.sort_by_key(|key| std::cmp::Reverse(key.kid));
@@ -114,22 +115,32 @@ impl Incoming {
 
     pub(crate) fn forget(&mut self, person: &str) {
         self.keys.remove(person);
-        self.streams.remove(person);
+        // What waits to be played goes; what was taken is remembered.
+        let receiver = Receiver::with_defaults().ok();
+        match (self.streams.get_mut(person), receiver) {
+            (Some(stream), Some(receiver)) => (stream.receiver, stream.behind, stream.level) = (receiver, 0, 0.0),
+            _ => drop(self.streams.remove(person)),
+        }
     }
 
     /// A frame that came in section `mid`. One that nobody's key opens is dropped: its key may still be on its way.
     pub(crate) fn take(&mut self, mid: Mid, frame: &[u8]) {
         let Ok((header, _)) = Header::decode(frame) else { return };
-        let open = |keys: &[PersonKey]| keys.iter().find(|key| key.kid == header.kid)?.key.decrypt(&[], frame).ok();
+        let open = |keys: &[PersonKey]| {
+            let key = keys.iter().find(|key| key.kid == header.kid)?;
+            Some((key.base.clone(), key.key.decrypt(&[], frame).ok()?))
+        };
         let last = self.carried.get(&mid).and_then(|person| Some((person.clone(), open(self.keys.get(person)?)?)));
-        let Some((person, packet)) = last.or_else(|| self.keys.iter().find_map(|(person, keys)| Some((person.clone(), open(keys)?)))) else { return };
+        let Some((person, (base, packet))) = last.or_else(|| self.keys.iter().find_map(|(person, keys)| Some((person.clone(), open(keys)?)))) else {
+            return;
+        };
         self.carried.insert(mid, person.clone());
         match self.streams.get_mut(&person) {
-            Some(stream) if stream.kid == header.kid => stream.take(header.ctr, &packet),
+            Some(stream) if stream.base == base => stream.take(header.ctr, &packet),
             // A straggler under the key before.
-            Some(stream) if stream.kid > header.kid => {}
+            Some(stream) if stream.kid > header.kid && self.keys.get(&person).is_some_and(|keys| keys.iter().any(|key| key.base == stream.base)) => {}
             _ => {
-                let Some(mut stream) = Stream::new(header.kid) else { return };
+                let Some(mut stream) = Stream::new(header.kid, base) else { return };
                 stream.take(header.ctr, &packet);
                 self.streams.insert(person, stream);
             }

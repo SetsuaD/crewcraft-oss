@@ -17,6 +17,48 @@ pub mod room_list;
 /// (`crewcraft_server_core::room_service::MAX_TEXT_CHARS`), so a draft the composer accepts is never refused for length.
 pub const MAX_DRAFT_CHARS: usize = 4000;
 
+/// Whether the call this app is in has sound (task T451).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SoundLink {
+    /// On the way to the media server, for the first time or again.
+    Connecting,
+    Connected,
+    /// The server has no media server: its calls carry no sound.
+    NotOffered,
+    /// This app cannot use the device's microphone and speaker.
+    NotHere,
+}
+
+/// Why a microphone or a speaker cannot be used (task T451).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeviceTrouble {
+    NoSoundSystem,
+    /// There is none, or it went away.
+    Missing,
+    /// The system does not let this app use it.
+    Denied,
+    Other(String),
+}
+
+/// How the call this app is in sounds (task T451).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallSoundState {
+    pub link: SoundLink,
+    pub muted: bool,
+    /// Why nobody can hear this person, and why this person can hear nobody.
+    pub microphone: Option<DeviceTrouble>,
+    pub speaker: Option<DeviceTrouble>,
+    /// Who of the others is speaking.
+    pub speaking: Vec<String>,
+}
+
+impl CallSoundState {
+    /// A call that only has `link` to say.
+    pub fn only(link: SoundLink) -> Self {
+        Self { link, muted: false, microphone: None, speaker: None, speaking: Vec::new() }
+    }
+}
+
 /// Something the UI asks the connection worker to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -64,6 +106,8 @@ pub enum Command {
     CallJoin { room: String, call: u64 },
     /// Leave call `call` of `room` (task T360a2).
     CallLeave { room: String, call: u64 },
+    /// Mute the microphone in the call this app is in, or unmute it (task T451).
+    CallMute { on: bool },
     /// Add (`on`) or take back the reaction with code `reaction` (see `crewcraft_proto::push::REACTIONS`) on the message
     /// at `target` in `room` (task T341b).
     React { room: String, target: u64, reaction: u8, on: bool },

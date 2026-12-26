@@ -160,6 +160,15 @@ impl CallCrypto {
         self.received.get(&(from.to_owned(), kid)).map(|key| &key[..])
     }
 
+    /// Every sender key that reached me from someone in the call, by person and key id.
+    pub fn received(&self) -> BTreeMap<String, BTreeMap<u64, Zeroizing<Vec<u8>>>> {
+        let mut all: BTreeMap<String, BTreeMap<u64, Zeroizing<Vec<u8>>>> = BTreeMap::new();
+        for ((from, kid), key) in self.received.iter().filter(|((from, _), _)| self.others.contains(from)) {
+            all.entry(from.clone()).or_default().insert(*kid, key.clone());
+        }
+        all
+    }
+
     /// The people in the call whose sender key reached me (any key id), sorted.
     pub fn received_from(&self) -> Vec<String> {
         self.others.iter().filter(|person| self.received.keys().any(|(from, _)| from == *person)).cloned().collect()

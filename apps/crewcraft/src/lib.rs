@@ -3,6 +3,7 @@
 pub mod app;
 pub mod bootstrap_transport;
 pub mod call_crypto;
+pub mod call_sound;
 pub mod chat_session;
 mod connect;
 pub mod device;

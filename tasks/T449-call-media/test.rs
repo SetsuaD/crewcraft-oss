@@ -250,6 +250,11 @@ fn nobody_hears_a_voice_without_its_key() {
     net.people[ben].media.forget("ana@example.org");
     net.listen(500);
     assert!(net.silent(ben) && net.people[ben].media.speaking().is_empty());
+    // And in it again, under the same key.
+    net.people[ben].media.set_key("ana@example.org", 2, &key("ana@example.org", 2)).unwrap();
+    net.run(400);
+    net.listen(500);
+    assert!(net.hears(ben, ana));
 }
 
 #[test]

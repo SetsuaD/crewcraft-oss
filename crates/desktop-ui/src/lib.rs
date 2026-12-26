@@ -15,6 +15,7 @@ mod access;
 mod app_update;
 pub mod appearance;
 mod calendar;
+mod call_bar;
 mod clock;
 mod direct;
 mod forward;
@@ -330,6 +331,8 @@ pub enum Update {
         call: Option<u64>,
         reason: Option<String>,
     },
+    /// How the call this app is in sounds (task T451).
+    CallSound(crewcraft_ui_model::CallSoundState),
     /// This app's call in `room` is end-to-end encrypted under key id `kid`, with the sender keys of `from` received
     /// (task T360d3).
     CallSecurity {
@@ -584,6 +587,9 @@ impl fmt::Debug for Update {
             }
             Self::CallSecurity { room, call, kid, from } => {
                 f.debug_struct("CallSecurity").field("room", room).field("call", call).field("kid", kid).field("from", &from.len()).finish()
+            }
+            Self::CallSound(sound) => {
+                f.debug_struct("CallSound").field("link", &sound.link).field("muted", &sound.muted).field("speaking", &sound.speaking.len()).finish()
             }
             Self::InCall { room, call, .. } => f.debug_struct("InCall").field("room", room).field("call", call).finish(),
             Self::Times { room, times } => f.debug_struct("Times").field("room", room).field("times", &times.len()).finish(),
@@ -847,6 +853,8 @@ pub struct Window {
     call_lines: HashMap<String, std::collections::BTreeMap<u64, String>>,
     /// The call this app is in: `(room, call)` (T360a2).
     in_call: Option<(String, u64)>,
+    /// How it sounds, once the app has said (T451).
+    call_sound: Option<crewcraft_ui_model::CallSoundState>,
     /// Whose sender keys reached this app in the call it is in (T360d3).
     call_security: Option<(u64, Vec<String>)>,
     /// Archive rooms (T350d2): listed under Archive, read-only.
@@ -1387,11 +1395,16 @@ impl Window {
                     self.call_security = Some((call, from));
                 }
             }
+            Update::CallSound(sound) => self.call_sounds(sound),
             Update::InCall { room, call, reason } => {
-                if call.is_none() {
+                let entered = call.map(|call| (room, call));
+                if entered.is_none() {
                     self.call_security = None;
                 }
-                self.in_call = call.map(|call| (room, call));
+                if entered != self.in_call {
+                    self.call_sound = None;
+                }
+                self.in_call = entered;
                 if let Some(reason) = reason {
                     self.notice = Some(reason);
                 }
@@ -1622,6 +1635,7 @@ impl Window {
                 egui::Panel::top("crewcraft-access-panel")
                     .show(ui, |ui| live_label(ui, "crewcraft-access", RichText::new(text).color(ui.visuals().warn_fg_color)));
             }
+            self.call_bar(ui);
             // The chat draws in a scope of its own id, so its controls keep their ids whether or not the status line
             // shows: otherwise a line appearing or going would move keyboard focus off the control that has it.
             let chat = ui.scope_id().with("crewcraft-chat");

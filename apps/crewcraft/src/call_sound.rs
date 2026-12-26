@@ -1,0 +1,458 @@
+//! The sound of the call this app is in (docs/CALLS.md, task T451): one thread that owns the call's media session
+//! (`crewcraft-call-media`), its UDP socket, and the microphone and speaker.
+//!
+//! The worker (`worker.rs`) owns the call itself and talks to the chat server. It hands orders in with
+//! [`CallSound::order`]; the thread's [`Report`]s come back among the worker's inputs. A session is made in three steps:
+//! `Order::Connect` with the media server's address, `Report::Offer` for the worker to send, `Order::Answer`. When the
+//! session is lost the thread says so and the worker starts again, in the same thread: the counter of this person's
+//! voice must go on (`CallMedia`).
+//!
+//! Devices are opened beside this thread, because a sound system may take seconds to answer. One that is missing or
+//! goes away costs only its half of the call, and is tried again.
+
+use std::collections::BTreeMap;
+use std::io::ErrorKind;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use crewcraft_call_media::{CallMedia, State};
+use crewcraft_ui_model::{CallSoundState, DeviceTrouble, SoundLink};
+use zeroize::Zeroizing;
+
+/// The length of one frame.
+const FRAME: Duration = Duration::from_millis(20);
+/// The longest the thread sleeps between two looks at the socket and the devices.
+const STEP: Duration = Duration::from_millis(3);
+/// How long a new sender key waits before it is used, so that the others have it by then. Whoever it shuts out is no
+/// longer served by the media server in the meantime.
+const KEY_DELAY: Duration = Duration::from_millis(1_500);
+/// How long until a device that did not open, or went away, is tried again.
+const DEVICE_RETRY: Duration = Duration::from_secs(3);
+/// Datagrams read in one turn, so that a flood cannot keep the thread from the rest.
+const MAX_DATAGRAMS: usize = 512;
+/// Frames the clock makes up for in one turn, after the thread was held up.
+const MAX_BEHIND: u32 = 10;
+/// How long dropping a [`CallSound`] waits for the session's goodbye to be sent.
+const GOODBYE: Duration = Duration::from_millis(300);
+
+/// An open microphone: 48 kHz mono in frames of 20 ms. Dropping it closes it.
+pub trait CallMicrophone: Send {
+    /// The next frame, when it is here.
+    fn frame(&mut self) -> Option<Vec<f32>>;
+    fn lost(&self) -> bool;
+}
+
+/// An open speaker. Dropping it closes it.
+pub trait CallSpeaker: Send {
+    /// Whether it is time for the next frame.
+    fn wants(&self) -> bool;
+    fn play(&mut self, frame: &[f32]);
+    fn lost(&self) -> bool;
+}
+
+/// Opens the devices a call uses.
+pub trait CallDevices: Send + Sync {
+    fn microphone(&self) -> Result<Box<dyn CallMicrophone>, DeviceTrouble>;
+    fn speaker(&self) -> Result<Box<dyn CallSpeaker>, DeviceTrouble>;
+}
+
+/// The computer's own devices. Phones have none here yet: `None`, and their calls carry no sound.
+pub fn system_devices() -> Option<Arc<dyn CallDevices>> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    return Some(Arc::new(system::System::default()));
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    None
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod system {
+    use crewcraft_sound::{Error, Microphone, Sound, Speaker};
+    use crewcraft_ui_model::DeviceTrouble;
+
+    use super::{CallDevices, CallMicrophone, CallSpeaker};
+
+    pub struct System(Sound);
+
+    impl Default for System {
+        fn default() -> Self {
+            Self(Sound::new("CrewCraft"))
+        }
+    }
+
+    fn trouble(error: Error) -> DeviceTrouble {
+        match error {
+            Error::NoSoundSystem => DeviceTrouble::NoSoundSystem,
+            Error::NoDevice => DeviceTrouble::Missing,
+            Error::Denied => DeviceTrouble::Denied,
+            Error::Other(why) => DeviceTrouble::Other(why),
+        }
+    }
+
+    impl CallDevices for System {
+        fn microphone(&self) -> Result<Box<dyn CallMicrophone>, DeviceTrouble> {
+            Ok(Box::new(self.0.microphone(None).map_err(trouble)?))
+        }
+
+        fn speaker(&self) -> Result<Box<dyn CallSpeaker>, DeviceTrouble> {
+            Ok(Box::new(self.0.speaker(None).map_err(trouble)?))
+        }
+    }
+
+    impl CallMicrophone for Microphone {
+        fn frame(&mut self) -> Option<Vec<f32>> {
+            Microphone::frame(self)
+        }
+
+        fn lost(&self) -> bool {
+            Microphone::lost(self)
+        }
+    }
+
+    impl CallSpeaker for Speaker {
+        fn wants(&self) -> bool {
+            Speaker::wants(self)
+        }
+
+        fn play(&mut self, frame: &[f32]) {
+            Speaker::play(self, frame);
+        }
+
+        fn lost(&self) -> bool {
+            Speaker::lost(self)
+        }
+    }
+}
+
+/// What the worker tells the thread.
+pub enum Order {
+    /// Make a session with the media server at this address, in place of the one there was.
+    Connect(String),
+    /// The media server's answer to the last offer.
+    Answer(String),
+    /// The keys as they are now: this person's sender key, and those of everybody else in the call.
+    Keys {
+        kid: u64,
+        key: Zeroizing<Vec<u8>>,
+        others: OthersKeys,
+    },
+    Mute(bool),
+}
+
+/// The sender keys of the others in the call, by person and key id.
+pub type OthersKeys = BTreeMap<String, BTreeMap<u64, Zeroizing<Vec<u8>>>>;
+
+/// What the thread tells the worker.
+#[derive(Debug)]
+pub enum Report {
+    /// The offer to send to the media server, for `Order::Connect`.
+    Offer(String),
+    /// There is no session: it could not be made, or it is gone. Another `Order::Connect` makes one.
+    Lost,
+    /// How the call sounds now, when it changed.
+    State(CallSoundState),
+}
+
+/// The running thread. Dropping it ends the session and closes the devices.
+pub struct CallSound {
+    orders: Option<Sender<Order>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl CallSound {
+    /// Start for one call. `report` is called from the thread and must not block.
+    pub fn start(devices: Arc<dyn CallDevices>, muted: bool, report: impl Fn(Report) + Send + 'static) -> std::io::Result<Self> {
+        let media = CallMedia::new().map_err(std::io::Error::other)?;
+        let (orders, queue) = mpsc::channel();
+        let now = Instant::now();
+        let run = Run {
+            media,
+            socket: None,
+            devices,
+            microphone: Device::new(now),
+            speaker: Device::new(now),
+            microphone_clock: now,
+            speaker_clock: now,
+            next_key: None,
+            kid: 0,
+            others: OthersKeys::new(),
+            // Until an order asks for a session there is none to lose.
+            lost_told: true,
+            muted,
+            told: None,
+            report: Box::new(report),
+        };
+        let thread = thread::Builder::new().name("crewcraft-call".into()).spawn(move || run.run(&queue))?;
+        Ok(Self { orders: Some(orders), thread: Some(thread) })
+    }
+
+    pub fn order(&self, order: Order) {
+        if let Some(orders) = &self.orders {
+            // The thread ends only when this is dropped.
+            let _ = orders.send(order);
+        }
+    }
+}
+
+impl Drop for CallSound {
+    fn drop(&mut self) {
+        self.orders.take();
+        let Some(thread) = self.thread.take() else { return };
+        let end = Instant::now() + GOODBYE;
+        while !thread.is_finished() && Instant::now() < end {
+            thread::sleep(STEP);
+        }
+    }
+}
+
+type Opened<T> = Result<Box<T>, DeviceTrouble>;
+
+/// A device that is open, being opened, or tried again later.
+struct Device<T: ?Sized> {
+    open: Option<Box<T>>,
+    opening: Option<Receiver<Opened<T>>>,
+    next_try: Instant,
+    trouble: Option<DeviceTrouble>,
+}
+
+impl<T: ?Sized + Send + 'static> Device<T> {
+    fn new(now: Instant) -> Self {
+        Self { open: None, opening: None, next_try: now, trouble: None }
+    }
+
+    /// Take what was opened, let go of what was `lost`, and open one when it is time.
+    fn turn(&mut self, now: Instant, lost: impl Fn(&T) -> bool, open: impl FnOnce() -> Opened<T> + Send + 'static) {
+        if self.open.as_ref().is_some_and(|device| lost(device)) {
+            self.open = None;
+            self.trouble = Some(DeviceTrouble::Missing);
+            self.next_try = now;
+        }
+        if let Some(opening) = &self.opening {
+            let opened = match opening.try_recv() {
+                Err(TryRecvError::Empty) => return,
+                Ok(opened) => opened,
+                Err(TryRecvError::Disconnected) => Err(DeviceTrouble::Other("it could not be opened".into())),
+            };
+            self.opening = None;
+            match opened {
+                Ok(device) => (self.open, self.trouble) = (Some(device), None),
+                Err(trouble) => (self.trouble, self.next_try) = (Some(trouble), now + DEVICE_RETRY),
+            }
+        }
+        if self.open.is_none() && now >= self.next_try {
+            let (done, opening) = mpsc::channel();
+            let started = thread::Builder::new().name("crewcraft-sound-device".into()).spawn(move || {
+                let _ = done.send(open());
+            });
+            self.next_try = now + DEVICE_RETRY;
+            self.opening = started.is_ok().then_some(opening);
+        }
+    }
+}
+
+struct Run {
+    media: CallMedia,
+    socket: Option<UdpSocket>,
+    devices: Arc<dyn CallDevices>,
+    microphone: Device<dyn CallMicrophone>,
+    speaker: Device<dyn CallSpeaker>,
+    /// When the next frame is due in place of a device that is not there.
+    microphone_clock: Instant,
+    speaker_clock: Instant,
+    /// This person's next sender key, and when it is used.
+    next_key: Option<(Instant, u64, Zeroizing<Vec<u8>>)>,
+    /// The key id sent under now; 0 before the first.
+    kid: u64,
+    /// Everybody else's keys, as last ordered.
+    others: OthersKeys,
+    lost_told: bool,
+    muted: bool,
+    told: Option<CallSoundState>,
+    report: Box<dyn Fn(Report) + Send>,
+}
+
+impl Run {
+    fn run(mut self, orders: &Receiver<Order>) {
+        let mut out = Vec::new();
+        loop {
+            loop {
+                match orders.try_recv() {
+                    Ok(order) => self.take(order),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        self.media.close(&mut out);
+                        return self.send(&mut out);
+                    }
+                }
+            }
+            let now = Instant::now();
+            if let Some((_, kid, key)) = self.next_key.take_if(|(at, ..)| *at <= now) {
+                self.use_key(kid, &key);
+            }
+            self.receive(now);
+            self.sound(now);
+            let next = self.media.poll(now, &mut out);
+            self.send(&mut out);
+            self.tell();
+            thread::sleep(next.saturating_duration_since(Instant::now()).clamp(Duration::from_millis(1), STEP));
+        }
+    }
+
+    fn take(&mut self, order: Order) {
+        match order {
+            Order::Connect(address) => {
+                self.lost_told = false;
+                match self.connect(&address) {
+                    Some(offer) => (self.report)(Report::Offer(offer)),
+                    None => self.lost(),
+                }
+            }
+            Order::Answer(answer) => {
+                if self.media.accept(&answer).is_err() {
+                    self.lost();
+                }
+            }
+            Order::Keys { kid, key, others } => {
+                if self.kid == 0 {
+                    self.use_key(kid, &key);
+                } else if kid > self.kid && self.next_key.as_ref().is_none_or(|(_, next, _)| kid > *next) {
+                    self.next_key = Some((Instant::now() + KEY_DELAY, kid, key));
+                }
+                self.set_others(others);
+            }
+            Order::Mute(muted) => self.muted = muted,
+        }
+    }
+
+    fn use_key(&mut self, kid: u64, key: &[u8]) {
+        if self.media.set_sender_key(kid, key).is_ok() {
+            self.kid = kid;
+        }
+    }
+
+    fn set_others(&mut self, others: OthersKeys) {
+        for (person, before) in &self.others {
+            // Not in the call now, or in it anew: a key of theirs is not theirs any more.
+            let still = others.get(person).is_some_and(|keys| before.iter().all(|(kid, key)| keys.get(kid) == Some(key)));
+            if !still {
+                self.media.forget(person);
+            }
+        }
+        for (person, keys) in &others {
+            for (kid, key) in keys {
+                let _ = self.media.set_key(person, *kid, key);
+            }
+        }
+        self.others = others;
+    }
+
+    /// A socket towards `address`, and the offer for a session over it. Connected, it takes datagrams from the media
+    /// server alone, and its own address is the one the server will see on this network.
+    fn connect(&mut self, address: &str) -> Option<String> {
+        let server = address.to_socket_addrs().ok()?.next()?;
+        let any: SocketAddr = if server.is_ipv4() { (Ipv4Addr::UNSPECIFIED, 0).into() } else { (Ipv6Addr::UNSPECIFIED, 0).into() };
+        let socket = UdpSocket::bind(any).ok()?;
+        socket.connect(server).ok()?;
+        socket.set_nonblocking(true).ok()?;
+        let offer = self.media.offer(socket.local_addr().ok()?, Instant::now()).ok()?;
+        self.socket = Some(socket);
+        Some(offer)
+    }
+
+    fn lost(&mut self) {
+        if !std::mem::replace(&mut self.lost_told, true) {
+            self.socket = None;
+            (self.report)(Report::Lost);
+        }
+    }
+
+    fn receive(&mut self, now: Instant) {
+        let Some(socket) = &self.socket else { return };
+        let Ok(server) = socket.peer_addr() else { return };
+        let mut buffer = [0_u8; 2_048];
+        for _ in 0..MAX_DATAGRAMS {
+            match socket.recv(&mut buffer) {
+                Ok(length) => {
+                    self.media.receive(now, server, buffer.get(..length).unwrap_or_default());
+                }
+                Err(error) if error.kind() == ErrorKind::WouldBlock => return,
+                // One datagram that found no way (the server restarts); the session itself knows when it is over.
+                Err(_) => {}
+            }
+        }
+    }
+
+    fn send(&self, out: &mut Vec<crewcraft_call_media::Datagram>) {
+        for datagram in out.drain(..) {
+            if let Some(socket) = &self.socket {
+                let _ = socket.send(&datagram.bytes);
+            }
+        }
+    }
+
+    /// Voice out and voices in, at the pace of the devices, or of the clock where there is none.
+    fn sound(&mut self, now: Instant) {
+        let devices = self.devices.clone();
+        self.microphone.turn(now, |device| device.lost(), move || devices.microphone());
+        let devices = self.devices.clone();
+        self.speaker.turn(now, |device| device.lost(), move || devices.speaker());
+
+        if let Some(microphone) = self.microphone.open.as_mut() {
+            while let Some(frame) = microphone.frame() {
+                let _ = self.media.talk(now, (!self.muted).then_some(frame.as_slice()));
+            }
+            self.microphone_clock = now;
+        } else {
+            for _ in 0..due(&mut self.microphone_clock, now) {
+                let _ = self.media.talk(now, None);
+            }
+        }
+        if let Some(speaker) = self.speaker.open.as_mut() {
+            for _ in 0..MAX_BEHIND {
+                if !speaker.wants() {
+                    break;
+                }
+                speaker.play(&self.media.hear());
+            }
+            self.speaker_clock = now;
+        } else {
+            for _ in 0..due(&mut self.speaker_clock, now) {
+                self.media.hear();
+            }
+        }
+    }
+
+    /// Report what changed.
+    fn tell(&mut self) {
+        if self.media.state() == State::Lost {
+            self.lost();
+        }
+        let state = CallSoundState {
+            link: if self.media.state() == State::Connected { SoundLink::Connected } else { SoundLink::Connecting },
+            muted: self.muted,
+            microphone: self.microphone.trouble.clone(),
+            speaker: self.speaker.trouble.clone(),
+            speaking: self.media.speaking(),
+        };
+        if self.told.as_ref() != Some(&state) {
+            self.told = Some(state.clone());
+            (self.report)(Report::State(state));
+        }
+    }
+}
+
+/// How many frames are due since `clock`, which moves on by them.
+fn due(clock: &mut Instant, now: Instant) -> u32 {
+    let mut frames = 0;
+    while *clock + FRAME <= now {
+        *clock += FRAME;
+        frames += 1;
+        if frames == MAX_BEHIND {
+            *clock = now;
+            break;
+        }
+    }
+    frames
+}

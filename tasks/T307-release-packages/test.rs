@@ -779,6 +779,7 @@ fn macos_info_plist() {
     assert_eq!(entries["CFBundleVersion"], "26.12.2", "the MSI numbers, which macOS compares as numbers too");
     assert_eq!(entries["CFBundleIconFile"], "crewcraft.icns");
     assert_eq!(entries["LSMinimumSystemVersion"], "11.0");
+    assert!(entries["NSMicrophoneUsageDescription"].ends_with('.'), "macOS ends an app that asks for the microphone without it");
     assert_eq!(entries["NSHighResolutionCapable"], "true");
     assert_eq!(plist_entries(&macos::info_plist(&version("0.1.0")))["CFBundleVersion"], "0.1.900");
 }

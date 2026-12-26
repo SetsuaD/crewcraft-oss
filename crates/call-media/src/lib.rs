@@ -164,7 +164,8 @@ impl CallMedia {
         self.incoming.set_key(person, kid, key)
     }
 
-    /// `person` is no longer in the call: what still arrives under their keys is not played.
+    /// `person` is no longer in the call: what still arrives under their keys is not played. Under a key they had, set
+    /// again, they go on where they were.
     pub fn forget(&mut self, person: &str) {
         self.incoming.forget(person);
     }

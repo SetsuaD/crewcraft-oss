@@ -274,6 +274,25 @@ or falls still for two seconds is reported as lost, and the app opens another. `
 sound_check` tries a computer's devices by hand. Checked that way: PulseAudio 16, PipeWire 0.3.65 and a Mac's speaker. Not
 yet: Windows, iPhone, Android and any real microphone.
 
+**Sound in the app's calls, built (T451).** `apps/crewcraft/src/call_sound.rs` runs one thread for the call the app is in:
+the `CallMedia`, its UDP socket, the microphone and the speaker. The worker owns the call and speaks to the chat server.
+
+1. On entering a call it asks for the media server's address and a credential (`CallJoin` again, which brings them), has
+   the thread make an offer, sends that (`CallOffer`) and hands the answer in. When the session with the media server is
+   lost, it does so again after 1 second, then 2, up to 15, with a fresh credential each time. The call itself goes on.
+2. While in a call it reads the call's room every half second, so keys reach the thread soon. This person's next sender key
+   is used 1.5 seconds after it is made, so that the others have it by then; until then the one before is used, whose
+   voice the media server no longer sends to whoever left.
+3. A microphone or speaker that is missing or goes away costs only its half of the call. It is tried again every 3 seconds.
+4. The thread ends, and the microphone closes, with the call: leaving, the server ending it, being taken out of the room,
+   signing out, the session running out, taking the call over on another device, closing the app. It does not end when
+   only the connection to the chat server is lost: that comes back by itself, and the call goes on meanwhile.
+5. Muting sends nothing at all. The microphone stays open, so the system may still show it as in use.
+
+The window has a call bar above every pane: mute (Ctrl+D), the way back to the call's room, who speaks, and what is wrong
+with the sound. A server without a media server, and an app that cannot use the devices (phones, for now), say so there.
+Not yet: choosing a device, echo cancellation, calls from the command line.
+
 ## The app (T360g)
 
 Call buttons in the room header; a ring (toast, tone, desktop notification) and a "call in progress, join" banner;

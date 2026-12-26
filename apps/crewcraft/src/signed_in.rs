@@ -156,6 +156,7 @@ const FEATURES: u32 = FEATURE_LIST_ROOMS
     | FEATURE_REACTIONS
     | FEATURE_ARCHIVE
     | FEATURE_CALLS
+    | crewcraft_proto::request::FEATURE_MEDIA
     | FEATURE_FILE_LIST
     | FEATURE_PINS_SAVED
     | FEATURE_READ_STATE
@@ -697,6 +698,22 @@ impl SignedInSession {
     /// Send a call request as it is (task T360d3: `CallKey`, `CallSeal`).
     pub fn call_send(&mut self, request: Request) -> Result<u64, LabError> {
         self.chat.call_request(request, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server's calls have sound (task T451).
+    pub fn call_media_offered(&self) -> bool {
+        self.chat.call_media_offered()
+    }
+
+    /// Where the media server of `call` is, and this device's credential for it (task T451); `None` when the server has
+    /// none to give now.
+    pub fn call_media(&mut self, room: &str, call: u64) -> Result<Option<(String, Vec<u8>)>, LabError> {
+        self.chat.call_media(room, call, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// The media server's answer to this device's `offer` (task T451).
+    pub fn call_offer(&mut self, room: &str, call: u64, credential: Vec<u8>, offer: String) -> Result<Option<String>, LabError> {
+        self.chat.call_offer(room, call, credential, offer, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// What the server last said about `call`'s keys (task T360d3): every participant's call key, and the sender keys

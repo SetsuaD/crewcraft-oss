@@ -27,6 +27,7 @@ use crewcraft_ui_model::Command;
 use zeroize::Zeroizing;
 
 use crate::bootstrap_transport::MAX_CONFIRMATION_WINDOW;
+use crate::call_sound::{CallDevices, system_devices};
 use crate::device::{DeviceError, StoredDevice};
 use crate::device_store::{DeviceStore, StoreError};
 use crate::enroll_client::{BrowserProblem, ERR_EXTERNAL_REFUSED, ERR_NOT_CONFIRMED, ERR_RATE_LIMITED};
@@ -237,6 +238,8 @@ pub struct Controller {
     hardware: Option<Arc<dyn HardwareKeys>>,
     /// Opens an organization's sign-in page (tasks T611h, T611i): the system browser, or a test's or a phone's own.
     browser: Browser,
+    /// The microphone and speaker for calls (T451): the system's, or a test's own.
+    call_devices: Option<Arc<dyn CallDevices>>,
     /// The version this app was released as (T413b); `None` for a build from source, which never asks for a newer one.
     version: Option<String>,
     /// The worker's last `CertificateEnds`, and what the window was last told of it (task T242d).
@@ -357,6 +360,7 @@ impl Controller {
             names: BTreeMap::new(),
             hardware,
             browser,
+            call_devices: system_devices(),
             version: version.filter(|version| !version.is_empty()).map(str::to_owned),
             certificate: None,
             access_sent: None,
@@ -393,6 +397,11 @@ impl Controller {
     /// enrollments started after this call, and to the connection of a device enrolled after it.
     pub fn set_browser(&mut self, browser: Browser) {
         self.browser = browser;
+    }
+
+    /// Use `devices` in the calls of a device enrolled after this call (tests).
+    pub fn set_call_devices(&mut self, devices: Arc<dyn CallDevices>) {
+        self.call_devices = Some(devices);
     }
 
     /// Join from `link` on a short-lived thread, then start the enrollment `start` makes from the endpoint and code.
@@ -715,19 +724,18 @@ impl Controller {
         let wake = self.wake.clone();
         // The resume ticket (T240) is kept next to the saved device, so a restart can reopen the session without a
         // code; with nowhere to keep the device, it is kept in memory only.
-        let started = match (&self.store, self.dir.as_deref()) {
+        let installed = match (&self.store, self.dir.as_deref()) {
             // With a saved device, its certificate is also renewed before it runs out (T242b).
-            (Some(store), Some(dir)) => {
-                let installed = Installed {
-                    keeper: Box::new(TicketFile::new(dir)),
-                    certificates: Box::new(SavedCertificate::new(store.clone(), PROFILE)),
-                    browser: self.browser.clone(),
-                    app: self.version.clone().map(|version| (std::env::consts::OS.to_owned(), version)),
-                };
-                Worker::start_installed(device.endpoint().clone(), identity, self.config, installed, move || wake())
-            }
-            _ => Worker::start(device.endpoint().clone(), identity, self.config, move || wake()),
+            (Some(store), Some(dir)) => Installed {
+                keeper: Box::new(TicketFile::new(dir)),
+                certificates: Box::new(SavedCertificate::new(store.clone(), PROFILE)),
+                browser: self.browser.clone(),
+                app: self.version.clone().map(|version| (std::env::consts::OS.to_owned(), version)),
+                sound: self.call_devices.clone(),
+            },
+            _ => Installed { sound: self.call_devices.clone(), ..Installed::kept_nowhere() },
         };
+        let started = Worker::start_installed(device.endpoint().clone(), identity, self.config, installed, move || wake());
         match started {
             Ok(worker) => {
                 self.worker = Some(worker);
@@ -833,6 +841,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::Preview { file, bytes } => vec![Update::Preview { file, bytes }],
         Event::InCall { room, call } => vec![Update::InCall { room, call: Some(call), reason: None }],
         Event::LeftCall { room, reason } => vec![Update::InCall { room, call: None, reason }],
+        Event::CallSound(sound) => vec![Update::CallSound(sound)],
         Event::CallSecurity { room, call, kid, from } => vec![Update::CallSecurity { room, call, kid, from }],
         Event::SearchResults { query, hits } => vec![Update::SearchResults {
             query,

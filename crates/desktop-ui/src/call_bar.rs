@@ -1,0 +1,90 @@
+//! The bar above everything while this app is in a call (task T451): the microphone can be muted from wherever the
+//! person is in the window, and what is wrong with the call's sound is said there.
+//!
+//! Called by `lib.rs` with the app's `CallSound` updates and in every frame; the keys are in `go_to.rs`. Joining and
+//! leaving stay in the room's header (`call_controls`).
+
+use crewcraft_ui_model::{CallSoundState, Command, DeviceTrouble, SoundLink};
+use egui::{Button, Label, RichText, Ui, vec2};
+
+use crate::{Action, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, live_label};
+
+/// What is wrong with the sound, a sentence each.
+fn problems(sound: &CallSoundState) -> Vec<String> {
+    let mut problems = Vec::new();
+    match sound.link {
+        SoundLink::Connecting => problems.push("Connecting the sound...".to_owned()),
+        SoundLink::NotOffered => return vec!["This server's calls have no sound yet.".to_owned()],
+        SoundLink::NotHere => return vec!["Calls have no sound in this app yet.".to_owned()],
+        SoundLink::Connected => {}
+    }
+    for (device, trouble, so) in
+        [("microphone", &sound.microphone, "the others cannot hear you"), ("speaker", &sound.speaker, "you cannot hear the others")]
+    {
+        problems.extend(trouble.as_ref().map(|trouble| match trouble {
+            DeviceTrouble::NoSoundSystem => format!("The sound of this computer cannot be reached, so {so}."),
+            DeviceTrouble::Missing => format!("There is no {device}, so {so}."),
+            DeviceTrouble::Denied => format!("The system does not let this app use the {device}, so {so}. Its privacy settings can allow it."),
+            DeviceTrouble::Other(why) => format!("The {device} does not work ({why}), so {so}."),
+        }));
+    }
+    problems
+}
+
+impl Window {
+    /// Whether the person is muted in the call this app is in; `None` with no call, or one without sound.
+    pub fn call_muted(&self) -> Option<bool> {
+        let sound = self.call_sound.as_ref().filter(|_| self.in_call.is_some())?;
+        matches!(sound.link, SoundLink::Connecting | SoundLink::Connected).then_some(sound.muted)
+    }
+
+    pub(crate) fn call_sounds(&mut self, sound: CallSoundState) {
+        if self.in_call.is_none() {
+            return;
+        }
+        let before = self.call_muted();
+        self.call_sound = Some(sound);
+        match (before, self.call_muted()) {
+            (Some(false), Some(true)) => self.announce("Your microphone is muted.".to_owned()),
+            (Some(true), Some(false)) => self.announce("Your microphone is on.".to_owned()),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn toggle_mute(&mut self) {
+        if let Some(muted) = self.call_muted() {
+            self.actions.push(Action::Room(Command::CallMute { on: !muted }));
+        }
+    }
+
+    pub(crate) fn call_bar(&mut self, ui: &mut Ui) {
+        let Some((room, _)) = self.in_call.clone() else { return };
+        let height = if ui.available_width() < PHONE_MAX_WIDTH { TOUCH_TARGET } else { 0.0 };
+        egui::Panel::top("crewcraft-call-bar").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if let Some(muted) = self.call_muted() {
+                    let text = if muted { "Unmute microphone" } else { "Mute microphone" };
+                    if ui.add(Button::new(text).min_size(vec2(0.0, height))).clicked() {
+                        self.toggle_mute();
+                    }
+                }
+                if self.room_shown() != Some(room.as_str()) && ui.add(Button::new("Go to the call").min_size(vec2(0.0, height))).clicked() {
+                    self.go_to_room(&room);
+                }
+                let mut text = format!("In a call in {}.", self.rooms.label(&room));
+                if self.call_muted() == Some(true) {
+                    text.push_str(" You are muted.");
+                }
+                let speaking = self.call_sound.as_ref().map(|sound| sound.speaking.join(", ")).unwrap_or_default();
+                if !speaking.is_empty() {
+                    text = format!("{text} Speaking: {speaking}");
+                }
+                ui.add(Label::new(text).truncate());
+            });
+            let problems = self.call_sound.as_ref().map(|sound| problems(sound).join(" ")).unwrap_or_default();
+            if !problems.is_empty() {
+                live_label(ui, "crewcraft-call-sound", RichText::new(problems).color(ui.visuals().warn_fg_color));
+            }
+        });
+    }
+}

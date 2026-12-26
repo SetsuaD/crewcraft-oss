@@ -41,6 +41,7 @@ enum Do {
     Call { video: bool },
     JoinCall,
     LeaveCall,
+    Mute,
     Pause,
     EndPause,
     Quiet,
@@ -51,7 +52,7 @@ const COMMAND_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
 const ALT_SHIFT: Modifiers = Modifiers::ALT.plus(Modifiers::SHIFT);
 
 /// The keys, in the order the list shows them.
-const KEYS: [(Modifiers, Key, Do); 16] = [
+const KEYS: [(Modifiers, Key, Do); 17] = [
     (Modifiers::COMMAND, Key::K, Do::Find),
     (Modifiers::NONE, Key::F1, Do::Keys),
     (Modifiers::COMMAND, Key::Num1, Do::Activity),
@@ -68,6 +69,7 @@ const KEYS: [(Modifiers, Key, Do); 16] = [
     (Modifiers::NONE, Key::F6, Do::RoomsOrMessage),
     (Modifiers::COMMAND, Key::O, Do::Attach),
     (COMMAND_SHIFT, Key::M, Do::Members),
+    (Modifiers::COMMAND, Key::D, Do::Mute),
 ];
 
 /// Keys that belong to the control they are pressed in, which the list names too.
@@ -116,6 +118,7 @@ impl Do {
             Self::Call { video: true } => "Start a video call in this room",
             Self::JoinCall => "Join the call in this room",
             Self::LeaveCall => "Leave the call",
+            Self::Mute => "Mute or unmute your microphone in the call",
             Self::Pause => "Pause notifications for 1 hour",
             Self::EndPause => "End the pause of notifications",
             Self::Quiet => "Change the quiet hours",
@@ -244,6 +247,7 @@ impl Window {
                 None => can.extend([Do::Call { video: false }, Do::Call { video: true }]),
             }
         }
+        can.extend(self.call_muted().map(|_| Do::Mute));
         if self.quiet_offered() {
             can.push(if self.quiet_paused() { Do::EndPause } else { Do::Pause });
             can.push(Do::Quiet);
@@ -332,6 +336,10 @@ impl Window {
                 }
                 return false;
             }
+            Do::Mute => {
+                self.toggle_mute();
+                return false;
+            }
             Do::Pause | Do::EndPause => {
                 self.pause_notifications(what == Do::Pause);
                 return false;
@@ -375,7 +383,7 @@ impl Window {
         }
     }
 
-    fn go_to_room(&mut self, room: &str) {
+    pub(crate) fn go_to_room(&mut self, room: &str) {
         self.show_chat();
         self.results = None;
         self.sections.unfold(room);

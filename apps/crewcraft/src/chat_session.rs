@@ -86,6 +86,10 @@ pub struct ChatSession<S, D> {
     direct_people: std::collections::BTreeMap<String, String>,
     /// The mark on what is posted next (task T441).
     marking: Option<Importance>,
+    /// The last media server address with this device's credential, and the last answer to an offer, each with the
+    /// request it belongs to (task T451). They come after the reply, so the request that follows brings them.
+    media: Option<(u32, String, Vec<u8>)>,
+    answer: Option<(u32, String)>,
     /// The name and the topic of each room last listed (task T319c).
     room_details: std::collections::BTreeMap<String, (String, String)>,
     /// The second set of features both sides know (task T443; `crewcraft_proto::more`).
@@ -151,6 +155,8 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             meeting_changes: 0,
             direct_people: std::collections::BTreeMap::new(),
             marking: None,
+            media: None,
+            answer: None,
             room_details: std::collections::BTreeMap::new(),
             more: 0,
         };
@@ -415,6 +421,40 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             return Err(ChatError::Unsupported);
         }
         self.request(request, 0, 0, deadline)
+    }
+
+    /// Whether the server agreed to give this device a place on its media server (`request::FEATURE_MEDIA`, task T451).
+    pub fn call_media_offered(&self) -> bool {
+        self.features() & crewcraft_proto::request::FEATURE_MEDIA != 0
+    }
+
+    /// The media server's address and a fresh credential for `call` of `room`, which this person is in (task T451):
+    /// joining it again brings them. `None` when the server could not issue one now, `Unsupported` without the feature.
+    pub fn call_media(&mut self, room: &str, call: u64, deadline: Instant) -> Result<Option<(String, Vec<u8>)>, ChatError> {
+        if !self.call_media_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = self.accepted(Request::CallJoin { room: room.to_owned(), call }, deadline)?;
+        self.ping(0, deadline)?;
+        Ok(self.media.take().filter(|(of, ..)| *of == id).map(|(_, address, credential)| (address, credential)))
+    }
+
+    /// The media server's answer to `offer`, sent with `credential` (task T451).
+    pub fn call_offer(&mut self, room: &str, call: u64, credential: Vec<u8>, offer: String, deadline: Instant) -> Result<Option<String>, ChatError> {
+        if !self.call_media_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = self.accepted(Request::CallOffer { room: room.to_owned(), call, credential, offer }, deadline)?;
+        self.ping(0, deadline)?;
+        Ok(self.answer.take().filter(|(of, _)| *of == id).map(|(_, answer)| answer))
+    }
+
+    /// Send `request` and return its id once the server said yes.
+    fn accepted(&mut self, request: Request, deadline: Instant) -> Result<u32, ChatError> {
+        match self.exchange(request, 0, 0, deadline)? {
+            (id, Response::Ok { .. }) => Ok(id),
+            (_, Response::Error { code, .. }) => Err(ChatError::Rejected(code)),
+        }
     }
 
     /// Whether the server agreed to reactions (`request::FEATURE_REACTIONS`, task T341b).
@@ -1426,13 +1466,18 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             self.closed = true;
             return Err(ChatError::UnexpectedResponse);
         }
-        // A meeting's system line is kept for its room, as call lines are (task T370b2).
         for event in &events {
-            if let ClientEvent::MeetingLine { room, cursor, author, text, .. } = event {
-                let lines = self.meeting_lines.entry(room.clone()).or_default();
-                if lines.insert(*cursor, format!("{author} {text}")).is_none() {
-                    self.meeting_changes += 1;
+            match event {
+                // A meeting's system line is kept for its room, as call lines are (task T370b2).
+                ClientEvent::MeetingLine { room, cursor, author, text, .. } => {
+                    let lines = self.meeting_lines.entry(room.clone()).or_default();
+                    if lines.insert(*cursor, format!("{author} {text}")).is_none() {
+                        self.meeting_changes += 1;
+                    }
                 }
+                ClientEvent::Media { id, address, credential } => self.media = Some((*id, address.clone(), credential.clone())),
+                ClientEvent::Answer { id, answer } => self.answer = Some((*id, answer.clone())),
+                _ => {}
             }
         }
         Ok(events)

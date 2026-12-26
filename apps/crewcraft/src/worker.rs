@@ -48,11 +48,12 @@ use crewcraft_proto::activity::{ActivityFilter, ActivitySnapshot};
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::new_room::FoundPeople;
 use crewcraft_proto::room_details::Detail;
-use crewcraft_ui_model::Command;
 use crewcraft_ui_model::guest::{GuestCommand, GuestMeetingChange, GuestUpdate};
+use crewcraft_ui_model::{CallSoundState, Command, SoundLink};
 use rand_core::{OsRng, RngCore};
 use rustls::client::ResolvesClientCert;
 
+use crate::call_sound::{CallDevices, CallSound, Order, Report};
 use crate::chat_session::{ChatError, ExternalStart};
 use crate::connect::{Connection, interrupt};
 use crate::external_flow::{BROWSER_TIMEOUT, ExternalServer, FlowError, run_unless};
@@ -77,6 +78,11 @@ type RoomCalls = (Option<crewcraft_client_core::room_view::OpenCall>, Vec<(u64, 
 
 /// How often a call heartbeat is sent (REQUIREMENTS 2.5).
 pub const CALL_HEARTBEAT: Duration = Duration::from_secs(20);
+/// How often the room of the call this app is in is read, when that is sooner than the poll (task T451).
+const CALL_TURN: Duration = Duration::from_millis(500);
+/// How long until a lost session with the media server is tried again: the first time, and at most.
+const SOUND_RETRY: Duration = Duration::from_secs(1);
+const SOUND_RETRY_MAX: Duration = Duration::from_secs(15);
 
 /// How often the worker polls, and how it backs off while the server cannot be reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -442,6 +448,8 @@ pub enum Event {
         kid: u64,
         from: Vec<String>,
     },
+    /// How the call this app is in sounds, when that changed (task T451).
+    CallSound(CallSoundState),
     /// This app left its call in `room`; `reason` says why when it did not choose to (task T360a2).
     LeftCall {
         room: String,
@@ -887,6 +895,10 @@ enum Input {
         path: std::path::PathBuf,
     },
     SignOut,
+    /// From the sound of a call (task T451), with the number of the call it was started for.
+    Sound(u64, Report),
+    /// The handle on the worker is gone.
+    Stop,
 }
 
 /// State shared with the thread so that dropping the `Worker` can end blocking I/O at once.
@@ -947,6 +959,16 @@ pub struct Installed {
     /// each session's start and every `APP_CHECK` whether there is a newer one. `None` for an app that was not released,
     /// which never asks.
     pub app: Option<(String, String)>,
+    /// The microphone and speaker for calls (task T451); `None` where the app cannot use them, and calls have no sound.
+    pub sound: Option<Arc<dyn CallDevices>>,
+}
+
+impl Installed {
+    /// For an app that keeps nothing between runs.
+    pub fn kept_nowhere() -> Self {
+        let browser = Arc::new(crate::loopback::open_browser);
+        Self { keeper: Box::new(MemoryOnly), certificates: Box::new(NoRenewal), browser, app: None, sound: None }
+    }
 }
 
 impl std::fmt::Debug for Worker {
@@ -1004,7 +1026,7 @@ impl Worker {
         browser: Browser,
         wake: impl Fn() + Send + 'static,
     ) -> io::Result<(Self, Receiver<Event>)> {
-        Self::start_installed(endpoint, device, config, Installed { keeper, certificates, browser, app: None }, wake)
+        Self::start_installed(endpoint, device, config, Installed { keeper, certificates, browser, app: None, sound: None }, wake)
     }
 
     /// As `start_renewing`, for an app that knows which version it is (task T413b).
@@ -1015,7 +1037,7 @@ impl Worker {
         installed: Installed,
         wake: impl Fn() + Send + 'static,
     ) -> io::Result<(Self, Receiver<Event>)> {
-        let Installed { keeper, certificates, browser, app } = installed;
+        let Installed { keeper, certificates, browser, app, sound } = installed;
         let ticket = keeper.load();
         let retry = ticket.as_ref().map(|_| Retry { at: Instant::now(), wait: config.first_retry });
         let (inputs, input_queue) = mpsc::channel();
@@ -1074,7 +1096,16 @@ impl Worker {
             meeting_changes_seen: 0,
             guest_lobbies_seen: BTreeMap::new(),
             open_guest_lobby: None,
+            to_self: inputs.clone(),
+            devices: sound,
             in_call: None,
+            calls_entered: 0,
+            sound: None,
+            muted: false,
+            credential: None,
+            next_sound: None,
+            sound_wait: SOUND_RETRY,
+            next_call_turn: Instant::now(),
             next_heartbeat: Instant::now(),
             crypto: None,
             security_sent: None,
@@ -1141,7 +1172,9 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.shared.close();
-        self.inputs.take();
+        if let Some(inputs) = self.inputs.take() {
+            let _ = inputs.send(Input::Stop);
+        }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -1212,6 +1245,19 @@ struct Run {
     /// The call this app is in, `(room, call)`, and when its next heartbeat is due (task T360a2).
     in_call: Option<(String, u64)>,
     next_heartbeat: Instant,
+    /// The call's sound (task T451): what reports to this thread, the devices, how many calls were entered (the number
+    /// of this one), the running sound, whether the person is muted, and the credential for the offer being made.
+    to_self: Sender<Input>,
+    devices: Option<Arc<dyn CallDevices>>,
+    calls_entered: u64,
+    sound: Option<CallSound>,
+    muted: bool,
+    credential: Option<Vec<u8>>,
+    /// When a session with the media server is tried again, and how long after the next failure.
+    next_sound: Option<Instant>,
+    sound_wait: Duration,
+    /// When the room of the call is read next.
+    next_call_turn: Instant,
     /// This app's keys for the call it is in, and what was last said about them (task T360d3).
     crypto: Option<crate::call_crypto::CallCrypto>,
     security_sent: Option<(u64, u64, Vec<String>)>,
@@ -1307,7 +1353,11 @@ impl Run {
     fn run(mut self, inputs: &Receiver<Input>) {
         self.certificate_ends(true);
         while !self.gone && !self.shared.stopped() {
-            let due = if self.session.is_some() { Some(self.next_poll) } else { self.retry.as_ref().map(|retry| retry.at) };
+            let due = match self.session {
+                Some(_) if self.in_call.is_some() => Some(self.next_poll.min(self.next_call_turn)),
+                Some(_) => Some(self.next_poll),
+                None => self.retry.as_ref().map(|retry| retry.at),
+            };
             let input = match due {
                 None => match inputs.recv() {
                     Ok(input) => Some(input),
@@ -1367,6 +1417,15 @@ impl Run {
                 Some(Input::Command(Command::CallStart { room, video })) => self.call_start(room, video),
                 Some(Input::Command(Command::CallJoin { room, call })) => self.call_join(room, call),
                 Some(Input::Command(Command::CallLeave { room, call })) => self.call_leave(room, call),
+                Some(Input::Command(Command::CallMute { on })) => {
+                    self.muted = on;
+                    if let Some(sound) = &self.sound {
+                        sound.order(Order::Mute(on));
+                    }
+                }
+                Some(Input::Sound(of, report)) if of == self.calls_entered => self.sound_report(report),
+                Some(Input::Sound(..)) => {}
+                Some(Input::Stop) => break,
                 Some(Input::Command(Command::React { room, target, reaction, on })) => {
                     self.change(room, |session, room| session.react(room, target, reaction, on));
                 }
@@ -1402,6 +1461,7 @@ impl Run {
                     self.retry = None;
                     self.members_open = None;
                     let was_signed_in = self.session.is_some();
+                    self.hang_up();
                     self.end_session();
                     self.end_remote_session();
                     // Whoever signs in next starts from what the rooms hold then (T348).
@@ -1411,6 +1471,7 @@ impl Run {
                         self.emit(Event::SignedOut);
                     }
                 }
+                None if self.session.is_some() && Instant::now() < self.next_poll => self.call_turn(),
                 None if self.session.is_some() => {
                     self.poll(false);
                     if let Some(problem) = self.check_app() {
@@ -1463,6 +1524,7 @@ impl Run {
     }
 
     fn sign_in(&mut self, credentials: &Credentials) {
+        self.hang_up();
         self.end_session();
         self.retry = None;
         let connection = match self.connect() {
@@ -1479,6 +1541,7 @@ impl Run {
     /// An external sign-in (task T611h): begin on one connection, the browser and its loopback redirect, finish on
     /// another. Problems the server causes are handled like a failed password sign-in; the others are only reported.
     fn sign_in_external(&mut self, email: &str) {
+        self.hang_up();
         self.end_session();
         self.retry = None;
         let outcome = {
@@ -1730,6 +1793,10 @@ impl Run {
         self.end_session();
         self.emit(Event::Failed(problem));
         let resumable = self.ticket.is_some() && problem.retryable();
+        // The sound goes on while only this connection is lost. With the session itself gone nobody would end it.
+        if !resumable {
+            self.out_of_call();
+        }
         if was_signed_in && !resumable {
             // The window starts again from the sign-in: no pane is open.
             self.members_open = None;
@@ -1777,6 +1844,7 @@ impl Run {
                             self.keeper.clear();
                             self.shared.set_socket(None);
                             self.members_open = None;
+                            self.out_of_call();
                             self.emit(Event::SessionEnded);
                             self.emit(Event::Connected);
                             return;
@@ -1868,8 +1936,7 @@ impl Run {
             session.forget_room(room);
         }
         if self.in_call.as_ref().is_some_and(|(in_room, _)| in_room == room) {
-            self.in_call = None;
-            self.crypto = None;
+            self.out_of_call();
             self.emit(Event::LeftCall { room: room.to_owned(), reason: Some("You are no longer in this room, so you left the call.".to_owned()) });
         }
         // Whoever adds up unread messages (the tray does) stops counting this room's.
@@ -2665,16 +2732,18 @@ impl Run {
             None => self.emit(Event::Failed(Problem::NotSignedIn)),
             Some(Ok(call)) => {
                 // One call at a time: leave the one this app was in.
-                if let Some((old_room, old_call)) = self.in_call.take().filter(|(r, c)| (r.as_str(), *c) != (room.as_str(), call))
-                    && let Some(session) = self.session.as_mut()
-                {
-                    let _ = session.call(&old_room, old_call, |room, call| crewcraft_proto::request::Request::CallLeave { room, call });
+                let entered = Some((room.clone(), call));
+                let anew = self.in_call != entered;
+                if anew && let Some(old_room) = self.hang_up() {
                     self.emit(Event::LeftCall { room: old_room, reason: None });
                 }
-                self.in_call = Some((room.clone(), call));
+                self.in_call = entered;
                 self.next_heartbeat = Instant::now() + CALL_HEARTBEAT;
                 self.emit(Event::InCall { room: room.clone(), call });
                 self.sync_room(&room, false);
+                if anew {
+                    self.connect_sound();
+                }
             }
             Some(Err(error)) => {
                 self.request_failed(error);
@@ -2696,8 +2765,7 @@ impl Run {
         let Ok(sends) = crypto.step(&keys, &boxes) else { return };
         if crypto.replaced() {
             // Out of it here only: the person is still in the call.
-            self.in_call = None;
-            self.crypto = None;
+            self.out_of_call();
             return self.emit(Event::LeftCall { room, reason: Some("You are in this call on another device now.".to_owned()) });
         }
         for send in sends {
@@ -2715,12 +2783,130 @@ impl Run {
             self.security_sent = Some(state.clone());
             self.emit(Event::CallSecurity { room, call: state.0, kid: state.1, from: state.2 });
         }
+        // Every time: someone's next key changes nothing above, and the sound takes the same keys again as nothing new.
+        self.order_keys();
+    }
+
+    /// This app is in no call: its sound ends, and the microphone closes. Returns the room of the call it was in.
+    fn out_of_call(&mut self) -> Option<String> {
+        let room = self.in_call.take().map(|(room, _)| room);
+        self.crypto = None;
+        self.security_sent = None;
+        self.sound = None;
+        self.credential = None;
+        self.next_sound = None;
+        self.sound_wait = SOUND_RETRY;
+        self.muted = false;
+        // What the sound still reported is for no call.
+        self.calls_entered += 1;
+        room
+    }
+
+    /// Leave the call this app is in, if any, whatever the server says to it.
+    fn hang_up(&mut self) -> Option<String> {
+        if let (Some((room, call)), Some(session)) = (&self.in_call, self.session.as_mut()) {
+            let _ = session.call(room, *call, |room, call| crewcraft_proto::request::Request::CallLeave { room, call });
+        }
+        self.out_of_call()
+    }
+
+    /// Between two polls, in a call: read its room, so that a key reaches the sound soon after someone comes or goes,
+    /// and try the media server again when it is time (task T451).
+    fn call_turn(&mut self) {
+        self.next_call_turn = Instant::now() + CALL_TURN.min(self.config.poll_interval);
+        if self.next_sound.is_some_and(|at| at <= Instant::now()) {
+            self.connect_sound();
+        }
+        if let Some((room, _)) = self.in_call.clone() {
+            self.sync_room(&room, false);
+        }
+    }
+
+    /// Start the call's sound if it does not run, and ask it for an offer to the media server (task T451).
+    fn connect_sound(&mut self) {
+        self.next_sound = None;
+        let (Some((room, call)), Some(session)) = (self.in_call.clone(), self.session.as_mut()) else { return };
+        if !session.call_media_offered() {
+            return self.emit(Event::CallSound(CallSoundState::only(SoundLink::NotOffered)));
+        }
+        let Some(devices) = self.devices.clone() else {
+            return self.emit(Event::CallSound(CallSoundState::only(SoundLink::NotHere)));
+        };
+        if self.sound.is_none() {
+            let (to_self, of) = (self.to_self.clone(), self.calls_entered);
+            let report = move |report| {
+                let _ = to_self.send(Input::Sound(of, report));
+            };
+            self.sound = CallSound::start(devices, self.muted, report).ok();
+            self.order_keys();
+        }
+        let Some(session) = self.session.as_mut() else { return };
+        match session.call_media(&room, call) {
+            Ok(Some((address, credential))) => {
+                self.credential = Some(credential);
+                match &self.sound {
+                    Some(sound) => sound.order(Order::Connect(address)),
+                    None => self.sound_lost(),
+                }
+            }
+            Ok(None) => self.sound_lost(),
+            Err(error) => self.sound_failed(error),
+        }
+    }
+
+    fn sound_report(&mut self, report: Report) {
+        match report {
+            Report::Offer(offer) => {
+                let (Some((room, call)), Some(credential), Some(session)) = (self.in_call.clone(), self.credential.take(), self.session.as_mut())
+                else {
+                    return self.sound_lost();
+                };
+                match session.call_offer(&room, call, credential, offer) {
+                    Ok(Some(answer)) => {
+                        if let Some(sound) = &self.sound {
+                            sound.order(Order::Answer(answer));
+                        }
+                    }
+                    Ok(None) => self.sound_lost(),
+                    Err(error) => self.sound_failed(error),
+                }
+            }
+            Report::Lost => self.sound_lost(),
+            Report::State(state) => {
+                if state.link == SoundLink::Connected {
+                    self.sound_wait = SOUND_RETRY;
+                }
+                self.emit(Event::CallSound(state));
+            }
+        }
+    }
+
+    /// The server did not help the sound along. A refusal says nothing about the call, which the heartbeat looks after.
+    fn sound_failed(&mut self, error: LabError) {
+        let problem = problem(error);
+        self.sound_lost();
+        if problem.ends_session() {
+            self.fail_connection(problem, true);
+        }
+    }
+
+    /// There is no session with the media server: try again, a little later every time.
+    fn sound_lost(&mut self) {
+        self.next_sound = Some(Instant::now() + self.sound_wait);
+        self.sound_wait = (self.sound_wait * 2).min(SOUND_RETRY_MAX);
+    }
+
+    /// Give the sound the keys as they are now.
+    fn order_keys(&self) {
+        if let (Some(sound), Some(crypto)) = (&self.sound, &self.crypto) {
+            let key = zeroize::Zeroizing::new(crypto.sender_key().to_vec());
+            sound.order(Order::Keys { kid: crypto.sending_kid(), key, others: crypto.received() });
+        }
     }
 
     fn call_leave(&mut self, room: String, call: u64) {
         if self.in_call.as_ref() == Some(&(room.clone(), call)) {
-            self.in_call = None;
-            self.crypto = None;
+            self.out_of_call();
         }
         // A refusal means the call already ended or this person had left it: either way they are out.
         let result =
@@ -2748,8 +2934,7 @@ impl Run {
             Ok(_) => {}
             Err(error) => match problem(error) {
                 Problem::Refused(code) => {
-                    self.in_call = None;
-                    self.crypto = None;
+                    self.out_of_call();
                     let reason = if code == 1 { "You are no longer in this room, so you left the call." } else { "The call ended." };
                     self.emit(Event::LeftCall { room, reason: Some(reason.to_owned()) });
                 }

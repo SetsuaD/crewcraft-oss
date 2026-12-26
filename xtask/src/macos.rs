@@ -63,6 +63,8 @@ pub fn info_plist(version: &Version) -> String {
         ("CFBundleShortVersionString", version.to_string()),
         ("CFBundleVersion", bundle_version(version)),
         ("LSMinimumSystemVersion", MINIMUM_SYSTEM.to_string()),
+        // Shown when the first call asks for the microphone; without it macOS ends the app instead.
+        ("NSMicrophoneUsageDescription", "CrewCraft sends your voice to the others in a call you are in.".to_string()),
     ];
     let mut text = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
