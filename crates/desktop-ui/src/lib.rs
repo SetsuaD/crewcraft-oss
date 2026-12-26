@@ -541,6 +541,8 @@ pub struct Window {
     after_load: Option<(Return, egui::Id)>,
     /// Whether this frame drew the conversation (T353).
     conversation_drawn: bool,
+    /// The room the enrollment or sign-in form had in the last frame; when it changes, the field in use stays in view.
+    form_view: egui::Vec2,
     /// The message being opened, `(room, cursor)`, until it and the message it replies to are shown. True once what is
     /// missing was asked for (T353).
     opening: Option<(String, u64, bool)>,
@@ -1184,25 +1186,33 @@ impl Window {
             return;
         }
         egui::CentralPanel::default_margins().show(ui, |ui| {
-            ui.add_space((ui.available_height() * 0.12).min(80.0));
-            ui.vertical_centered(|ui| {
-                // On a phone the form is as wide as the screen: a wider one would push its fields past both edges,
-                // where egui shows no text cursor and so never asks for the on-screen keyboard.
-                ui.set_max_width(ui.available_width().min(FORM_WIDTH));
-                egui::Frame::group(ui.style()).inner_margin(24.0).corner_radius(8.0).show(ui, |ui| {
-                    ui.set_width(ui.available_width().min(FORM_WIDTH - 48.0));
-                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                        ui.spacing_mut().item_spacing.y = 8.0;
-                        if let Some(notice) = &self.notice {
-                            live_label(ui, "crewcraft-notice-text", RichText::new(notice).color(ui.visuals().warn_fg_color));
-                        }
-                        match screen {
-                            Screen::Enroll => self.enroll_ui(ui),
-                            Screen::Authenticator => self.authenticator_ui(ui),
-                            Screen::SignIn | Screen::Chat => self.sign_in_ui(ui),
-                        }
+            // The form scrolls where it does not fit, such as above the on-screen keyboard of a phone held sideways.
+            // Not animated: `keep_focus_in_view` needs its scroll in the same frame.
+            let view = ui.available_size();
+            ScrollArea::vertical().auto_shrink(false).animated(false).show(ui, |ui| {
+                ui.add_space((view.y * 0.12).min(80.0));
+                ui.vertical_centered(|ui| {
+                    // On a phone the form is as wide as the screen: a wider one would push its fields past both edges,
+                    // where egui shows no text cursor and so never asks for the on-screen keyboard.
+                    ui.set_max_width(ui.available_width().min(FORM_WIDTH));
+                    egui::Frame::group(ui.style()).inner_margin(24.0).corner_radius(8.0).show(ui, |ui| {
+                        ui.set_width(ui.available_width().min(FORM_WIDTH - 48.0));
+                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                            ui.spacing_mut().item_spacing.y = 8.0;
+                            if let Some(notice) = &self.notice {
+                                live_label(ui, "crewcraft-notice-text", RichText::new(notice).color(ui.visuals().warn_fg_color));
+                            }
+                            match screen {
+                                Screen::Enroll => self.enroll_ui(ui),
+                                Screen::Authenticator => self.authenticator_ui(ui),
+                                Screen::SignIn | Screen::Chat => self.sign_in_ui(ui),
+                            }
+                        });
                     });
                 });
+                if std::mem::replace(&mut self.form_view, view) != view {
+                    keep_focus_in_view(ui);
+                }
             });
         });
     }
@@ -3323,6 +3333,17 @@ fn live_label(ui: &mut Ui, id: &str, text: RichText) {
 /// The heading of the joining, authenticator and sign-in screens: one polite live region they share, so moving to the
 /// next screen changes its text and a screen reader says the new screen. Focus is not moved into a field to say it: on
 /// a phone that would raise the on-screen keyboard unasked (T407).
+/// Scroll what has the focus into view, before this frame is shown. egui asks for a phone's on-screen keyboard only
+/// while the focused field is visible, so a field that the rising keyboard pushed out of view for one frame would send
+/// the keyboard away, come back into view, and call it up again, for ever.
+fn keep_focus_in_view(ui: &Ui) {
+    let focused = ui.memory(|memory| memory.focused()).and_then(|id| ui.ctx().read_response(id));
+    if let Some(focused) = focused.filter(|focused| !ui.clip_rect().contains_rect(focused.rect)) {
+        ui.scroll_to_rect(focused.rect, None);
+        ui.ctx().request_discard("the focused field moved out of view");
+    }
+}
+
 fn screen_heading(ui: &mut Ui, text: &str) {
     live_label(ui, "crewcraft-screen-heading", RichText::new(text).heading());
 }
