@@ -1272,10 +1272,7 @@ impl Window {
         // sign-in, and any second factor, happen on the organization's page in the browser.
         ui.separator();
         if self.waiting_for_browser {
-            ui.label("Finish signing in on the page that opened in your browser.");
-            if ui.button("Cancel").clicked() {
-                self.actions.push(Action::CancelSignIn);
-            }
+            self.browser_wait_ui(ui);
         } else {
             let ready = !self.busy && !self.link.trim().is_empty();
             if ui.add_enabled(ready, egui::Button::new("Enroll with your organization")).clicked() {
@@ -1308,6 +1305,16 @@ impl Window {
         }
     }
 
+    /// What to do while the organization's page is open in the browser. A phone may let CrewCraft go on only once the
+    /// person is back in it (T414a), so it says to come back.
+    fn browser_wait_ui(&mut self, ui: &mut Ui) {
+        ui.label("Finish signing in on the page that opened in your browser.");
+        ui.label("Then come back to CrewCraft.");
+        if ui.button("Cancel").clicked() {
+            self.actions.push(Action::CancelSignIn);
+        }
+    }
+
     fn sign_in_ui(&mut self, ui: &mut Ui) {
         screen_heading(ui, &format!("Sign in to {}", self.title()));
         if !self.server.is_empty() {
@@ -1329,10 +1336,7 @@ impl Window {
         // second factor are typed on that page, in the browser, never in CrewCraft.
         ui.separator();
         if self.waiting_for_browser {
-            ui.label("Finish signing in on the page that opened in your browser.");
-            if ui.button("Cancel").clicked() {
-                self.actions.push(Action::CancelSignIn);
-            }
+            self.browser_wait_ui(ui);
         } else {
             let ready = !self.busy && !self.email.trim().is_empty();
             if ui.add_enabled(ready, egui::Button::new("Sign in with your organization")).clicked() {

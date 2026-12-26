@@ -77,6 +77,19 @@ and a new layout.
   with `adb shell settings put global always_finish_activities 1` and a reboot, leave the app and open it again. It
   must take a tap each time.
 
+### Sign-in through an organization (T414a)
+
+- A page opens in the phone's browser with an `ACTION_VIEW` intent (`jvm::open_page`), from the app's own activity. The
+  call goes to the controller when it starts (`Controller::start_phone`), because the connection of a saved device
+  starts with it. `loopback::phone_browser` lets only https addresses through, as on the desktop.
+- The provider sends the browser back to a port the app listens on at 127.0.0.1, the same way as on the desktop
+  ([SECURITY-DESIGN.md](SECURITY-DESIGN.md) section 9). Android may freeze the app while another app is in front: on the
+  Android 14 emulator ten seconds after a second app was opened. The browser then waits on the last page, and the
+  sign-in goes through as soon as the person comes back to CrewCraft. The window says to come back. The five minutes
+  a sign-in may take go on meanwhile.
+- Seen on the Android 14 emulator with a real server and a made-up provider: enrollment, a sign-in with the app frozen
+  for more than two minutes, and the message on a phone without a browser.
+
 ### The device key in the Android Keystore (T403)
 
 - `crewcraft::hardware_key` is the platform-neutral half, shared with the iOS Secure Enclave (T422): a key store

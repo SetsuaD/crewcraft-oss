@@ -428,7 +428,8 @@ pub fn run(focus_first_field: bool) -> std::io::Result<()> {
         "CrewCraft",
         options,
         Box::new(move |creation| {
-            let app = crate::app::DesktopApp::with_hardware_keys(&creation.egui_ctx, join, crate::app::data_dir(), keys);
+            let phone = crate::app::Phone { keys, browser: std::sync::Arc::new(crate::loopback::open_browser) };
+            let app = crate::app::DesktopApp::with_phone(&creation.egui_ctx, join, crate::app::data_dir(), phone);
             let phone = PhoneApp::new(app, focus_first_field).with_links(crewcraft_ios_links::inbox(), crate::app::DesktopApp::open_link);
             #[cfg(feature = "selftest")]
             let phone = OpensLinkAfterTest { inner: phone, opened: false };
