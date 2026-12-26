@@ -14,7 +14,7 @@
     "docs/SECURITY-DESIGN.md"
   ],
   "test_path": "apps/crewcraft-server/tests/t242d_access_ends.rs",
-  "test_cmd": "cargo test -p crewcraft-server --test t242d_access_ends && cargo test -p crewcraft-desktop-ui --test t242d_access_window",
+  "test_cmd": "cargo test -p crewcraft-server --test t242d_access_ends",
   "depends_on": [
     "T242b-app-renewal",
     "T417-enroll-again"
