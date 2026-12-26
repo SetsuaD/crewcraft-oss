@@ -1,0 +1,21 @@
+{
+  "id": "T415-readable-bold",
+  "title": "Bold text can be read in every theme",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "apps/crewcraft/tests/t314_themes.rs",
+    "apps/crewcraft/tests/t415_readable_bold.rs",
+    "crates/desktop-ui/src/appearance.rs",
+    "tasks/T314-themes/test.rs"
+  ],
+  "test_path": "apps/crewcraft/tests/t415_readable_bold.rs",
+  "test_cmd": "cargo test -p crewcraft --test t415_readable_bold",
+  "depends_on": [
+    "T314-themes"
+  ],
+  "spec": "egui has no bold face: RichText::strong and Ui::strong draw text in the foreground colour of the pressed state (Visuals::strong_text_color is widgets.active's text colour). T314 set that colour to on-accent, which is meant for text on the accent fill, so every strong text was drawn in it on ordinary surfaces: white on #f4f6f7 in the light theme, #0b1f24 on #191d20 in the dark one, and white on white and black on black in the high contrast theme. That hid room names in headers and room lists, message authors, unread rooms and section titles. A pressed control was hard to read as well: its label is drawn in text (override_text_color) on accent-pressed. In appearance::style the pressed state now fills with accent-soft and draws in text, a pair the theme rules already hold to 4.5:1 (CONTRAST_RULES); its border stays the focus ring. The two lines of the T314 test that named the old tokens name the new ones. The tokens accent-pressed and on-accent stay in the theme format and are still checked. The new test holds bold text to 4.5:1 on every surface and bubble it can stand on, and a pressed control's label on its fill, for each built-in theme in light and dark.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md"
+  ]
+}
