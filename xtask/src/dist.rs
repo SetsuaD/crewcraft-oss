@@ -10,6 +10,7 @@ use std::process::Command;
 
 use crate::appimage;
 use crate::archive::{self, TreeFile};
+use crate::authenticode;
 use crate::deb::{self, DebInput};
 use crate::icon;
 use crate::linkage;
@@ -23,6 +24,7 @@ use crate::{Context, Error, Result};
 pub const USAGE: &str = "\
 usage: cargo xtask dist --out <dir> [--target linux-x86_64|windows-x86_64|macos-universal]...
                         [--appimage-runtime <file> | --no-appimage] [--receipt <file>] [--version <YEAR.MONTH.DAY>]
+                        [--signed-windows-client <file>]
 
 Builds crewcraft and crewcraft-server in release mode for each target and writes the release assets and
 SHA256SUMS.txt into <dir>. The version is the America/Chicago date of the checked-out commit, such as
@@ -30,7 +32,8 @@ SHA256SUMS.txt into <dir>. The version is the America/Chicago date of the checke
 macos-universal on a Mac (which is the only place macos-universal builds). The Linux AppImage needs the pinned
 AppImage runtime, given with --appimage-runtime or CREWCRAFT_APPIMAGE_RUNTIME; --no-appimage leaves it out.
 --receipt records a candidate build from a clean Git checkout, with a separate receipt path and an empty output
-directory. See docs/RELEASE.md.";
+directory. --signed-windows-client puts a signed copy of this commit's crewcraft.exe in the MSI, after checking that
+only the signature was added. See docs/RELEASE.md.";
 
 /// The parsed `dist` command line.
 #[derive(Debug, PartialEq, Eq)]
@@ -45,6 +48,8 @@ pub struct Options {
     pub appimage_runtime: Option<PathBuf>,
     /// False with `--no-appimage`.
     pub appimage: bool,
+    /// `--signed-windows-client`: this commit's `crewcraft.exe`, signed, for the MSI.
+    pub signed_windows_client: Option<PathBuf>,
 }
 
 /// Parses the arguments after `dist`.
@@ -55,6 +60,7 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
     let mut receipt = None;
     let mut appimage_runtime = None;
     let mut appimage = true;
+    let mut signed_windows_client = None;
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
         let mut value = || rest.next().ok_or_else(|| Error::new(format!("{flag} needs a value\n\n{USAGE}")));
@@ -72,6 +78,7 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
             "--receipt" => receipt = Some(PathBuf::from(value()?)),
             "--appimage-runtime" => appimage_runtime = Some(PathBuf::from(value()?)),
             "--no-appimage" => appimage = false,
+            "--signed-windows-client" => signed_windows_client = Some(PathBuf::from(value()?)),
             "--target" => {
                 let target = Target::parse(value()?)?;
                 if !targets.contains(&target) {
@@ -88,7 +95,10 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
     if !appimage && appimage_runtime.is_some() {
         return Err(Error::new(format!("--no-appimage and --appimage-runtime contradict each other\n\n{USAGE}")));
     }
-    Ok(Options { version, out, targets, receipt, appimage_runtime, appimage })
+    if signed_windows_client.is_some() && !targets.contains(&Target::WindowsX86_64) {
+        return Err(Error::new(format!("--signed-windows-client needs --target windows-x86_64\n\n{USAGE}")));
+    }
+    Ok(Options { version, out, targets, receipt, appimage_runtime, appimage, signed_windows_client })
 }
 
 /// The workspace root (the folder above `xtask/`).
@@ -413,7 +423,13 @@ fn build_target(
     if let Some(commit) = commit {
         ensure_build_head(root, commit)?;
     }
-    let client = read(&client_path)?;
+    let mut client = read(&client_path)?;
+    if let (Target::WindowsX86_64, Some(path)) = (target, &options.signed_windows_client) {
+        let signed = read(path)?;
+        authenticode::check_signed(&client, &signed)?;
+        println!("   {} is this build with a signature added", path.display());
+        client = signed;
+    }
     let server = read(&server_path)?;
     let svg = read(&root.join("assets/icon/crewcraft.svg"))?;
     let mut depends = Vec::new();
@@ -518,6 +534,10 @@ pub fn run(options: &Options) -> Result<()> {
     let epoch = source_date_epoch(&root)?;
     if options.targets.contains(&Target::MacosUniversal) {
         macos::require_macos()?;
+    }
+    if let Some(path) = &options.signed_windows_client {
+        // Before the build, so a wrong file is named at once; the comparison with the build comes after it.
+        authenticode::signature_start(&read(path)?)?;
     }
     let runtime = if options.appimage && linux { Some(appimage_runtime(options)?) } else { None };
     fs::create_dir_all(&options.out).context(|| format!("creating {}", options.out.display()))?;
