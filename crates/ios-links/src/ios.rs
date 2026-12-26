@@ -1,6 +1,6 @@
-//! The app's scene on iOS (tasks T423, T419): receives `crewcraft://` links, and puts the app's window on the screen.
-//! The crate's one `unsafe` module: declaring an Objective-C class, calling it by hand and turning the window's
-//! handle into a view are unsafe code to the compiler.
+//! The app's scene on iOS (tasks T423, T419): receives `crewcraft://` links, and puts the app's window on the screen;
+//! and shows a web page over the app (task T414b). The crate's one `unsafe` module: declaring an Objective-C class,
+//! calling a class the bindings do not have, and turning the window's handle into a view are unsafe code to the compiler.
 //!
 //! iOS shows an app through a scene, and refuses to start an app built with the iOS 27 SDK that has none. The app's
 //! `Info.plist` names `CrewCraftSceneDelegate` (`xtask/src/ios.rs`), and UIKit makes one when it connects the scene.
@@ -10,18 +10,24 @@
 //!
 //! A link reaches the delegate in the connection's options when it starts the app, and through
 //! `scene:openURLContexts:` when the app is running.
+//!
+//! The page is `SFSafariViewController`: the person's sign-in happens in Safari's own process, which this app cannot
+//! look into, and the app stays in front, so iOS keeps it running.
 
-#![expect(unsafe_code, reason = "declaring the scene delegate class (task T423) and reading the window's handle (task T419)")]
+#![expect(
+    unsafe_code,
+    reason = "the scene delegate class (task T423), the window's handle (task T419) and Safari's page, which has no Rust binding (task T414b)"
+)]
 
 use std::cell::RefCell;
 
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol};
-use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_foundation::NSSet;
+use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, extern_class, msg_send};
+use objc2_foundation::{NSSet, NSString, NSURL};
 use objc2_ui_kit::{
-    UIApplication, UIOpenURLContext, UIResponder, UIScene, UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIView, UIWindow,
-    UIWindowScene, UIWindowSceneDelegate,
+    UIApplication, UIModalPresentationStyle, UIOpenURLContext, UIResponder, UIScene, UISceneConnectionOptions, UISceneDelegate, UISceneSession,
+    UIView, UIViewController, UIWindow, UIWindowScene, UIWindowSceneDelegate,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -105,7 +111,7 @@ pub(crate) fn attach_window(window: &impl HasWindowHandle) -> bool {
 #[cfg(feature = "selftest")]
 pub(crate) fn open_from_app(link: &str) -> bool {
     let Some(main_thread) = MainThreadMarker::new() else { return false };
-    let Some(url) = objc2_foundation::NSURL::URLWithString(&objc2_foundation::NSString::from_str(link)) else { return false };
+    let Some(url) = NSURL::URLWithString(&NSString::from_str(link)) else { return false };
     let options = objc2_foundation::NSDictionary::new();
     // SAFETY: an empty options dictionary of the declared key and value types, and no completion handler.
     unsafe { UIApplication::sharedApplication(main_thread).openURL_options_completionHandler(&url, &options, None) };
@@ -119,4 +125,58 @@ pub(crate) fn install() -> Installed {
     // UIKit looks the class up by its name, so it must be registered before it does.
     let _ = SceneDelegate::class();
     Installed::Watching
+}
+
+#[link(name = "SafariServices", kind = "framework")]
+unsafe extern "C" {}
+
+extern_class!(
+    /// Safari's page inside an app (`SFSafariViewController`, iOS 9), as far as this module uses it.
+    // SAFETY: the class and its superclasses are the ones Apple's SafariServices declares; it is a view controller, so
+    // it belongs to the main thread.
+    #[unsafe(super(UIViewController, UIResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "SFSafariViewController"]
+    struct SafariPage;
+);
+
+/// `SFSafariViewControllerDismissButtonStyleCancel`: leaving the page ends what the app opened it for.
+const DISMISS_BUTTON_CANCEL: isize = 2;
+
+thread_local! {
+    /// The page shown last, on the main thread; no other thread ever has one.
+    static PAGE: RefCell<Option<Retained<SafariPage>>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn open_page(url: &str) -> bool {
+    let Some(main_thread) = MainThreadMarker::new() else { return false };
+    // `initWithURL:` raises an exception for any other scheme.
+    if !url.starts_with("https://") {
+        return false;
+    }
+    let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) else { return false };
+    let Some(window) = WINDOW.with_borrow(|window| window.as_ref().and_then(|window| window.rootViewController())) else { return false };
+    close_page();
+    // SAFETY: the declared initialiser, with a URL whose scheme it accepts.
+    let page: Retained<SafariPage> = unsafe { msg_send![SafariPage::alloc(main_thread), initWithURL: &*url] };
+    // SAFETY: a declared property (iOS 11), an NSInteger enumeration with this value.
+    let () = unsafe { msg_send![&page, setDismissButtonStyle: DISMISS_BUTTON_CANCEL] };
+    // Over the app, not in its place: iOS takes a covered window's view off the screen, and the app would draw no more
+    // frames, in which it looks whether the sign-in is over.
+    page.setModalPresentationStyle(UIModalPresentationStyle::OverFullScreen);
+    window.presentViewController_animated_completion(&page, true, None);
+    PAGE.set(Some(page));
+    page_is_open()
+}
+
+pub(crate) fn page_is_open() -> bool {
+    PAGE.with_borrow(|page| page.as_ref().is_some_and(|page| page.presentingViewController().is_some()))
+}
+
+pub(crate) fn close_page() {
+    if let Some(page) = PAGE.take()
+        && let Some(under) = page.presentingViewController()
+    {
+        under.dismissViewControllerAnimated_completion(true, None);
+    }
 }

@@ -863,6 +863,18 @@ impl DesktopApp {
         Self::with_controller(context, look, |wake| Controller::start(dir, join, wake, WorkerConfig::default()))
     }
 
+    /// Whether the app is waiting for the person on an organization's sign-in page in the browser.
+    pub fn waiting_for_browser(&self) -> bool {
+        self.window.waiting_for_browser()
+    }
+
+    /// Stop waiting for that page, as the window's Cancel button does.
+    pub fn cancel_browser(&mut self) {
+        for update in self.controller.act(Action::CancelSignIn) {
+            self.apply(update);
+        }
+    }
+
     /// The app on a phone, with its enrollment in `dir` and its device key in the phone's hardware key store (the
     /// Android Keystore, T403).
     pub fn with_phone(context: &eframe::egui::Context, join: Join, dir: Option<PathBuf>, phone: Phone) -> Self {
