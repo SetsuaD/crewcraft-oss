@@ -1,0 +1,23 @@
+{
+  "id": "T457-call-pictures",
+  "title": "Cameras and screen shares in a call's media session",
+  "crate": "crewcraft-call-media",
+  "files": [
+    "apps/crewcraft-media/src/lib.rs",
+    "crates/call-media/src/lib.rs",
+    "crates/call-media/src/video.rs",
+    "docs/CALLS.md"
+  ],
+  "test_path": "crates/call-media/tests/t457_call_pictures.rs",
+  "test_cmd": "cargo test -p crewcraft-call-media --test t457_call_pictures",
+  "depends_on": [
+    "T363c-video-forwarding",
+    "T449-call-media"
+  ],
+  "spec": "The app's side of cameras and screen shares in a call, in crewcraft-call-media, with no codec and no devices. CallMedia offers a camera and a screen share to send, CAMERA_SECTIONS cameras and one screen share to receive. show(now, picture, frame) sends an encoded VP8 frame, hide ends the picture, wants_keyframe says when only a keyframe is of use; watch(now) returns what there is to see of the others (Seen::Frame with the person, the picture and the decrypted frame, and Seen::Gone), and broken says that the decoder needs a keyframe. Each picture has its own SFrame key id under the sender key (the key's id plus 2^32 or 2^33), so counters are never shared with the voice and the key that opens a frame says whose it is and which picture. Only frames a decoder can use are handed on: a keyframe, or the one right after the last; after a gap a keyframe is asked for every half second. A repeated frame is never handed on. A picture ends with an empty frame or after five seconds of nothing. The media server gives receiving sections only to pictures something comes from, and takes them back after three seconds, so the one place for a screen share goes to whoever shares.",
+  "status": "done",
+  "context": [
+    "AGENTS.md",
+    "docs/CALLS.md"
+  ]
+}

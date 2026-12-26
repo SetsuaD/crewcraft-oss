@@ -167,7 +167,25 @@ section and each screen share to the screen section of everyone else in the call
 One screen share is shown at a time; a second one waits until the first ends. Video starts at a keyframe, and the server
 cannot see which frames are one, so it asks the sender for one when somebody connected is given a section and when they
 ask themselves (PLI or FIR), at most twice a second for each camera or share, so that nobody can make another person's
-camera send nothing else. No app sends video yet, and the server does not adapt it to a slow connection.
+camera send nothing else. The server does not adapt video to a slow connection.
+
+**Built (T457).** The app's side of it, in `crates/call-media`: a session offers a camera and a screen share to send, and
+takes eight cameras and one screen share. Encoded VP8 frames go in and come out; cameras, codecs and the pictures in the
+window come next.
+
+- **Keys.** Each picture is a stream of its own under the person's sender key. Its SFrame key id is the sender key's id
+  plus 2^32 for the camera and 2^33 for the screen share, and the voice keeps the plain id. SFrame derives a key and a
+  nonce from the key id, so no counter is ever used twice under one key, and a gap in a picture is no gap in the voice.
+  Whoever opens a frame knows from its key whose it is and which picture, so the server announces nothing and cannot
+  pass a screen share off as a camera.
+- **Gaps.** A frame builds on the one before. The counters show when one is missing, and then nothing is handed to the
+  decoder until a keyframe is here, which is asked for every half second. A frame that was already there is never shown
+  again.
+- **The end of a picture** is a frame with nothing in it. Without one it is over after five seconds, so whoever shows a
+  picture that does not change still sends a frame each second.
+- **Sections.** Every app offers both pictures and few people show them, so the media server now gives a section only to a
+  picture something comes from, and takes it back after three seconds of nothing. The one place for a screen share goes
+  to whoever shares, not to whoever joined first.
 
 **Guest offers and removal acknowledgements.** The chat relay keeps the guest proof until dispatch and verifies
 current admission before it issues a media credential. It checks the live link and call again before it returns
@@ -187,13 +205,12 @@ These need native code or young crates; each is decided when its task starts and
 - **Audio input and output.** `cpal` is the usual Rust audio library; on Linux it needs the ALSA development files at
   build time (`alsa-sys` through `pkg-config`), even with PipeWire or PulseAudio. Windows (WASAPI), macOS and iOS
   (CoreAudio) and Android (AAudio) are reached through system bindings. The Linux row is the decision.
-- **Video.** AV1 has a Rust encoder (`rav1e`, with near real-time speed settings) and a Rust decoder (`rav1d`, a port
-  of dav1d that keeps its hand-written assembly, so its build compiles assembly and needs a row). Hardware encoders
-  and decoders are reached through the operating system (Media Foundation, VideoToolbox, MediaCodec, VA-API) where
-  available. Camera capture and screen capture are platform APIs too. The proposal: AV1 everywhere for one codec path,
-  hardware first, `rav1e`/`rav1d` as the software path. Browser support for AV1 in WebRTC differs by browser and device
-  (Safari needs AV1 hardware), so guest meetings may need a second, browser-friendly codec (VP8); that is checked when
-  guest meetings start.
+- **Video (decided 2026-12-26: VP8 for every call).** The media server forwards one codec, every browser has VP8 in
+  WebRTC, and there is now a real-time encoder and a decoder for it in Rust alone (`vp8-encoder` and `vp8-decoder`, MIT
+  or Apache-2.0 with a BSD-3-Clause part). `kessel-video`, by the same authors, has both and reaches cameras and screens
+  through each operating system's own interfaces, with no C compiled. This replaces the first proposal, AV1 for native
+  calls with a second codec for browsers: its Rust decoder compiles assembly, and a call would have needed both.
+  `craft-video` in `storytold/craft-libs` has a VP8 decoder too, but its encoder writes keyframes only.
 
 ## Opus: the crate, chosen by the conformance vectors (T360e)
 

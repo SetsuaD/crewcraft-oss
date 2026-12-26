@@ -1,5 +1,5 @@
-//! The app's side of a call's sound (docs/CALLS.md, task T449): one WebRTC session with the media server, which carries
-//! this person's voice out and the others' in. Each 20 ms frame is coded with Opus (`crewcraft-audio`) and encrypted end
+//! The app's side of a call's sound and pictures (docs/CALLS.md, tasks T449 and T457): one WebRTC session with the media
+//! server, which carries this person's voice out and the others' in, and in [`video`] their cameras and screen shares. Each 20 ms frame is coded with Opus (`crewcraft-audio`) and encrypted end
 //! to end with SFrame (`crewcraft-sframe`) before WebRTC encrypts it again on its way to the server, so the server
 //! forwards what it cannot hear.
 //!
@@ -13,6 +13,7 @@
 
 mod clean;
 mod incoming;
+mod video;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -22,16 +23,20 @@ use crewcraft_audio::{EncoderSettings, FRAME_SAMPLES, SAMPLE_RATE, VoiceEncoder}
 use crewcraft_sframe::{CipherSuite, Key, Sender};
 use str0m::change::{SdpAnswer, SdpPendingOffer};
 use str0m::format::Codec;
-use str0m::media::{Direction, Frequency, MediaKind, MediaTime, Mid};
+use str0m::media::{Direction, Frequency, KeyframeRequestKind, MediaKind, MediaTime, Mid};
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 use zeroize::Zeroizing;
 
 pub use clean::Cleaner;
 use incoming::Incoming;
+pub use video::{Picture, Seen};
+use video::{Pictures, Watched};
 
 /// Other people one session can receive at the same time.
 pub const RECEIVE_SECTIONS: usize = 15;
+/// Cameras one session can receive at the same time. There is room for one screen share.
+pub const CAMERA_SECTIONS: usize = 8;
 /// SFrame's cipher suite for call media, the same in every client.
 pub const SUITE: CipherSuite = CipherSuite::Aes128GcmSha256;
 /// How long [`CallMedia::poll`] lets the caller wait at most.
@@ -93,11 +98,30 @@ struct Link {
     rtc: Rtc,
     /// The section this person's voice goes out on.
     voice: Mid,
+    camera: Mid,
+    screen: Mid,
     pending: Option<SdpPendingOffer>,
     alive: bool,
 }
 
-/// One person's sound in one call; see the module documentation.
+impl Link {
+    fn section(&self, picture: Picture) -> Mid {
+        match picture {
+            Picture::Camera => self.camera,
+            Picture::Screen => self.screen,
+        }
+    }
+
+    /// Send `frame` in section `mid`. One the session does not take is a lost frame.
+    fn write(&mut self, mid: Mid, codec: Codec, now: Instant, time: MediaTime, frame: Vec<u8>) {
+        let Some(pt) = self.rtc.codec_config().find(|params| params.spec().codec == codec).map(|params| params.pt()) else { return };
+        if let Some(writer) = self.rtc.writer(mid) {
+            let _ = writer.write(pt, now, time, frame);
+        }
+    }
+}
+
+/// One person's sound and pictures in one call; see the module documentation.
 pub struct CallMedia {
     crypto: Arc<crewcraft_media_crypto::CryptoProvider>,
     link: Option<Link>,
@@ -106,29 +130,50 @@ pub struct CallMedia {
     incoming: Incoming,
     /// 20 ms ticks since the call began, sent or not: the voice's media time.
     ticks: u64,
+    pictures: Pictures,
+    watched: Watched,
+    /// When the first picture was shown: their media time counts from there.
+    first_picture: Option<Instant>,
 }
 
 impl CallMedia {
     pub fn new() -> Result<Self, Error> {
         let encoder = VoiceEncoder::new(EncoderSettings::default())?;
-        Ok(Self { crypto: Arc::new(crewcraft_media_crypto::provider()), link: None, encoder, sender: None, incoming: Incoming::default(), ticks: 0 })
+        Ok(Self {
+            crypto: Arc::new(crewcraft_media_crypto::provider()),
+            link: None,
+            encoder,
+            sender: None,
+            incoming: Incoming::default(),
+            ticks: 0,
+            pictures: Pictures::default(),
+            watched: Watched::default(),
+            first_picture: None,
+        })
     }
 
     /// Start a session from this device's `address` (of the socket datagrams will be sent from), in place of the one there
     /// was: the offer (SDP) for the media server. [`Self::accept`] takes its answer.
     pub fn offer(&mut self, address: SocketAddr, now: Instant) -> Result<String, Error> {
         // Nothing waits here for a packet that is late: `incoming` puts frames in order and decides when one is lost.
-        let mut rtc =
-            Rtc::builder().set_crypto_provider(self.crypto.clone()).clear_codecs().enable_opus(true, false).set_reordering_size_audio(0).build(now);
+        let rtc = Rtc::builder().set_crypto_provider(self.crypto.clone()).clear_codecs().enable_opus(true, false).enable_vp8(true);
+        let mut rtc = rtc.set_reordering_size_audio(0).build(now);
         rtc.add_local_candidate(Candidate::host(address, "udp").map_err(|_| Error::Address)?);
         let mut change = rtc.sdp_api();
         let voice = change.add_media(MediaKind::Audio, Direction::SendOnly, None, None, None);
+        // What each video section is for follows from this order (docs/CALLS.md, T363c).
+        let camera = change.add_media(MediaKind::Video, Direction::SendOnly, None, None, None);
+        let screen = change.add_media(MediaKind::Video, Direction::SendOnly, None, None, None);
         for _ in 0..RECEIVE_SECTIONS {
             change.add_media(MediaKind::Audio, Direction::RecvOnly, None, None, None);
         }
+        for _ in 0..CAMERA_SECTIONS + 1 {
+            change.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
+        }
         let (offer, pending) = change.apply().ok_or(Error::Address)?;
         self.incoming.new_session();
-        self.link = Some(Link { address, rtc, voice, pending: Some(pending), alive: true });
+        self.pictures.want(None);
+        self.link = Some(Link { address, rtc, voice, camera, screen, pending: Some(pending), alive: true });
         Ok(offer.to_sdp_string())
     }
 
@@ -158,18 +203,20 @@ impl CallMedia {
             return if sender.key().kid() == kid && base[..] == *key { Ok(()) } else { Err(Error::Key) };
         }
         self.sender = Some((Sender::new(Key::new(SUITE, kid, key).map_err(|_| Error::Key)?), Zeroizing::new(key.to_vec())));
-        Ok(())
+        self.pictures.set_key(kid, key)
     }
 
     /// The sender key `person` sends under with key id `kid`.
     pub fn set_key(&mut self, person: &str, kid: u64, key: &[u8]) -> Result<(), Error> {
-        self.incoming.set_key(person, kid, key)
+        self.incoming.set_key(person, kid, key)?;
+        self.watched.set_key(person, kid, key)
     }
 
-    /// `person` is no longer in the call: what still arrives under their keys is not played. Under a key they had, set
-    /// again, they go on where they were.
+    /// `person` is no longer in the call: what still arrives under their keys is not played or shown. Under a key they
+    /// had, set again, they go on where they were.
     pub fn forget(&mut self, person: &str) {
         self.incoming.forget(person);
+        self.watched.forget(person);
     }
 
     /// A datagram that arrived from `source`. Returns whether it was the session's.
@@ -192,6 +239,11 @@ impl CallMedia {
         if link.rtc.handle_input(Input::Timeout(now)).is_err() {
             link.alive = false;
         }
+        for mid in self.watched.asks(now) {
+            if let Some(mut writer) = link.rtc.writer(mid) {
+                let _ = writer.request_keyframe(None, KeyframeRequestKind::Pli);
+            }
+        }
         for _ in 0..MAX_OUTPUTS {
             if !link.alive {
                 return later;
@@ -199,7 +251,14 @@ impl CallMedia {
             match link.rtc.poll_output() {
                 Ok(Output::Timeout(at)) => return at.clamp(now, later),
                 Ok(Output::Transmit(sent)) => out.push(Datagram { to: sent.destination, bytes: sent.contents.to_vec() }),
-                Ok(Output::Event(Event::MediaData(data))) => self.incoming.take(data.mid, &data.data),
+                Ok(Output::Event(Event::MediaData(data))) => {
+                    if !self.watched.take(now, data.mid, &data.data) {
+                        self.incoming.take(data.mid, &data.data);
+                    }
+                }
+                Ok(Output::Event(Event::KeyframeRequest(request))) => {
+                    self.pictures.want(Picture::ALL.into_iter().find(|picture| link.section(*picture) == request.mid));
+                }
                 Ok(Output::Event(Event::IceConnectionStateChange(IceConnectionState::Disconnected) | Event::Closed)) | Err(_) => link.alive = false,
                 Ok(Output::Event(_)) => {}
             }
@@ -216,13 +275,47 @@ impl CallMedia {
         let Some(link) = self.link.as_mut().filter(|link| link.alive && link.rtc.is_connected()) else { return Ok(()) };
         let packet = self.encoder.encode_f32(voice)?;
         let frame = sender.encrypt(&[], &packet).map_err(|_| Error::Key)?;
-        let Some(pt) = link.rtc.codec_config().find(|params| params.spec().codec == Codec::Opus).map(|params| params.pt()) else { return Ok(()) };
         let time = MediaTime::new(ticks.wrapping_mul(FRAME_SAMPLES as u64), Frequency::FORTY_EIGHT_KHZ);
-        if let Some(writer) = link.rtc.writer(link.voice) {
-            // A frame the session does not take is a lost frame: the next one is 20 ms away.
-            let _ = writer.write(pt, now, time, frame);
+        link.write(link.voice, Codec::Opus, now, time, frame);
+        Ok(())
+    }
+
+    /// Whether the next frame of this picture has to be a keyframe: nobody can use another.
+    pub fn wants_keyframe(&self, picture: Picture) -> bool {
+        self.pictures.wanted(picture)
+    }
+
+    /// Show the others the next VP8 frame of this picture. Whoever shows one sends at least a frame each second, or the
+    /// others take it to be over. Nothing is sent before the session is connected and a sender key is set.
+    pub fn show(&mut self, now: Instant, picture: Picture, frame: &[u8]) -> Result<(), Error> {
+        let Some(link) = self.link.as_mut().filter(|link| link.alive && link.rtc.is_connected()) else {
+            self.pictures.want(Some(picture));
+            return Ok(());
+        };
+        let Some(sealed) = self.pictures.seal(picture, frame)? else { return Ok(()) };
+        let since = now.saturating_duration_since(*self.first_picture.get_or_insert(now));
+        link.write(link.section(picture), Codec::Vp8, now, since.into(), sealed);
+        Ok(())
+    }
+
+    /// Show this picture no more.
+    pub fn hide(&mut self, now: Instant, picture: Picture) -> Result<(), Error> {
+        let Some(sealed) = self.pictures.end(picture)? else { return Ok(()) };
+        let since = now.saturating_duration_since(*self.first_picture.get_or_insert(now));
+        if let Some(link) = self.link.as_mut().filter(|link| link.alive && link.rtc.is_connected()) {
+            link.write(link.section(picture), Codec::Vp8, now, since.into(), sealed);
         }
         Ok(())
+    }
+
+    /// What there is to see of the others since the last call.
+    pub fn watch(&mut self, now: Instant) -> Vec<Seen> {
+        self.watched.seen(now)
+    }
+
+    /// The decoder could not use a frame of `person`'s picture: it goes on with the next keyframe, which is asked for.
+    pub fn broken(&mut self, person: &str, picture: Picture) {
+        self.watched.broken(person, picture);
     }
 
     /// The next 20 ms to play: everybody heard now, mixed. Call it every 20 ms.

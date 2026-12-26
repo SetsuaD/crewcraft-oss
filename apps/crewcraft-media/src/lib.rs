@@ -14,7 +14,8 @@
 //! audio sections it only receives. Of the video sections it sends, the first is its camera and the second its screen
 //! share; of those it only receives, the last is for a screen share and the others are for cameras ([`Role`]). The server
 //! gives each receiving section to one other participant of the call, the earliest joiner first, so forwarding a new
-//! participant never needs a new offer. Who is in which section is not announced yet; the SFrame key that opens a frame
+//! participant never needs a new offer. A camera or screen share has a section only while something comes from it
+//! ([`QUIET`]): everybody offers both, and few use them. Who is in which section is not announced yet; the SFrame key that opens a frame
 //! says who sent it.
 //!
 //! Keyframes: video starts at a keyframe, and the server cannot see which frames are one. So it asks the sender for one
@@ -53,6 +54,8 @@ pub const MAX_OFFER_BYTES: usize = 64 * 1024;
 const IDLE: Duration = Duration::from_millis(100);
 /// The least time between two keyframes asked of one camera or screen share.
 const KEYFRAME_GAP: Duration = Duration::from_millis(500);
+/// A camera or screen share nothing came from for so long is off, and gives its sections to others.
+const QUIET: Duration = Duration::from_secs(3);
 /// Rounds of drain-and-forward in one `poll`; anything left over goes out on the next.
 const MAX_ROUNDS: usize = 8;
 /// Outputs taken from one participant in one round; the rest wait for the next round.
@@ -116,6 +119,8 @@ enum Role {
 struct Source {
     mid: Mid,
     kind: MediaKind,
+    /// For video: when something last came from it, while it is not [`QUIET`].
+    last: Option<Instant>,
     /// When it was last asked for a keyframe.
     asked: Option<Instant>,
 }
@@ -149,18 +154,18 @@ impl Participant {
             return;
         }
         if added.direction.is_receiving() {
-            self.inputs.push(Source { mid: added.mid, kind: added.kind, asked: None });
+            self.inputs.push(Source { mid: added.mid, kind: added.kind, last: None, asked: None });
         } else if added.direction.is_sending() {
             self.slots.push(Slot { mid: added.mid, kind: added.kind, source: None, needs_keyframe: false });
         }
     }
 
-    /// The sections it sends and what each is for. A third video section is for nothing.
+    /// The sections something comes from and what each is for. A third video section is for nothing.
     fn sends(&self) -> impl Iterator<Item = (Mid, Role)> {
         let mut video = [Role::Camera, Role::Screen].into_iter();
         self.inputs.iter().filter_map(move |input| {
             let role = if input.kind == MediaKind::Audio { Role::Microphone } else { video.next()? };
-            Some((input.mid, role))
+            (input.kind == MediaKind::Audio || input.last.is_some()).then_some((input.mid, role))
         })
     }
 
@@ -179,6 +184,9 @@ impl Participant {
     /// wants to be woken, and whether its media sections changed.
     fn drain(&mut self, id: ParticipantId, now: Instant, out: &mut Vec<Datagram>, media: &mut Vec<(ParticipantId, MediaData)>) -> (Instant, bool) {
         let mut changed = false;
+        for input in &mut self.inputs {
+            changed |= input.last.take_if(|last| now >= *last + QUIET).is_some();
+        }
         for _ in 0..MAX_OUTPUTS {
             if !self.alive {
                 return (now, changed);
@@ -190,7 +198,12 @@ impl Participant {
                     self.add_media(&added);
                     changed = true;
                 }
-                Ok(Output::Event(Event::MediaData(data))) => media.push((id, data)),
+                Ok(Output::Event(Event::MediaData(data))) => {
+                    if let Some(input) = self.inputs.iter_mut().find(|input| input.mid == data.mid && input.kind == MediaKind::Video) {
+                        changed |= input.last.replace(now).is_none();
+                    }
+                    media.push((id, data));
+                }
                 Ok(Output::Event(Event::KeyframeRequest(request))) => {
                     self.slots.iter_mut().filter(|slot| slot.mid == request.mid).for_each(|slot| slot.needs_keyframe = true);
                 }
