@@ -5,15 +5,18 @@
 //! container), [`appimage`] (AppImage), [`macos`] (the app bundle, icon and disk image), [`ios`] (the iOS app bundle, `cargo xtask ios`), [`windows_msi`] (Windows Installer database), [`icon`] (PNG sizes and the `.ico`), [`linkage`]
 //! (what a built binary links), [`sums`] (`SHA256SUMS.txt`), [`names`] (asset names) and [`version`].
 //! [`dist`] runs cargo and puts the pieces together. `cargo xtask apk` builds the Android app: [`android`] (the
-//! manifest, icons and build) and [`apk`] (the APK zip and its v2 signature).
+//! manifest, icons and build) and [`apk`] (the APK zip and its v2 signature). `cargo xtask aab`
+//! writes the same app as a bundle for Google Play: [`aab`].
 
 use std::fmt;
 use std::io;
 
+pub mod aab;
 pub mod android;
 pub mod apk;
 pub mod appimage;
 pub mod archive;
+pub mod authenticode;
 pub mod deb;
 pub mod dist;
 pub mod icon;

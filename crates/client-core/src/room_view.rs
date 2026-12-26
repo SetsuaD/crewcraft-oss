@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crewcraft_proto::current::{CurrentPage, CurrentRecord, MAX_CURRENT_BYTES, MAX_CURRENT_MESSAGES, MAX_CURRENT_PAGE_RECORDS, MAX_CURRENT_RECORDS};
 use crewcraft_proto::message::CodecError;
+use crewcraft_proto::quote::Quote;
 
 use crate::outbox::{Outbox, State};
 use crate::timeline::{Apply, Change, Line, Timeline};
@@ -201,6 +202,34 @@ impl Unloaded {
     }
 }
 
+/// What a quote reply shows above its own words (task T342a).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuoteLine {
+    /// The quoted message's cursor.
+    pub of: u64,
+    /// Who wrote it; empty once it is gone.
+    pub author: String,
+    pub says: Quoted,
+}
+
+/// What a quoted message says now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Quoted {
+    /// The beginning of its plain text, as the server sent it.
+    Text(String),
+    /// It was edited since: its new HTML, as in an edited `Line`.
+    Edited(String),
+    /// It was deleted.
+    Gone,
+}
+
+impl From<Quote> for QuoteLine {
+    fn from(quote: Quote) -> Self {
+        let (author, says) = quote.said.map_or((String::new(), Quoted::Gone), |said| (said.author, Quoted::Text(said.text)));
+        Self { of: quote.of, author, says }
+    }
+}
+
 /// A bounded current-state stream staged away from the visible room until its last page validates (T345).
 pub struct CurrentWindow {
     room: String,
@@ -214,6 +243,7 @@ pub struct CurrentWindow {
     lines: Vec<Line>,
     attachments: BTreeMap<u64, Vec<crewcraft_proto::push::AttachedFile>>,
     parents: BTreeMap<u64, u64>,
+    quotes: BTreeMap<u64, QuoteLine>,
     reactions: BTreeMap<u64, BTreeMap<u8, BTreeSet<String>>>,
     sent: BTreeMap<u64, u64>,
 }
@@ -232,6 +262,7 @@ impl CurrentWindow {
             lines: Vec::new(),
             attachments: BTreeMap::new(),
             parents: BTreeMap::new(),
+            quotes: BTreeMap::new(),
             reactions: BTreeMap::new(),
             sent: BTreeMap::new(),
         }
@@ -290,6 +321,12 @@ impl CurrentWindow {
                     }
                     self.reactions.entry(cursor).or_default().entry(reaction).or_default().insert(author);
                 }
+                CurrentRecord::Quote { cursor, quote } => {
+                    if self.lines.last().is_none_or(|line| line.cursor != cursor) {
+                        return Err(CodecError::FieldLength);
+                    }
+                    self.quotes.insert(cursor, quote.into());
+                }
             }
         }
         self.bytes = bytes;
@@ -329,6 +366,8 @@ pub struct RoomView {
     attachments: BTreeMap<u64, Vec<crewcraft_proto::push::AttachedFile>>,
     /// Each reply's parent, by the reply's cursor (task T340a).
     parents: BTreeMap<u64, u64>,
+    /// What each quote reply quotes, by the reply's cursor (task T342a).
+    quotes: BTreeMap<u64, QuoteLine>,
     /// Who reacted to each message, by its cursor, then by reaction code (task T341a).
     reactions: BTreeMap<u64, BTreeMap<u8, BTreeSet<String>>>,
     /// An archive room: read-only, imported (task T350d1).
@@ -341,6 +380,8 @@ pub struct RoomView {
     call_lines: BTreeMap<u64, CallLineRow>,
     /// The lines that link back to the archives this room continues, by cursor (task T352).
     continued: BTreeMap<u64, ContinuedLine>,
+    /// The lines for changes to who is in the room, by cursor (task T319a).
+    room_lines: BTreeMap<u64, String>,
     /// The open call's participants' call keys, for the call they belong to (task T360d2).
     call_keys: Option<(u64, BTreeMap<String, [u8; 32]>)>,
     /// Sender keys sealed to me, by call, then (sender, kid) (task T360d2).
@@ -379,12 +420,14 @@ impl RoomView {
             needs_resync: false,
             attachments: BTreeMap::new(),
             parents: BTreeMap::new(),
+            quotes: BTreeMap::new(),
             reactions: BTreeMap::new(),
             archived: false,
             sent: BTreeMap::new(),
             call: None,
             call_lines: BTreeMap::new(),
             continued: BTreeMap::new(),
+            room_lines: BTreeMap::new(),
             call_keys: None,
             sealed: BTreeMap::new(),
             pinned: None,
@@ -466,6 +509,16 @@ impl RoomView {
         &self.parents
     }
 
+    /// Keep what the message at `cursor` quotes (task T342a).
+    pub fn quote(&mut self, cursor: u64, quote: Quote) {
+        self.quotes.insert(cursor, quote.into());
+    }
+
+    /// What each quote reply quotes, by the reply's cursor (task T342a).
+    pub fn quotes(&self) -> &BTreeMap<u64, QuoteLine> {
+        &self.quotes
+    }
+
     /// Keep that `author` added (`on`) or took back `reaction` on the message at `target` (task T341a).
     pub fn react(&mut self, target: u64, author: &str, reaction: u8, on: bool) {
         let people = self.reactions.entry(target).or_default();
@@ -539,6 +592,16 @@ impl RoomView {
     /// The lines that link back to the archives this room continues, by cursor (task T352).
     pub fn continued_lines(&self) -> &BTreeMap<u64, ContinuedLine> {
         &self.continued
+    }
+
+    /// Keep the line at `cursor` for a change to who is in the room (task T319a).
+    pub fn room_line(&mut self, cursor: u64, text: String) {
+        self.room_lines.insert(cursor, text);
+    }
+
+    /// The lines for changes to who is in the room, by cursor (task T319a).
+    pub fn room_lines(&self) -> &BTreeMap<u64, String> {
+        &self.room_lines
     }
 
     /// Keep the participants' call keys for `call` (task T360d2): the latest list replaces the last.
@@ -693,7 +756,26 @@ impl RoomView {
             Change::Deleted { target } => Some(*target),
             _ => None,
         };
+        // A quote says what its message says now (task T342a), also when that message is not held here.
+        let quoted = match &change {
+            Change::Edited { target, html } => Some((*target, Quoted::Edited(html.clone()))),
+            Change::Deleted { target } => Some((*target, Quoted::Gone)),
+            _ => None,
+        };
         let result = self.timeline.apply(cursor, change);
+        if result == Apply::Applied {
+            if let Some(target) = deleted {
+                self.quotes.remove(&target);
+            }
+            if let Some((target, now)) = quoted {
+                for line in self.quotes.values_mut().filter(|line| line.of == target) {
+                    if now == Quoted::Gone {
+                        line.author.clear();
+                    }
+                    line.says = now.clone();
+                }
+            }
+        }
         if result == Apply::Applied && deleted.is_some_and(|target| self.pinned() == Some(target)) {
             self.pinned = None;
         }
@@ -749,12 +831,14 @@ impl RoomView {
         self.unloaded.extend(oldest.filter(|_| older).map(|before| Unloaded { after: 0, before }));
         self.attachments = window.attachments;
         self.parents = window.parents;
+        self.quotes = window.quotes;
         self.reactions = window.reactions;
         self.sent = window.sent;
         self.archived = archived;
         self.call = None;
         self.call_lines.clear();
         self.continued.clear();
+        self.room_lines.clear();
         self.call_keys = None;
         self.sealed.clear();
         self.recovery_epoch = self.recovery_epoch.saturating_add(1);
@@ -803,6 +887,7 @@ impl RoomView {
         self.timeline.add(window.lines);
         self.attachments.extend(window.attachments);
         self.parents.extend(window.parents);
+        self.quotes.extend(window.quotes);
         self.reactions.extend(window.reactions);
         self.sent.extend(window.sent);
         Ok(added)

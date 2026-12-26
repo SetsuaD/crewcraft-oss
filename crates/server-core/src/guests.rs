@@ -559,6 +559,22 @@ impl DurableServer {
         self.guests.lobby(meeting)
     }
 
+    /// Close the open guest links of the meetings `owner` made in `room`, as `actor`: `owner`, or an Admin or Owner of
+    /// the room (task T319a). Someone who is no longer in a room keeps no link into its calls.
+    pub(crate) fn close_guest_links_of(&mut self, room: &str, owner: &str, actor: &str, now_ms: u64) -> Result<(), DurableError> {
+        let theirs = |id: &u64| self.meetings.meetings.get(id).is_some_and(|meeting| meeting.room == room && meeting.owner == owner);
+        let open: Vec<(u64, u64)> = (self.guests.links.iter())
+            .filter(|(id, link)| !link.closed && theirs(id) && staff(&self.server, &self.meetings, actor, **id, true).is_ok())
+            .map(|(id, link)| (*id, link.revision))
+            .collect();
+        for (meeting, revision) in open {
+            let dropping = self.admitted_guests(meeting);
+            self.record_guest(&GuestOp::Close { meeting, actor: actor.to_owned(), revision, now_ms, cancel: false })?;
+            self.drop_guest_ids(meeting, &dropping);
+        }
+        Ok(())
+    }
+
     pub fn guest_lobby(&mut self, user: &str, meeting: u64, now_ms: u64) -> Result<GuestLobby, GuestError> {
         self.check_alive().map_err(GuestError::Durable)?;
         self.sweep_guest_links(now_ms).map_err(GuestError::Durable)?;

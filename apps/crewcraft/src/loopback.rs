@@ -161,7 +161,7 @@ fn handle(mut stream: TcpStream, expected_state: &str, deadline: Instant) -> Opt
 
 fn answer(stream: &mut TcpStream, status: &str, text: &str) {
     let body = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>CrewCraft</title></head>\
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>CrewCraft</title></head>\
          <body style=\"font-family:system-ui,sans-serif;margin:3em\"><p>{text}</p></body></html>"
     );
     let head = format!(
@@ -215,12 +215,23 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// Open the system browser at `url` (an https sign-in page), on the desktop systems. Phones open it through their own
-/// platform calls instead. The URL is passed as one argument, never through a shell.
-pub fn open_browser(url: &str) -> io::Result<()> {
+/// Only an https address without spaces is ever opened, whatever a server sends.
+fn check_page(url: &str) -> io::Result<()> {
     if !url.starts_with("https://") || url.bytes().any(|b| !b.is_ascii_graphic()) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "only an https URL without spaces is opened"));
     }
+    Ok(())
+}
+
+/// As `open_browser`, with the phone's own call `open` in place of the computer's programs (task T414a).
+pub fn phone_browser(open: impl Fn(&str) -> io::Result<()> + Send + Sync + 'static) -> crate::worker::Browser {
+    std::sync::Arc::new(move |url| check_page(url).and_then(|()| open(url)))
+}
+
+/// Open the system browser at `url` (an https sign-in page), on the desktop systems. Phones open it through their own
+/// platform calls instead. The URL is passed as one argument, never through a shell.
+pub fn open_browser(url: &str) -> io::Result<()> {
+    check_page(url)?;
     let mut command = if cfg!(windows) {
         let mut c = std::process::Command::new("rundll32.exe");
         c.arg("url.dll,FileProtocolHandler").arg(url);

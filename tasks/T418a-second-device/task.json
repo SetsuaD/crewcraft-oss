@@ -1,0 +1,25 @@
+{
+  "id": "T418a-second-device",
+  "title": "Someone who is enrolled adds another device through the provider",
+  "crate": "crewcraft-bootstrap",
+  "files": [
+    "apps/crewcraft-server/tests/t418a_second_device.rs",
+    "crates/bootstrap/src/lib.rs",
+    "crates/bootstrap/src/store.rs",
+    "crates/server-core/src/account_store.rs",
+    "docs/SECURITY-DESIGN.md",
+    "docs/SPEC.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t418a_second_device.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t418a_second_device",
+  "depends_on": [
+    "T611i-bootstrap",
+    "T611i-store"
+  ],
+  "spec": "docs/SPEC.md section 2 says that adding a second device is the same flow with a new code, but the server refused every enrollment for someone who exists (has_person in redeem and redeem_external), so a person could have one device ever: no phone beside a desktop, and no way back after a device was revoked or its certificate ran out. The account store already knew another device (Activation.first_device None, T611i-store). Now an enrollment through the identity provider works for someone who is enrolled. RedeemExternal no longer refuses them; after the provider's answer and the check that its email is the invitation's, the bootstrap crate asks whether the person exists and commits ActivationRecord::another_device, for which StoreServices passes no first_device: the record adds the device and changes neither the password, the authenticator secret nor the binding. The store accepts it only when the person is bound to exactly the provider identity that signed in (ExternalMismatch otherwise, which writes nothing and leaves the invitation live). No authenticator code comes with such an enrollment, so AccountStore::activate_external records a counter newer than the person's last one. The wire format and the app do not change. A server with its own passwords still refuses (T418b).",
+  "status": "done",
+  "context": [
+    "docs/SPEC.md",
+    "docs/SECURITY-DESIGN.md"
+  ]
+}

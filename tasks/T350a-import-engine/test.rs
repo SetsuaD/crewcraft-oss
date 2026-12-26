@@ -32,10 +32,7 @@ fn message(room: &str, key: &str, author: &str, minute: u64, text: &str) -> Bund
         author: author.into(),
         sent_ms: T0 + minute * 60_000,
         text: text.into(),
-        reply_to: None,
-        edited_ms: None,
-        deleted: false,
-        files: Vec::new(),
+        ..BundleMessage::default()
     }
 }
 

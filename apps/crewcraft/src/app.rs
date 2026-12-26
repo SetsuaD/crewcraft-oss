@@ -21,22 +21,23 @@ use std::thread;
 use std::time::Duration;
 
 use crewcraft_desktop_ui::appearance::Appearance;
-use crewcraft_desktop_ui::{Action, Update, Window};
+use crewcraft_desktop_ui::{AccessEnds, Action, Update, Window};
 use crewcraft_enroll::{EnrollmentCode, InvitationLink};
 use zeroize::Zeroizing;
 
 use crate::bootstrap_transport::MAX_CONFIRMATION_WINDOW;
 use crate::device::{DeviceError, StoredDevice};
 use crate::device_store::{DeviceStore, StoreError};
-use crate::enroll_client::{BrowserProblem, ERR_EXTERNAL_REFUSED};
+use crate::enroll_client::{BrowserProblem, ERR_EXTERNAL_REFUSED, ERR_NOT_CONFIRMED, ERR_RATE_LIMITED};
 use crate::enrollment::{Enrollment, EnrollmentEvent, KeySource};
 use crate::hardware_key::{HardwareKeys, new_alias};
 use crate::key_vault::{OpenVault, SystemVault};
 use crate::lab_client::LabError;
+use crate::renewal::{SavedCertificate, access_ends};
 use crate::server_endpoint::ServerEndpoint;
 use crate::signed_in::{Credentials, valid_email};
 use crate::ticket_file::TicketFile;
-use crate::worker::{Browser, Event, Worker, WorkerConfig};
+use crate::worker::{Browser, Event, Installed, Problem, Worker, WorkerConfig, wall_ms};
 
 /// The one saved server profile of the first beta. Several servers come later.
 pub const PROFILE: &str = "default";
@@ -210,6 +211,9 @@ pub fn device_name() -> String {
     format!("CrewCraft desktop on {os}")
 }
 
+/// The release version `cargo xtask` stamps into this build.
+const OWN_VERSION: Option<&str> = option_env!("CREWCRAFT_VERSION");
+
 /// The app without its window: it takes the window's actions and gives back window updates.
 pub struct Controller {
     store: Option<DeviceStore>,
@@ -224,10 +228,25 @@ pub struct Controller {
     worker: Option<(Worker, Receiver<Event>)>,
     /// What the window shows for each direct message instead of its name (task T318).
     labels: BTreeMap<String, String>,
+    /// The name people gave each room, by its short name (task T319c).
+    names: BTreeMap<String, String>,
     /// The hardware key store new device keys are made in; `None` on the desktop (software keys, sealed records).
     hardware: Option<Arc<dyn HardwareKeys>>,
     /// Opens an organization's sign-in page (tasks T611h, T611i): the system browser, or a test's or a phone's own.
     browser: Browser,
+    /// The version this app was released as (T413b); `None` for a build from source, which never asks for a newer one.
+    version: Option<String>,
+    /// The worker's last `CertificateEnds`, and what the window was last told of it (task T242d).
+    certificate: Option<(i64, bool)>,
+    access_sent: Option<AccessEnds>,
+}
+
+/// What a phone gives the app.
+pub struct Phone {
+    /// Where its device keys are made and stay.
+    pub keys: Arc<dyn HardwareKeys>,
+    /// Opens a page in the phone's browser (`loopback::phone_browser`).
+    pub browser: Browser,
 }
 
 impl Controller {
@@ -241,7 +260,20 @@ impl Controller {
     /// data folder or the person has opted out of the key store (`PLAIN_RECORD_SETTING`). When it cannot be opened, or
     /// does not answer, the app says so and still starts; it never falls back to a plain file on its own.
     pub fn start_with_vault(dir: Option<PathBuf>, open_vault: OpenVault<'_>, join: Join, wake: Wake, config: WorkerConfig) -> (Self, Vec<Update>) {
-        Self::start_with_store(dir, |dir| open_store(dir, open_vault), None, join, wake, config)
+        Self::start_as(OWN_VERSION, dir, open_vault, join, wake, config)
+    }
+
+    /// `start_with_vault` for an app released as `version` (T413b; tests pass their own), or for one that was not
+    /// released, which never asks its server for a newer one.
+    pub fn start_as(
+        version: Option<&str>,
+        dir: Option<PathBuf>,
+        open_vault: OpenVault<'_>,
+        join: Join,
+        wake: Wake,
+        config: WorkerConfig,
+    ) -> (Self, Vec<Update>) {
+        Self::start_with_store(version, dir, |dir| open_store(dir, open_vault), None, join, wake, config)
     }
 
     /// Start a phone app whose device keys live in the hardware key store `keys` (the Android Keystore; tests pass
@@ -253,14 +285,29 @@ impl Controller {
         wake: Wake,
         config: WorkerConfig,
     ) -> (Self, Vec<Update>) {
-        let store_keys = keys.clone();
-        Self::start_with_store(dir, move |dir| DeviceStore::open_hardware(dir, store_keys).map_err(store_problem), Some(keys), join, wake, config)
+        Self::start_phone(dir, Phone { keys, browser: Arc::new(crate::loopback::open_browser) }, join, wake, config)
+    }
+
+    /// `start_with_hardware_keys` on a phone, whose pages open with its own call (task T414a). The call is needed from
+    /// the start: a saved device's connection begins here.
+    pub fn start_phone(dir: Option<PathBuf>, phone: Phone, join: Join, wake: Wake, config: WorkerConfig) -> (Self, Vec<Update>) {
+        let store_keys = phone.keys.clone();
+        Self::start_with_store(
+            OWN_VERSION,
+            dir,
+            move |dir| DeviceStore::open_hardware(dir, store_keys).map_err(store_problem),
+            Some(phone),
+            join,
+            wake,
+            config,
+        )
     }
 
     fn start_with_store(
+        version: Option<&str>,
         dir: Option<PathBuf>,
         open: impl FnOnce(&Path) -> Result<DeviceStore, String>,
-        hardware: Option<Arc<dyn HardwareKeys>>,
+        phone: Option<Phone>,
         join: Join,
         wake: Wake,
         config: WorkerConfig,
@@ -278,7 +325,10 @@ impl Controller {
             }
         };
         let remembered = store.as_ref().and(dir.as_deref()).and_then(read_last_email);
-        let browser: Browser = Arc::new(crate::loopback::open_browser);
+        let (hardware, browser) = match phone {
+            Some(phone) => (Some(phone.keys), phone.browser),
+            None => (None, Arc::new(crate::loopback::open_browser) as Browser),
+        };
         let mut controller = Self {
             store,
             dir,
@@ -289,8 +339,12 @@ impl Controller {
             enrollment: None,
             worker: None,
             labels: BTreeMap::new(),
+            names: BTreeMap::new(),
             hardware,
             browser,
+            version: version.filter(|version| !version.is_empty()).map(str::to_owned),
+            certificate: None,
+            access_sent: None,
         };
         let saved = controller.store.as_ref().map(|store| store.load(PROFILE));
         match saved {
@@ -316,7 +370,7 @@ impl Controller {
         (controller, updates)
     }
 
-    /// Open organization sign-in pages with `browser` from now on (tests; a phone's own browser call). Applies to
+    /// Open organization sign-in pages with `browser` from now on (tests). Applies to
     /// enrollments started after this call, and to the connection of a device enrolled after it.
     pub fn set_browser(&mut self, browser: Browser) {
         self.browser = browser;
@@ -403,6 +457,10 @@ impl Controller {
                 }
                 Vec::new()
             }
+            Action::GetApp { link } => match (self.browser)(&link) {
+                Ok(()) => Vec::new(),
+                Err(_) => vec![Update::Failed(format!("The page could not be opened. Get the new version of CrewCraft at {link}"))],
+            },
             Action::Room(command) => match &self.worker {
                 Some((worker, _)) if worker.send(command) => Vec::new(),
                 _ => vec![Update::SignedOut],
@@ -442,6 +500,7 @@ impl Controller {
         if let Some((_, events)) = &self.enrollment {
             loop {
                 match events.try_recv() {
+                    Ok(EnrollmentEvent::ExistingAccount) => updates.push(Update::ExistingAccount),
                     Ok(EnrollmentEvent::AuthenticatorSetup(setup)) => {
                         updates.push(Update::AuthenticatorSetup { otpauth_uri: setup.otpauth_uri().to_owned() });
                     }
@@ -478,7 +537,10 @@ impl Controller {
             }
             updates.extend(self.use_device(&device));
         }
-        if let Some((_, events)) = &self.worker {
+        // While a device that is enrolled already enrolls again, what its present connection reports waits: a session
+        // that resumes or ends must not take the person off the enrollment (T417). A new enrollment replaces it.
+        let enrolling = self.joining.is_some() || self.enrollment.is_some();
+        if let Some((_, events)) = self.worker.as_ref().filter(|_| !enrolling) {
             loop {
                 match events.try_recv() {
                     Ok(event) => {
@@ -488,10 +550,23 @@ impl Controller {
                         if let Event::Directs { labels, .. } = &event {
                             self.labels.clone_from(labels);
                         }
+                        if let Event::RoomDetails { details, .. } = &event {
+                            self.names = details.iter().map(|(room, (name, _))| (room.clone(), name.clone())).collect();
+                        }
+                        if let Event::CertificateEnds { runs_out, renewable } = event {
+                            self.certificate = Some((runs_out, renewable));
+                            continue;
+                        }
+                        // The window is told which version is running, which the worker's event does not say.
+                        if let Event::AppVersion(offer) = event {
+                            updates.push(Update::AppVersion(newer_app(self.version.as_deref(), offer)));
+                            continue;
+                        }
                         // The one sentence made here that names a room.
                         updates.extend(worker_update(match event {
-                            Event::PostFailed { room, text, problem } => {
-                                Event::PostFailed { room: self.labels.get(&room).cloned().unwrap_or(room), text, problem }
+                            Event::PostFailed { room, text, problem } if problem != Problem::NotInRoom => {
+                                let label = self.labels.get(&room).or_else(|| self.names.get(&room)).cloned();
+                                Event::PostFailed { room: label.unwrap_or(room), text, problem }
                             }
                             event => event,
                         }));
@@ -506,12 +581,21 @@ impl Controller {
                 }
             }
         }
+        // Looked at each time, so the days count down in an app that is left open (T242d).
+        let now_secs = i64::try_from(wall_ms() / 1000).unwrap_or(i64::MAX);
+        let access = self.certificate.and_then(|(runs_out, renewable)| access_ends(runs_out, renewable, now_secs));
+        if self.access_sent != access {
+            self.access_sent = access;
+            updates.push(Update::Access(access));
+        }
         updates
     }
 
     /// Start the worker for an enrolled device and show its sign-in screen.
     fn use_device(&mut self, device: &StoredDevice) -> Vec<Update> {
         let server = device.endpoint().address().to_owned();
+        // The connection of this device says when its certificate runs out.
+        self.certificate = None;
         let identity = match device.identity() {
             Ok(identity) => identity,
             Err(error) => return vec![Update::NeedsEnrollment, Update::Failed(enrollment_problem(error))],
@@ -520,14 +604,16 @@ impl Controller {
         // The resume ticket (T240) is kept next to the saved device, so a restart can reopen the session without a
         // code; with nowhere to keep the device, it is kept in memory only.
         let started = match (&self.store, self.dir.as_deref()) {
-            (Some(_), Some(dir)) => Worker::start_with_browser(
-                device.endpoint().clone(),
-                identity,
-                self.config,
-                Box::new(TicketFile::new(dir)),
-                self.browser.clone(),
-                move || wake(),
-            ),
+            // With a saved device, its certificate is also renewed before it runs out (T242b).
+            (Some(store), Some(dir)) => {
+                let installed = Installed {
+                    keeper: Box::new(TicketFile::new(dir)),
+                    certificates: Box::new(SavedCertificate::new(store.clone(), PROFILE)),
+                    browser: self.browser.clone(),
+                    app: self.version.clone().map(|version| (std::env::consts::OS.to_owned(), version)),
+                };
+                Worker::start_installed(device.endpoint().clone(), identity, self.config, installed, move || wake())
+            }
             _ => Worker::start(device.endpoint().clone(), identity, self.config, move || wake()),
         };
         match started {
@@ -538,6 +624,12 @@ impl Controller {
             Err(_) => vec![Update::Enrolled { server }, Update::Failed("CrewCraft could not start its connection.".to_owned())],
         }
     }
+}
+
+/// What the window is told about a newer version than `current`.
+fn newer_app(current: Option<&str>, offer: Option<crewcraft_proto::app_update::Offer>) -> Option<crewcraft_desktop_ui::NewerApp> {
+    let current = current?.to_owned();
+    offer.map(|offer| crewcraft_desktop_ui::NewerApp { current, newest: offer.newest, required: offer.required, link: offer.link })
 }
 
 /// The window update for one worker event, if any.
@@ -558,6 +650,10 @@ pub fn worker_update(event: Event) -> Vec<Update> {
                 .collect(),
         }],
         Event::Saved { path } => vec![Update::Failed(format!("Saved to {}", path.display()))],
+        Event::QuotesOffered(offered) => vec![Update::QuotesOffered(offered)],
+        // The controller knows which version is running (`newer_app`, in `Controller::poll`).
+        Event::AppVersion(_) | Event::CertificateEnds { .. } => Vec::new(),
+        Event::Quotes { room, quotes } => vec![Update::Quotes { room, quotes }],
         Event::Threads { room, parents } => vec![Update::Threads { room, parents }],
         Event::Reactions { room, reactions } => vec![Update::Reactions { room, reactions }],
         Event::Pin { room, pinned } => vec![Update::Pin { room, pinned }],
@@ -570,7 +666,17 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::RoomMade { room } => vec![Update::RoomMade { room }],
         Event::RoomNotMade { reason } => vec![Update::RoomNotMade { reason }],
         Event::RoomsAdded { rooms } => vec![Update::RoomsAdded { rooms }],
+        Event::RoomsShown { rooms } => vec![Update::RoomsShown { rooms }],
+        Event::RoomGone { room } => vec![Update::RoomGone { room }],
+        Event::MembersOffered(offered) => vec![Update::MembersOffered(offered)],
+        Event::Members { room, members } => vec![Update::Members { room, members }],
+        Event::MembersFailed { room, reason } => vec![Update::MembersFailed { room, reason }],
+        Event::MemberChanged { room, person, change } => vec![Update::MemberChanged { room, person, change }],
+        Event::MemberNotChanged { room, person, change, reason } => vec![Update::MemberNotChanged { room, person, change, reason }],
         Event::Directs { offered, labels } => vec![Update::Directs { offered, labels }],
+        Event::RoomDetails { offered, details } => vec![Update::RoomDetails { offered, details }],
+        Event::RoomDescribed { room, what } => vec![Update::RoomDescribed { room, what }],
+        Event::RoomNotDescribed { room, what, reason } => vec![Update::RoomNotDescribed { room, what, reason }],
         Event::DirectOpened { room } => vec![Update::DirectOpened { room }],
         Event::DirectNotOpened { reason } => vec![Update::DirectNotOpened { reason }],
         Event::Meetings { from_ms, to_ms, now_ms, meetings, more } => vec![Update::Meetings { from_ms, to_ms, now_ms, meetings, more }],
@@ -598,6 +704,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::ActivityReset => vec![Update::ActivityReset],
         Event::WaitingForBrowser => vec![Update::WaitingForBrowser],
         Event::Room { room, shown } => vec![Update::Snapshot { room, shown }],
+        Event::Newest { room, line } => vec![Update::Newest { room, line }],
         Event::Recovered { room } => vec![Update::Recovered { room }],
         Event::Gap { room, notice } => vec![Update::Gap { room, notice }],
         Event::Unloaded { room, ranges } => vec![Update::Unloaded { room, ranges }],
@@ -606,8 +713,11 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::Unread { room, count } => vec![Update::Unread { room, unread: count }],
         Event::ReadState { room, state } => vec![Update::ReadState { room, unread: state.unread }],
         Event::MarkedUnread { room } => vec![Update::MarkedUnread { room }],
+        // The window already said the room is gone; what was typed goes back where it was typed.
+        Event::PostFailed { room, text, problem: Problem::NotInRoom } => vec![Update::Unsent { room, text }],
         Event::PostFailed { room, problem, .. } => vec![Update::Failed(format!("A message to {room} was not sent: {problem}"))],
         Event::Failed(problem) => vec![Update::Failed(problem.to_string())],
+        Event::SignedOut => vec![Update::SignedOut],
         Event::Disconnected => vec![Update::SignedOut, Update::Failed("The connection was lost. Sign in again with a new code.".to_owned())],
         Event::SessionEnded => vec![Update::SignedOut, Update::Failed("Your session has ended. Sign in again with a new code.".to_owned())],
     }
@@ -632,6 +742,13 @@ pub fn enrollment_problem(error: DeviceError) -> String {
             "Your organization's sign-in did not match this invitation, or you do not have access to this chat. Ask your \
              administrator."
                 .to_owned()
+        }
+        // Someone who has an account here, and wrong tries (task T418b).
+        DeviceError::Enrollment(Exchange::ConfirmRefused(ERR_NOT_CONFIRMED)) => {
+            "The password or the code did not match your account on this server. Start again with the invitation: it still works.".to_owned()
+        }
+        DeviceError::Enrollment(Exchange::SetupRefused(ERR_RATE_LIMITED) | Exchange::ConfirmRefused(ERR_RATE_LIMITED)) => {
+            "Too many tries. Wait a little, then start again with the invitation.".to_owned()
         }
         DeviceError::Enrollment(Exchange::SetupRefused(_)) => {
             "The server refused the invitation. It may have expired or already been used.".to_owned()
@@ -696,13 +813,18 @@ pub fn no_key_store(dir: &Path) -> String {
     )
 }
 
-/// The eframe app: the window plus the controller, and the tray icon (`crate::tray`).
+/// The eframe app: the window plus the controller, the tray icon (`crate::tray`) and the system's notifications
+/// (`crate::notices`).
 pub struct DesktopApp {
     window: Window,
     controller: Controller,
     status: crate::tray::TrayStatus,
     tray: TraySlot,
     wake: crate::tray::Wake,
+    notices: crate::notices::Notices,
+    /// The entry that starts CrewCraft when the person signs in to the computer (T355); `None` until the tray is
+    /// started, and where this system has no such entry.
+    autostart: Option<crewcraft_autostart::Autostart>,
 }
 
 /// The tray, started on the first frame (its event loop must already run on Windows and macOS).
@@ -713,6 +835,11 @@ enum TraySlot {
 }
 
 impl DesktopApp {
+    /// Whether the phone's back button left the app, since the last call (T411).
+    pub fn take_leaving(&mut self) -> bool {
+        self.window.take_leaving()
+    }
+
     /// Fill the enrollment form with the invitation link the app was opened with (`opened_with_link`). False if the
     /// text is not an invitation link.
     pub fn open_link(&mut self, text: &str) -> bool {
@@ -736,11 +863,11 @@ impl DesktopApp {
         Self::with_controller(context, look, |wake| Controller::start(dir, join, wake, WorkerConfig::default()))
     }
 
-    /// The app with its enrollment in `dir` and its device key in the hardware key store `keys` (the Android
-    /// Keystore, T403).
-    pub fn with_hardware_keys(context: &eframe::egui::Context, join: Join, dir: Option<PathBuf>, keys: Arc<dyn HardwareKeys>) -> Self {
+    /// The app on a phone, with its enrollment in `dir` and its device key in the phone's hardware key store (the
+    /// Android Keystore, T403).
+    pub fn with_phone(context: &eframe::egui::Context, join: Join, dir: Option<PathBuf>, phone: Phone) -> Self {
         let look = load_appearance(dir.as_deref());
-        Self::with_controller(context, look, |wake| Controller::start_with_hardware_keys(dir, keys, join, wake, WorkerConfig::default()))
+        Self::with_controller(context, look, |wake| Controller::start_phone(dir, phone, join, wake, WorkerConfig::default()))
     }
 
     fn with_controller(
@@ -755,8 +882,15 @@ impl DesktopApp {
         let (controller, updates) = start(wake);
         let tray_repaint = context.clone();
         let tray_wake: crate::tray::Wake = Arc::new(move || tray_repaint.request_repaint());
-        let mut app =
-            Self { window: Window::new(), controller, status: crate::tray::TrayStatus::default(), tray: TraySlot::NotStarted, wake: tray_wake };
+        let mut app = Self {
+            window: Window::new(),
+            controller,
+            status: crate::tray::TrayStatus::default(),
+            tray: TraySlot::NotStarted,
+            notices: crate::notices::Notices::new(tray_wake.clone()),
+            wake: tray_wake,
+            autostart: None,
+        };
         app.window.set_title(appearance.title());
         if let Some(colors) = appearance.bubble_colors() {
             app.window.set_bubble_colors(colors);
@@ -780,7 +914,10 @@ impl DesktopApp {
     /// Start the tray on the first frame, show the status, and carry out what was chosen in its menu.
     fn run_tray(&mut self, context: &eframe::egui::Context) {
         if matches!(self.tray, TraySlot::NotStarted) {
-            self.tray = match crate::tray::start(self.wake.clone()) {
+            // The menu offers starting with the system only where its entry can be read.
+            self.autostart = crewcraft_autostart::Autostart::for_this_app().ok();
+            let start_with_system = self.autostart.as_ref().and_then(|autostart| autostart.is_on().ok());
+            self.tray = match crate::tray::start(self.wake.clone(), start_with_system) {
                 Ok(tray) => TraySlot::Running(tray),
                 Err(reason) => {
                     eprintln!("crewcraft: no tray icon: {reason}");
@@ -792,17 +929,51 @@ impl DesktopApp {
             return;
         };
         tray.show(&self.status);
+        let mut problem = None;
         for action in tray.poll() {
             match action {
-                crate::tray::TrayAction::Open => {
-                    context.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
-                    context.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(false));
-                    context.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+                crate::tray::TrayAction::Open => show_window(context),
+                crate::tray::TrayAction::StartWithSystem => {
+                    let Some(autostart) = &self.autostart else {
+                        continue;
+                    };
+                    // The menu shows what is set now, also when the change failed.
+                    match autostart.toggle() {
+                        Ok(on) => tray.start_with_system(on),
+                        Err(reason) => {
+                            tray.start_with_system(autostart.is_on().unwrap_or(false));
+                            problem = Some(format!("Starting CrewCraft when you sign in to this computer could not be changed: {reason}"));
+                        }
+                    }
                 }
                 crate::tray::TrayAction::Exit => context.send_viewport_cmd(eframe::egui::ViewportCommand::Close),
             }
         }
+        if let Some(problem) = problem {
+            self.apply(Update::Failed(problem));
+        }
     }
+
+    /// Show the notifications the window asks for, and open the room of each one the person chose (T348). A room
+    /// that has left the list since (signed out, left, hidden) is not opened, and the window is left where it is.
+    fn run_notices(&mut self, context: &eframe::egui::Context) {
+        let heard = self.notices.run(self.window.take_notifications());
+        if let Some(reason) = heard.unavailable {
+            self.window.no_notifications(&reason);
+        }
+        for room in heard.chosen {
+            if self.window.open_notified(&room) {
+                show_window(context);
+            }
+        }
+    }
+}
+
+/// Bring the window back from the tray or the taskbar and give it the keyboard.
+fn show_window(context: &eframe::egui::Context) {
+    context.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
+    context.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(false));
+    context.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
 }
 
 impl eframe::App for DesktopApp {
@@ -818,5 +989,6 @@ impl eframe::App for DesktopApp {
         }
         let context = ui.ctx().clone();
         self.run_tray(&context);
+        self.run_notices(&context);
     }
 }

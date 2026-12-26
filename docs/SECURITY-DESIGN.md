@@ -107,8 +107,38 @@ supports nothing else). The bootstrap key is Ed25519 (software only, short-lived
 
 Device certificates carry: the person id, the device id, and an extended key usage for TLS client authentication.
 The server forces the subject from its own records; anything the client puts in the request's subject is ignored.
-Default lifetime 90 days with automatic renewal from the device; revocation is immediate on the server (a revoked
-serial fails the handshake) and published as a CRL for any reverse proxy in front.
+Default lifetime 90 days; the device renews it (below). Revocation is immediate on the server (a revoked serial fails
+the handshake) and published as a CRL for any reverse proxy in front.
+
+**Renewal (task T242).** A device asks for its next certificate inside a signed-in session (`RenewCertificate`, on a
+server that announces `FEATURE_RENEWAL`), with a certificate request signed by the key it already has. The server
+takes only the public key from the request, and it must be that device's own key: the person and the device come from
+the server's record of the connection, so a device cannot get a certificate for another key, person or device, and a
+stolen device that is not revoked still cannot renew without its person's sign-in. The new certificate is recorded
+before the device sees it. The certificate the request came in on stays good until the device first connects with the
+new one, so a lost answer locks nobody out; from that connection on only the new one is accepted, and the device has
+one certificate again. A device whose newest certificate is less than a day old is refused, so asking over and over
+cannot fill the account journal. A certificate that has run out cannot be renewed: that device enrolls again, with a
+new key. Revoking a device ends every certificate it has.
+
+Asking in time is the app's part (task T242b). A signed-in desktop or phone app looks every hour whether a third of
+its certificate's life is left (day 60 of 90). If so it asks, checks that the answer is for its own key and comes from
+its server's root, saves it in place of the old one, and reopens its session on a connection that presents it; only a
+saved certificate is ever used. After a refusal it asks again a day later. A device that is not signed in at all
+during those last 30 days still runs out and enrolls again. The app says so beforehand (task T242d): in the last 14
+days the sign-in screen says in how many days this device's access runs out and that signing in renews it. In the chat
+there is a message only when a renewal was tried and did not work. Once the certificate ran out the app says that it
+takes a new invitation. It goes by the device's own clock, and only while the app is open: nothing is sent to a person
+whose app stays closed.
+
+A service account's device renews the same way, with one difference (task T620h): a service has no person and no
+sign-in, so its certificate alone asks for the next one, on the service's own connection. The server admits the device
+again before it issues and again before it records, as it does before every request of a service. Whoever holds a
+service's key can therefore keep it renewed for as long as the device is not revoked: revoke a service's device
+(`service-revoke`) or remove the service (`service-remove`) as soon as its host is lost or retired. The rest is the
+same: only the device's own key, the old certificate good until the new one is first used, at most one renewal a day.
+The `crewcraft service check` and `crewcraft service post` commands ask from day 60, after their own work is done, and
+save the answer before anything uses it.
 
 **Clock skew (task T221b).** Every certificate the server's authority issues (`crewcraft-pki`: the root, the issuing
 CA, the server certificate, the media link certificates and device certificates) starts 5 minutes before the moment
@@ -191,6 +221,24 @@ directory (Linux and macOS; task T238). It is a local channel for the server's o
 
 On Windows the Rust standard library offers neither Unix domain sockets nor named pipes, and CrewCraft's crates use no
 `unsafe` code, so a Windows server has no control socket: there, these commands still need the server stopped.
+
+### Another device of someone who has an account (task T418b)
+
+Someone who has an account enrolls another device with a new invitation for their address, over the same two calls:
+
+1. `Redeem` carries the password they **have**. The server checks it against the stored Argon2id hash with no lock held,
+   and answers `ExistingAccount` (tag 168) whether it matched or not. No authenticator entry is made or sent. The answer
+   does tell the holder of a live invitation that its person has an account.
+2. `ConfirmTotp` carries a code of the authenticator they have. The password and the code are judged together, and a
+   refusal (`ERR_NOT_CONFIRMED`) does not say which of the two was wrong. The code must be newer than the last one the
+   account accepted, so a code that was used to sign in cannot be used again here, or the other way round.
+3. One record adds the device, uses up the invitation and the code, and changes nothing else about the person.
+
+So a stolen invitation is not enough to add a device to an account. A wrong try counts toward the same per-person delay
+and ten-failure lock as at sign-in (section 4), so an invitation gives no extra guesses; its holder can cause that
+delay, as a holder of one of the person's devices can. After a refusal the invitation stays usable until it expires.
+Someone who lost their authenticator cannot add a device this way. An app from before this change does not know the
+answer and says that the enrollment failed; nothing has changed then.
 
 ## 4. TOTP
 
@@ -275,6 +323,37 @@ something is in it, and one person starts at most 200 a day this way; continuing
 conversation counts towards that but is never refused. Nobody can block another person yet. The two people in a
 direct message have the same rights over it. Notes to oneself are kept on the server like any room: private from other
 people, not from whoever runs the server.
+
+Who is in a room (T319a). Every member can list a room's people and their roles; someone outside is answered exactly
+as for a room that does not exist. Adding, removing and roles are for the room's admins and owners: an admin changes
+nobody at or above their own role, and a room keeps at least one owner who can still sign in. Anyone can leave. Only
+someone with an account who can still use the server is added or made an owner, and a room is filled to 251 people. A
+direct message, notes and an archive keep their people; a room that was a direct message and has someone else in it
+lets people go and takes nobody new. A role change names the role the asker last saw, and is refused when it is no
+longer that, so two admins cannot undo each other without seeing it.
+
+Each change is one journal record and one line in the room, in the server's words. A line is text, never markup, is
+nothing to read (no unread count, no notification) and is not searched. A change takes one message from the person's
+message allowance, and a refused one takes none, so the refusals cannot be used to use up or to measure anything.
+Someone removed is out of the room's call at once, the open guest links of the meetings they made there close, what
+their activity kept of the room goes, and continuing an archive is no way back into a room someone took them out of.
+Their app is told nothing it could not ask: its next request for the room is answered as for a room that does not
+exist, and it drops the room. An app from before this is told only that something happened in the room.
+
+A room's name and topic (T319c). A room's admins and owners give it another name (1 to 64 characters) and a topic (up
+to 200, or none); both are one line of plain text with no control characters, shown as typed and never as markup.
+Someone outside the room is answered as for a room that does not exist, before anything they sent is looked at. A
+direct message, notes and an archive are named for their people and are refused. The short name every request knows a
+room by never changes, so a rename moves no message, file, link or permission. Each change is one journal record and
+one line in the room, takes one message from the person's allowance, and a refusal or the text the room already has
+takes none. A person's apps are told the names and topics of their own rooms only, with each room list. The app shows
+no two rooms with the same text: a room that shares its name with another room, or with the person a direct message
+is with, is followed by its short name. A name or topic with a character that draws nothing or turns the text around
+(zero-width spaces, word joiners, soft hyphens, fillers, direction marks and overrides) is refused, in the name a room
+is made with too, so a name is not made to read like another by a character nobody sees; the joiners and selectors
+that shape letters and emoji are kept. Look-alike letters of another alphabet are not detected: two names can be
+different text and look the same. Only a room's admins and owners name it and only its people see the name, so such a
+name reaches the people its author already shares that room with.
 
 ## 8. Standalone accounts, and a shared 2FA for mail clients (proposal)
 
@@ -447,12 +526,18 @@ bootstrap connection (section 3) takes a third pair of calls in place of the pas
    checks, in this order, refusing with a generic error and nothing durable changed:
    - the token's `email` equals the invitation's address (case-insensitive), so a colleague who obtains the link cannot
      bind their own provider account to someone else's invitation (the subject, not the email, is what is stored);
-   - no account is bound to that `(issuer, subject)` already;
+   - no account is bound to that `(issuer, subject)` already; for someone who is enrolled, their account is bound to
+     exactly that pair (below);
    - with an authorizer configured, a fresh `allow` with `use` (`purpose: sign-in`). The decision is not stored here (the
      person does not exist yet); the first sign-in asks again and stores it.
    One `activate` then commits the invitation, the person (no password, no TOTP secret), the device and its exact leaf,
    **and the binding** together (`AccountOp::ActivatedExternal`, one journal record, so an account never exists
    unbound). Only after it returns `Ok` is the leaf sent as `Activated`.
+
+**Another device (task T418a).** Someone who is enrolled enrolls another device the same way, with a new invitation for
+their address. The provider's sign-in must be the identity their account is bound to: an address alone, on another
+provider account, gets nothing, and the invitation stays usable. The record adds the device and changes nothing else about
+the person. The earlier devices go on working, up to ten.
 
 On an `oidc` server, `Redeem` (password and authenticator) is refused, and on any other server `RedeemExternal` is
 refused (`ERR_WRONG_PATH`), so a server has exactly one way in. The app's enrollment screen offers both ("Enroll this

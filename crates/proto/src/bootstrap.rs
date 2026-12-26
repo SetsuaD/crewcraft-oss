@@ -14,6 +14,7 @@
 //! - tag 40 `ConfirmExternal` (task T611i): `str code (1 to signin::MAX_AUTH_CODE_BYTES) | str verifier
 //!   (signin::MIN_VERIFIER_LEN to signin::MAX_VERIFIER_LEN) | str redirect_uri (1 to signin::MAX_REDIRECT_BYTES)`, each
 //!   printable ASCII
+//! - tag 63 `EnrollService` (task T620b): `str device_name (1 to MAX_DEVICE_NAME bytes) | bytes csr (1 to MAX_CSR)`
 //!
 //! A response is `u8 tag | u32 id | fields`, where `id` repeats the request's:
 //! - tag 160 `Setup`: `str totp_uri (1 to MAX_URI)`
@@ -22,12 +23,20 @@
 //! - tag 167 `ExternalStart` (task T611i): `str issuer (1 to signin::MAX_URL_BYTES) | str client_id (1 to
 //!   signin::MAX_CLIENT_ID_BYTES) | str authorization_endpoint (1 to signin::MAX_URL_BYTES) | str nonce (43 base64url
 //!   characters, 32 bytes, as a session token)`
+//! - tag 168 `ExistingAccount` (task T418b): no fields
 //!
 //! Tags 34 to 38 and 163 to 166 are the sign-in openings and replies (`signin`): a bootstrap decoder refuses them.
 //!
 //! On a server that signs people in through an organization's identity provider (docs/SECURITY-DESIGN.md section 9),
 //! enrollment is `RedeemExternal`, answered `ExternalStart`, then `ConfirmExternal` with the provider's code, answered
 //! `Activated`; `Redeem` and `ConfirmTotp` are the path for every other server.
+//!
+//! A service account's device (task T620b) enrolls with the one request `EnrollService`, answered `Activated`: a
+//! service has no password and no authenticator. The server takes it only on a connection whose invitation it recorded
+//! for a service, and takes nothing else there.
+//!
+//! For someone who has an account the server answers `Redeem` with `ExistingAccount` in place of `Setup`: there is no new
+//! authenticator entry, and `ConfirmTotp` carries a code from the authenticator they have.
 //!
 //! Send `Setup` after staging the signing request and password. Send `Activated` only after committing the
 //! exact issued certificate and activation state. Its two DER certificates form the device chain, leaf first.
@@ -72,6 +81,11 @@ pub enum BootstrapRequest {
         verifier: String,
         redirect_uri: String,
     },
+    /// Enroll a device of the service account this invitation is for (task T620b).
+    EnrollService {
+        device_name: String,
+        csr: Vec<u8>,
+    },
 }
 
 // A password and a code are secrets: they never reach logs or panics.
@@ -87,6 +101,9 @@ impl std::fmt::Debug for BootstrapRequest {
             }
             BootstrapRequest::ConfirmExternal { redirect_uri, .. } => {
                 write!(f, "ConfirmExternal {{ code: .., verifier: .., redirect_uri: {redirect_uri:?} }}")
+            }
+            BootstrapRequest::EnrollService { device_name, csr } => {
+                write!(f, "EnrollService {{ device_name: {device_name:?}, csr: <{} bytes> }}", csr.len())
             }
         }
     }
@@ -111,6 +128,8 @@ pub enum BootstrapResponse {
         authorization_endpoint: String,
         nonce: String,
     },
+    /// The invitation's person has an account (task T418b): confirm with a code from the authenticator they have.
+    ExistingAccount,
 }
 
 impl std::fmt::Debug for BootstrapResponse {
@@ -125,6 +144,7 @@ impl std::fmt::Debug for BootstrapResponse {
                 .field("client_id", client_id)
                 .field("authorization_endpoint", authorization_endpoint)
                 .finish_non_exhaustive(),
+            Self::ExistingAccount => f.write_str("ExistingAccount"),
         }
     }
 }
@@ -137,6 +157,8 @@ const ERROR: u8 = 162;
 const REDEEM_EXTERNAL: u8 = 39;
 const CONFIRM_EXTERNAL: u8 = 40;
 const EXTERNAL_START: u8 = 167;
+const ENROLL_SERVICE: u8 = 63;
+const EXISTING_ACCOUNT: u8 = 168;
 
 fn header(tag: u8, id: u32) -> Vec<u8> {
     let mut out = vec![tag];
@@ -224,12 +246,17 @@ pub fn encode_bootstrap_request(id: u32, request: &BootstrapRequest) -> Result<V
             put_ascii(&mut out, verifier, MIN_VERIFIER_LEN, MAX_VERIFIER_LEN)?;
             put_ascii(&mut out, redirect_uri, 1, MAX_REDIRECT_BYTES)?;
         }
+        BootstrapRequest::EnrollService { device_name, csr } => {
+            out = header(ENROLL_SERVICE, id);
+            put_field(&mut out, device_name.as_bytes(), 1, MAX_DEVICE_NAME)?;
+            put_field(&mut out, csr, 1, MAX_CSR)?;
+        }
     }
     Ok(out)
 }
 
 pub fn decode_bootstrap_request(mut input: &[u8]) -> Result<(u32, BootstrapRequest), CodecError> {
-    let (tag, id) = read_header(&mut input, &[REDEEM, CONFIRM_TOTP, REDEEM_EXTERNAL, CONFIRM_EXTERNAL])?;
+    let (tag, id) = read_header(&mut input, &[REDEEM, CONFIRM_TOTP, REDEEM_EXTERNAL, CONFIRM_EXTERNAL, ENROLL_SERVICE])?;
     let request = match tag {
         REDEEM => BootstrapRequest::Redeem {
             device_name: read_string(&mut input, 1, MAX_DEVICE_NAME)?,
@@ -245,6 +272,10 @@ pub fn decode_bootstrap_request(mut input: &[u8]) -> Result<(u32, BootstrapReque
             code: read_ascii(&mut input, 1, MAX_AUTH_CODE_BYTES)?,
             verifier: read_ascii(&mut input, MIN_VERIFIER_LEN, MAX_VERIFIER_LEN)?,
             redirect_uri: read_ascii(&mut input, 1, MAX_REDIRECT_BYTES)?,
+        },
+        ENROLL_SERVICE => BootstrapRequest::EnrollService {
+            device_name: read_string(&mut input, 1, MAX_DEVICE_NAME)?,
+            csr: read_field(&mut input, 1, MAX_CSR)?.to_vec(),
         },
         _ => return Err(CodecError::BadKind(tag)),
     };
@@ -278,12 +309,13 @@ pub fn encode_bootstrap_response(id: u32, response: &BootstrapResponse) -> Resul
             put_field(&mut out, authorization_endpoint.as_bytes(), 1, MAX_URL_BYTES)?;
             put_field(&mut out, nonce.as_bytes(), TOKEN_LEN, TOKEN_LEN)?;
         }
+        BootstrapResponse::ExistingAccount => out = header(EXISTING_ACCOUNT, id),
     }
     Ok(out)
 }
 
 pub fn decode_bootstrap_response(mut input: &[u8]) -> Result<(u32, BootstrapResponse), CodecError> {
-    let (tag, id) = read_header(&mut input, &[SETUP, ACTIVATED, ERROR, EXTERNAL_START])?;
+    let (tag, id) = read_header(&mut input, &[SETUP, ACTIVATED, ERROR, EXTERNAL_START, EXISTING_ACCOUNT])?;
     let response = match tag {
         SETUP => BootstrapResponse::Setup { totp_uri: read_string(&mut input, 1, MAX_URI)? },
         ACTIVATED => BootstrapResponse::Activated {
@@ -299,6 +331,7 @@ pub fn decode_bootstrap_response(mut input: &[u8]) -> Result<(u32, BootstrapResp
             check_token(&nonce)?;
             BootstrapResponse::ExternalStart { issuer, client_id, authorization_endpoint, nonce }
         }
+        EXISTING_ACCOUNT => BootstrapResponse::ExistingAccount,
         _ => return Err(CodecError::BadKind(tag)),
     };
     if !input.is_empty() {

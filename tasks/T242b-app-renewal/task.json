@@ -1,0 +1,27 @@
+{
+  "id": "T242b-app-renewal",
+  "title": "The app gets its device's next certificate by itself",
+  "crate": "crewcraft",
+  "files": [
+    "apps/crewcraft-server/tests/t242b_app_renewal.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/device.rs",
+    "apps/crewcraft/src/device_store.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/renewal.rs",
+    "apps/crewcraft/src/worker.rs",
+    "docs/SECURITY-DESIGN.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t242b_app_renewal.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t242b_app_renewal",
+  "depends_on": [
+    "T242a-certificate-renewal"
+  ],
+  "spec": "T242a lets a signed-in device ask the server for its next certificate; nothing asked. Now the desktop and phone app asks by itself. Device (apps/crewcraft/src/device.rs): StoredDevice::renewal_due() is the moment, in Unix seconds, when a third of the certificate's life is left (day 60 of 90); renewal_request() is a certificate request signed with the device's own key, in the record for a software key and inside the key store for a hardware key; renewed(leaf, issuer) is the device with that certificate in place of its own, refused as Invalid unless the issuer's certificate is signed by the server's pinned root and the leaf by that issuer, and as KeyMismatch unless the leaf is for the device's key; with_software_key() builds a device from its parts. Keeper (new apps/crewcraft/src/renewal.rs): SavedCertificate holds a device store and a profile and implements worker::CertificateKeeper: request(now_secs) gives a request from the due moment on and None before; renewed(leaf, issuer) checks the answer, saves the record in place of the old one (the store's save is atomic) and only then returns the new TLS identity; anything that fails leaves the record as it was. DeviceStore becomes Clone. Worker (apps/crewcraft/src/worker.rs): Worker::start_renewing takes a CertificateKeeper (the other constructors renew nothing). After each poll of a signed-in session, at most once an hour (RENEWAL_CHECK) and never during a call, the worker asks the keeper for a request; with one, it sends RenewCertificate, and waits a day (RENEWAL_RETRY) before it asks again whatever the answer. When the keeper returns an identity, the worker connects with it from then on and at once reopens its session with its resume ticket on a new connection, because the server stops accepting the earlier certificate the first time the new one is used; without a ticket the session stays where it is and the new certificate is used from the next connection on. A refusal changes nothing; a lost connection is handled as any other. The app (apps/crewcraft/src/app.rs) starts its worker with SavedCertificate for the saved device, so the desktop app and both phone apps renew. Not in this task: a warning before a certificate runs out when the app was not signed in during its last 30 days (the device then enrolls again), and the device limit counting run-out devices (T242c). The lab chat command keeps its key in memory only and saves no device, so it renews nothing. Done when a real server and the app's worker show: an app whose certificate is 61 days old signs in and, with nothing else asked of it, holds a new certificate in its store that runs out later, is on a session that reopened without a new sign-in, the server refuses the old certificate and accepts the new one, and a restarted worker resumes with the saved record; an app whose certificate is two days old keeps its certificate; the keeper makes a request from the due moment on and none a second before; the keeper saves neither the server's certificate for another key nor a certificate for its own key from another authority, with or without the server's issuer certificate beside it; and a device with a software key and one with a key in a key store each make a request that an authority turns into a certificate the device takes.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SECURITY-DESIGN.md",
+    "tasks/T242a-certificate-renewal/task.json"
+  ]
+}

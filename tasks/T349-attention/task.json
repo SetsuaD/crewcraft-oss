@@ -1,0 +1,24 @@
+{
+  "id": "T349-attention",
+  "title": "The taskbar or dock asks for attention for a new message or a ringing call while the window is away",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "docs/ACCESSIBILITY.md",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/notifications.rs",
+    "crates/desktop-ui/tests/t349_attention.rs"
+  ],
+  "test_path": "crates/desktop-ui/tests/t349_attention.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t349_attention",
+  "depends_on": [
+    "T348-notifications",
+    "T360a2-calls-app"
+  ],
+  "spec": "REQUIREMENTS 2.10: when the unread count grows while another app has focus, the taskbar entry flashes (or the dock icon bounces) until the client is focused. The window asks the system for attention (egui's RequestUserAttention) while it does not have the keyboard: once, as informational, for each message that gets a system notification (T348: written by someone else, in a room that is neither muted nor hidden), and as critical for a call someone else started that begins to ring, whatever the room's settings. News in one frame asks once, as the more urgent kind. News that came while the window had the keyboard asks for nothing later. When the window has the keyboard again it tells the system to stop, once, and only if it had asked. Desktop systems only (Windows, macOS, Linux); the phones ask for nothing. How the system shows it (a flashing taskbar entry, a bouncing dock icon, an urgency hint) is the system's, and is not tested here. The guest lobby's own request for attention (a guest waiting) is unchanged. Not done: a setting to turn it off.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/ACCESSIBILITY.md"
+  ]
+}

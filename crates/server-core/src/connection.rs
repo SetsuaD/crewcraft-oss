@@ -79,6 +79,7 @@ pub fn to_push(room: &str, cursor: u64, event: &Event) -> Push {
             author: event.actor.clone(),
             text: crate::html_text::html_text(&event.html),
         },
+        EventKind::RoomLine => Push::RoomLine { room: room.to_string(), cursor, text: crate::html_text::html_text(&event.html) },
         EventKind::Reacted { target, reaction, on } => {
             Push::Reacted { room: room.to_string(), cursor, target: *target, author: event.actor.clone(), reaction: *reaction, on: *on }
         }
@@ -98,6 +99,31 @@ pub struct Connection {
     device: Option<u64>,
     /// A `CallOffer` checked and waiting to be relayed to the media server (task T360b6).
     offer: Option<PendingOffer>,
+    /// A `RenewCertificate` waiting for the caller, which knows the device and holds the issuer (task T242).
+    renewal: Option<PendingRenewal>,
+    /// An `AppUpdate` waiting for the caller, which knows the versions (task T413a).
+    app: Option<PendingApp>,
+    /// A service account's connection (task T620e): only the requests on its allow-list are answered.
+    service: bool,
+    /// The codes of the refusals a service's connection was answered and the caller has not taken yet (task T620j).
+    refusals: Vec<u16>,
+}
+
+/// A device's request for a new certificate (task T242). The connection only checked that the session agreed to
+/// renewal; the caller checks the device and its key, issues, and answers request `id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingRenewal {
+    pub id: u32,
+    /// The DER PKCS#10 request.
+    pub csr: Vec<u8>,
+}
+
+/// An app's question whether there is a newer version of it (task T413a); the caller answers request `id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingApp {
+    pub id: u32,
+    pub platform: String,
+    pub version: String,
 }
 
 /// A participant's WebRTC offer the chat server must relay to the media server, then answer request `id` with what
@@ -114,12 +140,38 @@ pub struct PendingOffer {
 impl Connection {
     /// A connection for `user` (already signed in), with nothing buffered.
     pub fn new(user: &str) -> Self {
-        Self { user: user.to_string(), decoder: Decoder::new(), features: 0, device: None, offer: None }
+        Self::with_features(user, 0)
     }
 
     /// As `new`, for a session whose handshake agreed on `features` (task T330c).
     pub fn with_features(user: &str, features: u32) -> Self {
-        Self { user: user.to_string(), decoder: Decoder::new(), features, device: None, offer: None }
+        Self {
+            user: user.to_string(),
+            decoder: Decoder::new(),
+            features,
+            device: None,
+            offer: None,
+            renewal: None,
+            app: None,
+            service: false,
+            refusals: Vec::new(),
+        }
+    }
+
+    /// The same connection, for a service account's device (task T620e). It has an allow-list, `Ping`,
+    /// `ServicePost` (task T620f) and `RenewCertificate` (task T620h): every other request, of today or added later,
+    /// is refused with `E_NOT_ALLOWED` before anything looks at it. The list does not depend on the features of the
+    /// handshake, which the client chooses. A person's connection is refused `ServicePost`.
+    pub fn for_service(mut self) -> Self {
+        self.service = true;
+        self
+    }
+
+    /// The code of every refusal this service's connection was answered since the last call (task T620j), so the
+    /// caller can count them. Always empty for a person's connection: a person sees a refusal on their screen, a
+    /// program does not.
+    pub fn take_refusals(&mut self) -> Vec<u16> {
+        std::mem::take(&mut self.refusals)
     }
 
     /// The `CallOffer` the last `receive_durable` stopped at, if any (task T360b6). Its answer has not been written:
@@ -127,6 +179,17 @@ impl Connection {
     /// the connection again, which goes on with any frames buffered after it.
     pub fn take_offer(&mut self) -> Option<PendingOffer> {
         self.offer.take()
+    }
+
+    /// The `RenewCertificate` the last `receive_durable` stopped at, if any (task T242). As with `take_offer`, its
+    /// answer has not been written: the caller writes it, and only then feeds the connection again.
+    pub fn take_renewal(&mut self) -> Option<PendingRenewal> {
+        self.renewal.take()
+    }
+
+    /// The `AppUpdate` the last `receive_durable` stopped at, if any (task T413a), to answer as `take_renewal`'s is.
+    pub fn take_app(&mut self) -> Option<PendingApp> {
+        self.app.take()
     }
 
     /// The same connection, for the signed-in `device` (task T360b2): with `FEATURE_MEDIA` and a media server set, a
@@ -180,13 +243,18 @@ impl Connection {
         server.sweep_calls(now_ms).map_err(DurableConnError::Storage)?;
         let media_device = self.device.filter(|_| self.features & crewcraft_proto::request::FEATURE_MEDIA != 0);
         let guests_on = guest_meetings_enabled(self.features);
+        let quotes = self.features & crewcraft_proto::request::FEATURE_QUOTES != 0;
         self.receive_with(server, bytes, now_ms, |s, user, id, request, now| {
-            match activity_answer(s, user, request)
-                .or_else(|| current_answer(s, user, id, request))
+            match activity_answer(s, user, request, quotes)
+                .or_else(|| current_answer(s, user, id, request, quotes))
                 .or_else(|| upload(s, user, request, now))
                 .or_else(|| calls(s, user, request, now, media_device, guests_on))
                 .or_else(|| continuation(s, user, request, now))
+                .or_else(|| service_post(s, people, user, request, now))
+                .or_else(|| service_reads(s, user, request, now))
                 .or_else(|| new_room(s, people, user, request, now))
+                .or_else(|| members(s, people, user, request, now))
+                .or_else(|| describe(s, user, request, now))
                 .or_else(|| meetings(s, user, request, now, media_device, guests_on))
                 .or_else(|| guest_meetings(s, user, request, now))
             {
@@ -208,6 +276,22 @@ impl Connection {
 
         while let Some(payload) = self.decoder.next_frame().map_err(ConnError::Frame)? {
             let (id, request) = decode_request(&payload).map_err(ConnError::Request)?;
+            // A service's connection answers only its allow-list (task T620e), and only a service's connection may post
+            // as one (task T620f).
+            let service_post = matches!(
+                request,
+                Request::ServicePost { .. } | Request::ServiceNotify { .. } | Request::ServiceRead { .. } | Request::ServiceReply { .. }
+            );
+            let allowed =
+                if self.service { service_post || matches!(request, Request::Ping | Request::RenewCertificate { .. }) } else { !service_post };
+            if !allowed {
+                let refused = encode_response(id, &refusal_of(crate::dispatch::E_NOT_ALLOWED)).map_err(ConnError::Request)?;
+                out.extend_from_slice(&encode(&refused).map_err(ConnError::Frame)?);
+                if self.service {
+                    self.refusals.push(crate::dispatch::E_NOT_ALLOWED);
+                }
+                continue;
+            }
             let pins_saved = self.features & crewcraft_proto::request::FEATURE_PINS_SAVED != 0;
             let reads = self.features & crewcraft_proto::request::FEATURE_READ_STATE != 0;
             let gap_replay = self.features & crewcraft_proto::request::FEATURE_GAP_REPLAY != 0;
@@ -215,10 +299,29 @@ impl Connection {
             let continues = self.features & crewcraft_proto::request::FEATURE_CONTINUE != 0;
             let creates_rooms = self.features & crewcraft_proto::request::FEATURE_CREATE_ROOMS != 0;
             let directs = self.features & crewcraft_proto::request::FEATURE_DIRECT != 0;
+            let members_on = self.features & crewcraft_proto::request::FEATURE_MEMBERS != 0;
+            let details_on = self.features & crewcraft_proto::request::FEATURE_ROOM_DETAILS != 0;
             let room_settings = self.features & crewcraft_proto::request::FEATURE_ROOM_SETTINGS != 0;
+            let room_stamps = self.features & crewcraft_proto::request::FEATURE_ROOM_STAMPS != 0;
             let meetings_on = self.features & crewcraft_proto::request::FEATURE_MEETINGS != 0;
             let guests_on = guest_meetings_enabled(self.features);
             let activity = self.features & crewcraft_proto::request::FEATURE_ACTIVITY != 0;
+            // A certificate request is answered by the caller (task T242). Nothing after it is read yet, so answers
+            // stay in request order.
+            if self.features & crewcraft_proto::request::FEATURE_RENEWAL != 0
+                && let Request::RenewCertificate { csr } = &request
+            {
+                self.renewal = Some(PendingRenewal { id, csr: csr.clone() });
+                break;
+            }
+            // So is the question for a newer app (task T413a).
+            if self.features & crewcraft_proto::request::FEATURE_APP_UPDATE != 0
+                && let Request::AppUpdate { platform, version } = &request
+            {
+                self.app = Some(PendingApp { id, platform: platform.clone(), version: version.clone() });
+                break;
+            }
+            let quotes_on = self.features & crewcraft_proto::request::FEATURE_QUOTES != 0;
             let needs_pins_saved = matches!(request, Request::Pin { .. } | Request::SaveMessage { .. } | Request::ListSaved { .. });
             let (response, follow) = if (needs_pins_saved && !pins_saved)
                 || (matches!(request, Request::MarkUnread { .. }) && !reads)
@@ -227,10 +330,15 @@ impl Connection {
                 || (matches!(request, Request::Continue { .. }) && !continues)
                 || (matches!(request, Request::FindPeople { .. } | Request::CreateRoom { .. }) && !creates_rooms)
                 || (matches!(request, Request::OpenDirect { .. }) && !directs)
+                || (matches!(request, Request::ListMembers { .. } | Request::ChangeMember { .. }) && !members_on)
+                || (matches!(request, Request::DescribeRoom { .. }) && !details_on)
+                || (matches!(request, Request::Quote { .. }) && !quotes_on)
                 || (matches!(request, Request::SetRoomSetting { .. } | Request::ListRoomSettings) && !room_settings)
+                || (matches!(request, Request::RoomStamps) && !room_stamps)
                 || (is_meeting(&request) && !meetings_on)
                 || (is_guest_meeting(&request) && !guests_on)
                 || (matches!(request, Request::ListActivity { .. } | Request::MarkActivitySeen { .. }) && !activity)
+                || matches!(request, Request::RenewCertificate { .. } | Request::AppUpdate { .. })
             {
                 (refusal_of(crate::dispatch::E_NOT_ALLOWED), None)
             } else {
@@ -245,6 +353,11 @@ impl Connection {
             let resp_bytes = encode_response(id, &response).map_err(ConnError::Request)?;
             let framed_resp = encode(&resp_bytes).map_err(ConnError::Frame)?;
             out.extend_from_slice(&framed_resp);
+            if self.service
+                && let Response::Error { code, .. } = &response
+            {
+                self.refusals.push(*code);
+            }
             // An upload's answer carries the new upload's id or the finished file's (task T330b); a download's, the bytes
             // (task T330d).
             match follow {
@@ -269,6 +382,13 @@ impl Connection {
                     let frame = crewcraft_proto::request::encode_media(id, &address, &credential).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
+                Some(Follow::ServicePosted(found)) => {
+                    out.extend_from_slice(&encode(&crewcraft_proto::service_post::encode_posted(id, found)).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::Read(page)) => {
+                    let frame = crewcraft_proto::service_read::encode_page(id, &page).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
                 Some(Follow::Continued(room)) => {
                     let frame = crewcraft_proto::request::encode_continued(id, &room).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
@@ -279,6 +399,10 @@ impl Connection {
                 }
                 Some(Follow::Room(room)) => {
                     let frame = crewcraft_proto::new_room::encode_room(id, &room).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::Members(members)) => {
+                    let frame = crewcraft_proto::members::encode_members(id, &members).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Meetings(page)) => {
@@ -327,6 +451,10 @@ impl Connection {
                     if matches!(push, Push::Continued { .. }) && !continues {
                         push = Push::Other { room: room.clone(), cursor: ev_cursor };
                     }
+                    // Nor to who is in a room, past the lines for its changes (task T319a).
+                    if matches!(push, Push::RoomLine { .. }) && self.features & crewcraft_proto::request::FEATURE_MEMBERS == 0 {
+                        push = Push::Other { room: room.clone(), cursor: ev_cursor };
+                    }
                     // Nor to meetings, past their system lines (task T370a).
                     if let Push::MeetingLine { meeting, change, .. } = &push
                         && (!meetings_on || (!guests_on && (*change == MeetingChange::Lobby || server.guest_meeting_for(&self.user, *meeting))))
@@ -353,6 +481,14 @@ impl Connection {
                         let threaded = encode_push(&Push::Threaded { room: room.clone(), cursor: ev_cursor, parent }).map_err(ConnError::Request)?;
                         out.extend_from_slice(&encode(&threaded).map_err(ConnError::Frame)?);
                     }
+                    // So does what a quote reply quotes, for a client that agreed to quotes (task T342a).
+                    if posted
+                        && quotes_on
+                        && let Some(quote) = server.quote_of(room, ev_cursor)
+                    {
+                        let quoted = encode_push(&Push::Quoted { room: room.clone(), cursor: ev_cursor, quote }).map_err(ConnError::Request)?;
+                        out.extend_from_slice(&encode(&quoted).map_err(ConnError::Frame)?);
+                    }
                     // A message's files follow its push, for a client that agreed to them (task T330c).
                     if posted && self.features & crewcraft_proto::request::FEATURE_FILES != 0 {
                         let files = server.attachments(room, ev_cursor);
@@ -370,9 +506,14 @@ impl Connection {
                 let listed = listed_rooms(server.server(), &self.user);
                 let rooms = encode_rooms(id, &listed).map_err(ConnError::Request)?;
                 out.extend_from_slice(&encode(&rooms).map_err(ConnError::Frame)?);
+                let details = details_on.then(|| crate::room_details::of(server.server(), &listed));
                 if directs {
                     let among = crate::direct::among(server.server(), &self.user, listed);
                     let frame = crewcraft_proto::direct::encode_directs(id, &among).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                if let Some(details) = details {
+                    let frame = crewcraft_proto::room_details::encode_details(id, &details).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
             }
@@ -423,6 +564,20 @@ impl Connection {
                 let frame = crewcraft_proto::room_settings::encode_list(id, &rows).map_err(ConnError::Request)?;
                 out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
             }
+            // After a successful RoomStamps, the stamps frame its answer counted (task T354).
+            if let Request::RoomStamps = request
+                && matches!(response, Response::Ok { .. })
+            {
+                let rows: Vec<_> = crate::dispatch::room_heads(server.server(), &self.user)
+                    .into_iter()
+                    .map(|(room, head)| {
+                        let stamp = room_stamp(server, &room, &self.user, guests_on);
+                        crewcraft_proto::room_stamps::RoomStamp { room, head, stamp }
+                    })
+                    .collect();
+                let frame = crewcraft_proto::room_stamps::encode_stamps(id, &rows).map_err(ConnError::Request)?;
+                out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+            }
             // After a successful Search, the hits frame (task T320b), as the response counted them.
             if let Request::Search { query } = &request
                 && matches!(response, Response::Ok { .. })
@@ -455,6 +610,9 @@ trait Reads {
     fn found(&self, user: &str, query: &str) -> Vec<SearchHit>;
     fn attachments(&self, room: &str, cursor: u64) -> Vec<crewcraft_proto::push::AttachedFile>;
     fn parent_of(&self, room: &str, cursor: u64) -> Option<u64>;
+    fn quote_of(&self, _room: &str, _cursor: u64) -> Option<crewcraft_proto::quote::Quote> {
+        None
+    }
     fn sent_of(&self, room: &str, cursor: u64) -> Option<u64>;
     fn call_state(&self, room: &str, user: &str, guests_on: bool) -> Vec<Push>;
     fn pin_state(&self, room: &str, user: &str) -> Option<Push>;
@@ -510,6 +668,9 @@ impl Reads for DurableServer {
     fn parent_of(&self, room: &str, cursor: u64) -> Option<u64> {
         DurableServer::parent_of(self, room, cursor)
     }
+    fn quote_of(&self, room: &str, cursor: u64) -> Option<crewcraft_proto::quote::Quote> {
+        DurableServer::quote_of(self, room, cursor)
+    }
     fn sent_of(&self, room: &str, cursor: u64) -> Option<u64> {
         self.imported_sent_ms(room, cursor)
     }
@@ -533,6 +694,27 @@ impl Reads for DurableServer {
     }
 }
 
+/// `user`'s change stamp for `room` (task T354, `crewcraft_proto::room_stamps`): a number that changes whenever what
+/// follows a Sync of the room for them changes while the room's head stays the same. It is made from the same reads
+/// the frames after a Sync are made from (their read position, their settings, the guest lobby, the open call with
+/// its keys), so a kind of state added there is added here too. A change that moves the head needs no stamp.
+fn room_stamp<S: Reads>(server: &S, room: &str, user: &str, guests_on: bool) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let service = server.server().room(room).ok();
+    service.as_ref().and_then(|service| service.read_position(user).ok()).hash(&mut hasher);
+    service.as_ref().map(|service| service.is_read_only()).hash(&mut hasher);
+    let settings = service.as_ref().and_then(|service| service.room_settings(user).ok());
+    settings.map(|(settings, revision)| (settings.flags(), revision)).hash(&mut hasher);
+    if guests_on {
+        server.guest_lobby_state(room, user).hash(&mut hasher);
+    }
+    for state in server.call_state(room, user, guests_on) {
+        encode_push(&state).ok().hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 fn memory_pin_state(server: &Server, slug: &str, user: &str) -> Option<Push> {
     let room = server.room(slug).ok()?;
     room.role(user)?;
@@ -548,13 +730,13 @@ fn memory_read_state(server: &Server, slug: &str, user: &str) -> Option<Push> {
 }
 
 /// Build the complete bounded reply before returning its acknowledgement; storage failures remain fatal.
-fn current_answer(server: &DurableServer, user: &str, id: u32, request: &Request) -> Option<Result<Answered, DurableConnError>> {
+fn current_answer(server: &DurableServer, user: &str, id: u32, request: &Request, quotes: bool) -> Option<Result<Answered, DurableConnError>> {
     use crate::current::CurrentError;
     let captured = match request {
-        Request::Current { room } => server.current(room, user, id),
+        Request::Current { room } => server.current_for(room, user, id, quotes),
         // The window's own head is in its pages; its answer says whether the range holds newer messages (T353).
         Request::Window { room, after, before, from } => {
-            server.window(room, user, id, *after, *before, *from).map(|(newer, frames)| (u64::from(newer), frames))
+            server.window_for(room, user, id, (*after, *before), *from, quotes).map(|(newer, frames)| (u64::from(newer), frames))
         }
         _ => return None,
     };
@@ -568,11 +750,11 @@ fn current_answer(server: &DurableServer, user: &str, id: u32, request: &Request
 }
 
 /// Activity identity comes only from the authenticated connection; no request can name another person.
-fn activity_answer(server: &mut DurableServer, user: &str, request: &Request) -> Option<Result<Answered, DurableConnError>> {
+fn activity_answer(server: &mut DurableServer, user: &str, request: &Request, quotes: bool) -> Option<Result<Answered, DurableConnError>> {
     use crate::activity::ActivityError;
     Some(match request {
         Request::ListActivity { filter } => {
-            let snapshot = server.activity(user, *filter);
+            let snapshot = server.activity_for(user, *filter, quotes);
             Ok((Response::Ok { cursor: snapshot.head }, Some(Follow::Activity(snapshot))))
         }
         Request::MarkActivitySeen { through } => match server.mark_activity_seen(user, *through) {
@@ -661,10 +843,71 @@ fn continuation(server: &mut DurableServer, user: &str, request: &Request, now_m
         Ok(room) if room.is_empty() || room.len() > crewcraft_proto::message::MAX_NAME => Ok((refusal_of(crate::dispatch::E_OTHER), None)),
         Ok(room) => Ok((Response::Ok { cursor: 0 }, Some(Follow::Continued(room)))),
         Err(ContinueError::NotReadable) => Ok((refusal_of(crate::dispatch::E_NO_SUCH_ROOM), None)),
-        Err(ContinueError::NotArchive) => Ok((refusal_of(crate::dispatch::E_NOT_ALLOWED), None)),
+        Err(ContinueError::NotArchive | ContinueError::TakenOut) => Ok((refusal_of(crate::dispatch::E_NOT_ALLOWED), None)),
         Err(ContinueError::Durable(DurableError::Server(error))) => Ok((refusal_of(crate::dispatch::error_code(error)), None)),
         Err(ContinueError::Durable(error)) => Err(DurableConnError::Storage(error)),
     })
+}
+
+/// Answer a service account's `ServicePost` (task T620f) and `ServiceNotify` (task T621) over a durable server: `None`
+/// for any other request. The connection has already checked that it is a service's. A storage failure is fatal.
+fn service_post(
+    server: &mut DurableServer,
+    people: &dyn People,
+    user: &str,
+    request: &Request,
+    now_ms: u64,
+) -> Option<Result<Answered, DurableConnError>> {
+    use crate::dispatch::{E_BAD_KEY, E_BAD_NAME, E_CONFLICT, E_NO_SUCH_PERSON, E_NOT_ALLOWED, E_TOO_MANY_ROOMS, error_code};
+    use crate::service_notice::{Notice, NoticeError};
+    use crate::service_post::ServicePostError;
+    let posted = match request {
+        Request::ServicePost { room, key, text } => server.service_post(room, user, key, text, now_ms).map_err(NoticeError::Post),
+        Request::ServiceNotify { person, room_name, key, text } => {
+            server.service_notify(user, Notice { person, room_name, key, text }, people, now_ms)
+        }
+        _ => return None,
+    };
+    let code = match posted {
+        Ok(posted) => return Some(Ok((Response::Ok { cursor: posted.cursor }, Some(Follow::ServicePosted(posted.found))))),
+        Err(NoticeError::BadName(_)) => E_BAD_NAME,
+        Err(NoticeError::NoSuchPerson) => E_NO_SUCH_PERSON,
+        Err(NoticeError::TooManyRooms) => E_TOO_MANY_ROOMS,
+        Err(NoticeError::TakenOut) => E_NOT_ALLOWED,
+        Err(NoticeError::Post(ServicePostError::BadKey)) => E_BAD_KEY,
+        Err(NoticeError::Post(ServicePostError::Conflict)) => E_CONFLICT,
+        Err(NoticeError::Post(ServicePostError::Durable(DurableError::Server(error)))) => error_code(error),
+        Err(NoticeError::Post(ServicePostError::Durable(error))) => return Some(Err(DurableConnError::Storage(error))),
+    };
+    Some(Ok((refusal_of(code), None)))
+}
+
+/// Answer a service account's `ServiceRead` and `ServiceReply` (task T622a), as `service_post` does.
+fn service_reads(server: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+    use crate::dispatch::{E_ACTIVITY_POSITION, E_BAD_KEY, E_CONFLICT, E_NO_SUCH_MESSAGE, E_NO_SUCH_ROOM, E_NOT_ALLOWED, error_code};
+    use crate::service_post::ServicePostError;
+    use crate::service_reads::ReadError;
+    let answered = match request {
+        Request::ServiceRead { room, after } => {
+            server.service_read(room, user, *after).map(|(next, page)| (Response::Ok { cursor: next }, Some(Follow::Read(page))))
+        }
+        Request::ServiceReply { room, quoted, key, text } => server
+            .service_reply(room, user, *quoted, key, text, now_ms)
+            .map(|posted| (Response::Ok { cursor: posted.cursor }, Some(Follow::ServicePosted(posted.found)))),
+        _ => return None,
+    };
+    let code = match answered {
+        Ok(answer) => return Some(Ok(answer)),
+        Err(ReadError::NoSuchRoom) => E_NO_SUCH_ROOM,
+        Err(ReadError::NotAllowed) => E_NOT_ALLOWED,
+        Err(ReadError::PastEnd) => E_ACTIVITY_POSITION,
+        Err(ReadError::NoSuchMessage) => E_NO_SUCH_MESSAGE,
+        Err(ReadError::Post(ServicePostError::BadKey)) => E_BAD_KEY,
+        Err(ReadError::Post(ServicePostError::Conflict)) => E_CONFLICT,
+        Err(ReadError::Post(ServicePostError::Durable(DurableError::Server(error)))) => error_code(error),
+        Err(ReadError::Post(ServicePostError::Durable(error))) => return Some(Err(DurableConnError::Storage(error))),
+    };
+    Some(Ok((refusal_of(code), None)))
 }
 
 /// Answer `FindPeople` and `CreateRoom` (task T317) and `OpenDirect` (task T318) over a durable server: `None` for any
@@ -687,6 +930,55 @@ fn new_room(s: &mut DurableServer, people: &dyn People, user: &str, request: &Re
         Err(NewRoomError::TooMany) => Ok((refusal_of(crate::dispatch::E_TOO_MANY_ROOMS), None)),
         Err(NewRoomError::Durable(DurableError::Server(error))) => Ok((refusal_of(crate::dispatch::error_code(error)), None)),
         Err(NewRoomError::Durable(error)) => Err(DurableConnError::Storage(error)),
+    })
+}
+
+/// Answer `ListMembers` and `ChangeMember` (task T319a) over a durable server: `None` for any other request. A storage
+/// failure is fatal.
+fn members(s: &mut DurableServer, people: &dyn People, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+    use crate::dispatch as code;
+    use crate::members::MemberError;
+    let answered = match request {
+        Request::ListMembers { room } => {
+            s.members_of(user, room).map(|members| (Response::Ok { cursor: members.people.len() as u64 }, Some(Follow::Members(members))))
+        }
+        Request::ChangeMember { room, person, change, seen } => {
+            let asked = crate::members::Asked { room, person, change: *change, seen: *seen };
+            s.change_member(user, &asked, people, now_ms).map(|cursor| (Response::Ok { cursor }, None))
+        }
+        _ => return None,
+    };
+    let refused = |code: u16| Ok((refusal_of(code), None));
+    Some(match answered {
+        Ok(answered) => Ok(answered),
+        Err(MemberError::NoSuchRoom) => refused(code::E_NO_SUCH_ROOM),
+        Err(MemberError::Fixed) => refused(code::E_FIXED_ROOM),
+        Err(MemberError::NotAllowed) => refused(code::E_NOT_ALLOWED),
+        Err(MemberError::NoSuchPerson) => refused(code::E_NO_SUCH_PERSON),
+        Err(MemberError::Changed) => refused(code::E_CONFLICT),
+        Err(MemberError::LastOwner) => refused(code::E_LAST_OWNER),
+        Err(MemberError::Full) => refused(code::E_ROOM_FULL),
+        Err(MemberError::RateLimited) => refused(code::E_RATE_LIMITED),
+        Err(MemberError::Durable(DurableError::Server(error))) => refused(code::error_code(error)),
+        Err(MemberError::Durable(error)) => Err(DurableConnError::Storage(error)),
+    })
+}
+
+/// Answer `DescribeRoom` (task T319c) over a durable server: `None` for any other request. A storage failure is fatal.
+fn describe(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+    use crate::dispatch as code;
+    use crate::room_details::DescribeError;
+    let Request::DescribeRoom { room, what, text } = request else { return None };
+    let refused = |code: u16| Ok((refusal_of(code), None));
+    Some(match s.describe_room(user, room, *what, text, now_ms) {
+        Ok(cursor) => Ok((Response::Ok { cursor }, None)),
+        Err(DescribeError::NoSuchRoom) => refused(code::E_NO_SUCH_ROOM),
+        Err(DescribeError::Fixed) => refused(code::E_FIXED_ROOM),
+        Err(DescribeError::NotAllowed) => refused(code::E_NOT_ALLOWED),
+        Err(DescribeError::BadText) => refused(code::E_BAD_NAME),
+        Err(DescribeError::RateLimited) => refused(code::E_RATE_LIMITED),
+        Err(DescribeError::Durable(DurableError::Server(error))) => refused(code::error_code(error)),
+        Err(DescribeError::Durable(error)) => Err(DurableConnError::Storage(error)),
     })
 }
 
@@ -848,6 +1140,16 @@ fn upload(server: &mut DurableServer, user: &str, request: &Request, now_ms: u64
                 Err(crate::durable::AttachError::Durable(error)) => Err(DurableConnError::Storage(error)),
             });
         }
+        Request::Quote { room, quoted, text, files } => {
+            use crate::quote::QuoteError;
+            return Some(match server.quote(room, user, *quoted, text, files, now_ms) {
+                Ok(cursor) => Ok((Response::Ok { cursor }, None)),
+                Err(QuoteError::NoSuchMessage) => Ok((refusal_of(crate::dispatch::E_NO_SUCH_MESSAGE), None)),
+                Err(QuoteError::BadAttachment) => Ok((refusal_of(crate::dispatch::E_BAD_ATTACHMENT), None)),
+                Err(QuoteError::Durable(DurableError::Server(error))) => Ok((refusal_of(crate::dispatch::error_code(error)), None)),
+                Err(QuoteError::Durable(error)) => Err(DurableConnError::Storage(error)),
+            });
+        }
         Request::Reply { room, parent, text } => {
             return Some(match server.reply(room, user, *parent, text, now_ms) {
                 Ok(cursor) => Ok((Response::Ok { cursor }, None)),
@@ -911,9 +1213,15 @@ enum Follow {
     },
     /// The continued frame: the room an archive continues in (task T352).
     Continued(String),
+    /// The posted frame: whether a service's message was there already (task T620f).
+    ServicePosted(bool),
+    /// The read page answering `ServiceRead` (task T622a).
+    Read(crewcraft_proto::service_read::ReadPage),
     /// The people frame answering `FindPeople` and the room frame answering `CreateRoom` (task T317).
     People(crewcraft_proto::new_room::FoundPeople),
     Room(String),
+    /// The members frame answering `ListMembers` (task T319a).
+    Members(crewcraft_proto::members::Members),
     /// The meetings frame after a saved meeting or a list (task T370a).
     Meetings(crewcraft_proto::meeting::MeetingPage),
     Guest(GuestReply),
