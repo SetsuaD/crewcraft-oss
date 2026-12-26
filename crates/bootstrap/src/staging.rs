@@ -133,8 +133,9 @@ impl Staging {
         })
     }
 
-    /// Take the limits for exactly this attempt's `ConfirmExternal` (task T611i), before the provider call.
-    pub fn take_external(&mut self, source: &str, bootstrap_pub: &[u8; 32], attempt: u64, now_ms: u64) -> Result<(), StageError> {
+    /// Take the limits for exactly this attempt when something other than its own secret confirms it: before the provider
+    /// call of `ConfirmExternal` (task T611i), or before an existing person's password and code are judged (task T418b).
+    pub fn take_attempt(&mut self, source: &str, bootstrap_pub: &[u8; 32], attempt: u64, now_ms: u64) -> Result<(), StageError> {
         self.take_call(source, now_ms)?;
         match self.pending.get(bootstrap_pub) {
             Some(pending) if pending.attempt == attempt => Ok(()),
@@ -142,9 +143,9 @@ impl Staging {
         }
     }
 
-    /// What this attempt staged, for an enrollment the provider verified (task T611i). No authenticator code was
-    /// accepted, so the counter is 0.
-    pub fn confirmed_external(&self, bootstrap_pub: &[u8; 32], attempt: u64) -> Option<Confirmed> {
+    /// What this attempt staged, for an enrollment confirmed elsewhere: by the provider (task T611i), or by the
+    /// authenticator an existing person has (task T418b). No code of the staged secret was accepted, so the counter is 0.
+    pub fn confirmed_elsewhere(&self, bootstrap_pub: &[u8; 32], attempt: u64) -> Option<Confirmed> {
         let pending = self.pending.get(bootstrap_pub).filter(|pending| pending.attempt == attempt)?;
         Some(Confirmed {
             email: pending.email.clone(),

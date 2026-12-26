@@ -28,7 +28,7 @@ use zeroize::Zeroizing;
 use crate::bootstrap_transport::MAX_CONFIRMATION_WINDOW;
 use crate::device::{DeviceError, StoredDevice};
 use crate::device_store::{DeviceStore, StoreError};
-use crate::enroll_client::{BrowserProblem, ERR_EXTERNAL_REFUSED};
+use crate::enroll_client::{BrowserProblem, ERR_EXTERNAL_REFUSED, ERR_NOT_CONFIRMED, ERR_RATE_LIMITED};
 use crate::enrollment::{Enrollment, EnrollmentEvent, KeySource};
 use crate::hardware_key::{HardwareKeys, new_alias};
 use crate::key_vault::{OpenVault, SystemVault};
@@ -478,6 +478,7 @@ impl Controller {
         if let Some((_, events)) = &self.enrollment {
             loop {
                 match events.try_recv() {
+                    Ok(EnrollmentEvent::ExistingAccount) => updates.push(Update::ExistingAccount),
                     Ok(EnrollmentEvent::AuthenticatorSetup(setup)) => {
                         updates.push(Update::AuthenticatorSetup { otpauth_uri: setup.otpauth_uri().to_owned() });
                     }
@@ -514,7 +515,10 @@ impl Controller {
             }
             updates.extend(self.use_device(&device));
         }
-        if let Some((_, events)) = &self.worker {
+        // While a device that is enrolled already enrolls again, what its present connection reports waits: a session
+        // that resumes or ends must not take the person off the enrollment (T417). A new enrollment replaces it.
+        let enrolling = self.joining.is_some() || self.enrollment.is_some();
+        if let Some((_, events)) = self.worker.as_ref().filter(|_| !enrolling) {
             loop {
                 match events.try_recv() {
                     Ok(event) => {
@@ -702,6 +706,13 @@ pub fn enrollment_problem(error: DeviceError) -> String {
             "Your organization's sign-in did not match this invitation, or you do not have access to this chat. Ask your \
              administrator."
                 .to_owned()
+        }
+        // Someone who has an account here, and wrong tries (task T418b).
+        DeviceError::Enrollment(Exchange::ConfirmRefused(ERR_NOT_CONFIRMED)) => {
+            "The password or the code did not match your account on this server. Start again with the invitation: it still works.".to_owned()
+        }
+        DeviceError::Enrollment(Exchange::SetupRefused(ERR_RATE_LIMITED) | Exchange::ConfirmRefused(ERR_RATE_LIMITED)) => {
+            "Too many tries. Wait a little, then start again with the invitation.".to_owned()
         }
         DeviceError::Enrollment(Exchange::SetupRefused(_)) => {
             "The server refused the invitation. It may have expired or already been used.".to_owned()

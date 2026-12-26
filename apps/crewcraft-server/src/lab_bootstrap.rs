@@ -5,6 +5,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
 use crewcraft_accounts::password;
+use crewcraft_accounts::throttle::Throttle;
 use crewcraft_bootstrap::{BootstrapConnection, Enroller, Environment, ExternalEnrollment, StoreServices, receive_shared};
 use crewcraft_pki::Authority;
 use crewcraft_proto::bootstrap::{MAX_CSR, MAX_DEVICE_NAME, MAX_PASSWORD};
@@ -38,23 +39,35 @@ pub fn bootstrap_handler_with(
     environment: impl Environment + Send + 'static,
     external: Option<Arc<dyn ExternalEnrollment>>,
 ) -> impl Fn([u8; 32], &mut BootstrapStream) + Send + Sync + 'static {
-    handler(Enroller::new(authority, StoreServices::new_shared(accounts, environment)), external)
+    bootstrap_handler_sharing(accounts, authority, environment, external, Arc::default())
 }
 
-/// As `bootstrap_handler_with`, and record each service device enrolled in `audit` (task T620k), as done by the service.
+/// As `bootstrap_handler_with`, counting wrong passwords and codes in `throttle`, which sign-in uses too (task T418b).
+pub fn bootstrap_handler_sharing(
+    accounts: Arc<Mutex<AccountStore>>,
+    authority: Authority,
+    environment: impl Environment + Send + 'static,
+    external: Option<Arc<dyn ExternalEnrollment>>,
+    throttle: Arc<Mutex<Throttle>>,
+) -> impl Fn([u8; 32], &mut BootstrapStream) + Send + Sync + 'static {
+    handler(Enroller::new(authority, StoreServices::new_shared(accounts, environment).with_throttle(throttle)), external)
+}
+
+/// As `bootstrap_handler_sharing`, and record each service device enrolled in `audit` (task T620k), as done by the service.
 /// The device's own name is not in the line: the enrolling program chose it, and `service-devices` lists it.
 pub fn bootstrap_handler_audited(
     accounts: Arc<Mutex<AccountStore>>,
     authority: Authority,
     environment: impl Environment + Send + 'static,
     external: Option<Arc<dyn ExternalEnrollment>>,
+    throttle: Arc<Mutex<Throttle>>,
     audit: Arc<Audit>,
 ) -> impl Fn([u8; 32], &mut BootstrapStream) + Send + Sync + 'static {
     // The device is enrolled by now and nobody is at a terminal: what cannot be recorded is counted and shown by `health`.
     let enrolled = move |name: &str, device: u64, now_ms: u64| {
         let _ = audit.record(&service::address(name), &["service.enroll", name, "device", &device.to_string()], now_ms);
     };
-    let services = StoreServices::new_shared(accounts, environment).on_service_enrolled(enrolled);
+    let services = StoreServices::new_shared(accounts, environment).with_throttle(throttle).on_service_enrolled(enrolled);
     handler(Enroller::new(authority, services), external)
 }
 

@@ -18,8 +18,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crewcraft_accounts::password;
+use crewcraft_accounts::throttle::Throttle;
+use crewcraft_accounts::totp_guard::SKEW_STEPS;
 use crewcraft_server_core::account_journal::AppendError;
 use crewcraft_server_core::account_store::{AccountStore, Activation, AppendLog, FirstDevice, ServiceEnrollment, StoreError};
+use crewcraft_totp::Totp;
 
 use crate::{ActivationRecord, CommitFailure, Preview, ServicePreview, ServiceRecord, Services, random_totp_secret};
 
@@ -59,6 +62,8 @@ pub struct StoreServices<L: AppendLog, E: Environment> {
     env: E,
     /// Told of each service device that is enrolled (`on_service_enrolled`).
     service_enrolled: Option<ServiceEnrolled>,
+    /// Wrong passwords and codes per person. Taken after the account lock, as sign-in does.
+    throttle: Arc<Mutex<Throttle>>,
 }
 
 /// The service's name, its new device's number, and when.
@@ -78,13 +83,19 @@ impl<L: AppendLog, E: Environment> StoreServices<L, E> {
 
     /// Use a store that the sign-in path and admission also hold.
     pub fn new_shared(store: Arc<Mutex<AccountStore<L>>>, env: E) -> Self {
-        Self { store, env, service_enrolled: None }
+        Self { store, env, service_enrolled: None, throttle: Arc::default() }
     }
 
     /// Call `told` with the service's name, the device's number and the time, after each service device is durably
     /// enrolled (task T620k: the server's audit log). The account store is not locked during the call.
     pub fn on_service_enrolled(mut self, told: impl Fn(&str, u64, u64) + Send + 'static) -> Self {
         self.service_enrolled = Some(Box::new(told));
+        self
+    }
+
+    /// Count wrong passwords and codes with sign-in's, so that an invitation gives no extra tries (task T418b).
+    pub fn with_throttle(mut self, throttle: Arc<Mutex<Throttle>>) -> Self {
+        self.throttle = throttle;
         self
     }
 
@@ -177,6 +188,31 @@ impl<L: AppendLog, E: Environment> Services for StoreServices<L, E> {
         self.store.lock().map_or(true, |store| store.person(email).is_some())
     }
 
+    fn stored_password(&self, email: &str) -> Option<String> {
+        self.store.lock().ok()?.person(email)?.password_phc
+    }
+
+    fn may_try(&self, email: &str, now_ms: u64) -> bool {
+        self.throttle.lock().is_ok_and(|throttle| throttle.check(email, now_ms).is_ok())
+    }
+
+    fn confirm_person(&mut self, email: &str, matched: Option<&str>, code: &str, now_ms: u64) -> Option<u64> {
+        let store = self.store.lock().ok()?;
+        let mut throttle = self.throttle.lock().ok()?;
+        throttle.check(email, now_ms).ok()?;
+        let person = store.person(email)?;
+        let secret = store.totp_secret(email).ok()?;
+        let totp = Totp::with_defaults(secret.to_vec()).ok()?;
+        // The password may have been changed since it was checked.
+        let password = matched.is_some() && matched == person.password_phc.as_deref();
+        let counter = totp.verify(code, now_ms / 1000, SKEW_STEPS, Some(person.last_totp_counter)).filter(|_| password);
+        match counter {
+            Some(_) => throttle.succeed(email),
+            None => throttle.fail(email, now_ms),
+        }
+        counter
+    }
+
     fn key_registered(&self, key_id: &[u8; 32]) -> bool {
         self.store.lock().map_or(true, |store| store.device_by_key(key_id).is_some())
     }
@@ -214,7 +250,8 @@ impl<L: AppendLog, E: Environment> Services for StoreServices<L, E> {
             spki_sha256: record.key_id,
             counter: record.accepted_counter,
             expected_device_id: Some(record.device_id),
-            first_device: Some(FirstDevice { password_phc: record.password_phc.as_deref(), totp_secret: &record.totp_secret[..] }),
+            first_device: (!record.another_device)
+                .then(|| FirstDevice { password_phc: record.password_phc.as_deref(), totp_secret: &record.totp_secret[..] }),
         };
         let Ok(mut store) = self.store.lock() else { return Err(CommitFailure::Ambiguous) };
         match &record.external {

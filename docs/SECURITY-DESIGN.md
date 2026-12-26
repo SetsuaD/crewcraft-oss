@@ -218,6 +218,24 @@ directory (Linux and macOS; task T238). It is a local channel for the server's o
 On Windows the Rust standard library offers neither Unix domain sockets nor named pipes, and CrewCraft's crates use no
 `unsafe` code, so a Windows server has no control socket: there, these commands still need the server stopped.
 
+### Another device of someone who has an account (task T418b)
+
+Someone who has an account enrolls another device with a new invitation for their address, over the same two calls:
+
+1. `Redeem` carries the password they **have**. The server checks it against the stored Argon2id hash with no lock held,
+   and answers `ExistingAccount` (tag 168) whether it matched or not. No authenticator entry is made or sent. The answer
+   does tell the holder of a live invitation that its person has an account.
+2. `ConfirmTotp` carries a code of the authenticator they have. The password and the code are judged together, and a
+   refusal (`ERR_NOT_CONFIRMED`) does not say which of the two was wrong. The code must be newer than the last one the
+   account accepted, so a code that was used to sign in cannot be used again here, or the other way round.
+3. One record adds the device, uses up the invitation and the code, and changes nothing else about the person.
+
+So a stolen invitation is not enough to add a device to an account. A wrong try counts toward the same per-person delay
+and ten-failure lock as at sign-in (section 4), so an invitation gives no extra guesses; its holder can cause that
+delay, as a holder of one of the person's devices can. After a refusal the invitation stays usable until it expires.
+Someone who lost their authenticator cannot add a device this way. An app from before this change does not know the
+answer and says that the enrollment failed; nothing has changed then.
+
 ## 4. TOTP
 
 RFC 6238, SHA-1, 6 digits, 30-second steps (what every authenticator app supports), a skew of one step either side,
@@ -504,12 +522,18 @@ bootstrap connection (section 3) takes a third pair of calls in place of the pas
    checks, in this order, refusing with a generic error and nothing durable changed:
    - the token's `email` equals the invitation's address (case-insensitive), so a colleague who obtains the link cannot
      bind their own provider account to someone else's invitation (the subject, not the email, is what is stored);
-   - no account is bound to that `(issuer, subject)` already;
+   - no account is bound to that `(issuer, subject)` already; for someone who is enrolled, their account is bound to
+     exactly that pair (below);
    - with an authorizer configured, a fresh `allow` with `use` (`purpose: sign-in`). The decision is not stored here (the
      person does not exist yet); the first sign-in asks again and stores it.
    One `activate` then commits the invitation, the person (no password, no TOTP secret), the device and its exact leaf,
    **and the binding** together (`AccountOp::ActivatedExternal`, one journal record, so an account never exists
    unbound). Only after it returns `Ok` is the leaf sent as `Activated`.
+
+**Another device (task T418a).** Someone who is enrolled enrolls another device the same way, with a new invitation for
+their address. The provider's sign-in must be the identity their account is bound to: an address alone, on another
+provider account, gets nothing, and the invitation stays usable. The record adds the device and changes nothing else about
+the person. The earlier devices go on working, up to ten.
 
 On an `oidc` server, `Redeem` (password and authenticator) is refused, and on any other server `RedeemExternal` is
 refused (`ERR_WRONG_PATH`), so a server has exactly one way in. The app's enrollment screen offers both ("Enroll this
