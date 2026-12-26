@@ -25,7 +25,7 @@ use object::read::elf::{Dyn, FileHeader};
 use object::{Architecture, BinaryFormat, Object, ObjectSymbol, elf};
 
 use crate::apk::{self, ApkEntry, LIBRARY_ALIGN, STORED_ALIGN, SigningKey, Storage};
-use crate::dex::{self, ACTIVITY};
+use crate::dex::{self, ACTIVITY, CALL_SERVICE};
 use crate::dist;
 use crate::icon;
 use crate::version::Version;
@@ -147,7 +147,7 @@ pub fn library_path(abi: Abi) -> String {
 }
 
 /// `AndroidManifest.xml` (as text; `aapt2` compiles it). One activity ([`dex::ACTIVITY`]) that loads the app's library and is
-/// the launcher entry, and opens `crewcraft://enroll` invitation links (T405); the INTERNET permission, the microphone for calls (T455; the person is asked when a call first wants it, and a device without one can have the app too) and nothing else; no backups of the app's data (it
+/// the launcher entry, and opens `crewcraft://enroll` invitation links (T405); the INTERNET permission, the microphone for calls (T455; the person is asked when a call first wants it, and a device without one can have the app too), the service that lets a call go on behind other apps ([`dex::CALL_SERVICE`], T456: only the app itself starts it, and it ends with the app) with its notification, and nothing else; no backups of the app's data (it
 /// will hold the device's enrollment); the window resizes for the soft keyboard. The activity is not restarted when the
 /// phone's settings change ([`CONFIG_CHANGES`]). `enableOnBackInvokedCallback` is off, so Android 16 still sends the back
 /// button to the app as a key, as every older Android does; without it a NativeActivity is not told of it at all.
@@ -167,6 +167,9 @@ pub fn manifest_with_code(version: &Version, code: u32) -> String {
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <application
         android:label="CrewCraft"
@@ -195,6 +198,11 @@ pub fn manifest_with_code(version: &Version, code: u32) -> String {
                 <data android:scheme="crewcraft" android:host="enroll" />
             </intent-filter>
         </activity>
+        <service
+            android:name="{CALL_SERVICE}"
+            android:exported="false"
+            android:foregroundServiceType="microphone"
+            android:stopWithTask="true" />
     </application>
 </manifest>
 "#
@@ -207,7 +215,7 @@ pub fn icon_resources(svg: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
 }
 
 /// The APK's entries, in order: the compiled manifest, the resource table, the compiled resources, the license
-/// files under `assets/licenses/`, the app's one class (`classes.dex`), and the library. `linked` is what `aapt2 link --output-to-dir` wrote, as
+/// files under `assets/licenses/`, the app's two classes (`classes.dex`), and the library. `linked` is what `aapt2 link --output-to-dir` wrote, as
 /// `(path, contents)`; it must hold `AndroidManifest.xml` and `resources.arsc`. The resource table, images and
 /// library are stored (aligned) and everything else deflated.
 pub fn apk_entries(linked: &[(String, Vec<u8>)], licenses: &[(String, Vec<u8>)], abi: Abi, library: &[u8]) -> Result<Vec<ApkEntry>> {

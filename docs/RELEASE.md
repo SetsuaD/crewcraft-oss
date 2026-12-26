@@ -214,10 +214,10 @@ densities, compiles the generated `AndroidManifest.xml` and the icons with `aapt
 
 | Entry | Contents |
 |---|---|
-| `AndroidManifest.xml` | Package `io.github.setsuad.crewcraft`, `versionName` the version, `versionCode` as below, Android 10 (API 29) or later, target API 36, the permissions INTERNET, RECORD_AUDIO and WAKE_LOCK (calls), no backups, one activity (`MainActivity`, a `NativeActivity`) that loads `libcrewcraft_android.so` and is the launcher entry |
+| `AndroidManifest.xml` | Package `io.github.setsuad.crewcraft`, `versionName` the version, `versionCode` as below, Android 10 (API 29) or later, target API 36, the permissions INTERNET and, for calls, RECORD_AUDIO, WAKE_LOCK, FOREGROUND_SERVICE, FOREGROUND_SERVICE_MICROPHONE and POST_NOTIFICATIONS, no backups, the service of a call (`CallService`, type microphone; Google Play asks the publisher to declare what it is for), one activity (`MainActivity`, a `NativeActivity`) that loads `libcrewcraft_android.so` and is the launcher entry |
 | `resources.arsc`, `res/mipmap-*/crewcraft.png` | The app label and the icon at 48 to 192 px; stored, 4-byte aligned |
 | `assets/licenses/` | `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE` and the font's `OFL.txt` |
-| `classes.dex` | `MainActivity`, which remembers what a picker answered; written by `xtask/src/dex.rs` |
+| `classes.dex` | `MainActivity`, which remembers what a picker answered, and `CallService`, which runs during a call; written by `xtask/src/dex.rs` |
 | `lib/<abi>/libcrewcraft_android.so` | The app; stored and 16 KiB aligned, so Android maps it from the APK (`extractNativeLibs="false"`) |
 
 The `versionCode` is `MAJOR * 10000000 + MINOR * 100000 + PATCH * 1000 + STAGE`, with STAGE as in the MSI version

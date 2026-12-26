@@ -1,11 +1,13 @@
-//! The one Java class of the Android app, written here as Android's bytecode. Task T431.
+//! The Java classes of the Android app, written here as Android's bytecode. Tasks T431 and T456.
 //!
-//! Android tells only the activity's own class what a person picked in a picker (`Activity.onActivityResult`), and
-//! `android.app.NativeActivity` drops it. So the app's activity is a class of its own that does nothing but remember
-//! it, for the Rust code to read (`apps/crewcraft-android/src/files.rs`). In Java it would be:
+//! Android tells some things only to a class of the app's own: what a person picked in a picker goes to
+//! `Activity.onActivityResult`, which `android.app.NativeActivity` drops, and an app that goes on listening behind other
+//! apps must have a running `Service`. So there are two classes, which only remember what the Rust code asks for
+//! (`apps/crewcraft-android/src/files.rs` and `sound.rs`). In Java they would be:
 //!
 //! ```java
 //! public class MainActivity extends android.app.NativeActivity {
+//!     public static volatile android.app.Service call;
 //!     public volatile android.content.Intent answer;
 //!     public volatile int request;
 //!     public volatile int result;
@@ -13,6 +15,14 @@
 //!         this.answer = answer;
 //!         this.result = result;
 //!         this.request = request;
+//!     }
+//! }
+//!
+//! public class CallService extends android.app.Service {
+//!     public android.os.IBinder onBind(android.content.Intent intent) { return null; }
+//!     public int onStartCommand(android.content.Intent intent, int flags, int id) {
+//!         MainActivity.call = this;
+//!         return START_NOT_STICKY;
 //!     }
 //! }
 //! ```
@@ -23,34 +33,23 @@
 //!
 //! Called by: [`crate::android`], [`crate::aab`]. Calls: nothing of this crate.
 
+use std::collections::BTreeSet;
+
 /// The activity's class, as the manifest names it.
 pub const ACTIVITY: &str = "io.github.setsuad.crewcraft.MainActivity";
+/// The class of the service that runs during a call, as the manifest names it.
+pub const CALL_SERVICE: &str = "io.github.setsuad.crewcraft.CallService";
 
-/// Every name in the file, in the order the format asks for (by UTF-16 code units), where `ACTIVITY` stands for the name
-/// `activity_type` makes of it. The constants below are places in it.
-const STRINGS: [&str; 11] = [
-    "<init>",
-    "I",
-    "Landroid/app/NativeActivity;",
-    "Landroid/content/Intent;",
-    ACTIVITY,
-    "V",
-    "VIIL",
-    "answer",
-    "onActivityResult",
-    "request",
-    "result",
-];
-/// The types, as places in `STRINGS`: int, NativeActivity, Intent, MainActivity, void.
-const TYPES: [u32; 5] = [1, 2, 3, 4, 5];
-const INT: u16 = 0;
-const NATIVE_ACTIVITY: u16 = 1;
-const INTENT: u16 = 2;
-const MAIN_ACTIVITY: u16 = 3;
-const VOID: u16 = 4;
+const NATIVE_ACTIVITY: &str = "Landroid/app/NativeActivity;";
+const SERVICE: &str = "Landroid/app/Service;";
+const INTENT: &str = "Landroid/content/Intent;";
+const BINDER: &str = "Landroid/os/IBinder;";
+const INT: &str = "I";
+const VOID: &str = "V";
 
 const PUBLIC: u32 = 0x1;
 const PROTECTED: u32 = 0x4;
+const STATIC: u32 = 0x8;
 const VOLATILE: u32 = 0x40;
 const CONSTRUCTOR: u32 = 0x1_0000;
 /// "There is none", where the format expects a place in a table.
@@ -58,26 +57,129 @@ const NONE: u32 = 0xffff_ffff;
 
 const HEADER_SIZE: u32 = 0x70;
 
-/// The activity's name as a type, which has slashes where the class has dots.
-fn activity_type() -> String {
-    format!("L{};", ACTIVITY.replace('.', "/"))
+// Each table of the format is sorted by places in the ones before it, which for these names is the order of the text
+// itself. So the order of the fields here is the order the format asks for.
+
+/// What a method takes and returns.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Shape<'a> {
+    returns: &'a str,
+    takes: &'a [&'a str],
 }
 
-/// The constructor: calls `NativeActivity`'s.
-const CONSTRUCTOR_CODE: [u16; 4] = [
-    0x1070, 0, 0,      // invoke-direct {v0}, method 0
-    0x000e, // return-void
-];
-/// `onActivityResult`: v0 is the activity, v1 the request, v2 the result, v3 the answer.
-const ANSWER_CODE: [u16; 7] = [
-    0x035b, 0, // iput-object v3, v0, field 0 (answer)
-    0x0259, 2, // iput v2, v0, field 2 (result)
-    0x0159, 1,      // iput v1, v0, field 1 (request)
-    0x000e, // return-void
-];
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Method<'a> {
+    class: &'a str,
+    name: &'a str,
+    shape: Shape<'a>,
+}
 
-fn short(out: &mut Vec<u8>, value: u16) {
-    out.extend_from_slice(&value.to_le_bytes());
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Field<'a> {
+    class: &'a str,
+    name: &'a str,
+    kind: &'a str,
+}
+
+/// A part of an instruction: itself, or the place of what it works on.
+#[derive(Clone, Copy)]
+enum Part<'a> {
+    Is(u16),
+    Method(Method<'a>),
+    Field(Field<'a>),
+}
+
+/// A method with its code. All registers it uses are its arguments, `passes` of them go to the method it calls.
+struct Code<'a> {
+    method: Method<'a>,
+    access: u32,
+    registers: u16,
+    passes: u16,
+    parts: Vec<Part<'a>>,
+}
+
+/// A class; its fields and methods in the order of their names.
+struct Class<'a> {
+    name: &'a str,
+    parent: &'a str,
+    statics: Vec<Field<'a>>,
+    fields: Vec<Field<'a>>,
+    constructor: Code<'a>,
+    methods: Vec<Code<'a>>,
+}
+
+impl Shape<'_> {
+    /// The short form: a letter each, any class an L.
+    fn short(&self) -> String {
+        let letter = |kind: &&str| kind.chars().next().unwrap_or('V');
+        std::iter::once(&self.returns).chain(self.takes).map(letter).collect()
+    }
+}
+
+/// A class's name as a type, which has slashes where the class has dots.
+fn descriptor(class: &str) -> String {
+    format!("L{};", class.replace('.', "/"))
+}
+
+/// The constructor, which calls the parent's.
+fn constructor<'a>(class: &'a str, parent: &'a str) -> Code<'a> {
+    let method = |class| Method { class, name: "<init>", shape: Shape { returns: VOID, takes: &[] } };
+    // invoke-direct {v0}, the parent's; return-void
+    let parts = vec![Part::Is(0x1070), Part::Method(method(parent)), Part::Is(0), Part::Is(0x000e)];
+    Code { method: method(class), access: PUBLIC | CONSTRUCTOR, registers: 1, passes: 1, parts }
+}
+
+/// The two classes, by the types of their names.
+fn app<'a>(activity: &'a str, service: &'a str) -> [Class<'a>; 2] {
+    let field = |name, kind| Field { class: activity, name, kind };
+    let (answer, request, result) = (field("answer", INTENT), field("request", INT), field("result", INT));
+    let call = field("call", SERVICE);
+    let method = |class, name, returns, takes| Method { class, name, shape: Shape { returns, takes } };
+    // v0 is the activity, v1 the request, v2 the result, v3 the answer.
+    let answered = vec![
+        Part::Is(0x035b), // iput-object v3, v0
+        Part::Field(answer),
+        Part::Is(0x0259), // iput v2, v0
+        Part::Field(result),
+        Part::Is(0x0159), // iput v1, v0
+        Part::Field(request),
+        Part::Is(0x000e), // return-void
+    ];
+    // const/4 v0, 0; return-object v0
+    let bound = vec![Part::Is(0x0012), Part::Is(0x0011)];
+    // sput-object v0; const/4 v0, 2 (START_NOT_STICKY: a call does not come back with a new process); return v0
+    let started = vec![Part::Is(0x0069), Part::Field(call), Part::Is(0x2012), Part::Is(0x000f)];
+    [
+        Class {
+            name: activity,
+            parent: NATIVE_ACTIVITY,
+            statics: vec![call],
+            fields: vec![answer, request, result],
+            constructor: constructor(activity, NATIVE_ACTIVITY),
+            methods: vec![Code {
+                method: method(activity, "onActivityResult", VOID, &[INT, INT, INTENT]),
+                access: PROTECTED,
+                registers: 4,
+                passes: 0,
+                parts: answered,
+            }],
+        },
+        Class {
+            name: service,
+            parent: SERVICE,
+            statics: Vec::new(),
+            fields: Vec::new(),
+            constructor: constructor(service, SERVICE),
+            methods: vec![
+                Code { method: method(service, "onBind", BINDER, &[INTENT]), access: PUBLIC, registers: 2, passes: 0, parts: bound },
+                Code { method: method(service, "onStartCommand", INT, &[INTENT, INT, INT]), access: PUBLIC, registers: 4, passes: 0, parts: started },
+            ],
+        },
+    ]
+}
+
+fn short(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&(value as u16).to_le_bytes());
 }
 
 fn word(out: &mut Vec<u8>, value: u32) {
@@ -101,18 +203,6 @@ fn align(out: &mut Vec<u8>) -> u32 {
     out.len() as u32
 }
 
-/// One method's code: how many registers it uses, all of them its arguments, and how many it passes on.
-fn code(out: &mut Vec<u8>, registers: u16, passed: u16, instructions: &[u16]) -> u32 {
-    let at = align(out);
-    for value in [registers, registers, passed, 0] {
-        short(out, value);
-    }
-    word(out, 0);
-    word(out, instructions.len() as u32);
-    instructions.iter().for_each(|&instruction| short(out, instruction));
-    at
-}
-
 /// The checksum of the format (Adler-32).
 fn adler32(data: &[u8]) -> u32 {
     let (a, b) = data.iter().fold((1u32, 0u32), |(a, b), &byte| {
@@ -122,92 +212,205 @@ fn adler32(data: &[u8]) -> u32 {
     b << 16 | a
 }
 
-/// `classes.dex`: the class [`ACTIVITY`]. The same bytes every time.
+/// Where `item` is in its table. The tables are made of everything the classes name, so it is there.
+fn place<T: PartialEq>(table: &[T], item: &T) -> u32 {
+    table.iter().position(|other| other == item).map_or(NONE, |at| at as u32)
+}
+
+/// The tables of the format, each sorted and without repeats.
+struct Tables<'a> {
+    strings: Vec<String>,
+    types: Vec<&'a str>,
+    shapes: Vec<Shape<'a>>,
+    fields: Vec<Field<'a>>,
+    methods: Vec<Method<'a>>,
+}
+
+impl<'a> Tables<'a> {
+    fn of(classes: &[Class<'a>]) -> Self {
+        let (mut fields, mut methods) = (BTreeSet::new(), BTreeSet::new());
+        for class in classes {
+            fields.extend(class.statics.iter().chain(&class.fields));
+            for code in std::iter::once(&class.constructor).chain(&class.methods) {
+                methods.insert(code.method);
+                for part in &code.parts {
+                    match *part {
+                        Part::Is(_) => {}
+                        Part::Method(method) => drop(methods.insert(method)),
+                        Part::Field(field) => drop(fields.insert(field)),
+                    }
+                }
+            }
+        }
+        let shapes: BTreeSet<Shape<'a>> = methods.iter().map(|method| method.shape).collect();
+        let mut types: BTreeSet<&str> = classes.iter().flat_map(|class| [class.name, class.parent]).collect();
+        types.extend(fields.iter().flat_map(|field| [field.class, field.kind]));
+        types.extend(methods.iter().map(|method| method.class));
+        types.extend(shapes.iter().flat_map(|shape| shape.takes.iter().chain([&shape.returns])));
+        let mut strings: BTreeSet<String> = types.iter().map(|&name| name.to_owned()).collect();
+        strings.extend(shapes.iter().map(Shape::short));
+        strings.extend(fields.iter().map(|field| field.name).chain(methods.iter().map(|method| method.name)).map(str::to_owned));
+        Self {
+            strings: strings.into_iter().collect(),
+            types: types.into_iter().collect(),
+            shapes: shapes.into_iter().collect(),
+            fields: fields.into_iter().collect(),
+            methods: methods.into_iter().collect(),
+        }
+    }
+
+    fn string(&self, text: &str) -> u32 {
+        place(&self.strings, &text.to_owned())
+    }
+
+    fn kind(&self, name: &str) -> u32 {
+        place(&self.types, &name)
+    }
+
+    /// Write one method's code and say where it is.
+    fn code(&self, out: &mut Vec<u8>, code: &Code<'_>) -> u32 {
+        let at = align(out);
+        for value in [code.registers, code.registers, code.passes, 0] {
+            short(out, value.into());
+        }
+        word(out, 0);
+        word(out, code.parts.len() as u32);
+        for part in &code.parts {
+            let value = match part {
+                Part::Is(value) => u32::from(*value),
+                Part::Method(method) => place(&self.methods, method),
+                Part::Field(field) => place(&self.fields, field),
+            };
+            short(out, value);
+        }
+        at
+    }
+
+    /// Write what a class consists of. Places are counted from the one before. `codes`: where its methods' code is, the
+    /// constructor's first.
+    fn class(&self, out: &mut Vec<u8>, class: &Class<'_>, codes: &[u32]) {
+        for count in [class.statics.len(), class.fields.len(), 1, class.methods.len()] {
+            uleb(out, count as u32);
+        }
+        for (fields, access) in [(&class.statics, PUBLIC | STATIC | VOLATILE), (&class.fields, PUBLIC | VOLATILE)] {
+            let mut before = 0;
+            for field in fields {
+                let at = place(&self.fields, field);
+                uleb(out, at - before);
+                uleb(out, access);
+                before = at;
+            }
+        }
+        let mut before = 0;
+        for (index, (code, at)) in std::iter::once(&class.constructor).chain(&class.methods).zip(codes).enumerate() {
+            let method = place(&self.methods, &code.method);
+            // The constructor is a list of its own.
+            uleb(out, if index < 2 { method } else { method - before });
+            uleb(out, code.access);
+            uleb(out, *at);
+            before = method;
+        }
+    }
+}
+
+/// `classes.dex`: the classes [`ACTIVITY`] and [`CALL_SERVICE`]. The same bytes every time.
 pub fn classes() -> Vec<u8> {
+    let (activity, service) = (descriptor(ACTIVITY), descriptor(CALL_SERVICE));
+    let classes = app(&activity, &service);
+    let all = Tables::of(&classes);
+
     // (kind in the map at the end, how many, where), in the order they lie in the file.
-    let mut map: Vec<(u16, u32, u32)> = vec![(0x0000, 1, 0)];
+    let mut map: Vec<(u32, u32, u32)> = vec![(0x0000, 1, 0)];
     let mut at = HEADER_SIZE;
-    let mut table = |kind: u16, count: u32, size: u32| {
-        let start = at;
-        map.push((kind, count, start));
-        at += count * size;
-        start
-    };
-    let strings_at = table(0x0001, STRINGS.len() as u32, 4);
-    let types_at = table(0x0002, TYPES.len() as u32, 4);
-    let protos_at = table(0x0003, 2, 12);
-    let fields_at = table(0x0004, 3, 8);
-    let methods_at = table(0x0005, 3, 8);
-    let classes_at = table(0x0006, 1, 32);
+    let counts =
+        [(all.strings.len(), 4), (all.types.len(), 4), (all.shapes.len(), 12), (all.fields.len(), 8), (all.methods.len(), 8), (classes.len(), 32)];
+    for (kind, (count, size)) in (1..).zip(counts) {
+        map.push((kind, count as u32, at));
+        at += count as u32 * size;
+    }
     let data_at = at;
 
     // What the tables point to. `file` starts with room for the header and the tables.
     let mut file = vec![0; data_at as usize];
-    let constructor = code(&mut file, 1, 1, &CONSTRUCTOR_CODE);
-    let answered = code(&mut file, 4, 0, &ANSWER_CODE);
-    map.push((0x2001, 2, constructor));
-    let parameters = align(&mut file);
-    word(&mut file, 3);
-    [INT, INT, INTENT].into_iter().for_each(|parameter| short(&mut file, parameter));
-    map.push((0x1001, 1, parameters));
-    let texts: Vec<u32> = STRINGS
+    let codes: Vec<Vec<u32>> = classes
+        .iter()
+        .map(|class| std::iter::once(&class.constructor).chain(&class.methods).map(|code| all.code(&mut file, code)).collect())
+        .collect();
+    map.push((0x2001, codes.iter().map(Vec::len).sum::<usize>() as u32, codes[0][0]));
+    let lists: Vec<u32> = all
+        .shapes
+        .iter()
+        .map(|shape| {
+            if shape.takes.is_empty() {
+                return 0;
+            }
+            let at = align(&mut file);
+            word(&mut file, shape.takes.len() as u32);
+            shape.takes.iter().for_each(|name| short(&mut file, all.kind(name)));
+            at
+        })
+        .collect();
+    let written = || lists.iter().copied().filter(|&at| at != 0);
+    map.push((0x1001, written().count() as u32, written().min().unwrap_or_default()));
+    let texts: Vec<u32> = all
+        .strings
         .iter()
         .map(|text| {
-            let start = file.len() as u32;
-            let text = if *text == ACTIVITY { activity_type() } else { (*text).to_owned() };
+            let at = file.len() as u32;
             uleb(&mut file, text.len() as u32);
             file.extend_from_slice(text.as_bytes());
             file.push(0);
-            start
+            at
         })
         .collect();
-    map.push((0x2002, STRINGS.len() as u32, texts[0]));
-    let class = file.len() as u32;
-    // No static fields, three fields, one direct and one virtual method. Places are counted from the one before.
-    [0, 3, 1, 1].into_iter().for_each(|count| uleb(&mut file, count));
-    [0, 1, 1].into_iter().for_each(|step| [step, PUBLIC | VOLATILE].into_iter().for_each(|value| uleb(&mut file, value)));
-    [1, PUBLIC | CONSTRUCTOR, constructor].into_iter().for_each(|value| uleb(&mut file, value));
-    [2, PROTECTED, answered].into_iter().for_each(|value| uleb(&mut file, value));
-    map.push((0x2000, 1, class));
+    map.push((0x2002, texts.len() as u32, texts[0]));
+    let bodies: Vec<u32> = classes
+        .iter()
+        .zip(&codes)
+        .map(|(class, codes)| {
+            let at = file.len() as u32;
+            all.class(&mut file, class, codes);
+            at
+        })
+        .collect();
+    map.push((0x2000, bodies.len() as u32, bodies[0]));
     let map_at = align(&mut file);
     map.push((0x1000, 1, map_at));
     word(&mut file, map.len() as u32);
     for &(kind, count, start) in &map {
-        short(&mut file, kind);
-        short(&mut file, 0);
-        word(&mut file, count);
-        word(&mut file, start);
+        // The kind is two bytes and two that are not used.
+        [kind, count, start].into_iter().for_each(|value| word(&mut file, value));
     }
 
     // The tables.
     let mut tables = Vec::new();
-    texts.iter().chain(&TYPES).for_each(|&value| word(&mut tables, value));
-    // () and (int, int, Intent), both void: the short form's name, the result, the parameters.
-    [5, u32::from(VOID), 0, 6, u32::from(VOID), parameters].into_iter().for_each(|value| word(&mut tables, value));
-    let mut member = |class: u16, kind: u16, name: u32| {
-        short(&mut tables, class);
-        short(&mut tables, kind);
-        word(&mut tables, name);
-    };
-    member(MAIN_ACTIVITY, INTENT, 7);
-    member(MAIN_ACTIVITY, INT, 9);
-    member(MAIN_ACTIVITY, INT, 10);
-    member(NATIVE_ACTIVITY, 0, 0);
-    member(MAIN_ACTIVITY, 0, 0);
-    member(MAIN_ACTIVITY, 1, 8);
-    [u32::from(MAIN_ACTIVITY), PUBLIC, u32::from(NATIVE_ACTIVITY), 0, NONE, 0, class, 0].into_iter().for_each(|value| word(&mut tables, value));
+    texts.iter().for_each(|&at| word(&mut tables, at));
+    all.types.iter().for_each(|name| word(&mut tables, all.string(name)));
+    for (shape, &list) in all.shapes.iter().zip(&lists) {
+        [all.string(&shape.short()), all.kind(shape.returns), list].into_iter().for_each(|value| word(&mut tables, value));
+    }
+    for field in &all.fields {
+        short(&mut tables, all.kind(field.class));
+        short(&mut tables, all.kind(field.kind));
+        word(&mut tables, all.string(field.name));
+    }
+    for method in &all.methods {
+        short(&mut tables, all.kind(method.class));
+        short(&mut tables, place(&all.shapes, &method.shape));
+        word(&mut tables, all.string(method.name));
+    }
+    for (class, &body) in classes.iter().zip(&bodies) {
+        [all.kind(class.name), PUBLIC, all.kind(class.parent), 0, NONE, 0, body, 0].into_iter().for_each(|value| word(&mut tables, value));
+    }
     file[HEADER_SIZE as usize..data_at as usize].copy_from_slice(&tables);
 
     // The header; its checksums cover what follows them.
     let mut header = b"dex\n035\0".to_vec();
     header.extend_from_slice(&[0; 24]);
     let size = file.len() as u32;
-    for value in [size, HEADER_SIZE, 0x1234_5678, 0, 0, map_at] {
-        word(&mut header, value);
-    }
-    let counts = [(STRINGS.len(), strings_at), (TYPES.len(), types_at), (2, protos_at), (3, fields_at), (3, methods_at), (1, classes_at)];
-    for (count, start) in counts {
-        word(&mut header, count as u32);
+    [size, HEADER_SIZE, 0x1234_5678, 0, 0, map_at].into_iter().for_each(|value| word(&mut header, value));
+    for &(_, count, start) in &map[1..=counts.len()] {
+        word(&mut header, count);
         word(&mut header, start);
     }
     word(&mut header, size - data_at);

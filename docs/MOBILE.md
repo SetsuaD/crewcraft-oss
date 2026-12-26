@@ -33,8 +33,8 @@ and a new layout.
 
 - `apps/crewcraft-android` is a library (`libcrewcraft_android.so`) that Android's own `android.app.NativeActivity`
   loads; the manifest names it in `android.app.lib_name`. The activity itself is `MainActivity`, a class on top of
-  `NativeActivity` that only remembers what a picker answered (T431, below). There is no Java source for it: `cargo xtask`
-  writes the 680 bytes of `classes.dex` (`xtask/src/dex.rs`). `android-activity` (through winit and eframe) runs the app's `android_main` on its own thread, and
+  `NativeActivity` that only remembers what a picker answered (T431, below). A second class, `CallService`, is the service
+  of a call (T456, below). There is no Java source for them: `cargo xtask` writes `classes.dex` (`xtask/src/dex.rs`). `android-activity` (through winit and eframe) runs the app's `android_main` on its own thread, and
   that opens the same `DesktopApp` and `Window` as the desktop, with the bundled Inter font, rendered with OpenGL ES
   (glow). eframe's screen-reader support needs GameActivity (Java) on Android, so it is off there for now.
 - The exceptions to `unsafe_code = "forbid"`, all in `apps/crewcraft-android`, which lowers the lint to `deny` and
@@ -99,23 +99,26 @@ and a new layout.
 - Back puts the options away before it leaves the conversation.
 - This is the phone layout on every system: a window narrower than `PHONE_MAX_WIDTH` has it too.
 
-### Calls on a phone (T455)
+### Calls on a phone (T455, T456)
 
 What both phones share is in [CALLS.md](CALLS.md). Nothing is asked of the person before their first call.
 
 | | iPhone (`crates/ios-links/src/ios/sound.rs`) | Android (`apps/crewcraft-android/src/sound.rs`) |
 |---|---|---|
 | In a call | The app's audio session is one for calls: the loudspeaker, or the headset or Bluetooth device that is connected. Music in another app stops, and may go on afterwards | The app holds the audio focus, so music in another app stops. Android takes the connected headset, otherwise the loudspeaker |
-| Another app in front | The call goes on (`UIBackgroundModes` audio) | **The others stop hearing the person**: Android gives nothing from the microphone to an app that is not in front, and may freeze it later. The app does not say so |
-| The screen | May go off | Stays on, by a wake lock, because the microphone would stop with it |
-| Permissions | The microphone, asked in the first call | The microphone, asked in the first call; `WAKE_LOCK`, never asked |
+| Another app in front | The call goes on (`UIBackgroundModes` audio) | The call goes on, by a foreground service of type microphone with a notification, **You are in a call**, that leads back to the app (T456). Taking the app out of the list of recent apps ends the call |
+| The screen | May go off | May go off; a wake lock keeps the phone working. It stays on only while the app may not use the microphone, because Android allows the service only then |
+| Permissions | The microphone, asked in the first call | The microphone and, from Android 13 on, notifications, asked together in the first call. Without notifications the call goes on as well, and Android lists the app among those that are active. `WAKE_LOCK`, `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_MICROPHONE`, never asked |
 
 - A yes counts within 3 seconds, in the same call. After a no the call goes on without a microphone. Android and iOS then stop
   asking, and only the phone's settings can allow it.
 - Seen with real servers: on the Android 14 emulator, the question, the partner's voice played, the microphone open, and the
   audio focus taken; on the iPhone simulator (27.3), the question and the partner speaking. The computer under the
   simulator has no microphone, so nothing was sent from there, and the app said so.
-- Not tried: a real phone, whether its screen really stays on (the emulator's never goes off), a headset, Bluetooth, a phone call that comes in meanwhile.
+- Android with another app in front, on the same emulator: after 70 seconds, and after 40 more with the screen off, the
+  microphone was still not silenced and the call was up. Leaving the call, or swiping the app away, ended the service,
+  its notification and the wake lock.
+- Not tried: a real phone, whose maker may end apps in the background more eagerly; Android 15 and 16; a headset, Bluetooth, a phone call that comes in meanwhile.
 
 ### Photos and files on Android (T431)
 

@@ -1,0 +1,32 @@
+{
+  "id": "T456-android-call-service",
+  "title": "An Android call goes on behind other apps",
+  "crate": "xtask",
+  "files": [
+    "README.md",
+    "apps/crewcraft-android/src/sound.rs",
+    "docs/CALLS.md",
+    "docs/MOBILE.md",
+    "docs/NON-RUST-DEPENDENCIES.md",
+    "docs/PARITY.md",
+    "docs/RELEASE.md",
+    "tasks/T400-android-apk/test.rs",
+    "xtask/src/android.rs",
+    "xtask/src/dex.rs",
+    "xtask/tests/t400_android_apk.rs"
+  ],
+  "test_path": "xtask/tests/t456_android_call_service.rs",
+  "test_cmd": "cargo test -p xtask --test t456_android_call_service",
+  "depends_on": [
+    "T400-android-apk",
+    "T431-android-files",
+    "T455-phone-sound"
+  ],
+  "spec": "An Android call goes on when another app is in front or the screen is off. Android gives the microphone to an app behind others only while a foreground service of type microphone shows a notification, so the app has a second class, CallService, a Service that leaves itself in MainActivity.call when it starts and is not started again with a new process; xtask/src/dex.rs writes both classes, with tables made from their description. The manifest names the service (not exported, microphone, ending with the task) and FOREGROUND_SERVICE, FOREGROUND_SERVICE_MICROPHONE and POST_NOTIFICATIONS. The app starts the service once it may listen, makes it a foreground one with a notification that leads back to the call, and stops it with the call. Notifications are asked for together with the microphone; the notification is given again after a yes. Without the microphone there is no service, and the screen stays on as before.",
+  "status": "done",
+  "context": [
+    "AGENTS.md",
+    "docs/MOBILE.md",
+    "apps/crewcraft/src/phone_sound.rs"
+  ]
+}

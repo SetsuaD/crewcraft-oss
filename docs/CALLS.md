@@ -320,7 +320,8 @@ only drives the worker. An installed app's own sign-in cannot be used from the c
 **Phones, built (T455).** The same call runs on iPhone and Android. `apps/crewcraft/src/phone_sound.rs` tells the phone
 when the app is in a call, before the first device opens and after the last one closed, and has the person asked for
 the microphone once in a call; until they allow it, they hear the others and the call bar says what is missing. The phone
-chooses the devices: it takes the headset that is connected, so there is no Sound button. [MOBILE.md](MOBILE.md) says
+chooses the devices: it takes the headset that is connected, so there is no Sound button. A call goes on behind other
+apps and with the screen off, on Android through a service with a notification (T456). [MOBILE.md](MOBILE.md) says
 what each phone does.
 
 ## The app (T360g)

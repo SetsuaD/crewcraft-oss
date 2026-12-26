@@ -97,9 +97,10 @@ fn manifest_is_one_native_activity_with_internet_only() {
     ] {
         assert!(text.contains(expected), "manifest lacks {expected}:\n{text}");
     }
-    assert_eq!(text.matches("<uses-permission").count(), 3, "calls need the other two (T455)");
+    assert_eq!(text.matches("<uses-permission").count(), 6, "calls need the other five (T455, T456)");
     assert_eq!(text.matches("<activity").count(), 1);
-    assert!(!text.contains("<service") && !text.contains("<receiver") && !text.contains("<provider"));
+    assert_eq!(text.matches("<service").count(), 1, "a call goes on behind other apps (T456)");
+    assert!(!text.contains("<receiver") && !text.contains("<provider"));
     // The library the manifest names is the app crate's library.
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../apps/crewcraft-android/Cargo.toml")).unwrap();
     assert!(cargo.contains(&format!("name = \"{}\"", android::APP_CRATE)));
