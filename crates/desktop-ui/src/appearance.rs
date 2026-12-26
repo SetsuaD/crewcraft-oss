@@ -210,7 +210,8 @@ pub fn style(theme: &Theme, variant: Variant) -> Style {
     visuals.extreme_bg_color = c("bg-canvas");
     visuals.text_edit_bg_color = Some(c("bg-canvas"));
     visuals.faint_bg_color = c("surface-hover");
-    visuals.code_bg_color = c("bg-app");
+    visuals.code.bg_color = c("bg-app");
+    visuals.code.stroke = Stroke::NONE;
     visuals.warn_fg_color = c("warning");
     visuals.error_fg_color = c("danger");
     visuals.selection.bg_fill = c("accent-soft");

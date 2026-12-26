@@ -20,12 +20,12 @@ selftest = ["crewcraft/selftest"]
 [dependencies]
 crewcraft-client-core.workspace = true
 # Only to read the frame's output (does a text field want the keyboard?); the same egui eframe uses.
-egui = { version = "0.37", default-features = false }
+egui = { version = "0.38", default-features = false }
 
 [target.'cfg(target_os = "android")'.dependencies]
 crewcraft = { path = "../crewcraft" }
 # The window under NativeActivity, through android-activity (winit's Android backend); OpenGL ES through glow.
-eframe = { version = "0.37", default-features = false, features = ["glow", "android-native-activity"] }
+eframe = { version = "0.38", default-features = false, features = ["glow", "android-native-activity"] }
 # Writes the app's log (and eframe's) to logcat.
 android_logger = { version = "0.15", default-features = false }
 # The Android Keystore (T403) through JNI, with no Java source; the JVM handle comes from ndk-context, which
@@ -39,7 +39,7 @@ winit = { version = "0.30", default-features = false, features = ["android-nativ
 
 [dev-dependencies]
 crewcraft-desktop-ui.workspace = true
-egui_kittest = "0.37"
+egui_kittest = "0.38"
 
 # The workspace lints, except `unsafe_code`: `deny` here instead of `forbid`, so that the one item that needs it can
 # say so. Android's NativeActivity glue (android-activity) calls the app through a symbol named `android_main`, and
