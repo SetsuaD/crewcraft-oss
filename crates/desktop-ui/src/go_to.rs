@@ -42,6 +42,7 @@ enum Do {
     JoinCall,
     LeaveCall,
     Mute,
+    Sound,
     Pause,
     EndPause,
     Quiet,
@@ -119,6 +120,7 @@ impl Do {
             Self::JoinCall => "Join the call in this room",
             Self::LeaveCall => "Leave the call",
             Self::Mute => "Mute or unmute your microphone in the call",
+            Self::Sound => "Choose the microphone and speaker for calls",
             Self::Pause => "Pause notifications for 1 hour",
             Self::EndPause => "End the pause of notifications",
             Self::Quiet => "Change the quiet hours",
@@ -248,6 +250,7 @@ impl Window {
             }
         }
         can.extend(self.call_muted().map(|_| Do::Mute));
+        can.extend(self.sound_offered().then_some(Do::Sound));
         if self.quiet_offered() {
             can.push(if self.quiet_paused() { Do::EndPause } else { Do::Pause });
             can.push(Do::Quiet);
@@ -351,6 +354,10 @@ impl Window {
                 self.show_rooms = show;
                 self.focus_shown = true;
             }
+            Do::Sound => {
+                let opener = self.go_to.before.take();
+                self.open_sound(opener);
+            }
             Do::Sections => {
                 let opener = self.go_to.before.take();
                 self.open_sections(opener);
@@ -395,7 +402,7 @@ impl Window {
     /// Act on the keys pressed, before anything is drawn that would take them.
     pub(crate) fn command_keys(&mut self, ui: &mut Ui) {
         self.go_to.narrow = ui.available_width() < PHONE_MAX_WIDTH;
-        if self.go_to_open() || self.quiet.open || self.sections.open {
+        if self.go_to_open() || self.quiet.open || self.sound.open || self.sections.open {
             return;
         }
         let can = self.can_do();

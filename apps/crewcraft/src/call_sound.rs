@@ -13,13 +13,13 @@
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket};
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crewcraft_call_media::{CallMedia, State};
-use crewcraft_ui_model::{CallSoundState, DeviceTrouble, SoundLink};
+use crewcraft_ui_model::{CallSoundState, DeviceChoice, DeviceTrouble, SoundDevice, SoundDevices, SoundLink};
 use zeroize::Zeroizing;
 
 /// The length of one frame.
@@ -53,10 +53,35 @@ pub trait CallSpeaker: Send {
     fn lost(&self) -> bool;
 }
 
-/// Opens the devices a call uses.
+/// Finds and opens the devices a call uses: the one with this id, or the system's own choice. All of it may take seconds.
 pub trait CallDevices: Send + Sync {
-    fn microphone(&self) -> Result<Box<dyn CallMicrophone>, DeviceTrouble>;
-    fn speaker(&self) -> Result<Box<dyn CallSpeaker>, DeviceTrouble>;
+    fn list(&self) -> Result<SoundDevices, DeviceTrouble>;
+    fn microphone(&self, id: Option<&str>) -> Result<Box<dyn CallMicrophone>, DeviceTrouble>;
+    fn speaker(&self, id: Option<&str>) -> Result<Box<dyn CallSpeaker>, DeviceTrouble>;
+}
+
+/// The devices, and which of them the person chose (task T452): the app changes the choice, and a running call follows it.
+pub struct CallDesk {
+    devices: Arc<dyn CallDevices>,
+    choice: Mutex<DeviceChoice>,
+}
+
+impl CallDesk {
+    pub fn new(devices: Arc<dyn CallDevices>, choice: DeviceChoice) -> Self {
+        Self { devices, choice: Mutex::new(choice) }
+    }
+
+    pub fn devices(&self) -> Arc<dyn CallDevices> {
+        self.devices.clone()
+    }
+
+    pub fn choice(&self) -> DeviceChoice {
+        self.choice.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub fn choose(&self, choice: DeviceChoice) {
+        *self.choice.lock().unwrap_or_else(PoisonError::into_inner) = choice;
+    }
 }
 
 /// The computer's own devices. Phones have none here yet: `None`, and their calls carry no sound.
@@ -69,8 +94,8 @@ pub fn system_devices() -> Option<Arc<dyn CallDevices>> {
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod system {
-    use crewcraft_sound::{Error, Microphone, Sound, Speaker};
-    use crewcraft_ui_model::DeviceTrouble;
+    use crewcraft_sound::{Device, Error, Microphone, Sound, Speaker};
+    use crewcraft_ui_model::{DeviceTrouble, SoundDevice, SoundDevices};
 
     use super::{CallDevices, CallMicrophone, CallSpeaker};
 
@@ -92,12 +117,18 @@ mod system {
     }
 
     impl CallDevices for System {
-        fn microphone(&self) -> Result<Box<dyn CallMicrophone>, DeviceTrouble> {
-            Ok(Box::new(self.0.microphone(None).map_err(trouble)?))
+        fn list(&self) -> Result<SoundDevices, DeviceTrouble> {
+            let named = |devices: Vec<Device>| devices.into_iter().map(|Device { id, name }| SoundDevice { id, name }).collect();
+            let found = self.0.devices().map_err(trouble)?;
+            Ok(SoundDevices { microphones: named(found.microphones), speakers: named(found.speakers) })
         }
 
-        fn speaker(&self) -> Result<Box<dyn CallSpeaker>, DeviceTrouble> {
-            Ok(Box::new(self.0.speaker(None).map_err(trouble)?))
+        fn microphone(&self, id: Option<&str>) -> Result<Box<dyn CallMicrophone>, DeviceTrouble> {
+            Ok(Box::new(self.0.microphone(id).map_err(trouble)?))
+        }
+
+        fn speaker(&self, id: Option<&str>) -> Result<Box<dyn CallSpeaker>, DeviceTrouble> {
+            Ok(Box::new(self.0.speaker(id).map_err(trouble)?))
         }
     }
 
@@ -163,14 +194,14 @@ pub struct CallSound {
 
 impl CallSound {
     /// Start for one call. `report` is called from the thread and must not block.
-    pub fn start(devices: Arc<dyn CallDevices>, muted: bool, report: impl Fn(Report) + Send + 'static) -> std::io::Result<Self> {
+    pub fn start(desk: Arc<CallDesk>, muted: bool, report: impl Fn(Report) + Send + 'static) -> std::io::Result<Self> {
         let media = CallMedia::new().map_err(std::io::Error::other)?;
         let (orders, queue) = mpsc::channel();
         let now = Instant::now();
         let run = Run {
             media,
             socket: None,
-            devices,
+            desk,
             microphone: Device::new(now),
             speaker: Device::new(now),
             microphone_clock: now,
@@ -207,11 +238,16 @@ impl Drop for CallSound {
     }
 }
 
-type Opened<T> = Result<Box<T>, DeviceTrouble>;
+/// A device, and whether it is the one that was asked for and not the system's in its place.
+type Opened<T> = Result<(Box<T>, bool), DeviceTrouble>;
 
 /// A device that is open, being opened, or tried again later.
 struct Device<T: ?Sized> {
+    /// What the person chose; `None` is the system's.
+    chosen: Option<SoundDevice>,
     open: Option<Box<T>>,
+    /// Whether `open` is the system's in place of the chosen one, which is then tried again.
+    instead: bool,
     opening: Option<Receiver<Opened<T>>>,
     next_try: Instant,
     trouble: Option<DeviceTrouble>,
@@ -219,11 +255,21 @@ struct Device<T: ?Sized> {
 
 impl<T: ?Sized + Send + 'static> Device<T> {
     fn new(now: Instant) -> Self {
-        Self { open: None, opening: None, next_try: now, trouble: None }
+        Self { chosen: None, open: None, instead: false, opening: None, next_try: now, trouble: None }
     }
 
-    /// Take what was opened, let go of what was `lost`, and open one when it is time.
-    fn turn(&mut self, now: Instant, lost: impl Fn(&T) -> bool, open: impl FnOnce() -> Opened<T> + Send + 'static) {
+    /// Change to `chosen`, take what was opened, let go of what was `lost`, and open one when it is time. In place of a
+    /// chosen one that cannot be used the system's is.
+    fn turn(
+        &mut self,
+        now: Instant,
+        chosen: Option<SoundDevice>,
+        lost: impl Fn(&T) -> bool,
+        open: impl Fn(Option<&str>) -> Result<Box<T>, DeviceTrouble> + Send + 'static,
+    ) {
+        if chosen != self.chosen {
+            *self = Self { chosen, ..Self::new(now) };
+        }
         if self.open.as_ref().is_some_and(|device| lost(device)) {
             self.open = None;
             self.trouble = Some(DeviceTrouble::Missing);
@@ -237,14 +283,24 @@ impl<T: ?Sized + Send + 'static> Device<T> {
             };
             self.opening = None;
             match opened {
-                Ok(device) => (self.open, self.trouble) = (Some(device), None),
+                Ok((device, asked)) => {
+                    self.trouble = self.chosen.as_ref().filter(|_| !asked).map(|chosen| DeviceTrouble::Instead(chosen.name.clone()));
+                    (self.open, self.instead, self.next_try) = (Some(device), !asked, now + DEVICE_RETRY);
+                }
+                // The system's goes on in its place.
+                Err(_) if self.open.is_some() => self.next_try = now + DEVICE_RETRY,
                 Err(trouble) => (self.trouble, self.next_try) = (Some(trouble), now + DEVICE_RETRY),
             }
         }
-        if self.open.is_none() && now >= self.next_try {
+        if (self.open.is_none() || self.instead) && now >= self.next_try {
             let (done, opening) = mpsc::channel();
+            let (id, only) = (self.chosen.as_ref().map(|chosen| chosen.id.clone()), self.open.is_some());
             let started = thread::Builder::new().name("crewcraft-sound-device".into()).spawn(move || {
-                let _ = done.send(open());
+                let opened = open(id.as_deref()).map(|device| (device, true));
+                let _ = done.send(match opened {
+                    Err(_) if id.is_some() && !only => open(None).map(|device| (device, false)),
+                    opened => opened,
+                });
             });
             self.next_try = now + DEVICE_RETRY;
             self.opening = started.is_ok().then_some(opening);
@@ -255,7 +311,7 @@ impl<T: ?Sized + Send + 'static> Device<T> {
 struct Run {
     media: CallMedia,
     socket: Option<UdpSocket>,
-    devices: Arc<dyn CallDevices>,
+    desk: Arc<CallDesk>,
     microphone: Device<dyn CallMicrophone>,
     speaker: Device<dyn CallSpeaker>,
     /// When the next frame is due in place of a device that is not there.
@@ -394,10 +450,10 @@ impl Run {
 
     /// Voice out and voices in, at the pace of the devices, or of the clock where there is none.
     fn sound(&mut self, now: Instant) {
-        let devices = self.devices.clone();
-        self.microphone.turn(now, |device| device.lost(), move || devices.microphone());
-        let devices = self.devices.clone();
-        self.speaker.turn(now, |device| device.lost(), move || devices.speaker());
+        let (choice, devices) = (self.desk.choice(), self.desk.devices());
+        self.microphone.turn(now, choice.microphone, |device| device.lost(), move |id| devices.microphone(id));
+        let devices = self.desk.devices();
+        self.speaker.turn(now, choice.speaker, |device| device.lost(), move |id| devices.speaker(id));
 
         if let Some(microphone) = self.microphone.open.as_mut() {
             while let Some(frame) = microphone.frame() {

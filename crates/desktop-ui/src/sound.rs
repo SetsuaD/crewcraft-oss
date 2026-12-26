@@ -1,0 +1,115 @@
+//! The dialog that chooses the microphone and speaker for calls on this computer (task T452).
+//!
+//! Called by `lib.rs` (the dialog, `Update::SoundDevices`), `call_bar.rs` (its button) and `go_to.rs`. The app keeps the
+//! choice and looks for the devices (`Action::FindSoundDevices`, `Action::UseSoundDevices`); without `set_sound_choice`
+//! nothing here is offered.
+
+use crewcraft_ui_model::{DeviceChoice, DeviceTrouble, SoundDevice, SoundDevices};
+use egui::{Button, Id, Key, RichText, ScrollArea, Ui, vec2};
+
+use crate::{Action, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, live_label};
+
+#[derive(Default)]
+pub(crate) struct SoundForm {
+    /// What is chosen, once the app has said that there is a choice.
+    choice: Option<DeviceChoice>,
+    /// What the last look found; `None` while the app looks.
+    found: Option<Result<SoundDevices, DeviceTrouble>>,
+    pub(crate) open: bool,
+    opener: Option<Id>,
+    focus_first: bool,
+}
+
+/// One list of devices to choose from; the system's own choice comes first.
+fn choose(ui: &mut Ui, title: &str, what: &str, listed: &[SoundDevice], chosen: &mut Option<SoundDevice>, focus: bool) {
+    ui.add_space(6.0);
+    ui.label(RichText::new(title).strong());
+    let system = ui.radio(chosen.is_none(), format!("The system's {what}"));
+    if focus {
+        system.request_focus();
+    }
+    if system.clicked() {
+        *chosen = None;
+    }
+    // The chosen one stays in the list while it is unplugged.
+    let away = chosen.clone().filter(|device| !listed.iter().any(|listed| listed.id == device.id));
+    for (device, there) in listed.iter().map(|device| (device, true)).chain(away.iter().map(|device| (device, false))) {
+        let name = if there { device.name.clone() } else { format!("{} (not there now)", device.name) };
+        let selected = chosen.as_ref().is_some_and(|chosen| chosen.id == device.id);
+        if ui.push_id((what, &device.id), |ui| ui.radio(selected, name)).inner.clicked() {
+            *chosen = Some(device.clone());
+        }
+    }
+}
+
+impl Window {
+    /// Offer to choose the devices for calls; `choice` is what is used now.
+    pub fn set_sound_choice(&mut self, choice: DeviceChoice) {
+        self.sound.choice = Some(choice);
+    }
+
+    pub(crate) fn sound_offered(&self) -> bool {
+        self.sound.choice.is_some()
+    }
+
+    pub(crate) fn sound_found(&mut self, found: Result<SoundDevices, DeviceTrouble>) {
+        self.sound.found = Some(found);
+    }
+
+    pub(crate) fn open_sound(&mut self, opener: Option<Id>) {
+        let choice = self.sound.choice.take();
+        self.sound = SoundForm { choice, open: true, opener, focus_first: true, ..SoundForm::default() };
+        self.actions.push(Action::FindSoundDevices);
+    }
+
+    /// The dialog, over whatever the window shows. Esc closes it.
+    pub(crate) fn sound_ui(&mut self, ui: &mut Ui) {
+        let form = &mut self.sound;
+        let (true, Some(before)) = (form.open, form.choice.clone()) else { return };
+        let mut choice = before.clone();
+        let screen = ui.ctx().content_rect().size();
+        let height = if screen.x < PHONE_MAX_WIDTH { TOUCH_TARGET } else { 0.0 };
+        let (mut close, mut look) = (false, false);
+        // Hung from the top, so that it stays in its place when the devices arrive.
+        let id = Id::unique("crewcraft-sound");
+        let area = egui::Modal::default_area(id).anchor(egui::Align2::CENTER_TOP, vec2(0.0, 40.0));
+        let dialog = egui::Modal::new(id).area(area).show(ui.ctx(), |ui| {
+            ui.set_width((screen.x - 48.0).min(380.0));
+            ui.heading("Microphone and speaker");
+            ui.label("For calls on this computer. A change counts at once, also in the call you are in.");
+            let none = SoundDevices::default();
+            let (devices, says) = match &form.found {
+                None => (&none, "Looking for devices...".to_owned()),
+                Some(Ok(devices)) if devices.microphones.is_empty() && devices.speakers.is_empty() => (devices, "No devices were found.".to_owned()),
+                Some(Ok(devices)) => (devices, String::new()),
+                Some(Err(DeviceTrouble::NoSoundSystem)) => (&none, "The sound of this computer cannot be reached.".to_owned()),
+                Some(Err(DeviceTrouble::Denied)) => (&none, "The system does not let this app see its devices.".to_owned()),
+                Some(Err(DeviceTrouble::Other(why))) => (&none, format!("The devices could not be listed ({why}).")),
+                Some(Err(_)) => (&none, "No devices were found.".to_owned()),
+            };
+            live_label(ui, "crewcraft-sound-says", RichText::new(says).color(ui.visuals().warn_fg_color));
+            ScrollArea::vertical().max_height((screen.y - 260.0).max(120.0)).show(ui, |ui| {
+                choose(ui, "Microphone", "microphone", &devices.microphones, &mut choice.microphone, std::mem::take(&mut form.focus_first));
+                choose(ui, "Speaker", "speaker", &devices.speakers, &mut choice.speaker, false);
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                look = ui.add_enabled(form.found.is_some(), Button::new("Look again").min_size(vec2(0.0, height))).clicked();
+                close = ui.add(Button::new("Done").min_size(vec2(0.0, height))).clicked();
+            });
+        });
+        if look {
+            form.found = None;
+            self.actions.push(Action::FindSoundDevices);
+        }
+        if choice != before {
+            form.choice = Some(choice.clone());
+            self.actions.push(Action::UseSoundDevices(choice));
+        }
+        if close || dialog.should_close() || ui.input(|input| input.key_pressed(Key::Escape)) {
+            form.open = false;
+            let opener = form.opener.take();
+            self.give_focus_back(opener);
+        }
+    }
+}

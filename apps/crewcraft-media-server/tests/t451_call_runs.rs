@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crewcraft::call_sound::{CallDevices, CallMicrophone, CallSpeaker};
+use crewcraft::call_sound::{CallDesk, CallDevices, CallMicrophone, CallSpeaker};
 use crewcraft::enroll_client::{EnrollmentRequest, FirstTotpCode};
 use crewcraft::server_endpoint::ServerEndpoint;
 use crewcraft::signed_in::Credentials;
@@ -41,7 +41,7 @@ use crewcraft_server_core::invites::Invite;
 use crewcraft_server_core::room::Role;
 use crewcraft_tls::client_config;
 use crewcraft_totp::Totp;
-use crewcraft_ui_model::{CallSoundState, Command, DeviceTrouble, SoundLink};
+use crewcraft_ui_model::{CallSoundState, Command, DeviceChoice, DeviceTrouble, SoundDevices, SoundLink};
 use rcgen::{CertificateParams, KeyPair, PublicKeyData};
 use rustls::RootCertStore;
 use rustls::client::ResolvesClientCert;
@@ -201,7 +201,11 @@ struct Ear {
 struct Desk(Arc<Devices>);
 
 impl CallDevices for Desk {
-    fn microphone(&self) -> Result<Box<dyn CallMicrophone>, DeviceTrouble> {
+    fn list(&self) -> Result<SoundDevices, DeviceTrouble> {
+        Ok(SoundDevices::default())
+    }
+
+    fn microphone(&self, _: Option<&str>) -> Result<Box<dyn CallMicrophone>, DeviceTrouble> {
         if self.0.missing.load(Ordering::SeqCst) {
             return Err(DeviceTrouble::Missing);
         }
@@ -210,7 +214,7 @@ impl CallDevices for Desk {
         Ok(Box::new(Hum { devices: self.0.clone(), next: Instant::now(), at: 0 }))
     }
 
-    fn speaker(&self) -> Result<Box<dyn CallSpeaker>, DeviceTrouble> {
+    fn speaker(&self, _: Option<&str>) -> Result<Box<dyn CallSpeaker>, DeviceTrouble> {
         Ok(Box::new(Ear { devices: self.0.clone(), next: Instant::now() }))
     }
 }
@@ -439,7 +443,8 @@ fn two_apps_hear_each_other_in_a_call() {
         WorkerConfig { poll_interval: Duration::from_millis(100), first_retry: Duration::from_millis(50), max_retry: Duration::from_millis(200) };
     let enter = |running: &Running, who: usize, tone: f32| -> App {
         let own = Devices::new(tone);
-        let installed = Installed { sound: Some(Arc::new(Desk(own.clone()))), ..Installed::kept_nowhere() };
+        let installed =
+            Installed { sound: Some(Arc::new(CallDesk::new(Arc::new(Desk(own.clone())), DeviceChoice::default()))), ..Installed::kept_nowhere() };
         let (worker, events) = Worker::start_installed(endpoint(running, &root_der), devices[who].clone(), config, installed, || {}).unwrap();
         running.advance(STEP_MS);
         let code = people[who].code_at(clock_now(&running.clock));

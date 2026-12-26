@@ -53,7 +53,7 @@ use crewcraft_ui_model::{CallSoundState, Command, SoundLink};
 use rand_core::{OsRng, RngCore};
 use rustls::client::ResolvesClientCert;
 
-use crate::call_sound::{CallDevices, CallSound, Order, Report};
+use crate::call_sound::{CallDesk, CallSound, Order, Report};
 use crate::chat_session::{ChatError, ExternalStart};
 use crate::connect::{Connection, interrupt};
 use crate::external_flow::{BROWSER_TIMEOUT, ExternalServer, FlowError, run_unless};
@@ -960,7 +960,7 @@ pub struct Installed {
     /// which never asks.
     pub app: Option<(String, String)>,
     /// The microphone and speaker for calls (task T451); `None` where the app cannot use them, and calls have no sound.
-    pub sound: Option<Arc<dyn CallDevices>>,
+    pub sound: Option<Arc<CallDesk>>,
 }
 
 impl Installed {
@@ -1248,7 +1248,7 @@ struct Run {
     /// The call's sound (task T451): what reports to this thread, the devices, how many calls were entered (the number
     /// of this one), the running sound, whether the person is muted, and the credential for the offer being made.
     to_self: Sender<Input>,
-    devices: Option<Arc<dyn CallDevices>>,
+    devices: Option<Arc<CallDesk>>,
     calls_entered: u64,
     sound: Option<CallSound>,
     muted: bool,

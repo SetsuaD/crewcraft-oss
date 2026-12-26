@@ -1130,6 +1130,7 @@ dependencies = [
  "crewcraft-server-core",
  "crewcraft-sframe",
  "crewcraft-sound",
+ "crewcraft-strict-toml",
  "crewcraft-theme",
  "crewcraft-tls",
  "crewcraft-totp",

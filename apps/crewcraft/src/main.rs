@@ -61,6 +61,8 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [flag] if flag == "--version" => version(),
         [word] if word == "start-with-system" => start_with_system(None)?,
         [word, choice] if word == "start-with-system" && (choice == "on" || choice == "off") => start_with_system(Some(choice == "on"))?,
+        [word] if word == "sound" => sound(None)?,
+        [word, kind, which] if word == "sound" => sound(Some((text_arg(kind)?, text_arg(which)?)))?,
         [lab, chat, address, root_path, fingerprint, email, room] if lab == "lab" && chat == "chat" => {
             if !io::stdin().is_terminal() || !io::stdout().is_terminal() || !io::stderr().is_terminal() {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, "use a private interactive terminal"));
@@ -116,6 +118,9 @@ fn run(args: &[OsString]) -> io::Result<()> {
         }
         _ => {
             eprintln!("crewcraft start-with-system [on|off]");
+            eprintln!("crewcraft sound [microphone|speaker <number>|system]");
+            eprintln!("    List the microphones and speakers for calls, the chosen ones marked *, or choose one by its number.");
+            eprintln!("    CrewCraft reads the choice when it starts.");
             eprintln!("crewcraft service enroll <invitation-file> <new-store-folder> <device-name>");
             eprintln!("    Enroll this host as a device of a service account, with the invitation file the server's owner made");
             eprintln!("    (crewcraft-server service). Use - to read the invitation from standard input.");
@@ -142,6 +147,14 @@ fn run(args: &[OsString]) -> io::Result<()> {
             return Err(invalid("unknown command"));
         }
     }
+    Ok(())
+}
+
+/// `sound` (task T452): the choice of the dialog in the window, for this computer.
+fn sound(change: Option<(&str, &str)>) -> io::Result<()> {
+    let dir = crewcraft::app::data_dir().ok_or_else(|| io::Error::other("this computer has no user data folder"))?;
+    let devices = crewcraft::call_sound::system_devices().ok_or_else(|| io::Error::other("this app has no sound in calls yet"))?;
+    print!("{}", crewcraft::sound_file::command(&dir, devices.as_ref(), change).map_err(io::Error::other)?);
     Ok(())
 }
 

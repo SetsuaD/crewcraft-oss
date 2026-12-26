@@ -25,6 +25,7 @@ fn problems(sound: &CallSoundState) -> Vec<String> {
             DeviceTrouble::NoSoundSystem => format!("The sound of this computer cannot be reached, so {so}."),
             DeviceTrouble::Missing => format!("There is no {device}, so {so}."),
             DeviceTrouble::Denied => format!("The system does not let this app use the {device}, so {so}. Its privacy settings can allow it."),
+            DeviceTrouble::Instead(name) => format!("{name} cannot be used now, so the system's {device} is used instead."),
             DeviceTrouble::Other(why) => format!("The {device} does not work ({why}), so {so}."),
         }));
     }
@@ -69,6 +70,12 @@ impl Window {
                         let text = if muted { "Unmute microphone" } else { "Mute microphone" };
                         if ui.add(Button::new(text).min_size(vec2(0.0, height))).clicked() {
                             self.toggle_mute();
+                        }
+                    }
+                    if self.sound_offered() {
+                        let sound = ui.add(Button::new("Sound").min_size(vec2(0.0, height)));
+                        if sound.clicked() {
+                            self.open_sound(Some(sound.id));
                         }
                     }
                     if self.room_shown() != Some(room.as_str()) && ui.add(Button::new("Go to the call").min_size(vec2(0.0, height))).clicked() {

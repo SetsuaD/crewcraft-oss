@@ -32,6 +32,7 @@ crewcraft-proto.workspace = true
 crewcraft-call-media.workspace = true
 # Call keys: sealing sender keys and SFrame (T360d3).
 crewcraft-sframe = { path = "../../crates/sframe" }
+crewcraft-strict-toml.workspace = true
 crewcraft-tls.workspace = true
 # Only for the self-test (feature `selftest`): it answers the authenticator step itself.
 crewcraft-totp = { workspace = true, optional = true }

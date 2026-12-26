@@ -113,7 +113,8 @@ under `tasks/`.
 **Calls and meetings**
 - Start and join a call in a room, with ringing, missed calls and history lines. Media is end-to-end encrypted
   (SFrame, RFC 9605) and goes through CrewCraft's own media server. On a computer you hear each other through the
-  system's microphone and speaker, and can mute yourself from anywhere in the window. No video, no echo cancellation
+  system's microphone and speaker, and can mute yourself from anywhere in the window
+  and choose the microphone and speaker. No video, no echo cancellation
   (use a headset), and no sound on phones yet.
 - A calendar showing a work week of meetings: schedule, edit, cancel and join, with conflict handling and changes made
   by others shown as they happen.

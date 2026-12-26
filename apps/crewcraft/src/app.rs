@@ -23,11 +23,11 @@ use std::time::{Duration, Instant};
 use crewcraft_desktop_ui::appearance::Appearance;
 use crewcraft_desktop_ui::{AccessEnds, Action, Update, Window};
 use crewcraft_enroll::{EnrollmentCode, InvitationLink};
-use crewcraft_ui_model::Command;
+use crewcraft_ui_model::{Command, DeviceChoice};
 use zeroize::Zeroizing;
 
 use crate::bootstrap_transport::MAX_CONFIRMATION_WINDOW;
-use crate::call_sound::{CallDevices, system_devices};
+use crate::call_sound::{CallDesk, CallDevices, system_devices};
 use crate::device::{DeviceError, StoredDevice};
 use crate::device_store::{DeviceStore, StoreError};
 use crate::enroll_client::{BrowserProblem, ERR_EXTERNAL_REFUSED, ERR_NOT_CONFIRMED, ERR_RATE_LIMITED};
@@ -238,8 +238,10 @@ pub struct Controller {
     hardware: Option<Arc<dyn HardwareKeys>>,
     /// Opens an organization's sign-in page (tasks T611h, T611i): the system browser, or a test's or a phone's own.
     browser: Browser,
-    /// The microphone and speaker for calls (T451): the system's, or a test's own.
-    call_devices: Option<Arc<dyn CallDevices>>,
+    /// The microphone and speaker for calls (T451, T452): the system's, or a test's own.
+    call_desk: Option<Arc<CallDesk>>,
+    /// Someone looks for the devices there are.
+    looking: Option<Receiver<Update>>,
     /// The version this app was released as (T413b); `None` for a build from source, which never asks for a newer one.
     version: Option<String>,
     /// The worker's last `CertificateEnds`, and what the window was last told of it (task T242d).
@@ -347,6 +349,11 @@ impl Controller {
         if files.is_some() {
             updates.push(Update::PicksFiles);
         }
+        let call_desk = system_devices().map(|devices| {
+            let choice = dir.as_deref().map_or_else(|| Ok(DeviceChoice::default()), crate::sound_file::load);
+            updates.extend(choice.as_ref().err().cloned().map(Update::Failed));
+            Arc::new(CallDesk::new(devices, choice.unwrap_or_default()))
+        });
         let mut controller = Self {
             store,
             dir,
@@ -360,7 +367,8 @@ impl Controller {
             names: BTreeMap::new(),
             hardware,
             browser,
-            call_devices: system_devices(),
+            call_desk,
+            looking: None,
             version: version.filter(|version| !version.is_empty()).map(str::to_owned),
             certificate: None,
             access_sent: None,
@@ -401,7 +409,23 @@ impl Controller {
 
     /// Use `devices` in the calls of a device enrolled after this call (tests).
     pub fn set_call_devices(&mut self, devices: Arc<dyn CallDevices>) {
-        self.call_devices = Some(devices);
+        self.call_desk = Some(Arc::new(CallDesk::new(devices, self.sound_choice().unwrap_or_default())));
+    }
+
+    /// The microphone and speaker calls use here; `None` where none can be chosen.
+    pub fn sound_choice(&self) -> Option<DeviceChoice> {
+        self.call_desk.as_ref().map(|desk| desk.choice())
+    }
+
+    /// Look for the microphones and speakers beside the window, because a sound system may take seconds to answer.
+    fn find_sound_devices(&mut self) {
+        let Some(devices) = self.call_desk.as_ref().map(|desk| desk.devices()) else { return };
+        let ((done, looking), wake) = (mpsc::channel(), self.wake.clone());
+        let started = std::thread::Builder::new().name("crewcraft-sound-list".into()).spawn(move || {
+            let _ = done.send(Update::SoundDevices(devices.list()));
+            wake();
+        });
+        self.looking = started.is_ok().then_some(looking);
     }
 
     /// Join from `link` on a short-lived thread, then start the enrollment `start` makes from the endpoint and code.
@@ -485,6 +509,17 @@ impl Controller {
                 }
                 Vec::new()
             }
+            Action::FindSoundDevices => {
+                self.find_sound_devices();
+                Vec::new()
+            }
+            Action::UseSoundDevices(choice) => {
+                let saved = self.dir.as_deref().map(|dir| crate::sound_file::save(dir, &choice));
+                if let Some(desk) = &self.call_desk {
+                    desk.choose(choice);
+                }
+                saved.and_then(Result::err).map(Update::Failed).into_iter().collect()
+            }
             Action::GetApp { link } => match (self.browser)(&link) {
                 Ok(()) => Vec::new(),
                 Err(_) => vec![Update::Failed(format!("The page could not be opened. Get the new version of CrewCraft at {link}"))],
@@ -521,6 +556,10 @@ impl Controller {
     /// Everything the enrollment and the worker reported since the last call.
     pub fn poll(&mut self) -> Vec<Update> {
         let mut updates = Vec::new();
+        if let Some(found) = self.looking.as_ref().and_then(|looking| looking.try_recv().ok()) {
+            self.looking = None;
+            updates.push(found);
+        }
         if let Some(joining) = &self.joining {
             match joining.try_recv() {
                 Ok(Ok(started)) => {
@@ -731,9 +770,9 @@ impl Controller {
                 certificates: Box::new(SavedCertificate::new(store.clone(), PROFILE)),
                 browser: self.browser.clone(),
                 app: self.version.clone().map(|version| (std::env::consts::OS.to_owned(), version)),
-                sound: self.call_devices.clone(),
+                sound: self.call_desk.clone(),
             },
-            _ => Installed { sound: self.call_devices.clone(), ..Installed::kept_nowhere() },
+            _ => Installed { sound: self.call_desk.clone(), ..Installed::kept_nowhere() },
         };
         let started = Worker::start_installed(device.endpoint().clone(), identity, self.config, installed, move || wake());
         match started {
@@ -1071,6 +1110,9 @@ impl DesktopApp {
             quiet_dir: None,
         };
         app.window.set_title(appearance.title());
+        if let Some(choice) = app.controller.sound_choice() {
+            app.window.set_sound_choice(choice);
+        }
         app.window.set_clock(crate::local_clock::clock());
         if let Some(colors) = appearance.bubble_colors() {
             app.window.set_bubble_colors(colors);

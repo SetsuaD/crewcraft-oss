@@ -289,9 +289,16 @@ the `CallMedia`, its UDP socket, the microphone and the speaker. The worker owns
    only the connection to the chat server is lost: that comes back by itself, and the call goes on meanwhile.
 5. Muting sends nothing at all. The microphone stays open, so the system may still show it as in use.
 
+**Choosing the devices, built (T452).** The Sound button in the call bar, or "Choose the microphone and speaker for calls"
+in the Ctrl+K box at any time, lists the computer's microphones and speakers. A choice counts at once, in a running call
+too, and is kept in `sound.toml` in the app's data folder: it belongs to this computer and not to the person, because
+devices do. `crewcraft sound` lists and chooses the same at the command line. While the chosen device is away the system's
+is used and the call bar says so; the chosen one is tried again every 3 seconds and taken back when it is there. With no
+choice the system's device is used, and which one that is, is asked when a call starts or a device is lost.
+
 The window has a call bar above every pane: mute (Ctrl+D), the way back to the call's room, who speaks, and what is wrong
 with the sound. A server without a media server, and an app that cannot use the devices (phones, for now), say so there.
-Not yet: choosing a device, echo cancellation, calls from the command line.
+Not yet: echo cancellation, a level meter, calls from the command line.
 
 ## The app (T360g)
 

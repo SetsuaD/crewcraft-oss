@@ -34,6 +34,7 @@ mod room_details;
 mod room_gone;
 mod room_list;
 mod sections;
+mod sound;
 pub mod text;
 
 pub use access::AccessEnds;
@@ -112,6 +113,10 @@ pub enum Action {
     },
     /// Stop waiting for the browser in that sign-in.
     CancelSignIn,
+    /// Look for the computer's microphones and speakers; `Update::SoundDevices` answers (task T452).
+    FindSoundDevices,
+    /// Use these in calls from now on, and keep the choice (task T452).
+    UseSoundDevices(crewcraft_ui_model::DeviceChoice),
     /// Open the page the server names for getting the newest version of the app (task T413b).
     GetApp {
         link: String,
@@ -133,6 +138,8 @@ impl fmt::Debug for Action {
                 f.debug_struct("PickFiles").field("room", room).field("photos", photos).field("most", most).finish()
             }
             Self::CancelSignIn => f.write_str("CancelSignIn"),
+            Self::FindSoundDevices => f.write_str("FindSoundDevices"),
+            Self::UseSoundDevices(choice) => f.debug_tuple("UseSoundDevices").field(choice).finish(),
             Self::GetApp { link } => f.debug_struct("GetApp").field("link", link).finish(),
             Self::Room(command) => f.debug_tuple("Room").field(command).finish(),
             Self::SignOut => f.write_str("SignOut"),
@@ -331,6 +338,8 @@ pub enum Update {
         call: Option<u64>,
         reason: Option<String>,
     },
+    /// The microphones and speakers there are, for `Action::FindSoundDevices` (task T452).
+    SoundDevices(Result<crewcraft_ui_model::SoundDevices, crewcraft_ui_model::DeviceTrouble>),
     /// How the call this app is in sounds (task T451).
     CallSound(crewcraft_ui_model::CallSoundState),
     /// This app's call in `room` is end-to-end encrypted under key id `kid`, with the sender keys of `from` received
@@ -588,6 +597,7 @@ impl fmt::Debug for Update {
             Self::CallSecurity { room, call, kid, from } => {
                 f.debug_struct("CallSecurity").field("room", room).field("call", call).field("kid", kid).field("from", &from.len()).finish()
             }
+            Self::SoundDevices(found) => f.debug_tuple("SoundDevices").field(found).finish(),
             Self::CallSound(sound) => {
                 f.debug_struct("CallSound").field("link", &sound.link).field("muted", &sound.muted).field("speaking", &sound.speaking.len()).finish()
             }
@@ -861,6 +871,8 @@ pub struct Window {
     archived: std::collections::HashSet<String>,
     /// When this computer shows no notifications (T444).
     quiet: quiet::QuietForm,
+    /// Choosing the microphone and speaker (T452).
+    sound: sound::SoundForm,
     /// The box that goes to a room, a person or a command, and the list of the keys (T445).
     go_to: go_to::GoTo,
     /// The time zone and the current time, for the times shown (T439); without one they are shown in UTC.
@@ -1396,6 +1408,7 @@ impl Window {
                 }
             }
             Update::CallSound(sound) => self.call_sounds(sound),
+            Update::SoundDevices(found) => self.sound_found(found),
             Update::InCall { room, call, reason } => {
                 let entered = call.map(|call| (room, call));
                 if entered.is_none() {
@@ -1644,8 +1657,9 @@ impl Window {
             ui.scope_builder(egui::UiBuilder::new().scope_id(chat), |ui| self.chat_ui(ui));
             self.quiet_ui(ui);
             self.go_to_ui(ui);
-            // After it: the focus it gives back goes to its control in the next frame, without this dialog over that.
+            // After it: the focus these give back goes to its control in the next frame, without the dialog over that.
             self.sections_ui(ui);
+            self.sound_ui(ui);
             // A load that ended behind another pane moves no focus later.
             if !self.conversation_drawn {
                 self.after_load = None;
@@ -2456,7 +2470,13 @@ impl Window {
     /// else the composer's quote (T342b), else the thread pane. The Calendar and the attach path entry handle their
     /// own Esc, and an open drop-down list takes its own.
     fn chat_escape(&mut self, ui: &Ui) {
-        if self.quiet.open || self.sections.open || self.go_to_open() || self.calendar.open || (self.attach_path.is_some() && self.attach_focused) {
+        if self.quiet.open
+            || self.sound.open
+            || self.sections.open
+            || self.go_to_open()
+            || self.calendar.open
+            || (self.attach_path.is_some() && self.attach_focused)
+        {
             return;
         }
         if !ui.input(|input| input.key_pressed(Key::Escape)) || egui::Popup::is_any_open(ui.ctx()) {

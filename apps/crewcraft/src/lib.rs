@@ -32,6 +32,7 @@ pub mod service_cli;
 pub mod service_link;
 pub mod service_read_json;
 pub mod signed_in;
+pub mod sound_file;
 pub mod ticket_file;
 pub mod tray;
 pub mod unsent_file;

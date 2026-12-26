@@ -37,7 +37,30 @@ pub enum DeviceTrouble {
     Missing,
     /// The system does not let this app use it.
     Denied,
+    /// The chosen one, of this name, cannot be used, so the system's is (task T452).
+    Instead(String),
     Other(String),
+}
+
+/// A microphone or speaker, as the system knows it and as it is called for people (task T452).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SoundDevice {
+    pub id: String,
+    pub name: String,
+}
+
+/// The microphones and speakers there are (task T452).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SoundDevices {
+    pub microphones: Vec<SoundDevice>,
+    pub speakers: Vec<SoundDevice>,
+}
+
+/// The microphone and speaker a person chose for calls on this computer; `None` is the system's own (task T452).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeviceChoice {
+    pub microphone: Option<SoundDevice>,
+    pub speaker: Option<SoundDevice>,
 }
 
 /// How the call this app is in sounds (task T451).
