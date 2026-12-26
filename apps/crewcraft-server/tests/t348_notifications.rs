@@ -311,7 +311,7 @@ fn the_worker_reports_the_newest_message_of_every_room_after_sign_in_and_not_wha
     // Signed out and in again, the rooms start from what they hold then: what came while she was signed out shows
     // in the unread counts, not as a burst of notifications.
     assert!(worker.sign_out());
-    reported.until("sign-out", |event| matches!(event, Event::Disconnected));
+    reported.until("sign-out", |event| matches!(event, Event::SignedOut));
     let missed = bob.post(&plans, "while she was signed out").unwrap();
     reported.all.clear();
     assert!(worker.sign_in(fixture.credentials(&running, 0)));

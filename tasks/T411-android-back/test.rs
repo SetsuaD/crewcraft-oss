@@ -4,7 +4,7 @@
 
 use crewcraft_client_core::room_view::Shown;
 use crewcraft_client_core::timeline::Line;
-use crewcraft_desktop_ui::{PhonePane, Update, Window, fonts};
+use crewcraft_desktop_ui::{NewerApp, PhonePane, Update, Window, fonts};
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers};
 use egui_kittest::Harness;
@@ -149,4 +149,15 @@ fn back_closes_a_thread_and_the_file_path_before_the_conversation() {
     h.get_by_label("< Chats").click_accesskit();
     h.run();
     assert!(back(&mut h), "nothing on the room list is open");
+}
+
+#[test]
+fn back_leaves_the_app_when_it_must_be_updated() {
+    let mut h = signed_in(PHONE);
+    open_general(&mut h);
+    let newer = NewerApp { current: "2026.12.1".into(), newest: "2027.1.1".into(), required: true, link: String::new() };
+    h.state_mut().apply(Update::AppVersion(Some(newer)));
+    h.run();
+    assert!(h.state().must_update());
+    assert!(back(&mut h), "the chat behind the notice has nothing to give way");
 }
