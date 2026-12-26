@@ -141,8 +141,12 @@ pub fn library_path(abi: Abi) -> String {
 /// phone's settings change ([`CONFIG_CHANGES`]). `enableOnBackInvokedCallback` is off, so Android 16 still sends the back
 /// button to the app as a key, as every older Android does; without it a NativeActivity is not told of it at all.
 pub fn manifest(version: &Version) -> Result<String> {
-    let code = version.android_version_code()?;
-    Ok(format!(
+    Ok(manifest_with_code(version, version.android_version_code()?))
+}
+
+/// [`manifest`] with a version code from the publisher, for the app bundle ([`crate::aab`]).
+pub fn manifest_with_code(version: &Version, code: u32) -> String {
+    format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="{PACKAGE}"
@@ -180,7 +184,7 @@ pub fn manifest(version: &Version) -> Result<String> {
     </application>
 </manifest>
 "#
-    ))
+    )
 }
 
 /// The launcher icon at every density, as `(path under res/, png)`: `res/mipmap-<density>/crewcraft.png`.
@@ -302,13 +306,13 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
 
 /// The Android SDK and NDK pieces the build uses.
 #[derive(Debug)]
-struct Sdk {
+pub(crate) struct Sdk {
     /// `platforms/android-36/android.jar`, the platform's resources that aapt2 links against.
     android_jar: PathBuf,
     /// The newest build-tools folder (aapt2, apksigner).
     build_tools: PathBuf,
     /// The NDK's LLVM `bin` folder.
-    llvm_bin: PathBuf,
+    pub(crate) llvm_bin: PathBuf,
 }
 
 fn env_dir(names: &[&str]) -> Option<PathBuf> {
@@ -325,7 +329,7 @@ fn newest(dir: &Path) -> Option<PathBuf> {
 }
 
 impl Sdk {
-    fn locate() -> Result<Sdk> {
+    pub(crate) fn locate() -> Result<Sdk> {
         let home =
             env_dir(&["ANDROID_HOME", "ANDROID_SDK_ROOT"]).ok_or_else(|| Error::new(format!("set ANDROID_HOME to the Android SDK\n\n{USAGE}")))?;
         let android_jar = home.join(format!("platforms/android-{TARGET_SDK}/android.jar"));
@@ -352,13 +356,14 @@ impl Sdk {
     }
 }
 
-fn run_tool(command: &mut Command, what: &str) -> Result<()> {
+pub(crate) fn run_tool(command: &mut Command, what: &str) -> Result<()> {
     let status = command.status().context(|| format!("running {what}"))?;
     if status.success() { Ok(()) } else { Err(Error::new(format!("{what} failed ({status})"))) }
 }
 
-/// Builds the app library for `abi` with the NDK and returns its contents.
-fn cargo_build(root: &Path, sdk: &Sdk, abi: Abi, epoch: u64, self_test: bool, version: &Version) -> Result<Vec<u8>> {
+/// Builds the app library for `abi` with the NDK and returns its contents. `strip` is what cargo leaves out of it:
+/// `symbols` for all names, `none` to keep them.
+pub(crate) fn cargo_build(root: &Path, sdk: &Sdk, abi: Abi, epoch: u64, self_test: bool, version: &Version, strip: &str) -> Result<Vec<u8>> {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     let triple = abi.triple();
     println!("== building {APP_CRATE} for {triple}");
@@ -383,7 +388,7 @@ fn cargo_build(root: &Path, sdk: &Sdk, abi: Abi, epoch: u64, self_test: bool, ve
             .env(format!("CC_{env_triple}"), &clang)
             .env(format!("AR_{env_triple}"), sdk.llvm_bin.join("llvm-ar"))
             .env("SOURCE_DATE_EPOCH", epoch.to_string())
-            .env("CARGO_PROFILE_RELEASE_STRIP", "symbols")
+            .env("CARGO_PROFILE_RELEASE_STRIP", strip)
             .env("CARGO_ENCODED_RUSTFLAGS", rustflags)
             .env_remove("RUSTFLAGS"),
         "cargo build",
@@ -412,11 +417,11 @@ fn read_tree(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
     Ok(files)
 }
 
-/// Compiles the manifest and the icon with aapt2 and returns what it linked.
-fn aapt2(sdk: &Sdk, work: &Path, version: &Version, svg: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
+/// Compiles the manifest and the icon with aapt2 and returns what it linked. `options` are more `aapt2 link` options.
+pub(crate) fn aapt2(sdk: &Sdk, work: &Path, manifest: &str, svg: &[u8], options: &[&str]) -> Result<Vec<(String, Vec<u8>)>> {
     let aapt2 = sdk.build_tools.join("aapt2");
     let manifest_path = work.join("AndroidManifest.xml");
-    fs::write(&manifest_path, manifest(version)?).context(|| format!("writing {}", manifest_path.display()))?;
+    fs::write(&manifest_path, manifest).context(|| format!("writing {}", manifest_path.display()))?;
     let compiled = work.join("compiled");
     fs::create_dir_all(&compiled)?;
     let mut flats = Vec::new();
@@ -436,7 +441,9 @@ fn aapt2(sdk: &Sdk, work: &Path, version: &Version, svg: &[u8]) -> Result<Vec<(S
     fs::create_dir_all(&linked)?;
     run_tool(
         Command::new(&aapt2)
-            .args(["link", "--output-to-dir", "-o"])
+            .args(["link", "--output-to-dir"])
+            .args(options)
+            .arg("-o")
             .arg(&linked)
             .arg("-I")
             .arg(&sdk.android_jar)
@@ -501,12 +508,12 @@ pub fn run(options: &Options) -> Result<()> {
     let sdk = Sdk::locate()?;
     let abi = options.abi;
     // The app logs the version it is stamped with when it starts.
-    let library = cargo_build(&root, &sdk, abi, epoch, options.self_test, &options.version)?;
+    let library = cargo_build(&root, &sdk, abi, epoch, options.self_test, &options.version, "symbols")?;
     let needed = check_library(&library, abi)?;
     println!("   lib{LIB_NAME}.so links {}", needed.join(", "));
     let work = dist::work_dir(&root, &format!("android-{}", abi.name()))?;
     let svg = dist::read(&root.join("assets/icon/crewcraft.svg"))?;
-    let linked = aapt2(&sdk, &work, &options.version, &svg)?;
+    let linked = aapt2(&sdk, &work, &manifest(&options.version)?, &svg, &[])?;
     let licenses = dist::license_files(&root, true, false)?;
     let unsigned = apk::zip(&apk_entries(&linked, &licenses, abi, &library)?, epoch)?;
     let signed = match &options.keystore {

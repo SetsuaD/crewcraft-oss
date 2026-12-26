@@ -139,8 +139,8 @@ stamps the phone builds with it. That version may be a date version or the older
 `-alpha.N`, `-beta.N` or `-rc.N` (N up to 99), which the first builds used: Debian writes `0.1.0~beta.1`, which sorts
 before `0.1.0`, and the MSI packs the patch and the pre-release into the third number, `PATCH * 1000 + 100 + N` for
 alpha, `200 + N` for beta, `300 + N` for rc and `900` for the release (`0.1.0-beta.1` is `0.1.201`, `0.1.0` is
-`0.1.900`; the patch number can be at most 64). The Android version code is not derived from a date version yet, so
-`cargo xtask apk` takes the older form.
+`0.1.900`; the patch number can be at most 64). The Android version code is not derived from a date version, so
+`cargo xtask apk` takes the older form and `cargo xtask aab` needs `--version-code` with a date version.
 
 ## Reproducible builds
 
@@ -248,6 +248,30 @@ adb logcat -s CrewCraft      # crewcraft <version> (protocol <n>) on Android
 ```
 
 `cargo test -p xtask --test t400_android_apk` checks the manifest, icons, zip layout and signature without the SDK.
+
+### Google Play
+
+Google Play takes a new app only as an Android App Bundle, from which it makes and signs the APKs that phones get:
+
+```sh
+cargo xtask aab --version 2026.12.2 --version-code 1 --out dist --target aarch64 --target x86_64
+jarsigner -keystore upload.p12 dist/crewcraft-2026.12.2-android.aab upload      # asks for the keystore's password
+```
+
+The bundle (task T412) is the same app under the same package name, with the library for each `--target`. Every upload
+needs a larger `--version-code` than the last. xtask writes the bundle in Rust and does not sign it: the upload key is
+the publisher's. The names of the library's functions are in it, under `BUNDLE-METADATA/`, so Play's crash reports are
+readable; phones do not get them.
+
+To check a bundle without uploading it, use Google's `bundletool` (a Java program):
+
+```sh
+bundletool validate --bundle dist/crewcraft-2026.12.2-android.aab
+bundletool build-apks --mode universal --bundle dist/crewcraft-2026.12.2-android.aab --output dist/crewcraft.apks
+unzip -p dist/crewcraft.apks universal.apk > dist/universal.apk && adb install -r dist/universal.apk
+```
+
+`cargo test -p xtask --test t412_android_bundle` checks the bundle's layout and settings without the SDK.
 
 ## iOS (simulator)
 
