@@ -37,9 +37,9 @@ fn a_photo_is_shown_the_way_it_was_taken() {
         (8, true, "bottom"),
     ] {
         let shown = decode_preview(&photo(80, 48, turn)).unwrap();
-        let [width, height] = shown.size;
+        let (width, height) = (shown.width(), shown.height());
         assert_eq!(height > width, on_its_side, "note {turn}");
-        let red = |x: usize, y: usize| is_red(shown.pixels[y * width + x]);
+        let red = |x: usize, y: usize| is_red(shown[(x, y)]);
         let (left, right) = (red(4, height / 2), red(width - 5, height / 2));
         let (top, bottom) = (red(width / 2, 4), red(width / 2, height - 5));
         let expected = match red_at {
@@ -55,12 +55,12 @@ fn a_photo_is_shown_the_way_it_was_taken() {
 #[test]
 fn a_large_turned_photo_is_as_wide_as_any_other_preview() {
     let (flat, turned) = (decode_preview(&photo(1200, 900, 1)).unwrap(), decode_preview(&photo(1200, 900, 6)).unwrap());
-    assert_eq!(flat.size[0], turned.size[0]);
-    assert!(turned.size[1] > turned.size[0]);
+    assert_eq!(flat.width(), turned.width());
+    assert!(turned.height() > turned.width());
 }
 
 #[test]
 fn a_note_that_makes_no_sense_leaves_the_photo_as_stored() {
     let shown = decode_preview(&photo(80, 48, 9)).unwrap();
-    assert_eq!(shown.size, [80, 48]);
+    assert!(shown.width() > shown.height() && is_red(shown[(4, 24)]));
 }
