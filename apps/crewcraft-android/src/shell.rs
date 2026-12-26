@@ -28,11 +28,13 @@ use winit::platform::android::activity::AndroidApp;
 use winit::window::WindowId;
 
 #[cfg(not(feature = "selftest"))]
-use crewcraft::app::{DesktopApp, JOIN_TIMEOUT, join_from_link};
+use crewcraft::app::{DesktopApp, JOIN_TIMEOUT, Phone, join_from_link};
 #[cfg(not(feature = "selftest"))]
 use crewcraft::hardware_key::HardwareKeys;
 #[cfg(not(feature = "selftest"))]
 use crewcraft::ios::{self, Screen};
+#[cfg(not(feature = "selftest"))]
+use crewcraft::loopback::phone_browser;
 
 /// The app's entry point, called by `android-activity` on its own thread once the activity is created; returning
 /// ends the app.
@@ -76,6 +78,15 @@ fn screen() -> Option<Screen> {
     })
 }
 
+/// Opens a page in the phone's browser (T414a), from whichever thread asks.
+#[cfg(not(feature = "selftest"))]
+fn open_page(url: &str) -> std::io::Result<()> {
+    let (Some(app), Some(vm)) = (APP.get(), crate::jvm::java_vm()) else {
+        return Err(std::io::Error::other("the app has not started"));
+    };
+    crate::jvm::open_page(&vm, app.activity_as_ptr(), url)
+}
+
 /// The app's window, with the device key in the Android Keystore (T403). Without a JVM handle there is no Keystore,
 /// and the app says that it cannot keep an enrollment (the desktop key store it falls back to does not exist here).
 #[cfg(not(feature = "selftest"))]
@@ -95,7 +106,7 @@ fn window(app: AndroidApp, dir: Option<std::path::PathBuf>) {
         options,
         Box::new(move |creation| {
             let mut inner = match keystore {
-                Some(keys) => DesktopApp::with_hardware_keys(&creation.egui_ctx, join, dir, keys),
+                Some(keys) => DesktopApp::with_phone(&creation.egui_ctx, join, dir, Phone { keys, browser: phone_browser(open_page) }),
                 None => DesktopApp::with_data_dir(&creation.egui_ctx, join, dir),
             };
             // Opened from a crewcraft://enroll link (T405): the link fills the enrollment form. Never logged.

@@ -4,7 +4,7 @@
 //! raw pointers into `jni` handles is the crate's unsafe code besides `android_main` itself.
 //!
 //! Owns: those two conversions, reading the launch intent's data, reading what Android covers of the window (T408),
-//! leaving the app with the back button (T411), and seeing that the activity is destroyed and ending the process then
+//! leaving the app with the back button (T411), opening a page in the browser (T414a), and seeing that the activity is destroyed and ending the process then
 //! (T409). Called by: `keystore`, `shell`. Calls: the
 //! JVM through the `jni` crate.
 
@@ -78,6 +78,32 @@ pub fn leave(vm: &JavaVM, activity_ptr: *mut c_void) {
     });
     if let Err(error) = left {
         log::warn!("CrewCraft could not go to the background: {error}");
+    }
+}
+
+/// Open `url` in the phone's browser (`ACTION_VIEW`), over the app (T414a). Callable from any thread. Never logged:
+/// a sign-in page's address holds that sign-in's state.
+#[cfg(not(feature = "selftest"))]
+pub fn open_page(vm: &JavaVM, activity_ptr: *mut c_void, url: &str) -> std::io::Result<()> {
+    let opened = vm.attach_current_thread(|env| -> jni::errors::Result<bool> {
+        let Some(activity) = activity(env, activity_ptr) else { return Ok(false) };
+        let address = env.new_string(url)?;
+        let class = env.find_class(jni_str!("android/net/Uri"))?;
+        let page = env.call_static_method(&class, jni_str!("parse"), jni_sig!("(Ljava/lang/String;)Landroid/net/Uri;"), &[(&address).into()])?.l()?;
+        let view = env.new_string("android.intent.action.VIEW")?;
+        let signature = jni_sig!("(Ljava/lang/String;Landroid/net/Uri;)V");
+        let intent = env.new_object(jni_str!("android/content/Intent"), signature, &[(&view).into(), (&page).into()])?;
+        env.call_method(&activity, jni_str!("startActivity"), jni_sig!("(Landroid/content/Intent;)V"), &[(&intent).into()])?.v()?;
+        Ok(true)
+    });
+    match opened {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(std::io::Error::other("the app has no window to open a page from")),
+        // No browser, for example. The error names a JNI failure or a Java exception class.
+        Err(error) => {
+            log::warn!("CrewCraft could not open a page in the browser: {error}");
+            Err(std::io::Error::other("Android could not open the page"))
+        }
     }
 }
 
