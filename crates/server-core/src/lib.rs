@@ -25,6 +25,7 @@ pub mod durable;
 pub mod enrollment;
 pub mod file_store;
 pub mod forward;
+pub mod guest_gate;
 pub mod guests;
 pub mod html_text;
 pub mod import;

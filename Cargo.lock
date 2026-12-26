@@ -1452,6 +1452,7 @@ dependencies = [
 name = "crewcraft-server-core"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "chacha20poly1305 0.10.1",
  "chrono",
  "crewcraft-accounts",
@@ -1463,6 +1464,7 @@ dependencies = [
  "crewcraft-proto",
  "crewcraft-sframe",
  "crewcraft-totp",
+ "hmac 0.12.1",
  "rand_core 0.6.4",
  "sha2 0.10.9",
  "str0m",
