@@ -1,0 +1,19 @@
+{
+  "id": "T430-photo-turn",
+  "title": "A photo is shown the way it was taken",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/tests/t430_photo_turn.rs"
+  ],
+  "test_path": "crates/desktop-ui/tests/t430_photo_turn.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t430_photo_turn",
+  "depends_on": [
+    "T333-image-previews"
+  ],
+  "spec": "A phone stores a photo as its sensor saw it and notes the turn in the file (Exif orientation, 1 to 8). decode_preview ignored the note, so most portrait photos lay on their side and photos taken upside down stood on their head. decode_preview reads the note through the image crate's decoder, scales the picture down so that its width after the turn is at most PREVIEW_WIDTH, and then turns the small picture. The limits on size and memory stay as they are. A missing or meaningless note leaves the picture as stored. The saved file is not changed.",
+  "status": "done",
+  "context": [
+    "docs/FILES.md"
+  ]
+}
