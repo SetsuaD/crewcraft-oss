@@ -57,8 +57,9 @@ Adding a second device is the same flow with a new code, which an administrator 
 already-enrolled device (approved with a TOTP code).
 
 > **Implementation status (early development).** On a server that signs people in through an identity provider, an
-> administrator's new code enrolls another device (task T418a). On a server with its own passwords the server still
-> refuses it, and no device can request a code yet.
+> administrator's new code enrolls another device (task T418a). On a server with its own passwords it does too, and the
+> person proves the password and the authenticator they already have (task T418b). No device can request a code yet, and
+> the sessions of the other devices go on: they are not asked again.
 
 ## 3. Product scope
 

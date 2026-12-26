@@ -1,0 +1,37 @@
+{
+  "id": "T418b-second-device-password",
+  "title": "Someone who has an account adds another device with their password and authenticator",
+  "crate": "crewcraft-bootstrap",
+  "files": [
+    "apps/crewcraft-server/src/lab_bootstrap.rs",
+    "apps/crewcraft-server/src/lab_runtime.rs",
+    "apps/crewcraft-server/tests/t418b_second_device_password.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/enroll_client.rs",
+    "apps/crewcraft/src/enrollment.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/tray.rs",
+    "crates/bootstrap/src/lib.rs",
+    "crates/bootstrap/src/staging.rs",
+    "crates/bootstrap/src/store.rs",
+    "crates/bootstrap/tests/protocol.rs",
+    "crates/bootstrap/tests/t418b_existing_person.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/tests/t418b_existing_account.rs",
+    "crates/proto/src/bootstrap.rs",
+    "docs/SECURITY-DESIGN.md",
+    "docs/SERVER.md",
+    "docs/SPEC.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t418b_second_device_password.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t418b_second_device_password",
+  "depends_on": [
+    "T418a-second-device"
+  ],
+  "spec": "docs/SPEC.md section 2 says that adding a second device is the same flow with a new code; T418a did it for a server with an identity provider, this does it for a server with its own passwords. Redeem for someone who has an account no longer answers ERR_UNAVAILABLE: the password it carries is checked against the stored hash (HashJob::run, with no lock held) and the answer is the new BootstrapResponse::ExistingAccount (tag 168, no fields) whether it matched or not. ConfirmTotp then carries a code of the authenticator the person has. Services::confirm_person judges the two together: the password matched a hash that is still theirs, and the code is newer than the last one accepted; it counts a refusal in the same Throttle as sign-in, which LabRuntime now owns and hands to both. A refusal is ERR_NOT_CONFIRMED (8), says not which was wrong, writes nothing and leaves the invitation live. ERR_RATE_LIMITED answers Redeem while the person has to wait. The commit is the one of T418a, another_device, with the code's counter. The app shows \"Confirm that it is you\" and asks for the code, with no new authenticator entry, and says what a refusal means. The test in crates/bootstrap/tests/protocol.rs that required the old refusal now requires that no new authenticator is made.",
+  "status": "done",
+  "context": [
+    "docs/SPEC.md",
+    "docs/SECURITY-DESIGN.md"
+  ]
+}

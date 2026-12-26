@@ -52,7 +52,7 @@ impl TrayStatus {
     pub fn observe(&mut self, update: &Update) -> bool {
         let before = self.clone();
         match update {
-            Update::NeedsEnrollment | Update::AuthenticatorSetup { .. } => {
+            Update::NeedsEnrollment | Update::AuthenticatorSetup { .. } | Update::ExistingAccount => {
                 self.phase = Phase::NotEnrolled;
                 self.unread.clear();
             }
