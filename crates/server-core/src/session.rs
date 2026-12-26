@@ -88,6 +88,11 @@ impl Session {
         self.connection.as_mut().and_then(|connection| connection.take_renewal())
     }
 
+    /// The `AppUpdate` the connection stopped at, waiting for its answer (task T413a; `Connection::take_app`).
+    pub fn take_app(&mut self) -> Option<crate::connection::PendingApp> {
+        self.connection.as_mut().and_then(|connection| connection.take_app())
+    }
+
     /// The codes of the refusals a service's connection was answered since the last call (task T620j;
     /// `Connection::take_refusals`).
     pub fn take_refusals(&mut self) -> Vec<u16> {

@@ -101,6 +101,8 @@ pub struct Connection {
     offer: Option<PendingOffer>,
     /// A `RenewCertificate` waiting for the caller, which knows the device and holds the issuer (task T242).
     renewal: Option<PendingRenewal>,
+    /// An `AppUpdate` waiting for the caller, which knows the versions (task T413a).
+    app: Option<PendingApp>,
     /// A service account's connection (task T620e): only the requests on its allow-list are answered.
     service: bool,
     /// The codes of the refusals a service's connection was answered and the caller has not taken yet (task T620j).
@@ -114,6 +116,14 @@ pub struct PendingRenewal {
     pub id: u32,
     /// The DER PKCS#10 request.
     pub csr: Vec<u8>,
+}
+
+/// An app's question whether there is a newer version of it (task T413a); the caller answers request `id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingApp {
+    pub id: u32,
+    pub platform: String,
+    pub version: String,
 }
 
 /// A participant's WebRTC offer the chat server must relay to the media server, then answer request `id` with what
@@ -142,6 +152,7 @@ impl Connection {
             device: None,
             offer: None,
             renewal: None,
+            app: None,
             service: false,
             refusals: Vec::new(),
         }
@@ -174,6 +185,11 @@ impl Connection {
     /// answer has not been written: the caller writes it, and only then feeds the connection again.
     pub fn take_renewal(&mut self) -> Option<PendingRenewal> {
         self.renewal.take()
+    }
+
+    /// The `AppUpdate` the last `receive_durable` stopped at, if any (task T413a), to answer as `take_renewal`'s is.
+    pub fn take_app(&mut self) -> Option<PendingApp> {
+        self.app.take()
     }
 
     /// The same connection, for the signed-in `device` (task T360b2): with `FEATURE_MEDIA` and a media server set, a
@@ -298,6 +314,13 @@ impl Connection {
                 self.renewal = Some(PendingRenewal { id, csr: csr.clone() });
                 break;
             }
+            // So is the question for a newer app (task T413a).
+            if self.features & crewcraft_proto::request::FEATURE_APP_UPDATE != 0
+                && let Request::AppUpdate { platform, version } = &request
+            {
+                self.app = Some(PendingApp { id, platform: platform.clone(), version: version.clone() });
+                break;
+            }
             let quotes_on = self.features & crewcraft_proto::request::FEATURE_QUOTES != 0;
             let needs_pins_saved = matches!(request, Request::Pin { .. } | Request::SaveMessage { .. } | Request::ListSaved { .. });
             let (response, follow) = if (needs_pins_saved && !pins_saved)
@@ -315,7 +338,7 @@ impl Connection {
                 || (is_meeting(&request) && !meetings_on)
                 || (is_guest_meeting(&request) && !guests_on)
                 || (matches!(request, Request::ListActivity { .. } | Request::MarkActivitySeen { .. }) && !activity)
-                || matches!(request, Request::RenewCertificate { .. })
+                || matches!(request, Request::RenewCertificate { .. } | Request::AppUpdate { .. })
             {
                 (refusal_of(crate::dispatch::E_NOT_ALLOWED), None)
             } else {

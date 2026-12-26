@@ -27,6 +27,7 @@ use crewcraft_proto::request::{
     FEATURE_LIST_ROOMS, FEATURE_MEETINGS, FEATURE_PINS_SAVED, FEATURE_REACTIONS, FEATURE_READ_STATE, FEATURE_ROOM_SETTINGS, FEATURE_SEARCH,
     FEATURE_THREADS,
 };
+use crewcraft_server::app_releases::AppReleases;
 use crewcraft_server::audit_file::{Audit, operator_name};
 #[cfg(unix)]
 use crewcraft_server::control::{self, ControlClient, ControlSocket};
@@ -861,6 +862,8 @@ fn serve(data: &Path) -> io::Result<()> {
     // T360b2, T360b3). Like identity.toml, a file that does not check out stops the server.
     let media = crewcraft_server::media_link::load(data)?;
     let guest_lab = guest_lab::load(data)?;
+    // apps.toml, if present, tells the apps that sign in which version they should have (task T413a). The same holds.
+    let apps = AppReleases::open(data)?;
     let mut options = config.serve_options();
     if media.is_some() {
         options.protocol.features |= crewcraft_proto::request::FEATURE_MEDIA;
@@ -869,7 +872,7 @@ fn serve(data: &Path) -> io::Result<()> {
         // Enrolling through the provider includes the person's sign-in in the browser (task T611i).
         options.timeouts.bootstrap = options.timeouts.bootstrap.max(server_install::EXTERNAL_BOOTSTRAP_TIMEOUT);
     }
-    let runtime = LabRuntime::bind_network(installation, options, &config.name, now_ms)?;
+    let runtime = LabRuntime::bind_network(installation, options, &config.name, now_ms)?.with_apps(apps);
     let runtime = match external {
         Some(external) => {
             println!("External sign-in configured ({})", identity_config::IDENTITY_FILE);
@@ -1007,6 +1010,7 @@ fn serve_lab(state: &Path, trusted_root: &Path, port: u16) -> io::Result<()> {
                 | crewcraft_proto::request::FEATURE_ROOM_STAMPS
                 | crewcraft_proto::request::FEATURE_RENEWAL
                 | crewcraft_proto::request::FEATURE_QUOTES
+                | crewcraft_proto::request::FEATURE_APP_UPDATE
                 | FEATURE_ACTIVITY,
             name: "CrewCraft Lab".into(),
         },

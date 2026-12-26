@@ -173,7 +173,8 @@ pub(crate) fn sign_in(stream: Transport, credentials: &SignIn<'_>, client: &str)
             | crewcraft_proto::request::FEATURE_ROOM_DETAILS
             | crewcraft_proto::request::FEATURE_ROOM_STAMPS
             | crewcraft_proto::request::FEATURE_RENEWAL
-            | crewcraft_proto::request::FEATURE_QUOTES,
+            | crewcraft_proto::request::FEATURE_QUOTES
+            | crewcraft_proto::request::FEATURE_APP_UPDATE,
         client: client.into(),
     };
     let settings = Settings::new(credentials.email);
@@ -212,7 +213,8 @@ pub(crate) fn resume(stream: Transport, ticket: &ResumeTicket, client: &str) -> 
             | crewcraft_proto::request::FEATURE_ROOM_DETAILS
             | crewcraft_proto::request::FEATURE_ROOM_STAMPS
             | crewcraft_proto::request::FEATURE_RENEWAL
-            | crewcraft_proto::request::FEATURE_QUOTES,
+            | crewcraft_proto::request::FEATURE_QUOTES
+            | crewcraft_proto::request::FEATURE_APP_UPDATE,
         client: client.into(),
     };
     let settings = Settings::new(ticket.email());
@@ -266,7 +268,8 @@ pub(crate) fn finish_external(
             | crewcraft_proto::request::FEATURE_ROOM_DETAILS
             | crewcraft_proto::request::FEATURE_ROOM_STAMPS
             | crewcraft_proto::request::FEATURE_RENEWAL
-            | crewcraft_proto::request::FEATURE_QUOTES,
+            | crewcraft_proto::request::FEATURE_QUOTES
+            | crewcraft_proto::request::FEATURE_APP_UPDATE,
         client: client.into(),
     };
     let settings = Settings::new(email);
@@ -507,6 +510,15 @@ impl SignedInSession {
             return Ok(None);
         }
         self.chat.renew_certificate(csr, 0, Instant::now() + OPERATION_TIMEOUT).map(Some).map_err(LabError::Chat)
+    }
+
+    /// The newer version of the app the server has for one of `version` on `platform` (T413a); `None` when there is none
+    /// or the server does not know.
+    pub fn app_update(&mut self, platform: &str, version: &str) -> Result<Option<crewcraft_proto::app_update::Offer>, LabError> {
+        match self.chat.app_update(platform, version, 0, Instant::now() + OPERATION_TIMEOUT) {
+            Err(ChatError::Unsupported) => Ok(None),
+            answer => answer.map_err(LabError::Chat),
+        }
     }
 
     /// Whether the server keeps personal room settings (T346).

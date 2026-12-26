@@ -68,6 +68,8 @@
 //!   (151).
 //! - tag 62 `RenewCertificate` (task T242), announced by `FEATURE_RENEWAL`: a new certificate for this device's key.
 //!   See `renewal` for its field and the frame that follows its answer.
+//! - tag 69 `AppUpdate` (task T413a), announced by `FEATURE_APP_UPDATE`: what the app is, answered with the newer
+//!   version the server has for it, if any. See `app_update` for its fields and the offer frame (155).
 //! - tag 64 `ServicePost` (task T620f): a service account's message, made once for its key. No feature bit announces
 //!   it: only a service account's connection may send it. See `service_post` for its fields and the posted frame (153).
 //! - tag 65 `ServiceNotify` (task T621): the same, in a person's own room. See `service_post`.
@@ -200,6 +202,8 @@ pub const FEATURE_ROOM_STAMPS: u32 = 4_194_304;
 pub const FEATURE_RENEWAL: u32 = 8_388_608;
 /// Quote replies: `Quote`, the `Quoted` push, and quote records in current pages (task T342a).
 pub const FEATURE_QUOTES: u32 = 16_777_216;
+/// Asking for a newer version of the app: `AppUpdate` and its offer frame (task T413a).
+pub const FEATURE_APP_UPDATE: u32 = 67_108_864;
 /// The first byte of a saved-message page.
 pub const SAVED_TAG: u8 = 136;
 /// Sixteen full rendered bodies, including their metadata, fit inside `frame::MAX_FRAME`.
@@ -296,6 +300,8 @@ pub const SERVICE_NOTIFY: u8 = 65;
 pub const SERVICE_READ: u8 = 67;
 /// `ServiceReply` (task T622a).
 pub const SERVICE_REPLY: u8 = 68;
+/// `AppUpdate` (task T413a).
+pub const APP_UPDATE: u8 = 69;
 /// `Quote` (task T342a).
 pub const QUOTE: u8 = 66;
 /// The largest sealed sender key a `CallSeal` carries.
@@ -502,6 +508,12 @@ pub enum Request {
         room: String,
         what: crate::room_details::Detail,
         text: String,
+    },
+    /// Is there a newer version of this app, and may this one still be used (task T413a)?
+    AppUpdate {
+        /// `std::env::consts::OS` there.
+        platform: String,
+        version: String,
     },
     /// A new certificate for this device's key: `csr` is a DER PKCS#10 request signed with it (task T242).
     RenewCertificate {
@@ -809,6 +821,12 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.extend_from_slice(&id.to_be_bytes());
             out.extend_from_slice(&(csr.len() as u16).to_be_bytes());
             out.extend_from_slice(csr);
+        }
+        Request::AppUpdate { platform, version } => {
+            out.push(APP_UPDATE);
+            out.extend_from_slice(&id.to_be_bytes());
+            write_str(&mut out, platform, 1, crate::app_update::MAX_PLATFORM)?;
+            write_str(&mut out, version, 1, crate::app_update::MAX_VERSION)?;
         }
         Request::ServicePost { room, key, text } => {
             out.push(SERVICE_POST);
@@ -1137,6 +1155,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
                 | SERVICE_NOTIFY
                 | SERVICE_READ
                 | SERVICE_REPLY
+                | APP_UPDATE
                 | CONTINUE
                 | SET_ROOM_SETTING
                 | LIST_ROOM_SETTINGS
@@ -1226,6 +1245,10 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             let [high, low] = read_array::<2>(bytes, &mut pos)?;
             let length = usize::from(u16::from_be_bytes([high, low]));
             Request::RenewCertificate { csr: read_counted(bytes, &mut pos, length, crate::bootstrap::MAX_CSR)? }
+        }
+        APP_UPDATE => {
+            let platform = read_string(bytes, &mut pos, 1, crate::app_update::MAX_PLATFORM)?;
+            Request::AppUpdate { platform, version: read_string(bytes, &mut pos, 1, crate::app_update::MAX_VERSION)? }
         }
         SERVICE_POST => {
             let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
@@ -2123,7 +2146,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 69, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 70, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

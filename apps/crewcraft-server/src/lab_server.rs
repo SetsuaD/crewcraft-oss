@@ -314,6 +314,11 @@ impl<A: DeviceAuth> DeviceAuth for BeforeSignIn<A> {
         self.inner.service_refused(code);
     }
 
+    // The default would know of no newer app (task T413a).
+    fn app_offer(&self, platform: &str, version: &str) -> Option<crewcraft_proto::app_update::Offer> {
+        self.inner.app_offer(platform, version)
+    }
+
     // The default would renew nothing (task T242).
     fn renew(&self, session: &Self::Session, csr: &[u8], now_ms: u64) -> Result<Option<crate::device_session::Renewal>, AuthError> {
         self.inner.renew(session, csr, now_ms)

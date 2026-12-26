@@ -283,6 +283,27 @@ says why when it starts; a data folder path longer than about 100 characters is 
 is running. `first-run` warns when the folder's path is too long for the socket (the limit is 103 bytes for the whole
 socket path on macOS, 107 on Linux); choose a shorter folder, such as `/var/lib/crewcraft`, before the server goes live.
 
+### Which version of the app people need
+
+A file `apps.toml` in the data folder tells the apps that sign in which version they should have. It has one section
+for each platform: `windows`, `macos`, `linux`, `android` and `ios`.
+
+```toml
+[windows]
+newest = "2026.12.26"                          # the version you give people now
+required = "2026.12.20"                        # optional: the oldest version that may still be used
+get = "https://chat.example.org/get-crewcraft" # optional: where people get it; https only
+```
+
+An app older than `newest` can learn that there is a newer version, and one older than `required` that it must be
+updated before it is used. Put a platform's new version where `get` leads before you raise `required`, or its people
+are told to update to something they cannot get yet.
+
+The file counts at once, without a restart. A server does not start with a file that does not check out, and it says
+which line is wrong; a server that is already running goes on with what the file said before and writes the reason to
+its log. Without the file no app is told anything. This reminds people and keeps old versions out of use by their own
+screen. It does not make the server refuse an app that hides its version.
+
 ## 5. Watch its health
 
 ```sh

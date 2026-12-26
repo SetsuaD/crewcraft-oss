@@ -13,7 +13,7 @@ use crewcraft_proto::request::{Response, encode_answer, encode_response};
 use crewcraft_proto::signin::{
     self, CODE_LEN, MAX_AUTH_CODE_BYTES, MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES, MAX_REDIRECT_BYTES, MAX_VERIFIER_LEN, Opening, SignIn,
 };
-use crewcraft_server_core::connection::{PendingOffer, PendingRenewal};
+use crewcraft_server_core::connection::{PendingApp, PendingOffer, PendingRenewal};
 use crewcraft_server_core::durable::DurableServer;
 use crewcraft_server_core::new_room::{Nobody, People};
 use crewcraft_server_core::session::{DurableSessionError, Phase, Session};
@@ -96,6 +96,12 @@ pub trait DeviceAuth {
         Ok(Some(Renewal::Refused))
     }
 
+    /// The newer version of the app for one of `version` on `platform` (task T413a). The default knows of none.
+    fn app_offer(&self, platform: &str, version: &str) -> Option<crewcraft_proto::app_update::Offer> {
+        let _ = (platform, version);
+        None
+    }
+
     /// The enrolled device the transport verified, when known: media credentials name it (task T360b2).
     fn device(&self) -> Option<u64> {
         None
@@ -163,6 +169,8 @@ pub enum DeviceSessionError {
     InvalidOfferReply,
     /// A renewed certificate's answer could not be encoded (task T242).
     InvalidRenewalReply,
+    /// The answer about a newer app could not be encoded (task T413a).
+    InvalidAppReply,
 }
 
 impl From<io::Error> for DeviceSessionError {
@@ -233,6 +241,18 @@ fn answer_renewal(renewal: &PendingRenewal, outcome: Renewal) -> Result<Vec<u8>,
         Renewal::TooSoon => refusal("this device's certificate is less than a day old"),
         Renewal::Refused => refusal("no certificate was issued for that request"),
     }
+}
+
+/// The frames answering `app`: `Ok`, and the offer frame when there is a newer version (task T413a).
+fn answer_app(app: &PendingApp, offer: Option<&crewcraft_proto::app_update::Offer>) -> Result<Vec<u8>, DeviceSessionError> {
+    let frame = |payload: Result<Vec<u8>, crewcraft_proto::message::CodecError>| -> Result<Vec<u8>, DeviceSessionError> {
+        frame::encode(&payload.map_err(|_| DeviceSessionError::InvalidAppReply)?).map_err(|_| DeviceSessionError::InvalidAppReply)
+    };
+    let mut out = frame(encode_response(app.id, &Response::Ok { cursor: u64::from(offer.is_some()) }))?;
+    if let Some(offer) = offer {
+        out.extend(frame(crewcraft_proto::app_update::encode_offer(app.id, offer))?);
+    }
+    Ok(out)
 }
 
 /// Require one sign-in before reading any chat frame. A live account guard covers each subsequent room operation,
@@ -367,6 +387,13 @@ pub fn serve_with_media<S: Read + Write, A: DeviceAuth>(
                 return Err(DeviceSessionError::SessionEnded);
             };
             let answer = answer_renewal(&renewal, outcome)?;
+            reset_deadline(stream)?;
+            stream.write_all(&answer)?;
+            stream.flush()?;
+        }
+        // So is the question for a newer app (task T413a): its answer is read from a file.
+        if let Some(app) = session.take_app() {
+            let answer = answer_app(&app, auth.app_offer(&app.platform, &app.version).as_ref())?;
             reset_deadline(stream)?;
             stream.write_all(&answer)?;
             stream.flush()?;
