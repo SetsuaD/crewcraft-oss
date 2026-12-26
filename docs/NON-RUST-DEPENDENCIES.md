@@ -103,4 +103,6 @@ Each is decided when its milestone starts, and recorded here if it adds a row.
   through `objc2-ui-kit` and `objc2-foundation` (T421), which winit and egui-winit already use there; they declare
   Apple's own Objective-C classes and compile no C. The `crewcraft://` links an iPhone opens the app with (T423) reach
   Rust through a small scene delegate declared in Rust with `objc2` (`crates/ios-links`, its one unsafe module): no
-  Objective-C or Swift source, and nothing compiled from C.
+  Objective-C or Swift source, and nothing compiled from C. The same crate shows an organization's sign-in page over
+  the app with Apple's `SFSafariViewController` (T414b): it links the system's SafariServices framework, declares the
+  one class it uses, and ships nothing more.

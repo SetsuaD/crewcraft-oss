@@ -232,6 +232,21 @@ on-screen keyboard shows, and tap a field.
   an invitation link fills the form when the app is running and when the link starts it; and the app goes to the
   background and comes back.
 
+### Sign-in through an organization on iOS (T414b)
+
+- The page opens over the app, in Apple's `SFSafariViewController` (`crewcraft_ios_links::open_page`), not in Safari.
+  iOS stops an app soon after another one comes to the front, and the app must be running to receive the browser that
+  comes back to its port at 127.0.0.1. The sign-in happens in Safari's own process: the app cannot see what is typed.
+- The page is presented over the full screen without taking the app's view away
+  (`UIModalPresentationStyle::OverFullScreen`). With the usual style the app drew no more frames, and its frames are
+  what notices that the sign-in is over: the page stayed.
+- `PhoneApp::turn_page` closes the page when the sign-in is over. When the person leaves the page, or it could not be
+  shown, the app stops waiting and says that the sign-in was cancelled.
+- `loopback::phone_browser` lets only https addresses through, as on the other systems.
+- Seen on the iPhone simulator (iOS 27.3) with a real server and a made-up provider: enrollment, leaving the page, a
+  sign-in with a visit to the home screen in between, then making a room and sending a message. Not tried on a real
+  iPhone.
+
 ## Prerequisites outside the code
 
 - **Android SDK and NDK** on the Linux build machine (command-line tools, a platform, build-tools, NDK r27) and an
