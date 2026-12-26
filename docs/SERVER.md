@@ -101,6 +101,10 @@ sudo -u crewcraft crewcraft-server room /var/lib/crewcraft admin@example.org Gen
 sudo -u crewcraft crewcraft-server add-member /var/lib/crewcraft <room> admin@example.org person@example.org
 ```
 
+For another device of someone who has an account (a phone, a new computer), run `invite` again with the same address. They
+enroll with the password and the authenticator they already have, or through your organization's sign-in as before, and
+their earlier devices go on working. A person can have ten devices.
+
 They work while the server runs; there is no need to stop it. A running server listens on a control socket in its data
 folder (`control.sock`), which only the server's own account can use, and the commands hand it their request: the
 person can enroll at once, and a new member sees the room the next time their app lists rooms. With the server stopped,

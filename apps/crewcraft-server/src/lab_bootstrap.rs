@@ -5,6 +5,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
 use crewcraft_accounts::password;
+use crewcraft_accounts::throttle::Throttle;
 use crewcraft_bootstrap::{BootstrapConnection, Enroller, Environment, ExternalEnrollment, StoreServices, receive_shared};
 use crewcraft_pki::Authority;
 use crewcraft_proto::bootstrap::{MAX_CSR, MAX_DEVICE_NAME, MAX_PASSWORD};
@@ -35,7 +36,18 @@ pub fn bootstrap_handler_with(
     environment: impl Environment + Send + 'static,
     external: Option<Arc<dyn ExternalEnrollment>>,
 ) -> impl Fn([u8; 32], &mut BootstrapStream) + Send + Sync + 'static {
-    let enroller = Enroller::new(authority, StoreServices::new_shared(accounts, environment));
+    bootstrap_handler_sharing(accounts, authority, environment, external, Arc::default())
+}
+
+/// As `bootstrap_handler_with`, counting wrong passwords and codes in `throttle`, which sign-in uses too (task T418b).
+pub fn bootstrap_handler_sharing(
+    accounts: Arc<Mutex<AccountStore>>,
+    authority: Authority,
+    environment: impl Environment + Send + 'static,
+    external: Option<Arc<dyn ExternalEnrollment>>,
+    throttle: Arc<Mutex<Throttle>>,
+) -> impl Fn([u8; 32], &mut BootstrapStream) + Send + Sync + 'static {
+    let enroller = Enroller::new(authority, StoreServices::new_shared(accounts, environment).with_throttle(throttle));
     let handler = Mutex::new(match external {
         Some(external) => enroller.with_external(external),
         None => enroller,

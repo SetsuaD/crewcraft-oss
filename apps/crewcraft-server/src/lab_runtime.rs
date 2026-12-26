@@ -25,7 +25,7 @@ use crate::external_signin::ExternalSignIn;
 use crate::guest_lab::GuestLab;
 #[cfg(unix)]
 use crate::health::HealthProbe;
-use crate::lab_bootstrap::bootstrap_handler_with;
+use crate::lab_bootstrap::bootstrap_handler_sharing;
 use crate::lab_installation::LabInstallation;
 use crate::lab_server::{BootstrapStream, LabOptions, LabServer};
 use crate::lab_state::LabState;
@@ -47,9 +47,17 @@ pub struct LabRuntime {
     /// The media server's control connection, when `media.toml` configures one (task T360b3).
     media: Option<MediaLink>,
     guest_lab: Option<GuestLab>,
+    /// Wrong passwords and codes per person, at sign-in and when an existing person enrolls another device.
+    throttle: Arc<Mutex<Throttle>>,
 }
 
 impl LabRuntime {
+    /// The count of wrong passwords and codes that sign-in uses, for a bootstrap handler of the caller's own
+    /// (`bootstrap_handler_sharing`, task T418b).
+    pub fn throttle(&self) -> Arc<Mutex<Throttle>> {
+        self.throttle.clone()
+    }
+
     /// Also offer sign-in through an external identity provider on every device connection (task T611f), and redeem
     /// invitations through it instead of a password and an authenticator (task T611i).
     pub fn with_external(mut self, external: Arc<ExternalSignIn>) -> Self {
@@ -105,7 +113,7 @@ impl LabRuntime {
         let accounts = Arc::new(Mutex::new(accounts));
         let admission: Arc<dyn Admission> = Arc::new(InstalledAdmission { accounts: accounts.clone(), now_ms: now_ms.clone() });
         let server = bind(options, identity, roots, admission, rooms)?;
-        Ok(Self { server, accounts, issuer, now_ms, ownership, external: None, media: None, guest_lab: None })
+        Ok(Self { server, accounts, issuer, now_ms, ownership, external: None, media: None, guest_lab: None, throttle: Arc::default() })
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -114,8 +122,8 @@ impl LabRuntime {
 
     /// Serve normal device sign-in and the explicitly admitted invitation flow.
     pub fn serve_enrolled(self, shutdown: &AtomicBool) -> io::Result<()> {
-        let external = self.enrollment();
-        self.serve(shutdown, move |accounts, issuer| Ok(bootstrap_handler_with(accounts, issuer, SystemEnvironment, external)))
+        let (external, throttle) = (self.enrollment(), self.throttle());
+        self.serve(shutdown, move |accounts, issuer| Ok(bootstrap_handler_sharing(accounts, issuer, SystemEnvironment, external, throttle)))
     }
 
     /// The provider invitations are redeemed through, if `identity.toml` configures one (task T611i).
@@ -132,8 +140,9 @@ impl LabRuntime {
         let beside = move |stopped: &dyn Fn() -> bool, accounts: &Mutex<AccountStore>, rooms: &Mutex<DurableServer>, now_ms: &dyn Fn() -> u64| {
             control.serve(stopped, accounts, rooms, now_ms, health)
         };
-        let external = self.enrollment();
-        self.serve_beside(shutdown, move |accounts, issuer| Ok(bootstrap_handler_with(accounts, issuer, SystemEnvironment, external)), Some(beside))
+        let (external, throttle) = (self.enrollment(), self.throttle());
+        let bootstrap = move |accounts, issuer| Ok(bootstrap_handler_sharing(accounts, issuer, SystemEnvironment, external, throttle));
+        self.serve_beside(shutdown, bootstrap, Some(beside))
     }
 
     /// Build the handler with the same account store used by TLS admission and chat authentication.
@@ -157,9 +166,8 @@ impl LabRuntime {
         B: Fn([u8; 32], &mut BootstrapStream) + Send + Sync + 'static,
         S: FnOnce(&dyn Fn() -> bool, &Mutex<AccountStore>, &Mutex<DurableServer>, &dyn Fn() -> u64) + Send,
     {
-        let Self { server, accounts, issuer, now_ms, ownership, external, media, guest_lab } = self;
+        let Self { server, accounts, issuer, now_ms, ownership, external, media, guest_lab, throttle } = self;
         let bootstrap = make_bootstrap(accounts.clone(), issuer)?;
-        let throttle = Arc::new(Mutex::new(Throttle::new()));
         let rooms = server.rooms();
         let finished = AtomicBool::new(false);
         let result = thread::scope(|scope| {

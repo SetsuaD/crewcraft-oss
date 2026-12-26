@@ -186,6 +186,10 @@ fn confirm_setup(setup: TotpSetup<'_>, deadline: Instant) -> Option<FirstTotpCod
     if Instant::now() >= deadline {
         return None;
     }
+    if setup.existing_account() {
+        eprintln!("You have an account on this server. Use the authenticator you already have for it.");
+        return typed_code(deadline);
+    }
     let query = setup.protected_uri().split_once('?')?.1;
     let key = query.split('&').find_map(|item| item.strip_prefix("secret="))?;
     if key.is_empty() || key.len() > 128 || !key.bytes().all(|byte| byte.is_ascii_uppercase() || (b'2'..=b'7').contains(&byte)) {
@@ -197,6 +201,10 @@ fn confirm_setup(setup: TotpSetup<'_>, deadline: Instant) -> Option<FirstTotpCod
         writeln!(display, "{key}").ok()?;
         display.flush().ok()?;
     }
+    typed_code(deadline)
+}
+
+fn typed_code(deadline: Instant) -> Option<FirstTotpCode> {
     // A mistyped entry is asked again here, before anything is sent; the server sees one code.
     // Ctrl+C or a closed terminal still cancels at once.
     for attempt in 1..=CONFIRM_ATTEMPTS {

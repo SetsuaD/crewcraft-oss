@@ -18,8 +18,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crewcraft_accounts::password;
+use crewcraft_accounts::throttle::Throttle;
+use crewcraft_accounts::totp_guard::SKEW_STEPS;
 use crewcraft_server_core::account_journal::AppendError;
 use crewcraft_server_core::account_store::{AccountStore, Activation, AppendLog, FirstDevice, StoreError};
+use crewcraft_totp::Totp;
 
 use crate::{ActivationRecord, CommitFailure, Preview, Services, random_totp_secret};
 
@@ -57,6 +60,8 @@ impl Environment for SystemEnvironment {
 pub struct StoreServices<L: AppendLog, E: Environment> {
     store: Arc<Mutex<AccountStore<L>>>,
     env: E,
+    /// Wrong passwords and codes per person. Taken after the account lock, as sign-in does.
+    throttle: Arc<Mutex<Throttle>>,
 }
 
 impl<L: AppendLog, E: Environment> std::fmt::Debug for StoreServices<L, E> {
@@ -68,12 +73,18 @@ impl<L: AppendLog, E: Environment> std::fmt::Debug for StoreServices<L, E> {
 impl<L: AppendLog, E: Environment> StoreServices<L, E> {
     /// Take sole ownership of `store`; `shared()` hands the same writer to the other paths.
     pub fn new(store: AccountStore<L>, env: E) -> Self {
-        Self { store: Arc::new(Mutex::new(store)), env }
+        Self::new_shared(Arc::new(Mutex::new(store)), env)
     }
 
     /// Use a store that the sign-in path and admission also hold.
     pub fn new_shared(store: Arc<Mutex<AccountStore<L>>>, env: E) -> Self {
-        Self { store, env }
+        Self { store, env, throttle: Arc::default() }
+    }
+
+    /// Count wrong passwords and codes with sign-in's, so that an invitation gives no extra tries (task T418b).
+    pub fn with_throttle(mut self, throttle: Arc<Mutex<Throttle>>) -> Self {
+        self.throttle = throttle;
+        self
     }
 
     /// The one durable writer, for the paths that must use the same store.
@@ -161,6 +172,31 @@ impl<L: AppendLog, E: Environment> Services for StoreServices<L, E> {
     fn has_person(&self, email: &str) -> bool {
         // A poisoned mutex fails closed: the person is treated as existing, so nothing new is staged.
         self.store.lock().map_or(true, |store| store.person(email).is_some())
+    }
+
+    fn stored_password(&self, email: &str) -> Option<String> {
+        self.store.lock().ok()?.person(email)?.password_phc
+    }
+
+    fn may_try(&self, email: &str, now_ms: u64) -> bool {
+        self.throttle.lock().is_ok_and(|throttle| throttle.check(email, now_ms).is_ok())
+    }
+
+    fn confirm_person(&mut self, email: &str, matched: Option<&str>, code: &str, now_ms: u64) -> Option<u64> {
+        let store = self.store.lock().ok()?;
+        let mut throttle = self.throttle.lock().ok()?;
+        throttle.check(email, now_ms).ok()?;
+        let person = store.person(email)?;
+        let secret = store.totp_secret(email).ok()?;
+        let totp = Totp::with_defaults(secret.to_vec()).ok()?;
+        // The password may have been changed since it was checked.
+        let password = matched.is_some() && matched == person.password_phc.as_deref();
+        let counter = totp.verify(code, now_ms / 1000, SKEW_STEPS, Some(person.last_totp_counter)).filter(|_| password);
+        match counter {
+            Some(_) => throttle.succeed(email),
+            None => throttle.fail(email, now_ms),
+        }
+        counter
     }
 
     fn key_registered(&self, key_id: &[u8; 32]) -> bool {
