@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crewcraft_desktop_ui::appearance::Appearance;
 use crewcraft_desktop_ui::{AccessEnds, Action, Update, Window};
@@ -39,6 +39,7 @@ use crate::renewal::{SavedCertificate, access_ends};
 use crate::server_endpoint::ServerEndpoint;
 use crate::signed_in::{Credentials, valid_email};
 use crate::ticket_file::TicketFile;
+use crate::unsent_file::{Pace, UnsentFile};
 use crate::worker::{Browser, Event, Installed, Problem, Worker, WorkerConfig, wall_ms};
 
 /// The one saved server profile of the first beta. Several servers come later.
@@ -243,6 +244,10 @@ pub struct Controller {
     access_sent: Option<AccessEnds>,
     /// Photos and files from the phone's own pickers (task T429); `None` on a computer.
     files: Option<FileDesk>,
+    /// Where this device keeps what was not sent, who is signed in, and when it is written (task T435).
+    unsent: Option<UnsentFile>,
+    person: Option<String>,
+    pace: Pace,
 }
 
 /// What a phone gives the app.
@@ -356,6 +361,9 @@ impl Controller {
             certificate: None,
             access_sent: None,
             files,
+            unsent: None,
+            person: None,
+            pace: Pace::default(),
         };
         let saved = controller.store.as_ref().map(|store| store.load(PROFILE));
         match saved {
@@ -491,6 +499,11 @@ impl Controller {
                 if let Some((worker, _)) = &self.worker {
                     worker.sign_out();
                 }
+                // Someone who signs out leaves nothing they wrote behind on this device.
+                self.person = None;
+                if let Some(unsent) = &self.unsent {
+                    unsent.clear();
+                }
                 vec![Update::SignedOut]
             }
         }
@@ -597,6 +610,7 @@ impl Controller {
                         {
                             continue;
                         }
+                        let signed_in = if let Event::SignedIn { email, .. } = &event { Some(email.clone()) } else { None };
                         // The one sentence made here that names a room.
                         updates.extend(worker_update(match event {
                             Event::PostFailed { room, text, problem } if problem != Problem::NotInRoom => {
@@ -605,6 +619,13 @@ impl Controller {
                             }
                             event => event,
                         }));
+                        if let Some(person) = signed_in {
+                            let drafts = self.unsent.as_ref().map(|unsent| unsent.load(&person)).unwrap_or_default();
+                            self.person = Some(person);
+                            if !drafts.is_empty() {
+                                updates.push(Update::Drafts(drafts));
+                            }
+                        }
                     }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
@@ -655,11 +676,32 @@ impl Controller {
         self.files.as_ref().is_some_and(FileDesk::waiting)
     }
 
+    /// Keep what `window` holds unsent for the next start, not at every key press but once a second, and at once in a
+    /// `hurry`. Gives back when to look again, if something waits (task T435).
+    pub fn keep_unsent(&mut self, window: &Window, hurry: bool) -> Option<Duration> {
+        let (Some(unsent), Some(person)) = (&self.unsent, &self.person) else { return None };
+        match self.pace.look(window.unsent_changes(), Instant::now(), hurry) {
+            Ok(write) => {
+                if write {
+                    unsent.save(person, window.unsent_rooms());
+                }
+                None
+            }
+            Err(wait) => Some(wait),
+        }
+    }
+
     /// Start the worker for an enrolled device and show its sign-in screen.
     fn use_device(&mut self, device: &StoredDevice) -> Vec<Update> {
         let server = device.endpoint().address().to_owned();
         // The connection of this device says when its certificate runs out.
         self.certificate = None;
+        // Without its key a sealed store keeps no unsent text either.
+        self.person = None;
+        self.unsent = match (&self.store, self.dir.as_deref()) {
+            (Some(store), Some(dir)) => UnsentFile::new(dir, store, PROFILE, device.endpoint().fingerprint()).ok(),
+            _ => None,
+        };
         let identity = match device.identity() {
             Ok(identity) => identity,
             Err(error) => return vec![Update::NeedsEnrollment, Update::Failed(enrollment_problem(error))],
@@ -983,6 +1025,10 @@ impl DesktopApp {
 
     /// Show `update` in the window, and in the tray's status.
     fn apply(&mut self, update: Update) {
+        // The window forgets what was written when the session ends.
+        if update == Update::SignedOut {
+            self.controller.keep_unsent(&self.window, true);
+        }
         self.status.observe(&update);
         self.window.apply(update);
     }
@@ -1069,6 +1115,11 @@ impl eframe::App for DesktopApp {
         let context = ui.ctx().clone();
         if self.controller.waiting_for_files() {
             context.request_repaint_after(LOOK_FOR_FILES);
+        }
+        // An app nobody looks at may be ended by the phone, or closed.
+        let leaving = context.input(|input| !input.focused || input.viewport().close_requested());
+        if let Some(wait) = self.controller.keep_unsent(&self.window, leaving) {
+            context.request_repaint_after(wait);
         }
         self.run_tray(&context);
         self.run_notices(&context);

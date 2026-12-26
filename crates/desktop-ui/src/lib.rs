@@ -307,6 +307,9 @@ pub enum Update {
     RoomGone {
         room: String,
     },
+    /// The `(room, text)` the person had not sent when the app last ran (task T435). Comes after `SignedIn`; ignored once
+    /// something was written since. `Debug` shows how many there are.
+    Drafts(Vec<(String, String)>),
     /// A message to `room`, which the person is no longer in, was not sent (task T319a): keep `text` as its draft.
     Unsent {
         room: String,
@@ -496,6 +499,7 @@ impl fmt::Debug for Update {
             Self::RoomsAdded { rooms } => f.debug_struct("RoomsAdded").field("rooms", rooms).finish(),
             Self::RoomsShown { rooms } => f.debug_struct("RoomsShown").field("rooms", rooms).finish(),
             Self::RoomGone { room } => f.debug_struct("RoomGone").field("room", room).finish(),
+            Self::Drafts(drafts) => f.debug_tuple("Drafts").field(&drafts.len()).finish(),
             Self::Unsent { room, text } => f.debug_struct("Unsent").field("room", room).field("text", &text.len()).finish(),
             Self::MembersOffered(offered) => f.debug_tuple("MembersOffered").field(offered).finish(),
             Self::Members { room, members } => f.debug_struct("Members").field("room", room).field("people", &members.people.len()).finish(),
@@ -1231,6 +1235,12 @@ impl Window {
             Update::MemberChanged { room, person, change } => self.member_changed(&room, &person, change),
             Update::MemberNotChanged { room, person, change, reason } => self.member_not_changed(&room, &person, change, reason),
             Update::RoomGone { room } => self.room_gone(&room),
+            Update::Drafts(drafts) => {
+                self.composer.restore(drafts);
+                if let Some(open) = self.rooms.selected().map(str::to_owned).filter(|_| self.editing.is_none()) {
+                    self.back_to_draft(&open);
+                }
+            }
             Update::Unsent { room, text } => self.unsent(&room, &text),
             Update::RoomsAdded { rooms } => {
                 self.rooms_added(&rooms);
@@ -3160,6 +3170,16 @@ impl Window {
             lines.extend(continued.iter().map(|(cursor, (_, text))| (*cursor, text.clone())));
         }
         lines
+    }
+
+    /// The unsent text of every room, for the app to keep (T435).
+    pub fn unsent_rooms(&self) -> Vec<(&str, &str)> {
+        self.composer.unsent()
+    }
+
+    /// How often unsent text changed since the person signed in; 0 when it did not (T435).
+    pub fn unsent_changes(&self) -> u64 {
+        self.composer.changes()
     }
 
     /// Whether something the person wrote or attached for `room` has not been sent (T434).

@@ -30,4 +30,5 @@ pub mod service_read_json;
 pub mod signed_in;
 pub mod ticket_file;
 pub mod tray;
+pub mod unsent_file;
 pub mod worker;
