@@ -1167,6 +1167,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "crewcraft-call-media"
+version = "0.0.0"
+dependencies = [
+ "crewcraft-audio",
+ "crewcraft-media",
+ "crewcraft-media-auth",
+ "crewcraft-media-crypto",
+ "crewcraft-sframe",
+ "str0m",
+ "zeroize",
+]
+
+[[package]]
 name = "crewcraft-client-core"
 version = "0.0.0"
 dependencies = [

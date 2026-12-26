@@ -255,6 +255,17 @@ concealed, or recovered from FEC and then closer to the real frame than concealm
 random bytes, single-bit changes and truncations never make the decoder or the receiver panic. `tools/rust-only.sh`
 keeps `crewcraft-audio` and `opus-pure` free of C.
 
+**Built (T449).** `crates/call-media` (`crewcraft-call-media`) is the app's side of a call's sound: `CallMedia` makes the
+offer for the media server (one section for this person's voice, 15 to receive others), codes and encrypts 20 ms frames
+from the microphone, and mixes what the others say. It has no sockets, no devices and no clock of its own; the app gives
+it those, and the keys (`call_crypto.rs`). A frame says only its key id, and everybody counts key ids from 1, so the key
+that opens a frame says who sent it. Frames are played in the order of the counter inside the encryption, each once, so the
+media server cannot repeat or reorder what somebody said. When a connection is lost, a new session in the same
+`CallMedia` goes on with the frame counter: two frames with one counter under one key would give the key away. Muting sends
+nothing at all, so the media server and the others can see that somebody is muted. Everybody in a call holds everybody's
+sender key, so a participant could send in another's name; the media server's per-device sessions are what stands
+against that. Not here yet: devices, the app's call running on it, and echo cancellation.
+
 ## The app (T360g)
 
 Call buttons in the room header; a ring (toast, tone, desktop notification) and a "call in progress, join" banner;
