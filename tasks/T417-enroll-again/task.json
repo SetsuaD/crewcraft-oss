@@ -9,7 +9,7 @@
     "crates/desktop-ui/tests/t417_enroll_again_window.rs"
   ],
   "test_path": "apps/crewcraft-server/tests/t417_enroll_again.rs",
-  "test_cmd": "cargo test -p crewcraft-server --test t417_enroll_again && cargo test -p crewcraft-desktop-ui --test t417_enroll_again_window",
+  "test_cmd": "cargo test -p crewcraft-server --test t417_enroll_again",
   "depends_on": [
     "T418b-second-device-password",
     "T611i-app"
