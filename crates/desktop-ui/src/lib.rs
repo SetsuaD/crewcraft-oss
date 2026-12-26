@@ -319,6 +319,13 @@ pub enum Update {
         text: String,
         may_have_arrived: bool,
     },
+    /// The new `text` of the person's message at `target` was not saved: it can be edited on (task T437). As `GivenBack`.
+    EditGivenBack {
+        room: String,
+        target: u64,
+        text: String,
+        may_have_arrived: bool,
+    },
     /// A message to `room`, which the person is no longer in, was not sent (task T319a): keep `text` as its draft.
     Unsent {
         room: String,
@@ -516,6 +523,13 @@ impl fmt::Debug for Update {
                 .field("text", &text.len())
                 .field("may_have_arrived", may_have_arrived)
                 .finish(),
+            Self::EditGivenBack { room, target, text, may_have_arrived } => f
+                .debug_struct("EditGivenBack")
+                .field("room", room)
+                .field("target", target)
+                .field("text", &text.len())
+                .field("may_have_arrived", may_have_arrived)
+                .finish(),
             Self::Unsent { room, text } => f.debug_struct("Unsent").field("room", room).field("text", &text.len()).finish(),
             Self::MembersOffered(offered) => f.debug_tuple("MembersOffered").field(offered).finish(),
             Self::Members { room, members } => f.debug_struct("Members").field("room", room).field("people", &members.people.len()).finish(),
@@ -651,6 +665,8 @@ pub struct Window {
     confirm_delete: bool,
     /// The composer is replacing the text of this message, `(room, cursor)` (T316).
     editing: Option<(String, u64)>,
+    /// New wordings that were not saved, by room, with the message each belongs to: edited on when the room is opened (T437).
+    edits_back: HashMap<String, (u64, String)>,
     /// The message search box's text (T320c).
     message_query: String,
     /// The last search's query and what it found; while set, the main pane shows the results (T320c).
@@ -1258,6 +1274,7 @@ impl Window {
                 }
             }
             Update::GivenBack { room, parent, text, may_have_arrived } => self.given_back(&room, parent, &text, may_have_arrived),
+            Update::EditGivenBack { room, target, text, may_have_arrived } => self.edit_given_back(room, target, text, may_have_arrived),
             Update::Unsent { room, text } => self.unsent(&room, &text),
             Update::RoomsAdded { rooms } => {
                 self.rooms_added(&rooms);
@@ -3201,7 +3218,7 @@ impl Window {
 
     /// Whether something the person wrote or attached for `room` has not been sent (T434).
     fn has_unsent(&self, room: &str) -> bool {
-        !self.composer.draft(room).trim().is_empty() || !self.pending_files(room).is_empty()
+        !self.composer.draft(room).trim().is_empty() || !self.pending_files(room).is_empty() || self.edits_back.contains_key(room)
     }
 
     /// Editing a message is over: the text box shows what was being written before it (T434).
@@ -3424,6 +3441,7 @@ impl Window {
             self.room_options = false;
             self.editing = None;
             self.back_to_draft(room);
+            self.edit_on(room);
             self.actions.push(Action::Room(if deliberate { Command::Read { room: room.to_owned() } } else { command }));
         } else if deliberate && self.rooms.selected() == Some(room) {
             self.actions.push(Action::Room(Command::Read { room: room.to_owned() }));

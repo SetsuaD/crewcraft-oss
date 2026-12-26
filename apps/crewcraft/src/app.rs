@@ -747,13 +747,18 @@ fn newer_app(current: Option<&str>, offer: Option<crewcraft_proto::app_update::O
 /// The text of a message that was not sent, for the box it was written in (task T436). A message to a room the person is no
 /// longer in comes back through `worker_update`.
 pub fn given_back(event: &Event) -> Option<Update> {
+    let may_have_arrived = |problem: &Problem| matches!(problem, Problem::Lost(_) | Problem::Protocol);
     let (room, parent, text, problem) = match event {
+        Event::EditFailed { room, target, text, problem } => {
+            let (room, text, may_have_arrived) = (room.clone(), text.clone(), may_have_arrived(problem));
+            return Some(Update::EditGivenBack { room, target: *target, text, may_have_arrived });
+        }
         Event::PostFailed { problem: Problem::NotInRoom, .. } => return None,
         Event::PostFailed { room, text, problem } => (room, None, text, problem),
         Event::ReplyFailed { room, parent, text, problem } => (room, Some(*parent), text, problem),
         _ => return None,
     };
-    let may_have_arrived = matches!(problem, Problem::Lost(_) | Problem::Protocol);
+    let may_have_arrived = may_have_arrived(problem);
     (!text.is_empty()).then(|| Update::GivenBack { room: room.clone(), parent, text: text.clone(), may_have_arrived })
 }
 
@@ -840,6 +845,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::MarkedUnread { room } => vec![Update::MarkedUnread { room }],
         // The window already said the room is gone; what was typed goes back where it was typed.
         Event::PostFailed { room, text, problem: Problem::NotInRoom } => vec![Update::Unsent { room, text }],
+        Event::EditFailed { problem, .. } => vec![Update::Failed(format!("The new wording of your message was not saved: {problem}"))],
         Event::PostFailed { room, problem, .. } | Event::ReplyFailed { room, problem, .. } => {
             vec![Update::Failed(format!("A message to {room} was not sent: {problem}"))]
         }
