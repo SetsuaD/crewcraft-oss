@@ -1,5 +1,5 @@
-//! The CrewCraft media server (docs/CALLS.md "The shape", task T363a): a selective forwarding unit. It forwards each
-//! participant's audio to the other participants of the same call and to no one else, and does nothing else with it:
+//! The CrewCraft media server (docs/CALLS.md "The shape", tasks T363a and T363c): a selective forwarding unit. It forwards
+//! each participant's audio, camera and screen share to the other participants of the same call and to no one else, and does nothing else with it:
 //! media is end-to-end encrypted with SFrame on top of WebRTC's own encryption, so the server never decodes it.
 //!
 //! Owns: admission (a WebRTC offer plus the chat server's media credential, checked with `crewcraft-media-auth`),
@@ -11,9 +11,15 @@
 //! back. Tests run the whole server in memory.
 //!
 //! Receiving without renegotiation: a participant's offer has one audio section it sends (its microphone) and some
-//! audio sections it only receives. The server gives each receiving section to one other participant of the call,
-//! the earliest joiner first, so forwarding a new participant never needs a new offer. Who is in which section
-//! is not announced yet; each frame's SFrame key id already says who sent it.
+//! audio sections it only receives. Of the video sections it sends, the first is its camera and the second its screen
+//! share; of those it only receives, the last is for a screen share and the others are for cameras ([`Role`]). The server
+//! gives each receiving section to one other participant of the call, the earliest joiner first, so forwarding a new
+//! participant never needs a new offer. Who is in which section is not announced yet; the SFrame key that opens a frame
+//! says who sent it.
+//!
+//! Keyframes: video starts at a keyframe, and the server cannot see which frames are one. So it asks the sender for one
+//! when somebody is given a section and connected, and when they ask for one themselves; at most every [`KEYFRAME_GAP`],
+//! so that nobody can make another person's camera send nothing else.
 //!
 //! Around this core (T363b): [`config`] reads `media.toml` and the chat server's key, [`serve`] drives the core from a
 //! UDP socket until told to stop, and [`intake`] is the seam requests come in through (joins, drops, ended calls). The
@@ -31,7 +37,7 @@ use std::time::{Duration, Instant};
 
 use crewcraft_media_auth::Verifier;
 use str0m::change::SdpOffer;
-use str0m::media::{MediaAdded, MediaData, MediaKind, Mid};
+use str0m::media::{KeyframeRequestKind, MediaAdded, MediaData, MediaKind, Mid};
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 
@@ -45,6 +51,8 @@ pub const MAX_MEDIA: usize = 64;
 pub const MAX_OFFER_BYTES: usize = 64 * 1024;
 /// How long `poll` lets the caller wait when no participant asks for an earlier wake-up.
 const IDLE: Duration = Duration::from_millis(100);
+/// The least time between two keyframes asked of one camera or screen share.
+const KEYFRAME_GAP: Duration = Duration::from_millis(500);
 /// Rounds of drain-and-forward in one `poll`; anything left over goes out on the next.
 const MAX_ROUNDS: usize = 8;
 /// Outputs taken from one participant in one round; the rest wait for the next round.
@@ -95,12 +103,31 @@ pub enum JoinError {
     Stopped,
 }
 
+/// What a media section is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Microphone,
+    Camera,
+    Screen,
+}
+
+/// A media section a participant sends on.
+#[derive(Debug)]
+struct Source {
+    mid: Mid,
+    kind: MediaKind,
+    /// When it was last asked for a keyframe.
+    asked: Option<Instant>,
+}
+
 /// A media section the server sends on: it carries one other participant's section, or nothing yet.
 #[derive(Debug)]
 struct Slot {
     mid: Mid,
     kind: MediaKind,
     source: Option<(ParticipantId, Mid)>,
+    /// Whether whoever receives it needs a keyframe.
+    needs_keyframe: bool,
 }
 
 struct Participant {
@@ -109,7 +136,7 @@ struct Participant {
     device: u64,
     rtc: Rtc,
     /// Media sections the participant sends on.
-    inputs: Vec<(Mid, MediaKind)>,
+    inputs: Vec<Source>,
     /// Media sections the participant only receives on.
     slots: Vec<Slot>,
     /// False once its connection is gone (ICE disconnected, closed by the peer, or failed).
@@ -122,10 +149,30 @@ impl Participant {
             return;
         }
         if added.direction.is_receiving() {
-            self.inputs.push((added.mid, added.kind));
+            self.inputs.push(Source { mid: added.mid, kind: added.kind, asked: None });
         } else if added.direction.is_sending() {
-            self.slots.push(Slot { mid: added.mid, kind: added.kind, source: None });
+            self.slots.push(Slot { mid: added.mid, kind: added.kind, source: None, needs_keyframe: false });
         }
+    }
+
+    /// The sections it sends and what each is for. A third video section is for nothing.
+    fn sends(&self) -> impl Iterator<Item = (Mid, Role)> {
+        let mut video = [Role::Camera, Role::Screen].into_iter();
+        self.inputs.iter().filter_map(move |input| {
+            let role = if input.kind == MediaKind::Audio { Role::Microphone } else { video.next()? };
+            Some((input.mid, role))
+        })
+    }
+
+    /// The section that carries a new source of this kind, if one is free.
+    fn free_slot(&mut self, role: Role) -> Option<&mut Slot> {
+        let last_video = self.slots.iter().rposition(|slot| slot.kind == MediaKind::Video);
+        let is_for = |at: usize, slot: &Slot| match slot.kind {
+            MediaKind::Audio => Role::Microphone,
+            MediaKind::Video if Some(at) == last_video => Role::Screen,
+            MediaKind::Video => Role::Camera,
+        };
+        self.slots.iter_mut().enumerate().find(|(at, slot)| slot.source.is_none() && is_for(*at, slot) == role).map(|(_, slot)| slot)
     }
 
     /// Everything the participant's session has to send goes onto `out`, its media onto `media`. Returns when it next
@@ -144,6 +191,9 @@ impl Participant {
                     changed = true;
                 }
                 Ok(Output::Event(Event::MediaData(data))) => media.push((id, data)),
+                Ok(Output::Event(Event::KeyframeRequest(request))) => {
+                    self.slots.iter_mut().filter(|slot| slot.mid == request.mid).for_each(|slot| slot.needs_keyframe = true);
+                }
                 Ok(Output::Event(Event::IceConnectionStateChange(IceConnectionState::Disconnected) | Event::Closed)) => self.alive = false,
                 Ok(Output::Event(_)) => {}
                 Err(_) => self.alive = false,
@@ -205,9 +255,9 @@ impl MediaServer {
             return Err(JoinError::CallFull);
         }
 
-        // Audio only for now (Opus); video comes with its own task. ICE lite: the server answers connectivity checks
-        // on its one address and starts none.
-        let mut rtc = Rtc::builder().set_crypto_provider(self.crypto.clone()).set_ice_lite(true).clear_codecs().enable_opus(true, false).build(now);
+        // Opus and VP8. ICE lite: the server answers connectivity checks on its one address and starts none.
+        let rtc = Rtc::builder().set_crypto_provider(self.crypto.clone()).set_ice_lite(true);
+        let mut rtc = rtc.clear_codecs().enable_opus(true, false).enable_vp8(true).build(now);
         let candidate = Candidate::host(self.config.address, "udp").map_err(|_| JoinError::Offer)?;
         rtc.add_local_candidate(candidate);
         let answer = rtc.sdp_api().accept_offer(offer).map_err(|_| JoinError::Offer)?;
@@ -263,7 +313,8 @@ impl MediaServer {
             if changed {
                 self.assign();
             }
-            if media.is_empty() && !changed {
+            let asked = self.ask_for_keyframes(now);
+            if media.is_empty() && !changed && !asked {
                 settled = Some(soonest);
                 break;
             }
@@ -329,11 +380,11 @@ impl MediaServer {
     /// Give every participant's sending sections to the receiving sections of the others in the same call, keeping
     /// what is already given and freeing what belonged to someone gone.
     fn assign(&mut self) {
-        let inputs: Vec<(ParticipantId, u64, Mid, MediaKind)> = self
+        let inputs: Vec<(ParticipantId, u64, Mid, Role)> = self
             .participants
             .iter()
             .filter(|(_, p)| p.alive)
-            .flat_map(|(id, p)| p.inputs.iter().map(move |(mid, kind)| (*id, p.call, *mid, *kind)))
+            .flat_map(|(id, p)| p.sends().map(move |(mid, role)| (*id, p.call, mid, role)))
             .collect();
         for (id, participant) in &mut self.participants {
             let call = participant.call;
@@ -344,15 +395,44 @@ impl MediaServer {
                     slot.source = None;
                 }
             }
-            for (from, from_call, mid, kind) in &inputs {
+            for (from, from_call, mid, role) in &inputs {
                 if from == id || *from_call != call || participant.slots.iter().any(|slot| slot.source == Some((*from, *mid))) {
                     continue;
                 }
-                if let Some(free) = participant.slots.iter_mut().find(|slot| slot.source.is_none() && slot.kind == *kind) {
+                if let Some(free) = participant.free_slot(*role) {
                     free.source = Some((*from, *mid));
+                    free.needs_keyframe = true;
                 }
             }
         }
+    }
+
+    /// Ask for the keyframes that connected participants need, of who sends them. Returns whether anything was asked.
+    fn ask_for_keyframes(&mut self, now: Instant) -> bool {
+        let mut wanted: Vec<(ParticipantId, Mid)> = Vec::new();
+        for participant in self.participants.values().filter(|p| p.alive && p.rtc.is_connected()) {
+            wanted
+                .extend(participant.slots.iter().filter(|slot| slot.needs_keyframe && slot.kind == MediaKind::Video).filter_map(|slot| slot.source));
+        }
+        let mut asked = Vec::new();
+        for (id, mid) in wanted {
+            let Some(participant) = self.participants.get_mut(&id) else { continue };
+            let Some(source) = participant.inputs.iter_mut().find(|source| source.mid == mid) else { continue };
+            if asked.contains(&(id, mid)) || source.asked.is_some_and(|last| now < last + KEYFRAME_GAP) {
+                continue;
+            }
+            // Refused only while nothing has come from it, and what comes first is a keyframe.
+            if participant.rtc.writer(mid).is_some_and(|mut writer| writer.request_keyframe(None, KeyframeRequestKind::Pli).is_ok()) {
+                source.asked = Some(now);
+            }
+            asked.push((id, mid));
+        }
+        for participant in self.participants.values_mut().filter(|p| p.alive && p.rtc.is_connected()) {
+            for slot in participant.slots.iter_mut().filter(|slot| slot.source.is_some_and(|source| asked.contains(&source))) {
+                slot.needs_keyframe = false;
+            }
+        }
+        !asked.is_empty()
     }
 
     /// Send `data`, which `from` sent, to every other participant of its call that has a section for it. The bytes

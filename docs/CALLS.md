@@ -160,6 +160,15 @@ sent twice: its credential admits once. client-core reports the credential (`Cli
 (`ClientEvent::Answer`). The app's call stage and audio devices are not wired yet (they wait on the audio input and
 output decision).
 
+**Built (T363c).** Video through the media server, VP8. The convention, for everybody who makes an offer: of the video
+sections a participant sends, the first is the camera and the second the screen share; of the video sections it only
+receives, the last is for a screen share and the others are for cameras. The server forwards each camera to a camera
+section and each screen share to the screen section of everyone else in the call, byte for byte: it cannot read the frames.
+One screen share is shown at a time; a second one waits until the first ends. Video starts at a keyframe, and the server
+cannot see which frames are one, so it asks the sender for one when somebody connected is given a section and when they
+ask themselves (PLI or FIR), at most twice a second for each camera or share, so that nobody can make another person's
+camera send nothing else. No app sends video yet, and the server does not adapt it to a slow connection.
+
 **Guest offers and removal acknowledgements.** The chat relay keeps the guest proof until dispatch and verifies
 current admission before it issues a media credential. It checks the live link and call again before it returns
 an answer. The media peer acknowledges a removal once its serving loop has applied it. If the control connection
