@@ -146,6 +146,10 @@ impl<A: eframe::App> PhoneApp<A> {
         &self.inner
     }
 
+    pub fn inner_mut(&mut self) -> &mut A {
+        &mut self.inner
+    }
+
     /// What the app did with the links taken so far.
     pub fn links_seen(&self) -> LinksSeen {
         self.seen
@@ -428,7 +432,8 @@ pub fn run(focus_first_field: bool) -> std::io::Result<()> {
             if !crewcraft_ios_links::attach_window(creation) {
                 eprintln!("crewcraft: the window could not be given to iOS, so it stays invisible");
             }
-            let app = crate::app::DesktopApp::with_hardware_keys(&creation.egui_ctx, join, crate::app::data_dir(), keys);
+            let phone = crate::app::Phone { keys, browser: std::sync::Arc::new(crate::loopback::open_browser) };
+            let app = crate::app::DesktopApp::with_phone(&creation.egui_ctx, join, crate::app::data_dir(), phone);
             let phone = PhoneApp::new(app, focus_first_field).with_links(crewcraft_ios_links::inbox(), crate::app::DesktopApp::open_link);
             #[cfg(feature = "selftest")]
             let phone = OpensLinkAfterTest { inner: phone, opened: false };

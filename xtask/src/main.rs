@@ -11,6 +11,7 @@ commands:
   dist    build the release packages (cargo xtask dist --help)
   preflight  check the complete release package set against build receipts (cargo xtask preflight --help)
   apk     build the Android app (cargo xtask apk --help)
+  aab     build the Android app bundle for Google Play (cargo xtask aab --help)
   ios     build CrewCraft.app for the iOS Simulator, or an archive for TestFlight, on a Mac (cargo xtask ios --help)
   icons   rewrite assets/icon/crewcraft.ico from assets/icon/crewcraft.svg
   release make a release key, write and sign a release manifest, verify one (cargo xtask release --help)";
@@ -70,6 +71,13 @@ fn run(args: &[String]) -> xtask::Result<()> {
                 return Ok(());
             }
             xtask::android::run(&xtask::android::parse_args(rest)?)
+        }
+        Some((command, rest)) if command == "aab" => {
+            if rest.iter().any(|arg| arg == "--help" || arg == "-h") {
+                println!("{}", xtask::aab::USAGE);
+                return Ok(());
+            }
+            xtask::aab::run(&xtask::aab::parse_args(rest)?)
         }
         Some((command, rest)) if command == "ios" => {
             if rest.iter().any(|arg| arg == "--help" || arg == "-h") {

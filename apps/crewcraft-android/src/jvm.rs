@@ -3,7 +3,9 @@
 //! Application, not the activity) and hands out the activity through `AndroidApp::activity_as_ptr`; turning those
 //! raw pointers into `jni` handles is the crate's unsafe code besides `android_main` itself.
 //!
-//! Owns: those two conversions, and reading the launch intent's data. Called by: `keystore`, `shell`. Calls: the
+//! Owns: those two conversions, reading the launch intent's data, reading what Android covers of the window (T408),
+//! leaving the app with the back button (T411), opening a page in the browser (T414a), and seeing that the activity is destroyed and ending the process then
+//! (T409). Called by: `keystore`, `shell`. Calls: the
 //! JVM through the `jni` crate.
 
 #[cfg(not(feature = "selftest"))]
@@ -38,6 +40,120 @@ fn activity<'local>(env: &Env<'local>, activity: *mut c_void) -> Option<JObject<
     // SAFETY: `activity` is the JNI global reference to the running `NativeActivity` that android-activity holds for
     // the life of the activity (`ANativeActivity::clazz`). A `JObject` made from it is not deleted when dropped.
     Some(unsafe { JObject::from_raw(env, activity.cast()) })
+}
+
+/// What Android covers of the activity's window: the insets of `getWindow().getDecorView().getRootWindowInsets()`.
+/// `None` before the window is attached. The `getSystemWindowInset` calls are the one set that every version since
+/// Android 10 has. They count the bars and, in a window that resizes for the keyboard (which `NativeActivity` asks
+/// for), the keyboard; from Android 11 also a camera cutout (before that Android keeps the window clear of one).
+#[cfg(not(feature = "selftest"))]
+pub fn covered(vm: &JavaVM, activity_ptr: *mut c_void) -> Option<crate::Covered> {
+    let read = vm.attach_current_thread(|env| -> jni::errors::Result<Option<crate::Covered>> {
+        let Some(activity) = activity(env, activity_ptr) else { return Ok(None) };
+        let window = env.call_method(&activity, jni_str!("getWindow"), jni_sig!("()Landroid/view/Window;"), &[])?.l()?;
+        let view = env.call_method(&window, jni_str!("getDecorView"), jni_sig!("()Landroid/view/View;"), &[])?.l()?;
+        let insets = env.call_method(&view, jni_str!("getRootWindowInsets"), jni_sig!("()Landroid/view/WindowInsets;"), &[])?.l()?;
+        if insets.is_null() {
+            return Ok(None);
+        }
+        Ok(Some(crate::Covered {
+            top: env.call_method(&insets, jni_str!("getSystemWindowInsetTop"), jni_sig!("()I"), &[])?.i()?,
+            left: env.call_method(&insets, jni_str!("getSystemWindowInsetLeft"), jni_sig!("()I"), &[])?.i()?,
+            right: env.call_method(&insets, jni_str!("getSystemWindowInsetRight"), jni_sig!("()I"), &[])?.i()?,
+            bottom: env.call_method(&insets, jni_str!("getSystemWindowInsetBottom"), jni_sig!("()I"), &[])?.i()?,
+        }))
+    });
+    // Asked before every frame, so a failure is not logged each time; the layout then uses the whole window.
+    read.unwrap_or(None)
+}
+
+/// Put the app behind whatever was used before it, as Android does for the back button on an app's first screen
+/// (`Activity.moveTaskToBack`). It keeps running.
+#[cfg(not(feature = "selftest"))]
+pub fn leave(vm: &JavaVM, activity_ptr: *mut c_void) {
+    let left = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        let Some(activity) = activity(env, activity_ptr) else { return Ok(()) };
+        env.call_method(&activity, jni_str!("moveTaskToBack"), jni_sig!("(Z)Z"), &[true.into()])?;
+        Ok(())
+    });
+    if let Err(error) = left {
+        log::warn!("CrewCraft could not go to the background: {error}");
+    }
+}
+
+/// Open `url` in the phone's browser (`ACTION_VIEW`), over the app (T414a). Callable from any thread. Never logged:
+/// a sign-in page's address holds that sign-in's state.
+#[cfg(not(feature = "selftest"))]
+pub fn open_page(vm: &JavaVM, activity_ptr: *mut c_void, url: &str) -> std::io::Result<()> {
+    let opened = vm.attach_current_thread(|env| -> jni::errors::Result<bool> {
+        let Some(activity) = activity(env, activity_ptr) else { return Ok(false) };
+        let address = env.new_string(url)?;
+        let class = env.find_class(jni_str!("android/net/Uri"))?;
+        let page = env.call_static_method(&class, jni_str!("parse"), jni_sig!("(Ljava/lang/String;)Landroid/net/Uri;"), &[(&address).into()])?.l()?;
+        let view = env.new_string("android.intent.action.VIEW")?;
+        let signature = jni_sig!("(Ljava/lang/String;Landroid/net/Uri;)V");
+        let intent = env.new_object(jni_str!("android/content/Intent"), signature, &[(&view).into(), (&page).into()])?;
+        env.call_method(&activity, jni_str!("startActivity"), jni_sig!("(Landroid/content/Intent;)V"), &[(&intent).into()])?.v()?;
+        Ok(true)
+    });
+    match opened {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(std::io::Error::other("the app has no window to open a page from")),
+        // No browser, for example. The error names a JNI failure or a Java exception class.
+        Err(error) => {
+            log::warn!("CrewCraft could not open a page in the browser: {error}");
+            Err(std::io::Error::other("Android could not open the page"))
+        }
+    }
+}
+
+/// Whether Android is destroying, or has destroyed, the activity (`Activity.isDestroyed`, true from just before its
+/// `onDestroy` runs).
+#[cfg(not(feature = "selftest"))]
+pub fn destroyed(vm: &JavaVM, activity_ptr: *mut c_void) -> bool {
+    let read = vm.attach_current_thread(|env| -> jni::errors::Result<bool> {
+        let Some(activity) = activity(env, activity_ptr) else { return Ok(false) };
+        env.call_method(&activity, jni_str!("isDestroyed"), jni_sig!("()Z"), &[])?.z()
+    });
+    read.unwrap_or(false)
+}
+
+/// Opens the app again if Android is destroying the activity only to start a new one in its place
+/// (`isChangingConfigurations`). Call it right before [`end_process`]: Android does not bring back an activity whose
+/// process ends while it is in use. The new one starts without the link the old one may have been opened with.
+#[cfg(not(feature = "selftest"))]
+pub fn reopen_if_replaced(vm: &JavaVM, activity_ptr: *mut c_void) {
+    let reopened = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        let Some(activity) = activity(env, activity_ptr) else { return Ok(()) };
+        if !env.call_method(&activity, jni_str!("isChangingConfigurations"), jni_sig!("()Z"), &[])?.z()? {
+            return Ok(());
+        }
+        let component = env.call_method(&activity, jni_str!("getComponentName"), jni_sig!("()Landroid/content/ComponentName;"), &[])?.l()?;
+        let class = env.find_class(jni_str!("android/content/Intent"))?;
+        let signature = jni_sig!("(Landroid/content/ComponentName;)Landroid/content/Intent;");
+        let intent = env.call_static_method(&class, jni_str!("makeRestartActivityTask"), signature, &[(&component).into()])?.l()?;
+        let context = env.call_method(&activity, jni_str!("getApplicationContext"), jni_sig!("()Landroid/content/Context;"), &[])?.l()?;
+        env.call_method(&context, jni_str!("startActivity"), jni_sig!("(Landroid/content/Intent;)V"), &[(&intent).into()])?.v()
+    });
+    if let Err(error) = reopened {
+        log::warn!("CrewCraft could not open again after a change of settings: {error}");
+    }
+}
+
+/// Ends this process the way Android apps do (`Process.killProcess(Process.myPid())`): at once, without the C
+/// library's exit handlers, which could take things away from the system's threads that still run in it.
+#[cfg(not(feature = "selftest"))]
+pub fn end_process(vm: &JavaVM) -> ! {
+    let ended = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        let process = env.find_class(jni_str!("android/os/Process"))?;
+        let pid = env.call_static_method(&process, jni_str!("myPid"), jni_sig!("()I"), &[])?.i()?;
+        env.call_static_method(&process, jni_str!("killProcess"), jni_sig!("(I)V"), &[pid.into()])?;
+        Ok(())
+    });
+    if let Err(error) = ended {
+        log::error!("CrewCraft could not end its process: {error}");
+    }
+    std::process::exit(0)
 }
 
 /// The data of the intent that started the activity (`getIntent().getDataString()`): the link when the app was

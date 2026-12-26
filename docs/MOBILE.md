@@ -48,9 +48,47 @@ and a new layout.
   device key lives in the Android Keystore (T403, below), and the record there only names it.
 - `cargo xtask apk` (docs/RELEASE.md) builds it. The APK zip, its alignment and its v2 signature are written in
   Rust; the NDK's clang links the library and `aapt2` compiles the manifest and icon (docs/NON-RUST-DEPENDENCIES.md).
-- Known gaps for the next tasks: the window draws under the status bar and right up to the screen's edges (safe
-  areas and margins with T402's layout and T404), and the keyboard covers the lower part of the window rather than
-  resizing it (the composer above the keyboard is T402's).
+- The window covers the whole screen, and Android draws its bars and the keyboard over it. The layout stays inside what
+  they leave free (T408): before every frame the app reads the root window insets of the activity's view over JNI
+  (`jvm::covered`) and lays out inside them with the wrapper the iPhone app uses (`crewcraft::ios::PhoneApp`). Android
+  sends the app no event for them, so it looks again until the first answer comes, and for a moment after the
+  keyboard, a rotation or a fold. On the Android 14 emulator the enrollment screen stays below the status bar and
+  moves up above the keyboard, upright and sideways. Sideways with the keyboard up, little of the screen is left, so the
+  enrollment and sign-in forms scroll and keep the field in use in view; without that, the keyboard would close and
+  open for ever, because egui asks for it only while the field is visible.
+  Android also reports the whole window as covered once a keyboard is up sideways, which is not so; the app then
+  keeps what the keyboard covered while it slid in (`KeyboardReach`).
+- The back button (T411) closes the innermost thing open, as Esc does on the desktop; then a conversation or the account
+  gives way to the room list; and from there, or from the enrollment and sign-in screens, the app goes behind whatever
+  was used before it and keeps running. The keyboard takes the button first while it is up. Android sends the button
+  as a key (`Key::BrowserBack`), and `crewcraft-desktop-ui` decides what it does (`Window::take_leaving`).
+- The app ends with its activity (T409). When Android destroys an activity it waits in `onDestroy` until `android_main`
+  returns, and winit 0.30 does not pass that event on, so the app used to hang there, and with it the activity Android
+  started in its place. The manifest now names every settings change the running app can take as it is
+  (`CONFIG_CHANGES`), so most changes do not restart it. When Android destroys the activity all the same, the app ends
+  its process, and opens again at once if the activity was only being replaced. A message being typed at that moment
+  is lost.
+- The app targets Android 16 (API 36, T410), which Google Play asks of a new app. Android then draws every app behind
+  its bars, which T408 already handles, and no longer sends the back button as a key unless the manifest asks for it,
+  which ours does. Building against that platform also lets the manifest name a change of theme colours
+  (`assetsPaths`), so that no longer restarts the app; older Android versions honour it too (seen on Android 14).
+- To check it on an emulator: change the text size while the app is open (`adb shell settings put system font_scale
+  1.3`); start the app on an emulator with wiped data right after it boots, when Android sets its theme colours; and,
+  with `adb shell settings put global always_finish_activities 1` and a reboot, leave the app and open it again. It
+  must take a tap each time.
+
+### Sign-in through an organization (T414a)
+
+- A page opens in the phone's browser with an `ACTION_VIEW` intent (`jvm::open_page`), from the app's own activity. The
+  call goes to the controller when it starts (`Controller::start_phone`), because the connection of a saved device
+  starts with it. `loopback::phone_browser` lets only https addresses through, as on the desktop.
+- The provider sends the browser back to a port the app listens on at 127.0.0.1, the same way as on the desktop
+  ([SECURITY-DESIGN.md](SECURITY-DESIGN.md) section 9). Android may freeze the app while another app is in front: on the
+  Android 14 emulator ten seconds after a second app was opened. The browser then waits on the last page, and the
+  sign-in goes through as soon as the person comes back to CrewCraft. The window says to come back. The five minutes
+  a sign-in may take go on meanwhile.
+- Seen on the Android 14 emulator with a real server and a made-up provider: enrollment, a sign-in with the app frozen
+  for more than two minutes, and the message on a phone without a browser.
 
 ### The device key in the Android Keystore (T403)
 

@@ -241,6 +241,14 @@ pub struct Controller {
     access_sent: Option<AccessEnds>,
 }
 
+/// What a phone gives the app.
+pub struct Phone {
+    /// Where its device keys are made and stay.
+    pub keys: Arc<dyn HardwareKeys>,
+    /// Opens a page in the phone's browser (`loopback::phone_browser`).
+    pub browser: Browser,
+}
+
 impl Controller {
     /// Open the device store in `dir`, sealed with the operating system's key store (`SystemVault`), and start from
     /// what it holds: the saved device (sign-in) or none (enroll).
@@ -277,12 +285,18 @@ impl Controller {
         wake: Wake,
         config: WorkerConfig,
     ) -> (Self, Vec<Update>) {
-        let store_keys = keys.clone();
+        Self::start_phone(dir, Phone { keys, browser: Arc::new(crate::loopback::open_browser) }, join, wake, config)
+    }
+
+    /// `start_with_hardware_keys` on a phone, whose pages open with its own call (task T414a). The call is needed from
+    /// the start: a saved device's connection begins here.
+    pub fn start_phone(dir: Option<PathBuf>, phone: Phone, join: Join, wake: Wake, config: WorkerConfig) -> (Self, Vec<Update>) {
+        let store_keys = phone.keys.clone();
         Self::start_with_store(
             OWN_VERSION,
             dir,
             move |dir| DeviceStore::open_hardware(dir, store_keys).map_err(store_problem),
-            Some(keys),
+            Some(phone),
             join,
             wake,
             config,
@@ -293,7 +307,7 @@ impl Controller {
         version: Option<&str>,
         dir: Option<PathBuf>,
         open: impl FnOnce(&Path) -> Result<DeviceStore, String>,
-        hardware: Option<Arc<dyn HardwareKeys>>,
+        phone: Option<Phone>,
         join: Join,
         wake: Wake,
         config: WorkerConfig,
@@ -311,7 +325,10 @@ impl Controller {
             }
         };
         let remembered = store.as_ref().and(dir.as_deref()).and_then(read_last_email);
-        let browser: Browser = Arc::new(crate::loopback::open_browser);
+        let (hardware, browser) = match phone {
+            Some(phone) => (Some(phone.keys), phone.browser),
+            None => (None, Arc::new(crate::loopback::open_browser) as Browser),
+        };
         let mut controller = Self {
             store,
             dir,
@@ -353,7 +370,7 @@ impl Controller {
         (controller, updates)
     }
 
-    /// Open organization sign-in pages with `browser` from now on (tests; a phone's own browser call). Applies to
+    /// Open organization sign-in pages with `browser` from now on (tests). Applies to
     /// enrollments started after this call, and to the connection of a device enrolled after it.
     pub fn set_browser(&mut self, browser: Browser) {
         self.browser = browser;
@@ -817,6 +834,11 @@ enum TraySlot {
 }
 
 impl DesktopApp {
+    /// Whether the phone's back button left the app, since the last call (T411).
+    pub fn take_leaving(&mut self) -> bool {
+        self.window.take_leaving()
+    }
+
     /// Fill the enrollment form with the invitation link the app was opened with (`opened_with_link`). False if the
     /// text is not an invitation link.
     pub fn open_link(&mut self, text: &str) -> bool {
@@ -840,11 +862,11 @@ impl DesktopApp {
         Self::with_controller(context, look, |wake| Controller::start(dir, join, wake, WorkerConfig::default()))
     }
 
-    /// The app with its enrollment in `dir` and its device key in the hardware key store `keys` (the Android
-    /// Keystore, T403).
-    pub fn with_hardware_keys(context: &eframe::egui::Context, join: Join, dir: Option<PathBuf>, keys: Arc<dyn HardwareKeys>) -> Self {
+    /// The app on a phone, with its enrollment in `dir` and its device key in the phone's hardware key store (the
+    /// Android Keystore, T403).
+    pub fn with_phone(context: &eframe::egui::Context, join: Join, dir: Option<PathBuf>, phone: Phone) -> Self {
         let look = load_appearance(dir.as_deref());
-        Self::with_controller(context, look, |wake| Controller::start_with_hardware_keys(dir, keys, join, wake, WorkerConfig::default()))
+        Self::with_controller(context, look, |wake| Controller::start_phone(dir, phone, join, wake, WorkerConfig::default()))
     }
 
     fn with_controller(
