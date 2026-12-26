@@ -20,8 +20,9 @@ pub enum FileNews {
     /// The person is done picking: the copies, none when they left the picker, how many could not be copied, and how many
     /// were left out because they picked more than was asked for.
     Picked { files: Vec<PathBuf>, missed: usize, over: usize },
-    /// The person is done with the file handed over, with a sentence for them when the phone does not say it itself.
-    Kept(Option<String>),
+    /// The person is done with the file handed over: where it is, when the phone does not say so itself, or what went
+    /// wrong.
+    Kept(Result<Option<String>, String>),
 }
 
 /// The phone's own pickers and its way to keep a file. Every call is made from the window's thread and returns at once;
@@ -51,8 +52,10 @@ enum Shown {
 pub(crate) enum Step {
     /// Send these copies to the server for `room`; each is removed once it was sent.
     Send { room: String, files: Vec<PathBuf> },
-    /// Tell the person.
+    /// Tell the person what went wrong.
     Say(String),
+    /// Tell the person where their file is.
+    Kept(String),
 }
 
 const NO_PICKER: &str = "The phone could not show its files.";
@@ -136,7 +139,7 @@ impl FileDesk {
                     if let Some(before) = self.handed.replace(path) {
                         remove_copy(&before);
                     }
-                    steps.extend(sentence.map(Step::Say));
+                    steps.extend(sentence.map_or_else(|wrong| Some(Step::Say(wrong)), |place| place.map(Step::Kept)));
                 }
                 // News of something this desk did not ask for changes nothing.
                 (shown, _) => self.shown = shown,

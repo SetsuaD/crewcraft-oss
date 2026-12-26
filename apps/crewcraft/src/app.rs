@@ -634,6 +634,7 @@ impl Controller {
         for step in steps {
             match step {
                 Step::Say(sentence) => updates.push(Update::Failed(sentence)),
+                Step::Kept(sentence) => updates.push(Update::Done(sentence)),
                 Step::Send { room, files } => {
                     updates.push(Update::Adding { room: room.clone(), files: files.len() });
                     for path in files {
@@ -712,7 +713,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
                 })
                 .collect(),
         }],
-        Event::Saved { path } => vec![Update::Failed(format!("Saved to {}", path.display()))],
+        Event::Saved { path } => vec![Update::Done(format!("Saved to {}", path.display()))],
         Event::QuotesOffered(offered) => vec![Update::QuotesOffered(offered)],
         // The controller knows which version is running (`newer_app`, in `Controller::poll`).
         Event::AppVersion(_) | Event::CertificateEnds { .. } => Vec::new(),

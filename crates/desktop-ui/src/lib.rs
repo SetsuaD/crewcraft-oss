@@ -432,6 +432,8 @@ pub enum Update {
     WaitingForBrowser,
     /// Something failed; the text is shown to the person as written.
     Failed(String),
+    /// Something the person asked for is done (task T433); shown as written, and what failed before is over.
+    Done(String),
     SignedOut,
 }
 
@@ -522,6 +524,7 @@ impl fmt::Debug for Update {
             Self::InvitationLink(_) => f.write_str("InvitationLink(..)"),
             Self::WaitingForBrowser => f.write_str("WaitingForBrowser"),
             Self::Failed(text) => f.debug_tuple("Failed").field(text).finish(),
+            Self::Done(text) => f.debug_tuple("Done").field(text).finish(),
             Self::SignedOut => f.write_str("SignedOut"),
         }
     }
@@ -1298,6 +1301,10 @@ impl Window {
                 self.app_update.failed();
                 self.phone_files.one_done();
                 self.notice = Some(text);
+            }
+            Update::Done(text) => {
+                self.notice = None;
+                self.announce(text);
             }
             Update::SignedOut => {
                 self.reset_guest_lobby();

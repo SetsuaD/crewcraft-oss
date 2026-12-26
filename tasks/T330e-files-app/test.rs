@@ -313,7 +313,7 @@ fn a_file_goes_from_one_person_to_another() {
     let saved = scratch.0.join("saved.bin");
     let save = Command::Save { file: chip.file, size: chip.size, name: chip.name.clone(), to: Some(saved.clone()) };
     assert!(bob.act(Action::Room(save)).is_empty());
-    poll_until(&mut bob, "the save", |update| matches!(update, Update::Failed(text) if text.starts_with("Saved to")));
+    poll_until(&mut bob, "the save", |update| matches!(update, Update::Done(text) if text.starts_with("Saved to")));
     assert_eq!(fs::read(&saved).unwrap(), bytes, "byte for byte");
 
     // Saving again to the same place does not overwrite it.
