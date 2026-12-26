@@ -1294,7 +1294,7 @@ impl Window {
             }
             Update::SearchResults { query, results } => {
                 self.results = Some((query, results));
-                self.put_forms_away();
+                self.show_chat();
             }
             Update::Uploaded { room, file } => {
                 self.phone_files.one_done();
@@ -1882,11 +1882,7 @@ impl Window {
                 let chat = if total > 0 { format!("Chat ({total})") } else { "Chat".to_owned() };
                 let in_chat = self.files_view.is_none() && !self.saved_view && self.activity_filter.is_none() && !self.calendar.open;
                 if app_bar_button(ui, 40.0, in_chat, &chat).clicked() {
-                    self.close_activity();
-                    self.files_view = None;
-                    self.saved_view = false;
-                    self.close_calendar();
-                    self.put_forms_away();
+                    self.show_chat();
                 }
                 // The Calendar area (T370b): the work week's meetings in my rooms. Closing it from inside brings focus back here.
                 let calendar = app_bar_button(ui, 40.0, self.calendar.open, "Calendar");
@@ -2474,6 +2470,15 @@ impl Window {
         if let Some((room, cursor)) = open {
             self.open_message(&room, cursor);
         }
+    }
+
+    /// Show the chat in place of the area or form that covers it. What was typed in a form stays.
+    pub(crate) fn show_chat(&mut self) {
+        self.close_activity();
+        self.files_view = None;
+        self.saved_view = false;
+        self.close_calendar();
+        self.put_forms_away();
     }
 
     /// Close the search results, with focus back on the search box or button that sent the search (T407).

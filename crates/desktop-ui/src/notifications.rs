@@ -370,6 +370,7 @@ impl Window {
         }
         self.room_filter.clear();
         self.results = None;
+        self.show_chat();
         self.open_room(room, true);
         self.phone_pane = PhonePane::Conversation;
         self.focus_room = Some(room.to_owned());
