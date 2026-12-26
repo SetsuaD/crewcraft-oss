@@ -496,6 +496,40 @@ const OVER_THE_APP: Pages<crate::app::DesktopApp> = Pages {
     cancel: crate::app::DesktopApp::cancel_browser,
 };
 
+/// The system's pickers and its sheet for a file (T429).
+#[cfg(target_os = "ios")]
+struct SystemFiles;
+
+#[cfg(target_os = "ios")]
+impl crate::phone_files::PhoneFiles for SystemFiles {
+    fn folder(&self) -> std::path::PathBuf {
+        // iOS empties it now and then, and does not back it up.
+        std::env::temp_dir().join("crewcraft-files")
+    }
+
+    fn pick(&self, photos: bool, most: usize, into: &std::path::Path) -> std::io::Result<()> {
+        shown(crewcraft_ios_links::pick_files(photos, most, into))
+    }
+
+    fn keep(&self, path: &std::path::Path) -> std::io::Result<()> {
+        shown(crewcraft_ios_links::share_file(path))
+    }
+
+    fn news(&self) -> Option<crate::phone_files::FileNews> {
+        use crate::phone_files::FileNews;
+        use crewcraft_ios_links::FileNews as Seen;
+        Some(match crewcraft_ios_links::file_news()? {
+            Seen::Picked { files, missed, over } => FileNews::Picked { files, missed, over },
+            Seen::Shared => FileNews::Kept(None),
+        })
+    }
+}
+
+#[cfg(target_os = "ios")]
+fn shown(shown: bool) -> std::io::Result<()> {
+    if shown { Ok(()) } else { Err(std::io::Error::other("iOS did not show it")) }
+}
+
 /// Opens the window on iOS and runs it until the app ends (on iOS the event loop never returns).
 #[cfg(target_os = "ios")]
 pub fn run(focus_first_field: bool) -> std::io::Result<()> {
@@ -544,7 +578,7 @@ pub fn run(focus_first_field: bool) -> std::io::Result<()> {
                     Ok(())
                 }
             });
-            let phone = crate::app::Phone { keys, browser };
+            let phone = crate::app::Phone { keys, browser, files: Some(std::sync::Arc::new(SystemFiles)) };
             let app = crate::app::DesktopApp::with_phone(&creation.egui_ctx, join, crate::app::data_dir(), phone);
             let phone = PhoneApp::new(app, focus_first_field)
                 .with_links(crewcraft_ios_links::inbox(), crate::app::DesktopApp::open_link)

@@ -7,7 +7,8 @@ platform features are reached from Rust.
 
 "Working" for the dates means: install the app, enroll the phone from an invitation link, sign in with an
 authenticator code, see your rooms, read and send messages, and come back to it after the app was closed, with the
-device key held by the phone's hardware key store. Calls, files and push notifications come with M7 and M8.
+device key held by the phone's hardware key store. Photos and files come from the phone's own pickers on an iPhone
+(T429). Calls and push notifications come with M7 and M8.
 
 ## What carries over unchanged
 
@@ -253,6 +254,27 @@ on-screen keyboard shows, and tap a field.
 - Seen on the iPhone simulator (iOS 27.3) with a real server and a made-up provider: enrollment, leaving the page, a
   sign-in with a visit to the home screen in between, then making a room and sending a message. Not tried on a real
   iPhone.
+
+### Photos and files on iOS (T429)
+
+A phone has no paths to type. When the app is started with the phone's pickers (`Phone::files`, the trait
+`phone_files::PhoneFiles`), the message box offers **Attach photo** and **Attach file** instead of the path entry.
+
+- **Photos and videos** come from the system's photo picker (`PHPickerViewController`), files from its document picker
+  (`UIDocumentPickerViewController`). Both run outside the app and hand over copies of what the person picks and
+  nothing else, so CrewCraft never asks to see the photo library. A photo kept in Apple's own format comes as JPEG,
+  which other devices show. The picker says when a photo carries its location and lets the person leave it out.
+- **On the way.** The copies wait in the app's temporary folder, go through the same upload as a file on a computer,
+  and are removed as soon as they were sent. Until then the message box says how many files are being added, and Send
+  waits. At most ten, as many as one message takes.
+- **Saving** a received file downloads it to the temporary folder and hands it to the system's sheet, where the person
+  saves it to Photos or Files or shares it. That copy goes at the next pick or save. Copies an interrupted run left are
+  removed at the next start.
+- **When iOS says nothing.** A picker that is swiped away does not always report it, so the app also looks whether it is
+  still on the screen. While one is open the app looks four times a second; otherwise not at all.
+
+The simulator showed: two photos picked and sent, a file picked and sent, a photo saved to the library, and pickers
+left by the button and by a swipe. Not tried: a real iPhone, a video, a photo that iCloud has to fetch first.
 
 ## Prerequisites outside the code
 

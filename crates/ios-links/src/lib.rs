@@ -14,10 +14,14 @@
 //! page opens there, because iOS stops an app soon after another one comes to the front, and the app must be running to
 //! receive the browser that comes back from the page.
 //!
+//! Photos and files (`pick_files`, `share_file`, `file_news`; task T429) come from the system's own pickers and go to its
+//! own sheet, in `ios/files.rs`.
+//!
 //! Called by: `crewcraft::ios` (the iOS shell installs it before the window opens, attaches the window, takes links
 //! each frame, and opens and closes the page).
 //! Calls: UIKit and Foundation through objc2, on iOS only.
 
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use zeroize::Zeroizing;
@@ -152,6 +156,57 @@ pub fn page_is_open() -> bool {
 pub fn close_page() {
     #[cfg(target_os = "ios")]
     ios::close_page();
+}
+
+/// What became of the picker or the sheet `pick_files` or `share_file` showed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileNews {
+    /// The person is done picking: the copies in the order they were picked (none when they left the picker), how many
+    /// could not be copied, and how many were left out because they picked more than was asked for.
+    Picked { files: Vec<PathBuf>, missed: usize, over: usize },
+    /// The sheet is closed, whatever the person did with the file.
+    Shared,
+}
+
+/// Show the system's picker for photos and videos, or for any file, and copy at most `most` of them into folders of
+/// their own under `into`, which exists. Call it on the main thread. False when it could not be shown (not iOS, no window
+/// yet, something else is shown over the app).
+pub fn pick_files(photos: bool, most: usize, into: &Path) -> bool {
+    #[cfg(target_os = "ios")]
+    {
+        ios::files::pick(photos, most, into)
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = (photos, most, into);
+        false
+    }
+}
+
+/// Show the system's sheet to keep or share the file at `path`, which must stay until `FileNews::Shared`. As
+/// `pick_files`.
+pub fn share_file(path: &Path) -> bool {
+    #[cfg(target_os = "ios")]
+    {
+        ios::files::share(path)
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// What happened since `pick_files` or `share_file`, told once. Main thread only (`None` elsewhere).
+pub fn file_news() -> Option<FileNews> {
+    #[cfg(target_os = "ios")]
+    {
+        ios::files::news()
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        None
+    }
 }
 
 /// What `install` did.

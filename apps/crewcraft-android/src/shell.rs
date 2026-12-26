@@ -106,7 +106,7 @@ fn window(app: AndroidApp, dir: Option<std::path::PathBuf>) {
         options,
         Box::new(move |creation| {
             let mut inner = match keystore {
-                Some(keys) => DesktopApp::with_phone(&creation.egui_ctx, join, dir, Phone { keys, browser: phone_browser(open_page) }),
+                Some(keys) => DesktopApp::with_phone(&creation.egui_ctx, join, dir, Phone { keys, browser: phone_browser(open_page), files: None }),
                 None => DesktopApp::with_data_dir(&creation.egui_ctx, join, dir),
             };
             // Opened from a crewcraft://enroll link (T405): the link fills the enrollment form. Never logged.

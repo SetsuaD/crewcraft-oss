@@ -23,6 +23,7 @@ use std::time::Duration;
 use crewcraft_desktop_ui::appearance::Appearance;
 use crewcraft_desktop_ui::{AccessEnds, Action, Update, Window};
 use crewcraft_enroll::{EnrollmentCode, InvitationLink};
+use crewcraft_ui_model::Command;
 use zeroize::Zeroizing;
 
 use crate::bootstrap_transport::MAX_CONFIRMATION_WINDOW;
@@ -33,6 +34,7 @@ use crate::enrollment::{Enrollment, EnrollmentEvent, KeySource};
 use crate::hardware_key::{HardwareKeys, new_alias};
 use crate::key_vault::{OpenVault, SystemVault};
 use crate::lab_client::LabError;
+use crate::phone_files::{FileDesk, PhoneFiles, Step, remove_copy};
 use crate::renewal::{SavedCertificate, access_ends};
 use crate::server_endpoint::ServerEndpoint;
 use crate::signed_in::{Credentials, valid_email};
@@ -239,6 +241,8 @@ pub struct Controller {
     /// The worker's last `CertificateEnds`, and what the window was last told of it (task T242d).
     certificate: Option<(i64, bool)>,
     access_sent: Option<AccessEnds>,
+    /// Photos and files from the phone's own pickers (task T429); `None` on a computer.
+    files: Option<FileDesk>,
 }
 
 /// What a phone gives the app.
@@ -247,6 +251,9 @@ pub struct Phone {
     pub keys: Arc<dyn HardwareKeys>,
     /// Opens a page in the phone's browser (`loopback::phone_browser`).
     pub browser: Browser,
+    /// Its pickers for photos and files, and its way to keep a file (task T429). Without them the app asks for a path,
+    /// as on a computer.
+    pub files: Option<Arc<dyn PhoneFiles>>,
 }
 
 impl Controller {
@@ -285,7 +292,7 @@ impl Controller {
         wake: Wake,
         config: WorkerConfig,
     ) -> (Self, Vec<Update>) {
-        Self::start_phone(dir, Phone { keys, browser: Arc::new(crate::loopback::open_browser) }, join, wake, config)
+        Self::start_phone(dir, Phone { keys, browser: Arc::new(crate::loopback::open_browser), files: None }, join, wake, config)
     }
 
     /// `start_with_hardware_keys` on a phone, whose pages open with its own call (task T414a). The call is needed from
@@ -325,10 +332,13 @@ impl Controller {
             }
         };
         let remembered = store.as_ref().and(dir.as_deref()).and_then(read_last_email);
-        let (hardware, browser) = match phone {
-            Some(phone) => (Some(phone.keys), phone.browser),
-            None => (None, Arc::new(crate::loopback::open_browser) as Browser),
+        let (hardware, browser, files) = match phone {
+            Some(phone) => (Some(phone.keys), phone.browser, phone.files.map(FileDesk::new)),
+            None => (None, Arc::new(crate::loopback::open_browser) as Browser, None),
         };
+        if files.is_some() {
+            updates.push(Update::PicksFiles);
+        }
         let mut controller = Self {
             store,
             dir,
@@ -345,6 +355,7 @@ impl Controller {
             version: version.filter(|version| !version.is_empty()).map(str::to_owned),
             certificate: None,
             access_sent: None,
+            files,
         };
         let saved = controller.store.as_ref().map(|store| store.load(PROFILE));
         match saved {
@@ -461,6 +472,17 @@ impl Controller {
                 Ok(()) => Vec::new(),
                 Err(_) => vec![Update::Failed(format!("The page could not be opened. Get the new version of CrewCraft at {link}"))],
             },
+            Action::PickFiles { room, photos, most } => {
+                let step = self.files.as_mut().and_then(|files| files.pick(room, photos, most));
+                self.take_file_steps(step)
+            }
+            // On a phone a file is saved to a place of the app's own first, then handed to the person (T429).
+            Action::Room(Command::Save { file, size, name, to: None }) if self.files.is_some() => {
+                match self.files.as_mut().map(|files| files.place(&name)) {
+                    Some(Ok(place)) => self.act(Action::Room(Command::Save { file, size, name, to: Some(place) })),
+                    _ => vec![Update::Failed("The phone has no room to save the file.".to_owned())],
+                }
+            }
             Action::Room(command) => match &self.worker {
                 Some((worker, _)) if worker.send(command) => Vec::new(),
                 _ => vec![Update::SignedOut],
@@ -570,6 +592,11 @@ impl Controller {
                             updates.push(Update::AppVersion(newer_app(self.version.as_deref(), offer)));
                             continue;
                         }
+                        if let Event::Saved { path } = &event
+                            && self.files.as_mut().is_some_and(|files| files.arrived(path))
+                        {
+                            continue;
+                        }
                         // The one sentence made here that names a room.
                         updates.extend(worker_update(match event {
                             Event::PostFailed { room, text, problem } if problem != Problem::NotInRoom => {
@@ -589,6 +616,8 @@ impl Controller {
                 }
             }
         }
+        let steps = self.files.as_mut().map(FileDesk::poll).unwrap_or_default();
+        updates.extend(self.take_file_steps(steps));
         // Looked at each time, so the days count down in an app that is left open (T242d).
         let now_secs = i64::try_from(wall_ms() / 1000).unwrap_or(i64::MAX);
         let access = self.certificate.and_then(|(runs_out, renewable)| access_ends(runs_out, renewable, now_secs));
@@ -597,6 +626,32 @@ impl Controller {
             updates.push(Update::Access(access));
         }
         updates
+    }
+
+    /// Carry out what the phone's pickers led to (task T429).
+    fn take_file_steps(&self, steps: impl IntoIterator<Item = Step>) -> Vec<Update> {
+        let mut updates = Vec::new();
+        for step in steps {
+            match step {
+                Step::Say(sentence) => updates.push(Update::Failed(sentence)),
+                Step::Send { room, files } => {
+                    updates.push(Update::Adding { room: room.clone(), files: files.len() });
+                    for path in files {
+                        if !self.worker.as_ref().is_some_and(|(worker, _)| worker.attach_copy(room.clone(), path.clone())) {
+                            remove_copy(&path);
+                            updates.push(Update::SignedOut);
+                        }
+                    }
+                }
+            }
+        }
+        updates
+    }
+
+    /// Whether the phone is showing a picker or a sheet: nothing else tells the app when the person is done with it, so
+    /// it must look again (task T429).
+    pub fn waiting_for_files(&self) -> bool {
+        self.files.as_ref().is_some_and(FileDesk::waiting)
     }
 
     /// Start the worker for an enrolled device and show its sign-in screen.
@@ -996,6 +1051,9 @@ fn show_window(context: &eframe::egui::Context) {
     context.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
 }
 
+/// How often to look whether the person is done with the phone's picker.
+const LOOK_FOR_FILES: std::time::Duration = std::time::Duration::from_millis(250);
+
 impl eframe::App for DesktopApp {
     fn ui(&mut self, ui: &mut eframe::egui::Ui, _frame: &mut eframe::Frame) {
         for update in self.controller.poll() {
@@ -1008,6 +1066,9 @@ impl eframe::App for DesktopApp {
             }
         }
         let context = ui.ctx().clone();
+        if self.controller.waiting_for_files() {
+            context.request_repaint_after(LOOK_FOR_FILES);
+        }
         self.run_tray(&context);
         self.run_notices(&context);
     }

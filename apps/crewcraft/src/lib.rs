@@ -19,6 +19,7 @@ pub mod lab_client;
 pub mod lab_device;
 pub mod loopback;
 mod notices;
+pub mod phone_files;
 pub mod renewal;
 #[cfg(feature = "selftest")]
 pub mod selftest;
