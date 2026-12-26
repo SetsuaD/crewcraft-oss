@@ -520,7 +520,7 @@ impl crate::phone_files::PhoneFiles for SystemFiles {
         use crewcraft_ios_links::FileNews as Seen;
         Some(match crewcraft_ios_links::file_news()? {
             Seen::Picked { files, missed, over } => FileNews::Picked { files, missed, over },
-            Seen::Shared => FileNews::Kept(None),
+            Seen::Shared => FileNews::Kept(Ok(None)),
         })
     }
 }

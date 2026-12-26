@@ -95,8 +95,9 @@ impl PhoneFiles for SystemFiles {
     fn keep(&self, path: &Path) -> io::Result<()> {
         let (app, news, path) = (self.app.clone(), Arc::clone(&self.news), path.to_owned());
         std::thread::Builder::new().name("save-file".to_owned()).spawn(move || {
-            let sentence = if save(&app, &path) { "Saved to Downloads." } else { "The phone could not save the file." };
-            Self::say(&news, FileNews::Kept(Some(sentence.to_owned())));
+            let saved = save(&app, &path);
+            let said = if saved { Ok(Some("Saved to Downloads.".to_owned())) } else { Err("The phone could not save the file.".to_owned()) };
+            Self::say(&news, FileNews::Kept(said));
         })?;
         Ok(())
     }

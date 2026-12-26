@@ -390,8 +390,10 @@ fn a_phone_sends_what_the_person_picks_and_hands_over_what_they_save() {
         let copy = phone.kept.lock().unwrap()[nth].clone();
         assert_eq!(copy.file_name().unwrap().to_str().unwrap(), chips[nth].name);
         assert_eq!(fs::read(&copy).unwrap(), content);
-        phone.says(FileNews::Kept(Some(format!("Kept {nth}"))));
-        assert_eq!(failed(&app.poll()), [format!("Kept {nth}")]);
+        phone.says(FileNews::Kept(if nth == 0 { Ok(Some("Kept".to_owned())) } else { Err("No room".to_owned()) }));
+        let updates = app.poll();
+        assert_eq!(updates.iter().any(|update| matches!(update, Update::Done(text) if text == "Kept")), nth == 0);
+        assert_eq!(failed(&updates), ["No room"][..nth]);
         assert!(copy.exists() && phone.kept.lock().unwrap()[..nth].iter().all(|earlier| !earlier.exists()));
     }
     phone.works.store(true, Ordering::SeqCst);
