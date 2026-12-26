@@ -11,6 +11,7 @@
 //! Secrets typed into the window (password, invitation link, authenticator code) live in `Zeroizing` buffers, are
 //! moved into the `Action` that needs them, and are cleared from the form when it is submitted.
 
+mod access;
 mod app_update;
 pub mod appearance;
 mod calendar;
@@ -24,6 +25,7 @@ mod room_details;
 mod room_gone;
 pub mod text;
 
+pub use access::AccessEnds;
 pub use app_update::NewerApp;
 pub use calendar::parse_start;
 pub use notifications::Notification;
@@ -206,6 +208,8 @@ pub enum Update {
     QuotesOffered(bool),
     /// The newer version of the app the server has, or `None` when this one is the newest (task T413b).
     AppVersion(Option<NewerApp>),
+    /// This device's access runs out soon, or did (T242d); `None` when there is nothing to say of it. Sent when it changes.
+    Access(Option<AccessEnds>),
     /// What each quote reply in `room` quotes, by the reply's cursor (task T342b).
     Quotes {
         room: String,
@@ -436,6 +440,7 @@ impl fmt::Debug for Update {
             Self::Uploaded { room, file } => f.debug_struct("Uploaded").field("room", room).field("name", &file.name).finish(),
             Self::Attachments { room, files } => f.debug_struct("Attachments").field("room", room).field("messages", &files.len()).finish(),
             Self::AppVersion(newer) => f.debug_tuple("AppVersion").field(newer).finish(),
+            Self::Access(ends) => f.debug_tuple("Access").field(ends).finish(),
             Self::QuotesOffered(offered) => f.debug_tuple("QuotesOffered").field(offered).finish(),
             Self::Quotes { room, quotes } => f.debug_struct("Quotes").field("room", room).field("quotes", &quotes.len()).finish(),
             Self::Threads { room, parents } => f.debug_struct("Threads").field("room", room).field("replies", &parents.len()).finish(),
@@ -558,6 +563,8 @@ pub struct Window {
     drawn: Option<(Screen, bool)>,
     /// A newer version of the app (T413b).
     app_update: app_update::AppUpdate,
+    /// When this device's access runs out, if that is soon (T242d).
+    access: Option<AccessEnds>,
     server: String,
     email: String,
     otpauth_uri: String,
@@ -1104,6 +1111,7 @@ impl Window {
                 self.threads.insert(room, parents.into_iter().collect());
             }
             Update::AppVersion(newer) => self.newer_app(newer),
+            Update::Access(ends) => self.access = ends,
             Update::QuotesOffered(offered) => self.quotes.offered = offered,
             Update::Quotes { room, quotes } => self.quotes.set(room, quotes),
             Update::Storage { used, quota } => self.storage = Some((used, quota)),
@@ -1347,6 +1355,10 @@ impl Window {
             if self.tells_of_newer_app() {
                 egui::Panel::top("crewcraft-newer-app-panel").show(ui, |ui| self.newer_app_ui(ui));
             }
+            if let Some(text) = self.access_in_chat() {
+                egui::Panel::top("crewcraft-access-panel")
+                    .show(ui, |ui| live_label(ui, "crewcraft-access", RichText::new(text).color(ui.visuals().warn_fg_color)));
+            }
             // The chat draws in a scope of its own id, so its controls keep their ids whether or not the status line
             // shows: otherwise a line appearing or going would move keyboard focus off the control that has it.
             let chat = ui.scope_id().with("crewcraft-chat");
@@ -1482,6 +1494,7 @@ impl Window {
         if !self.server.is_empty() {
             ui.label(format!("Server: {}", self.server));
         }
+        ui.scope(|ui| self.access_sign_in_ui(ui));
         let label = ui.label("Email");
         let email_field = ui.add(TextEdit::singleline(&mut self.email)).labelled_by(label.id);
         let password_field = secret_field(ui, "Password", &mut self.password, true);

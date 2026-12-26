@@ -125,7 +125,11 @@ Asking in time is the app's part (task T242b). A signed-in desktop or phone app 
 its certificate's life is left (day 60 of 90). If so it asks, checks that the answer is for its own key and comes from
 its server's root, saves it in place of the old one, and reopens its session on a connection that presents it; only a
 saved certificate is ever used. After a refusal it asks again a day later. A device that is not signed in at all
-during those last 30 days still runs out and enrolls again; the app does not yet warn before that.
+during those last 30 days still runs out and enrolls again. The app says so beforehand (task T242d): in the last 14
+days the sign-in screen says in how many days this device's access runs out and that signing in renews it. In the chat
+there is a message only when a renewal was tried and did not work. Once the certificate ran out the app says that it
+takes a new invitation. It goes by the device's own clock, and only while the app is open: nothing is sent to a person
+whose app stays closed.
 
 A service account's device renews the same way, with one difference (task T620h): a service has no person and no
 sign-in, so its certificate alone asks for the next one, on the service's own connection. The server admits the device

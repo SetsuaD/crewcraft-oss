@@ -218,6 +218,13 @@ pub enum Event {
     /// The newer version of the app the server has, or `None` when this one is the newest (task T413b): once for each
     /// session, before `SignedIn`, and when the answer changes.
     AppVersion(Option<crewcraft_proto::app_update::Offer>),
+    /// The last moment of the device's certificate, in Unix seconds, and whether the worker can still hope to renew it:
+    /// false once it asked and got none it could keep, or the server renews none (task T242d). When the worker starts, if
+    /// its `CertificateKeeper` knows, and whenever it changes.
+    CertificateEnds {
+        runs_out: i64,
+        renewable: bool,
+    },
     /// What each quote reply in `room` quotes, by the reply's cursor, whenever that changes (task T342b).
     Quotes {
         room: String,
@@ -440,6 +447,10 @@ pub trait CertificateKeeper: Send {
     /// Keep the certificate the server answered with. Returns the identity to connect with from now on, and only
     /// after the certificate was checked and saved; `None` leaves the device as it was.
     fn renewed(&mut self, leaf: Vec<u8>, issuer: Vec<u8>) -> Option<Arc<dyn ResolvesClientCert>>;
+    /// The last moment of the certificate the device has now, in Unix seconds, when it is known (task T242d).
+    fn runs_out(&mut self) -> Option<i64> {
+        None
+    }
 }
 
 /// Renews nothing.
@@ -701,7 +712,7 @@ fn direct_label(person: &str) -> String {
 }
 
 /// The time now, Unix milliseconds (0 if the clock is before 1970).
-fn wall_ms() -> u64 {
+pub(crate) fn wall_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
 }
 
@@ -927,6 +938,7 @@ impl Worker {
             browser,
             certificates,
             next_renewal: Instant::now(),
+            ends_sent: None,
             app,
             app_sent: None,
             next_app_check: Instant::now(),
@@ -1079,6 +1091,8 @@ struct Run {
     /// The device's certificate renewal, and when the worker next looks whether one is due (task T242b).
     certificates: Box<dyn CertificateKeeper>,
     next_renewal: Instant,
+    /// The last `Event::CertificateEnds` (task T242d).
+    ends_sent: Option<(i64, bool)>,
     /// What this app runs on and its version (`Installed::app`), what the server last said of it in this session,
     /// and when the worker next asks (task T413b).
     app: Option<(String, String)>,
@@ -1122,6 +1136,7 @@ impl ExternalServer for Via<'_> {
 
 impl Run {
     fn run(mut self, inputs: &Receiver<Input>) {
+        self.certificate_ends(true);
         while !self.gone && !self.shared.stopped() {
             let due = if self.session.is_some() { Some(self.next_poll) } else { self.retry.as_ref().map(|retry| retry.at) };
             let input = match due {
@@ -1443,9 +1458,12 @@ impl Run {
             return;
         }
         self.next_renewal = Instant::now() + RENEWAL_CHECK;
-        let Some(session) = self.session.as_mut().filter(|session| session.renewal_offered()) else {
+        let Some(session) = self.session.as_mut() else {
             return;
         };
+        if !session.renewal_offered() {
+            return self.certificate_ends(false);
+        }
         let now_secs = i64::try_from(wall_ms() / 1000).unwrap_or(i64::MAX);
         let Some(request) = self.certificates.request(now_secs) else {
             return;
@@ -1453,18 +1471,29 @@ impl Run {
         self.next_renewal = Instant::now() + RENEWAL_RETRY;
         match session.renew_certificate(&request) {
             Ok(Some((renewed, _))) => {
-                if let Some(identity) = self.certificates.renewed(renewed.certificate, renewed.issuer_certificate) {
-                    self.device = identity;
-                    self.reconnect();
-                }
+                let Some(identity) = self.certificates.renewed(renewed.certificate, renewed.issuer_certificate) else {
+                    return self.certificate_ends(false);
+                };
+                self.device = identity;
+                self.certificate_ends(true);
+                self.reconnect();
             }
-            Ok(None) => {}
+            Ok(None) => self.certificate_ends(false),
             Err(error) => {
                 let problem = problem(error);
                 if problem.ends_session() {
                     self.fail_connection(problem, true);
                 }
             }
+        }
+    }
+
+    /// Say when the device's certificate runs out, when that or `renewable` is news (task T242d).
+    fn certificate_ends(&mut self, renewable: bool) {
+        let Some(runs_out) = self.certificates.runs_out() else { return };
+        if self.ends_sent != Some((runs_out, renewable)) {
+            self.ends_sent = Some((runs_out, renewable));
+            self.emit(Event::CertificateEnds { runs_out, renewable });
         }
     }
 
