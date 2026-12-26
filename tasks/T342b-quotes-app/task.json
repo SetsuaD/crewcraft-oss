@@ -1,0 +1,29 @@
+{
+  "id": "T342b-quotes-app",
+  "title": "Quote replies in the app",
+  "crate": "crewcraft-server",
+  "files": [
+    "README.md",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/quote.rs",
+    "crates/desktop-ui/tests/t342b_quotes_window.rs",
+    "crates/ui-model/src/composer.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t342b_quotes.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t342b_quotes",
+  "depends_on": [
+    "T342a-quotes"
+  ],
+  "spec": "The app agrees to FEATURE_QUOTES. ChatSession::quote and SignedInSession::quote send Request::Quote (Unsupported without the feature); SignedInSession::quotes reads RoomView::quotes. Command::Quote { room, quoted, text, files } goes through the worker like a post: PostFailed on refusal, 'The message it quotes was deleted.' for E_NO_SUCH_MESSAGE, 'This server does not offer quoting messages.' without the feature, and neither ends the session. The worker emits Event::QuotesOffered before every SignedIn and Event::Quotes whenever a room's quotes change, again after a new sign-in. In the window a selected message has Quote, where the server takes quotes and the room is not an archive; it puts focus in the composer, under a row that says 'Quoting <author>: <words>' with Cancel quote. Esc or Cancel quote takes it back with focus on the message, and what was written stays. The next message sent, with its files, quotes it, once. Editing a message and quoting one exclude each other. A quoted message deleted meanwhile is announced and not quoted. A quote reply shows a button 'Quoting <author>: <words>' (one line, at most 140 characters of the words, 'Message with attachments' without words) above its own text; it opens the quoted message as a search result does, loading it if needed, with focus on it when it is there. Once the quoted message is deleted the quote says 'The quoted message was deleted.'",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/ACCESSIBILITY.md"
+  ]
+}

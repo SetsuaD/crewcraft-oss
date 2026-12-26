@@ -89,13 +89,11 @@ fn the_list_holds_what_the_person_can_see() {
             author: BO.into(),
             sent_ms: T0,
             text: "files".into(),
-            reply_to: None,
-            edited_ms: None,
-            deleted: false,
             files: vec![
                 BundleFile { name: "report.pdf".into(), size: 15, captured: true, source: Some(captured), sha256: None },
                 BundleFile { name: "lost.png".into(), size: 9, captured: false, source: None, sha256: None },
             ],
+            ..BundleMessage::default()
         }],
     };
     assert!(ds.import(&bundle, &|_| true, false).unwrap().ok());

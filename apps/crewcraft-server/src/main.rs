@@ -4,7 +4,8 @@
 //! settings (`server.conf`) name the server and the address it listens on (task T231). The `lab` commands keep the
 //! loopback-only lab, which pins its root from a separate file. While `serve` runs, `invite`, `room` and `add-member`
 //! send their request to it over its control socket (Unix, task T238) instead of opening the directory. `health` only
-//! asks a running server, over the same socket, and tries its listener (task T241).
+//! asks a running server, over the same socket, and tries its listener (task T241). The `service` commands (task
+//! T620c) manage service accounts the same two ways.
 
 use std::env;
 use std::ffi::OsString;
@@ -26,6 +27,8 @@ use crewcraft_proto::request::{
     FEATURE_LIST_ROOMS, FEATURE_MEETINGS, FEATURE_PINS_SAVED, FEATURE_REACTIONS, FEATURE_READ_STATE, FEATURE_ROOM_SETTINGS, FEATURE_SEARCH,
     FEATURE_THREADS,
 };
+use crewcraft_server::app_releases::AppReleases;
+use crewcraft_server::audit_file::{Audit, operator_name};
 #[cfg(unix)]
 use crewcraft_server::control::{self, ControlClient, ControlSocket};
 use crewcraft_server::guest_lab;
@@ -38,6 +41,7 @@ use crewcraft_server::lab_runtime::LabRuntime;
 use crewcraft_server::lab_server::{LabOptions, Timeouts};
 use crewcraft_server::server_install::{self, ServerConfig};
 use crewcraft_server::server_name::ServerName;
+use crewcraft_server::service_admin::{self, Record};
 use crewcraft_server_core::room::Role;
 use sha2::{Digest, Sha256};
 
@@ -63,6 +67,27 @@ crewcraft-server invite <data-directory> <email> [--invitation-file <new-file>]
     file.
 crewcraft-server room <data-directory> <owner> <name>
 crewcraft-server add-member <data-directory> <room> <owner> <member>
+crewcraft-server service <data-directory> <service-name> [--invitation-file <new-file>]
+    Make a service account, the identity of another program, and show an invitation for its first device, as invite
+    does. A name is 1 to 32 characters of a-z, 0-9 and '-', starting with a letter, and is never used twice.
+crewcraft-server service-code <data-directory> <service-name> [--invitation-file <new-file>]
+    Show an invitation for one more device of a service. A service has one unused invitation at a time: a new one
+    replaces it.
+crewcraft-server service-devices <data-directory> <service-name>
+    List a service's devices: number, live or revoked, and name.
+crewcraft-server service-revoke <data-directory> <service-name> <device-number>
+    Revoke one device of a service.
+crewcraft-server service-remove <data-directory> <service-name>
+    Remove a service for good: its devices stop working, its unused invitation is withdrawn, its name stays taken.
+crewcraft-server service-join <data-directory> <service-name> <room> <owner>
+crewcraft-server service-leave <data-directory> <service-name> <room> <owner>
+    Put a service in a room as a member, or take it out, in the name of one of the room's owners, as add-member
+    does. Only these commands put a service in a room. A direct message is refused.
+crewcraft-server service-read <data-directory> <service-name> <room> <owner> on|off
+    Let a service that is in a room read what is written there from now on, or end that, in the name of one of the
+    room's owners. The room gets a line that says so. Without it a service can only post.
+crewcraft-server service-rooms <data-directory> <service-name>
+    List the rooms a service is in: short name, reads or posts (only posts), one of the owners, and the room's name.
 crewcraft-server import <data-directory> --bundle <bundle-directory> [--map-domain <old>=<new>]... [--dry-run]
     Import history from another system as read-only archive rooms (docs/IMPORT.md), with the server stopped. Safe to
     run again: a second run adds nothing, a later export adds what is new. Writes import-report.json into the bundle
@@ -116,6 +141,32 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [command, data, email] if command == "invite" => invite(Path::new(data), text_arg(email)?, None)?,
         [command, data, email, flag, path] if command == "invite" && flag == "--invitation-file" => {
             invite(Path::new(data), text_arg(email)?, Some(Path::new(path)))?
+        }
+        [command, data, name] if command == "service" => make_service(Path::new(data), text_arg(name)?, None)?,
+        [command, data, name, flag, path] if command == "service" && flag == "--invitation-file" => {
+            make_service(Path::new(data), text_arg(name)?, Some(Path::new(path)))?
+        }
+        [command, data, name] if command == "service-code" => invite_service(Path::new(data), text_arg(name)?, None)?,
+        [command, data, name, flag, path] if command == "service-code" && flag == "--invitation-file" => {
+            invite_service(Path::new(data), text_arg(name)?, Some(Path::new(path)))?
+        }
+        [command, data, name] if command == "service-devices" => service_devices(Path::new(data), text_arg(name)?)?,
+        [command, data, name, device] if command == "service-revoke" => service_revoke(Path::new(data), text_arg(name)?, text_arg(device)?)?,
+        [command, data, name] if command == "service-remove" => service_remove(Path::new(data), text_arg(name)?)?,
+        [command, data, name, room, owner] if command == "service-join" => {
+            service_room(Path::new(data), text_arg(name)?, text_arg(room)?, &lab_email(owner)?, true)?
+        }
+        [command, data, name, room, owner, on] if command == "service-read" => {
+            let on = match text_arg(on)? {
+                "on" => true,
+                "off" => false,
+                _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "say on or off")),
+            };
+            service_read(Path::new(data), text_arg(name)?, text_arg(room)?, &lab_email(owner)?, on)?
+        }
+        [command, data, name] if command == "service-rooms" => service_rooms(Path::new(data), text_arg(name)?)?,
+        [command, data, name, room, owner] if command == "service-leave" => {
+            service_room(Path::new(data), text_arg(name)?, text_arg(room)?, &lab_email(owner)?, false)?
         }
         [command, data, rest @ ..] if command == "import" => import(Path::new(data), rest)?,
         [command, data, email, f1, issuer, f2, subject] if command == "rebind" && f1 == "--issuer" && f2 == "--subject" => {
@@ -354,17 +405,182 @@ fn check_health(_: &Path) -> io::Result<()> {
     ))
 }
 
-fn invite(data: &Path, email: &str, invitation_file: Option<&Path>) -> io::Result<()> {
-    let out = match invitation_file {
+/// Where an invitation will be shown. Checked before anything is made or issued.
+fn invitation_out(invitation_file: Option<&Path>) -> io::Result<InvitationOut> {
+    match invitation_file {
         Some(path) => {
             server_install::check_invitation_file(path)?;
-            InvitationOut::File(path.to_path_buf())
+            Ok(InvitationOut::File(path.to_path_buf()))
         }
         None => {
             require_private_terminal("show invitations in a private interactive terminal, or pass --invitation-file")?;
-            InvitationOut::Terminal(io::stdout())
+            Ok(InvitationOut::Terminal(io::stdout()))
         }
-    };
+    }
+}
+
+/// `service` (task T620c): make the service account `name`, then show an invitation for its first device.
+fn make_service(data: &Path, name: &str, invitation_file: Option<&Path>) -> io::Result<()> {
+    let out = invitation_out(invitation_file)?;
+    create_service(data, name)?;
+    println!("Service {name} made.");
+    // The account exists from here on, and its name is taken for good: say so if the invitation fails.
+    show_service_invitation(data, name, out, invitation_file)
+        .map_err(|error| io::Error::new(error.kind(), format!("{error}; the service {name} exists, so get its invitation with service-code")))
+}
+
+/// An operation done now by a command with no running server, recorded in `audit` (task T620k). The command holds the
+/// data directory, so nothing else writes the log meanwhile.
+fn now_in(audit: &Audit) -> Record<'_> {
+    Record { audit, now_ms: now_ms() }
+}
+
+fn create_service(data: &Path, name: &str) -> io::Result<()> {
+    #[cfg(unix)]
+    if let Some(running) = ControlClient::connect(data) {
+        return running.service_create(name);
+    }
+    let (mut installation, _) = open_offline(data)?;
+    let audit = Audit::open(data);
+    service_admin::create(&mut installation.accounts, now_in(&audit), name).map_err(io::Error::other)
+}
+
+/// `service-code`: an invitation for one more device of the service `name`.
+fn invite_service(data: &Path, name: &str, invitation_file: Option<&Path>) -> io::Result<()> {
+    let out = invitation_out(invitation_file)?;
+    show_service_invitation(data, name, out, invitation_file)
+}
+
+/// What the running server answers, or, when none is running, what the block does with the installation itself. A server on
+/// Windows has no socket to ask over.
+macro_rules! ask_or_open {
+    ($data:ident, $running:ident => $ask:expr, $offline:block) => {{
+        #[cfg(unix)]
+        {
+            if let Some($running) = ControlClient::connect($data) { $ask } else $offline
+        }
+        #[cfg(not(unix))]
+        $offline
+    }};
+}
+
+fn show_service_invitation(data: &Path, name: &str, out: InvitationOut, invitation_file: Option<&Path>) -> io::Result<()> {
+    // A service never signs in, whichever way this server's people do, so its link does not say how.
+    let mut display = LinkTerminal { signin: None, ..link_display(data, out)? };
+    let issued = ask_or_open!(data, running => running.service_code(name, |address, code| display.show_text(address, code).is_ok()), {
+        let (mut installation, _) = open_offline(data)?;
+        lab_admin::invite_service(&mut installation.accounts, name, None, now_ms(), &mut display)
+            .map_err(|error| service_admin::explain_invite(name, &error))
+            .and_then(|_| service_admin::code_shown(now_in(&Audit::open(data)), name))
+            .map_err(io::Error::other)
+    });
+    issued?;
+    if let Some(path) = invitation_file {
+        println!("Invitation for the service {name} written to {} (readable by its owner only)", path.display());
+    }
+    Ok(())
+}
+
+/// `service-devices`: the service's devices, one a line.
+fn service_devices(data: &Path, name: &str) -> io::Result<()> {
+    let lines = ask_or_open!(data, running => running.service_devices(name)?, {
+        let (installation, _) = open_offline(data)?;
+        let devices = service_admin::devices(&installation.accounts, name).map_err(io::Error::other)?;
+        service_admin::device_lines(&devices, usize::MAX)
+    });
+    if lines.is_empty() {
+        println!("The service {name} has no devices.");
+    } else {
+        print!("{lines}");
+    }
+    Ok(())
+}
+
+/// `service-revoke`: one device of the service stops working.
+fn service_revoke(data: &Path, name: &str, device: &str) -> io::Result<()> {
+    let device: u64 = device.parse().map_err(|_| usage("a device number is a whole number"))?;
+    let revoked = ask_or_open!(data, running => running.service_revoke(name, device)?, {
+        let (mut installation, _) = open_offline(data)?;
+        service_admin::revoke(&mut installation.accounts, now_in(&Audit::open(data)), name, device).map_err(io::Error::other)?
+    });
+    if revoked {
+        println!("Device {device} of the service {name} is revoked.");
+    } else {
+        println!("Device {device} of the service {name} was already revoked.");
+    }
+    Ok(())
+}
+
+/// `service-join` and `service-leave`: the service is put in the room, or taken out of it.
+fn service_room(data: &Path, name: &str, room: &str, owner: &str, join: bool) -> io::Result<()> {
+    ask_or_open!(data, running => if join { running.service_join(name, room, owner)? } else { running.service_leave(name, room, owner)? }, {
+        let (mut installation, _) = open_offline(data)?;
+        let (accounts, rooms) = (&installation.accounts, &mut installation.rooms);
+        let audit = Audit::open(data);
+        let change = if join { service_admin::join } else { service_admin::leave };
+        change(accounts, rooms, now_in(&audit), name, room, owner).map_err(io::Error::other)?;
+    });
+    if join {
+        println!("Service {name} is in {room}.");
+    } else {
+        println!("Service {name} is out of {room}.");
+    }
+    Ok(())
+}
+
+/// `service-read` (task T622b): the service may read the room from now on, or no longer.
+fn service_read(data: &Path, name: &str, room: &str, owner: &str, on: bool) -> io::Result<()> {
+    let changed = ask_or_open!(data, running => running.service_read(name, room, owner, on)?, {
+        let (mut installation, _) = open_offline(data)?;
+        let (accounts, rooms) = (&installation.accounts, &mut installation.rooms);
+        service_admin::reading(accounts, rooms, now_in(&Audit::open(data)), name, room, owner, on).map_err(io::Error::other)?
+    });
+    match (on, changed) {
+        (true, true) => println!("Service {name} may read what is written in {room} from now on. The room was told."),
+        (true, false) => println!("Service {name} may read {room} already."),
+        (false, true) => println!("Service {name} may no longer read {room}. The room was told."),
+        (false, false) => println!("Service {name} was not reading {room}."),
+    }
+    Ok(())
+}
+
+/// `service-rooms` (task T622b): the rooms the service is in, one a line.
+fn service_rooms(data: &Path, name: &str) -> io::Result<()> {
+    let lines = ask_or_open!(data, running => running.service_rooms(name)?, {
+        let (installation, _) = open_offline(data)?;
+        service_admin::rooms_of(&installation.accounts, &installation.rooms, name, usize::MAX).map_err(io::Error::other)?
+    });
+    if lines.is_empty() {
+        println!("The service {name} is in no room.");
+    } else {
+        print!("{lines}");
+    }
+    Ok(())
+}
+
+/// `service-remove`: the service is gone for good, and out of its rooms.
+fn service_remove(data: &Path, name: &str) -> io::Result<()> {
+    let rooms = ask_or_open!(data, running => running.service_remove(name)?, {
+        let (mut installation, _) = open_offline(data)?;
+        let audit = Audit::open(data);
+        let removed = service_admin::remove(&mut installation.accounts, &mut installation.rooms, now_in(&audit), name);
+        Some(removed.map_err(io::Error::other)?)
+    });
+    println!("Service {name} removed. Its devices no longer work, and its name stays taken.");
+    match rooms {
+        Some(0) => println!("It was in no room."),
+        Some(1) => println!("It was taken out of the 1 room it was in."),
+        Some(rooms) => println!("It was taken out of the {rooms} rooms it was in."),
+        None => {
+            println!("The running server is older than this command and left the service listed in its rooms.");
+            println!("Take it out of each with service-leave, or restart the server and run service-remove again.");
+        }
+    }
+    Ok(())
+}
+
+fn invite(data: &Path, email: &str, invitation_file: Option<&Path>) -> io::Result<()> {
+    let out = invitation_out(invitation_file)?;
     // A running server issues the invitation itself (T238); the code comes back over its owner-only socket.
     #[cfg(unix)]
     if let Some(running) = ControlClient::connect(data) {
@@ -413,13 +629,6 @@ fn create_room(data: &Path, owner: &OsString, name: &OsString) -> io::Result<Str
     }
     let (mut installation, _) = open_offline(data)?;
     installation.rooms.create_room(&lab_email(owner)?, text_arg(name)?).map_err(lab_error)
-}
-
-/// Who is acting at this terminal, for the audit log (task T611l): the operating system's user name, or "operator".
-fn operator_name() -> String {
-    let name = env::var("USER").or_else(|_| env::var("USERNAME")).unwrap_or_default();
-    let name: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
-    if name.is_empty() { "operator".to_owned() } else { format!("operator {name}") }
 }
 
 /// `rebind` (task T611l): bind `email`'s person to `(issuer, subject)`, offline, and record it in the audit log.
@@ -638,6 +847,8 @@ fn serve(data: &Path) -> io::Result<()> {
     // T360b2, T360b3). Like identity.toml, a file that does not check out stops the server.
     let media = crewcraft_server::media_link::load(data)?;
     let guest_lab = guest_lab::load(data)?;
+    // apps.toml, if present, tells the apps that sign in which version they should have (task T413a). The same holds.
+    let apps = AppReleases::open(data)?;
     let mut options = config.serve_options();
     if media.is_some() {
         options.protocol.features |= crewcraft_proto::request::FEATURE_MEDIA;
@@ -646,7 +857,7 @@ fn serve(data: &Path) -> io::Result<()> {
         // Enrolling through the provider includes the person's sign-in in the browser (task T611i).
         options.timeouts.bootstrap = options.timeouts.bootstrap.max(server_install::EXTERNAL_BOOTSTRAP_TIMEOUT);
     }
-    let runtime = LabRuntime::bind_network(installation, options, &config.name, now_ms)?;
+    let runtime = LabRuntime::bind_network(installation, options, &config.name, now_ms)?.with_apps(apps);
     let runtime = match external {
         Some(external) => {
             println!("External sign-in configured ({})", identity_config::IDENTITY_FILE);
@@ -779,6 +990,12 @@ fn serve_lab(state: &Path, trusted_root: &Path, port: u16) -> io::Result<()> {
                 | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
                 | crewcraft_proto::request::FEATURE_CREATE_ROOMS
                 | crewcraft_proto::request::FEATURE_DIRECT
+                | crewcraft_proto::request::FEATURE_MEMBERS
+                | crewcraft_proto::request::FEATURE_ROOM_DETAILS
+                | crewcraft_proto::request::FEATURE_ROOM_STAMPS
+                | crewcraft_proto::request::FEATURE_RENEWAL
+                | crewcraft_proto::request::FEATURE_QUOTES
+                | crewcraft_proto::request::FEATURE_APP_UPDATE
                 | FEATURE_ACTIVITY,
             name: "CrewCraft Lab".into(),
         },

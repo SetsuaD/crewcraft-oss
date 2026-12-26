@@ -1,0 +1,38 @@
+{
+  "id": "T348-notifications",
+  "title": "A system notification for a new message in a room that is not on screen",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "docs/ACCESSIBILITY.md",
+    "docs/NON-RUST-DEPENDENCIES.md",
+    "Cargo.toml",
+    "Cargo.lock",
+    "crates/notify/Cargo.toml",
+    "crates/notify/src/lib.rs",
+    "crates/notify/src/text.rs",
+    "crates/notify/src/linux.rs",
+    "crates/notify/src/windows.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/notifications.rs",
+    "crates/desktop-ui/tests/t348_notifications_window.rs",
+    "apps/crewcraft/Cargo.toml",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/notices.rs",
+    "apps/crewcraft/src/worker.rs",
+    "apps/crewcraft-server/tests/t348_notifications.rs"
+  ],
+  "test_path": "crates/desktop-ui/tests/t348_notifications_window.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t348_notifications_window",
+  "depends_on": [
+    "T344-mark-unread",
+    "T346-room-settings"
+  ],
+  "spec": "REQUIREMENTS 2.7, 'While a client is open': the desktop app shows a system notification for a new message in a room that is not on screen, and choosing it switches the app that is already open to that room. The app's worker reports the newest message of every room the person is in, open or not, each time a newer one arrives (Event::Newest, Update::Newest): what a room held when the person signed in is where it starts and is not reported; a room they are put in later is news from its first message; after signing out and in again the rooms start afresh, and after a lost connection they do not. The window decides (crates/desktop-ui/src/notifications.rs): it asks for one notification when the reported message is newer than the last it was told of for that room, was written by someone else, and is in a room that is neither muted nor hidden, unless that room's conversation is what the window draws and the window has the keyboard (a room selected behind the narrow layout's room list or another view is not in front of the person). Several messages at once ask for one notification. The title is the room's name as the list shows it (for a direct message, the person); the body is the sender and the message cut to one line of at most 120 characters, and the text alone when the title is already the sender. One notification a room: the next takes its place. A notification is taken down when the person looks at the room with the window focused, writes in the room (here or on another device), reads it on another device (its unread count reaches none while it is not the open room), mutes or hides it, signs out, or closes the app. Choosing a notification opens the room only if it is still in the list, with focus on its entry and the status line saying which room was opened; it never opens anything else, so a notification grants nothing. The Debug forms of a notification and of the report show no name and no words. A new crate shows them (crates/notify), on a thread of its own so a slow or missing notification service never holds up the window: on Linux through the desktop's notification service over D-Bus (org.freedesktop.Notifications; the service is asked what it can do at each notification, the body is escaped when it reads markup, the default action is offered when it has actions, a signal counts only for a notification this app put up and only from the owner of the service's name, and what was up is forgotten when the name changes hands), on Windows through toast notifications, with the app's name registered for the signed-in person and toasts left by an earlier run taken down at start. Control characters and the characters that override the direction of writing never reach a system. A desktop without a notification service says so once in the status line and the app works the same; macOS and the phones start nothing. Not done: macOS; a setting to turn notifications off or hide the words; sound of our own; calls and lobby knocks (their own tasks). The Windows part is compiled and linted for Windows but has not been tried on a Windows desktop.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/ACCESSIBILITY.md"
+  ]
+}

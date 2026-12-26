@@ -45,7 +45,10 @@ struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Scratch {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("crewcraft-t370a-{}-{nanos}", std::process::id()));
+        // The clock is too coarse to tell two tests apart that start together.
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let nth = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("crewcraft-t370a-{}-{nanos}-{nth}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         Scratch(dir)
     }

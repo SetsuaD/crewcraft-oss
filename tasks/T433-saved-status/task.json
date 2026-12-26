@@ -1,0 +1,31 @@
+{
+  "id": "T433-saved-status",
+  "title": "\"Saved to\" is news, not a problem",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "apps/crewcraft-android/src/files.rs",
+    "apps/crewcraft-server/tests/t330e_files.rs",
+    "apps/crewcraft-server/tests/t331b_files.rs",
+    "apps/crewcraft-server/tests/t429_phone_files.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/ios.rs",
+    "apps/crewcraft/src/phone_files.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/tests/t433_saved_status.rs",
+    "tasks/T330e-files-app/test.rs",
+    "tasks/T331b-files-app/test.rs",
+    "tasks/T429-iphone-files/test.rs"
+  ],
+  "test_path": "crates/desktop-ui/tests/t433_saved_status.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t433_saved_status",
+  "depends_on": [
+    "T330e-files-app",
+    "T429-iphone-files",
+    "T431-android-files"
+  ],
+  "spec": "Update::Done(text) tells the window that something the person asked for is done. The window shows it in the status line's announcement: ordinary text colour, a polite live region, focus untouched. It ends the problem shown before, and does not count as a file that failed to attach. A saved file uses it, on a computer (\"Saved to <path>\") and on a phone (FileNews::Kept(Ok(Some(place)))); a file that could not be saved stays Update::Failed (FileNews::Kept(Err(text))).",
+  "status": "done",
+  "context": [
+    "docs/ACCESSIBILITY.md"
+  ]
+}

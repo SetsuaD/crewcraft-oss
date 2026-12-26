@@ -1,0 +1,168 @@
+//! A service account's connection to its server (task T620e). A service does not sign in: the device certificate the
+//! transport presented is its credential, so the first frame is the `Hello`, and requests follow.
+//!
+//! Owns: the greeting, one request with its answer, a post with the frame that follows its answer (task T620f), a page of
+//! a room with its answer (task T622b), and a certificate request with the certificate that follows its answer (task
+//! T620h), over a stream that has already authenticated both ends.
+//! Called by `service_cli`. The server decides what a service may ask (`Connection::for_service` in the server's
+//! core); nothing here is a gate.
+//! Does not own: the transport and its deadline (`connect`), the device record (`device_store`).
+
+use std::io::{self, Read, Write};
+
+use crewcraft_proto::frame;
+use crewcraft_proto::handshake::{Hello, Reply, decode_reply, encode_hello};
+use crewcraft_proto::renewal::{Renewed, decode_renewed};
+use crewcraft_proto::request::{FEATURE_RENEWAL, Request, Response, decode_response, encode_request};
+use crewcraft_proto::service_post::decode_posted;
+use crewcraft_proto::service_read::{MAX_ROW_BYTES, ReadPage, decode_page};
+
+/// The client name a service's connection gives in its `Hello`.
+pub const CLIENT_NAME: &str = "crewcraft-service";
+/// The largest answer read: a reply to the `Hello`, or a response.
+const MAX_ANSWER: usize = 1024;
+/// The largest renewed frame read: two certificates, their lengths, the tag and the request's id.
+const MAX_RENEWED: usize = 2 * crewcraft_proto::bootstrap::MAX_CERT + 16;
+/// The largest read page read: its rows and what is before them.
+const MAX_PAGE: usize = MAX_ROW_BYTES + 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkError {
+    /// The stream failed.
+    Io(io::ErrorKind),
+    /// The server closed the connection without an answer: it does not admit this device.
+    Closed,
+    /// The server speaks no protocol version this program does.
+    Version,
+    /// What came back is not an answer to what was sent.
+    Protocol,
+    /// The server refused the request, with one of its `E_` codes.
+    Refused(u16),
+    /// The request does not fit the protocol (a name, a key or a text of no length or too much). Nothing was sent.
+    Unsendable,
+}
+
+/// An open connection of a service account's device.
+pub struct ServiceLink<S> {
+    stream: S,
+    next_id: u32,
+    /// The server renews this device's certificate over this connection.
+    renewal: bool,
+}
+
+impl<S: Read + Write> ServiceLink<S> {
+    /// Greet the server over `stream`. The one feature asked for is certificate renewal (task T620h), which a server
+    /// may not have; what a service may do does not depend on features.
+    pub fn open(mut stream: S) -> Result<Self, LinkError> {
+        let hello = Hello { min_version: 1, max_version: 1, features: FEATURE_RENEWAL, client: CLIENT_NAME.to_owned() };
+        send(&mut stream, &encode_hello(&hello).map_err(|_| LinkError::Protocol)?)?;
+        match decode_reply(&receive(&mut stream, MAX_ANSWER)?).map_err(|_| LinkError::Protocol)? {
+            Reply::Welcome { version: 1, features, .. } => Ok(Self { stream, next_id: 1, renewal: features & FEATURE_RENEWAL != 0 }),
+            Reply::Welcome { .. } => Err(LinkError::Protocol),
+            Reply::Refuse { .. } => Err(LinkError::Version),
+        }
+    }
+
+    /// Ask the server for nothing but an answer: it gives one only while it still admits this device.
+    pub fn ping(&mut self) -> Result<(), LinkError> {
+        self.request(&Request::Ping).map(|_| ())
+    }
+
+    /// Send `request` and return the cursor of the `Ok` that answers it. A refusal is `Refused` with the server's code.
+    pub fn request(&mut self, request: &Request) -> Result<u64, LinkError> {
+        self.answered(request).map(|(_, cursor)| cursor)
+    }
+
+    /// Post `text` in `room` as this service, once for `key` (task T620f). Returns the message's cursor, and whether
+    /// an earlier post with this key and this text had made it already. After an error that is not a refusal the
+    /// outcome is unknown: asking again with the same key and text is safe.
+    pub fn post(&mut self, room: &str, key: &str, text: &str) -> Result<(u64, bool), LinkError> {
+        self.posted(&Request::ServicePost { room: room.to_owned(), key: key.to_owned(), text: text.to_owned() })
+    }
+
+    /// Post `text` for `person` as this service, in their own room `room_name`, once for `key` (task T621). Answers as
+    /// `post` does.
+    pub fn notify(&mut self, person: &str, room_name: &str, key: &str, text: &str) -> Result<(u64, bool), LinkError> {
+        let (person, room_name) = (person.to_owned(), room_name.to_owned());
+        self.posted(&Request::ServiceNotify { person, room_name, key: key.to_owned(), text: text.to_owned() })
+    }
+
+    /// Post `text` in `room` as this service, quoting the message at `quoted`, once for `key` (task T622b). Answers as
+    /// `post` does.
+    pub fn reply(&mut self, room: &str, quoted: u64, key: &str, text: &str) -> Result<(u64, bool), LinkError> {
+        self.posted(&Request::ServiceReply { room: room.to_owned(), quoted, key: key.to_owned(), text: text.to_owned() })
+    }
+
+    /// The messages of `room` that changed after the position `after`, and the position to ask after next (task T622b).
+    pub fn read(&mut self, room: &str, after: u64) -> Result<(u64, ReadPage), LinkError> {
+        let (id, next) = self.answered(&Request::ServiceRead { room: room.to_owned(), after })?;
+        match decode_page(&receive(&mut self.stream, MAX_PAGE)?).map_err(|_| LinkError::Protocol)? {
+            (answered, page) if answered == id => Ok((next, page)),
+            _ => Err(LinkError::Protocol),
+        }
+    }
+
+    /// Send a request that posts; its message's cursor, and whether the message was there already.
+    fn posted(&mut self, request: &Request) -> Result<(u64, bool), LinkError> {
+        let (id, cursor) = self.answered(request)?;
+        match decode_posted(&receive(&mut self.stream, MAX_ANSWER)?).map_err(|_| LinkError::Protocol)? {
+            (answered, found) if answered == id => Ok((cursor, found)),
+            _ => Err(LinkError::Protocol),
+        }
+    }
+
+    /// Whether the server renews this device's certificate over this connection (task T620h).
+    pub fn renewal_offered(&self) -> bool {
+        self.renewal
+    }
+
+    /// Ask for this device's next certificate with `csr`, a certificate request signed with the device's own key (task
+    /// T620h). Returns the certificate with its issuer's, and its end in Unix seconds. The caller checks that it is
+    /// for its key before it keeps it. After an error the device still has the certificate it came with, and the
+    /// server still admits it.
+    pub fn renew(&mut self, csr: &[u8]) -> Result<(Renewed, u64), LinkError> {
+        let (id, not_after) = self.answered(&Request::RenewCertificate { csr: csr.to_vec() })?;
+        match decode_renewed(&receive(&mut self.stream, MAX_RENEWED)?).map_err(|_| LinkError::Protocol)? {
+            (answered, renewed) if answered == id => Ok((renewed, not_after)),
+            _ => Err(LinkError::Protocol),
+        }
+    }
+
+    /// Send `request`; its id and the cursor of the `Ok` that answers it.
+    fn answered(&mut self, request: &Request) -> Result<(u32, u64), LinkError> {
+        let id = self.next_id;
+        let payload = encode_request(id, request).map_err(|_| LinkError::Unsendable)?;
+        self.next_id = self.next_id.wrapping_add(1);
+        send(&mut self.stream, &payload)?;
+        match decode_response(&receive(&mut self.stream, MAX_ANSWER)?).map_err(|_| LinkError::Protocol)? {
+            (answered, Response::Ok { cursor }) if answered == id => Ok((id, cursor)),
+            (answered, Response::Error { code, .. }) if answered == id => Err(LinkError::Refused(code)),
+            _ => Err(LinkError::Protocol),
+        }
+    }
+}
+
+fn send(stream: &mut impl Write, payload: &[u8]) -> Result<(), LinkError> {
+    let framed = frame::encode(payload).map_err(|_| LinkError::Protocol)?;
+    stream.write_all(&framed).and_then(|()| stream.flush()).map_err(closed_or_io)
+}
+
+fn receive(stream: &mut impl Read, longest: usize) -> Result<Vec<u8>, LinkError> {
+    match frame::read_frame(stream, longest) {
+        Ok(Some(answer)) => Ok(answer.payload().to_vec()),
+        Ok(None) => Err(LinkError::Closed),
+        Err(error) => Err(closed_or_io(error)),
+    }
+}
+
+/// A server that does not admit the device drops the connection; how that shows depends on when the drop arrives.
+fn closed_or_io(error: io::Error) -> LinkError {
+    match error.kind() {
+        io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted | io::ErrorKind::BrokenPipe => {
+            LinkError::Closed
+        }
+        // A frame longer than any answer is.
+        io::ErrorKind::InvalidData => LinkError::Protocol,
+        kind => LinkError::Io(kind),
+    }
+}

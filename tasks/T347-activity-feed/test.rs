@@ -242,10 +242,7 @@ impl Fixture {
                 author: BOB.into(),
                 sent_ms: setup_time,
                 text: "An archived mention for @alice".into(),
-                reply_to: None,
-                edited_ms: None,
-                deleted: false,
-                files: Vec::new(),
+                ..BundleMessage::default()
             }],
         };
         assert!(rooms.import(&archive, &|email| accounts.person(email).is_some(), false).unwrap().refusals.is_empty());

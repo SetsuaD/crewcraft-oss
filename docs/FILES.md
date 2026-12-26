@@ -57,6 +57,17 @@ up to a size cap; nothing a server sends is ever opened or run by CrewCraft.
 An attach button and dropping a file onto the composer (desktop), the file chips on a message (name, size; an
 image's preview), and Save. Uploads show progress and can be cancelled.
 
+**Photos and videos go without the camera's notes (T432).** A phone writes the place, the time and its own model into
+every photo. The app leaves that out as it reads the file for the upload, so neither the room nor the server ever has it;
+the file on the sender's device is not changed. The picture is not encoded again and keeps its colour profile and how it
+is turned.
+
+- JPEG, PNG, WebP, HEIC/HEIF/AVIF, MP4 and MOV. The second picture or the video that some phones put behind a photo goes
+  too. What other programs keep in a picture stays, such as a drawing in a PNG or a heat camera's measurements.
+- Sent as they are: raw photos, TIFF, documents, archives, and the position a sports camera records along with a film as
+  a track of its own. To send a photo with its notes on purpose, put it in a ZIP file.
+- `crates/client-core/src/camera_notes.rs` lists what goes, format by format.
+
 ## Later
 
 The file browser across rooms (REQUIREMENTS 2.4), quotas and storage use, team files (2.14), and imported media

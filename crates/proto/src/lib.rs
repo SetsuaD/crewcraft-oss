@@ -7,6 +7,7 @@
 pub const PROTOCOL_VERSION: (u16, u16) = (0, 1);
 
 pub mod activity;
+pub mod app_update;
 pub mod bootstrap;
 pub mod current;
 pub mod direct;
@@ -15,9 +16,17 @@ pub mod guest;
 pub mod handshake;
 pub mod media_control;
 pub mod meeting;
+pub mod members;
 pub mod message;
 pub mod new_room;
 pub mod push;
+pub mod quote;
+pub mod renewal;
 pub mod request;
+pub mod room_details;
 pub mod room_settings;
+pub mod room_stamps;
+pub mod service;
+pub mod service_post;
+pub mod service_read;
 pub mod signin;

@@ -121,7 +121,7 @@ impl From<VaultError> for StoreError {
 }
 
 /// The directory that holds the device records.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DeviceStore {
     dir: PathBuf,
     /// The key store that seals the records; `None` for a plain store.
@@ -183,6 +183,15 @@ impl DeviceStore {
                 Err(VaultError::Unavailable) => Err(StoreError::KeyStoreUnavailable),
             },
             None => Ok(()),
+        }
+    }
+
+    /// The key that seals `profile`'s record, for what is kept next to it (task T435); `None` when this store does not
+    /// seal, `KeyMissing` when the key store holds none.
+    pub(crate) fn sealing_key(&self, profile: &str) -> Result<Option<VaultKey>, StoreError> {
+        match &self.vault {
+            Some(vault) => vault.load(profile)?.ok_or(StoreError::KeyMissing).map(Some),
+            None => Ok(None),
         }
     }
 
@@ -469,11 +478,11 @@ fn read_bounded(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The associated data of a sealed record: the version 2 magic line and the length-prefixed profile name.
-fn sealed_aad(profile: &str) -> Option<Vec<u8>> {
+/// The associated data of a sealed file: its magic line and the length-prefixed profile name.
+fn sealed_aad(magic: &[u8], profile: &str) -> Option<Vec<u8>> {
     let size = u32::try_from(profile.len()).ok()?;
-    let mut aad = Vec::with_capacity(SEALED_MAGIC.len() + 4 + profile.len());
-    aad.extend_from_slice(SEALED_MAGIC);
+    let mut aad = Vec::with_capacity(magic.len() + 4 + profile.len());
+    aad.extend_from_slice(magic);
     aad.extend_from_slice(&size.to_be_bytes());
     aad.extend_from_slice(profile.as_bytes());
     Some(aad)
@@ -481,16 +490,22 @@ fn sealed_aad(profile: &str) -> Option<Vec<u8>> {
 
 /// Seal a version 1 `record` for `profile`: the magic line, a fresh random nonce, the ciphertext and its tag.
 fn seal(key: &[u8; KEY_BYTES], profile: &str, record: &[u8]) -> Result<Vec<u8>, StoreError> {
+    seal_as(SEALED_MAGIC, key, profile, record)
+}
+
+/// Seal `record` as a file that starts with `magic`. The magic line is authenticated, so one kind of file cannot be
+/// passed off as another under the same key.
+pub(crate) fn seal_as(magic: &[u8], key: &[u8; KEY_BYTES], profile: &str, record: &[u8]) -> Result<Vec<u8>, StoreError> {
     let mut nonce = [0; NONCE];
     OsRng.try_fill_bytes(&mut nonce).map_err(|_| StoreError::Io(io::ErrorKind::Other))?;
-    let aad = sealed_aad(profile).ok_or(StoreError::InvalidName)?;
+    let aad = sealed_aad(magic, profile).ok_or(StoreError::InvalidName)?;
     // The record is copied only into this buffer, which has room for the tag (so it is never reallocated), is
     // encrypted where it stands, and is wiped when dropped.
     let mut body = Zeroizing::new(Vec::with_capacity(record.len() + TAG));
     body.extend_from_slice(record);
     XChaCha20Poly1305::new(key.into()).encrypt_in_place(XNonce::from_slice(&nonce), &aad, &mut *body).map_err(|_| StoreError::TooLarge)?;
-    let mut sealed = Vec::with_capacity(SEALED_MAGIC.len() + NONCE + body.len());
-    sealed.extend_from_slice(SEALED_MAGIC);
+    let mut sealed = Vec::with_capacity(magic.len() + NONCE + body.len());
+    sealed.extend_from_slice(magic);
     sealed.extend_from_slice(&nonce);
     sealed.extend_from_slice(&body);
     Ok(sealed)
@@ -498,11 +513,16 @@ fn seal(key: &[u8; KEY_BYTES], profile: &str, record: &[u8]) -> Result<Vec<u8>, 
 
 /// Open a sealed record for `profile`; `None` if it is not one, or if its tag does not verify under `key`.
 fn open(key: &[u8; KEY_BYTES], profile: &str, bytes: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
-    let (nonce, ciphertext) = bytes.strip_prefix(SEALED_MAGIC)?.split_at_checked(NONCE)?;
+    open_as(SEALED_MAGIC, key, profile, bytes)
+}
+
+/// Open what `seal_as` sealed with the same `magic`.
+pub(crate) fn open_as(magic: &[u8], key: &[u8; KEY_BYTES], profile: &str, bytes: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    let (nonce, ciphertext) = bytes.strip_prefix(magic)?.split_at_checked(NONCE)?;
     if ciphertext.len() < TAG {
         return None;
     }
-    let aad = sealed_aad(profile)?;
+    let aad = sealed_aad(magic, profile)?;
     // Decrypted in place in a buffer allocated once and wiped when dropped.
     let mut plain = Zeroizing::new(Vec::with_capacity(ciphertext.len()));
     plain.extend_from_slice(ciphertext);

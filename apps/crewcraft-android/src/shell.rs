@@ -4,21 +4,40 @@
 //! Owns: starting the log, the window and the controller with the activity's private data folder, and showing or
 //! hiding the soft keyboard as text fields gain and lose the focus. winit also asks for the keyboard when egui
 //! wants text input; asking here as well, explicitly, makes it appear on phones where winit's implicit request is
-//! ignored. The controller keeps the device key in the Android Keystore (`keystore`, T403). A `selftest` build runs
-//! the emulator self-test instead of the window. Called by: `android-activity` (`android_main`). Calls:
-//! `crewcraft::app`, eframe, `keystore`, `selftest`, the crate root.
+//! ignored. The layout stays clear of Android's bars, a camera cutout and the keyboard (T408): the insets are read
+//! before every frame and laid out by the wrapper the iPhone app uses (`crewcraft::ios::PhoneApp`). The controller
+//! keeps the device key in the Android Keystore (`keystore`, T403), photos and files come from the phone's pickers
+//! (`files`, T431), and the app ends with its activity (T409,
+//! `EndsWithActivity`). A `selftest` build runs the emulator self-test instead of the window. Called by:
+//! `android-activity` (`android_main`). Calls: `crewcraft::app`, eframe, `keystore`, `selftest`, the crate root.
 
 #[cfg(not(feature = "selftest"))]
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 #[cfg(not(feature = "selftest"))]
 use eframe::egui;
+#[cfg(not(feature = "selftest"))]
+use winit::application::ApplicationHandler;
+#[cfg(not(feature = "selftest"))]
+use winit::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
+#[cfg(not(feature = "selftest"))]
+use winit::event_loop::{ActiveEventLoop, EventLoop};
+#[cfg(not(feature = "selftest"))]
+use winit::platform::android::EventLoopBuilderExtAndroid;
 use winit::platform::android::activity::AndroidApp;
+#[cfg(not(feature = "selftest"))]
+use winit::window::WindowId;
 
 #[cfg(not(feature = "selftest"))]
-use crewcraft::app::{DesktopApp, JOIN_TIMEOUT, join_from_link};
+use crewcraft::app::{DesktopApp, JOIN_TIMEOUT, Phone, join_from_link};
 #[cfg(not(feature = "selftest"))]
 use crewcraft::hardware_key::HardwareKeys;
+#[cfg(not(feature = "selftest"))]
+use crewcraft::ios::{self, Screen};
+#[cfg(not(feature = "selftest"))]
+use crewcraft::loopback::phone_browser;
+#[cfg(not(feature = "selftest"))]
+use crewcraft::phone_files::PhoneFiles;
 
 /// The app's entry point, called by `android-activity` on its own thread once the activity is created; returning
 /// ends the app.
@@ -37,20 +56,61 @@ fn android_main(app: AndroidApp) {
     window(app, dir);
 }
 
+/// The running app, for `screen`, which is a plain function.
+#[cfg(not(feature = "selftest"))]
+static APP: OnceLock<AndroidApp> = OnceLock::new();
+
+/// How far the keyboard reaches, for `screen` too.
+#[cfg(not(feature = "selftest"))]
+static KEYBOARD_REACH: Mutex<crate::KeyboardReach> = Mutex::new(crate::KeyboardReach::new());
+
+/// What Android covers of the window, in points; the keyboard is part of the bottom edge.
+#[cfg(not(feature = "selftest"))]
+fn screen() -> Option<Screen> {
+    let app = APP.get()?;
+    let covered = crate::jvm::covered(&crate::jvm::java_vm()?, app.activity_as_ptr())?;
+    let density = app.config().density();
+    let height = app.native_window().map_or(0, |window| window.height());
+    let bottom = KEYBOARD_REACH.lock().unwrap_or_else(PoisonError::into_inner).believable(covered.bottom, height);
+    Some(Screen {
+        safe_top: crate::points(covered.top, density),
+        safe_left: crate::points(covered.left, density),
+        safe_right: crate::points(covered.right, density),
+        safe_bottom: crate::points(bottom, density),
+        ..Screen::default()
+    })
+}
+
+/// Opens a page in the phone's browser (T414a), from whichever thread asks.
+#[cfg(not(feature = "selftest"))]
+fn open_page(url: &str) -> std::io::Result<()> {
+    let (Some(app), Some(vm)) = (APP.get(), crate::jvm::java_vm()) else {
+        return Err(std::io::Error::other("the app has not started"));
+    };
+    crate::jvm::open_page(&vm, app.activity_as_ptr(), url)
+}
+
 /// The app's window, with the device key in the Android Keystore (T403). Without a JVM handle there is no Keystore,
 /// and the app says that it cannot keep an enrollment (the desktop key store it falls back to does not exist here).
 #[cfg(not(feature = "selftest"))]
 fn window(app: AndroidApp, dir: Option<std::path::PathBuf>) {
     let keystore = crate::keystore::AndroidKeystore::new().ok().map(|keys| Arc::new(keys) as Arc<dyn HardwareKeys>);
     let launch_link = crate::jvm::java_vm().and_then(|vm| crate::jvm::launch_link(&vm, app.activity_as_ptr()));
+    let _ = APP.set(app.clone());
+    let files = crate::files::SystemFiles::new(app.clone()).map(|files| Arc::new(files) as Arc<dyn PhoneFiles>);
     let options = eframe::NativeOptions { android_app: Some(app.clone()), renderer: eframe::Renderer::Glow, ..Default::default() };
     let join = join_from_link(JOIN_TIMEOUT);
-    let started = eframe::run_native(
+    let event_loop = match EventLoop::<eframe::UserEvent>::with_user_event().with_android_app(app.clone()).build() {
+        Ok(event_loop) => event_loop,
+        Err(error) => return log::error!("CrewCraft could not open its window: {error}"),
+    };
+    let activity = app.clone();
+    let inner = eframe::create_native(
         "CrewCraft",
         options,
         Box::new(move |creation| {
             let mut inner = match keystore {
-                Some(keys) => DesktopApp::with_hardware_keys(&creation.egui_ctx, join, dir, keys),
+                Some(keys) => DesktopApp::with_phone(&creation.egui_ctx, join, dir, Phone { keys, browser: phone_browser(open_page), files }),
                 None => DesktopApp::with_data_dir(&creation.egui_ctx, join, dir),
             };
             // Opened from a crewcraft://enroll link (T405): the link fills the enrollment form. Never logged.
@@ -61,12 +121,86 @@ fn window(app: AndroidApp, dir: Option<std::path::PathBuf>) {
                     log::info!("CrewCraft opened from a link that is not an invitation link ({} characters)", link.len());
                 }
             }
-            Ok(Box::new(PhoneApp { inner, app, keyboard: false }))
+            Ok(Box::new(PhoneApp {
+                inner: ios::PhoneApp::with_reader(inner, false, screen),
+                app,
+                keyboard: crate::Keyboard::default(),
+                recheck: crate::Recheck::default(),
+            }))
         }),
+        &event_loop,
     );
+    let started = event_loop.run_app(&mut EndsWithActivity { inner, app: activity, hidden: true });
     match started {
         Ok(()) => log::info!("CrewCraft closed"),
         Err(error) => log::error!("CrewCraft could not open its window: {error}"),
+    }
+    // winit makes one event loop in a process, so a new activity needs a new process.
+    if let Some(vm) = crate::jvm::java_vm() {
+        crate::jvm::end_process(&vm);
+    }
+}
+
+/// The window's event handler, which also ends the app when Android destroys the activity. Android's main thread waits
+/// in `onDestroy` until `android_main` returns, and winit 0.30 only logs that event: without this the app would hang
+/// there for good, and so would the activity Android starts in its place. The process ends here rather than through
+/// `ActiveEventLoop::exit`, on which eframe 0.37 panics once Android has taken the window. The app opens again when
+/// the person returns to it, or at once if Android was only replacing the activity, and signs in again from what it
+/// keeps on the phone.
+#[cfg(not(feature = "selftest"))]
+struct EndsWithActivity<H> {
+    inner: H,
+    app: AndroidApp,
+    /// Whether the activity has no window. Android takes the window away before it destroys the activity.
+    hidden: bool,
+}
+
+#[cfg(not(feature = "selftest"))]
+impl<H: ApplicationHandler<eframe::UserEvent>> ApplicationHandler<eframe::UserEvent> for EndsWithActivity<H> {
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        self.inner.new_events(event_loop, cause);
+    }
+
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        self.hidden = false;
+        self.inner.resumed(event_loop);
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: eframe::UserEvent) {
+        self.inner.user_event(event_loop, event);
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, window: WindowId, event: WindowEvent) {
+        self.inner.window_event(event_loop, window, event);
+    }
+
+    fn device_event(&mut self, event_loop: &ActiveEventLoop, device: DeviceId, event: DeviceEvent) {
+        self.inner.device_event(event_loop, device, event);
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.inner.about_to_wait(event_loop);
+        if self.hidden
+            && let Some(vm) = crate::jvm::java_vm()
+            && crate::jvm::destroyed(&vm, self.app.activity_as_ptr())
+        {
+            log::info!("CrewCraft ends with its activity");
+            crate::jvm::reopen_if_replaced(&vm, self.app.activity_as_ptr());
+            crate::jvm::end_process(&vm);
+        }
+    }
+
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        self.hidden = true;
+        self.inner.suspended(event_loop);
+    }
+
+    fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+        self.inner.exiting(event_loop);
+    }
+
+    fn memory_warning(&mut self, event_loop: &ActiveEventLoop) {
+        self.inner.memory_warning(event_loop);
     }
 }
 
@@ -81,25 +215,35 @@ fn self_test(app: &AndroidApp, dir: Option<std::path::PathBuf>) {
     let _ = test.join();
 }
 
-/// The desktop app plus the soft keyboard.
+/// The desktop app, inside the part of the window Android leaves free, plus the soft keyboard.
 #[cfg(not(feature = "selftest"))]
 struct PhoneApp {
-    inner: DesktopApp,
+    inner: ios::PhoneApp<DesktopApp>,
     app: AndroidApp,
-    /// Whether the keyboard was last asked to show.
-    keyboard: bool,
+    keyboard: crate::Keyboard,
+    recheck: crate::Recheck,
 }
 
 #[cfg(not(feature = "selftest"))]
 impl eframe::App for PhoneApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.inner.raw_input_hook(ctx, raw_input);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         eframe::App::ui(&mut self.inner, ui, frame);
-        let wanted = ui.ctx().output(crate::keyboard_wanted);
-        match crate::keyboard_change(self.keyboard, wanted) {
+        match self.keyboard.after_drawing(ui.ctx()) {
             Some(true) => self.app.show_soft_input(false),
             Some(false) => self.app.hide_soft_input(false),
             None => {}
         }
-        self.keyboard = wanted;
+        if self.inner.inner_mut().take_leaving()
+            && let Some(vm) = crate::jvm::java_vm()
+        {
+            crate::jvm::leave(&vm, self.app.activity_as_ptr());
+        }
+        if self.recheck.after_frame(ui.ctx().viewport_rect().size(), self.inner.last_insets().is_some()) {
+            ui.ctx().request_repaint_after(ios::SETTLE_INTERVAL);
+        }
     }
 }

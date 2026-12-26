@@ -68,13 +68,29 @@ under `tasks/`.
 **Chat**
 - Write to one person: the two of you have one direct message, whoever opens it first. Keep notes to yourself, which no other user sees.
 - Make a group room: name it, find the people by their address, and it appears in their list within seconds.
-- Rooms with unread counts kept across your devices, and recovery of the current state after a gap in history.
-- Send, edit and delete your own messages; threaded replies; reactions; pinned messages and a Saved list.
+- A room's owners and admins add and remove people and give roles, and anyone can leave. The room says each change in
+  a line, and a room you are no longer in leaves your list. In the window the Members button of a room shows who is in
+  it, with each person's role, and offers what your own role allows; it asks before it removes someone, makes someone
+  an owner or lets you leave. The command-line chat does the same (`members`,
+  `member add|remove|member|admin|owner <email>`).
+- A room's owners and admins give it another name and a topic, in the Members pane or on the command line (`room`,
+  `rename <name>`, `topic [<text>]`). The room list and the room's heading show the name, the topic is under the
+  heading, and the room says each change in a line. A direct message, your notes and an archive are named for their
+  people.
+- Every room you are in, hundreds if need be, with unread counts kept across your devices, and recovery of the
+  current state after a gap in history.
+- Send, edit and delete your own messages; threaded replies; quote replies; reactions; pinned messages and a Saved list.
 - Scroll back to a room's first message, and message search that opens the room on the hit, however old it is.
 - Files: attach them (also from the keyboard), download them, image previews, a Files area for every file in your
   rooms, and per-person storage quotas.
 - Personal room settings shared across your devices: pin a room to the top, mute it, hide it.
 - An activity feed of mentions, replies, reactions and missed calls.
+- A system notification for a new message in a room you are not looking at, on Linux and Windows; choosing it opens
+  that room in the app that is already running. The Windows part is built but has not been tried on a Windows desktop
+  yet, and a Wayland desktop that does not say which window has the keyboard may notify for the room you are reading.
+  Not on macOS yet.
+- The taskbar entry flashes (on macOS the dock icon bounces) for a new message or a ringing call while you are in
+  another program, until you come back to the app.
 
 **Calls and meetings**
 - Start and join a call in a room, with ringing, missed calls and history lines. Media is end-to-end encrypted
@@ -162,6 +178,14 @@ rooms without a code. The file is sealed with a key kept in your system's key st
 KWallet), and on Unix the folder and file are also owner-only. On a Linux desktop without a Secret Service the app says
 so and does not save the enrollment, unless you create an empty file named `plain-device-record` in that folder to
 keep it in a plain, owner-only file instead (docs/SECURITY-DESIGN.md section 2).
+
+**Start with your computer:** the tray icon's menu has *Start when I sign in to this computer*. It is off until you
+turn it on. `crewcraft start-with-system on` does the same from a terminal (`off` turns it off, and without a word it
+says which it is), for a desktop that shows no tray icon. It is your own account's setting and needs no administrator:
+the `CrewCraft` value in your `Run` key on Windows, `crewcraft.desktop` in `$XDG_CONFIG_HOME/autostart` or
+`~/.config/autostart` on Linux, and a launch agent in `~/Library/LaunchAgents` on macOS. It has been tested on Linux.
+The Windows and macOS entries are built but have not been tried on those systems yet. The app opens its window when
+it starts this way, because every sign-in asks for a code.
 
 ## Architecture
 

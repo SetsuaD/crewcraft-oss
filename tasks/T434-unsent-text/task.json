@@ -1,0 +1,28 @@
+{
+  "id": "T434-unsent-text",
+  "title": "The room list marks rooms with unsent text",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "crates/desktop-ui/src/app_update.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/quote.rs",
+    "crates/desktop-ui/tests/t319a_room_gone_window.rs",
+    "crates/desktop-ui/tests/t434_unsent_text.rs",
+    "docs/ACCESSIBILITY.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t434_unsent_text.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t434_unsent_text",
+  "depends_on": [
+    "T301-ui-composer",
+    "T316-edit-delete",
+    "T319a-members",
+    "T330e-files-app",
+    "T346-room-settings",
+    "T413b-update-gate"
+  ],
+  "spec": "What a person typed for a room and did not send already stays with that room while the app runs. The room list now says so: the room's row ends in the word \"draft\", next to pinned, muted and hidden, when its text is more than blank space or a file is attached and waiting. The room in front of the person is not marked; on a phone, where the list takes the conversation's place, every such room is. Editing an old message no longer costs the draft: the text box holds the message being edited, the draft waits, and it is back after Save, Cancel editing or Quote. An edit left by opening another room is dropped and does not become a new message; the update screen's copied text still includes it.",
+  "status": "done",
+  "context": [
+    "docs/ACCESSIBILITY.md"
+  ]
+}

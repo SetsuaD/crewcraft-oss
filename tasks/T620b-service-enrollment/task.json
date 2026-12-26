@@ -1,0 +1,24 @@
+{
+  "id": "T620b-service-enrollment",
+  "title": "A service account's device enrolls over the bootstrap connection",
+  "crate": "crewcraft-bootstrap",
+  "files": [
+    "crates/bootstrap/src/lib.rs",
+    "crates/bootstrap/src/store.rs",
+    "crates/bootstrap/tests/t620b_service_enrollment.rs",
+    "crates/proto/src/bootstrap.rs",
+    "crates/proto/src/request.rs"
+  ],
+  "test_path": "crates/bootstrap/tests/t620b_service_enrollment.rs",
+  "test_cmd": "cargo test -p crewcraft-bootstrap --test t620b_service_enrollment",
+  "depends_on": [
+    "T620a-service-accounts"
+  ],
+  "spec": "T620a gave the account store service accounts and invitations for them. This task lets a service's device redeem such an invitation over the bootstrap connection. proto/bootstrap.rs: request tag 63 EnrollService { device_name (1 to MAX_DEVICE_NAME bytes), csr (1 to MAX_CSR) }, answered Activated or Error; the ordinary and sign-in decoders refuse the tag (request.rs notes that 63 is never a chat request). bootstrap/lib.rs: Services gets preview_service and enroll_service, both with defaults that enroll nothing, and ServicePreview and ServiceRecord. EnrollService is taken only as the first request of a connection whose invitation the store holds for a service; on a person's invitation, and for a person's request on a service's invitation, nothing is enrolled and the connection is closed without a reply. The handler checks the device name and the signing request (ERR_BAD_REQUEST), builds the leaf for the service's address and the device id the store will allocate, commits ONE record through enroll_service and only then sends the leaf. A device id that moved is rebuilt once with the new id. A key that was ever registered is refused by the store (ERR_UNAVAILABLE). Every error closes the connection; a failure that proves nothing was written leaves the invitation usable on a new connection, and one whose outcome is unknown poisons the enroller. bootstrap/store.rs: StoreServices implements the two calls over AccountStore::preview_service and enroll_service, and NoSuchService and ServiceExists count as refusals proven before any write. Done when the test shows all of this against the real account store, including after a restart.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SECURITY-DESIGN.md",
+    "tasks/T620a-service-accounts/task.json"
+  ]
+}

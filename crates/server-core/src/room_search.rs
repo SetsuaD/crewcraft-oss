@@ -52,6 +52,7 @@ impl RoomSearch {
             }
             EventKind::Continued { .. } => {}
             EventKind::MeetingLine { .. } => {}
+            EventKind::RoomLine => {}
         }
     }
 

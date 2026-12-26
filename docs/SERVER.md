@@ -101,16 +101,215 @@ sudo -u crewcraft crewcraft-server room /var/lib/crewcraft admin@example.org Gen
 sudo -u crewcraft crewcraft-server add-member /var/lib/crewcraft <room> admin@example.org person@example.org
 ```
 
+For another device of someone who has an account (a phone, a new computer), run `invite` again with the same address. They
+enroll with the password and the authenticator they already have, or through your organization's sign-in as before, and
+their earlier devices go on working. A person can have ten devices.
+
 They work while the server runs; there is no need to stop it. A running server listens on a control socket in its data
 folder (`control.sock`), which only the server's own account can use, and the commands hand it their request: the
 person can enroll at once, and a new member sees the room the next time their app lists rooms. With the server stopped,
 the commands open the data folder themselves, as before. Run them as any other account and they are refused.
+
+### Service accounts
+
+A service account is the identity of another program, such as a billing system, that will post into chat under its own
+name. It has no password and cannot sign in; each host it runs on is one device with its own certificate.
+
+```sh
+sudo -u crewcraft crewcraft-server service /var/lib/crewcraft billing --invitation-file /var/lib/crewcraft-setup/billing.txt
+sudo -u crewcraft crewcraft-server service-code /var/lib/crewcraft billing --invitation-file /var/lib/crewcraft-setup/billing-2.txt
+sudo -u crewcraft crewcraft-server service-devices /var/lib/crewcraft billing      # number, live or revoked, name
+sudo -u crewcraft crewcraft-server service-revoke /var/lib/crewcraft billing 4
+sudo -u crewcraft crewcraft-server service-remove /var/lib/crewcraft billing
+sudo -u crewcraft crewcraft-server service-join /var/lib/crewcraft billing invoices owner@example.org
+sudo -u crewcraft crewcraft-server service-leave /var/lib/crewcraft billing invoices owner@example.org
+sudo -u crewcraft crewcraft-server service-read /var/lib/crewcraft billing invoices owner@example.org on      # or off
+sudo -u crewcraft crewcraft-server service-rooms /var/lib/crewcraft billing
+```
+
+`service` makes the account and an invitation for its first device; `service-code` makes an invitation for one more.
+A service has one unused invitation at a time, so a new one replaces the last. A name is 1 to 32 characters of `a-z`,
+`0-9` and `-`, starting with a letter, and is never used twice: after `service-remove` the name stays taken, so a new
+service can never be mistaken for the old one. These commands, too, work while the server runs.
+
+`service-join` puts a service in a room as a member and `service-leave` takes it out, in the name of one of the room's
+owners, as `add-member` does. They are the only way a service gets into a room: nobody can add one from an app, and
+`add-member` takes only people. A direct message is refused, because a third member would make it an ordinary room.
+`service-remove` also takes the service out of every room it is in, and says how many that was; each room shows that
+the service left. If it stops with a room left over (it says which), run it again: it finishes the rooms of a service
+that is already removed.
+
+A service that is in a room can post there and cannot read it. `service-read` with `on` lets it read what is written
+there from now on, in the name of one of the room's owners, and `off` ends that. The room gets a line that says so, and
+the service never sees what was written before that line. A service that leaves the room and is put back has to be
+allowed again. `service-rooms` lists the rooms a service is in, one a line: the room's short name, `reads` or `posts`
+(it may only post), one of its owners, and the name people see. It is also how to find the room that `service notify`
+(below) made for a person, whose short name appears nowhere else.
+
+On the host the service runs on, the `crewcraft` program enrolls with the invitation file and keeps the device's key
+and certificate in a new folder (owner-only):
+
+```sh
+crewcraft service enroll billing.txt /var/lib/billing/crewcraft "billing host 1"
+```
+
+The invitation holds a one-time code, so it is read from the file (or from standard input, with `-`), never from the
+command line. If the command fails before the server enrolled anything, the invitation still works.
+
+```sh
+crewcraft service check /var/lib/billing/crewcraft
+```
+
+`service check` connects as the service and waits for the server's answer. A service does not sign in: its device
+certificate is all it has, and the server checks before every request that the device is still good. So the command
+fails as soon as the device is revoked or the service removed.
+
+```sh
+echo "Invoice 2041 is paid" | crewcraft service post /var/lib/billing/crewcraft invoices invoice-2041-paid
+```
+
+`service post` posts the text on standard input in a room the service is in, as a message from `service:billing`. The
+apps show such a message as from `billing` with the word Service, so nobody takes it for a person's. The
+last argument is a key: your own name for this message, 1 to 64 printable characters with no space. The server makes
+the message once for a key. Run the same command again, after a timeout or a crash, and it posts nothing new: it
+prints the first message's number and `found`, where the first run printed `posted`. So a program that is not sure
+its post arrived can simply send it again. A key stands for one text: the same key with another text is refused, and
+nothing is posted. Keys are kept for good, also after someone deletes the message, and each service has its own keys
+in each room. Derive the key from what the message is about (a record's number and what happened to it), not from the
+time of the attempt, or a retry will post twice.
+
+The command exits with an error and posts nothing when the service is not in the room (or there is no such room; the
+two are told apart for no one), when the text is empty or too long for one message, and when the service has posted
+more than a person could in a short time. When the server's answer is lost, the command says so and the message may
+or may not be in the room: run it again with the same key and text.
+
+```sh
+echo "Ticket 118: 45 minutes" | crewcraft service notify /var/lib/billing/crewcraft ana@example.org "After Action" ticket-118-closed
+```
+
+`service notify` posts a notice for one person, in a room of their own, so you need not make a room for each person or
+put the service in it. Name the person by the address of their account, then the room, then a key, which works as it
+does for `service post`. The first notice makes the room; later ones with the same room name go to the same room. The
+person owns it: they can add others, and they can take the service out, after which its notices for that room are
+refused. If the person leaves the room, the next notice makes them a new one, because the old one is no longer theirs.
+A service has its own rooms: two services that use one name for one person make two rooms. It can make 8 for each
+person, so do not put a date or a number in the room's name.
+
+The command exits with an error and posts nothing when nobody with that address has an account they can use (someone who
+was invited and has not enrolled a device yet has none), when the person took the service out of the room, or for a
+reason `service post` is refused.
+
+```sh
+crewcraft service read /var/lib/billing/crewcraft invoices 0
+echo "Billed: 2 h" | crewcraft service reply /var/lib/billing/crewcraft invoices 118 bill-118
+```
+
+`service read` prints the messages of a room the service may read that were posted, edited or deleted after a position:
+0 the first time, and after that the `next` it printed last. Each message is one JSON object on a line of its own, as it
+is now, in the order of the last change:
+
+```json
+{"author":"ana@example.org","changed":121,"deleted":false,"edited_ms":1800000060000,"files":false,"message":118,"parent":null,"posted_ms":1800000000000,"quoted":null,"revision":1,"text":"2h at Smith"}
+{"from":97,"more":false,"next":123}
+```
+
+| Field | What it is |
+|---|---|
+| `message` | The message's number in the room. |
+| `changed` | The position of its last change: the message itself, an edit or its deletion. |
+| `revision` | How many times it was edited. |
+| `posted_ms`, `edited_ms` | When it was posted and last edited, in Unix milliseconds; `null` for never edited. |
+| `deleted` | It was deleted. The line is still there, without text. |
+| `files` | It has files. Their names and contents are not shown. |
+| `author` | The person's address, or `service:` and a service's name. The service's own messages are listed too. |
+| `parent`, `quoted` | The number of the message it answers in a thread, and of the one it quotes. |
+| `text` | What the author wrote, markup included. |
+
+The last line says how to go on. Keep `next` and give it as the position the next time; when `more` is true there is
+more to read now. Going by position rather than by time means that nothing is missed or printed twice, whatever the
+clocks say: keep `next` only once you have dealt with the lines before it. `from` is where the service's reading began.
+When it is larger than the position you gave (other than 0), reading was ended and allowed again in between, and what
+was written in that time is not shown.
+
+`service reply` posts the text on standard input as an answer to one message, which it quotes. The key works as it does
+for `service post`, and stands for the message quoted as well as the text. The service must be allowed to read the room,
+and the message must not be deleted; asking again for a reply that was made finds it even so.
+
+When the server refuses to show a room, `service read` prints `{"refused":code}`, with a code from the table below, and
+exits with an error.
+
+When the server refuses a post, a notice or a reply, the command also prints `refused` and a code on standard output,
+for the program that runs it:
+
+| Code | Why |
+|---|---|
+| 1 | There is no such room, or the service is not in it. |
+| 2 | Too many posts in a short time. Try again in a moment. |
+| 3 | The room takes no posts from the service. For a notice: the person took the service out of the room. For `service read` and `service reply`: the service may not read the room. |
+| 4 | The text is empty or too long. |
+| 5 | For a reply: the message is deleted, or not one the service may read. |
+| 13 | The key was used for another text, or for a reply to another message. |
+| 17 | For `service read`: the position is past the room's last change. It is from another room, or the server was restored from an older copy. Read from 0 and compare. |
+| 20 | Nobody with that address has an account they can use. |
+| 21 | A room cannot have that name. |
+| 22 | The service has as many rooms for that person as it may make. |
+| 26 | The key is not 1 to 64 printable characters. |
+
+Any other failure prints nothing on standard output: the message may or may not have been posted, so run the command
+again with the same key and text.
+
+A service may post, and read a room it was allowed to read, and nothing else: every other request is refused. It cannot
+edit or delete what it posted, or attach or download a file.
+
+A host's certificate lasts 90 days. From day 60, every service command but `service enroll` asks the server for the next
+one when its own work is done, and saves it in the store folder in place of the old one; it says so on standard error.
+So a service that runs one of them at least once in those 30 days never runs out, and nothing has to be scheduled for
+it. A service that posts rarely can run `service check` once a week from a timer. If the certificate could not be
+renewed, the command still succeeds and prints a warning, and the next command asks again. A host whose certificate did
+run out is enrolled again with `service-code`. A service has no sign-in, so its certificate alone gets the next one:
+when a host is lost or retired, revoke its device with `service-revoke` at once.
+
+What you do to a service is written to the server's audit log, whether a server is running or not: making it, showing an
+invitation for it, revoking a device, putting it in a room or taking it out, letting it read a room or ending that, and
+removing it. A device that a service enrolls is recorded too, as done by the service. Read the log, and check that
+nobody changed it, with:
+
+```sh
+sudo -u crewcraft crewcraft-server audit /var/lib/crewcraft
+```
+
+A post is not in the log (the message is the record), and neither is a request the server refused (section 5 counts
+those). Invitations for people, and rooms and members you add with `room` and `add-member`, are not recorded yet.
 
 On Windows the server has no control socket yet: stop the service, run the commands, and start it again. Otherwise they
 say the folder is in use. The same message on Linux or macOS means the server could not open its control socket (it
 says why when it starts; a data folder path longer than about 100 characters is too long for one) or another command
 is running. `first-run` warns when the folder's path is too long for the socket (the limit is 103 bytes for the whole
 socket path on macOS, 107 on Linux); choose a shorter folder, such as `/var/lib/crewcraft`, before the server goes live.
+
+### Which version of the app people need
+
+A file `apps.toml` in the data folder tells the apps that sign in which version they should have. It has one section
+for each platform: `windows`, `macos`, `linux`, `android` and `ios`.
+
+```toml
+[windows]
+newest = "2026.12.26"                          # the version you give people now
+required = "2026.12.20"                        # optional: the oldest version that may still be used
+get = "https://chat.example.org/get-crewcraft" # optional: where people get it; https only
+```
+
+An app older than `newest` shows a line that a newer version is available, which the person can put off. An app older
+than `required` shows only that it must be updated, in place of the chat, as soon as its person is signed in and not in
+a call. Its Update button opens `get` in the browser. Set `required` to the same version as `newest` to have everyone on
+the newest version before they go on. Put a platform's new version where `get` leads before you raise `required`, or its
+people are told to update to something they cannot get yet.
+
+The file counts without a restart: an app asks when it connects and every ten minutes. A server does not start with a
+file that does not check out, and it says which line is wrong; a server that is already running goes on with what the
+file said before and writes the reason to its log. Without the file no app is told anything, and an app that cannot ask
+stays open. This keeps old versions out of use by their own screen. It does not make the server refuse an app that hides
+its version.
 
 ## 5. Watch its health
 
@@ -122,13 +321,14 @@ It prints one line of JSON and exits non-zero when anything failed, so a timer o
 raise the alarm:
 
 ```json
-{"checks":{"accounts":{"state":"ok"},"authorizer":{"state":"not configured"},"disk":{"state":"ok"},"identity_provider":{"state":"not configured"},"listener":{"state":"ok"},"rooms":{"state":"ok"}},"status":"ok"}
+{"checks":{"accounts":{"state":"ok"},"audit":{"state":"ok"},"authorizer":{"state":"not configured"},"disk":{"state":"ok"},"identity_provider":{"state":"not configured"},"listener":{"state":"ok"},"rooms":{"state":"ok"}},"status":"ok"}
 ```
 
 | Check | What it shows |
 |---|---|
 | `accounts`, `rooms` | The running server's two stores took their last change, and their files on disk are the ones it has open, at the length it wrote. |
 | `disk` | A record written to the data folder, synced and read back. It uses a file of its own (`health.probe`, removed again), never the stores. |
+| `audit` | The audit log (section 4) checked out when the server started, every action since then was recorded, and the file is as long as the server left it. A damaged log never stops an action, because revoking a device matters more than the line about it: the command says that it was not recorded, and this check fails until the log is dealt with and the server started again. |
 | `listener` | The address the server listens on, tried from this machine, answers with a certificate clients accept: signed by this server's root, for its name, not expired. DNS, port forwarding and firewalls need a check from outside. |
 | `identity_provider` | With `identity.toml`: the provider's discovery document and signing keys, fetched now rather than from a cache. |
 | `authorizer` | With an `[authorizer]`: it answers a question with a decision ([AUTHORIZER.md](AUTHORIZER.md)). |
@@ -139,6 +339,33 @@ the command can take about 20 seconds, so give a monitoring job a time limit of 
 socket, so it works only as the server's own account, and nobody on the network can ask. It does not cover the media
 server yet, and it is not available on Windows.
 Every few minutes is often enough: each run asks the provider and the authorizer.
+
+When a running server answered, the report also has `service_refusals`: how many requests of each service account
+(section 4) it refused since it started, by reason. A service is a program, and a program that is refused does not
+look at a screen, so this is where to see that one keeps asking for something it does not get:
+
+```json
+"service_refusals":{"billing":{"no_such_room":12,"conflict":1}},"service_refusals_not_shown":0
+```
+
+| Reason | What the service asked for |
+|---|---|
+| `no_such_room` | A post to, or a read of, a room it is not in or that does not exist. |
+| `conflict` | A post or a reply with a key it already used for another. |
+| `rate_limited` | More posts than a person could make in a short time. |
+| `bad_key`, `bad_text` | A post whose key or text the server does not take. |
+| `no_such_message` | A reply to a message that is deleted or that it may not read. |
+| `past_end` | A read after a position the room has not reached. |
+| `no_such_person` | A notice for someone who has no account they can use here. |
+| `bad_name`, `too_many_rooms` | A notice in a room with a name no room can have, or in a ninth room for one person. |
+| `not_allowed` | Something a service may not do at all, which is anything but posting and reading; a read or a reply in a room it may not read; or a notice in a room its person took the service out of. |
+| `no_storage` | A post the server could not write to disk. The `rooms` or `disk` check usually fails with it. |
+
+A reason shown as `code_` and a number is one this list does not name yet. The counts are informational: they fail
+no check and do not change the exit status, so watch the numbers themselves if you want an alarm. They are kept in
+memory only and start at zero when the server starts. The services with the most refusals are shown first; when
+there are too many to fit the answer, `service_refusals_not_shown` says how many were left out. A report with no
+`service_refusals` at all means no running server answered, not that nothing was refused.
 
 ## 6. Check that it is dark
 

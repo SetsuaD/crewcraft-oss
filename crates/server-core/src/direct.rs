@@ -37,6 +37,8 @@ pub(crate) struct Directs {
     by_room: HashMap<String, (String, String)>,
     /// When each person started their direct messages of the last day.
     made: HashMap<String, Vec<u64>>,
+    /// Every room ever kept as a pair's, also one a newer room has replaced since.
+    ever: std::collections::HashSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -66,6 +68,7 @@ impl Directs {
             self.by_room.remove(&before.room);
         }
         self.by_room.insert(room.to_owned(), pair);
+        self.ever.insert(room.to_owned());
     }
 }
 
@@ -78,9 +81,19 @@ fn current<'a>(server: &'a Server, pair: &(String, String)) -> Option<&'a PairRo
     exactly.then_some(kept)
 }
 
+/// For a room made as a direct message or as someone's notes: whether it still is one. `None` for any other room.
+pub(crate) fn made_direct(server: &Server, room: &str) -> Option<bool> {
+    server.directs.ever.contains(room).then(|| server.directs.by_room.get(room).is_some_and(|pair| current(server, pair).is_some()))
+}
+
 /// The direct message `a` and `b` have now.
 pub(crate) fn room_of(server: &Server, a: &str, b: &str) -> Option<String> {
     current(server, &pair(a, b)).map(|kept| kept.room.clone())
+}
+
+/// Whether `room` is a direct message now: someone's own notes, or two people's room with exactly the two in it.
+pub(crate) fn is_direct(server: &Server, room: &str) -> bool {
+    server.directs.by_room.get(room).is_some_and(|pair| current(server, pair).is_some())
 }
 
 /// Whether `room` is a direct message someone else opened for `user` and nothing is in it yet: `user` is not shown it.

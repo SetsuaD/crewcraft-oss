@@ -45,6 +45,9 @@ pub enum Command {
     /// Reply to the message at `parent` in `room`, in its thread (task T340b). `text` is trimmed and within
     /// `MAX_DRAFT_CHARS`.
     Reply { room: String, parent: u64, text: String },
+    /// Post `text` (may be empty with files) and `files` in `room`, quoting the message at `quoted` there (task T342b).
+    /// `text` is trimmed and within `MAX_DRAFT_CHARS`.
+    Quote { room: String, quoted: u64, text: String, files: Vec<[u8; 16]> },
     /// List the files in the person's rooms (task T331b).
     ListFiles,
     /// Fetch an image file's bytes to show it under its message (task T333); at most `MAX_PREVIEW_BYTES`.
@@ -81,6 +84,19 @@ pub enum Command {
     CreateRoom { name: String, people: Vec<String> },
     /// Open the direct message with `person`, or, when it is empty, the person's own notes (task T318).
     OpenDirect { person: String },
+    /// Say who is in `room`, and again whenever that changes, until another room or `None` is named: the Members pane
+    /// shows that room, or is closed (task T319b).
+    ShowMembers { room: Option<String> },
+    /// Make one `change` to `person` in `room`, who had the role `seen` when the person chose it (task T319b). One's
+    /// own address with `Remove` leaves the room.
+    ChangeMember {
+        room: String,
+        person: String,
+        change: crewcraft_client_core::client::MemberChange,
+        seen: crewcraft_client_core::client::MemberRole,
+    },
+    /// Give `room` the name or the topic `text`; an empty topic removes it (task T319c).
+    DescribeRoom { room: String, what: crewcraft_client_core::client::Detail, text: String },
     /// Show the calendar's work week `weeks` after this one (negative: before it), and keep it current after each
     /// change (task T370b).
     ListMeetings { weeks: i64 },

@@ -10,12 +10,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
-use crate::durable::{DurableError, DurableServer, index_event};
+use crate::durable::{CurrentMessage, DurableError, DurableServer, index_event};
+use crate::import_details::{BundleReaction, Quoted, apply, check, texts};
 use crate::import_media::{ImportedFile, merge_files};
 use crate::op::Op;
 use crate::room::Role;
-use crate::room_service::MAX_TEXT_CHARS;
-use crate::server::Server;
+use crate::room_service::{MAX_TEXT_CHARS, ServiceError};
+use crate::server::{Server, ServerError};
 
 /// The owner of every archive room. Not an email address, so no account can ever be it.
 pub const ARCHIVE_OWNER: &str = "archive";
@@ -54,7 +55,7 @@ pub struct BundleRoom {
     pub members: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BundleMessage {
     /// A room's `key`.
     pub room: String,
@@ -68,7 +69,14 @@ pub struct BundleMessage {
     pub text: String,
     /// A message `key` in the same room this one replies to.
     pub reply_to: Option<String>,
+    /// When it was last edited: it is shown as edited.
     pub edited_ms: Option<u64>,
+    /// The texts it had before its edits, oldest first, when the source kept them (T350g).
+    pub earlier: Vec<String>,
+    /// The key of the earlier message in the same room it quotes (T350g).
+    pub quotes: Option<String>,
+    /// Everyone who reacted to it, or `None` when the source does not say (T350g).
+    pub reactions: Option<Vec<BundleReaction>>,
     /// The source deleted it: it is kept as redacted, and never comes back.
     pub deleted: bool,
     /// Its files: captured ones are stored and attached, the rest kept by name and size (T350e).
@@ -98,6 +106,9 @@ impl Bundle {
         }
         for message in &mut self.messages {
             message.author = map_email(&message.author, map);
+            for reaction in message.reactions.iter_mut().flatten() {
+                reaction.author = map_email(&reaction.author, map);
+            }
         }
     }
 }
@@ -149,6 +160,11 @@ pub struct Report {
     /// Message keys whose `reply_to` could not be a thread (a missing parent, a reply, or a deleted message): imported
     /// as top-level messages.
     pub made_top_level: Vec<String>,
+    pub reactions_added: usize,
+    /// Reactions the source no longer has.
+    pub reactions_taken_back: usize,
+    /// Message keys whose `quotes` is not an earlier message of the room: imported without the quote.
+    pub quotes_left_out: Vec<String>,
     pub refusals: Vec<Refusal>,
 }
 
@@ -205,9 +221,26 @@ pub(crate) enum Replayed {
     NotImport(Op),
 }
 
+/// Every live message, by room and cursor, however old.
+pub(crate) type CurrentMessages = HashMap<String, BTreeMap<u64, CurrentMessage>>;
+
+/// Who wrote the live message at `cursor` in `slug`. A room's log keeps only its newest events, so an import that comes
+/// back for an old message finds it here (task T350f).
+fn author_of(messages: &CurrentMessages, slug: &str, cursor: u64) -> Result<String, ServerError> {
+    let message = messages.get(slug).and_then(|room| room.get(&cursor));
+    message.map(|message| message.author.clone()).ok_or(ServerError::Service(ServiceError::NoSuchMessage))
+}
+
 /// Apply an import record at start-up, as `DurableServer::import` did when it wrote it. `Err` means the journal does
 /// not match what it rebuilds (corrupt).
-pub(crate) fn replay(server: &mut Server, imports: &mut Imports, parents: &mut HashMap<(String, u64), u64>, op: Op) -> Result<Replayed, ()> {
+pub(crate) fn replay(
+    server: &mut Server,
+    imports: &mut Imports,
+    parents: &mut HashMap<(String, u64), u64>,
+    quotes: &mut crate::quote::Quotes,
+    messages: &CurrentMessages,
+    op: Op,
+) -> Result<Replayed, ()> {
     match op {
         Op::ImportRoom { key, name } => {
             let slug = server.create_archive_room(&name).map_err(|_| ())?;
@@ -230,16 +263,23 @@ pub(crate) fn replay(server: &mut Server, imports: &mut Imports, parents: &mut H
         }
         Op::ImportEdit { slug, key, text, .. } => {
             let imported = imports.messages.get_mut(&key).filter(|m| m.slug == slug).ok_or(())?;
-            let cursor = server.import_edit(&slug, imported.cursor, &text).map_err(|_| ())?;
+            let author = author_of(messages, &slug, imported.cursor).map_err(|_| ())?;
+            let cursor = server.import_edit(&slug, imported.cursor, &author, &text).map_err(|_| ())?;
             imported.text = text;
             Ok(Replayed::Done { slug, cursor })
         }
         Op::ImportDelete { slug, key } => {
             let imported = imports.messages.get_mut(&key).filter(|m| m.slug == slug).ok_or(())?;
+            author_of(messages, &slug, imported.cursor).map_err(|_| ())?;
             let cursor = server.import_delete(&slug, imported.cursor).map_err(|_| ())?;
             imported.deleted = true;
             imported.text.clear();
             Ok(Replayed::Done { slug, cursor })
+        }
+        Op::ImportDetails { slug, key, quoted, reactions } => {
+            let imported = imports.messages.get(&key).filter(|m| m.slug == slug && !m.deleted && quoted < m.cursor).ok_or(())?;
+            apply(server, quotes, &slug, imported.cursor, quoted, &reactions.into_iter().collect()).map_err(|_| ())?;
+            Ok(Replayed::Done { slug, cursor: 0 })
         }
         other => Ok(Replayed::NotImport(other)),
     }
@@ -390,6 +430,18 @@ impl DurableServer {
                 refuse(&mut report, "the text is empty or longer than 4000 characters");
                 continue;
             }
+            if let Some(reason) = check(message) {
+                refuse(&mut report, reason);
+                continue;
+            }
+            let quoted = message.quotes.as_ref().map_or(Quoted::None, |key| {
+                let quoted = format!("{source}:{}:{key}", message.room);
+                match self.imports.messages.get(&quoted) {
+                    Some(m) if quoted != external => Quoted::Cursor(m.cursor),
+                    None if planned.contains_key(&quoted) => Quoted::Planned,
+                    _ => Quoted::Missing,
+                }
+            });
 
             // Already imported: bring it up to date, never back.
             if let Some(existing) = self.imports.messages.get(&external).cloned() {
@@ -408,6 +460,11 @@ impl DurableServer {
                         dry_run,
                         &mut report,
                     )?;
+                    let quoted = match quoted {
+                        Quoted::Cursor(quoted) if quoted > existing.cursor || !existing.top_level => Quoted::Missing,
+                        other => other,
+                    };
+                    changed |= self.import_details(Some((&existing.slug, &external, existing.cursor)), message, quoted, dry_run, &mut report)?;
                 }
                 if changed {
                     report.messages_updated += 1;
@@ -434,17 +491,20 @@ impl DurableServer {
             };
             report.messages_added += 1;
             let top_level = matches!(parent, Parent::None);
+            let quoted = if top_level || quoted == Quoted::None { quoted } else { Quoted::Missing };
             match slug {
                 Some(slug) if !dry_run => {
                     let parent = match parent {
                         Parent::Cursor(cursor) => cursor,
                         Parent::None | Parent::Planned => 0,
                     };
-                    self.add_imported(slug, &external, message, text, parent)?;
+                    let cursor = self.add_imported(slug, &external, message, text, parent)?;
                     self.import_files(Recorded { slug, external: &external, files: &[] }, message, index, false, &mut report)?;
+                    self.import_details(Some((slug, &external, cursor)), message, quoted, false, &mut report)?;
                 }
                 _ => {
                     self.import_files(Recorded { slug: "", external: &external, files: &[] }, message, index, true, &mut report)?;
+                    self.import_details(None, message, quoted, true, &mut report)?;
                     planned.insert(external, top_level && !message.deleted);
                 }
             }
@@ -452,15 +512,16 @@ impl DurableServer {
         Ok(report)
     }
 
-    fn add_imported(&mut self, slug: &str, external: &str, message: &BundleMessage, text: &str, parent: u64) -> Result<(), DurableError> {
-        let text = if message.deleted { "" } else { text };
-        let cursor = self.server.import_post(slug, &message.author, text, message.deleted).map_err(DurableError::Server)?;
+    fn add_imported(&mut self, slug: &str, external: &str, message: &BundleMessage, text: &str, parent: u64) -> Result<u64, DurableError> {
+        let mut texts = texts(message, text).into_iter();
+        let text = texts.next().unwrap_or_default();
+        let cursor = self.server.import_post(slug, &message.author, &text, message.deleted).map_err(DurableError::Server)?;
         self.record(&Op::ImportMessage {
             slug: slug.to_owned(),
             key: external.to_owned(),
             author: message.author.clone(),
             sent_ms: message.sent_ms,
-            text: text.to_owned(),
+            text: text.clone(),
             deleted: message.deleted,
             parent,
         })?;
@@ -472,13 +533,16 @@ impl DurableServer {
             slug: slug.to_owned(),
             cursor,
             sent_ms: message.sent_ms,
-            text: text.to_owned(),
+            text,
             deleted: message.deleted,
             top_level: parent == 0,
             files: Vec::new(),
         };
-        self.imports.insert_message(external.to_owned(), imported);
-        Ok(())
+        self.imports.insert_message(external.to_owned(), imported.clone());
+        for edit in texts {
+            self.update_imported(external, &imported, message, &edit)?;
+        }
+        Ok(cursor)
     }
 
     /// Bring an imported message's files up to date with the bundle (T350e): store what is newly captured, keep what an
@@ -556,12 +620,13 @@ impl DurableServer {
 
     fn update_imported(&mut self, external: &str, existing: &Imported, message: &BundleMessage, text: &str) -> Result<(), DurableError> {
         let (slug, deleted) = (existing.slug.clone(), message.deleted);
+        let author = author_of(&self.previews, &slug, existing.cursor).map_err(DurableError::Server)?;
         let cursor = if deleted {
             let cursor = self.server.import_delete(&slug, existing.cursor).map_err(DurableError::Server)?;
             self.record(&Op::ImportDelete { slug: slug.clone(), key: external.to_owned() })?;
             cursor
         } else {
-            let cursor = self.server.import_edit(&slug, existing.cursor, text).map_err(DurableError::Server)?;
+            let cursor = self.server.import_edit(&slug, existing.cursor, &author, text).map_err(DurableError::Server)?;
             self.record(&Op::ImportEdit {
                 slug: slug.clone(),
                 key: external.to_owned(),

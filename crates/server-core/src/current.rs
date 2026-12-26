@@ -27,19 +27,40 @@ pub enum CurrentError {
 }
 
 impl DurableServer {
-    /// Capture up to fifty newest live messages. The bytes contain only framed follow pages, not the Ok reply.
+    /// Capture up to fifty newest live messages, for a client without quotes. The bytes contain only framed follow
+    /// pages, not the Ok reply.
     pub fn current(&self, slug: &str, user: &str, id: u32) -> Result<(u64, Vec<u8>), CurrentError> {
+        self.current_for(slug, user, id, false)
+    }
+
+    /// `current`, with the messages' quotes for a client that agreed to them (`quotes`, T342a).
+    pub(crate) fn current_for(&self, slug: &str, user: &str, id: u32, quotes: bool) -> Result<(u64, Vec<u8>), CurrentError> {
         let room = self.readable(slug, user)?;
         let messages = self.previews.get(slug);
         let older = messages.is_some_and(|messages| messages.len() > MAX_CURRENT_MESSAGES);
         let mut selected: Vec<_> = messages.into_iter().flat_map(|messages| messages.iter().rev()).take(MAX_CURRENT_MESSAGES).collect();
         selected.reverse();
-        Ok((room.head(), self.capture(slug, room, id, older, selected)?))
+        Ok((room.head(), self.capture(slug, room, id, older, selected, quotes)?))
     }
 
     /// Capture up to fifty live messages whose cursors lie strictly between `after` and `before` (T353). Returns
     /// whether that range also holds newer messages than the captured ones, and the framed follow pages.
     pub fn window(&self, slug: &str, user: &str, id: u32, after: u64, before: u64, from: WindowFrom) -> Result<(bool, Vec<u8>), CurrentError> {
+        self.window_for(slug, user, id, (after, before), from, false)
+    }
+
+    /// `window` of the messages between the two cursors of `range`, with their quotes for a client that agreed to them
+    /// (`quotes`, T342a).
+    pub(crate) fn window_for(
+        &self,
+        slug: &str,
+        user: &str,
+        id: u32,
+        range: (u64, u64),
+        from: WindowFrom,
+        quotes: bool,
+    ) -> Result<(bool, Vec<u8>), CurrentError> {
+        let (after, before) = range;
         let room = self.readable(slug, user)?;
         let empty = BTreeMap::new();
         let messages = self.previews.get(slug).unwrap_or(&empty);
@@ -60,7 +81,7 @@ impl DurableServer {
         };
         let older = selected.first().is_some_and(|(first, _)| between(messages, after, **first).next().is_some());
         let newer = selected.last().is_some_and(|(last, _)| between(messages, **last, before).next().is_some());
-        Ok((newer, self.capture(slug, room, id, older, selected)?))
+        Ok((newer, self.capture(slug, room, id, older, selected, quotes)?))
     }
 
     /// The room, for a member. Everyone else is told what they are told of a room that does not exist.
@@ -73,7 +94,15 @@ impl DurableServer {
         Ok(room)
     }
 
-    fn capture(&self, slug: &str, room: &RoomService, id: u32, older: bool, selected: Vec<(&u64, &CurrentMessage)>) -> Result<Vec<u8>, CurrentError> {
+    fn capture(
+        &self,
+        slug: &str,
+        room: &RoomService,
+        id: u32,
+        older: bool,
+        selected: Vec<(&u64, &CurrentMessage)>,
+        quotes: bool,
+    ) -> Result<Vec<u8>, CurrentError> {
         let mut capture = Capture::new(slug, room.head(), older, room.is_read_only(), id);
         for (&cursor, message) in selected {
             // Field bounds are checked before cloning a body or an actor from the persistent projection.
@@ -100,6 +129,9 @@ impl DurableServer {
                     return Err(CurrentError::TooLarge);
                 }
                 capture.push(CurrentRecord::Reaction { cursor, reaction, author: author.to_owned() })?;
+            }
+            if let Some(quote) = self.quote_of(slug, cursor).filter(|_| quotes) {
+                capture.push(CurrentRecord::Quote { cursor, quote })?;
             }
         }
         capture.finish()

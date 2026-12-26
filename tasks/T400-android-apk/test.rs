@@ -72,7 +72,7 @@ fn command_line_defaults_to_phones_and_keeps_the_keystore_pair_together() {
 }
 
 #[test]
-fn manifest_is_one_native_activity_with_internet_only_and_no_code() {
+fn manifest_is_one_native_activity_with_internet_only() {
     let text = android::manifest(&version("0.1.0-beta.1")).unwrap();
     for expected in [
         r#"package="io.github.setsuad.crewcraft""#,
@@ -80,11 +80,12 @@ fn manifest_is_one_native_activity_with_internet_only_and_no_code() {
         r#"android:versionName="0.1.0-beta.1""#,
         r#"android:minSdkVersion="29""#,
         r#"<uses-permission android:name="android.permission.INTERNET" />"#,
-        r#"android:hasCode="false""#,
+        r#"android:hasCode="true""#,
         r#"android:allowBackup="false""#,
         r#"android:label="CrewCraft""#,
         r#"android:icon="@mipmap/crewcraft""#,
-        r#"android:name="android.app.NativeActivity""#,
+        // The app's own class, on top of NativeActivity (T431).
+        r#"android:name="io.github.setsuad.crewcraft.MainActivity""#,
         r#"<meta-data android:name="android.app.lib_name" android:value="crewcraft_android" />"#,
         r#"android:windowSoftInputMode="adjustResize""#,
         r#"<action android:name="android.intent.action.MAIN" />"#,
@@ -199,6 +200,7 @@ fn apk_layout_stores_the_library_page_aligned_and_the_resources_word_aligned() {
             "res/mipmap-mdpi/crewcraft.png",
             "assets/licenses/LICENSE-MIT",
             "assets/licenses/OFL.txt",
+            "classes.dex",
             "lib/x86_64/libcrewcraft_android.so",
         ]
     );
@@ -230,7 +232,7 @@ fn apk_layout_stores_the_library_page_aligned_and_the_resources_word_aligned() {
     assert!(apk::zip(&[ApkEntry::new("../escape", b"x".to_vec(), Storage::Deflated)], MTIME).is_err());
     let twice = [ApkEntry::new("a", b"x".to_vec(), Storage::Deflated), ApkEntry::new("a", b"y".to_vec(), Storage::Deflated)];
     assert!(apk::zip(&twice, MTIME).is_err());
-    // aapt2 output without the manifest is refused, and so is a dex file (the app has no Java code).
+    // aapt2 output without the manifest is refused, and so is a dex file (the app's one class does not come from there).
     assert!(android::apk_entries(&[("resources.arsc".to_owned(), vec![0])], &[], Abi::X86_64, b"so").is_err());
     let with_dex = [("AndroidManifest.xml".to_owned(), vec![0]), ("resources.arsc".to_owned(), vec![0]), ("classes.dex".to_owned(), vec![0])];
     assert!(android::apk_entries(&with_dex, &[], Abi::X86_64, b"so").is_err());

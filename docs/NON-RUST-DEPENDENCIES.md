@@ -27,9 +27,9 @@ Programs that a build runs, rather than crates it compiles. Each is listed with 
 
 | `lipo`, `codesign` and `hdiutil` (Apple platform tools: `lipo` from Xcode's command-line tools, `hdiutil` part of macOS), with Xcode's linker | `cargo xtask dist --target macos-universal`, on a Mac only | `lipo -create` joins the x86_64 and arm64 builds into universal binaries; `codesign --sign -` seals the app bundle ad hoc (no identity); `hdiutil create -format UDZO` makes the compressed disk image. Rust's Apple targets link through Apple's linker and SDK, which are licensed for Apple hardware, so the macOS build runs on a Mac. The `Info.plist`, the `.icns` icon and the bundle layout are written by xtask in Rust | A universal Mach-O can be written in Rust (it is a header and the two builds), but a UDZO disk image has no maintained Rust writer, and the Apple linker is needed anyway | Listed as platform tools of the Mac build (2026-11-19) |
 
-| The Android NDK (r27: its `clang` driver with `lld`, and `llvm-ar`) | `cargo xtask apk` ([RELEASE.md](RELEASE.md)) | Rust's Android targets link through the NDK's clang, which supplies Android's C library, start files and system libraries to link against; `cc` uses the same clang to compile ring's C and assembly for Android. The app links only Android's own system libraries (xtask checks this), so nothing from the NDK ships | None: the NDK is Android's only supported way to link native code for it | Listed as a platform tool of the Android build (2026-11-19) |
+| The Android NDK (r27: its `clang` driver with `lld`, `llvm-ar`, and `llvm-strip` for the bundle) | `cargo xtask apk` and `cargo xtask aab` ([RELEASE.md](RELEASE.md)) | Rust's Android targets link through the NDK's clang, which supplies Android's C library, start files and system libraries to link against; `cc` uses the same clang to compile ring's C and assembly for Android. The app links only Android's own system libraries (xtask checks this), so nothing from the NDK ships | None: the NDK is Android's only supported way to link native code for it | Listed as a platform tool of the Android build (2026-11-19) |
 
-| `aapt2` (Android SDK build-tools) and the platform's `android.jar` (`platforms;android-34`) | `cargo xtask apk` | `aapt2 link` turns `AndroidManifest.xml` and the launcher icons into Android's binary XML and resource table (`resources.arsc`), resolving attribute and theme names against the platform's `android.jar`. The manifest text, the icon PNGs, the APK zip and its v2 signature are written by xtask in Rust | A binary XML and resource table writer in Rust is possible (the formats are documented by AOSP's source) but no maintained crate on the license allowlist does it; the Rust crates that try are young and not reviewed | Listed as a platform tool of the Android build (2026-11-19) |
+| `aapt2` (Android SDK build-tools) and the platform's `android.jar` (`platforms;android-36`) | `cargo xtask apk` and `cargo xtask aab` | `aapt2 link` turns `AndroidManifest.xml` and the launcher icons into Android's binary XML and resource table (`resources.arsc`), resolving attribute and theme names against the platform's `android.jar`. The manifest text, the icon PNGs, the APK zip and its v2 signature are written by xtask in Rust | A binary XML and resource table writer in Rust is possible (the formats are documented by AOSP's source) but no maintained crate on the license allowlist does it; the Rust crates that try are young and not reviewed | Listed as a platform tool of the Android build (2026-11-19) |
 
 | `apksigner` (Android SDK build-tools, a Java program; needs a Java runtime) | `cargo xtask apk --keystore`, only | Signs the APK with a release key held in a Java keystore (PKCS#12 or JKS), which is how release and Play upload keys are usually kept. Without `--keystore` xtask signs in Rust (v2 scheme, ECDSA P-256, `ring`) and needs neither apksigner nor Java. `apksigner verify` is also the independent check of an APK ([RELEASE.md](RELEASE.md)) | Reading a PKCS#12 keystore in Rust (`p12` crates) and signing in Rust, which xtask already does for the test key; decided with the release identity (T406) | Listed as a platform tool of the Android build (2026-11-19) |
 
@@ -91,15 +91,20 @@ Each is decided when its milestone starts, and recorded here if it adds a row.
   `android_log-sys` (logging), which declare the system's own functions and compile no C. Their FFI is in those
   crates. The app has three unsafe items: the `android_main` entry symbol, and turning the JVM and activity pointers
   android-activity hands out into `jni` handles (T403, T405), through which it calls the Android Keystore's Java API
-  and reads the link it was opened with, with no Java source of its own (docs/MOBILE.md).
+  and reads the link it was opened with, with no Java source of its own (docs/MOBILE.md). The one class Android has to
+  find in the app, which remembers what a picker answered (T431), is written as bytecode by `xtask/src/dex.rs`, in Rust.
 - **Android push (M6).** The Google push library is Java; a held connection or a UnifiedPush distributor avoids it.
 - **Platform APIs.** Operating-system services (key stores, camera, notifications, call screens) are reached from Rust
   through bindings. Bindings that only declare the system's own functions, such as `libc` or `windows-sys`, compile no
-  C and need no row. The key stores that seal the desktop's device record (T313) are reached this way: Credential
+  C and need no row. Desktop notifications (T348, `crates/notify`) are reached this way: the Linux notification
+  service over D-Bus in Rust (`zbus`), and Windows toasts through Microsoft's `windows` and `windows-registry` crates. The key stores that seal the desktop's device record (T313) are reached this way: Credential
   Manager through `windows-sys`, the macOS Keychain through `security-framework-sys`, and the Linux Secret Service
   over D-Bus in Rust (`zbus`, with RustCrypto for the session encryption), not through `libdbus`, whose crates
   would need `pkg-config` and the C library. On iOS the window's safe area and the keyboard's frame come from UIKit
   through `objc2-ui-kit` and `objc2-foundation` (T421), which winit and egui-winit already use there; they declare
   Apple's own Objective-C classes and compile no C. The `crewcraft://` links an iPhone opens the app with (T423) reach
-  Rust through a small app delegate declared in Rust with `objc2` (`crates/ios-links`, its one unsafe module): no
-  Objective-C or Swift source, and nothing compiled from C.
+  Rust through a small scene delegate declared in Rust with `objc2` (`crates/ios-links`, its one unsafe module): no
+  Objective-C or Swift source, and nothing compiled from C. The same crate shows an organization's sign-in page over
+  the app with Apple's `SFSafariViewController` (T414b): it links the system's SafariServices framework, declares the
+  one class it uses, and ships nothing more. Its pickers for photos and files (T429) do the same with PhotosUI and
+  UniformTypeIdentifiers.

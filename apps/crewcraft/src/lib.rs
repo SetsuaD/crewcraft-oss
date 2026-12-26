@@ -18,10 +18,17 @@ pub mod key_vault;
 pub mod lab_client;
 pub mod lab_device;
 pub mod loopback;
+mod notices;
+pub mod phone_files;
+pub mod renewal;
 #[cfg(feature = "selftest")]
 pub mod selftest;
 pub mod server_endpoint;
+pub mod service_cli;
+pub mod service_link;
+pub mod service_read_json;
 pub mod signed_in;
 pub mod ticket_file;
 pub mod tray;
+pub mod unsent_file;
 pub mod worker;

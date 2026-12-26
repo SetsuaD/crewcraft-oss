@@ -12,10 +12,12 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crewcraft_client_core::camera_notes::WithoutNotes;
 use crewcraft_client_core::notify::Settings;
 use crewcraft_client_core::room_view::{GuestLobbyState, Shown, Unloaded};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
 use crewcraft_proto::handshake::Hello;
+use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::MAX_NAME;
 use crewcraft_proto::new_room::{FoundPeople, MAX_ROOM_NAME, MAX_ROOM_PEOPLE};
 use crewcraft_proto::push::AttachedFile;
@@ -167,7 +169,13 @@ pub(crate) fn sign_in(stream: Transport, credentials: &SignIn<'_>, client: &str)
             | crewcraft_proto::request::FEATURE_GUEST_MEETINGS
             | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
             | crewcraft_proto::request::FEATURE_CREATE_ROOMS
-            | crewcraft_proto::request::FEATURE_DIRECT,
+            | crewcraft_proto::request::FEATURE_DIRECT
+            | crewcraft_proto::request::FEATURE_MEMBERS
+            | crewcraft_proto::request::FEATURE_ROOM_DETAILS
+            | crewcraft_proto::request::FEATURE_ROOM_STAMPS
+            | crewcraft_proto::request::FEATURE_RENEWAL
+            | crewcraft_proto::request::FEATURE_QUOTES
+            | crewcraft_proto::request::FEATURE_APP_UPDATE,
         client: client.into(),
     };
     let settings = Settings::new(credentials.email);
@@ -201,7 +209,13 @@ pub(crate) fn resume(stream: Transport, ticket: &ResumeTicket, client: &str) -> 
             | crewcraft_proto::request::FEATURE_GUEST_MEETINGS
             | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
             | crewcraft_proto::request::FEATURE_CREATE_ROOMS
-            | crewcraft_proto::request::FEATURE_DIRECT,
+            | crewcraft_proto::request::FEATURE_DIRECT
+            | crewcraft_proto::request::FEATURE_MEMBERS
+            | crewcraft_proto::request::FEATURE_ROOM_DETAILS
+            | crewcraft_proto::request::FEATURE_ROOM_STAMPS
+            | crewcraft_proto::request::FEATURE_RENEWAL
+            | crewcraft_proto::request::FEATURE_QUOTES
+            | crewcraft_proto::request::FEATURE_APP_UPDATE,
         client: client.into(),
     };
     let settings = Settings::new(ticket.email());
@@ -250,7 +264,13 @@ pub(crate) fn finish_external(
             | crewcraft_proto::request::FEATURE_GUEST_MEETINGS
             | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
             | crewcraft_proto::request::FEATURE_CREATE_ROOMS
-            | crewcraft_proto::request::FEATURE_DIRECT,
+            | crewcraft_proto::request::FEATURE_DIRECT
+            | crewcraft_proto::request::FEATURE_MEMBERS
+            | crewcraft_proto::request::FEATURE_ROOM_DETAILS
+            | crewcraft_proto::request::FEATURE_ROOM_STAMPS
+            | crewcraft_proto::request::FEATURE_RENEWAL
+            | crewcraft_proto::request::FEATURE_QUOTES
+            | crewcraft_proto::request::FEATURE_APP_UPDATE,
         client: client.into(),
     };
     let settings = Settings::new(email);
@@ -300,16 +320,17 @@ impl SignedInSession {
     }
 
     /// Upload the file at `path` to `room` under its own name (task T330e): hash it, then send it in `MAX_CHUNK`
-    /// chunks, calling `progress(sent, size)` after each. Returns the uploaded file.
+    /// chunks, calling `progress(sent, size)` after each. A photo or video goes without what the camera wrote about it
+    /// (task T432). Returns the uploaded file.
     pub fn upload(&mut self, room: &str, path: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<Uploaded, FileOpError> {
         if !valid_room(room) {
             return Err(FileOpError::Lab(LabError::Usage));
         }
         let name = path.file_name().and_then(|name| name.to_str()).map(str::to_owned).ok_or(FileOpError::Local(io::ErrorKind::InvalidInput))?;
         let local = |error: io::Error| FileOpError::Local(error.kind());
-        let size = std::fs::metadata(path).map_err(local)?.len();
+        let mut file = File::open(path).and_then(WithoutNotes::new).map_err(local)?;
+        let size = file.size();
         let mut hasher = Sha256::new();
-        let mut file = File::open(path).map_err(local)?;
         let mut buffer = vec![0u8; MAX_CHUNK];
         loop {
             let n = file.read(&mut buffer).map_err(local)?;
@@ -321,7 +342,7 @@ impl SignedInSession {
         let sha256: [u8; 32] = hasher.finalize().into();
         let lab = |error: ChatError| FileOpError::Lab(LabError::Chat(error));
         let upload = self.chat.upload_begin(room, &name, size, sha256, 0, Instant::now() + OPERATION_TIMEOUT).map_err(lab)?;
-        let mut file = File::open(path).map_err(local)?;
+        file.rewind();
         let mut offset = 0u64;
         loop {
             let n = file.read(&mut buffer).map_err(local)?;
@@ -399,6 +420,19 @@ impl SignedInSession {
         self.chat.reply(room, parent, text, 0, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
+    /// Whether the server takes quote replies (task T342b).
+    pub fn quotes_offered(&self) -> bool {
+        self.chat.quotes()
+    }
+
+    /// Post `text` with `files` in `room`, quoting the message at `quoted` there (task T342b).
+    pub fn quote(&mut self, room: &str, quoted: u64, text: &str, files: Vec<[u8; 16]>) -> Result<u64, LabError> {
+        if !valid_room(room) || quoted == 0 {
+            return Err(LabError::Usage);
+        }
+        self.chat.quote(room, quoted, text, files, 0, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
     /// Add (`on`) or take back `reaction` on the message at `target` in `room` (task T341b).
     pub fn react(&mut self, room: &str, target: u64, reaction: u8, on: bool) -> Result<u64, LabError> {
         if !valid_room(room) || target == 0 || crewcraft_proto::push::reaction_name(reaction).is_none() {
@@ -459,6 +493,41 @@ impl SignedInSession {
         if view.awaiting_read_state() { None } else { view.read_state().cloned() }
     }
 
+    /// Whether a room needs to be read again only when the server says it changed (T354): the server can say which
+    /// rooms changed, and a read of a room is whole when it returns. Without the second, the next read of the same
+    /// room is what picks up the end of the last one, so every room is read in every poll.
+    pub fn room_stamps_offered(&self) -> bool {
+        self.chat.room_stamps() && self.chat.syncs_whole()
+    }
+
+    /// Whether the server renews device certificates (T242).
+    pub fn renewal_offered(&self) -> bool {
+        self.chat.renewal()
+    }
+
+    /// A new certificate for this device's key from the request `csr`, and its end in Unix seconds (T242); `None`
+    /// when the server renews none.
+    pub fn renew_certificate(&mut self, csr: &[u8]) -> Result<Option<(crewcraft_proto::renewal::Renewed, u64)>, LabError> {
+        if !self.chat.renewal() {
+            return Ok(None);
+        }
+        self.chat.renew_certificate(csr, 0, Instant::now() + OPERATION_TIMEOUT).map(Some).map_err(LabError::Chat)
+    }
+
+    /// Whether the server can say which version of the app people should have (T413a).
+    pub fn app_update_offered(&self) -> bool {
+        self.chat.app_updates()
+    }
+
+    /// The newer version of the app the server has for one of `version` on `platform` (T413a); `None` when there is none
+    /// or the server does not know.
+    pub fn app_update(&mut self, platform: &str, version: &str) -> Result<Option<crewcraft_proto::app_update::Offer>, LabError> {
+        match self.chat.app_update(platform, version, 0, Instant::now() + OPERATION_TIMEOUT) {
+            Err(ChatError::Unsupported) => Ok(None),
+            answer => answer.map_err(LabError::Chat),
+        }
+    }
+
     /// Whether the server keeps personal room settings (T346).
     pub fn room_settings_offered(&self) -> bool {
         self.chat.room_settings()
@@ -473,6 +542,15 @@ impl SignedInSession {
     }
 
     /// The person's own settings for every room they are in (T346); `None` when the server does not keep them.
+    /// Every room the person is in, with its head and their change stamp for it (T354): which rooms a sync would
+    /// bring something new for. `None` when the stamps cannot be relied on (`room_stamps_offered`).
+    pub fn room_stamps(&mut self) -> Result<Option<Vec<crewcraft_proto::room_stamps::RoomStamp>>, LabError> {
+        if !self.room_stamps_offered() {
+            return Ok(None);
+        }
+        self.chat.list_room_stamps(0, Instant::now() + OPERATION_TIMEOUT).map(Some).map_err(LabError::Chat)
+    }
+
     pub fn list_room_settings(&mut self) -> Result<Option<Vec<crewcraft_proto::room_settings::ListedRoomSettings>>, LabError> {
         if !self.chat.room_settings() {
             return Ok(None);
@@ -593,12 +671,14 @@ impl SignedInSession {
     }
 
     /// The room's open call and its call history lines by cursor, as the server pushed them (task T360a2).
-    /// Meeting lines (task T370b2) are among the history lines, in cursor order.
+    /// Meeting lines (task T370b2) and the lines for changes to who is in the room (task T319a) are among the history
+    /// lines, in cursor order.
     pub fn calls(&mut self, room: &str) -> (Option<crewcraft_client_core::room_view::OpenCall>, Vec<(u64, String)>) {
         let meetings = self.chat.meeting_lines(room);
         let Some(view) = self.chat.view(room) else { return (None, Vec::new()) };
         let mut lines: Vec<(u64, String)> = view.call_lines().iter().map(|(cursor, line)| (*cursor, line.text.clone())).collect();
         lines.extend(meetings);
+        lines.extend(view.room_lines().iter().map(|(cursor, text)| (*cursor, text.clone())));
         lines.sort_by_key(|(cursor, _)| *cursor);
         (view.call().cloned(), lines)
     }
@@ -730,6 +810,53 @@ impl SignedInSession {
         self.chat.open_direct(person, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
+    /// Whether the server lists and changes who is in a room (task T319a).
+    pub fn manages_members(&self) -> bool {
+        self.chat.manages_members()
+    }
+
+    /// The people in `room` and their roles (task T319a).
+    pub fn list_members(&mut self, room: &str) -> Result<Members, LabError> {
+        if !valid_room(room) {
+            return Err(LabError::Usage);
+        }
+        self.chat.list_members(room, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Make one `change` to `person` in `room`, who had the role `seen` when last listed (task T319a): add them, remove
+    /// them (one's own address: leave), or give them another role. Returns the cursor of the line the change wrote.
+    pub fn change_member(&mut self, room: &str, person: &str, change: MemberChange, seen: MemberRole) -> Result<u64, LabError> {
+        if !valid_room(room) || person.is_empty() || person.len() > crewcraft_proto::request::MAX_AUTHOR {
+            return Err(LabError::Usage);
+        }
+        self.chat.change_member(room, person, change, seen, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Stop following `room`, which the person is no longer in, and drop what was kept of it (task T319a).
+    pub fn forget_room(&mut self, room: &str) {
+        self.chat.forget_room(room);
+    }
+
+    /// Whether the server names rooms and takes a new name or topic for one (task T319c).
+    pub fn describes_rooms(&self) -> bool {
+        self.chat.describes_rooms()
+    }
+
+    /// The name and the topic (empty: none) of each room of the last room list (task T319c).
+    pub fn room_details(&self) -> &std::collections::BTreeMap<String, (String, String)> {
+        self.chat.room_details()
+    }
+
+    /// Give `room` the name or the topic `text`; an empty topic removes it (task T319c). Returns the cursor of the line
+    /// the change wrote.
+    pub fn describe_room(&mut self, room: &str, what: crewcraft_proto::room_details::Detail, text: &str) -> Result<u64, LabError> {
+        let (least, most) = what.bounds();
+        if !valid_room(room) || !(least..=most).contains(&text.len()) {
+            return Err(LabError::Usage);
+        }
+        self.chat.describe_room(room, what, text, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
     /// The lines in `room` that link back to the archives it continues, by cursor: `(cursor, archive, text)`, as the
     /// server pushed them (task T352).
     pub fn continued_lines(&mut self, room: &str) -> Vec<(u64, String, String)> {
@@ -746,6 +873,11 @@ impl SignedInSession {
     /// Each reply's parent in `room`, by the reply's cursor, as the server pushed them (task T340b).
     pub fn parents(&mut self, room: &str) -> BTreeMap<u64, u64> {
         self.chat.view(room).map(|view| view.parents().clone()).unwrap_or_default()
+    }
+
+    /// What each quote reply in `room` quotes, by the reply's cursor (task T342b).
+    pub fn quotes(&mut self, room: &str) -> Vec<(u64, crewcraft_client_core::room_view::QuoteLine)> {
+        self.chat.view(room).map(|view| view.quotes().iter().map(|(cursor, quote)| (*cursor, quote.clone())).collect()).unwrap_or_default()
     }
 
     /// The files each message in `room` carries, as the server pushed them (task T330e).

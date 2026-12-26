@@ -1,0 +1,33 @@
+{
+  "id": "T620j-service-refusals",
+  "title": "health shows the refused requests of service accounts",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft-server/src/control.rs",
+    "apps/crewcraft-server/src/device_session.rs",
+    "apps/crewcraft-server/src/health.rs",
+    "apps/crewcraft-server/src/lab_runtime.rs",
+    "apps/crewcraft-server/src/lab_server.rs",
+    "apps/crewcraft-server/src/lib.rs",
+    "apps/crewcraft-server/src/service_refusals.rs",
+    "apps/crewcraft-server/src/stored_device_auth.rs",
+    "apps/crewcraft-server/tests/t620j_service_refusals.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/session.rs",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t620j_service_refusals.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t620j_service_refusals",
+  "depends_on": [
+    "T620f-service-post",
+    "T241-health-check"
+  ],
+  "spec": "A service account is another program. When the server refuses it (it posts to a room it was taken out of, it reuses a key with another text, it asks for something a service may not do), nobody is looking at a screen that says so. This task counts those refusals and shows them in `crewcraft-server health`. Counting: `Connection` (crates/server-core) notes the code of every `Response::Error` a service's connection (`for_service`) is answered, the allow-list refusals included, and hands them out with `take_refusals` (also on `Session`); a person's connection notes nothing, so nothing grows that nobody takes. `device_session::serve_service` takes them after each request and calls `DeviceAuth::service_refused(code)` (default: nothing). `StoredDeviceAuth` counts them in a shared `service_refusals::ServiceRefusals` (new module: service name -> code -> count, saturating, in memory only), which `LabRuntime` creates and also gives to the `HealthProbe`. Not written to disk, on purpose: refusals are not rate-limited, so a line each would let a looping program grow a file without end; the table is bounded by the services the owner made times the refusal codes. Report: the control socket's `health` reply becomes `[\"health\", report, refusals, not-shown]` (the two new fields are JSON and a number; a two-field reply from an older server is still read, and then nothing is shown). `health` prints two more fields beside `checks`: `service_refusals` (`{\"<service>\": {\"<reason>\": count}}`, reasons in words: no_such_room, rate_limited, not_allowed, bad_text, no_storage, conflict, bad_key, otherwise `code_<n>`) and `service_refusals_not_shown`. At most `health::REFUSALS_BYTES` (600) of it are sent so the reply still fits one control message; the services with the most refusals come first and the rest are counted in `service_refusals_not_shown`. The counts are informational: they fail no check and do not change the exit status. With no answer from a running server the two fields are absent, never an empty object: unknown is not none. Counts start at zero when the server starts. Not in this task: audit lines for what the owner does to a service (its own task), an alarm threshold, counts per room.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SERVER.md",
+    "tasks/T620f-service-post/task.json",
+    "apps/crewcraft-server/src/health.rs"
+  ]
+}
