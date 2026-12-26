@@ -107,6 +107,8 @@ pub struct RoomService {
     log: EventLog<Event>,
     markers: ReadMarkers,
     deleted: HashSet<u64>,
+    /// When each message posted here was sent, by its cursor (Unix milliseconds, task T439).
+    sent: HashMap<u64, u64>,
     /// Who reacted to each message, by its cursor (task T341a).
     reactions: HashMap<u64, Reactions>,
     pinned: Option<u64>,
@@ -127,6 +129,7 @@ impl RoomService {
             log: EventLog::new(capacity),
             markers: ReadMarkers::new(),
             deleted: HashSet::new(),
+            sent: HashMap::new(),
             reactions: HashMap::new(),
             pinned: None,
             pin_body: None,
@@ -175,6 +178,17 @@ impl RoomService {
         }
         let trimmed = Self::check_text(text)?;
         Ok(self.append_post(author, &trimmed))
+    }
+
+    /// Keep that the message at `cursor` was sent at `now_ms` (task T439).
+    pub(crate) fn keep_sent(&mut self, cursor: u64, now_ms: u64) {
+        self.sent.insert(cursor, now_ms);
+    }
+
+    /// When the live message at `cursor` was sent (task T439). `None` for an imported message, whose original time the
+    /// import keeps, and for anything that is not a message.
+    pub fn sent_ms(&self, cursor: u64) -> Option<u64> {
+        self.sent.get(&cursor).copied()
     }
 
     fn append_post(&mut self, author: &str, trimmed: &str) -> u64 {
@@ -320,6 +334,7 @@ impl RoomService {
             }
         }
         self.deleted.insert(target);
+        self.sent.remove(&target);
         self.reactions.remove(&target);
         if self.pinned == Some(target) {
             self.pinned = None;

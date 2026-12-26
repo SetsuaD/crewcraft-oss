@@ -15,6 +15,7 @@ mod access;
 mod app_update;
 pub mod appearance;
 mod calendar;
+mod clock;
 mod direct;
 mod given_back;
 mod guest_lobby;
@@ -30,6 +31,7 @@ pub mod text;
 pub use access::AccessEnds;
 pub use app_update::NewerApp;
 pub use calendar::parse_start;
+pub use clock::{Clock, shown_time};
 pub use notifications::Notification;
 
 use std::borrow::Cow;
@@ -276,6 +278,11 @@ pub enum Update {
         room: String,
         times: Vec<(u64, u64)>,
     },
+    /// When each loaded message of `room` was sent, by cursor (Unix milliseconds, task T439).
+    Times {
+        room: String,
+        times: Vec<(u64, u64)>,
+    },
     /// The archive room `archive` continues in `room` (task T352): list it and open it.
     Continued {
         archive: String,
@@ -497,6 +504,7 @@ impl fmt::Debug for Update {
                 f.debug_struct("CallSecurity").field("room", room).field("call", call).field("kid", kid).field("from", &from.len()).finish()
             }
             Self::InCall { room, call, .. } => f.debug_struct("InCall").field("room", room).field("call", call).finish(),
+            Self::Times { room, times } => f.debug_struct("Times").field("room", room).field("times", &times.len()).finish(),
             Self::Archive { room, times } => f.debug_struct("Archive").field("room", room).field("times", &times.len()).finish(),
             Self::Continued { archive, room } => f.debug_struct("Continued").field("archive", archive).field("room", room).finish(),
             Self::Continuations { room, lines } => f.debug_struct("Continuations").field("room", room).field("lines", &lines.len()).finish(),
@@ -746,7 +754,9 @@ pub struct Window {
     call_security: Option<(u64, Vec<String>)>,
     /// Archive rooms (T350d2): listed under Archive, read-only.
     archived: std::collections::HashSet<String>,
-    /// Imported messages' original times, per archive room and cursor (T350d2).
+    /// The time zone and the current time, for the times shown (T439); without one they are shown in UTC.
+    clock: Option<Clock>,
+    /// When each loaded message was sent, per room and cursor (T439); in an archive, first sent (T350d2).
     sent_times: HashMap<String, std::collections::BTreeMap<u64, u64>>,
     /// The lines that link back to the archives each room continues: by cursor, the archive and the text (T352).
     continued: HashMap<String, std::collections::BTreeMap<u64, (String, String)>>,
@@ -920,7 +930,8 @@ struct Bubbles<'a> {
     actions: bool,
     /// An archive room (T350d2): nothing can be selected, replied to or reacted to.
     read_only: bool,
-    /// Imported messages' original times, by cursor (T350d2).
+    clock: Option<Clock>,
+    /// When each message was sent, by cursor (T439); an imported one, first sent (T350d2).
     times: &'a std::collections::BTreeMap<u64, u64>,
     /// The message to highlight (a search result), and whether to scroll to it (T321).
     focus: Option<u64>,
@@ -977,6 +988,11 @@ impl Window {
     /// Empty restores "CrewCraft".
     pub fn set_title(&mut self, name: &str) {
         self.title = name.trim().to_owned();
+    }
+
+    /// Show times in the person's own time zone, as `clock` tells it (T439).
+    pub fn set_clock(&mut self, clock: Clock) {
+        self.clock = Some(clock);
     }
 
     /// Draw message bubbles in the theme's `bubble-mine` and `bubble-other` colours (T315).
@@ -1245,6 +1261,9 @@ impl Window {
             }
             Update::Archive { room, times } => {
                 self.archived.insert(room.clone());
+                self.sent_times.insert(room, times.into_iter().collect());
+            }
+            Update::Times { room, times } => {
                 self.sent_times.insert(room, times.into_iter().collect());
             }
             update @ (Update::Meetings { .. } | Update::MeetingSaved { .. } | Update::MeetingRefused { .. }) => self.apply_calendar(update),
@@ -1900,6 +1919,7 @@ impl Window {
             pinned: self.pins.get(&room).map(|pin| pin.target),
             saved: &saved,
             read_only,
+            clock: self.clock,
             times: &times,
             actions: true,
             focus,
@@ -2121,6 +2141,7 @@ impl Window {
                     pinned: self.pins.get(&room).map(|pin| pin.target),
                     saved: &saved,
                     read_only,
+                    clock: self.clock,
                     times: &times,
                     actions: true,
                     focus,
@@ -2710,7 +2731,7 @@ impl Window {
                             };
                             ui.strong(kind);
                             ui.label(format!("{} in {}", author_text(&item.actor), self.rooms.label(&item.room)));
-                            ui.weak(utc_time(item.at_ms));
+                            ui.weak(shown_time(self.clock, item.at_ms));
                             if item.id > seen {
                                 ui.label("New activity");
                             }
@@ -3091,6 +3112,7 @@ impl Window {
             pinned: self.pins.get(room).map(|pin| pin.target),
             saved: &saved,
             read_only,
+            clock: self.clock,
             times: &times,
             actions: false,
             focus: None,
@@ -3676,12 +3698,12 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
             shown.response.scroll_to_me(Some(Align::Center));
         }
     });
-    // When an imported message was first sent (T350d2).
+    // When the message was sent (T439); an imported one, first sent (T350d2).
     if let FeedRow::Message { cursor, .. } = row
         && let Some(&sent_ms) = look.times.get(cursor)
     {
         let layout = if mine { Layout::right_to_left(Align::Min) } else { Layout::left_to_right(Align::Min) };
-        ui.with_layout(layout, |ui| ui.weak(utc_time(sent_ms)));
+        ui.with_layout(layout, |ui| ui.weak(shown_time(look.clock, sent_ms)));
     }
     // The message's files, each with Save (T330e); an image above its chip (T333), named by its file name so a screen
     // reader meets "photo.png, image" rather than an unnamed image.
@@ -3880,7 +3902,7 @@ pub fn decode_preview(bytes: &[u8]) -> Option<egui::ColorImage> {
     Some(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
 }
 
-/// A time as `2024-03-05 14:07 UTC` (T350d2). Imported times are shown in UTC: the window has no time zone database.
+/// A time as `2024-03-05 14:07 UTC` (T350d2), for a window without a clock and the calendar.
 pub fn utc_time(ms: u64) -> String {
     /// Days in 400 Gregorian years, after which the calendar repeats.
     const CYCLE_DAYS: u64 = 146_097;

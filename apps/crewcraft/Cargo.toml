@@ -13,6 +13,8 @@ publish.workspace = true
 selftest = ["dep:crewcraft-totp", "crewcraft-ios-links/selftest"]
 
 [dependencies]
+# The computer's or phone's time zone, for the times shown (src/local_clock.rs, T439).
+chrono = { workspace = true, features = ["clock"] }
 # Sealing the saved device record (T313): XChaCha20-Poly1305 under a random key from the OS key store.
 chacha20poly1305.workspace = true
 # Start with the system (T355): the entry the tray item and the `start-with-system` command turn on and off.

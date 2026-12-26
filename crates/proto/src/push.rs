@@ -15,7 +15,9 @@
 //! - tag 73 `Archived` (task T350d1): no fields. Sent after a `Sync` of an archive room (docs/IMPORT.md), before its
 //!   events; its `cursor` is 0 and it advances nothing.
 //! - tag 74 `Sent` (task T350d1): `u64 sent_ms`. The original time of the imported message at `cursor`; it follows
-//!   that message's `Posted` and advances nothing. Both only to a client that agreed to `request::FEATURE_ARCHIVE`.
+//!   that message's `Posted` and advances nothing. Both only to a client that agreed to `request::FEATURE_ARCHIVE`. In any
+//!   other room `Sent` is when the server took the message, to a client that agreed to
+//!   `request::FEATURE_MESSAGE_TIMES` (task T439).
 //! - tag 75 `CallLine` (task T360a1): `u64 call | u8 ended (0 or 1) | str author | str text (0 to MAX_HTML)`. A call's
 //!   history line ("started a call", "call ended ..."), an event of its own that advances the cursor; a client that
 //!   did not agree to `request::FEATURE_CALLS` is sent `Other` in its place.
@@ -218,8 +220,8 @@ pub enum Push {
         room: String,
         cursor: u64,
     },
-    /// The imported message at `cursor` was first sent at `sent_ms` (Unix milliseconds) in the system it came from
-    /// (task T350d1).
+    /// The message at `cursor` was sent at `sent_ms` (Unix milliseconds, task T439); an imported one, first sent then in
+    /// the system it came from (task T350d1).
     Sent {
         room: String,
         cursor: u64,

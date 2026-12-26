@@ -208,6 +208,12 @@ pub enum Event {
         room: String,
         times: Vec<(u64, u64)>,
     },
+    /// When each loaded message of `room` was sent, by cursor, whenever that changes (task T439). An archive's times come
+    /// with `Archive`.
+    Times {
+        room: String,
+        times: Vec<(u64, u64)>,
+    },
     /// The archive room `archive` continues in `room`, which is followed from now on (task T352).
     Continued {
         archive: String,
@@ -953,6 +959,7 @@ impl Worker {
             activity_sent: None,
             activity_polling: false,
             archive_sent: BTreeMap::new(),
+            times_sent: BTreeMap::new(),
             continued_sent: BTreeMap::new(),
             calendar_weeks: None,
             meeting_changes_seen: 0,
@@ -1095,6 +1102,8 @@ struct Run {
     calls_sent: BTreeMap<String, RoomCalls>,
     /// The last archive times sent, per archive room (task T350d2).
     archive_sent: BTreeMap<String, Vec<(u64, u64)>>,
+    /// The message times last sent to the window for each other room (task T439).
+    times_sent: BTreeMap<String, Vec<(u64, u64)>>,
     /// The last continuation lines sent, per room (task T352).
     continued_sent: BTreeMap<String, Vec<(u64, String, String)>>,
     /// The calendar week the window shows, in weeks from this one, once it has asked for one (task T370b).
@@ -1689,6 +1698,7 @@ impl Run {
         self.threads_sent.remove(room);
         self.calls_sent.remove(room);
         self.archive_sent.remove(room);
+        self.times_sent.remove(room);
         self.continued_sent.remove(room);
         self.reactions_sent.remove(room);
         self.quotes_sent.remove(room);
@@ -3062,6 +3072,13 @@ impl Run {
         {
             self.archive_sent.insert(room.to_owned(), times.clone());
             self.emit(Event::Archive { room: room.to_owned(), times });
+        } else if let Some(session) = self.session.as_mut() {
+            // And any other room's, when they change (task T439).
+            let times = session.sent_times(room);
+            if session.archive(room).is_none() && (recovered || self.times_sent.get(room).map_or(!times.is_empty(), |last| *last != times)) {
+                self.times_sent.insert(room.to_owned(), times.clone());
+                self.emit(Event::Times { room: room.to_owned(), times });
+            }
         }
         // Who reacted with what, when it changes; an empty list once the last reaction goes (task T341b).
         if let Some(session) = self.session.as_mut() {
