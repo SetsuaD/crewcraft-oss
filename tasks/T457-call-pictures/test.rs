@@ -60,12 +60,25 @@ fn frame(name: &str, picture: Picture, number: u32, key: bool) -> Vec<u8> {
     let mut frame = vec![u8::from(!key), picture as u8];
     frame.extend(number.to_be_bytes());
     frame.extend(name.as_bytes());
-    frame.resize(if key { 9_000 } else { 2_500 }, 0xa5);
+    // A whole screen of small writing is some 300 packets.
+    let size = match (key, picture) {
+        (true, Picture::Screen) => 300_000,
+        (true, Picture::Camera) => 9_000,
+        (false, _) => 2_500,
+    };
+    frame.resize(size, 0xa5);
     frame
 }
 
 fn key(name: &str, kid: u64) -> Vec<u8> {
     format!("{name} {kid:032}").into_bytes()
+}
+
+/// A large frame is not sent all at once: it would not fit in the buffers on its way (T460).
+fn spread(out: impl Iterator<Item = (SocketAddr, usize)>) {
+    let mut sent = BTreeMap::new();
+    out.for_each(|(to, bytes)| *sent.entry(to).or_insert(0) += bytes);
+    assert!(sent.values().all(|bytes| *bytes < 60_000), "{sent:?} bytes at once");
 }
 
 fn server_address() -> SocketAddr {
@@ -141,8 +154,10 @@ impl Net {
     }
 
     fn step(&mut self) {
-        let mut out = std::mem::take(&mut self.late);
+        let mut out = Vec::new();
         self.server.poll(self.now, &mut out);
+        spread(out.iter().map(|datagram| (datagram.to, datagram.bytes.len())));
+        out.splice(..0, std::mem::take(&mut self.late));
         for datagram in out {
             self.datagrams += 1;
             match self.datagrams {
@@ -167,6 +182,7 @@ impl Net {
             }
             let mut out = Vec::new();
             person.media.poll(self.now, &mut out);
+            spread(out.iter().map(|datagram| (datagram.to, datagram.bytes.len())));
             for datagram in out {
                 self.datagrams += 1;
                 if !(self.bad && self.datagrams.is_multiple_of(20)) {

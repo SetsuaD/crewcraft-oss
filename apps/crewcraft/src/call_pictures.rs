@@ -1,10 +1,12 @@
-//! The pictures of the call this app is in (docs/CALLS.md, task T458), beside its sound (`call_sound`, whose thread calls
+//! The pictures of the call this app is in (docs/CALLS.md, tasks T458 and T460), beside its sound (`call_sound`, whose thread calls
 //! [`Pictures::turn`] all the time).
 //!
 //! A picture takes milliseconds to encode or decode, and a voice waits for none of them: so one thread has the camera
-//! and the encoder while the camera is on, and another decodes what the others show and puts it on the window's
+//! and the encoder while the camera is on, one has the screen while it is shared, and another decodes what the others show and puts it on the window's
 //! [`CallStage`](crewcraft_ui_model::CallStage). The call's own thread only carries encoded frames between them and the
 //! media session.
+//!
+//! The person's own screen is not put on the stage: showing it would change it, and so make the next picture of it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -14,8 +16,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crewcraft_call_media::{CallMedia, Picture, Seen};
-use crewcraft_ui_model::{CallPicture, CallPicturesState, DeviceTrouble, PictureImage, StageOfCall};
-use crewcraft_video::{Decoder, Encoder, Frame, Image, Size};
+use crewcraft_ui_model::{CallPicture, CallPicturesState, DeviceTrouble, PictureImage, ScreenChoice, ScreenSource, ScreensOffered, StageOfCall};
+use crewcraft_video::{Cameras, Decoder, Encoder, End, Frame, Image, Offer, Screen, Size};
 
 use crate::call_sound::{CallDesk, Device};
 
@@ -23,6 +25,14 @@ use crate::call_sound::{CallDesk, Device};
 pub const CAMERA_SIZE: Size = Size { width: 640, height: 480, fps: 15 };
 /// The bits a second a camera is encoded to.
 const CAMERA_BITS: u32 = 500_000;
+/// What a screen is asked for: small writing stays readable, and most of the time little changes.
+pub const SCREEN_SIZE: Size = Size { width: 1_920, height: 1_080, fps: 8 };
+const SCREEN_BITS: u32 = 2_500_000;
+/// A screen on which nothing changes is sent again after so long, because one that sends nothing counts as gone.
+const STILL_THERE: Duration = Duration::from_secs(1);
+/// Until so long after a change every picture is encoded again: a page of small writing is a large picture, which the
+/// encoder has to make up for with the small ones after it, and they make it clearer.
+const SETTLED: Duration = Duration::from_secs(2);
 /// How long the camera's thread sleeps between two looks at it.
 const LOOK: Duration = Duration::from_millis(10);
 /// Frames that wait to be decoded, at most: more, and the picture starts again with a keyframe.
@@ -33,6 +43,14 @@ pub trait CallCamera: Send {
     /// The newest picture, when there is a new one.
     fn frame(&mut self) -> Option<Frame>;
     fn lost(&self) -> bool;
+}
+
+/// An open screen or window. Dropping it closes it.
+pub trait CallScreen: Send {
+    /// The newest picture, when there is a new one.
+    fn frame(&mut self) -> Option<Frame>;
+    /// Whether it is over, and if the person did not end it, why.
+    fn ended(&self) -> Option<Option<DeviceTrouble>>;
 }
 
 fn plain(image: Image) -> PictureImage {
@@ -46,14 +64,16 @@ fn named(picture: Picture) -> CallPicture {
     }
 }
 
-/// What the camera's thread made.
+/// What the thread of a camera or screen made.
 enum Made {
     /// What the person sees of themselves, and what is sent: whether it is a keyframe, and the frame.
     Picture(Option<PictureImage>, Option<(bool, Vec<u8>)>),
     Trouble(Option<DeviceTrouble>),
+    /// Nothing more comes, and if the person did not end it, why.
+    Over(Option<DeviceTrouble>),
 }
 
-/// The camera, while it is on. Dropping it closes the camera soon after.
+/// The camera while it is on, or the screen while it is shared. Dropping it closes that soon after.
 struct Showing {
     stop: Arc<AtomicBool>,
     keyframe: Arc<AtomicBool>,
@@ -62,34 +82,106 @@ struct Showing {
     made: Receiver<Made>,
 }
 
+/// What such a thread works with.
+struct Maker {
+    stopped: Arc<AtomicBool>,
+    wanted: Arc<AtomicBool>,
+    to_call: Sender<Made>,
+    encoder: Encoder,
+}
+
+impl Maker {
+    fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+
+    fn tell(&self, made: Made) {
+        // The call that is over does not listen, and stops this thread.
+        let _ = self.to_call.send(made);
+    }
+
+    /// Whether something was made of `frame`: after a large picture the encoder leaves some out.
+    fn encode(&mut self, frame: &Frame, own: Option<PictureImage>) -> bool {
+        let encoded = self.encoder.encode(frame, self.wanted.load(Ordering::Acquire));
+        if encoded.as_ref().is_some_and(|encoded| encoded.keyframe) {
+            self.wanted.store(false, Ordering::Release);
+        }
+        let made = encoded.is_some();
+        self.tell(Made::Picture(own, encoded.map(|encoded| (encoded.keyframe, encoded.data))));
+        made
+    }
+
+    fn camera(mut self, desk: &CallDesk) {
+        let mut camera: Device<dyn CallCamera> = Device::new(Instant::now());
+        let mut told = None;
+        while !self.stopped() {
+            let devices = desk.devices();
+            camera.turn(Instant::now(), None, |camera| camera.lost(), move |id| devices.camera(id));
+            if camera.trouble != told {
+                told.clone_from(&camera.trouble);
+                self.tell(Made::Trouble(told.clone()));
+            }
+            if let Some(frame) = camera.open.as_mut().and_then(|camera| camera.frame()) {
+                self.encode(&frame, frame.image().map(plain));
+            }
+            thread::sleep(LOOK);
+        }
+    }
+
+    fn screen(mut self, desk: &CallDesk, choice: &ScreenChoice) {
+        let stopped = self.stopped.clone();
+        let mut screen = match desk.devices().screen(choice, &move || stopped.load(Ordering::Acquire)) {
+            Ok(Some(screen)) => screen,
+            Ok(None) => return self.tell(Made::Over(None)),
+            Err(trouble) => return self.tell(Made::Over(Some(trouble))),
+        };
+        let (mut last, mut changed, mut sent, mut next) = (None, Instant::now(), Instant::now(), Instant::now());
+        while !self.stopped() {
+            // The encoder counts its bits by pictures, so it gets them at its own pace.
+            if Instant::now() >= next {
+                next = Instant::now() + Duration::from_secs(1) / SCREEN_SIZE.fps;
+                if let Some(new) = screen.frame() {
+                    (last, changed) = (Some(new), Instant::now());
+                }
+                let wanted = self.wanted.load(Ordering::Acquire);
+                if (wanted || changed.elapsed() < SETTLED || sent.elapsed() >= STILL_THERE)
+                    && last.as_ref().is_some_and(|frame| self.encode(frame, None))
+                {
+                    sent = Instant::now();
+                }
+            }
+            if let Some(why) = screen.ended() {
+                return self.tell(Made::Over(why));
+            }
+            thread::sleep(LOOK);
+        }
+    }
+}
+
 impl Showing {
-    fn start(desk: Arc<CallDesk>) -> std::io::Result<Self> {
+    fn start(name: &str, encoder: Encoder, work: impl FnOnce(Maker) + Send + 'static) -> std::io::Result<Self> {
         let (stop, keyframe) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let (to_call, made) = mpsc::channel();
-        let (stopped, wanted) = (stop.clone(), keyframe.clone());
-        thread::Builder::new().name("crewcraft-camera".into()).spawn(move || {
-            let mut camera: Device<dyn CallCamera> = Device::new(Instant::now());
-            let mut encoder = Encoder::new(CAMERA_SIZE.fps, CAMERA_BITS);
-            let mut told = None;
-            while !stopped.load(Ordering::Acquire) {
-                let devices = desk.devices();
-                camera.turn(Instant::now(), None, |camera| camera.lost(), move |id| devices.camera(id));
-                if camera.trouble != told {
-                    told.clone_from(&camera.trouble);
-                    let _ = to_call.send(Made::Trouble(told.clone()));
-                }
-                if let Some(frame) = camera.open.as_mut().and_then(|camera| camera.frame()) {
-                    let encoded = encoder.encode(&frame, wanted.load(Ordering::Acquire));
-                    if encoded.as_ref().is_some_and(|encoded| encoded.keyframe) {
-                        wanted.store(false, Ordering::Release);
-                    }
-                    let encoded = encoded.map(|encoded| (encoded.keyframe, encoded.data));
-                    let _ = to_call.send(Made::Picture(frame.image().map(plain), encoded));
-                }
-                thread::sleep(LOOK);
-            }
-        })?;
+        let maker = Maker { stopped: stop.clone(), wanted: keyframe.clone(), to_call, encoder };
+        thread::Builder::new().name(name.into()).spawn(move || work(maker))?;
         Ok(Self { stop, keyframe, asked: false, made })
+    }
+
+    /// Ask for a keyframe when somebody needs one, and take what was made; what has to be sent goes to `media`.
+    fn turn(&mut self, now: Instant, media: &mut CallMedia, picture: Picture) -> Vec<Made> {
+        if media.wants_keyframe(picture) && !std::mem::replace(&mut self.asked, true) {
+            self.keyframe.store(true, Ordering::Release);
+        }
+        let mut made: Vec<_> = self.made.try_iter().collect();
+        for made in &mut made {
+            if let Made::Picture(_, encoded) = made
+                && let Some((keyframe, data)) = encoded.take()
+            {
+                self.asked &= !keyframe;
+                let _ = media.show(now, picture, &data);
+            }
+        }
+        made
     }
 }
 
@@ -142,6 +234,7 @@ pub struct Pictures {
     desk: Arc<CallDesk>,
     stage: Arc<StageOfCall>,
     showing: Option<Showing>,
+    sharing: Option<Showing>,
     watching: Option<Watching>,
     state: CallPicturesState,
     shown: BTreeSet<(String, CallPicture)>,
@@ -150,7 +243,7 @@ pub struct Pictures {
 impl Pictures {
     pub fn new(desk: Arc<CallDesk>) -> Self {
         let stage = Arc::new(desk.stage().begin());
-        Self { desk, stage, showing: None, watching: None, state: CallPicturesState::default(), shown: BTreeSet::new() }
+        Self { desk, stage, showing: None, sharing: None, watching: None, state: CallPicturesState::default(), shown: BTreeSet::new() }
     }
 
     /// Turn the camera on or off.
@@ -160,7 +253,8 @@ impl Pictures {
         }
         (self.state.camera_on, self.state.camera) = (on, None);
         if on {
-            match Showing::start(self.desk.clone()) {
+            let desk = self.desk.clone();
+            match Showing::start("crewcraft-camera", Encoder::new(CAMERA_SIZE.fps, CAMERA_BITS), move |maker| maker.camera(&desk)) {
                 Ok(showing) => self.showing = Some(showing),
                 Err(error) => self.state.camera = Some(DeviceTrouble::Other(error.to_string())),
             }
@@ -171,30 +265,54 @@ impl Pictures {
         }
     }
 
+    /// Share a screen or window, another than before too, or stop.
+    pub fn screen(&mut self, now: Instant, media: &mut CallMedia, share: Option<ScreenChoice>) {
+        self.stop_sharing(now, media);
+        self.state.screen = None;
+        let Some(choice) = share else { return };
+        let desk = self.desk.clone();
+        match Showing::start("crewcraft-screen", Encoder::new(SCREEN_SIZE.fps, SCREEN_BITS), move |maker| maker.screen(&desk, &choice)) {
+            Ok(sharing) => {
+                self.sharing = Some(sharing);
+            }
+            Err(error) => self.state.screen = Some(DeviceTrouble::Other(error.to_string())),
+        }
+    }
+
+    fn stop_sharing(&mut self, now: Instant, media: &mut CallMedia) {
+        if self.sharing.take().is_some() {
+            let _ = media.hide(now, Picture::Screen);
+        }
+        (self.state.screen_on, self.state.screen_waits) = (false, None);
+    }
+
     /// Carry what there is between the threads and the session.
     pub fn turn(&mut self, now: Instant, media: &mut CallMedia) {
-        if let Some(showing) = &mut self.showing {
-            if media.wants_keyframe(Picture::Camera) && !std::mem::replace(&mut showing.asked, true) {
-                showing.keyframe.store(true, Ordering::Release);
-            }
-            for made in showing.made.try_iter() {
-                match made {
-                    Made::Trouble(trouble) => {
-                        if trouble.is_some() {
-                            self.stage.remove(&(None, CallPicture::Camera));
-                        }
-                        self.state.camera = trouble;
+        for made in self.showing.as_mut().map(|showing| showing.turn(now, media, Picture::Camera)).unwrap_or_default() {
+            match made {
+                Made::Trouble(trouble) | Made::Over(trouble) => {
+                    if trouble.is_some() {
+                        self.stage.remove(&(None, CallPicture::Camera));
                     }
-                    Made::Picture(image, encoded) => {
-                        if let Some(image) = image {
-                            self.stage.put((None, CallPicture::Camera), image);
-                        }
-                        if let Some((keyframe, data)) = encoded {
-                            showing.asked &= !keyframe;
-                            let _ = media.show(now, Picture::Camera, &data);
-                        }
-                    }
+                    self.state.camera = trouble;
                 }
+                Made::Picture(Some(image), _) => self.stage.put((None, CallPicture::Camera), image),
+                Made::Picture(None, _) => {}
+            }
+        }
+        for made in self.sharing.as_mut().map(|sharing| sharing.turn(now, media, Picture::Screen)).unwrap_or_default() {
+            match made {
+                Made::Over(why) => {
+                    self.stop_sharing(now, media);
+                    self.state.screen = why;
+                }
+                // Before the first picture the person may still be choosing.
+                _ if !self.state.screen_on => {
+                    self.state.screen_on = true;
+                    self.state.screen_waits =
+                        self.shown.iter().find(|(_, picture)| *picture == CallPicture::Screen).map(|(person, _)| person.clone());
+                }
+                _ => {}
             }
         }
         let seen = media.watch(now);
@@ -209,6 +327,9 @@ impl Pictures {
             match &seen {
                 Seen::Gone { person, picture } => {
                     self.shown.remove(&(person.clone(), named(*picture)));
+                    if *picture == Picture::Screen && self.state.screen_waits.as_ref() == Some(person) {
+                        self.state.screen_waits = None;
+                    }
                 }
                 Seen::Frame { person, picture, .. } => {
                     self.shown.insert((person.clone(), named(*picture)));
@@ -228,15 +349,35 @@ impl Pictures {
     }
 }
 
-/// The cameras of this device, for `call_sound::system_devices`. They are looked for when the first is needed.
+/// The cameras and screens of this device, for `call_sound::system_devices`. They are looked for when the first is needed.
 #[derive(Default)]
-pub struct SystemCameras(std::sync::Mutex<Option<Arc<crewcraft_video::Cameras>>>);
+pub struct SystemCameras(std::sync::Mutex<Option<Arc<Cameras>>>);
 
 impl SystemCameras {
+    fn found(&self) -> Arc<Cameras> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(|| Arc::new(Cameras::system())).clone()
+    }
+
     pub fn open(&self, id: Option<&str>) -> Result<Box<dyn CallCamera>, DeviceTrouble> {
-        let cameras =
-            self.0.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(|| Arc::new(crewcraft_video::Cameras::system())).clone();
-        Ok(Box::new(cameras.open(id, CAMERA_SIZE).map_err(trouble)?))
+        Ok(Box::new(self.found().open(id, CAMERA_SIZE).map_err(trouble)?))
+    }
+
+    pub fn screens(&self, window: bool) -> Result<ScreensOffered, DeviceTrouble> {
+        Ok(match self.found().screens(window).map_err(trouble)? {
+            Offer::SystemPicks => ScreensOffered::SystemPicks,
+            Offer::Listed(sources) => {
+                ScreensOffered::Listed(sources.into_iter().map(|from| ScreenSource { id: from.id, name: from.name, window: from.window }).collect())
+            }
+        })
+    }
+
+    pub fn screen(&self, choice: &ScreenChoice, given_up: &dyn Fn() -> bool) -> Result<Option<Box<dyn CallScreen>>, DeviceTrouble> {
+        let id = match choice {
+            ScreenChoice::Listed(id) => Some(id.as_str()),
+            ScreenChoice::SystemPicks => None,
+        };
+        let screen = self.found().open_screen(id, SCREEN_SIZE, given_up).map_err(trouble)?;
+        Ok(screen.map(|screen| Box::new(screen) as Box<dyn CallScreen>))
     }
 }
 
@@ -246,6 +387,20 @@ fn trouble(error: crewcraft_video::Error) -> DeviceTrouble {
         crewcraft_video::Error::Denied => DeviceTrouble::Denied,
         crewcraft_video::Error::Busy => DeviceTrouble::Other("another app is using it".into()),
         crewcraft_video::Error::Other(why) => DeviceTrouble::Other(why),
+    }
+}
+
+impl CallScreen for Screen {
+    fn frame(&mut self) -> Option<Frame> {
+        Screen::frame(self)
+    }
+
+    fn ended(&self) -> Option<Option<DeviceTrouble>> {
+        Screen::ended(self).map(|why| match why {
+            End::Stopped => None,
+            End::Gone => Some(DeviceTrouble::Missing),
+            End::Denied => Some(DeviceTrouble::Denied),
+        })
     }
 }
 

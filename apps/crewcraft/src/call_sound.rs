@@ -20,10 +20,12 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crewcraft_call_media::{CallMedia, Cleaner, State};
-use crewcraft_ui_model::{CallPicturesState, CallSoundState, CallStage, DeviceChoice, DeviceTrouble, SoundDevice, SoundDevices, SoundLink};
+use crewcraft_ui_model::{
+    CallPicturesState, CallSoundState, CallStage, DeviceChoice, DeviceTrouble, ScreenChoice, ScreensOffered, SoundDevice, SoundDevices, SoundLink,
+};
 use zeroize::Zeroizing;
 
-use crate::call_pictures::{CallCamera, Pictures};
+use crate::call_pictures::{CallCamera, CallScreen, Pictures};
 
 /// The length of one frame.
 const FRAME: Duration = Duration::from_millis(20);
@@ -66,6 +68,19 @@ pub trait CallDevices: Send + Sync {
     }
     /// Whether the app can use a camera on this system, be there one or not.
     fn has_camera(&self) -> bool {
+        false
+    }
+    /// How the person says which screen or window to share. `window`: whether the app has one of its own.
+    fn screens(&self, _window: bool) -> Result<ScreensOffered, DeviceTrouble> {
+        Err(DeviceTrouble::Missing)
+    }
+    /// Open that screen or window. With a dialog of the system's this waits for the person, or until `given_up`; `None`
+    /// when they chose nothing.
+    fn screen(&self, _choice: &ScreenChoice, _given_up: &dyn Fn() -> bool) -> Result<Option<Box<dyn CallScreen>>, DeviceTrouble> {
+        Err(DeviceTrouble::Missing)
+    }
+    /// Whether the app can share a screen on this system.
+    fn has_screens(&self) -> bool {
         false
     }
     /// A call that uses the devices begins (before the first one opens) or is over (after the last one closed).
@@ -113,9 +128,9 @@ pub fn system_devices() -> Arc<dyn CallDevices> {
 
 mod system {
     use crewcraft_sound::{Device, Error, Microphone, Sound, Speaker};
-    use crewcraft_ui_model::{DeviceTrouble, SoundDevice, SoundDevices};
+    use crewcraft_ui_model::{DeviceTrouble, ScreenChoice, ScreensOffered, SoundDevice, SoundDevices};
 
-    use super::{CallCamera, CallDevices, CallMicrophone, CallSpeaker};
+    use super::{CallCamera, CallDevices, CallMicrophone, CallScreen, CallSpeaker};
     use crate::call_pictures::SystemCameras;
 
     pub struct System(Sound, SystemCameras);
@@ -155,6 +170,18 @@ mod system {
         }
 
         fn has_camera(&self) -> bool {
+            true
+        }
+
+        fn screens(&self, window: bool) -> Result<ScreensOffered, DeviceTrouble> {
+            self.1.screens(window)
+        }
+
+        fn screen(&self, choice: &ScreenChoice, given_up: &dyn Fn() -> bool) -> Result<Option<Box<dyn CallScreen>>, DeviceTrouble> {
+            self.1.screen(choice, given_up)
+        }
+
+        fn has_screens(&self) -> bool {
             true
         }
     }
@@ -199,6 +226,8 @@ pub enum Order {
     Mute(bool),
     /// Turn the camera on or off.
     Camera(bool),
+    /// Share this screen or window, or stop.
+    Screen(Option<ScreenChoice>),
 }
 
 /// The sender keys of the others in the call, by person and key id.
@@ -426,6 +455,7 @@ impl Run {
             }
             Order::Mute(muted) => self.muted = muted,
             Order::Camera(on) => self.pictures.camera(Instant::now(), &mut self.media, on),
+            Order::Screen(share) => self.pictures.screen(Instant::now(), &mut self.media, share),
         }
     }
 

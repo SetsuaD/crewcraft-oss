@@ -35,6 +35,7 @@ mod room_details;
 mod room_gone;
 mod room_list;
 mod sections;
+mod share;
 mod sound;
 pub mod text;
 
@@ -44,6 +45,7 @@ pub use calendar::parse_start;
 pub use call_bar::{camera_problem, problems as call_problems};
 pub use clock::{Clock, shown_time};
 pub use notifications::Notification;
+pub use share::screen_problem;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -117,6 +119,8 @@ pub enum Action {
     CancelSignIn,
     /// Look for the computer's microphones and speakers; `Update::SoundDevices` answers (task T452).
     FindSoundDevices,
+    /// Look for the screens and windows there are; the answer is `Update::Screens` (task T460).
+    FindScreens,
     /// Use these in calls from now on, and keep the choice (task T452).
     UseSoundDevices(crewcraft_ui_model::DeviceChoice),
     /// Open the page the server names for getting the newest version of the app (task T413b).
@@ -141,6 +145,7 @@ impl fmt::Debug for Action {
             }
             Self::CancelSignIn => f.write_str("CancelSignIn"),
             Self::FindSoundDevices => f.write_str("FindSoundDevices"),
+            Self::FindScreens => f.write_str("FindScreens"),
             Self::UseSoundDevices(choice) => f.debug_tuple("UseSoundDevices").field(choice).finish(),
             Self::GetApp { link } => f.debug_struct("GetApp").field("link", link).finish(),
             Self::Room(command) => f.debug_tuple("Room").field(command).finish(),
@@ -342,6 +347,8 @@ pub enum Update {
     },
     /// The microphones and speakers there are, for `Action::FindSoundDevices` (task T452).
     SoundDevices(Result<crewcraft_ui_model::SoundDevices, crewcraft_ui_model::DeviceTrouble>),
+    /// How the person says what to share, for `Action::FindScreens` (task T460).
+    Screens(Result<crewcraft_ui_model::ScreensOffered, crewcraft_ui_model::DeviceTrouble>),
     /// How the call this app is in sounds (task T451).
     CallSound(crewcraft_ui_model::CallSoundState),
     /// Which pictures there are in the call this app is in, when that changed (T459).
@@ -602,6 +609,7 @@ impl fmt::Debug for Update {
                 f.debug_struct("CallSecurity").field("room", room).field("call", call).field("kid", kid).field("from", &from.len()).finish()
             }
             Self::SoundDevices(found) => f.debug_tuple("SoundDevices").field(found).finish(),
+            Self::Screens(found) => f.debug_tuple("Screens").field(found).finish(),
             Self::CallPictures(pictures) => f.debug_struct("CallPictures").field("shown", &pictures.shown.len()).finish_non_exhaustive(),
             Self::CallSound(sound) => {
                 f.debug_struct("CallSound").field("link", &sound.link).field("muted", &sound.muted).field("speaking", &sound.speaking.len()).finish()
@@ -880,6 +888,7 @@ pub struct Window {
     quiet: quiet::QuietForm,
     /// Choosing the microphone and speaker (T452).
     sound: sound::SoundForm,
+    share: share::ShareForm,
     /// The box that goes to a room, a person or a command, and the list of the keys (T445).
     go_to: go_to::GoTo,
     /// The time zone and the current time, for the times shown (T439); without one they are shown in UTC.
@@ -1417,6 +1426,7 @@ impl Window {
             Update::CallSound(sound) => self.call_sounds(sound),
             Update::CallPictures(pictures) => self.call_pictures(pictures),
             Update::SoundDevices(found) => self.sound_found(found),
+            Update::Screens(found) => self.screens_found(found),
             Update::InCall { room, call, reason } => {
                 let entered = call.map(|call| (room, call));
                 if entered.is_none() {
@@ -1671,6 +1681,7 @@ impl Window {
             // After it: the focus these give back goes to its control in the next frame, without the dialog over that.
             self.sections_ui(ui);
             self.sound_ui(ui);
+            self.share_ui(ui);
             // A load that ended behind another pane moves no focus later.
             if !self.conversation_drawn {
                 self.after_load = None;
@@ -2483,6 +2494,7 @@ impl Window {
     fn chat_escape(&mut self, ui: &Ui) {
         if self.quiet.open
             || self.sound.open
+            || self.share.open
             || self.sections.open
             || self.go_to_open()
             || self.calendar.open

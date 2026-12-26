@@ -124,6 +124,9 @@ impl Window {
         if now.camera_on != before.camera_on {
             says.push(if now.camera_on { "Your camera is on.".to_owned() } else { "Your camera is off.".to_owned() });
         }
+        if now.screen_on != before.screen_on {
+            says.push(if now.screen_on { "You are sharing your screen.".to_owned() } else { "Your screen is not shared any more.".to_owned() });
+        }
         for (person, picture) in now.shown.iter().filter(|shown| !before.shown.contains(shown)) {
             let does = if *picture == CallPicture::Camera { "turned the camera on" } else { "shares a screen" };
             says.push(format!("{person} {does}."));

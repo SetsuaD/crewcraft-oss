@@ -1,0 +1,53 @@
+{
+  "id": "T460-share-screen",
+  "title": "Sharing a screen in a call",
+  "crate": "crewcraft",
+  "files": [
+    "Cargo.lock",
+    "README.md",
+    "apps/crewcraft-media-server/tests/t454_call_command.rs",
+    "apps/crewcraft-media/Cargo.toml",
+    "apps/crewcraft-media/src/lib.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/call_command.rs",
+    "apps/crewcraft/src/call_pictures.rs",
+    "apps/crewcraft/src/call_sound.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/call-media/Cargo.toml",
+    "crates/call-media/src/lib.rs",
+    "crates/call-media/tests/t457_call_pictures.rs",
+    "crates/desktop-ui/src/call_bar.rs",
+    "crates/desktop-ui/src/call_stage.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/share.rs",
+    "crates/desktop-ui/tests/t460_share.rs",
+    "crates/media-pace/Cargo.toml",
+    "crates/media-pace/src/lib.rs",
+    "crates/media-pace/tests/t460_pace.rs",
+    "crates/ui-model/src/lib.rs",
+    "crates/ui-model/src/pictures.rs",
+    "crates/video/src/lib.rs",
+    "crates/video/tests/t460_screens.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/CALLS.md",
+    "docs/CRAFT-LIBS.md",
+    "docs/NON-RUST-DEPENDENCIES.md",
+    "docs/PARITY.md",
+    "tasks/T454-call-command/test.rs",
+    "tasks/T457-call-pictures/test.rs"
+  ],
+  "test_path": "apps/crewcraft-media-server/tests/t460_share_screen.rs",
+  "test_cmd": "cargo test -p crewcraft-media-server --test t460_share_screen",
+  "depends_on": [
+    "T458-call-camera",
+    "T459-call-stage"
+  ],
+  "spec": "A person in a call shares a screen or a window from a computer. crewcraft-video lists screens and windows, or has the system's own dialog ask, and opens the chosen one: pictures of at most 1920 by 1080, 8 a second, and why it is over (stopped in the system, gone, not allowed). Command::CallScreen shares one, another in its place, or stops; Action::FindScreens and Update::Screens say what there is. Nothing is shared before the person has chosen. A screen on which nothing changes is sent again each second, also when somebody comes later; it goes beside the camera; of two shares the first is seen and the second person is told so. A whole page of small writing (about 300 packets) arrives: on both sides crewcraft-media-pace sends the packets of pictures at a steady rate while everything else goes past them, and nothing is sent that was not sent before. The window has Share screen / Stop sharing in the call bar and in the Ctrl+K box, a dialog to choose in, and says that a screen is shared, or why not. The command line takes screen on, screen on with a number and screen off. The screen closes when it is stopped or the call is over, and a dialog that is still open is given up.",
+  "status": "done",
+  "context": [
+    "AGENTS.md",
+    "docs/CALLS.md",
+    "crates/ui-model/src/pictures.rs"
+  ]
+}

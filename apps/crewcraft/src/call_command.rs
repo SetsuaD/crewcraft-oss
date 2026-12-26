@@ -1,18 +1,18 @@
 //! A call from the command line (task T454): `crewcraft lab call` signs in, starts the room's call or joins the one
-//! there is, and reads `mute`, `unmute`, `camera on`, `camera off`, `who` and `leave` until the call is over. The call itself is the worker's, the
+//! there is, and reads `mute`, `unmute`, `camera on`, `camera off`, `screen on`, `screen off`, `who` and `leave` until the call is over. The call itself is the worker's, the
 //! same as in the window. `main.rs` reads the lines and prints; here is everything between, so a test can drive it.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
-use crewcraft_desktop_ui::{call_problems, camera_problem};
-use crewcraft_ui_model::{CallPicture, CallPicturesState, CallSoundState, Command, SoundLink};
+use crewcraft_desktop_ui::{call_problems, camera_problem, screen_problem};
+use crewcraft_ui_model::{CallPicture, CallPicturesState, CallSoundState, Command, ScreenChoice, ScreenSource, ScreensOffered, SoundLink};
 
 use crate::room_commands::printable;
 use crate::signed_in::Credentials;
 use crate::worker::{Event, Worker};
 
-pub const COMMANDS: &str = "mute, unmute, camera on, camera off, who, leave";
+pub const COMMANDS: &str = "mute, unmute, camera on, camera off, screen on, screen off, who, leave";
 /// How often the typed lines are looked at.
 const TURN: Duration = Duration::from_millis(50);
 /// How long the server has to answer the leaving; the call is left on this side either way.
@@ -25,6 +25,8 @@ struct Now {
     people: Vec<String>,
     sound: Option<CallSoundState>,
     pictures: CallPicturesState,
+    /// What `screen on` listed, for the number after it.
+    screens: Vec<ScreenSource>,
     leaving: Option<Instant>,
 }
 
@@ -75,6 +77,23 @@ fn typed(worker: &Worker, now: &mut Now, room: &str, call: u64, line: &str, say:
         "camera on" | "camera off" => {
             worker.send(Command::CallCamera { on: line == "camera on" });
         }
+        "screen off" => {
+            worker.send(Command::CallScreen { share: None });
+        }
+        "screen on" => match worker.screens() {
+            Ok(ScreensOffered::SystemPicks) => {
+                say("Choose what to share in the system's window.");
+                worker.send(Command::CallScreen { share: Some(ScreenChoice::SystemPicks) });
+            }
+            Ok(ScreensOffered::Listed(screens)) => {
+                for (at, screen) in screens.iter().enumerate() {
+                    say(&format!("{}: {}{}", at + 1, if screen.window { "window " } else { "" }, printable(&screen.name)));
+                }
+                say(if screens.is_empty() { "There is nothing to share." } else { "Type screen on and the number of what everybody shall see." });
+                now.screens = screens;
+            }
+            Err(trouble) => say(&screen_problem(&CallPicturesState { screen: Some(trouble), ..Default::default() }).unwrap_or_default()),
+        },
         "leave" | "quit" => {
             now.leaving = Some(Instant::now());
             worker.send(Command::CallLeave { room: room.to_owned(), call });
@@ -90,7 +109,16 @@ fn typed(worker: &Worker, now: &mut Now, room: &str, call: u64, line: &str, say:
             });
             say(&format!("In the call: {}.", people.collect::<Vec<_>>().join(", ")));
         }
-        _ => say(&format!("Use {COMMANDS}.")),
+        _ => {
+            let number = line.strip_prefix("screen on ").and_then(|number| number.trim().parse::<usize>().ok());
+            match (number.and_then(|number| now.screens.get(number.checked_sub(1)?)), number) {
+                (Some(screen), _) => {
+                    worker.send(Command::CallScreen { share: Some(ScreenChoice::Listed(screen.id.clone())) });
+                }
+                (None, Some(_)) => say("There is no such number. Type screen on to see what there is."),
+                (None, None) => say(&format!("Use {COMMANDS}.")),
+            }
+        }
     }
 }
 
@@ -138,6 +166,12 @@ fn shows(now: &mut Now, pictures: CallPicturesState, say: &mut dyn FnMut(&str)) 
     let is = &now.pictures;
     if is.camera_on != before.camera_on {
         say(if is.camera_on { "Your camera is on." } else { "Your camera is off." });
+    }
+    if is.screen_on != before.screen_on {
+        say(if is.screen_on { "You are sharing your screen." } else { "Your screen is not shared any more." });
+    }
+    if let Some(problem) = screen_problem(is).filter(|_| (&is.screen, &is.screen_waits) != (&before.screen, &before.screen_waits)) {
+        say(&problem);
     }
     if let Some(problem) = camera_problem(is).filter(|_| is.camera != before.camera) {
         say(&problem);

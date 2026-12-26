@@ -1,25 +1,27 @@
-//! Cameras and the codec for the pictures of a call (docs/CALLS.md, task T458). Whatever a camera does, the app sees
+//! Cameras, screens and the codec for the pictures of a call (docs/CALLS.md, tasks T458 and T460). Whatever a camera does, the app sees
 //! [`Frame`]s no larger than it asked for; an [`Encoder`] makes VP8 of them, which `crewcraft-call-media` carries, and a
 //! [`Decoder`] makes an [`Image`] for the window of what came from somebody else.
 //!
-//! Owns: the list of cameras, an open [`Camera`], the codec's settings and its limits. The systems' cameras are
+//! Owns: the lists of cameras and screens, an open [`Camera`] or [`Screen`], the codec's settings and its limits. The systems' cameras are
 //! `kessel-video`'s, the codec is `vp8-encoder` and `vp8-decoder`; none compiles C, and none needs `unsafe` here.
-//! Nothing here starts a thread of its own or waits: encoding and decoding take milliseconds, so callers do them beside
+//! Nothing here starts a thread of its own, and only [`Cameras::open_screen`] waits, for the person: encoding and decoding take milliseconds, so callers do them beside
 //! whatever must not be held up.
 //!
 //! A camera can go away at any time. Nothing here reopens it: [`Camera::lost`] says so.
 
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use kessel_video::{
-    CaptureConstraints, FrameSource, Permission, PixelFormat, Planes, SourceEvent, SystemConfig, VideoBackend, VideoError, VideoFrame,
+    CaptureConstraints, EndReason, FrameSource, Permission, PickOptions, PixelFormat, Planes, ScreenKind, ScreenSelection, SourceEvent, SystemConfig,
+    VideoBackend, VideoError, VideoFrame,
 };
 
 /// The largest picture that is decoded, in pixels. What arrives is made by somebody else's app: this bounds the memory
 /// one frame can ask for.
 pub const MAX_PIXELS: u64 = 2_560 * 1_600;
 
-/// Why there is no camera.
+/// Why there is no camera or screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     /// There is none, or not the one asked for.
@@ -103,7 +105,25 @@ pub struct Size {
     pub fps: u32,
 }
 
-/// The cameras of this device. Asking for them may take seconds.
+/// A screen or a window that can be shown to others.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    pub id: String,
+    /// The window's title, or the system's name for the screen.
+    pub name: String,
+    pub window: bool,
+}
+
+/// How a person says what to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Offer {
+    /// Out of these.
+    Listed(Vec<Source>),
+    /// In a dialog of the system's, which [`Cameras::open_screen`] opens.
+    SystemPicks,
+}
+
+/// The cameras and screens of this device. Asking for them may take seconds.
 pub struct Cameras(Result<Arc<dyn VideoBackend>, Error>);
 
 impl Cameras {
@@ -137,36 +157,146 @@ impl Cameras {
             _ => {}
         }
         let source = backend.open_camera(id, CaptureConstraints::new(size.width, size.height, size.fps), kessel_video::no_wake())?;
-        Ok(Camera { source, backend: backend.clone(), lost: false })
+        Ok(Camera(Pictures { source, backend: backend.clone(), most: (size.width, size.height), ended: None }))
+    }
+
+    /// What can be shown to others. A system with a dialog of its own is left to it: what the person chooses there needs
+    /// no other permission, and on some systems it is the only way. Windows' and macOS' need a window of the app: macOS'
+    /// is used when there is a `window`, Windows' never, as it asks for a handle to it.
+    pub fn screens(&self, window: bool) -> Result<Offer, Error> {
+        let can = self.backend()?.capabilities().screen;
+        let dialog = can.system_picker && !cfg!(windows) && (window || !cfg!(target_os = "macos"));
+        match (dialog, can.list) {
+            (true, _) => Ok(Offer::SystemPicks),
+            (false, true) => self.list_screens().map(Offer::Listed),
+            _ => Err(Error::Other("this system does not offer its screens to apps".into())),
+        }
+    }
+
+    /// The screens and then the windows there are.
+    pub fn list_screens(&self) -> Result<Vec<Source>, Error> {
+        let mut found = Vec::new();
+        for source in self.allowed_screens()?.screen_sources()? {
+            found.push(Source { id: source.id, name: source.title, window: source.kind != ScreenKind::Display });
+        }
+        found.sort_by_key(|source| source.window);
+        Ok(found)
+    }
+
+    /// The backend once the person allowed the app to see the screen; a system that asks them asks now.
+    fn allowed_screens(&self) -> Result<&Arc<dyn VideoBackend>, Error> {
+        let backend = self.backend()?;
+        match backend.screen_permission() {
+            Permission::Denied | Permission::Restricted => Err(Error::Denied),
+            Permission::NotDetermined => {
+                backend.request_screen_permission(Box::new(|_| {}));
+                Err(Error::Denied)
+            }
+            _ => Ok(backend),
+        }
+    }
+
+    /// Open the screen or window with this id, or with `None` the one the person chooses in the system's dialog. This
+    /// waits until they did, or until `given_up`; `None` when they chose nothing.
+    pub fn open_screen(&self, id: Option<&str>, size: Size, given_up: &dyn Fn() -> bool) -> Result<Option<Screen>, Error> {
+        let (backend, chosen) = match id {
+            Some(id) => (self.allowed_screens()?, ScreenSelection::Listed(id.to_owned())),
+            None => {
+                let backend = self.backend()?;
+                let (done, picked) = mpsc::channel();
+                let mut offer = PickOptions::new();
+                (offer.displays, offer.windows) = (true, true);
+                backend.pick_screen(offer, Box::new(move |chosen| drop(done.send(chosen))));
+                let chosen = loop {
+                    match picked.recv_timeout(Duration::from_millis(50)) {
+                        Ok(chosen) => break chosen,
+                        Err(mpsc::RecvTimeoutError::Timeout) if !given_up() => {}
+                        Err(_) => return Ok(None),
+                    }
+                };
+                match chosen {
+                    Err(VideoError::NotFound) => return Ok(None),
+                    chosen => (backend, chosen?),
+                }
+            }
+        };
+        let mut wanted = CaptureConstraints::new(size.width, size.height, size.fps);
+        wanted.cursor = true;
+        let source = backend.open_screen(&chosen, wanted, kessel_video::no_wake())?;
+        Ok(Some(Screen(Pictures { source, backend: backend.clone(), most: (size.width, size.height), ended: None })))
     }
 }
 
-/// An open camera. Dropping it closes it.
-pub struct Camera {
+/// Pictures that come from the system.
+struct Pictures {
     source: Box<dyn FrameSource>,
     backend: Arc<dyn VideoBackend>,
-    lost: bool,
+    /// The largest picture that was asked for, which not every system keeps to.
+    most: (u32, u32),
+    ended: Option<EndReason>,
 }
 
-impl Camera {
-    /// The newest picture since the last call; older ones nobody took are dropped.
-    pub fn frame(&mut self) -> Option<Frame> {
+impl Pictures {
+    /// The newest since the last call; older ones nobody took are dropped.
+    fn frame(&mut self) -> Option<Frame> {
         while let Some(event) = self.source.try_event() {
-            self.lost |= matches!(event, SourceEvent::Ended(_));
+            if let SourceEvent::Ended(why) = event {
+                self.ended = Some(why);
+            }
         }
         let mut newest = None;
         while let Some(frame) = self.source.try_recv() {
             newest = Some(frame);
         }
         let newest = newest?;
-        let (width, height) = (newest.width & !1, newest.height & !1);
+        let (width, height) = kessel_video::fit_within(newest.width, newest.height, self.most.0, self.most.1);
+        let (width, height) = (width & !1, height & !1);
         let plain = self.backend.convert(&newest, width, height, PixelFormat::I420).ok()?;
         Frame::new(width, height, tight(&plain)?)
+    }
+}
+
+/// An open camera. Dropping it closes it.
+pub struct Camera(Pictures);
+
+impl Camera {
+    /// The newest picture since the last call.
+    pub fn frame(&mut self) -> Option<Frame> {
+        self.0.frame()
     }
 
     /// Whether it went away. It gives no more pictures then.
     pub fn lost(&self) -> bool {
-        self.lost
+        self.0.ended.is_some()
+    }
+}
+
+/// Why nothing more comes from a screen or window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    /// The person stopped it, in a control of the system's.
+    Stopped,
+    /// The window was closed, or the screen is not there any more.
+    Gone,
+    /// The system does not allow it any more.
+    Denied,
+}
+
+/// An open screen or window. Dropping it closes it.
+pub struct Screen(Pictures);
+
+impl Screen {
+    /// The newest picture since the last call. Nothing comes while nothing changes there.
+    pub fn frame(&mut self) -> Option<Frame> {
+        self.0.frame()
+    }
+
+    pub fn ended(&self) -> Option<End> {
+        self.0.ended.map(|why| match why {
+            EndReason::UserStopped | EndReason::Closed => End::Stopped,
+            EndReason::Revoked => End::Denied,
+            _ => End::Gone,
+        })
     }
 }
 

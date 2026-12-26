@@ -115,7 +115,7 @@ under `tasks/`.
   (SFrame, RFC 9605) and goes through CrewCraft's own media server. On a computer you hear each other through the
   microphone and speaker you choose, without a headset too: echo and steady noise are taken out. You can mute yourself
   from anywhere in the window, and on a computer turn your camera on: everybody's picture shows above whatever you are
-  doing. No screen sharing yet.
+  doing. On a computer a screen or a single window can be shared with the call.
 - A calendar showing a work week of meetings: schedule, edit, cancel and join, with conflict handling and changes made
   by others shown as they happen.
 - Guest meetings on the server: an expiring guest link, a lobby, admit, decline and remove. Guests cannot join from a

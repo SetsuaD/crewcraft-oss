@@ -339,7 +339,8 @@ Not yet: a level meter.
 
 **From the command line, built (T454).** `crewcraft lab call`, beside the development client `lab chat` and like it only
 for a server on the same computer, enrolls a device, signs in, and starts the call of a room or joins the one there is.
-It uses the microphone and speaker of `crewcraft sound`, takes `mute`, `unmute`, `camera on`, `camera off`, `who` and `leave`, and prints what the call
+It uses the microphone and speaker of `crewcraft sound`, takes `mute`, `unmute`, `camera on`, `camera off`,
+`screen on`, `screen off`, `who` and `leave`, and prints what the call
 bar would say. A terminal that closes leaves the call. The call is the window's own: `apps/crewcraft/src/call_command.rs`
 only drives the worker. An installed app's own sign-in cannot be used from the command line yet.
 
@@ -371,7 +372,27 @@ bar and the pane that is open, whichever that is (`crates/desktop-ui/src/call_st
 - One's own camera is shown as a mirror. The others see it as it is.
 - The call has the window drawn when a picture arrives; nothing is drawn for the call otherwise.
 
-Not yet: choosing among several cameras, sharing a screen, pictures in a window of their own.
+**Sharing a screen, built (T460).** "Share screen" is in the call bar and in the Ctrl+K box of a computer.
+
+- Where the system has a dialog of its own to choose with, that one asks (Linux through its portal, macOS 14). Elsewhere
+  the window lists the screens and windows there are (Windows, X11 without a portal, older macOS). Nothing is shared before
+  the person has chosen, and the call bar says that it is until "Stop sharing" is pressed, the window is closed, the system
+  ends it or the call is over.
+- A screen is sent at up to 1920 by 1080, 8 pictures and 2.5 megabits a second, with the pointer. Where nothing changes it
+  is sent again each second, because a picture nothing comes from counts as over.
+- One share is seen at a time. Whoever shares while somebody else does is told that theirs is seen afterwards.
+- One's own screen is not shown on the stage: showing it would change it.
+- `crewcraft lab call` takes `screen on`, which lists what there is, `screen on` with a number, and `screen off`.
+
+A page of small writing is one frame of 200 to 400 kilobytes, some 300 packets. Sent at once
+it does not fit in the buffers on its way and never arrives. So the packets of pictures leave at a steady rate
+(`crates/media-pace`: 10 megabits a second from an app, 16 from the media server to each participant), while the voice goes
+past them. The rate is fixed. The library's own measurement of the network was tried
+and not taken, because it sends 50 kilobits a second at all times, also while everybody is muted. Pictures do not adapt to
+a slow network yet.
+
+Not yet: choosing among several cameras, pictures in a window of their own, sharing from a phone, the sound of what is
+shared.
 
 **Phones, built (T455).** The same call runs on iPhone and Android. `apps/crewcraft/src/phone_sound.rs` tells the phone
 when the app is in a call, before the first device opens and after the last one closed, and has the person asked for

@@ -14,7 +14,9 @@ pub mod guest;
 pub mod pictures;
 pub mod room_list;
 
-pub use pictures::{CallPicture, CallPicturesState, CallStage, PictureImage, PictureOf, StageOfCall, StagePicture};
+pub use pictures::{
+    CallPicture, CallPicturesState, CallStage, PictureImage, PictureOf, ScreenChoice, ScreenSource, ScreensOffered, StageOfCall, StagePicture,
+};
 
 /// Longest message the composer submits, in characters (`char`s) after trimming. It matches the server's limit
 /// (`crewcraft_server_core::room_service::MAX_TEXT_CHARS`), so a draft the composer accepts is never refused for length.
@@ -136,6 +138,8 @@ pub enum Command {
     CallMute { on: bool },
     /// Turn the camera on or off in the call this app is in (task T458). It is off when a call begins.
     CallCamera { on: bool },
+    /// Share this screen or window with the call this app is in, or stop (task T460).
+    CallScreen { share: Option<ScreenChoice> },
     /// Add (`on`) or take back the reaction with code `reaction` (see `crewcraft_proto::push::REACTIONS`) on the message
     /// at `target` in `room` (task T341b).
     React { room: String, target: u64, reaction: u8, on: bool },

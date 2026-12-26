@@ -417,7 +417,7 @@ fn a_call_is_run_from_the_command_line() {
     // Typed before the call is there, it waits for it.
     alice.types("nonsense");
     alice.is_told("You are in the call in");
-    alice.is_told("Use mute, unmute, camera on, camera off, who, leave.");
+    alice.is_told("Use mute, unmute, camera on, camera off, screen on, screen off, who, leave.");
     let ((bob, events), bob_devices, credentials) = enter(1);
     assert!(bob.sign_in(credentials));
     let (call, people) = (Mutex::new(None), Mutex::new(Vec::new()));

@@ -7,6 +7,7 @@
 use crewcraft_ui_model::{CallPicturesState, CallSoundState, Command, DeviceTrouble, SoundLink};
 use egui::{Button, Label, RichText, Ui, vec2};
 
+use crate::share::screen_problem;
 use crate::{Action, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, live_label};
 
 /// What is wrong with the sound, a sentence each.
@@ -75,6 +76,9 @@ impl Window {
         if self.call_muted() == Some(true) {
             text.push_str(" You are muted.");
         }
+        if self.pictures.state.screen_on {
+            text.push_str(" You are sharing your screen.");
+        }
         let speaking = self.call_sound.as_ref().map(|sound| sound.speaking.join(", ")).unwrap_or_default();
         if !speaking.is_empty() {
             text = format!("{text} Speaking: {speaking}");
@@ -94,6 +98,12 @@ impl Window {
                         let text = if on { "Turn camera off" } else { "Turn camera on" };
                         if ui.add(Button::new(text).min_size(vec2(0.0, height))).clicked() {
                             self.toggle_camera();
+                        }
+                    }
+                    if let Some(on) = self.screen_on() {
+                        let share = ui.add(Button::new(if on { "Stop sharing" } else { "Share screen" }).min_size(vec2(0.0, height)));
+                        if share.clicked() {
+                            self.toggle_screen(Some(share.id));
                         }
                     }
                     if self.sound_offered() {
@@ -118,6 +128,7 @@ impl Window {
             }
             let mut problems = self.call_sound.as_ref().map(problems).unwrap_or_default();
             problems.extend(camera_problem(&self.pictures.state));
+            problems.extend(screen_problem(&self.pictures.state));
             let problems = problems.join(" ");
             if !problems.is_empty() {
                 live_label(ui, "crewcraft-call-sound", RichText::new(problems).color(ui.visuals().warn_fg_color));

@@ -242,7 +242,7 @@ pub struct Controller {
     /// The microphone and speaker for calls (T451, T452): the system's, or a test's own.
     call_desk: Arc<CallDesk>,
     /// Someone looks for the devices there are.
-    looking: Option<Receiver<Update>>,
+    looking: Vec<Receiver<Update>>,
     /// The version this app was released as (T413b); `None` for a build from source, which never asks for a newer one.
     version: Option<String>,
     /// The worker's last `CertificateEnds`, and what the window was last told of it (task T242d).
@@ -373,7 +373,7 @@ impl Controller {
             hardware,
             browser,
             call_desk,
-            looking: None,
+            looking: Vec::new(),
             version: version.filter(|version| !version.is_empty()).map(str::to_owned),
             certificate: None,
             access_sent: None,
@@ -424,6 +424,11 @@ impl Controller {
         (self.call_desk.stage(), self.call_desk.devices().has_camera())
     }
 
+    /// Whether a screen can be shared here.
+    pub fn has_screens(&self) -> bool {
+        self.call_desk.devices().has_screens()
+    }
+
     fn wake_on_pictures(&self) {
         let wake = self.wake.clone();
         self.call_desk.stage().on_change(move || wake());
@@ -434,15 +439,15 @@ impl Controller {
         self.call_desk.devices().chosen_here().then(|| self.call_desk.choice())
     }
 
-    /// Look for the microphones and speakers beside the window, because a sound system may take seconds to answer.
-    fn find_sound_devices(&mut self) {
+    /// Look for devices or screens beside the window, because the system may take seconds to answer.
+    fn look(&mut self, find: impl FnOnce(&dyn CallDevices) -> Update + Send + 'static) {
         let devices = self.call_desk.devices();
         let ((done, looking), wake) = (mpsc::channel(), self.wake.clone());
-        let started = std::thread::Builder::new().name("crewcraft-sound-list".into()).spawn(move || {
-            let _ = done.send(Update::SoundDevices(devices.list()));
+        let started = std::thread::Builder::new().name("crewcraft-look".into()).spawn(move || {
+            let _ = done.send(find(&*devices));
             wake();
         });
-        self.looking = started.is_ok().then_some(looking);
+        self.looking.extend(started.is_ok().then_some(looking));
     }
 
     /// Join from `link` on a short-lived thread, then start the enrollment `start` makes from the endpoint and code.
@@ -527,7 +532,11 @@ impl Controller {
                 Vec::new()
             }
             Action::FindSoundDevices => {
-                self.find_sound_devices();
+                self.look(|devices| Update::SoundDevices(devices.list()));
+                Vec::new()
+            }
+            Action::FindScreens => {
+                self.look(|devices| Update::Screens(devices.screens(true)));
                 Vec::new()
             }
             Action::UseSoundDevices(choice) => {
@@ -571,10 +580,13 @@ impl Controller {
     /// Everything the enrollment and the worker reported since the last call.
     pub fn poll(&mut self) -> Vec<Update> {
         let mut updates = Vec::new();
-        if let Some(found) = self.looking.as_ref().and_then(|looking| looking.try_recv().ok()) {
-            self.looking = None;
-            updates.push(found);
-        }
+        self.looking.retain(|looking| match looking.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => true,
+            found => {
+                updates.extend(found);
+                false
+            }
+        });
         if let Some(joining) = &self.joining {
             match joining.try_recv() {
                 Ok(Ok(started)) => {
@@ -1128,6 +1140,9 @@ impl DesktopApp {
         app.window.set_title(appearance.title());
         let (stage, has_camera) = app.controller.call_stage();
         app.window.set_call_stage(stage, has_camera);
+        if app.controller.has_screens() {
+            app.window.offer_screens();
+        }
         if let Some(choice) = app.controller.sound_choice() {
             app.window.set_sound_choice(choice);
         }

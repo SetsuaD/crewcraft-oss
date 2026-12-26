@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 crewcraft-audio.workspace = true
 crewcraft-media-crypto = { path = "../media-crypto" }
+crewcraft-media-pace = { path = "../media-pace" }
 crewcraft-sframe = { path = "../sframe" }
 # Echo cancellation and noise suppression: WebRTC's audio processing, ported to Rust (T453).
 sonora = "0.3"

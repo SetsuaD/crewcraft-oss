@@ -23,8 +23,39 @@ pub struct CallPicturesState {
     /// Whether this person turned their camera on, and why the others still cannot see them.
     pub camera_on: bool,
     pub camera: Option<DeviceTrouble>,
+    /// Whether this person shares a screen, and why the last share ended when it was not them who ended it (T460).
+    pub screen_on: bool,
+    pub screen: Option<DeviceTrouble>,
+    /// Who shares a screen in this person's place: only one is shown at a time, and theirs was first.
+    pub screen_waits: Option<String>,
     /// What the others show.
     pub shown: Vec<(String, CallPicture)>,
+}
+
+/// A screen or a window a person can share.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScreenSource {
+    pub id: String,
+    pub name: String,
+    pub window: bool,
+}
+
+/// How a person says which screen or window to share.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScreensOffered {
+    /// Out of these.
+    Listed(Vec<ScreenSource>),
+    /// In a dialog of the system's.
+    SystemPicks,
+}
+
+/// The screen or window to share.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScreenChoice {
+    /// The one with this id.
+    Listed(String),
+    /// The one the person chooses in the system's dialog.
+    SystemPicks,
 }
 
 /// One picture: four bytes a pixel, red, green, blue and opaque, row after row.

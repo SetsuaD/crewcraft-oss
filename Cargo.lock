@@ -1244,6 +1244,7 @@ dependencies = [
  "crewcraft-media",
  "crewcraft-media-auth",
  "crewcraft-media-crypto",
+ "crewcraft-media-pace",
  "crewcraft-sframe",
  "sonora",
  "str0m",
@@ -1315,6 +1316,7 @@ version = "0.0.0"
 dependencies = [
  "crewcraft-media-auth",
  "crewcraft-media-crypto",
+ "crewcraft-media-pace",
  "crewcraft-strict-toml",
  "str0m",
 ]
@@ -1346,6 +1348,10 @@ dependencies = [
  "x509-cert",
  "zeroize",
 ]
+
+[[package]]
+name = "crewcraft-media-pace"
+version = "0.0.0"
 
 [[package]]
 name = "crewcraft-media-server"

@@ -37,7 +37,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crewcraft_media_auth::Verifier;
+use crewcraft_media_pace::{Pace, is_picture};
 use str0m::change::SdpOffer;
+use str0m::format::Codec;
 use str0m::media::{KeyframeRequestKind, MediaAdded, MediaData, MediaKind, Mid};
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
@@ -60,6 +62,9 @@ const QUIET: Duration = Duration::from_secs(3);
 const MAX_ROUNDS: usize = 8;
 /// Outputs taken from one participant in one round; the rest wait for the next round.
 const MAX_OUTPUTS: usize = 4096;
+/// How fast the packets of pictures leave for each participant, in bytes a second: above what eight cameras and a screen
+/// need together.
+const PACE: u32 = 2_000_000;
 
 /// The media server's own settings.
 #[derive(Debug, Clone)]
@@ -144,6 +149,8 @@ struct Participant {
     inputs: Vec<Source>,
     /// Media sections the participant only receives on.
     slots: Vec<Slot>,
+    /// The packets of pictures that are still to be sent to them.
+    pace: Pace<Datagram>,
     /// False once its connection is gone (ICE disconnected, closed by the peer, or failed).
     alive: bool,
 }
@@ -184,6 +191,8 @@ impl Participant {
     /// wants to be woken, and whether its media sections changed.
     fn drain(&mut self, id: ParticipantId, now: Instant, out: &mut Vec<Datagram>, media: &mut Vec<(ParticipantId, MediaData)>) -> (Instant, bool) {
         let mut changed = false;
+        // The number the participant's own offer gives the voice.
+        let voice = self.rtc.codec_config().iter().find(|params| params.spec().codec == Codec::Opus).map(|params| *params.pt());
         for input in &mut self.inputs {
             changed |= input.last.take_if(|last| now >= *last + QUIET).is_some();
         }
@@ -192,8 +201,15 @@ impl Participant {
                 return (now, changed);
             }
             match self.rtc.poll_output() {
-                Ok(Output::Timeout(at)) => return (at, changed),
-                Ok(Output::Transmit(sent)) => out.push(Datagram { to: sent.destination, bytes: sent.contents.to_vec() }),
+                Ok(Output::Timeout(at)) => return (self.pace.take(now, out).map_or(at, |next| next.min(at)), changed),
+                Ok(Output::Transmit(sent)) => {
+                    let datagram = Datagram { to: sent.destination, bytes: sent.contents.to_vec() };
+                    if is_picture(&datagram.bytes, voice) {
+                        self.pace.push(datagram.bytes.len(), datagram);
+                    } else {
+                        out.push(datagram);
+                    }
+                }
                 Ok(Output::Event(Event::MediaAdded(added))) => {
                     self.add_media(&added);
                     changed = true;
@@ -280,7 +296,16 @@ impl MediaServer {
         }
         let id = ParticipantId(self.next_id);
         self.next_id += 1;
-        let participant = Participant { call, person: grant.person, device: grant.device, rtc, inputs: Vec::new(), slots: Vec::new(), alive: true };
+        let participant = Participant {
+            call,
+            person: grant.person,
+            device: grant.device,
+            rtc,
+            inputs: Vec::new(),
+            slots: Vec::new(),
+            pace: Pace::new(PACE),
+            alive: true,
+        };
         self.participants.insert(id, participant);
         Ok(Joined { id, answer: answer.to_sdp_string() })
     }

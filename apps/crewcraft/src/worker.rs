@@ -49,7 +49,7 @@ use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::new_room::FoundPeople;
 use crewcraft_proto::room_details::Detail;
 use crewcraft_ui_model::guest::{GuestCommand, GuestMeetingChange, GuestUpdate};
-use crewcraft_ui_model::{CallPicturesState, CallSoundState, Command, SoundLink};
+use crewcraft_ui_model::{CallPicturesState, CallSoundState, Command, DeviceTrouble, ScreensOffered, SoundLink};
 use rand_core::{OsRng, RngCore};
 use rustls::client::ResolvesClientCert;
 
@@ -950,6 +950,7 @@ pub struct Worker {
     inputs: Option<Sender<Input>>,
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
+    sound: Option<Arc<CallDesk>>,
 }
 
 /// What an installed app gives its worker (`Worker::start_installed`).
@@ -1044,6 +1045,7 @@ impl Worker {
         let retry = ticket.as_ref().map(|_| Retry { at: Instant::now(), wait: config.first_retry });
         let (inputs, input_queue) = mpsc::channel();
         let (events, event_queue) = mpsc::channel();
+        let devices = sound.clone();
         let shared = Arc::new(Shared { stop: AtomicBool::new(false), cancel: AtomicBool::new(false), socket: Mutex::new(None) });
         let run = Run {
             endpoint,
@@ -1126,7 +1128,7 @@ impl Worker {
             next_app_check: Instant::now(),
         };
         let thread = thread::Builder::new().name("crewcraft-connection".into()).spawn(move || run.run(&input_queue))?;
-        Ok((Self { inputs: Some(inputs), shared, thread: Some(thread) }, event_queue))
+        Ok((Self { inputs: Some(inputs), shared, thread: Some(thread), sound: devices }, event_queue))
     }
 
     /// Sign in with fresh credentials, replacing any current session. False if the worker has stopped.
@@ -1153,6 +1155,11 @@ impl Worker {
     /// has stopped.
     pub fn send(&self, command: Command) -> bool {
         self.input(Input::Command(command))
+    }
+
+    /// How the person says what to share, for an app without a window (task T460). The system may take a moment.
+    pub fn screens(&self) -> Result<ScreensOffered, DeviceTrouble> {
+        self.sound.as_ref().map_or(Err(DeviceTrouble::Missing), |desk| desk.devices().screens(false))
     }
 
     /// Upload `path`, a copy made only for this, to attach to a post in `room`, and remove the copy whatever came of it
@@ -1428,6 +1435,11 @@ impl Run {
                 Some(Input::Command(Command::CallCamera { on })) => {
                     if let Some(sound) = &self.sound {
                         sound.order(Order::Camera(on));
+                    }
+                }
+                Some(Input::Command(Command::CallScreen { share })) => {
+                    if let Some(sound) = &self.sound {
+                        sound.order(Order::Screen(share));
                     }
                 }
                 Some(Input::Sound(of, report)) if of == self.calls_entered => self.sound_report(report),

@@ -43,6 +43,8 @@ enum Do {
     LeaveCall,
     Mute,
     Camera,
+    Share,
+    StopSharing,
     Sound,
     Pause,
     EndPause,
@@ -123,6 +125,8 @@ impl Do {
             Self::LeaveCall => "Leave the call",
             Self::Mute => "Mute or unmute your microphone in the call",
             Self::Camera => "Turn your camera on or off in the call",
+            Self::Share => "Share your screen with the call",
+            Self::StopSharing => "Stop sharing your screen",
             Self::Sound => "Choose the microphone and speaker for calls",
             Self::Pause => "Pause notifications for 1 hour",
             Self::EndPause => "End the pause of notifications",
@@ -254,6 +258,7 @@ impl Window {
         }
         can.extend(self.call_muted().map(|_| Do::Mute));
         can.extend(self.camera_on().map(|_| Do::Camera));
+        can.extend(self.screen_on().map(|on| if on { Do::StopSharing } else { Do::Share }));
         can.extend(self.sound_offered().then_some(Do::Sound));
         if self.quiet_offered() {
             can.push(if self.quiet_paused() { Do::EndPause } else { Do::Pause });
@@ -357,6 +362,11 @@ impl Window {
                 self.toggle_camera();
                 return false;
             }
+            Do::Share | Do::StopSharing => {
+                // The dialog, if there is one, opens only when the app has looked for the screens.
+                self.toggle_screen(self.go_to.before);
+                return false;
+            }
             Do::Pause | Do::EndPause => {
                 self.pause_notifications(what == Do::Pause);
                 return false;
@@ -416,7 +426,7 @@ impl Window {
     /// Act on the keys pressed, before anything is drawn that would take them.
     pub(crate) fn command_keys(&mut self, ui: &mut Ui) {
         self.go_to.narrow = ui.available_width() < PHONE_MAX_WIDTH;
-        if self.go_to_open() || self.quiet.open || self.sound.open || self.sections.open {
+        if self.go_to_open() || self.quiet.open || self.sound.open || self.share.open || self.sections.open {
             return;
         }
         let can = self.can_do();

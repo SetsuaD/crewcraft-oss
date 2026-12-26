@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crewcraft_audio::{EncoderSettings, FRAME_SAMPLES, SAMPLE_RATE, VoiceEncoder};
+use crewcraft_media_pace::{Pace, is_picture};
 use crewcraft_sframe::{CipherSuite, Key, Sender};
 use str0m::change::{SdpAnswer, SdpPendingOffer};
 use str0m::format::Codec;
@@ -37,6 +38,8 @@ use video::{Pictures, Watched};
 pub const RECEIVE_SECTIONS: usize = 15;
 /// Cameras one session can receive at the same time. There is room for one screen share.
 pub const CAMERA_SECTIONS: usize = 8;
+/// How fast the packets of pictures leave, in bytes a second: well above what a camera and a screen need together.
+const PACE: u32 = 1_250_000;
 /// SFrame's cipher suite for call media, the same in every client.
 pub const SUITE: CipherSuite = CipherSuite::Aes128GcmSha256;
 /// How long [`CallMedia::poll`] lets the caller wait at most.
@@ -101,6 +104,8 @@ struct Link {
     camera: Mid,
     screen: Mid,
     pending: Option<SdpPendingOffer>,
+    /// The packets of pictures that are still to be sent.
+    pace: Pace<Datagram>,
     alive: bool,
 }
 
@@ -173,7 +178,7 @@ impl CallMedia {
         let (offer, pending) = change.apply().ok_or(Error::Address)?;
         self.incoming.new_session();
         self.pictures.want(None);
-        self.link = Some(Link { address, rtc, voice, camera, screen, pending: Some(pending), alive: true });
+        self.link = Some(Link { address, rtc, voice, camera, screen, pending: Some(pending), pace: Pace::new(PACE), alive: true });
         Ok(offer.to_sdp_string())
     }
 
@@ -244,13 +249,25 @@ impl CallMedia {
                 let _ = writer.request_keyframe(None, KeyframeRequestKind::Pli);
             }
         }
+        let voice = link.rtc.codec_config().iter().find(|params| params.spec().codec == Codec::Opus).map(|params| *params.pt());
+        let mut next = now;
         for _ in 0..MAX_OUTPUTS {
             if !link.alive {
                 return later;
             }
             match link.rtc.poll_output() {
-                Ok(Output::Timeout(at)) => return at.clamp(now, later),
-                Ok(Output::Transmit(sent)) => out.push(Datagram { to: sent.destination, bytes: sent.contents.to_vec() }),
+                Ok(Output::Timeout(at)) => {
+                    next = at.clamp(now, later);
+                    break;
+                }
+                Ok(Output::Transmit(sent)) => {
+                    let datagram = Datagram { to: sent.destination, bytes: sent.contents.to_vec() };
+                    if is_picture(&datagram.bytes, voice) {
+                        link.pace.push(datagram.bytes.len(), datagram);
+                    } else {
+                        out.push(datagram);
+                    }
+                }
                 Ok(Output::Event(Event::MediaData(data))) => {
                     if !self.watched.take(now, data.mid, &data.data) {
                         self.incoming.take(data.mid, &data.data);
@@ -263,7 +280,7 @@ impl CallMedia {
                 Ok(Output::Event(_)) => {}
             }
         }
-        now
+        link.pace.take(now, out).map_or(next, |at| next.min(at))
     }
 
     /// The next 20 ms from the microphone (`FRAME_SAMPLES` samples), or `None` while it is muted: nothing is sent then.
