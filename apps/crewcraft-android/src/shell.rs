@@ -11,7 +11,7 @@
 //! `android-activity` (`android_main`). Calls: `crewcraft::app`, eframe, `keystore`, `selftest`, the crate root.
 
 #[cfg(not(feature = "selftest"))]
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 #[cfg(not(feature = "selftest"))]
 use eframe::egui;
@@ -55,17 +55,23 @@ fn android_main(app: AndroidApp) {
 #[cfg(not(feature = "selftest"))]
 static APP: OnceLock<AndroidApp> = OnceLock::new();
 
+/// How far the keyboard reaches, for `screen` too.
+#[cfg(not(feature = "selftest"))]
+static KEYBOARD_REACH: Mutex<crate::KeyboardReach> = Mutex::new(crate::KeyboardReach::new());
+
 /// What Android covers of the window, in points; the keyboard is part of the bottom edge.
 #[cfg(not(feature = "selftest"))]
 fn screen() -> Option<Screen> {
     let app = APP.get()?;
     let covered = crate::jvm::covered(&crate::jvm::java_vm()?, app.activity_as_ptr())?;
     let density = app.config().density();
+    let height = app.native_window().map_or(0, |window| window.height());
+    let bottom = KEYBOARD_REACH.lock().unwrap_or_else(PoisonError::into_inner).believable(covered.bottom, height);
     Some(Screen {
         safe_top: crate::points(covered.top, density),
         safe_left: crate::points(covered.left, density),
         safe_right: crate::points(covered.right, density),
-        safe_bottom: crate::points(covered.bottom, density),
+        safe_bottom: crate::points(bottom, density),
         ..Screen::default()
     })
 }
@@ -103,7 +109,7 @@ fn window(app: AndroidApp, dir: Option<std::path::PathBuf>) {
             Ok(Box::new(PhoneApp {
                 inner: ios::PhoneApp::with_reader(inner, false, screen),
                 app,
-                keyboard: false,
+                keyboard: crate::Keyboard::default(),
                 recheck: crate::Recheck::default(),
             }))
         }),
@@ -199,8 +205,7 @@ fn self_test(app: &AndroidApp, dir: Option<std::path::PathBuf>) {
 struct PhoneApp {
     inner: ios::PhoneApp<DesktopApp>,
     app: AndroidApp,
-    /// Whether the keyboard was last asked to show.
-    keyboard: bool,
+    keyboard: crate::Keyboard,
     recheck: crate::Recheck,
 }
 
@@ -212,13 +217,11 @@ impl eframe::App for PhoneApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         eframe::App::ui(&mut self.inner, ui, frame);
-        let wanted = ui.ctx().output(crate::keyboard_wanted);
-        match crate::keyboard_change(self.keyboard, wanted) {
+        match self.keyboard.after_drawing(ui.ctx()) {
             Some(true) => self.app.show_soft_input(false),
             Some(false) => self.app.hide_soft_input(false),
             None => {}
         }
-        self.keyboard = wanted;
         if self.recheck.after_frame(ui.ctx().viewport_rect().size(), self.inner.last_insets().is_some()) {
             ui.ctx().request_repaint_after(ios::SETTLE_INTERVAL);
         }
