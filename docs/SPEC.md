@@ -56,6 +56,10 @@ All new users are onboarded by an **emailed enrollment code**. The client enroll
 Adding a second device is the same flow with a new code, which an administrator issues or the person requests from an
 already-enrolled device (approved with a TOTP code).
 
+> **Implementation status (early development).** On a server that signs people in through an identity provider, an
+> administrator's new code enrolls another device (task T418a). On a server with its own passwords the server still
+> refuses it, and no device can request a code yet.
+
 ## 3. Product scope
 
 CrewCraft implements REQUIREMENTS.md sections 2.1 to 2.7 and 2.9 to 2.21 as written, with these decisions:

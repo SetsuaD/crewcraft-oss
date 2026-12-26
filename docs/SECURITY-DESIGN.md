@@ -447,12 +447,18 @@ bootstrap connection (section 3) takes a third pair of calls in place of the pas
    checks, in this order, refusing with a generic error and nothing durable changed:
    - the token's `email` equals the invitation's address (case-insensitive), so a colleague who obtains the link cannot
      bind their own provider account to someone else's invitation (the subject, not the email, is what is stored);
-   - no account is bound to that `(issuer, subject)` already;
+   - no account is bound to that `(issuer, subject)` already; for someone who is enrolled, their account is bound to
+     exactly that pair (below);
    - with an authorizer configured, a fresh `allow` with `use` (`purpose: sign-in`). The decision is not stored here (the
      person does not exist yet); the first sign-in asks again and stores it.
    One `activate` then commits the invitation, the person (no password, no TOTP secret), the device and its exact leaf,
    **and the binding** together (`AccountOp::ActivatedExternal`, one journal record, so an account never exists
    unbound). Only after it returns `Ok` is the leaf sent as `Activated`.
+
+**Another device (task T418a).** Someone who is enrolled enrolls another device the same way, with a new invitation for
+their address. The provider's sign-in must be the identity their account is bound to: an address alone, on another
+provider account, gets nothing, and the invitation stays usable. The record adds the device and changes nothing else about
+the person. The earlier devices go on working, up to ten.
 
 On an `oidc` server, `Redeem` (password and authenticator) is refused, and on any other server `RedeemExternal` is
 refused (`ERR_WRONG_PATH`), so a server has exactly one way in. The app's enrollment screen offers both ("Enroll this

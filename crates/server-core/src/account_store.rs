@@ -571,6 +571,8 @@ impl<L: AppendLog> AccountStore<L> {
     /// in ONE record. A first device makes a person with no password (`first_device.password_phc` must be `None`;
     /// `ExternalPassword` otherwise) bound to an identity no one holds (`ExternalInUse`); another device needs the
     /// person to be bound to exactly this identity already (`ExternalMismatch`). Check the ID token before calling.
+    /// No authenticator code comes with another device, so a counter that is not newer than the person's last one is
+    /// recorded as the one after it.
     pub fn activate_external(&mut self, activation: Activation<'_>, issuer: &str, subject: &str, now_ms: u64) -> Result<u64, StoreError> {
         self.activate_with(activation, Some((issuer, subject)), now_ms)
     }
@@ -596,7 +598,12 @@ impl<L: AppendLog> AccountStore<L> {
         }
         let (bootstrap_pub, device_name, certificate) =
             (activation.bootstrap_pub, activation.device_name.trim().to_string(), activation.certificate.to_vec());
-        let (spki_sha256, counter) = (activation.spki_sha256, activation.counter);
+        let (spki_sha256, mut counter) = (activation.spki_sha256, activation.counter);
+        if external.is_some()
+            && let (None, Some(person)) = (&new_person, self.people.get(&email))
+        {
+            counter = counter.max(person.last_counter.saturating_add(1));
+        }
         let op = match external {
             None => AccountOp::Activated { bootstrap_pub, new_person, device_id, device_name, certificate, spki_sha256, counter, now_ms },
             Some((issuer, subject)) => AccountOp::ActivatedExternal {
