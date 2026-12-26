@@ -144,7 +144,9 @@ fn service_enroll(invitation: &Path, store: &Path, device_name: &str) -> io::Res
 /// `service post` (task T620f) and `service notify` (task T621), which `send` tells apart. The text comes from standard
 /// input, so it can be long and is in no command line. The line ends at its end are not part of the message. A refusal
 /// prints its code too, for a program that runs the command and must tell one from another.
-fn service_post(send: impl FnOnce(&str) -> Result<(crewcraft::service_cli::Posted, crewcraft::service_cli::Certificate), crewcraft::service_cli::ServiceError>) -> io::Result<()> {
+fn service_post(
+    send: impl FnOnce(&str) -> Result<(crewcraft::service_cli::Posted, crewcraft::service_cli::Certificate), crewcraft::service_cli::ServiceError>,
+) -> io::Result<()> {
     let text = crewcraft::service_cli::read_text(&mut io::stdin().lock()).map_err(io::Error::other)?;
     let (posted, certificate) = send(&text).map_err(|error| {
         if let crewcraft::service_cli::ServiceError::NotPosted(code) = error {
