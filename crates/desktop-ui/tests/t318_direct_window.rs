@@ -320,7 +320,10 @@ fn a_long_address_leaves_the_call_buttons_on_a_phone() {
     let mut h = chat(PHONE, &[WITH_BO], &[(WITH_BO, &long)]);
     h.get_by_role_and_label(Role::Button, &long).click();
     settle(&mut h);
-    for button in ["Video call", "Call"] {
+    // On a phone the call buttons are among the room's options (T427).
+    h.get_by_label("Options").click();
+    settle(&mut h);
+    for button in ["Options", "Video call", "Call"] {
         let rect = h.get_by_label(button).rect();
         assert!(rect.left() >= 0.0 && rect.right() <= PHONE[0], "{button} is on the screen: {rect:?}");
     }

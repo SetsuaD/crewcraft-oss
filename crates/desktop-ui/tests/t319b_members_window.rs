@@ -101,6 +101,7 @@ fn pane(size: [f32; 2], mine: MemberRole, changes: Changes, people: &[(&str, Mem
     let mut h = chat(size);
     if size == PHONE {
         activate(&mut h, ROOM);
+        activate(&mut h, "Options");
     }
     activate(&mut h, "Members");
     apply(&mut h, listed(mine, changes, people));

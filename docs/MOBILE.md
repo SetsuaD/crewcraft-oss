@@ -90,6 +90,13 @@ and a new layout.
 - Seen on the Android 14 emulator with a real server and a made-up provider: enrollment, a sign-in with the app frozen
   for more than two minutes, and the message on a phone without a browser.
 
+### A conversation on a phone (T427)
+
+- The bar over a conversation holds the way back, the room's name and one Options button. Options shows and hides the
+  calls, read marks, the person's own settings for the room, and Members. A call that is going on stays in sight.
+- Back puts the options away before it leaves the conversation.
+- This is the phone layout on every system: a window narrower than `PHONE_MAX_WIDTH` has it too.
+
 ### The device key in the Android Keystore (T403)
 
 - `crewcraft::hardware_key` is the platform-neutral half, shared with the iOS Secure Enclave (T422): a key store
