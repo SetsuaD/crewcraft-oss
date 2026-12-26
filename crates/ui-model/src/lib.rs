@@ -91,6 +91,8 @@ pub enum Command {
     /// Say who is in `room`, and again whenever that changes, until another room or `None` is named: the Members pane
     /// shows that room, or is closed (task T319b).
     ShowMembers { room: Option<String> },
+    /// Say once who is in `room`, to offer them while the person writes a mention (task T442).
+    ListMentionable { room: String },
     /// Make one `change` to `person` in `room`, who had the role `seen` when the person chose it (task T319b). One's
     /// own address with `Remove` leaves the room.
     ChangeMember {

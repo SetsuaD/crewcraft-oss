@@ -22,6 +22,7 @@ mod given_back;
 mod guest_lobby;
 mod importance;
 mod members;
+mod mentions;
 mod new_room;
 mod notifications;
 mod phone_files;
@@ -235,6 +236,13 @@ pub enum Update {
     AppVersion(Option<NewerApp>),
     /// This device's access runs out soon, or did (T242d); `None` when there is nothing to say of it. Sent when it changes.
     Access(Option<AccessEnds>),
+    /// Whether people can be offered while a mention is written (task T442).
+    MentionsOffered(bool),
+    /// Who is in `room`, after `Command::ListMentionable` (task T442).
+    Mentionable {
+        room: String,
+        members: crewcraft_proto::members::Members,
+    },
     /// Whether a message can be marked important or urgent (task T441).
     MarksOffered(bool),
     /// The important and urgent messages in `room`, by cursor (task T441).
@@ -531,6 +539,8 @@ impl fmt::Debug for Update {
             Self::AppVersion(newer) => f.debug_tuple("AppVersion").field(newer).finish(),
             Self::Access(ends) => f.debug_tuple("Access").field(ends).finish(),
             Self::QuotesOffered(offered) => f.debug_tuple("QuotesOffered").field(offered).finish(),
+            Self::MentionsOffered(offered) => f.debug_tuple("MentionsOffered").field(offered).finish(),
+            Self::Mentionable { room, members } => f.debug_struct("Mentionable").field("room", room).field("people", &members.people.len()).finish(),
             Self::MarksOffered(offered) => f.debug_tuple("MarksOffered").field(offered).finish(),
             Self::Marks { room, marks } => f.debug_struct("Marks").field("room", room).field("marks", &marks.len()).finish(),
             Self::Urgent { room, line } => {
@@ -821,6 +831,8 @@ pub struct Window {
     /// The New room form (T317).
     new_room: new_room::NewRoom,
     members: members::MembersPane,
+    /// People offered while a mention is written (T442).
+    mentions: mentions::Picker,
     details: room_details::RoomDetails,
     /// New messages the person is not looking at, for the system to show (T348).
     watch: notifications::Watch,
@@ -867,6 +879,8 @@ enum Return {
     /// The composer (T342b), and the Importance button by it (T441).
     Composer,
     Importance,
+    /// The box for a reply in a thread (T442).
+    ThreadReply,
     /// The Options button over a conversation on a phone (T427).
     Options,
 }
@@ -1279,6 +1293,8 @@ impl Window {
             Update::Access(ends) => self.access = ends,
             Update::QuotesOffered(offered) => self.quotes.offered = offered,
             Update::Quotes { room, quotes } => self.quotes.set(room, quotes),
+            Update::MentionsOffered(offered) => self.mentions.offered = offered,
+            Update::Mentionable { room, members } => self.mentions.listed(room, members),
             Update::MarksOffered(offered) => self.marks.offered = offered,
             Update::Marks { room, marks } => {
                 self.marks.messages.insert(room, marks.into_iter().collect());
@@ -1498,6 +1514,7 @@ impl Window {
                 self.calendar = calendar::Calendar::default();
                 self.new_room = new_room::NewRoom::default();
                 self.members = members::MembersPane::default();
+                self.mentions = mentions::Picker::default();
                 self.details = room_details::RoomDetails::default();
                 self.direct = direct::DirectForm::default();
                 self.room_labels.clear();
@@ -1977,7 +1994,7 @@ impl Window {
         if self.members.shows(&room) {
             egui::Panel::right("crewcraft-members").resizable(true).default_size(340.0).show(ui, |ui| self.members_ui(ui, &room));
         } else if let Some(parent) = self.open_thread.as_ref().filter(|(thread_room, _)| *thread_room == room).map(|(_, parent)| *parent) {
-            egui::Panel::right("crewcraft-thread").resizable(true).default_size(340.0).show(ui, |ui| self.thread_ui(ui, &room, parent));
+            egui::Panel::right("crewcraft-thread").resizable(true).default_size(340.0).show(ui, |ui| self.thread_ui(ui, &room, parent, false));
         }
         let me = self.email.clone();
         let mut action = None;
@@ -2190,7 +2207,9 @@ impl Window {
                 });
                 let escape = ui.input(|input| input.key_pressed(Key::Escape)) && !egui::Popup::is_any_open(ui.ctx());
                 // On a phone who is in the room takes the conversation's place, without the composer (T319b).
-                if escape && self.choosing_importance(&room) && !self.members.shows(&room) {
+                if escape && self.close_mentions(ui.ctx()) {
+                    // Esc puts the people offered for a mention away first (T442).
+                } else if escape && self.choosing_importance(&room) && !self.members.shows(&room) {
                     self.close_importance();
                 } else if self.members.shows(&room) {
                     if escape {
@@ -2207,7 +2226,7 @@ impl Window {
                 egui::Panel::bottom("crewcraft-composer").show(ui, |ui| self.composer_ui(ui, &room, true));
                 // On a phone an open thread takes the conversation's place (T340b).
                 if let Some(parent) = self.open_thread.as_ref().filter(|(thread_room, _)| *thread_room == room).map(|(_, parent)| *parent) {
-                    egui::CentralPanel::default_margins().show(ui, |ui| self.thread_ui(ui, &room, parent));
+                    egui::CentralPanel::default_margins().show(ui, |ui| self.thread_ui(ui, &room, parent, true));
                     return;
                 }
                 let me = self.email.clone();
@@ -2426,7 +2445,8 @@ impl Window {
 
     /// Esc in the wide chat window closes the innermost thing open, and focus goes back to the control that opened it
     /// (rule 1 of the Craft accessibility standard, T407): the Activity, Saved or Files pane, else the search results,
-    /// else the Forward form (T440), else the choices of Importance (T441), else a message's Delete confirmation, else the Members pane (a question in it first, then a person's choices),
+    /// else the Forward form (T440), else the choices of Importance (T441), else a message's Delete confirmation, else the
+    /// Members pane (a question in it first, then a person's choices),
     /// else the composer's quote (T342b), else the thread pane. The Calendar and the attach path entry handle their
     /// own Esc, and an open drop-down list takes its own.
     fn chat_escape(&mut self, ui: &Ui) {
@@ -2436,7 +2456,9 @@ impl Window {
         if !ui.input(|input| input.key_pressed(Key::Escape)) || egui::Popup::is_any_open(ui.ctx()) {
             return;
         }
-        self.close_innermost();
+        if !self.close_mentions(ui.ctx()) {
+            self.close_innermost();
+        }
     }
 
     /// Android's back button (T411): close the innermost thing open, as Esc does; else, in the phone layout, go back to
@@ -2448,6 +2470,9 @@ impl Window {
         }
         if egui::Popup::is_any_open(ui.ctx()) {
             egui::Popup::close_all(ui.ctx());
+            return true;
+        }
+        if self.close_mentions(ui.ctx()) {
             return true;
         }
         if self.calendar.open {
@@ -3172,7 +3197,7 @@ impl Window {
     }
 
     /// The thread of `parent` in `room`, beside the conversation (T340b): the message, its replies, and a composer.
-    fn thread_ui(&mut self, ui: &mut Ui, room: &str, parent: u64) {
+    fn thread_ui(&mut self, ui: &mut Ui, room: &str, parent: u64, phone: bool) {
         let threads = self.threads.get(room).cloned().unwrap_or_default();
         let rows: Vec<FeedRow> = self
             .feeds
@@ -3231,7 +3256,8 @@ impl Window {
             scroll: false,
         };
         let mut action = None;
-        ScrollArea::vertical().max_height(ui.available_height() - 90.0).auto_shrink(false).show(ui, |ui| {
+        let below = 90.0 + self.mentions.height(mentions::Field::Thread);
+        ScrollArea::vertical().max_height(ui.available_height() - below).auto_shrink(false).show(ui, |ui| {
             // The thread's copies of its messages take no returning focus: that goes to the conversation.
             for row in &rows {
                 author_ui(ui, row, &me);
@@ -3244,7 +3270,11 @@ impl Window {
             return;
         }
         let label = ui.label("Reply in thread");
-        ui.add(TextEdit::multiline(&mut self.thread_draft).desired_rows(2).desired_width(f32::INFINITY)).labelled_by(label.id);
+        let id = ui.make_persistent_id("crewcraft-thread-reply");
+        self.mention_ui(ui, room, mentions::Field::Thread, id, phone);
+        let edit = TextEdit::multiline(&mut self.thread_draft).id(id).desired_rows(2).desired_width(f32::INFINITY);
+        let reply = ui.add(edit).labelled_by(label.id);
+        focus_if(&mut self.focus_to, Return::ThreadReply, &reply);
         if ui.button("Send reply").clicked() {
             let text = self.thread_draft.trim().to_owned();
             if text.chars().count() > crewcraft_ui_model::MAX_DRAFT_CHARS {
@@ -3419,6 +3449,8 @@ impl Window {
         } else if editing.is_none() {
             self.attach_ui(ui, room, pending.is_empty() && !phone);
         }
+        let id = ui.make_persistent_id("crewcraft-composer");
+        self.mention_ui(ui, room, mentions::Field::Composer, id, phone);
         // Files on their way belong to the message being written, so it waits for them (T429).
         let ready = editing.is_some() || self.phone_files.adding_to(room) == 0;
         ui.horizontal(|ui| {
@@ -3426,7 +3458,6 @@ impl Window {
             let label = (!phone).then(|| ui.label("Message").id);
             // Enter sends, as in other chat apps; Shift+Enter starts a new line. The key is taken before the text box
             // sees it, so the draft never gets a stray newline. Ctrl+Enter (Cmd+Enter on macOS) also sends.
-            let id = ui.make_persistent_id("crewcraft-composer");
             let focused = ui.memory(|memory| memory.has_focus(id));
             // `consume_key` compares modifiers loosely (it ignores Shift), so Shift is checked here first.
             let enter = focused
@@ -3800,6 +3831,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
                 if let Some(origin) = message_cursor.and_then(|cursor| look.origins.get(&cursor)) {
                     ui.label(RichText::new(forward::origin_line(look.clock, origin)).small().italics());
                 }
+                let words = if pending { None } else { mentions::words(ui, &text, me) };
                 let rich = RichText::new(text);
                 let rich = if failed {
                     rich.color(ui.visuals().error_fg_color)
@@ -3808,7 +3840,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
                 } else {
                     rich
                 };
-                let label = egui::Label::new(rich).wrap();
+                let label = egui::Label::new(words.unwrap_or_else(|| rich.into())).wrap();
                 let label = if selectable.is_some() { label.sense(egui::Sense::click()) } else { label };
                 let response = ui.add(label);
                 if let Some(cursor) = selectable.filter(|_| look.actions) {

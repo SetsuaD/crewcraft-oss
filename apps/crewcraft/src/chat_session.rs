@@ -371,6 +371,12 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.features() & crewcraft_proto::request::FEATURE_QUOTES != 0
     }
 
+    /// Whether the server says who is in a room and knows every mention the app can write: of everyone, and of a whole
+    /// address (`request::FEATURE_MENTIONS`, task T442).
+    pub fn offers_mentions(&self) -> bool {
+        self.manages_members() && self.features() & crewcraft_proto::request::FEATURE_MENTIONS != 0
+    }
+
     /// Whether the server agreed to important and urgent messages (`request::FEATURE_IMPORTANCE`, task T441).
     pub fn marks(&self) -> bool {
         self.features() & crewcraft_proto::request::FEATURE_IMPORTANCE != 0

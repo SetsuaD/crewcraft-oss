@@ -19,6 +19,7 @@ pub mod importance;
 pub mod media_control;
 pub mod meeting;
 pub mod members;
+pub mod mention;
 pub mod message;
 pub mod new_room;
 pub mod push;

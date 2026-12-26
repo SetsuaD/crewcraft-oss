@@ -222,6 +222,13 @@ pub enum Event {
     },
     /// Whether the server takes quote replies, before every `SignedIn` (task T342b).
     QuotesOffered(bool),
+    /// Whether people can be offered while a mention is written, before every `SignedIn` (task T442).
+    MentionsOffered(bool),
+    /// Who is in `room`, after `ListMentionable`; nothing comes when it could not be read (task T442).
+    Mentionable {
+        room: String,
+        members: Members,
+    },
     /// Whether a message can be marked important or urgent, before every `SignedIn` (task T441).
     MarksOffered(bool),
     /// The important and urgent messages in `room`, by cursor, whenever they change (task T441).
@@ -1337,6 +1344,7 @@ impl Run {
                 Some(Input::Command(Command::CreateRoom { name, people })) => self.create_room(&name, &people),
                 Some(Input::Command(Command::OpenDirect { person })) => self.open_direct(&person),
                 Some(Input::Command(Command::ShowMembers { room })) => self.show_members(room),
+                Some(Input::Command(Command::ListMentionable { room })) => self.list_mentionable(room),
                 Some(Input::Command(Command::ChangeMember { room, person, change, seen })) => self.change_member(room, person, change, seen),
                 Some(Input::Command(Command::DescribeRoom { room, what, text })) => self.describe_room(room, what, &text),
                 Some(Input::Command(Command::ListMeetings { weeks })) => {
@@ -1528,6 +1536,7 @@ impl Run {
         let quotes_offered = session.quotes_offered();
         let forwards_offered = session.forwards_offered();
         let marks_offered = session.marks_offered();
+        let mentions_offered = session.mentions_offered();
         self.polls = 0;
         self.session = Some(session);
         // Whether this version may still be used comes before SignedIn, so the chat never shows first (task T413b).
@@ -1565,6 +1574,7 @@ impl Run {
         self.emit(Event::QuotesOffered(quotes_offered));
         self.emit(Event::ForwardOffered(forwards_offered));
         self.emit(Event::MarksOffered(marks_offered));
+        self.emit(Event::MentionsOffered(mentions_offered));
         self.publish_directs();
         self.publish_details();
         self.emit(Event::SignedIn { email: self.me.clone(), rooms });
@@ -2271,6 +2281,18 @@ impl Run {
         };
         if asked {
             self.emit(Event::MembersFailed { room, reason });
+        }
+    }
+
+    /// Say who can be mentioned in `room` (task T442). Without an answer the window offers nobody, and a mention can still
+    /// be written out.
+    fn list_mentionable(&mut self, room: String) {
+        let Some(session) = self.session.as_mut().filter(|session| session.mentions_offered()) else { return };
+        match session.list_members(&room) {
+            Ok(members) => self.emit(Event::Mentionable { room, members }),
+            Err(error) => {
+                self.request_failed(error);
+            }
         }
     }
 

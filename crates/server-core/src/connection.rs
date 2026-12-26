@@ -86,6 +86,22 @@ pub fn to_push(room: &str, cursor: u64, event: &Event) -> Push {
     }
 }
 
+/// Whether `event` mentions `person`, in a room they are in.
+fn mentions(event: &Event, person: &str) -> bool {
+    event.actor != person && event.mentions.iter().any(|named| named == person || named == crewcraft_proto::mention::EVERYONE)
+}
+
+/// Name `person` in a push that mentions them: they may be one of everyone, or come after the first `MAX_MENTIONS` (T442).
+fn name_reader(push: &mut Push, event: &Event, person: &str) {
+    if let Push::Posted { mentions: named, .. } | Push::Edited { mentions: named, .. } = push
+        && mentions(event, person)
+        && !named.iter().any(|name| name == person)
+    {
+        named.truncate(MAX_MENTIONS - 1);
+        named.push(person.to_owned());
+    }
+}
+
 fn first_mentions(event: &Event) -> Vec<String> {
     event.mentions.iter().take(MAX_MENTIONS).cloned().collect()
 }
@@ -449,6 +465,7 @@ impl Connection {
                 }
                 for (ev_cursor, ev) in events {
                     let mut push = to_push(room, ev_cursor, &ev);
+                    name_reader(&mut push, &ev, &self.user);
                     // A client that did not agree to reactions only advances past them (task T341a).
                     if matches!(push, Push::Reacted { .. }) && self.features & crewcraft_proto::request::FEATURE_REACTIONS == 0 {
                         push = Push::Other { room: room.clone(), cursor: ev_cursor };

@@ -280,14 +280,10 @@ impl DurableServer {
             let activity_op = crate::activity::observed_op(&op);
             let was_reacting = crate::activity::was_reacting(&server, &op);
             if let Op::MarkActivitySeen { user, through } = &op {
-                if *through > activity.position(user).0 {
-                    return Err(DurableError::Corrupt { index });
-                }
-                activity.observe(
-                    &op,
-                    ActivityView { server: &server, messages: &previews, parents: &parents, calls: &calls, guests: &guests },
-                    false,
-                );
+                // The rows are counted anew from the messages. A server from before T442 told someone else of a mention like
+                // `@ana@example.com`, so what it wrote down here can be past the last row now: they had seen them all.
+                let through = (*through).min(activity.position(user).0);
+                let _ = activity.mark_seen(user, through);
                 continue;
             }
             // An import record (task T350a) changes the import's own bookkeeping as well as a room.

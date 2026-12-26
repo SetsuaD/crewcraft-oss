@@ -215,6 +215,8 @@ pub const FEATURE_MESSAGE_TIMES: u32 = 134_217_728;
 pub const FEATURE_FORWARD: u32 = 268_435_456;
 /// Important and urgent messages: `Marked`, the `Marked` push, and importance records in current pages (task T441).
 pub const FEATURE_IMPORTANCE: u32 = 536_870_912;
+/// The server tells everyone in a room of a mention of `@everyone`, and knows mentions of a whole address (T442, `mention`).
+pub const FEATURE_MENTIONS: u32 = 1_073_741_824;
 /// The first byte of a saved-message page.
 pub const SAVED_TAG: u8 = 136;
 /// Sixteen full rendered bodies, including their metadata, fit inside `frame::MAX_FRAME`.

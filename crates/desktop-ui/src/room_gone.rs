@@ -37,6 +37,7 @@ impl Window {
         self.quotes.forget(room);
         self.origins.remove(room);
         self.marks.forget(room);
+        self.mentions.forget(room);
         if self.forwarding(room) {
             self.put_forward_away();
         }

@@ -178,7 +178,8 @@ pub(crate) fn sign_in(stream: Transport, credentials: &SignIn<'_>, client: &str)
             | crewcraft_proto::request::FEATURE_APP_UPDATE
             | crewcraft_proto::request::FEATURE_MESSAGE_TIMES
             | crewcraft_proto::request::FEATURE_FORWARD
-            | crewcraft_proto::request::FEATURE_IMPORTANCE,
+            | crewcraft_proto::request::FEATURE_IMPORTANCE
+            | crewcraft_proto::request::FEATURE_MENTIONS,
         client: client.into(),
     };
     let settings = Settings::new(credentials.email);
@@ -221,7 +222,8 @@ pub(crate) fn resume(stream: Transport, ticket: &ResumeTicket, client: &str) -> 
             | crewcraft_proto::request::FEATURE_APP_UPDATE
             | crewcraft_proto::request::FEATURE_MESSAGE_TIMES
             | crewcraft_proto::request::FEATURE_FORWARD
-            | crewcraft_proto::request::FEATURE_IMPORTANCE,
+            | crewcraft_proto::request::FEATURE_IMPORTANCE
+            | crewcraft_proto::request::FEATURE_MENTIONS,
         client: client.into(),
     };
     let settings = Settings::new(ticket.email());
@@ -279,7 +281,8 @@ pub(crate) fn finish_external(
             | crewcraft_proto::request::FEATURE_APP_UPDATE
             | crewcraft_proto::request::FEATURE_MESSAGE_TIMES
             | crewcraft_proto::request::FEATURE_FORWARD
-            | crewcraft_proto::request::FEATURE_IMPORTANCE,
+            | crewcraft_proto::request::FEATURE_IMPORTANCE
+            | crewcraft_proto::request::FEATURE_MENTIONS,
         client: client.into(),
     };
     let settings = Settings::new(email);
@@ -453,6 +456,11 @@ impl SignedInSession {
             return Err(LabError::Usage);
         }
         self.chat.forward(from, cursor, to, 0, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the app can offer people to mention (task T442).
+    pub fn mentions_offered(&self) -> bool {
+        self.chat.offers_mentions()
     }
 
     /// Whether a message can be marked important or urgent (task T441).

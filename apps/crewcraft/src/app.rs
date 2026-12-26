@@ -781,6 +781,8 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         }],
         Event::Saved { path } => vec![Update::Done(format!("Saved to {}", path.display()))],
         Event::QuotesOffered(offered) => vec![Update::QuotesOffered(offered)],
+        Event::MentionsOffered(offered) => vec![Update::MentionsOffered(offered)],
+        Event::Mentionable { room, members } => vec![Update::Mentionable { room, members }],
         Event::MarksOffered(offered) => vec![Update::MarksOffered(offered)],
         Event::Marks { room, marks } => vec![Update::Marks { room, marks }],
         Event::Urgent { room, line } => vec![Update::Urgent { room, line }],

@@ -132,6 +132,7 @@ impl ServerConfig {
                     | crewcraft_proto::request::FEATURE_MESSAGE_TIMES
                     | crewcraft_proto::request::FEATURE_FORWARD
                     | crewcraft_proto::request::FEATURE_IMPORTANCE
+                    | crewcraft_proto::request::FEATURE_MENTIONS
                     | FEATURE_ACTIVITY,
                 name: "CrewCraft".into(),
             },

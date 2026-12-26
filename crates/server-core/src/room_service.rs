@@ -9,6 +9,7 @@ use crate::render::render;
 use crate::room::{Role, Room, RoomError};
 use crate::unread::ReadMarkers;
 use crewcraft_proto::members::MemberChange;
+use crewcraft_proto::mention::{EVERYONE, resolve};
 use crewcraft_proto::room_settings::{RoomSetting, RoomSettings};
 
 /// Longest message, in chars after trimming.
@@ -76,7 +77,8 @@ pub struct Event {
     /// `render::render` of the trimmed text for live `Posted` and `Edited` events.
     /// Empty after redaction or for other kinds.
     pub html: String,
-    /// Mentions in live `Posted` and `Edited` events, in the order returned by `mentions::mentions`.
+    /// Whom a live `Posted` or `Edited` event mentions: members, in the order they are named, after `mention::EVERYONE` when
+    /// that is everyone in the room (T442).
     /// Includes only room members other than the actor at the time of the event.
     /// Empty after redaction or for other kinds.
     pub mentions: Vec<String>,
@@ -205,10 +207,22 @@ impl RoomService {
         self.sent.get(&cursor).copied()
     }
 
+    /// Whom `text` by `author` mentions (`Event::mentions`).
+    fn mentioned(&self, text: &str, author: &str) -> Vec<String> {
+        let mut names = mentions(text);
+        if names.is_empty() {
+            return names;
+        }
+        let everyone = self.room.role(EVERYONE).is_none() && names.iter().any(|name| name == EVERYONE);
+        names.retain(|name| !everyone || name != EVERYONE);
+        let members: Vec<String> = self.room.members().into_iter().map(|(member, _)| member).collect();
+        let named = resolve(names, &members).into_iter().filter(|member| *member != author);
+        everyone.then_some(EVERYONE).into_iter().chain(named).map(str::to_owned).collect()
+    }
+
     fn append_post(&mut self, author: &str, trimmed: &str) -> u64 {
         let html = render(trimmed);
-        let mention_list = mentions(trimmed);
-        let mentions: Vec<String> = mention_list.into_iter().filter(|m| self.room.role(m).is_some()).filter(|m| m != author).collect();
+        let mentions = self.mentioned(trimmed, author);
         let event = Event { cursor: self.log.head() + 1, actor: author.to_string(), kind: EventKind::Posted, html, mentions };
         self.log.append(event)
     }
@@ -251,7 +265,7 @@ impl RoomService {
         }
         let trimmed = Self::check_text(text)?;
         let html = render(&trimmed);
-        let mentions: Vec<String> = mentions(&trimmed).into_iter().filter(|m| self.room.role(m).is_some()).filter(|m| m != author).collect();
+        let mentions = self.mentioned(&trimmed, author);
         let new_event = Event { cursor: self.log.head() + 1, actor: author.to_owned(), kind: EventKind::Edited { target }, html, mentions };
         Ok(self.log.append(new_event))
     }
@@ -301,8 +315,7 @@ impl RoomService {
         }
         let trimmed = Self::check_text(text)?;
         let html = render(&trimmed);
-        let mention_list = mentions(&trimmed);
-        let mentions: Vec<String> = mention_list.into_iter().filter(|m| self.room.role(m).is_some()).filter(|m| m != actor).collect();
+        let mentions = self.mentioned(&trimmed, actor);
         let new_event = Event { cursor: self.log.head() + 1, actor: actor.to_string(), kind: EventKind::Edited { target }, html, mentions };
         if self.pinned == Some(target) {
             self.pin_body = Some((actor.to_owned(), new_event.html.clone(), true));

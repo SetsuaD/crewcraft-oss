@@ -6,13 +6,14 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use crewcraft_proto::activity::{ActivityFilter, ActivityItem, ActivityKind, ActivitySnapshot, MAX_ACTIVITY_HISTORY, MAX_ACTIVITY_ITEMS};
 use crewcraft_proto::members::MemberChange;
+use crewcraft_proto::mention::resolve;
 use crewcraft_proto::request::{MAX_AUTHOR, MAX_SNIPPET};
 
 use crate::calls::Calls;
 use crate::durable::{CurrentMessage, DurableError, DurableServer};
 use crate::guests::Guests;
 use crate::html_text::html_text;
-use crate::mentions::{mentions, resolve_tokens};
+use crate::mentions::mentions;
 use crate::op::Op;
 use crate::server::Server;
 
@@ -145,9 +146,9 @@ impl Activity {
         let mut recipients: BTreeMap<String, (bool, bool)> = BTreeMap::new();
         if !tokens.is_empty() {
             let members: Vec<_> = room.members().into_iter().map(|(member, _)| member).collect();
-            for member in resolve_tokens(tokens, &members) {
+            for member in resolve(tokens, &members) {
                 if member != actor {
-                    recipients.insert(member, (true, false));
+                    recipients.insert(member.to_owned(), (true, false));
                 }
             }
         }
@@ -169,7 +170,7 @@ impl Activity {
     fn edited_mentions(&mut self, view: &ActivityView<'_>, event: MessageEvent<'_>) {
         let MessageEvent { slug, actor, target, text, at_ms, .. } = event;
         let Some(previous) = view.messages.get(slug).and_then(|messages| messages.get(&target)) else { return };
-        let tokens: Vec<_> = mentions(text).into_iter().filter(|token| !previous.mention_tokens.contains(token)).collect();
+        let tokens = mentions(text);
         if tokens.is_empty() || actor.is_empty() || actor.len() > MAX_AUTHOR {
             return;
         }
@@ -179,8 +180,10 @@ impl Activity {
         }
         let parent = view.parents.get(&(slug.to_owned(), target)).copied();
         let members: Vec<_> = room.members().into_iter().map(|(member, _)| member).collect();
-        for user in resolve_tokens(tokens, &members).into_iter().filter(|member| member != actor) {
-            let old = self.people.get_mut(&user).and_then(|person| {
+        // Whoever the message named before was told then, by whatever name.
+        let told = resolve(previous.mention_tokens.iter().cloned(), &members);
+        for user in resolve(tokens, &members).into_iter().filter(|member| *member != actor && !told.contains(member)) {
+            let old = self.people.get_mut(user).and_then(|person| {
                 let index = person.items.iter().position(|item| {
                     item.room == slug && item.target == target && matches!(item.kind, ActivityKind::Message { .. } | ActivityKind::Quote { .. })
                 })?;
@@ -190,7 +193,7 @@ impl Activity {
                 Some(ActivityKind::Quote { .. }) => ActivityKind::Quote { mentioned: true },
                 old => ActivityKind::Message { mentioned: true, replied: matches!(old, Some(ActivityKind::Message { replied: true, .. })) },
             };
-            self.push(&user, Reference { id: 0, room: slug.to_owned(), actor: actor.to_owned(), at_ms, target, parent, kind });
+            self.push(user, Reference { id: 0, room: slug.to_owned(), actor: actor.to_owned(), at_ms, target, parent, kind });
         }
     }
 
