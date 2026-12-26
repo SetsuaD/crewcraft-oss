@@ -17,6 +17,7 @@ pub mod ios_keys;
 pub mod key_vault;
 pub mod lab_client;
 pub mod lab_device;
+pub mod local_clock;
 pub mod loopback;
 mod notices;
 pub mod phone_files;

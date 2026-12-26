@@ -244,9 +244,10 @@ impl Connection {
         let media_device = self.device.filter(|_| self.features & crewcraft_proto::request::FEATURE_MEDIA != 0);
         let guests_on = guest_meetings_enabled(self.features);
         let quotes = self.features & crewcraft_proto::request::FEATURE_QUOTES != 0;
+        let agreed = crate::current::Agreed { quotes, times: self.features & crewcraft_proto::request::FEATURE_MESSAGE_TIMES != 0 };
         self.receive_with(server, bytes, now_ms, |s, user, id, request, now| {
             match activity_answer(s, user, request, quotes)
-                .or_else(|| current_answer(s, user, id, request, quotes))
+                .or_else(|| current_answer(s, user, id, request, agreed))
                 .or_else(|| upload(s, user, request, now))
                 .or_else(|| calls(s, user, request, now, media_device, guests_on))
                 .or_else(|| continuation(s, user, request, now))
@@ -462,13 +463,15 @@ impl Connection {
                         push = Push::Other { room: room.clone(), cursor: ev_cursor };
                     }
                     let posted = matches!(push, Push::Posted { .. });
+                    let times_on = self.features & crewcraft_proto::request::FEATURE_MESSAGE_TIMES != 0;
                     let push_bytes = encode_push(&push).map_err(ConnError::Request)?;
                     let framed_push = encode(&push_bytes).map_err(ConnError::Frame)?;
                     out.extend_from_slice(&framed_push);
-                    // An imported message's original time follows its push (task T350d1).
+                    // When the message was sent follows its push: an imported message's original time (task T350d1), and any
+                    // other's for a client that agreed to message times (task T439).
                     if posted
-                        && archive
-                        && let Some(sent_ms) = server.sent_of(room, ev_cursor)
+                        && (archive || times_on)
+                        && let Some(sent_ms) = server.sent_of(room, ev_cursor, times_on)
                     {
                         let sent = encode_push(&Push::Sent { room: room.clone(), cursor: ev_cursor, sent_ms }).map_err(ConnError::Request)?;
                         out.extend_from_slice(&encode(&sent).map_err(ConnError::Frame)?);
@@ -613,7 +616,8 @@ trait Reads {
     fn quote_of(&self, _room: &str, _cursor: u64) -> Option<crewcraft_proto::quote::Quote> {
         None
     }
-    fn sent_of(&self, room: &str, cursor: u64) -> Option<u64>;
+    /// When the message at `cursor` was sent: only an imported message's original time, or, with `every`, any message's.
+    fn sent_of(&self, room: &str, cursor: u64, every: bool) -> Option<u64>;
     fn call_state(&self, room: &str, user: &str, guests_on: bool) -> Vec<Push>;
     fn pin_state(&self, room: &str, user: &str) -> Option<Push>;
     fn read_state(&self, room: &str, user: &str) -> Option<Push>;
@@ -641,7 +645,7 @@ impl Reads for Server {
     fn parent_of(&self, _: &str, _: u64) -> Option<u64> {
         None
     }
-    fn sent_of(&self, _: &str, _: u64) -> Option<u64> {
+    fn sent_of(&self, _: &str, _: u64, _: bool) -> Option<u64> {
         None
     }
     fn call_state(&self, _: &str, _: &str, _: bool) -> Vec<Push> {
@@ -671,8 +675,8 @@ impl Reads for DurableServer {
     fn quote_of(&self, room: &str, cursor: u64) -> Option<crewcraft_proto::quote::Quote> {
         DurableServer::quote_of(self, room, cursor)
     }
-    fn sent_of(&self, room: &str, cursor: u64) -> Option<u64> {
-        self.imported_sent_ms(room, cursor)
+    fn sent_of(&self, room: &str, cursor: u64, every: bool) -> Option<u64> {
+        self.imported_sent_ms(room, cursor).or_else(|| self.server.room(room).ok()?.sent_ms(cursor).filter(|_| every))
     }
     fn call_state(&self, room: &str, user: &str, guests_on: bool) -> Vec<Push> {
         call_state(self, room, user, guests_on)
@@ -730,13 +734,19 @@ fn memory_read_state(server: &Server, slug: &str, user: &str) -> Option<Push> {
 }
 
 /// Build the complete bounded reply before returning its acknowledgement; storage failures remain fatal.
-fn current_answer(server: &DurableServer, user: &str, id: u32, request: &Request, quotes: bool) -> Option<Result<Answered, DurableConnError>> {
+fn current_answer(
+    server: &DurableServer,
+    user: &str,
+    id: u32,
+    request: &Request,
+    agreed: crate::current::Agreed,
+) -> Option<Result<Answered, DurableConnError>> {
     use crate::current::CurrentError;
     let captured = match request {
-        Request::Current { room } => server.current_for(room, user, id, quotes),
+        Request::Current { room } => server.current_for(room, user, id, agreed),
         // The window's own head is in its pages; its answer says whether the range holds newer messages (T353).
         Request::Window { room, after, before, from } => {
-            server.window_for(room, user, id, (*after, *before), *from, quotes).map(|(newer, frames)| (u64::from(newer), frames))
+            server.window_for(room, user, id, (*after, *before), *from, agreed).map(|(newer, frames)| (u64::from(newer), frames))
         }
         _ => return None,
     };

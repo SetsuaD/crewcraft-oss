@@ -295,7 +295,9 @@ impl Server {
             return Err(ServerError::RateLimited);
         }
         let service = self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?;
-        service.post(author, text).map_err(ServerError::Service)
+        let cursor = service.post(author, text).map_err(ServerError::Service)?;
+        service.keep_sent(cursor, now_ms);
+        Ok(cursor)
     }
 
     /// As `post`, for `RoomService::edit`, from the same bucket.

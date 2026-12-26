@@ -790,6 +790,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::RoomSettings { room, settings } => vec![Update::RoomSettings { room, settings }],
         Event::SavedMessages { messages } => vec![Update::SavedMessages { messages }],
         Event::Archive { room, times } => vec![Update::Archive { room, times }],
+        Event::Times { room, times } => vec![Update::Times { room, times }],
         Event::Continued { archive, room } => vec![Update::Continued { archive, room }],
         Event::CreateRoomsOffered(offered) => vec![Update::CreateRoomsOffered(offered)],
         Event::People { query, found } => vec![Update::People { query, found }],
@@ -1037,6 +1038,7 @@ impl DesktopApp {
             autostart: None,
         };
         app.window.set_title(appearance.title());
+        app.window.set_clock(crate::local_clock::clock());
         if let Some(colors) = appearance.bubble_colors() {
             app.window.set_bubble_colors(colors);
         }

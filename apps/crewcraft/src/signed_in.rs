@@ -175,7 +175,8 @@ pub(crate) fn sign_in(stream: Transport, credentials: &SignIn<'_>, client: &str)
             | crewcraft_proto::request::FEATURE_ROOM_STAMPS
             | crewcraft_proto::request::FEATURE_RENEWAL
             | crewcraft_proto::request::FEATURE_QUOTES
-            | crewcraft_proto::request::FEATURE_APP_UPDATE,
+            | crewcraft_proto::request::FEATURE_APP_UPDATE
+            | crewcraft_proto::request::FEATURE_MESSAGE_TIMES,
         client: client.into(),
     };
     let settings = Settings::new(credentials.email);
@@ -215,7 +216,8 @@ pub(crate) fn resume(stream: Transport, ticket: &ResumeTicket, client: &str) -> 
             | crewcraft_proto::request::FEATURE_ROOM_STAMPS
             | crewcraft_proto::request::FEATURE_RENEWAL
             | crewcraft_proto::request::FEATURE_QUOTES
-            | crewcraft_proto::request::FEATURE_APP_UPDATE,
+            | crewcraft_proto::request::FEATURE_APP_UPDATE
+            | crewcraft_proto::request::FEATURE_MESSAGE_TIMES,
         client: client.into(),
     };
     let settings = Settings::new(ticket.email());
@@ -270,7 +272,8 @@ pub(crate) fn finish_external(
             | crewcraft_proto::request::FEATURE_ROOM_STAMPS
             | crewcraft_proto::request::FEATURE_RENEWAL
             | crewcraft_proto::request::FEATURE_QUOTES
-            | crewcraft_proto::request::FEATURE_APP_UPDATE,
+            | crewcraft_proto::request::FEATURE_APP_UPDATE
+            | crewcraft_proto::request::FEATURE_MESSAGE_TIMES,
         client: client.into(),
     };
     let settings = Settings::new(email);
@@ -868,6 +871,12 @@ impl SignedInSession {
     pub fn archive(&mut self, room: &str) -> Option<Vec<(u64, u64)>> {
         let view = self.chat.view(room)?;
         view.archived().then(|| view.sent_times().iter().map(|(cursor, ms)| (*cursor, *ms)).collect())
+    }
+
+    /// When each loaded message of `room` was sent, by cursor (Unix milliseconds, task T439). Empty from a server that
+    /// does not say.
+    pub fn sent_times(&mut self, room: &str) -> Vec<(u64, u64)> {
+        self.chat.view(room).map(|view| view.sent_times().iter().map(|(cursor, ms)| (*cursor, *ms)).collect()).unwrap_or_default()
     }
 
     /// Each reply's parent in `room`, by the reply's cursor, as the server pushed them (task T340b).

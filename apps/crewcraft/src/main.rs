@@ -22,6 +22,7 @@ use crewcraft::enroll_client::{FirstTotpCode, TotpSetup};
 use crewcraft::lab_client::LabSession;
 use crewcraft::lab_device::{LabDevice, LabDeviceKey};
 use crewcraft_client_core::room_view::Shown;
+use crewcraft_desktop_ui::shown_time;
 use crewcraft_enroll::EnrollmentCode;
 use crewcraft_enroll::server_trust::RootFingerprint;
 use crewcraft_proto::members::{Changes, MemberChange, MemberRole};
@@ -417,9 +418,13 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
             } else if command == "sync" {
                 match active.sync(room) {
                     Ok((head, lines)) => {
+                        // Each message with when it was sent, from a server that says (T439).
+                        let times: std::collections::BTreeMap<u64, u64> = active.sent_times(room).into_iter().collect();
                         for entry in lines {
                             if let Shown::Line(line) = entry {
-                                println!("{} {} {}", line.cursor, printable(&line.author), printable(&line.html));
+                                let clock = Some(crewcraft::local_clock::clock());
+                                let sent = times.get(&line.cursor).map_or(String::new(), |ms| format!("{} ", shown_time(clock, *ms)));
+                                println!("{} {sent}{} {}", line.cursor, printable(&line.author), printable(&line.html));
                             }
                         }
                         println!("History through {head}.");

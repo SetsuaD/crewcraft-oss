@@ -204,6 +204,9 @@ pub const FEATURE_RENEWAL: u32 = 8_388_608;
 pub const FEATURE_QUOTES: u32 = 16_777_216;
 /// Asking for a newer version of the app: `AppUpdate` and its offer frame (task T413a).
 pub const FEATURE_APP_UPDATE: u32 = 67_108_864;
+/// When each message was sent: the `Sent` push after every new message and the time in every current-state record
+/// (task T439). Without it only an archive's imported messages carry their times. 33_554_432 is reserved.
+pub const FEATURE_MESSAGE_TIMES: u32 = 134_217_728;
 /// The first byte of a saved-message page.
 pub const SAVED_TAG: u8 = 136;
 /// Sixteen full rendered bodies, including their metadata, fit inside `frame::MAX_FRAME`.

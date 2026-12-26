@@ -1,0 +1,41 @@
+{
+  "id": "T439-message-times",
+  "title": "Every message says when it was sent, in the person's time zone",
+  "crate": "crewcraft-server",
+  "files": [
+    "Cargo.lock",
+    "Cargo.toml",
+    "README.md",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/server_install.rs",
+    "apps/crewcraft/Cargo.toml",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/local_clock.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/desktop-ui/src/clock.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/tests/t439_times_window.rs",
+    "crates/proto/src/push.rs",
+    "crates/proto/src/request.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/current.rs",
+    "crates/server-core/src/room_service.rs",
+    "crates/server-core/src/server.rs",
+    "crates/server-core/tests/t439_message_times.rs",
+    "deny.toml",
+    "docs/NON-RUST-DEPENDENCIES.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t439_message_times.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t439_message_times",
+  "depends_on": [
+    "T350d1-archive-protocol"
+  ],
+  "spec": "FEATURE_MESSAGE_TIMES (134,217,728). RoomService keeps when it took each posted message (the now_ms every journal record of a post, reply, quote, post with files and service message already carries, so messages from before this change have times too); an edit keeps it and a deletion drops it. To a client that agreed, the Sent push (tag 74, until now only for an archive's imported messages) follows every new message's Posted, and the message records of Current and Window pages carry sent_ms. A client that did not agree sees no difference. The network server advertises the feature and the app agrees to it. The worker emits Event::Times { room, times } for a room that is not an archive whenever its times change. The window takes a Clock (now, and the zone's offset at a time) from the app and shows every message's time, an archive's and Activity's in that zone: '14:07' for today, '2024-03-05 14:07' for any other day; without a clock it shows UTC and says so. The app reads the zone through chrono's clock feature. The command-line chat's sync prints the time before the author. The calendar still shows and takes UTC.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md"
+  ]
+}
