@@ -128,6 +128,12 @@ pub enum Event {
         room: String,
         line: Line,
     },
+    /// The newest message that mentions the person, in a room that tells them only of those (T443); before `Newest`, and
+    /// like it only for what arrived meanwhile.
+    Mention {
+        room: String,
+        line: Line,
+    },
     /// An atomic recovered window replaced this room's side metadata, including empty lists (T345).
     Recovered {
         room: String,
@@ -224,6 +230,8 @@ pub enum Event {
     QuotesOffered(bool),
     /// Whether people can be offered while a mention is written, before every `SignedIn` (task T442).
     MentionsOffered(bool),
+    /// Whether a room can notify only of what mentions the person (task T443).
+    MentionsOnlyOffered(bool),
     /// Who is in `room`, after `ListMentionable`; nothing comes when it could not be read (task T442).
     Mentionable {
         room: String,
@@ -628,6 +636,8 @@ pub enum Problem {
     MeetingsNotOffered,
     /// The server does not keep personal room settings (T346).
     RoomSettingsNotOffered,
+    /// The server does not tell mentions from other messages in a room's notifications (T443).
+    MentionsOnlyNotOffered,
     ActivityNotOffered,
     /// A file on this computer could not be read or written (task T330e).
     LocalFile(io::ErrorKind),
@@ -676,6 +686,7 @@ impl std::fmt::Display for Problem {
             Self::TooManyUrgent => "You have sent as many urgent messages as you can in an hour. Mark it important instead, or send it later.",
             Self::MeetingsNotOffered => "This server does not offer meetings.",
             Self::RoomSettingsNotOffered => "This server does not keep pinned, muted or hidden rooms.",
+            Self::MentionsOnlyNotOffered => "This server cannot notify you of mentions only.",
             Self::ActivityNotOffered => "This server does not offer Activity.",
             Self::LocalFile(_) => "CrewCraft could not read or write that file on this computer.",
         })
@@ -714,6 +725,7 @@ impl Problem {
                 | Self::TooManyUrgent
                 | Self::MeetingsNotOffered
                 | Self::RoomSettingsNotOffered
+                | Self::MentionsOnlyNotOffered
                 | Self::ActivityNotOffered
                 | Self::LocalFile(_)
         )
@@ -1537,6 +1549,7 @@ impl Run {
         let forwards_offered = session.forwards_offered();
         let marks_offered = session.marks_offered();
         let mentions_offered = session.mentions_offered();
+        let mentions_only_offered = session.mentions_only_offered();
         self.polls = 0;
         self.session = Some(session);
         // Whether this version may still be used comes before SignedIn, so the chat never shows first (task T413b).
@@ -1575,6 +1588,7 @@ impl Run {
         self.emit(Event::ForwardOffered(forwards_offered));
         self.emit(Event::MarksOffered(marks_offered));
         self.emit(Event::MentionsOffered(mentions_offered));
+        self.emit(Event::MentionsOnlyOffered(mentions_only_offered));
         self.publish_directs();
         self.publish_details();
         self.emit(Event::SignedIn { email: self.me.clone(), rooms });
@@ -2478,6 +2492,9 @@ impl Run {
         if !session.room_settings_offered() {
             return self.emit(Event::Failed(Problem::RoomSettingsNotOffered));
         }
+        if setting == crewcraft_proto::room_settings::RoomSetting::MentionsOnly && !session.mentions_only_offered() {
+            return self.emit(Event::Failed(Problem::MentionsOnlyNotOffered));
+        }
         match session.set_room_setting(&room, setting, on) {
             Ok(_) => self.sync_room(&room, false),
             Err(error) => {
@@ -3356,6 +3373,19 @@ impl Run {
             }
             Some(sent) if top > sent => {
                 self.newest_sent.insert(room.to_owned(), top);
+                // Several may have come at once, and the one that mentions the person need not be the last (T443).
+                let mention = self
+                    .session
+                    .as_mut()
+                    .and_then(|session| session.last_mention(room))
+                    .filter(|cursor| *cursor > sent && self.room_settings_sent.get(room).is_some_and(|settings| settings.mentions_only));
+                let line = lines.iter().find_map(|entry| match entry {
+                    Shown::Line(line) if Some(line.cursor) == mention => Some(line.clone()),
+                    _ => None,
+                });
+                if let Some(line) = line {
+                    self.emit(Event::Mention { room: room.to_owned(), line });
+                }
                 if let Some(line) = newest {
                     self.emit(Event::Newest { room: room.to_owned(), line: line.clone() });
                 }

@@ -1000,6 +1000,7 @@ fn serve_lab(state: &Path, trusted_root: &Path, port: u16) -> io::Result<()> {
                 | crewcraft_proto::request::FEATURE_FORWARD
                 | crewcraft_proto::request::FEATURE_IMPORTANCE
                 | crewcraft_proto::request::FEATURE_MENTIONS
+                | crewcraft_proto::request::FEATURE_MORE
                 | FEATURE_ACTIVITY,
             name: "CrewCraft Lab".into(),
         },

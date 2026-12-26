@@ -28,6 +28,7 @@ use crewcraft_enroll::server_trust::RootFingerprint;
 use crewcraft_proto::members::{Changes, MemberChange, MemberRole};
 use crewcraft_proto::message::MAX_BODY;
 use crewcraft_proto::room_details::Detail;
+use crewcraft_proto::room_settings::RoomSetting;
 use crewcraft_proto::signin::{MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES};
 use zeroize::Zeroizing;
 
@@ -463,6 +464,8 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
                 member_command(active, room, arguments);
             } else if command == "room" {
                 room_command(active, room);
+            } else if let Some(what) = command.strip_prefix("notify").filter(|rest| rest.is_empty() || rest.starts_with(' ')) {
+                notify_command(active, room, what.trim());
             } else if let Some(name) = command.strip_prefix("rename ") {
                 describe_command(active, room, Detail::Name, name.trim());
             } else if let Some(topic) = command.strip_prefix("topic").filter(|rest| rest.is_empty() || rest.starts_with(' ')) {
@@ -479,7 +482,7 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
 }
 
 const MEMBER_COMMANDS: &str = "members, member add|remove|member|admin|owner <email>";
-const ROOM_COMMANDS: &str = "room, rename <name>, topic [<text>]";
+const ROOM_COMMANDS: &str = "room, rename <name>, topic [<text>], notify [all|mentions|nothing]";
 
 /// `important <message>` or `urgent <message>`: a marked message (T441).
 fn marked_message(command: &str) -> Option<(Importance, &str)> {
@@ -499,6 +502,35 @@ fn forward_command(active: &mut LabSession, room: &str, arguments: &str) {
     match active.forward(room, target, to) {
         Ok(cursor) => println!("Forwarded {target} to {} at {cursor}.", printable(to)),
         Err(error) => eprintln!("Forward failed ({error:?})."),
+    }
+}
+
+/// `notify all|mentions|nothing`: what this room tells the person of, on all their devices; `notify` alone says it (T443).
+fn notify_command(active: &mut LabSession, room: &str, what: &str) {
+    let (setting, on) = match what {
+        "" => {
+            let settings = match active.list_room_settings() {
+                Ok(Some(rows)) => rows.into_iter().find(|row| row.room == room).map(|row| row.settings).unwrap_or_default(),
+                Ok(None) => return eprintln!("This server keeps no personal room settings."),
+                Err(error) => return eprintln!("Notify failed ({error:?})."),
+            };
+            let now = if settings.muted {
+                "nothing"
+            } else if settings.mentions_only {
+                "mentions"
+            } else {
+                "all"
+            };
+            return println!("Notifies of: {now}.");
+        }
+        "all" => (RoomSetting::MentionsOnly, false),
+        "mentions" => (RoomSetting::MentionsOnly, true),
+        "nothing" => (RoomSetting::Muted, true),
+        _ => return eprintln!("Use notify all|mentions|nothing."),
+    };
+    match active.set_room_setting(room, setting, on) {
+        Ok(_) => println!("Done."),
+        Err(error) => eprintln!("Notify failed ({error:?})."),
     }
 }
 

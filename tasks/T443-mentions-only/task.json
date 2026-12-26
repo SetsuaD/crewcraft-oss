@@ -1,0 +1,45 @@
+{
+  "id": "T443-mentions-only",
+  "title": "Choose what a room notifies of: everything, mentions only, or nothing",
+  "crate": "crewcraft-server",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/server_install.rs",
+    "apps/crewcraft-server/tests/t346_room_settings.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/inbox.rs",
+    "crates/client-core/src/room_view.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/notifications.rs",
+    "crates/desktop-ui/tests/t346_room_settings_window.rs",
+    "crates/desktop-ui/tests/t443_mentions_only_window.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/push.rs",
+    "crates/proto/src/request.rs",
+    "crates/proto/src/room_settings.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/src/room_service.rs",
+    "crates/server-core/tests/t443_mentions_only.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/PARITY.md",
+    "tasks/T346-room-settings/test.rs"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t443_mentions_only.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t443_mentions_only",
+  "depends_on": [
+    "T442-mentions"
+  ],
+  "spec": "What a room notifies a person of is one choice of three, kept on the server for all their devices: all messages, mentions only, or nothing (muted). RoomSetting::MentionsOnly (code 4, flag bit 8) on or off also unmutes; muting keeps the choice under it, so unmuting brings it back. The handshake's u32 of features is full: its last bit, FEATURE_MORE (2,147,483,648), says that a side has a second set, and request 72 MoreFeatures { u64 } settles it, answered Ok { cursor } with the bits both sides know (crewcraft_proto::more). Its first bit is MENTIONS_ONLY. Without FEATURE_MORE the request is refused. A client that did not agree to MENTIONS_ONLY is never sent the flag, in the push or in the list, and may not set or clear it; muting and unmuting there leaves the choice as it was. In a mentions-only room the app notifies of a new message only when the server's push names the person, also when several messages come at once and the mention is not the last; an urgent message still notifies (T441), and a muted room never does. Unread marks and Activity stay as they were. A direct message is always for the person: it offers only Mute, and notifies of everything while not muted. The room menu shows three radio buttons, with the one the server has confirmed chosen; from a server without the feature it shows Mute as before. The room list says \"mentions only\" in words. The command-line chat has notify all|mentions|nothing, and notify alone says which.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md"
+  ]
+}

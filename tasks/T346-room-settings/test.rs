@@ -314,7 +314,7 @@ fn a_persons_room_settings_are_shared_by_their_devices_change_nothing_for_others
     let muted = alice.set_room_setting(room, RoomSetting::Muted, true).unwrap();
     let hidden = alice.set_room_setting(room, RoomSetting::Hidden, true).unwrap();
     assert!(pinned < muted && muted < hidden);
-    let all_on = RoomSettings { pinned: true, muted: true, hidden: true };
+    let all_on = RoomSettings { pinned: true, muted: true, hidden: true, ..RoomSettings::default() };
     let stored = settings_of(&mut alice, room);
     assert_eq!((stored.settings, stored.revision), (all_on, hidden));
     assert_eq!(stored.head, untouched.head, "a personal setting adds no room event");

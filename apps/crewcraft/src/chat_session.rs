@@ -87,6 +87,8 @@ pub struct ChatSession<S, D> {
     marking: Option<Importance>,
     /// The name and the topic of each room last listed (task T319c).
     room_details: std::collections::BTreeMap<String, (String, String)>,
+    /// The second set of features both sides know (task T443; `crewcraft_proto::more`).
+    more: u64,
 }
 
 impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
@@ -149,6 +151,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             direct_people: std::collections::BTreeMap::new(),
             marking: None,
             room_details: std::collections::BTreeMap::new(),
+            more: 0,
         };
         chat.token = chat.authenticate(opening, deadline)?;
 
@@ -157,9 +160,15 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         let reply = chat.read_frame(WELCOME_LIMIT, deadline)?;
         chat.session.receive(reply.as_bytes(), 0, 0).map_err(ChatError::Session)?;
         match chat.session.phase() {
-            Phase::Open { version, features } if versions.contains(&version) && features & !supported_features == 0 => Ok(chat),
-            _ => Err(ChatError::HandshakeRefused),
+            Phase::Open { version, features } if versions.contains(&version) && features & !supported_features == 0 => {}
+            _ => return Err(ChatError::HandshakeRefused),
         }
+        // The second set of features, before anything else is asked (task T443).
+        if chat.features() & crewcraft_proto::request::FEATURE_MORE != 0 {
+            let known = crewcraft_proto::more::ALL;
+            chat.more = chat.request(Request::MoreFeatures { features: known }, 0, 0, deadline)? & known;
+        }
+        Ok(chat)
     }
 
     /// Send one post and return only its matched server acknowledgement. A transport failure
@@ -889,6 +898,11 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.features() & crewcraft_proto::request::FEATURE_ROOM_SETTINGS != 0
     }
 
+    /// Whether a room can notify only of what mentions the person (`more::MENTIONS_ONLY`, task T443).
+    pub fn mentions_only(&self) -> bool {
+        self.room_settings() && self.more & crewcraft_proto::more::MENTIONS_ONLY != 0
+    }
+
     /// Turn one of the person's own settings for `room` on or off; returns their settings revision for it (T346).
     pub fn set_room_setting(
         &mut self,
@@ -898,7 +912,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         now_ms: u64,
         deadline: Instant,
     ) -> Result<u64, ChatError> {
-        if !self.room_settings() {
+        if !self.room_settings() || (setting == crewcraft_proto::room_settings::RoomSetting::MentionsOnly && !self.mentions_only()) {
             return Err(ChatError::Unsupported);
         }
         self.request(Request::SetRoomSetting { room: room.to_owned(), setting, on }, now_ms, 0, deadline)
@@ -929,7 +943,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     }
                     let inbox = self.session.client_mut().inbox_mut();
                     for row in &rows {
-                        inbox.set_muted(&row.room, row.settings.muted);
+                        inbox.set_room_settings(&row.room, row.settings);
                     }
                     return Ok(rows);
                 }

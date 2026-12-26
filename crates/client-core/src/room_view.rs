@@ -392,6 +392,8 @@ pub struct RoomView {
     origins: BTreeMap<u64, Origin>,
     /// The important and urgent messages, by cursor (task T441).
     marks: BTreeMap<u64, Importance>,
+    /// The newest message the server said mentions the person (task T443).
+    pub(crate) last_mention: Option<u64>,
     /// Who reacted to each message, by its cursor, then by reaction code (task T341a).
     reactions: BTreeMap<u64, BTreeMap<u8, BTreeSet<String>>>,
     /// An archive room: read-only, imported (task T350d1).
@@ -447,6 +449,7 @@ impl RoomView {
             quotes: BTreeMap::new(),
             origins: BTreeMap::new(),
             marks: BTreeMap::new(),
+            last_mention: None,
             reactions: BTreeMap::new(),
             archived: false,
             sent: BTreeMap::new(),
@@ -548,6 +551,11 @@ impl RoomView {
     /// The important and urgent messages, by cursor (task T441).
     pub fn marks(&self) -> &BTreeMap<u64, Importance> {
         &self.marks
+    }
+
+    /// The newest message the server said mentions the person (task T443).
+    pub fn last_mention(&self) -> Option<u64> {
+        self.last_mention
     }
 
     /// Keep where the forwarded message at `cursor` comes from (task T440).

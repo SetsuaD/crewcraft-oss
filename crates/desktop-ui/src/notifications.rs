@@ -16,6 +16,9 @@
 //! replaces it. It goes when the person looks at the room, writes in it or reads it on another device, mutes or
 //! hides it, or signs out.
 //!
+//! In a room that tells the person only of mentions (T443), only `Update::Mention` and an urgent message ask for a
+//! notification. The radio buttons that choose this are drawn here too.
+//!
 //! An urgent message (T441) is told again every `URGENT_EVERY` until one of those things happens, at most `URGENT_TIMES`
 //! times. The app says which message that is (`Update::Urgent`); the window keeps the time.
 //!
@@ -24,12 +27,13 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use crewcraft_client_core::room_view::{Importance, RoomSettings};
+use crewcraft_client_core::room_view::{Importance, RoomSetting, RoomSettings};
 use crewcraft_client_core::timeline::Line;
+use crewcraft_ui_model::Command;
 use egui::Ui;
 
 use crate::text::html_to_text;
-use crate::{PhonePane, Screen, Window};
+use crate::{Action, PhonePane, Screen, Window};
 
 /// The most characters of a message a notification carries.
 const MAX_BODY_CHARS: usize = 120;
@@ -162,7 +166,7 @@ impl Window {
             // They wrote, here or on another device, so they have seen what came before it.
             return self.watch.take_down(room);
         }
-        if self.rooms.settings(room).muted || self.in_front(room) {
+        if self.rooms.settings(room).muted || self.only_mentions(room) || self.in_front(room) {
             return;
         }
         // The room's urgent message was told already, and says so (T441).
@@ -170,6 +174,44 @@ impl Window {
             self.show(room, line);
             self.watch.want(Attention::Message);
         }
+    }
+
+    /// Whether `room` tells the person only of what mentions them (T443). A direct message is always for them.
+    fn only_mentions(&self, room: &str) -> bool {
+        self.rooms.settings(room).mentions_only && !self.room_labels.contains_key(room)
+    }
+
+    /// `line` mentions the person and arrived since they signed in, in a room that tells them only of such messages (T443).
+    /// It comes before the room's newest message, which says nothing there.
+    pub(crate) fn watch_mention(&mut self, room: &str, line: &Line) {
+        let known = self.watch.newest.get(room).is_some_and(|told| *told >= line.cursor);
+        let listed = self.rooms.rows().iter().any(|row| row.name == room);
+        let mine = line.author.eq_ignore_ascii_case(&self.email);
+        if known || !listed || mine || !self.only_mentions(room) || self.rooms.settings(room).muted || self.in_front(room) {
+            return;
+        }
+        if self.watch.ringing.get(room).is_none_or(|ringing| ringing.line.cursor != line.cursor) {
+            self.show(room, line);
+            self.watch.want(Attention::Message);
+        }
+    }
+
+    /// What `room` tells the person of: everything, what mentions them, or nothing (T443). The choice shown is the one the
+    /// server has; it moves when the server confirms.
+    pub(crate) fn notify_choice(&mut self, ui: &mut Ui, room: &str, settings: RoomSettings) {
+        let now = (settings.muted, settings.mentions_only && !settings.muted);
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Notify me of:");
+            for (label, choice, setting, on) in [
+                ("All messages", (false, false), RoomSetting::MentionsOnly, false),
+                ("Mentions", (false, true), RoomSetting::MentionsOnly, true),
+                ("Nothing", (true, false), RoomSetting::Muted, true),
+            ] {
+                if ui.radio(now == choice, label).clicked() && now != choice {
+                    self.actions.push(Action::Room(Command::SetRoomSetting { room: room.to_owned(), setting, on }));
+                }
+            }
+        });
     }
 
     /// Ask for the notification of `line`, a message in `room`.

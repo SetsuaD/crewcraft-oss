@@ -682,10 +682,11 @@ impl RoomService {
     /// on a change. Personal settings change no room event and are accepted in archive rooms too.
     pub fn set_room_setting(&mut self, user: &str, setting: RoomSetting, on: bool) -> Result<bool, ServiceError> {
         let (settings, revision) = self.room_settings(user)?;
-        if settings.get(setting) == on {
+        let chosen = settings.with(setting, on);
+        if chosen == settings {
             return Ok(false);
         }
-        self.settings.insert(user.to_owned(), (settings.with(setting, on), revision.saturating_add(1)));
+        self.settings.insert(user.to_owned(), (chosen, revision.saturating_add(1)));
         Ok(true)
     }
 

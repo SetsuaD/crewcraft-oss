@@ -57,6 +57,8 @@
 //!   in the room `to`: the server copies the live message at `cursor` in `from` there, with its files.
 //! - tag 71 `Marked` (task T441), announced by `FEATURE_IMPORTANCE`: `u8 importance | a whole Post, PostFiles, Quote or Reply
 //!   request with the same id`, answered as that request: the message it posts is important (1) or urgent (2).
+//! - tag 72 `MoreFeatures` (task T443), announced by `FEATURE_MORE`: `u64 features`, the second set of features the
+//!   client knows; `Ok.cursor` is those the server knows too. See `more`.
 //! - tag 57 `OpenDirect` (task T318), announced by `FEATURE_DIRECT`: find or make the direct message with one person.
 //!   See `direct` for its field, its answer and the frame that then follows every room list.
 //! - tags 58 `ListMembers` and 59 `ChangeMember` (task T319a), announced by `FEATURE_MEMBERS`: who is in a room, and
@@ -217,6 +219,8 @@ pub const FEATURE_FORWARD: u32 = 268_435_456;
 pub const FEATURE_IMPORTANCE: u32 = 536_870_912;
 /// The server tells everyone in a room of a mention of `@everyone`, and knows mentions of a whole address (T442, `mention`).
 pub const FEATURE_MENTIONS: u32 = 1_073_741_824;
+/// The last bit there is: this side has a second set of features, which `MoreFeatures` settles (task T443; `more`).
+pub const FEATURE_MORE: u32 = 2_147_483_648;
 /// The first byte of a saved-message page.
 pub const SAVED_TAG: u8 = 136;
 /// Sixteen full rendered bodies, including their metadata, fit inside `frame::MAX_FRAME`.
@@ -321,6 +325,8 @@ pub const QUOTE: u8 = 66;
 pub const FORWARD: u8 = 70;
 /// `Marked` (task T441).
 pub const MARKED: u8 = 71;
+/// `MoreFeatures` (task T443).
+pub const MORE_FEATURES: u8 = 72;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -374,6 +380,10 @@ pub enum Request {
     },
     /// The asking person's settings for every room `ListRooms` lists (task T346).
     ListRoomSettings,
+    /// Settle the second set of features (task T443; `more`).
+    MoreFeatures {
+        features: u64,
+    },
     /// For every room `ListRooms` lists, its head and the asking person's change stamp (task T354).
     RoomStamps,
     Ping,
@@ -901,6 +911,11 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.push(LIST_ROOM_SETTINGS);
             out.extend_from_slice(&id.to_be_bytes());
         }
+        Request::MoreFeatures { features } => {
+            out.push(MORE_FEATURES);
+            out.extend_from_slice(&id.to_be_bytes());
+            out.extend_from_slice(&features.to_be_bytes());
+        }
         Request::RoomStamps => {
             out.push(ROOM_STAMPS);
             out.extend_from_slice(&id.to_be_bytes());
@@ -1222,6 +1237,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != QUOTE
         && tag != FORWARD
         && tag != MARKED
+        && tag != MORE_FEATURES
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -1340,6 +1356,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         }
         LIST_ROOM_SETTINGS => Request::ListRoomSettings,
         ROOM_STAMPS => Request::RoomStamps,
+        MORE_FEATURES => Request::MoreFeatures { features: read_u64(bytes, &mut pos)? },
         6 => Request::Ping,
         LIST_ROOMS => Request::ListRooms,
         SEARCH => Request::Search { query: read_string(bytes, &mut pos, 1, MAX_QUERY)? },
@@ -2096,7 +2113,7 @@ mod room_settings_tests {
 
     #[test]
     fn room_setting_requests_round_trip_and_refuse_unknown_settings_booleans_cuts_and_extra_bytes() -> Result<(), CodecError> {
-        for setting in [RoomSetting::Pinned, RoomSetting::Muted, RoomSetting::Hidden] {
+        for setting in [RoomSetting::Pinned, RoomSetting::Muted, RoomSetting::Hidden, RoomSetting::MentionsOnly] {
             for on in [false, true] {
                 let request = Request::SetRoomSetting { room: "room".into(), setting, on };
                 let bytes = encode_request(5, &request)?;
@@ -2112,8 +2129,8 @@ mod room_settings_tests {
                 bad[last] = 2;
                 assert_eq!(decode_request(&bad), Err(CodecError::BadKind(2)));
                 bad[last] = u8::from(on);
-                bad[last - 1] = 4;
-                assert_eq!(decode_request(&bad), Err(CodecError::BadKind(4)));
+                bad[last - 1] = 5;
+                assert_eq!(decode_request(&bad), Err(CodecError::BadKind(5)));
             }
         }
         assert!(encode_request(5, &Request::SetRoomSetting { room: String::new(), setting: RoomSetting::Muted, on: true }).is_err());
@@ -2218,7 +2235,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 72, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 73, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

@@ -84,6 +84,8 @@ under `tasks/`.
 - Forward a message, with its files, to another room or person. The server makes the copy, so it says who wrote the
   message and when, whoever sent it on. The command-line chat does the same (`forward <cursor> <room>`).
 - Mention a person, or everyone in the room: type `@` and pick from the people offered, or write the name yourself.
+- Choose what each room notifies you of: all messages, mentions only, or nothing. The choice follows you to all your
+  devices. In the command-line chat: `notify all`, `notify mentions`, `notify nothing`.
 - Mark a message important or urgent. An urgent one tells people again every two minutes until they read it, for twenty
   minutes at most, and a person can send five an hour. In the command-line chat: `important <message>`, `urgent <message>`.
 - Scroll back to a room's first message, and message search that opens the room on the hit, however old it is.

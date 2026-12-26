@@ -267,6 +267,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::Quote { .. }
         | Request::Forward { .. }
         | Request::Marked { .. }
+        | Request::MoreFeatures { .. }
         | Request::Reply { .. } => {
             return Ok(refusal(E_NO_STORAGE));
         }

@@ -1,0 +1,15 @@
+//! Room for more features (task T443). The handshake's `u32` of features is full: its last bit, `request::FEATURE_MORE`,
+//! says that this side has a second set, which one request then settles.
+//!
+//! Owns: the features of that set. A new feature goes here. Used by the server's connection, which grants what both sides
+//! know, and by the client's session, which asks for them.
+//!
+//! Wire: request `MoreFeatures` (`request::MORE_FEATURES`, tag 72), only after a handshake that agreed to `FEATURE_MORE`:
+//! `u64 features`, everything the client knows; answered `Ok { cursor }` with those of them the server knows too. They hold
+//! from that answer on, for this connection. A bit neither side has a name for is not granted.
+
+/// Being told of a room's messages only when they mention the person: `room_settings::RoomSetting::MentionsOnly`.
+pub const MENTIONS_ONLY: u64 = 1;
+
+/// Every feature of the second set this build knows.
+pub const ALL: u64 = MENTIONS_ONLY;

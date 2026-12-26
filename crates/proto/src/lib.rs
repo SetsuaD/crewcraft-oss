@@ -21,6 +21,7 @@ pub mod meeting;
 pub mod members;
 pub mod mention;
 pub mod message;
+pub mod more;
 pub mod new_room;
 pub mod push;
 pub mod quote;

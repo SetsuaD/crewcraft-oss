@@ -163,6 +163,11 @@ pub enum Update {
         room: String,
         line: crewcraft_client_core::timeline::Line,
     },
+    /// The newest message that mentions the person, in a room that tells them only of those (T443). Comes before `Newest`.
+    Mention {
+        room: String,
+        line: crewcraft_client_core::timeline::Line,
+    },
     Recovered {
         room: String,
     },
@@ -238,6 +243,8 @@ pub enum Update {
     Access(Option<AccessEnds>),
     /// Whether people can be offered while a mention is written (task T442).
     MentionsOffered(bool),
+    /// Whether a room can notify only of what mentions the person (task T443).
+    MentionsOnlyOffered(bool),
     /// Who is in `room`, after `Command::ListMentionable` (task T442).
     Mentionable {
         room: String,
@@ -519,6 +526,7 @@ impl fmt::Debug for Update {
             Self::Enrolled { server } => f.debug_struct("Enrolled").field("server", server).finish(),
             Self::SignedIn { email, rooms } => f.debug_struct("SignedIn").field("email", email).field("rooms", rooms).finish(),
             Self::Snapshot { room, shown } => f.debug_struct("Snapshot").field("room", room).field("rows", &shown.len()).finish(),
+            Self::Mention { room, line } => f.debug_struct("Mention").field("room", room).field("cursor", &line.cursor).finish(),
             Self::Newest { room, line } => f.debug_struct("Newest").field("room", room).field("cursor", &line.cursor).finish(),
             Self::Unread { room, unread } => f.debug_struct("Unread").field("room", room).field("unread", unread).finish(),
             Self::ReadState { room, unread } => f.debug_struct("ReadState").field("room", room).field("unread", unread).finish(),
@@ -540,6 +548,7 @@ impl fmt::Debug for Update {
             Self::Access(ends) => f.debug_tuple("Access").field(ends).finish(),
             Self::QuotesOffered(offered) => f.debug_tuple("QuotesOffered").field(offered).finish(),
             Self::MentionsOffered(offered) => f.debug_tuple("MentionsOffered").field(offered).finish(),
+            Self::MentionsOnlyOffered(offered) => f.debug_tuple("MentionsOnlyOffered").field(offered).finish(),
             Self::Mentionable { room, members } => f.debug_struct("Mentionable").field("room", room).field("people", &members.people.len()).finish(),
             Self::MarksOffered(offered) => f.debug_tuple("MarksOffered").field(offered).finish(),
             Self::Marks { room, marks } => f.debug_struct("Marks").field("room", room).field("marks", &marks.len()).finish(),
@@ -730,6 +739,8 @@ pub struct Window {
     focus_room: Option<String>,
     /// The person's own room settings as the worker last reported them, kept across a new room list (T346).
     room_settings: HashMap<String, crewcraft_client_core::room_view::RoomSettings>,
+    /// Whether a room can notify only of what mentions the person (T443).
+    mentions_only_offered: bool,
     /// Asking "Delete this message?" for this selected message (T316).
     confirm_delete: bool,
     /// The composer is replacing the text of this message, `(room, cursor)` (T316).
@@ -1246,6 +1257,7 @@ impl Window {
                 self.watch_read(&room, u64::from(unread));
             }
             Update::Newest { room, line } => self.watch_newest(&room, &line),
+            Update::Mention { room, line } => self.watch_mention(&room, &line),
             Update::ReadState { room, unread } => {
                 self.rooms.set_read_state(&room, unread);
                 self.watch_read(&room, unread);
@@ -1294,6 +1306,7 @@ impl Window {
             Update::QuotesOffered(offered) => self.quotes.offered = offered,
             Update::Quotes { room, quotes } => self.quotes.set(room, quotes),
             Update::MentionsOffered(offered) => self.mentions.offered = offered,
+            Update::MentionsOnlyOffered(offered) => self.mentions_only_offered = offered,
             Update::Mentionable { room, members } => self.mentions.listed(room, members),
             Update::MarksOffered(offered) => self.marks.offered = offered,
             Update::Marks { room, marks } => {
@@ -2919,12 +2932,17 @@ impl Window {
     fn room_settings_controls(&mut self, ui: &mut Ui, room: &str) {
         use crewcraft_client_core::room_view::RoomSetting;
         let settings = self.rooms.settings(room);
+        // In a direct message everything is for the person, so there is no choice between everything and mentions.
+        let choice = self.mentions_only_offered && !self.room_labels.contains_key(room);
         ui.horizontal_wrapped(|ui| {
             for (setting, on_label, off_label) in [
                 (RoomSetting::Pinned, "Pin to top", "Unpin from top"),
                 (RoomSetting::Muted, "Mute", "Unmute"),
                 (RoomSetting::Hidden, "Hide from list", "Show in list"),
             ] {
+                if choice && setting == RoomSetting::Muted {
+                    continue;
+                }
                 let on = settings.get(setting);
                 if ui.button(if on { off_label } else { on_label }).clicked() {
                     self.actions.push(Action::Room(Command::SetRoomSetting { room: room.to_owned(), setting, on: !on }));
@@ -2932,6 +2950,9 @@ impl Window {
             }
             self.members_button(ui, room);
         });
+        if choice {
+            self.notify_choice(ui, room, settings);
+        }
     }
 
     /// Shows and hides what can be done with the room, which on a phone would take the conversation's space (T427).
@@ -3663,10 +3684,16 @@ pub fn side(row: &FeedRow, me: &str) -> Side {
 /// muted and hidden read as words and never rest on colour alone, and "draft" when something `unsent` waits there (T434).
 pub fn room_label(row: &crewcraft_ui_model::RoomRow, settings: crewcraft_client_core::room_view::RoomSettings, unsent: bool) -> String {
     let mut text = if row.unread > 0 { format!("{}  ({})", row.label, row.unread) } else { row.label.clone() };
-    let marks: Vec<&str> = [(settings.pinned, "pinned"), (settings.muted, "muted"), (settings.hidden, "hidden"), (unsent, "draft")]
-        .into_iter()
-        .filter_map(|(on, mark)| on.then_some(mark))
-        .collect();
+    let marks: Vec<&str> = [
+        (settings.pinned, "pinned"),
+        (settings.muted, "muted"),
+        (settings.mentions_only && !settings.muted, "mentions only"),
+        (settings.hidden, "hidden"),
+        (unsent, "draft"),
+    ]
+    .into_iter()
+    .filter_map(|(on, mark)| on.then_some(mark))
+    .collect();
     if !marks.is_empty() {
         text.push_str("  ");
         text.push_str(&marks.join(", "));

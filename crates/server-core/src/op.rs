@@ -14,7 +14,7 @@
 //! - tag 29 `Pin` (task T343): `str slug | str actor | u64 target | u8 on (0 or 1) | u64 now_ms`
 //! - tag 30 `SaveMessage` (task T343): `str slug | str actor | u64 target | u8 on (0 or 1)`; a personal reference only
 //! - tag 31 `MarkUnread` (task T344): `str slug | str user | u64 target`; the concrete live target selected at acceptance
-//! - tag 32 `RoomSetting` (task T346): `str slug | str user | u8 setting (1 pinned, 2 muted, 3 hidden) | u8 on (0 or
+//! - tag 32 `RoomSetting` (task T346): `str slug | str user | u8 setting (as `room_settings`) | u8 on (0 or
 //!   1)`; a person's own room setting, recorded only when it changed
 //! - tag 41 `MarkActivitySeen` (T347): `str user | u64 through`; private activity watermark only
 //! - tag 42 `Guest` (T370c): one atomic guest-link, lobby, closure or exclusive call-binding transition

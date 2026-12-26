@@ -863,7 +863,7 @@ mod room_settings_tests {
 
     #[test]
     fn room_settings_snapshots_round_trip_and_refuse_unknown_flags_cuts_and_extra_bytes() -> Result<(), CodecError> {
-        let settings = RoomSettings { pinned: true, muted: false, hidden: true };
+        let settings = RoomSettings { pinned: true, hidden: true, ..RoomSettings::default() };
         let snapshot = Push::RoomSettings { room: "room".into(), cursor: 4, revision: u64::MAX, settings };
         let bytes = encode_push(&snapshot)?;
         assert_eq!(decode_push(&bytes)?, snapshot);
@@ -875,7 +875,7 @@ mod room_settings_tests {
         assert_eq!(decode_push(&trailing), Err(CodecError::TrailingBytes));
         let mut unknown = bytes;
         let last = unknown.len() - 1;
-        unknown[last] = 8;
+        unknown[last] = 16;
         assert_eq!(decode_push(&unknown), Err(CodecError::FieldLength));
         assert!(encode_push(&Push::RoomSettings { room: String::new(), cursor: 0, revision: 0, settings }).is_err());
         Ok(())

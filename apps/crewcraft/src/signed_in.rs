@@ -145,43 +145,42 @@ pub struct MeetingSave {
     pub agenda: String,
 }
 
+/// What this app asks for in every handshake.
+const FEATURES: u32 = FEATURE_LIST_ROOMS
+    | FEATURE_SEARCH
+    | FEATURE_FILES
+    | FEATURE_THREADS
+    | FEATURE_REACTIONS
+    | FEATURE_ARCHIVE
+    | FEATURE_CALLS
+    | FEATURE_FILE_LIST
+    | FEATURE_PINS_SAVED
+    | FEATURE_READ_STATE
+    | FEATURE_GAP_REPLAY
+    | FEATURE_CONTINUE
+    | crewcraft_proto::request::FEATURE_ROOM_SETTINGS
+    | FEATURE_ACTIVITY
+    | crewcraft_proto::request::FEATURE_MEETINGS
+    | crewcraft_proto::request::FEATURE_GUEST_MEETINGS
+    | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
+    | crewcraft_proto::request::FEATURE_CREATE_ROOMS
+    | crewcraft_proto::request::FEATURE_DIRECT
+    | crewcraft_proto::request::FEATURE_MEMBERS
+    | crewcraft_proto::request::FEATURE_ROOM_DETAILS
+    | crewcraft_proto::request::FEATURE_ROOM_STAMPS
+    | crewcraft_proto::request::FEATURE_RENEWAL
+    | crewcraft_proto::request::FEATURE_QUOTES
+    | crewcraft_proto::request::FEATURE_APP_UPDATE
+    | crewcraft_proto::request::FEATURE_MESSAGE_TIMES
+    | crewcraft_proto::request::FEATURE_FORWARD
+    | crewcraft_proto::request::FEATURE_IMPORTANCE
+    | crewcraft_proto::request::FEATURE_MENTIONS
+    | crewcraft_proto::request::FEATURE_MORE;
+
 /// Sign in over a verified device connection and negotiate the chat protocol, all within one operation deadline. The
 /// client offers `FEATURE_LIST_ROOMS`; a server that does not agree to it is still used, without the room list.
 pub(crate) fn sign_in(stream: Transport, credentials: &SignIn<'_>, client: &str) -> Result<SignedInSession, LabError> {
-    let hello = Hello {
-        min_version: 1,
-        max_version: 1,
-        features: FEATURE_LIST_ROOMS
-            | FEATURE_SEARCH
-            | FEATURE_FILES
-            | FEATURE_THREADS
-            | FEATURE_REACTIONS
-            | FEATURE_ARCHIVE
-            | FEATURE_CALLS
-            | FEATURE_FILE_LIST
-            | FEATURE_PINS_SAVED
-            | FEATURE_READ_STATE
-            | FEATURE_GAP_REPLAY
-            | FEATURE_CONTINUE
-            | crewcraft_proto::request::FEATURE_ROOM_SETTINGS
-            | FEATURE_ACTIVITY
-            | crewcraft_proto::request::FEATURE_MEETINGS
-            | crewcraft_proto::request::FEATURE_GUEST_MEETINGS
-            | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
-            | crewcraft_proto::request::FEATURE_CREATE_ROOMS
-            | crewcraft_proto::request::FEATURE_DIRECT
-            | crewcraft_proto::request::FEATURE_MEMBERS
-            | crewcraft_proto::request::FEATURE_ROOM_DETAILS
-            | crewcraft_proto::request::FEATURE_ROOM_STAMPS
-            | crewcraft_proto::request::FEATURE_RENEWAL
-            | crewcraft_proto::request::FEATURE_QUOTES
-            | crewcraft_proto::request::FEATURE_APP_UPDATE
-            | crewcraft_proto::request::FEATURE_MESSAGE_TIMES
-            | crewcraft_proto::request::FEATURE_FORWARD
-            | crewcraft_proto::request::FEATURE_IMPORTANCE
-            | crewcraft_proto::request::FEATURE_MENTIONS,
-        client: client.into(),
-    };
+    let hello = Hello { min_version: 1, max_version: 1, features: FEATURES, client: client.into() };
     let settings = Settings::new(credentials.email);
     let set_deadline: SetDeadline = |stream, deadline| stream.get_mut().set_deadline(deadline);
     let deadline = Instant::now() + OPERATION_TIMEOUT;
@@ -192,40 +191,7 @@ pub(crate) fn sign_in(stream: Transport, credentials: &SignIn<'_>, client: &str)
 /// As `sign_in`, reopening the session `ticket` names instead (task T240). A ticket the server no longer accepts is
 /// `LabError::Chat(ChatError::SignInRefused)`.
 pub(crate) fn resume(stream: Transport, ticket: &ResumeTicket, client: &str) -> Result<SignedInSession, LabError> {
-    let hello = Hello {
-        min_version: 1,
-        max_version: 1,
-        features: FEATURE_LIST_ROOMS
-            | FEATURE_SEARCH
-            | FEATURE_FILES
-            | FEATURE_THREADS
-            | FEATURE_REACTIONS
-            | FEATURE_ARCHIVE
-            | FEATURE_CALLS
-            | FEATURE_FILE_LIST
-            | FEATURE_PINS_SAVED
-            | FEATURE_READ_STATE
-            | FEATURE_GAP_REPLAY
-            | FEATURE_CONTINUE
-            | crewcraft_proto::request::FEATURE_ROOM_SETTINGS
-            | FEATURE_ACTIVITY
-            | crewcraft_proto::request::FEATURE_MEETINGS
-            | crewcraft_proto::request::FEATURE_GUEST_MEETINGS
-            | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
-            | crewcraft_proto::request::FEATURE_CREATE_ROOMS
-            | crewcraft_proto::request::FEATURE_DIRECT
-            | crewcraft_proto::request::FEATURE_MEMBERS
-            | crewcraft_proto::request::FEATURE_ROOM_DETAILS
-            | crewcraft_proto::request::FEATURE_ROOM_STAMPS
-            | crewcraft_proto::request::FEATURE_RENEWAL
-            | crewcraft_proto::request::FEATURE_QUOTES
-            | crewcraft_proto::request::FEATURE_APP_UPDATE
-            | crewcraft_proto::request::FEATURE_MESSAGE_TIMES
-            | crewcraft_proto::request::FEATURE_FORWARD
-            | crewcraft_proto::request::FEATURE_IMPORTANCE
-            | crewcraft_proto::request::FEATURE_MENTIONS,
-        client: client.into(),
-    };
+    let hello = Hello { min_version: 1, max_version: 1, features: FEATURES, client: client.into() };
     let settings = Settings::new(ticket.email());
     let set_deadline: SetDeadline = |stream, deadline| stream.get_mut().set_deadline(deadline);
     let deadline = Instant::now() + OPERATION_TIMEOUT;
@@ -251,40 +217,7 @@ pub(crate) fn finish_external(
     redirect_uri: &str,
     client: &str,
 ) -> Result<SignedInSession, LabError> {
-    let hello = Hello {
-        min_version: 1,
-        max_version: 1,
-        features: FEATURE_LIST_ROOMS
-            | FEATURE_SEARCH
-            | FEATURE_FILES
-            | FEATURE_THREADS
-            | FEATURE_REACTIONS
-            | FEATURE_ARCHIVE
-            | FEATURE_CALLS
-            | FEATURE_FILE_LIST
-            | FEATURE_PINS_SAVED
-            | FEATURE_READ_STATE
-            | FEATURE_GAP_REPLAY
-            | FEATURE_CONTINUE
-            | crewcraft_proto::request::FEATURE_ROOM_SETTINGS
-            | FEATURE_ACTIVITY
-            | crewcraft_proto::request::FEATURE_MEETINGS
-            | crewcraft_proto::request::FEATURE_GUEST_MEETINGS
-            | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
-            | crewcraft_proto::request::FEATURE_CREATE_ROOMS
-            | crewcraft_proto::request::FEATURE_DIRECT
-            | crewcraft_proto::request::FEATURE_MEMBERS
-            | crewcraft_proto::request::FEATURE_ROOM_DETAILS
-            | crewcraft_proto::request::FEATURE_ROOM_STAMPS
-            | crewcraft_proto::request::FEATURE_RENEWAL
-            | crewcraft_proto::request::FEATURE_QUOTES
-            | crewcraft_proto::request::FEATURE_APP_UPDATE
-            | crewcraft_proto::request::FEATURE_MESSAGE_TIMES
-            | crewcraft_proto::request::FEATURE_FORWARD
-            | crewcraft_proto::request::FEATURE_IMPORTANCE
-            | crewcraft_proto::request::FEATURE_MENTIONS,
-        client: client.into(),
-    };
+    let hello = Hello { min_version: 1, max_version: 1, features: FEATURES, client: client.into() };
     let settings = Settings::new(email);
     let set_deadline: SetDeadline = |stream, deadline| stream.get_mut().set_deadline(deadline);
     let deadline = Instant::now() + OPERATION_TIMEOUT;
@@ -461,6 +394,16 @@ impl SignedInSession {
     /// Whether the app can offer people to mention (task T442).
     pub fn mentions_offered(&self) -> bool {
         self.chat.offers_mentions()
+    }
+
+    /// Whether a room can notify only of what mentions the person (task T443).
+    pub fn mentions_only_offered(&self) -> bool {
+        self.chat.mentions_only()
+    }
+
+    /// The newest message of a followed room that the server said mentions the person (task T443).
+    pub fn last_mention(&mut self, room: &str) -> Option<u64> {
+        self.chat.view(room)?.last_mention()
     }
 
     /// Whether a message can be marked important or urgent (task T441).

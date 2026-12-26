@@ -9,6 +9,7 @@ use crewcraft_proto::meeting::MeetingChange;
 use crewcraft_proto::message::CodecError;
 use crewcraft_proto::push::{MAX_MENTIONS, Push, encode_push};
 use crewcraft_proto::request::{Request, Response, SearchHit, decode_request, encode_bytes, encode_hits, encode_id, encode_response, encode_rooms};
+use crewcraft_proto::room_settings::RoomSetting;
 
 use crate::cursor_log::Since;
 use crate::dispatch::{Backend, handle, handle_backend, listed_rooms};
@@ -111,6 +112,8 @@ pub struct Connection {
     decoder: Decoder,
     /// The features the handshake agreed on: attachments are pushed only with `FEATURE_FILES` (task T330c).
     features: u32,
+    /// The second set of features, once the client asked for it (task T443; `crewcraft_proto::more`).
+    more: u64,
     /// The signed-in device, when the transport knows it: media credentials name it (task T360b2).
     device: Option<u64>,
     /// A `CallOffer` checked and waiting to be relayed to the media server (task T360b6).
@@ -165,6 +168,7 @@ impl Connection {
             user: user.to_string(),
             decoder: Decoder::new(),
             features,
+            more: 0,
             device: None,
             offer: None,
             renewal: None,
@@ -325,6 +329,7 @@ impl Connection {
             let members_on = self.features & crewcraft_proto::request::FEATURE_MEMBERS != 0;
             let details_on = self.features & crewcraft_proto::request::FEATURE_ROOM_DETAILS != 0;
             let room_settings = self.features & crewcraft_proto::request::FEATURE_ROOM_SETTINGS != 0;
+            let mentions_only = self.more & crewcraft_proto::more::MENTIONS_ONLY != 0;
             let room_stamps = self.features & crewcraft_proto::request::FEATURE_ROOM_STAMPS != 0;
             let meetings_on = self.features & crewcraft_proto::request::FEATURE_MEETINGS != 0;
             let guests_on = guest_meetings_enabled(self.features);
@@ -362,6 +367,8 @@ impl Connection {
                 || (matches!(request, Request::Marked { .. }) && !marks_on)
                 || (matches!(request, Request::Forward { .. }) && !forwards_on)
                 || (matches!(request, Request::SetRoomSetting { .. } | Request::ListRoomSettings) && !room_settings)
+                || (matches!(request, Request::SetRoomSetting { setting: RoomSetting::MentionsOnly, .. }) && !mentions_only)
+                || (matches!(request, Request::MoreFeatures { .. }) && self.features & crewcraft_proto::request::FEATURE_MORE == 0)
                 || (matches!(request, Request::RoomStamps) && !room_stamps)
                 || (is_meeting(&request) && !meetings_on)
                 || (is_guest_meeting(&request) && !guests_on)
@@ -369,6 +376,9 @@ impl Connection {
                 || matches!(request, Request::RenewCertificate { .. } | Request::AppUpdate { .. })
             {
                 (refusal_of(crate::dispatch::E_NOT_ALLOWED), None)
+            } else if let Request::MoreFeatures { features } = &request {
+                self.more = features & crewcraft_proto::more::ALL;
+                (Response::Ok { cursor: self.more }, None)
             } else {
                 dispatch(server, &self.user, id, &request, now_ms)?
             };
@@ -591,7 +601,7 @@ impl Connection {
                 && let Ok(service) = server.server().room(room)
                 && let Ok((settings, revision)) = service.room_settings(&self.user)
             {
-                let push = Push::RoomSettings { room: room.clone(), cursor: service.head(), revision, settings };
+                let push = Push::RoomSettings { room: room.clone(), cursor: service.head(), revision, settings: settings.told(mentions_only) };
                 out.extend_from_slice(&encode(&encode_push(&push).map_err(ConnError::Request)?).map_err(ConnError::Frame)?);
             }
             // A guest may knock without changing the event head. Send an explicit count after every successful Sync.
@@ -608,7 +618,8 @@ impl Connection {
             if let Request::ListRoomSettings = request
                 && matches!(response, Response::Ok { .. })
             {
-                let rows = crate::dispatch::listed_room_settings(server.server(), &self.user);
+                let mut rows = crate::dispatch::listed_room_settings(server.server(), &self.user);
+                rows.iter_mut().for_each(|row| row.settings = row.settings.told(mentions_only));
                 let frame = crewcraft_proto::room_settings::encode_list(id, &rows).map_err(ConnError::Request)?;
                 out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
             }

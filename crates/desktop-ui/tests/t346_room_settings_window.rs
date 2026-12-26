@@ -84,7 +84,7 @@ fn the_room_menu_asks_the_worker_and_the_list_follows_only_the_confirmed_setting
     );
     // Nothing changes until the worker reports what the server stored.
     h.get_by_role_and_label(egui::accesskit::Role::Button, "alpha");
-    set(&mut h, "alpha", RoomSettings { pinned: true, muted: true, hidden: false });
+    set(&mut h, "alpha", RoomSettings { pinned: true, muted: true, ..RoomSettings::default() });
     h.run();
     h.get_by_label("alpha  pinned, muted");
     h.get_by_label("Unpin from top");
@@ -102,7 +102,7 @@ fn the_room_menu_asks_the_worker_and_the_list_follows_only_the_confirmed_setting
         h.state_mut().take_actions(),
         vec![Action::Room(Command::SetRoomSetting { room: "alpha".into(), setting: RoomSetting::Hidden, on: true })]
     );
-    set(&mut h, "alpha", RoomSettings { pinned: true, muted: true, hidden: true });
+    set(&mut h, "alpha", RoomSettings { pinned: true, muted: true, hidden: true, ..RoomSettings::default() });
     h.run();
     assert_eq!(h.state().selected_room(), None);
     assert!(h.query_by_label("alpha  pinned, muted, hidden").is_none());

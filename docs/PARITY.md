@@ -21,6 +21,7 @@ REQUIREMENTS section is fully met.
 | Teams | Channel and chat tabs (files, documents, plugins) | 2.20, 2.18 | M3, M11 | planned |
 | Teams | Shared channels with another organization | n/a | later | planned (federation, after 1.0) |
 | Activity | Activity feed with mentions, replies, reactions, missed calls | 2.7 | M3 | partial |
+| Activity | Notification settings per room; quiet hours | 2.7 | M3 | partial (all messages, mentions only or nothing per room; no quiet hours yet) |
 | Search | Messages, people, files; filters; jump to message | 2.6 | M1, M3 | partial |
 | Presence | Automatic and chosen presence, status message, out of office | 2.3, 2.16 | M1, M9 | partial |
 | Calls | Audio and video calls in any chat, screen sharing, device choice | 2.5 | M7 | partial (start, join and ring in any room, end-to-end encrypted media through CrewCraft's media server; audio not yet connected to devices, no video or screen sharing) |

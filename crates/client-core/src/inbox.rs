@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crewcraft_proto::push::Push;
 
-use crate::notify::{Incoming, Notify, Settings};
+use crate::notify::{Incoming, Level, Notify, Settings};
 use crate::room_view::RoomView;
 use crate::timeline::{Apply, Change};
 
@@ -62,7 +62,7 @@ impl Inbox {
         if let Push::RoomSettings { room, cursor, revision, settings } = push {
             let view = self.views.get_mut(&room)?;
             if view.set_room_settings(crate::room_view::RoomSettingsState { head: cursor, revision, settings }) {
-                self.set_muted(&room, settings.muted);
+                self.set_room_settings(&room, settings);
             }
             return Some((Apply::Duplicate, Notify::None));
         }
@@ -207,8 +207,11 @@ impl Inbox {
 
         let apply = self.views.get_mut(room)?.event(cursor, change);
 
+        let mentioned = mentions.is_some_and(|names| names.iter().any(|name| name.eq_ignore_ascii_case(&self.me)));
+        if mentioned && let Some(view) = self.views.get_mut(room) {
+            view.last_mention = view.last_mention.max(Some(cursor));
+        }
         let notify = if is_posted && apply == Apply::Applied && !self.muted.contains(room) {
-            let mentioned = mentions.map(|m| m.iter().any(|name| name.eq_ignore_ascii_case(&self.me))).unwrap_or(false);
             let incoming = Incoming { room, author: author.unwrap_or(""), mentioned, direct: is_direct };
             self.settings.decide(&incoming, now_ms, local_minute)
         } else {
@@ -216,6 +219,12 @@ impl Inbox {
         };
 
         Some((apply, notify))
+    }
+
+    /// Notify of a room's messages as the person's own settings say (T346, T443).
+    pub fn set_room_settings(&mut self, room: &str, settings: crate::room_view::RoomSettings) {
+        self.set_muted(room, settings.muted);
+        self.settings.set_level(room, if settings.mentions_only { Level::Mentions } else { Level::All });
     }
 
     /// Mute or unmute a room's notifications, as the person's own setting says (T346).
