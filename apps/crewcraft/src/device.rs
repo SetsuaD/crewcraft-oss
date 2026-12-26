@@ -265,9 +265,20 @@ impl StoredDevice {
     /// The moment, in Unix seconds, from which this device's certificate should be replaced: when a third of its life
     /// is left (task T242b). `None` for a certificate whose dates cannot be read.
     pub fn renewal_due(&self) -> Option<i64> {
-        let (_, certificate) = X509Certificate::from_der(&self.leaf).ok()?;
-        let (start, end) = (certificate.validity().not_before.timestamp(), certificate.validity().not_after.timestamp());
+        let (start, end) = self.dates()?;
         end.checked_sub(end.checked_sub(start)? / 3)
+    }
+
+    /// The moment, in Unix seconds, after which the server no longer lets this device in (task T242d). `None` as for
+    /// `renewal_due`.
+    pub fn runs_out(&self) -> Option<i64> {
+        Some(self.dates()?.1)
+    }
+
+    /// The first and the last moment of this device's certificate, in Unix seconds.
+    fn dates(&self) -> Option<(i64, i64)> {
+        let (_, certificate) = X509Certificate::from_der(&self.leaf).ok()?;
+        Some((certificate.validity().not_before.timestamp(), certificate.validity().not_after.timestamp()))
     }
 
     /// A certificate request signed with this device's own key, for `SignedInSession::renew_certificate` (task

@@ -56,9 +56,17 @@ pub struct LabRuntime {
     apps: Option<Arc<AppReleases>>,
     /// The audit log, written by the control socket's commands and by enrollment, and checked by `health` (task T620k).
     audit: Arc<Audit>,
+    /// Wrong passwords and codes per person, at sign-in and when an existing person enrolls another device.
+    throttle: Arc<Mutex<Throttle>>,
 }
 
 impl LabRuntime {
+    /// The count of wrong passwords and codes that sign-in uses, for a bootstrap handler of the caller's own
+    /// (`bootstrap_handler_sharing`, task T418b).
+    pub fn throttle(&self) -> Arc<Mutex<Throttle>> {
+        self.throttle.clone()
+    }
+
     /// Also offer sign-in through an external identity provider on every device connection (task T611f), and redeem
     /// invitations through it instead of a password and an authenticator (task T611i).
     pub fn with_external(mut self, external: Arc<ExternalSignIn>) -> Self {
@@ -133,6 +141,7 @@ impl LabRuntime {
             refusals: Arc::default(),
             apps: None,
             audit,
+            throttle: Arc::default(),
         })
     }
 
@@ -142,8 +151,8 @@ impl LabRuntime {
 
     /// Serve normal device sign-in and the explicitly admitted invitation flow.
     pub fn serve_enrolled(self, shutdown: &AtomicBool) -> io::Result<()> {
-        let (external, audit) = (self.enrollment(), self.audit.clone());
-        self.serve(shutdown, move |accounts, issuer| Ok(bootstrap_handler_audited(accounts, issuer, SystemEnvironment, external, audit)))
+        let (external, throttle, audit) = (self.enrollment(), self.throttle(), self.audit.clone());
+        self.serve(shutdown, move |accounts, issuer| Ok(bootstrap_handler_audited(accounts, issuer, SystemEnvironment, external, throttle, audit)))
     }
 
     /// The provider invitations are redeemed through, if `identity.toml` configures one (task T611i).
@@ -163,8 +172,8 @@ impl LabRuntime {
         let beside = move |stopped: &dyn Fn() -> bool, accounts: &Mutex<AccountStore>, rooms: &Mutex<DurableServer>, now_ms: &dyn Fn() -> u64| {
             control.serve(stopped, accounts, rooms, now_ms, health, &audit)
         };
-        let (external, audit) = (self.enrollment(), self.audit.clone());
-        let handler = move |accounts, issuer| Ok(bootstrap_handler_audited(accounts, issuer, SystemEnvironment, external, audit));
+        let (external, throttle, audit) = (self.enrollment(), self.throttle(), self.audit.clone());
+        let handler = move |accounts, issuer| Ok(bootstrap_handler_audited(accounts, issuer, SystemEnvironment, external, throttle, audit));
         self.serve_beside(shutdown, handler, Some(beside))
     }
 
@@ -189,11 +198,10 @@ impl LabRuntime {
         B: Fn([u8; 32], &mut BootstrapStream) + Send + Sync + 'static,
         S: FnOnce(&dyn Fn() -> bool, &Mutex<AccountStore>, &Mutex<DurableServer>, &dyn Fn() -> u64) + Send,
     {
-        let Self { server, accounts, issuer, now_ms, ownership, external, media, guest_lab, refusals, apps, audit: _ } = self;
+        let Self { server, accounts, issuer, now_ms, ownership, external, media, guest_lab, refusals, apps, audit: _, throttle } = self;
         // Device sessions renew certificates with the same key enrollment issues them with (task T242).
         let renewals = issuer.device_issuer();
         let bootstrap = make_bootstrap(accounts.clone(), issuer)?;
-        let throttle = Arc::new(Mutex::new(Throttle::new()));
         let rooms = server.rooms();
         let finished = AtomicBool::new(false);
         let result = thread::scope(|scope| {

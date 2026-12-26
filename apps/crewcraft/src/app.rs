@@ -21,23 +21,23 @@ use std::thread;
 use std::time::Duration;
 
 use crewcraft_desktop_ui::appearance::Appearance;
-use crewcraft_desktop_ui::{Action, Update, Window};
+use crewcraft_desktop_ui::{AccessEnds, Action, Update, Window};
 use crewcraft_enroll::{EnrollmentCode, InvitationLink};
 use zeroize::Zeroizing;
 
 use crate::bootstrap_transport::MAX_CONFIRMATION_WINDOW;
 use crate::device::{DeviceError, StoredDevice};
 use crate::device_store::{DeviceStore, StoreError};
-use crate::enroll_client::{BrowserProblem, ERR_EXTERNAL_REFUSED};
+use crate::enroll_client::{BrowserProblem, ERR_EXTERNAL_REFUSED, ERR_NOT_CONFIRMED, ERR_RATE_LIMITED};
 use crate::enrollment::{Enrollment, EnrollmentEvent, KeySource};
 use crate::hardware_key::{HardwareKeys, new_alias};
 use crate::key_vault::{OpenVault, SystemVault};
 use crate::lab_client::LabError;
-use crate::renewal::SavedCertificate;
+use crate::renewal::{SavedCertificate, access_ends};
 use crate::server_endpoint::ServerEndpoint;
 use crate::signed_in::{Credentials, valid_email};
 use crate::ticket_file::TicketFile;
-use crate::worker::{Browser, Event, Installed, Problem, Worker, WorkerConfig};
+use crate::worker::{Browser, Event, Installed, Problem, Worker, WorkerConfig, wall_ms};
 
 /// The one saved server profile of the first beta. Several servers come later.
 pub const PROFILE: &str = "default";
@@ -236,6 +236,9 @@ pub struct Controller {
     browser: Browser,
     /// The version this app was released as (T413b); `None` for a build from source, which never asks for a newer one.
     version: Option<String>,
+    /// The worker's last `CertificateEnds`, and what the window was last told of it (task T242d).
+    certificate: Option<(i64, bool)>,
+    access_sent: Option<AccessEnds>,
 }
 
 impl Controller {
@@ -323,6 +326,8 @@ impl Controller {
             hardware,
             browser,
             version: version.filter(|version| !version.is_empty()).map(str::to_owned),
+            certificate: None,
+            access_sent: None,
         };
         let saved = controller.store.as_ref().map(|store| store.load(PROFILE));
         match saved {
@@ -478,6 +483,7 @@ impl Controller {
         if let Some((_, events)) = &self.enrollment {
             loop {
                 match events.try_recv() {
+                    Ok(EnrollmentEvent::ExistingAccount) => updates.push(Update::ExistingAccount),
                     Ok(EnrollmentEvent::AuthenticatorSetup(setup)) => {
                         updates.push(Update::AuthenticatorSetup { otpauth_uri: setup.otpauth_uri().to_owned() });
                     }
@@ -514,7 +520,10 @@ impl Controller {
             }
             updates.extend(self.use_device(&device));
         }
-        if let Some((_, events)) = &self.worker {
+        // While a device that is enrolled already enrolls again, what its present connection reports waits: a session
+        // that resumes or ends must not take the person off the enrollment (T417). A new enrollment replaces it.
+        let enrolling = self.joining.is_some() || self.enrollment.is_some();
+        if let Some((_, events)) = self.worker.as_ref().filter(|_| !enrolling) {
             loop {
                 match events.try_recv() {
                     Ok(event) => {
@@ -526,6 +535,10 @@ impl Controller {
                         }
                         if let Event::RoomDetails { details, .. } = &event {
                             self.names = details.iter().map(|(room, (name, _))| (room.clone(), name.clone())).collect();
+                        }
+                        if let Event::CertificateEnds { runs_out, renewable } = event {
+                            self.certificate = Some((runs_out, renewable));
+                            continue;
                         }
                         // The window is told which version is running, which the worker's event does not say.
                         if let Event::AppVersion(offer) = event {
@@ -551,12 +564,21 @@ impl Controller {
                 }
             }
         }
+        // Looked at each time, so the days count down in an app that is left open (T242d).
+        let now_secs = i64::try_from(wall_ms() / 1000).unwrap_or(i64::MAX);
+        let access = self.certificate.and_then(|(runs_out, renewable)| access_ends(runs_out, renewable, now_secs));
+        if self.access_sent != access {
+            self.access_sent = access;
+            updates.push(Update::Access(access));
+        }
         updates
     }
 
     /// Start the worker for an enrolled device and show its sign-in screen.
     fn use_device(&mut self, device: &StoredDevice) -> Vec<Update> {
         let server = device.endpoint().address().to_owned();
+        // The connection of this device says when its certificate runs out.
+        self.certificate = None;
         let identity = match device.identity() {
             Ok(identity) => identity,
             Err(error) => return vec![Update::NeedsEnrollment, Update::Failed(enrollment_problem(error))],
@@ -613,7 +635,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::Saved { path } => vec![Update::Failed(format!("Saved to {}", path.display()))],
         Event::QuotesOffered(offered) => vec![Update::QuotesOffered(offered)],
         // The controller knows which version is running (`newer_app`, in `Controller::poll`).
-        Event::AppVersion(_) => Vec::new(),
+        Event::AppVersion(_) | Event::CertificateEnds { .. } => Vec::new(),
         Event::Quotes { room, quotes } => vec![Update::Quotes { room, quotes }],
         Event::Threads { room, parents } => vec![Update::Threads { room, parents }],
         Event::Reactions { room, reactions } => vec![Update::Reactions { room, reactions }],
@@ -702,6 +724,13 @@ pub fn enrollment_problem(error: DeviceError) -> String {
             "Your organization's sign-in did not match this invitation, or you do not have access to this chat. Ask your \
              administrator."
                 .to_owned()
+        }
+        // Someone who has an account here, and wrong tries (task T418b).
+        DeviceError::Enrollment(Exchange::ConfirmRefused(ERR_NOT_CONFIRMED)) => {
+            "The password or the code did not match your account on this server. Start again with the invitation: it still works.".to_owned()
+        }
+        DeviceError::Enrollment(Exchange::SetupRefused(ERR_RATE_LIMITED) | Exchange::ConfirmRefused(ERR_RATE_LIMITED)) => {
+            "Too many tries. Wait a little, then start again with the invitation.".to_owned()
         }
         DeviceError::Enrollment(Exchange::SetupRefused(_)) => {
             "The server refused the invitation. It may have expired or already been used.".to_owned()

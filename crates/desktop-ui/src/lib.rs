@@ -11,6 +11,7 @@
 //! Secrets typed into the window (password, invitation link, authenticator code) live in `Zeroizing` buffers, are
 //! moved into the `Action` that needs them, and are cleared from the form when it is submitted.
 
+mod access;
 mod app_update;
 pub mod appearance;
 mod calendar;
@@ -24,6 +25,7 @@ mod room_details;
 mod room_gone;
 pub mod text;
 
+pub use access::AccessEnds;
 pub use app_update::NewerApp;
 pub use calendar::parse_start;
 pub use notifications::Notification;
@@ -123,6 +125,8 @@ pub enum Update {
     AuthenticatorSetup {
         otpauth_uri: String,
     },
+    /// The invitation's person has an account on the server (T418b): they type a code from the authenticator they have.
+    ExistingAccount,
     /// The device is enrolled (or already was): show sign-in for this server.
     Enrolled {
         server: String,
@@ -204,6 +208,8 @@ pub enum Update {
     QuotesOffered(bool),
     /// The newer version of the app the server has, or `None` when this one is the newest (task T413b).
     AppVersion(Option<NewerApp>),
+    /// This device's access runs out soon, or did (T242d); `None` when there is nothing to say of it. Sent when it changes.
+    Access(Option<AccessEnds>),
     /// What each quote reply in `room` quotes, by the reply's cursor (task T342b).
     Quotes {
         room: String,
@@ -414,6 +420,7 @@ impl fmt::Debug for Update {
         match self {
             Self::NeedsEnrollment => f.write_str("NeedsEnrollment"),
             Self::AuthenticatorSetup { .. } => f.write_str("AuthenticatorSetup { .. }"),
+            Self::ExistingAccount => f.write_str("ExistingAccount"),
             Self::Enrolled { server } => f.debug_struct("Enrolled").field("server", server).finish(),
             Self::SignedIn { email, rooms } => f.debug_struct("SignedIn").field("email", email).field("rooms", rooms).finish(),
             Self::Snapshot { room, shown } => f.debug_struct("Snapshot").field("room", room).field("rows", &shown.len()).finish(),
@@ -433,6 +440,7 @@ impl fmt::Debug for Update {
             Self::Uploaded { room, file } => f.debug_struct("Uploaded").field("room", room).field("name", &file.name).finish(),
             Self::Attachments { room, files } => f.debug_struct("Attachments").field("room", room).field("messages", &files.len()).finish(),
             Self::AppVersion(newer) => f.debug_tuple("AppVersion").field(newer).finish(),
+            Self::Access(ends) => f.debug_tuple("Access").field(ends).finish(),
             Self::QuotesOffered(offered) => f.debug_tuple("QuotesOffered").field(offered).finish(),
             Self::Quotes { room, quotes } => f.debug_struct("Quotes").field("room", room).field("quotes", &quotes.len()).finish(),
             Self::Threads { room, parents } => f.debug_struct("Threads").field("room", room).field("replies", &parents.len()).finish(),
@@ -555,6 +563,8 @@ pub struct Window {
     drawn: Option<(Screen, bool)>,
     /// A newer version of the app (T413b).
     app_update: app_update::AppUpdate,
+    /// When this device's access runs out, if that is soon (T242d).
+    access: Option<AccessEnds>,
     server: String,
     email: String,
     otpauth_uri: String,
@@ -958,6 +968,10 @@ impl Window {
                 self.otpauth_uri = otpauth_uri;
                 self.go(Screen::Authenticator);
             }
+            Update::ExistingAccount => {
+                self.otpauth_uri.clear();
+                self.go(Screen::Authenticator);
+            }
             Update::Enrolled { server } => {
                 self.server = server;
                 self.otpauth_uri.clear();
@@ -1097,6 +1111,7 @@ impl Window {
                 self.threads.insert(room, parents.into_iter().collect());
             }
             Update::AppVersion(newer) => self.newer_app(newer),
+            Update::Access(ends) => self.access = ends,
             Update::QuotesOffered(offered) => self.quotes.offered = offered,
             Update::Quotes { room, quotes } => self.quotes.set(room, quotes),
             Update::Storage { used, quota } => self.storage = Some((used, quota)),
@@ -1340,6 +1355,10 @@ impl Window {
             if self.tells_of_newer_app() {
                 egui::Panel::top("crewcraft-newer-app-panel").show(ui, |ui| self.newer_app_ui(ui));
             }
+            if let Some(text) = self.access_in_chat() {
+                egui::Panel::top("crewcraft-access-panel")
+                    .show(ui, |ui| live_label(ui, "crewcraft-access", RichText::new(text).color(ui.visuals().warn_fg_color)));
+            }
             // The chat draws in a scope of its own id, so its controls keep their ids whether or not the status line
             // shows: otherwise a line appearing or going would move keyboard focus off the control that has it.
             let chat = ui.scope_id().with("crewcraft-chat");
@@ -1365,7 +1384,10 @@ impl Window {
                             live_label(ui, "crewcraft-notice-text", RichText::new(notice).color(ui.visuals().warn_fg_color));
                         }
                         match screen {
-                            Screen::Enroll => self.enroll_ui(ui),
+                            Screen::Enroll => {
+                                self.enroll_ui(ui);
+                                self.keep_device_ui(ui);
+                            }
                             Screen::Authenticator => self.authenticator_ui(ui),
                             Screen::SignIn => self.sign_in_ui(ui),
                             // In a scope of its own id, as the chat: a notice that appears above leaves focus where it is.
@@ -1404,6 +1426,7 @@ impl Window {
         // A link that names the way in offers only that way (T611k); otherwise both are offered.
         let way = crewcraft_enroll::InvitationLink::parse(self.link.trim()).ok().and_then(|link| link.signin());
         if way != Some(crewcraft_enroll::SignInWay::Organization) {
+            ui.label("If you have an account on this server already, type the password you have.");
             let password_field = secret_field(ui, "New password", &mut self.password, true);
             let ready = !self.busy && !self.link.trim().is_empty() && !self.password.is_empty();
             let enter = entered(ui, &[link_field, password_field], ready);
@@ -1441,14 +1464,20 @@ impl Window {
     }
 
     fn authenticator_ui(&mut self, ui: &mut Ui) {
-        screen_heading(ui, "Set up your authenticator");
-        ui.label("Add this entry to your authenticator app, then type the code it shows.");
-        // The entry is read-only, but it takes focus so it can be read and copied; its label names it.
-        let mut uri = self.otpauth_uri.as_str();
-        let label = ui.label("Authenticator entry");
-        ui.add(TextEdit::singleline(&mut uri).desired_width(f32::INFINITY)).labelled_by(label.id);
-        if ui.button("Copy entry").clicked() {
-            ui.ctx().copy_text(self.otpauth_uri.clone());
+        if self.otpauth_uri.is_empty() {
+            // Someone who has an account here already (T418b): nothing to add to the authenticator.
+            screen_heading(ui, "Confirm that it is you");
+            ui.label("You have an account on this server. Type the code your authenticator app shows for it.");
+        } else {
+            screen_heading(ui, "Set up your authenticator");
+            ui.label("Add this entry to your authenticator app, then type the code it shows.");
+            // The entry is read-only, but it takes focus so it can be read and copied; its label names it.
+            let mut uri = self.otpauth_uri.as_str();
+            let label = ui.label("Authenticator entry");
+            ui.add(TextEdit::singleline(&mut uri).desired_width(f32::INFINITY)).labelled_by(label.id);
+            if ui.button("Copy entry").clicked() {
+                ui.ctx().copy_text(self.otpauth_uri.clone());
+            }
         }
         let code_field = secret_field(ui, "Authenticator code", &mut self.code, false);
         let ready = !self.busy && is_code(&self.code);
@@ -1465,6 +1494,7 @@ impl Window {
         if !self.server.is_empty() {
             ui.label(format!("Server: {}", self.server));
         }
+        ui.scope(|ui| self.access_sign_in_ui(ui));
         let label = ui.label("Email");
         let email_field = ui.add(TextEdit::singleline(&mut self.email)).labelled_by(label.id);
         let password_field = secret_field(ui, "Password", &mut self.password, true);
@@ -1491,6 +1521,28 @@ impl Window {
                 self.busy = true;
                 self.actions.push(Action::SignInExternal { email: self.email.trim().to_owned() });
             }
+        }
+        // The way out for a device the server no longer lets in: revoked, or its certificate ran out (T417). Only the
+        // person goes there: a link opened here is ignored, because any web page can open one, and the form asks for a
+        // password for the server the link names.
+        ui.separator();
+        if ui.add_enabled(!self.busy, egui::Button::new("Use a new invitation link")).clicked() {
+            self.go(Screen::Enroll);
+        }
+    }
+
+    /// Below the enrollment form on a device that is enrolled already: the way back (T417). The saved enrollment is
+    /// replaced only when a new one has worked.
+    fn keep_device_ui(&mut self, ui: &mut Ui) {
+        if self.server.is_empty() {
+            return;
+        }
+        ui.separator();
+        ui.label("This device is enrolled already. That stays as it is until a new invitation link has worked.");
+        if ui.add_enabled(!self.busy, egui::Button::new("Back to sign-in")).clicked() {
+            self.link = Zeroizing::default();
+            self.password = Zeroizing::default();
+            self.go(Screen::SignIn);
         }
     }
 
