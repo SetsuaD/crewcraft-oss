@@ -126,6 +126,9 @@ impl Window {
     /// Everything the person typed and did not send, room by room.
     fn unsent_text(&self) -> String {
         let mut texts = self.composer.unsent();
+        if self.editing.is_some() && !self.draft.trim().is_empty() {
+            texts.push(&self.draft);
+        }
         if !self.thread_draft.trim().is_empty() {
             texts.push(&self.thread_draft);
         }

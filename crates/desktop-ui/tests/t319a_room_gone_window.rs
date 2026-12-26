@@ -145,7 +145,7 @@ fn a_message_that_was_not_sent_waits_in_the_room_for_the_person_to_be_back() {
     assert!(h.state().notice().is_some_and(|notice| notice.contains("plans") && notice.contains("not sent")));
 
     apply(&mut h, Update::RoomsAdded { rooms: vec!["plans".into()] });
-    tab_to(&mut h, "plans");
+    tab_to(&mut h, "plans  draft");
     h.key_press(Key::Enter);
     settle(&mut h);
     assert_eq!(message(&h).as_deref(), Some("see you at nine"));
@@ -164,7 +164,7 @@ fn a_message_that_was_not_sent_is_kept_with_what_was_typed_after_it() {
     apply(&mut h, Update::Unsent { room: "plans".into(), text: "see you at nine".into() });
 
     apply(&mut h, Update::RoomsAdded { rooms: vec!["plans".into()] });
-    tab_to(&mut h, "plans");
+    tab_to(&mut h, "plans  draft");
     h.key_press(Key::Enter);
     settle(&mut h);
     let kept = message(&h).unwrap_or_default();

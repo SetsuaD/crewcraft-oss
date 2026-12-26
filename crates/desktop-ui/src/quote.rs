@@ -86,7 +86,7 @@ impl Window {
     pub(crate) fn start_quote(&mut self, room: &str, cursor: u64) {
         self.quotes.writing.insert(room.to_owned(), cursor);
         if self.editing.take().is_some() {
-            self.draft.clear();
+            self.back_to_draft(room);
         }
         self.selected_message = None;
         self.focus_to = Some(Return::Composer);
