@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crewcraft_call_media::{CallMedia, State};
+use crewcraft_call_media::{CallMedia, Cleaner, State};
 use crewcraft_ui_model::{CallSoundState, DeviceChoice, DeviceTrouble, SoundDevice, SoundDevices, SoundLink};
 use zeroize::Zeroizing;
 
@@ -204,6 +204,7 @@ impl CallSound {
             desk,
             microphone: Device::new(now),
             speaker: Device::new(now),
+            cleaner: Cleaner::default(),
             microphone_clock: now,
             speaker_clock: now,
             next_key: None,
@@ -248,6 +249,8 @@ struct Device<T: ?Sized> {
     open: Option<Box<T>>,
     /// Whether `open` is the system's in place of the chosen one, which is then tried again.
     instead: bool,
+    /// `open` is new since this was last looked at.
+    new: bool,
     opening: Option<Receiver<Opened<T>>>,
     next_try: Instant,
     trouble: Option<DeviceTrouble>,
@@ -255,7 +258,7 @@ struct Device<T: ?Sized> {
 
 impl<T: ?Sized + Send + 'static> Device<T> {
     fn new(now: Instant) -> Self {
-        Self { chosen: None, open: None, instead: false, opening: None, next_try: now, trouble: None }
+        Self { chosen: None, open: None, instead: false, new: false, opening: None, next_try: now, trouble: None }
     }
 
     /// Change to `chosen`, take what was opened, let go of what was `lost`, and open one when it is time. In place of a
@@ -285,7 +288,7 @@ impl<T: ?Sized + Send + 'static> Device<T> {
             match opened {
                 Ok((device, asked)) => {
                     self.trouble = self.chosen.as_ref().filter(|_| !asked).map(|chosen| DeviceTrouble::Instead(chosen.name.clone()));
-                    (self.open, self.instead, self.next_try) = (Some(device), !asked, now + DEVICE_RETRY);
+                    (self.open, self.instead, self.new, self.next_try) = (Some(device), !asked, true, now + DEVICE_RETRY);
                 }
                 // The system's goes on in its place.
                 Err(_) if self.open.is_some() => self.next_try = now + DEVICE_RETRY,
@@ -314,6 +317,8 @@ struct Run {
     desk: Arc<CallDesk>,
     microphone: Device<dyn CallMicrophone>,
     speaker: Device<dyn CallSpeaker>,
+    /// Takes what the speaker plays back out of what the microphone takes.
+    cleaner: Cleaner,
     /// When the next frame is due in place of a device that is not there.
     microphone_clock: Instant,
     speaker_clock: Instant,
@@ -455,8 +460,14 @@ impl Run {
         let devices = self.desk.devices();
         self.speaker.turn(now, choice.speaker, |device| device.lost(), move |id| devices.speaker(id));
 
+        // Another device: another delay and another echo.
+        if std::mem::take(&mut self.microphone.new) | std::mem::take(&mut self.speaker.new) {
+            self.cleaner = Cleaner::default();
+        }
+
         if let Some(microphone) = self.microphone.open.as_mut() {
             while let Some(frame) = microphone.frame() {
+                let frame = self.cleaner.clean(&frame);
                 let _ = self.media.talk(now, (!self.muted).then_some(frame.as_slice()));
             }
             self.microphone_clock = now;
@@ -470,7 +481,9 @@ impl Run {
                 if !speaker.wants() {
                     break;
                 }
-                speaker.play(&self.media.hear());
+                let frame = self.media.hear();
+                self.cleaner.played(&frame);
+                speaker.play(&frame);
             }
             self.speaker_clock = now;
         } else {

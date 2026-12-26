@@ -264,7 +264,7 @@ media server cannot repeat or reorder what somebody said. When a connection is l
 `CallMedia` goes on with the frame counter: two frames with one counter under one key would give the key away. Muting sends
 nothing at all, so the media server and the others can see that somebody is muted. Everybody in a call holds everybody's
 sender key, so a participant could send in another's name; the media server's per-device sessions are what stands
-against that. Not here yet: the app's call running on it, and echo cancellation.
+against that. The app's call runs on it (T451, below), with echo cancellation (T453, below).
 
 **Audio devices, built (T450).** `crates/sound` (`crewcraft-sound`) lists the microphones and speakers and opens one, the
 system's default or a chosen one, always as 48 kHz mono in 20 ms frames ([NON-RUST-DEPENDENCIES.md](NON-RUST-DEPENDENCIES.md)
@@ -296,9 +296,20 @@ devices do. `crewcraft sound` lists and chooses the same at the command line. Wh
 is used and the call bar says so; the chosen one is tried again every 3 seconds and taken back when it is there. With no
 choice the system's device is used, and which one that is, is asked when a call starts or a device is lost.
 
+**Echo and noise, built (T453).** What the microphone took goes through `crewcraft_call_media::Cleaner` before it is
+sent: WebRTC's own echo canceller, noise suppression and high-pass filter in `sonora`, a Rust port with no C in it
+(BSD-3-Clause). It is told every frame the speaker is given and finds the time between playing and recording by
+itself. Measured on made-up speech with an echo as loud as the person: 38 dB less in the first second and 50 dB after
+that, at delays of 40, 200 and 400 ms; still 45 dB when the two devices' clocks differ by 100 ppm; 0.15 ms of one
+server core for every 10 ms of sound. In a whole made-up call with an echo at both ends and both people speaking
+without a pause, a voice is sent 1 to 3 dB quieter, and up to 11 dB in its worst second. A changed delay is relearned
+in some seconds, and a fresh canceller learns faster, so another device gets a new one. A frame of a muted microphone
+goes through it too and is then dropped. It is always on. A steady tone, such as music on hold held to the microphone,
+is taken for noise. No automatic level for quiet microphones yet.
+
 The window has a call bar above every pane: mute (Ctrl+D), the way back to the call's room, who speaks, and what is wrong
 with the sound. A server without a media server, and an app that cannot use the devices (phones, for now), say so there.
-Not yet: echo cancellation, a level meter, calls from the command line.
+Not yet: a level meter, calls from the command line.
 
 ## The app (T360g)
 

@@ -6,11 +6,12 @@
 //! Owns: the session (str0m on CrewCraft's own crypto provider), the voice encoder, the frame counter of this person's
 //! sender key, and in [`incoming`] the others' keys, streams and the mix. Sans-I/O: the caller owns the UDP socket, the
 //! audio devices and the clock. Every 20 ms it hands [`CallMedia::talk`] what the microphone took and plays what
-//! [`CallMedia::hear`] returns; datagrams go in with [`CallMedia::receive`] and come out of [`CallMedia::poll`].
+//! [`CallMedia::hear`] returns, both through a [`Cleaner`] where the speaker can be heard in the microphone; datagrams go in with [`CallMedia::receive`] and come out of [`CallMedia::poll`].
 //!
 //! One [`CallMedia`] lasts for the whole call. When the connection is lost, [`CallMedia::offer`] starts another session in
 //! the same one: the frame counter goes on, because two frames with one counter under one key would give the key away.
 
+mod clean;
 mod incoming;
 
 use std::net::SocketAddr;
@@ -26,6 +27,7 @@ use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 use zeroize::Zeroizing;
 
+pub use clean::Cleaner;
 use incoming::Incoming;
 
 /// Other people one session can receive at the same time.

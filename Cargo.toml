@@ -81,3 +81,37 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# A call's sound has 20 ms for every 20 ms. Unoptimised, the codec and the echo canceller take 16 of them on a fast
+# computer, and a call in a test or a development build drops out.
+[profile.dev.package.opus-pure]
+opt-level = 2
+debug = false
+
+[profile.dev.package.sonora]
+opt-level = 2
+debug = false
+
+[profile.dev.package.sonora-aec3]
+opt-level = 2
+debug = false
+
+[profile.dev.package.sonora-agc2]
+opt-level = 2
+debug = false
+
+[profile.dev.package.sonora-common-audio]
+opt-level = 2
+debug = false
+
+[profile.dev.package.sonora-fft]
+opt-level = 2
+debug = false
+
+[profile.dev.package.sonora-ns]
+opt-level = 2
+debug = false
+
+[profile.dev.package.sonora-simd]
+opt-level = 2
+debug = false

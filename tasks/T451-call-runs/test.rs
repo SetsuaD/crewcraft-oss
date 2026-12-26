@@ -1,6 +1,6 @@
-//! T451: a call has sound in the app. Two whole connection workers, with a microphone that hums one tone each and a
-//! speaker that remembers what it played, on the chat server and the media server: each hears the other and not
-//! themselves; mute and unmute; a microphone that goes away and one that is not there; leaving and coming back; the media
+//! T451: a call has sound in the app. Two whole connection workers, with a microphone that hums around one tone each and a
+//! speaker that remembers what it played and can be heard in the microphone, on the chat server and the media server:
+//! each hears the other and not themselves; mute and unmute; a microphone that goes away and one that is not there; leaving and coming back; the media
 //! server going away and back; the microphone closes when the call or the sign-in ends; a server without media says so.
 //! Real parts: both servers with their link, enrollment, UDP on loopback, the encryption. Synthetic: the people, the
 //! devices, the clock of the sign-in codes.
@@ -52,6 +52,7 @@ const FRAME: Duration = Duration::from_millis(20);
 const SAMPLES: usize = 960;
 /// How much of the latest sound is listened to: 300 ms.
 const LISTEN: usize = 15 * SAMPLES;
+const SYLLABLE: usize = 5 * SAMPLES;
 const WAIT: Duration = Duration::from_secs(10);
 const STEP_MS: u64 = 30_000;
 const PASSWORD: &str = "synthetic meeting line password";
@@ -184,6 +185,9 @@ struct Devices {
     opened: AtomicUsize,
     unplugged: AtomicBool,
     heard: Mutex<Vec<f32>>,
+    /// Says nothing: the microphone takes what the speaker played two frames ago, half as loud.
+    listens: AtomicBool,
+    room: Mutex<VecDeque<f32>>,
 }
 
 struct Hum {
@@ -231,9 +235,26 @@ impl CallMicrophone for Hum {
             return None;
         }
         self.next += FRAME;
+        if self.devices.listens.load(Ordering::SeqCst) {
+            let mut room = self.devices.room.lock().unwrap();
+            let there = if room.len() >= 3 * SAMPLES { SAMPLES } else { 0 };
+            let mut taken: Vec<f32> = room.drain(..there).map(|played| 0.5 * played).collect();
+            taken.resize(SAMPLES, 0.0);
+            return Some(taken);
+        }
         let from = self.at;
         self.at += SAMPLES;
-        Some((from..self.at).map(|at| 0.3 * (TAU * self.devices.tone * (at % 48_000) as f32 / 48_000.0).sin()).collect())
+        // Ten syllables a second, each at another pitch near the tone: a sound that repeats itself is taken for an echo or
+        // for noise, and no voice does.
+        let taken = (from..self.at)
+            .map(|at| {
+                let (syllable, part) = (at / SYLLABLE, (at % SYLLABLE) as f32 / SYLLABLE as f32);
+                let random = (syllable as u32 ^ self.devices.tone.to_bits()).wrapping_mul(2_654_435_761) >> 24;
+                let pitch = self.devices.tone * (0.92 + 0.16 * random as f32 / 256.0);
+                0.3 * (1.0 - (TAU * part).cos()) * (TAU * pitch * (at % SYLLABLE) as f32 / 48_000.0).sin()
+            })
+            .collect();
+        Some(taken)
     }
 
     fn lost(&self) -> bool {
@@ -248,6 +269,10 @@ impl CallSpeaker for Ear {
 
     fn play(&mut self, frame: &[f32]) {
         self.next += FRAME;
+        let mut room = self.devices.room.lock().unwrap();
+        room.extend(frame);
+        let over = room.len().saturating_sub(5 * SAMPLES);
+        room.drain(..over);
         let mut heard = self.devices.heard.lock().unwrap();
         heard.extend_from_slice(frame);
         let over = heard.len().saturating_sub(LISTEN);
@@ -264,20 +289,20 @@ impl Devices {
         Arc::new(Self { tone, ..Self::default() })
     }
 
-    /// How strong `tone` is in what the speaker played last.
+    /// How strong the sound around `tone` is in what the speaker played last.
     fn strength(&self, tone: f32) -> f32 {
         let heard = self.heard.lock().unwrap();
-        let (mut sine, mut cosine) = (0.0_f32, 0.0_f32);
-        for (at, sample) in heard.iter().enumerate() {
-            let angle = TAU * tone * (at % 48_000) as f32 / 48_000.0;
-            sine += sample * angle.sin();
-            cosine += sample * angle.cos();
+        let mut energy = 0.0;
+        for line in (0..).map(|line| 0.9 * tone + 10.0 * line as f32).take_while(|line| *line < 1.1 * tone) {
+            let turn = 2.0 * (TAU * line / 48_000.0).cos();
+            let (last, before) = heard.iter().fold((0.0, 0.0), |(last, before), sample| (sample + turn * last - before, last));
+            energy += last * last + before * before - turn * last * before;
         }
-        2.0 * sine.hypot(cosine) / LISTEN as f32
+        2.0 * energy.sqrt() / LISTEN as f32
     }
 
     fn hears(&self, other: &Self) -> bool {
-        self.strength(other.tone) > 0.1
+        self.strength(other.tone) > 0.05
     }
 
     fn silent(&self) -> bool {
@@ -457,12 +482,20 @@ fn two_apps_hear_each_other_in_a_call() {
     assert!(apps[0].worker.send(Command::CallStart { room: room.clone(), video: false }));
     until("Alice in a call", &mut apps, |[alice, _]| alice.call.is_some());
     let call = apps[0].call.unwrap();
+    // At first Bob only listens, with his speaker beside his microphone: Alice does not hear herself (T453).
+    apps[1].devices.listens.store(true, Ordering::SeqCst);
     assert!(apps[1].worker.send(Command::CallJoin { room: room.clone(), call }));
+    until("Bob hears Alice", &mut apps, |[alice, bob]| bob.devices.hears(&alice.devices));
+    let (mut heard, mut echo) = (0.0, 0.0);
+    for _ in 0..20 {
+        thread::sleep(Duration::from_millis(100));
+        heard += apps[1].devices.strength(apps[0].devices.tone);
+        echo += apps[0].devices.strength(apps[0].devices.tone);
+    }
+    assert!(heard > 0.5 && echo < heard / 10.0, "Bob hears {heard} of Alice, and she {echo}");
+    apps[1].devices.listens.store(false, Ordering::SeqCst);
     until("both hear each other", &mut apps, both_hear);
     until("who speaks", &mut apps, |[alice, bob]| alice.says(|sound| sound.speaking == [BOB]) && bob.says(|sound| sound.speaking == [ALICE]));
-    for app in &apps {
-        assert!(app.devices.strength(app.devices.tone) < 0.02, "someone hears themselves");
-    }
 
     // Muted, she still hears him.
     assert!(apps[0].worker.send(Command::CallMute { on: true }));
