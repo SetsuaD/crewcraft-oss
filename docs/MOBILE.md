@@ -105,8 +105,10 @@ The message box offers **Attach photo** and **Attach file**, as on an iPhone (T4
 order of things (`crewcraft::phone_files`). What differs is in `apps/crewcraft-android/src/files.rs`:
 
 - **Photos and videos** come from Android's photo picker (Android 13 and newer), otherwise from its document picker, as
-  files do. Both hand over only what the person picks, so the app asks for no permission. A photo is sent as the phone
-  keeps it: HEIC is not turned into JPEG, and the preview does not show it.
+  files do. Both hand over only what the person picks, so the app asks for no permission.
+- **HEIC** (T438). A picture that the phone keeps as HEIC and that comes from **Attach photo** is made a JPEG by Android's
+  own decoder, turned the way it was taken, because not every computer opens HEIC and the preview does not show it. A
+  picture Android cannot read is sent as it is, and so is everything from **Attach file**.
 - **The answer.** Android tells only the activity's own class what was picked. `MainActivity` puts it in fields, and the
   app looks at them while a picker is open. Each request has a number, so an old answer is never taken for a new one.
 - **Saving** puts a received file in the phone's Downloads folder (`MediaStore`, no permission needed from Android 10

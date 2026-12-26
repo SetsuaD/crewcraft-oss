@@ -4,12 +4,14 @@
 //! newer) or the document picker, files from the document picker; both run outside the app and hand over only what the
 //! person picks, so the app asks for no permission. What they answer waits in the activity's fields
 //! (`xtask/src/dex.rs`), which this module looks at while a picker is open. A received file goes to the phone's
-//! Downloads folder through `MediaStore`, which needs no permission from Android 10 on.
+//! Downloads folder through `MediaStore`, which needs no permission from Android 10 on. A HEIC picture from the photo
+//! picker is made a JPEG (task T438), as the iPhone's picker does: not every computer opens HEIC.
 //!
 //! Copying runs on a thread of its own: a picked file may come from the network. Called by: `shell`. Calls: Android
-//! through `jni` (`jvm` for the activity), the crate root ([`crate::free_path`]).
+//! through `jni` (`jvm` for the activity), the crate root ([`crate::free_path`], [`crate::is_heic`]).
 
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -26,10 +28,13 @@ use crate::jvm::{activity, java_vm};
 const PHOTO_PICKER_SDK: i32 = 33;
 /// `Activity.RESULT_OK`.
 const RESULT_OK: i32 = -1;
+/// How good a JPEG made of a HEIC picture is, of 100.
+const JPEG_QUALITY: i32 = 92;
 
 /// A picker that is open.
 struct Picking {
     request: i32,
+    photos: bool,
     most: usize,
     into: PathBuf,
 }
@@ -88,7 +93,7 @@ impl PhoneFiles for SystemFiles {
         let request = self.requests.fetch_add(1, Ordering::Relaxed) + 1;
         with_activity(&self.app, "show a picker", |env, activity| show_picker(env, activity, photos, most, request).map(Some))
             .ok_or_else(unavailable)?;
-        *self.picking.lock().unwrap_or_else(PoisonError::into_inner) = Some(Picking { request, most, into: into.to_owned() });
+        *self.picking.lock().unwrap_or_else(PoisonError::into_inner) = Some(Picking { request, photos, most, into: into.to_owned() });
         Ok(())
     }
 
@@ -110,9 +115,14 @@ impl PhoneFiles for SystemFiles {
             let over = picked.len().saturating_sub(asked.most);
             picked.truncate(asked.most);
             let (app, news, into, count) = (self.app.clone(), Arc::clone(&self.news), asked.into.clone(), picked.len());
+            let photos = asked.photos;
             *picking = None;
             let copying = std::thread::Builder::new().name("copy-files".to_owned()).spawn(move || {
-                let files: Vec<PathBuf> = picked.iter().filter_map(|address| copy(&app, address, &into)).collect();
+                let files: Vec<PathBuf> = picked
+                    .iter()
+                    .filter_map(|address| copy(&app, address, &into))
+                    .map(|file| if photos { without_heic(&app, file, &into) } else { file })
+                    .collect();
                 let missed = count - files.len();
                 Self::say(&news, FileNews::Picked { files, missed, over });
             });
@@ -269,6 +279,40 @@ fn copy(app: &AndroidApp, address: &str, into: &Path) -> Option<PathBuf> {
         return None;
     }
     Some(copy)
+}
+
+/// `file`, or the JPEG made of it in `into` if it is a HEIC picture; then `file` is gone. A picture Android cannot read stays
+/// as it is.
+fn without_heic(app: &AndroidApp, file: PathBuf, into: &Path) -> PathBuf {
+    let mut start = Vec::new();
+    let read = File::open(&file).and_then(|opened| opened.take(12).read_to_end(&mut start));
+    if read.is_err() || !crate::is_heic(&start) {
+        return file;
+    }
+    let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+    let jpeg = crate::free_path(into, &format!("{stem}.jpg"));
+    let made = with_activity(app, "make a JPEG of a picture", |env, _| {
+        let path = env.new_string(file.to_string_lossy())?;
+        let from = env.new_object(jni_str!("java/io/File"), jni_sig!("(Ljava/lang/String;)V"), &[(&path).into()])?;
+        let decoder = env.find_class(jni_str!("android/graphics/ImageDecoder"))?;
+        let signature = jni_sig!("(Ljava/io/File;)Landroid/graphics/ImageDecoder$Source;");
+        let source = env.call_static_method(&decoder, jni_str!("createSource"), signature, &[(&from).into()])?.l()?;
+        // The decoder turns the picture the way it was taken.
+        let signature = jni_sig!("(Landroid/graphics/ImageDecoder$Source;)Landroid/graphics/Bitmap;");
+        let picture = env.call_static_method(&decoder, jni_str!("decodeBitmap"), signature, &[(&source).into()])?.l()?;
+        let formats = env.find_class(jni_str!("android/graphics/Bitmap$CompressFormat"))?;
+        let format = env.get_static_field(&formats, jni_str!("JPEG"), jni_sig!("Landroid/graphics/Bitmap$CompressFormat;"))?.l()?;
+        let path = env.new_string(jpeg.to_string_lossy())?;
+        let to = env.new_object(jni_str!("java/io/FileOutputStream"), jni_sig!("(Ljava/lang/String;)V"), &[(&path).into()])?;
+        let signature = jni_sig!("(Landroid/graphics/Bitmap$CompressFormat;ILjava/io/OutputStream;)Z");
+        let whole = env.call_method(&picture, jni_str!("compress"), signature, &[(&format).into(), JPEG_QUALITY.into(), (&to).into()])?.z()?;
+        env.call_method(&to, jni_str!("close"), jni_sig!("()V"), &[])?;
+        env.call_method(&picture, jni_str!("recycle"), jni_sig!("()V"), &[])?;
+        Ok(whole.then_some(()))
+    });
+    let (kept, dropped) = if made.is_some() { (jpeg, file) } else { (file, jpeg) };
+    let _ = std::fs::remove_file(dropped);
+    kept
 }
 
 /// `ContentValues` that say whether a download is still being written, and its name when there is one to say.

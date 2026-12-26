@@ -148,6 +148,12 @@ impl Recheck {
     }
 }
 
+/// Whether a file that starts with these 12 bytes is a HEIC picture (task T438): not a film or a series of pictures, and not
+/// the JPEG some apps save under a HEIC name.
+pub fn is_heic(start: &[u8]) -> bool {
+    start.get(4..8) == Some(b"ftyp") && matches!(start.get(8..12), Some(b"heic" | b"heix" | b"heim" | b"heis" | b"mif1"))
+}
+
 /// The line the app writes to the log when it starts, as `crewcraft --version` prints it on the desktop.
 pub fn version_line() -> String {
     let (major, minor) = crewcraft_client_core::PROTOCOL_VERSION;
