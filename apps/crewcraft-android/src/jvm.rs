@@ -3,7 +3,7 @@
 //! Application, not the activity) and hands out the activity through `AndroidApp::activity_as_ptr`; turning those
 //! raw pointers into `jni` handles is the crate's unsafe code besides `android_main` itself.
 //!
-//! Owns: those two conversions, and reading the launch intent's data. Called by: `keystore`, `shell`. Calls: the
+//! Owns: those two conversions, reading the launch intent's data, and reading what Android covers of the window (T408). Called by: `keystore`, `shell`. Calls: the
 //! JVM through the `jni` crate.
 
 #[cfg(not(feature = "selftest"))]
@@ -38,6 +38,31 @@ fn activity<'local>(env: &Env<'local>, activity: *mut c_void) -> Option<JObject<
     // SAFETY: `activity` is the JNI global reference to the running `NativeActivity` that android-activity holds for
     // the life of the activity (`ANativeActivity::clazz`). A `JObject` made from it is not deleted when dropped.
     Some(unsafe { JObject::from_raw(env, activity.cast()) })
+}
+
+/// What Android covers of the activity's window: the insets of `getWindow().getDecorView().getRootWindowInsets()`.
+/// `None` before the window is attached. The `getSystemWindowInset` calls are the one set that every version since
+/// Android 10 has. They count the bars and, in a window that resizes for the keyboard (which `NativeActivity` asks
+/// for), the keyboard; from Android 11 also a camera cutout (before that Android keeps the window clear of one).
+#[cfg(not(feature = "selftest"))]
+pub fn covered(vm: &JavaVM, activity_ptr: *mut c_void) -> Option<crate::Covered> {
+    let read = vm.attach_current_thread(|env| -> jni::errors::Result<Option<crate::Covered>> {
+        let Some(activity) = activity(env, activity_ptr) else { return Ok(None) };
+        let window = env.call_method(&activity, jni_str!("getWindow"), jni_sig!("()Landroid/view/Window;"), &[])?.l()?;
+        let view = env.call_method(&window, jni_str!("getDecorView"), jni_sig!("()Landroid/view/View;"), &[])?.l()?;
+        let insets = env.call_method(&view, jni_str!("getRootWindowInsets"), jni_sig!("()Landroid/view/WindowInsets;"), &[])?.l()?;
+        if insets.is_null() {
+            return Ok(None);
+        }
+        Ok(Some(crate::Covered {
+            top: env.call_method(&insets, jni_str!("getSystemWindowInsetTop"), jni_sig!("()I"), &[])?.i()?,
+            left: env.call_method(&insets, jni_str!("getSystemWindowInsetLeft"), jni_sig!("()I"), &[])?.i()?,
+            right: env.call_method(&insets, jni_str!("getSystemWindowInsetRight"), jni_sig!("()I"), &[])?.i()?,
+            bottom: env.call_method(&insets, jni_str!("getSystemWindowInsetBottom"), jni_sig!("()I"), &[])?.i()?,
+        }))
+    });
+    // Asked before every frame, so a failure is not logged each time; the layout then uses the whole window.
+    read.unwrap_or(None)
 }
 
 /// The data of the intent that started the activity (`getIntent().getDataString()`): the link when the app was
