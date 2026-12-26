@@ -10,6 +10,7 @@
 //! that was showing goes away, focus is on nothing until Tab, as it is when the chat first appears.
 
 use crate::Window;
+use crate::given_back::before;
 
 /// The status line for the rooms that went, by their labels.
 fn gone_text(rooms: &[String]) -> String {
@@ -93,12 +94,7 @@ impl Window {
     /// A message was not sent because the person is no longer in `room`. What they typed is kept as that room's
     /// draft, where it is again if they are put back in the room.
     pub(crate) fn unsent(&mut self, room: &str, text: &str) {
-        // What they went on to type there after sending follows it.
-        let kept = match self.composer.draft(room) {
-            "" => text.to_owned(),
-            typed_since => format!("{text}\n{typed_since}"),
-        };
-        self.composer.set(room, &kept);
+        self.composer.set(room, &before(text, self.composer.draft(room)));
         self.notice = Some(format!("Your message to {} was not sent, because you are no longer in it.", self.label(room)));
     }
 }
