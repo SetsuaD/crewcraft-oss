@@ -1746,7 +1746,8 @@ impl Window {
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 for row in rows {
                     let settings = self.rooms.settings(&row.name);
-                    let text = self.lobby_room_label(&row.name, room_label(&row, settings));
+                    let unsent = self.rooms.selected() != Some(&row.name) && self.has_unsent(&row.name);
+                    let text = self.lobby_room_label(&row.name, room_label(&row, settings, unsent));
                     let text = if row.unread > 0 && !settings.muted { RichText::new(text).strong() } else { RichText::new(text) };
                     let response = room_button(ui, 28.0, &row, text);
                     if self.focus_room.as_deref() == Some(row.name.as_str()) {
@@ -1777,7 +1778,8 @@ impl Window {
                     ui.add_space(10.0);
                     ui.strong("Hidden");
                     for row in hidden {
-                        let text = room_label(&row, self.rooms.settings(&row.name));
+                        let unsent = self.rooms.selected() != Some(&row.name) && self.has_unsent(&row.name);
+                        let text = room_label(&row, self.rooms.settings(&row.name), unsent);
                         if room_button(ui, 28.0, &row, text).clicked() {
                             open = Some(row.name);
                         }
@@ -2172,7 +2174,7 @@ impl Window {
                         let mut open = None;
                         let (archive, rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| self.archived.contains(&row.name));
                         for row in rows {
-                            let text = self.lobby_room_label(&row.name, room_label(&row, self.rooms.settings(&row.name)));
+                            let text = self.lobby_room_label(&row.name, room_label(&row, self.rooms.settings(&row.name), self.has_unsent(&row.name)));
                             let response = room_button(ui, TOUCH_TARGET, &row, text);
                             if self.focus_room.as_deref() == Some(row.name.as_str()) {
                                 response.request_focus();
@@ -3160,6 +3162,16 @@ impl Window {
         lines
     }
 
+    /// Whether something the person wrote or attached for `room` has not been sent (T434).
+    fn has_unsent(&self, room: &str) -> bool {
+        !self.composer.draft(room).trim().is_empty() || !self.pending_files(room).is_empty()
+    }
+
+    /// Editing a message is over: the text box shows what was being written before it (T434).
+    fn back_to_draft(&mut self, room: &str) {
+        self.draft = self.composer.draft(room).to_owned();
+    }
+
     fn composer_ui(&mut self, ui: &mut Ui, room: &str, phone: bool) {
         // An archive room takes no messages (T350d2); it can be continued as an active conversation (T352).
         if self.archived.contains(room) {
@@ -3188,7 +3200,7 @@ impl Window {
                 ui.label("Editing your message");
                 if ui.button("Cancel editing").clicked() {
                     self.editing = None;
-                    self.draft.clear();
+                    self.back_to_draft(room);
                 }
             });
         }
@@ -3241,7 +3253,10 @@ impl Window {
                 }
             }
             self.focus_composer(&composer);
-            self.composer.set(room, &self.draft);
+            // The text of an edited message is not the room's draft, which waits until the edit is over (T434).
+            if editing.is_none() {
+                self.composer.set(room, &self.draft);
+            }
             let send = if editing.is_some() { "Save" } else { "Send" };
             if ui.add_enabled(ready, egui::Button::new(send)).clicked() || (enter && ready) {
                 // A post with files may have no text (T330e).
@@ -3264,13 +3279,19 @@ impl Window {
                     return;
                 }
                 let submitted = match (editing, self.quoting(room)) {
-                    (Some(cursor), _) => self.composer.submit_edit(room, cursor),
+                    (Some(cursor), _) => {
+                        let waiting = self.composer.draft(room).to_owned();
+                        self.composer.set(room, &self.draft);
+                        let submitted = self.composer.submit_edit(room, cursor);
+                        self.composer.set(room, &waiting);
+                        submitted
+                    }
                     (None, Some(quoted)) => self.composer.submit_quote(room, quoted),
                     (None, None) => self.composer.submit(room),
                 };
                 match submitted {
                     Ok(command) => {
-                        self.draft.clear();
+                        self.back_to_draft(room);
                         self.notice = None;
                         self.editing = None;
                         self.quotes.writing.remove(room);
@@ -3365,7 +3386,7 @@ impl Window {
             self.confirm_delete = false;
             self.room_options = false;
             self.editing = None;
-            self.draft = self.composer.draft(room).to_owned();
+            self.back_to_draft(room);
             self.actions.push(Action::Room(if deliberate { Command::Read { room: room.to_owned() } } else { command }));
         } else if deliberate && self.rooms.selected() == Some(room) {
             self.actions.push(Action::Room(Command::Read { room: room.to_owned() }));
@@ -3410,10 +3431,10 @@ pub fn side(row: &FeedRow, me: &str) -> Side {
 }
 
 /// A room row's text: its label, its unread count, and which of the person's own settings are on (T346), so pinned,
-/// muted and hidden read as words and never rest on colour alone. A room with none set reads as before.
-pub fn room_label(row: &crewcraft_ui_model::RoomRow, settings: crewcraft_client_core::room_view::RoomSettings) -> String {
+/// muted and hidden read as words and never rest on colour alone, and "draft" when something `unsent` waits there (T434).
+pub fn room_label(row: &crewcraft_ui_model::RoomRow, settings: crewcraft_client_core::room_view::RoomSettings, unsent: bool) -> String {
     let mut text = if row.unread > 0 { format!("{}  ({})", row.label, row.unread) } else { row.label.clone() };
-    let marks: Vec<&str> = [(settings.pinned, "pinned"), (settings.muted, "muted"), (settings.hidden, "hidden")]
+    let marks: Vec<&str> = [(settings.pinned, "pinned"), (settings.muted, "muted"), (settings.hidden, "hidden"), (unsent, "draft")]
         .into_iter()
         .filter_map(|(on, mark)| on.then_some(mark))
         .collect();
