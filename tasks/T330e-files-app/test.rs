@@ -320,6 +320,26 @@ fn a_file_goes_from_one_person_to_another() {
     let again = Command::Save { file: chip.file, size: chip.size, name: chip.name.clone(), to: Some(saved.clone()) };
     assert!(bob.act(Action::Room(again)).is_empty());
     poll_until(&mut bob, "the refused save", |update| matches!(update, Update::Failed(text) if text.contains("could not read or write")));
+
+    // A photo arrives without the place the camera wrote into it (T432).
+    let (start, notes, picture) = (b"\xff\xd8", b"\xff\xe1\0\x11Exif\0\0a place..", b"\xff\xda\0\x02the picture\xff\xd9");
+    let photo = scratch.0.join("photo.jpg");
+    fs::write(&photo, [start.as_slice(), notes, picture].concat()).unwrap();
+    assert!(alice.act(Action::Room(Command::Attach { room: room.clone(), path: photo })).is_empty());
+    let updates = poll_until(&mut alice, "the photo's upload", |update| matches!(update, Update::Uploaded { .. }));
+    let Some(Update::Uploaded { file: chip, .. }) = updates.last().cloned() else { panic!("no photo") };
+    let post = Command::PostFiles { room: room.clone(), text: String::new(), files: vec![chip.file] };
+    assert!(alice.act(Action::Room(post)).is_empty());
+    poll_until(
+        &mut bob,
+        "the photo",
+        |update| matches!(update, Update::Attachments { files, .. } if files.iter().any(|(_, chips)| chips.contains(&chip))),
+    );
+    let saved = scratch.0.join("saved.jpg");
+    let save = Command::Save { file: chip.file, size: chip.size, name: chip.name.clone(), to: Some(saved.clone()) };
+    assert!(bob.act(Action::Room(save)).is_empty());
+    poll_until(&mut bob, "the photo's save", |update| matches!(update, Update::Failed(text) if text.starts_with("Saved to")));
+    assert_eq!(fs::read(&saved).unwrap(), [start.as_slice(), picture].concat());
     drop(alice);
     drop(bob);
     drop(running);
