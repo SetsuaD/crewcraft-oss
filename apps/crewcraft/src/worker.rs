@@ -500,6 +500,9 @@ pub enum Problem {
     InvalidRoom,
     /// The worker already follows as many rooms as it can (`Worker::room_limit`).
     TooManyRooms,
+    /// This many of the person's rooms are not followed, because the server cannot say which rooms changed
+    /// (`Worker::room_limit`, task T354).
+    RoomsLeftOut(usize),
     /// The request could not be encoded, for example a message too long for the protocol.
     InvalidRequest,
     /// The server could not be reached (the address did not resolve or the connection failed).
@@ -563,7 +566,12 @@ pub enum Problem {
 /// A short sentence for the window, with no detail about which credential failed.
 impl std::fmt::Display for Problem {
     fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Self::RoomsLeftOut(rooms) = self {
+            let (rooms, are) = if *rooms == 1 { ("1 room".to_owned(), "is") } else { (format!("{rooms} rooms"), "are") };
+            return write!(output, "{rooms} you are in {are} not shown. An update of the server shows every room.");
+        }
         output.write_str(match self {
+            Self::RoomsLeftOut(_) => "",
             Self::NotSignedIn => "Sign in first.",
             Self::InvalidRoom => "That room name is not valid.",
             Self::TooManyRooms => "Too many rooms are open.",
@@ -610,6 +618,7 @@ impl Problem {
             Self::NotSignedIn
                 | Self::InvalidRoom
                 | Self::TooManyRooms
+                | Self::RoomsLeftOut(_)
                 | Self::InvalidRequest
                 | Self::Refused(_)
                 | Self::ExternalNotOffered
@@ -898,6 +907,7 @@ impl Worker {
             gone: false,
             session: None,
             me: String::new(),
+            left_out_told: 0,
             open: None,
             followed: BTreeSet::new(),
             synced: BTreeSet::new(),
@@ -1023,6 +1033,8 @@ struct Run {
     gone: bool,
     session: Option<SignedInSession>,
     me: String,
+    /// How many rooms the person was told are left out (task T354): a reconnection does not say it again.
+    left_out_told: usize,
     open: Option<String>,
     followed: BTreeSet<String>,
     /// The followed rooms that have synced: the server refusing one of these means the person is no longer in it
@@ -1411,6 +1423,7 @@ impl Run {
             self.left.clear();
             self.synced.clear();
             self.followed.clear();
+            self.left_out_told = 0;
             self.members_open = None;
         }
         self.me = email.to_owned();
@@ -1436,6 +1449,11 @@ impl Run {
         self.publish_directs();
         self.publish_details();
         self.emit(Event::SignedIn { email: self.me.clone(), rooms });
+        let left_out = self.listed.len().saturating_sub(self.followed.len());
+        if left_out > self.left_out_told {
+            self.emit(Event::Failed(Problem::RoomsLeftOut(left_out)));
+        }
+        self.left_out_told = left_out;
         for room in gone {
             self.drop_room(&room);
         }
