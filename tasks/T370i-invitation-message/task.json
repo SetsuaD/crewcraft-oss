@@ -7,6 +7,7 @@
     "crates/client-core/Cargo.toml",
     "crates/client-core/src/invitation.rs",
     "crates/client-core/src/invitation/message.rs",
+    "docs/CRAFT-LIBS.md",
     "docs/plans/EXTERNAL-MEETINGS.md"
   ],
   "test_path": "crates/client-core/tests/t370i_invitation_message.rs",

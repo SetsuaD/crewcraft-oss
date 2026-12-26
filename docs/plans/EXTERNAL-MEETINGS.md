@@ -199,8 +199,8 @@ would give media in one meeting and nothing else.
 4. Guests' replies (Accept, Decline) go to the organizer's mailbox as ordinary calendar replies. Reading them back into
    CrewCraft is M9.
 
-The iCalendar writer is a small, reusable codec. It starts in `crewcraft-client-core` because only this app needs it;
-when a second Craft app needs one, it moves to `storytold/craft-libs` in a move-only pull request (AGENTS.md rule 9).
+The iCalendar writer is a small, reusable codec. It starts in `crewcraft-client-core`; `storytold/craft-libs` has had one
+of its own since this plan was written, and taking that one is a pull request of its own (docs/CRAFT-LIBS.md).
 
 ## 5. The meeting helper for Windows and macOS
 
