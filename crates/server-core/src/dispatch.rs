@@ -63,6 +63,8 @@ pub const E_ROOM_FULL: u16 = 25;
 /// A service's post has a key that is not `crewcraft_proto::service_post::valid_key` (task T620f; 23 to 25 are in
 /// use by open pull requests).
 pub const E_BAD_KEY: u16 = 26;
+/// The person sent as many urgent messages in the last hour as they can (task T441).
+pub const E_TOO_MANY_URGENT: u16 = 27;
 /// Anything else (`AlreadyMember`, `LastOwner`, `BadName`).
 pub const E_OTHER: u16 = 99;
 
@@ -264,6 +266,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::ServiceReply { .. }
         | Request::Quote { .. }
         | Request::Forward { .. }
+        | Request::Marked { .. }
         | Request::Reply { .. } => {
             return Ok(refusal(E_NO_STORAGE));
         }

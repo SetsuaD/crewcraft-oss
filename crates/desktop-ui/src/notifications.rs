@@ -16,12 +16,15 @@
 //! replaces it. It goes when the person looks at the room, writes in it or reads it on another device, mutes or
 //! hides it, or signs out.
 //!
+//! An urgent message (T441) is told again every `URGENT_EVERY` until one of those things happens, at most `URGENT_TIMES`
+//! times. The app says which message that is (`Update::Urgent`); the window keeps the time.
+//!
 //! A notification carries what the window already shows the person: the room as the room list reads it, who wrote,
 //! and the start of the message as plain text.
 
 use std::collections::{BTreeSet, HashMap};
 
-use crewcraft_client_core::room_view::RoomSettings;
+use crewcraft_client_core::room_view::{Importance, RoomSettings};
 use crewcraft_client_core::timeline::Line;
 use egui::Ui;
 
@@ -30,6 +33,10 @@ use crate::{PhonePane, Screen, Window};
 
 /// The most characters of a message a notification carries.
 const MAX_BODY_CHARS: usize = 120;
+
+/// How long until an urgent message is told again, in seconds, and how often it is told again (T441).
+const URGENT_EVERY: f64 = 120.0;
+const URGENT_TIMES: u8 = 10;
 
 /// What the system should show, or stop showing. `Debug` never shows a room's label or a message's words.
 #[derive(Clone, PartialEq, Eq)]
@@ -53,7 +60,16 @@ impl std::fmt::Debug for Notification {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Attention {
     Message,
+    Urgent,
     Call,
+}
+
+/// An urgent message the person has not read (T441).
+struct Ringing {
+    line: Line,
+    /// When it is told again, by egui's clock. None until the first frame after it was told.
+    next: Option<f64>,
+    left: u8,
 }
 
 /// What the window was told of each room, and what it asked the system to show.
@@ -64,6 +80,9 @@ pub(crate) struct Watch {
     newest: HashMap<String, u64>,
     /// The rooms a notification is up for.
     up: BTreeSet<String>,
+    /// By room, the urgent message that is told again (T441), and the last one that no longer is.
+    ringing: HashMap<String, Ringing>,
+    heard: HashMap<String, u64>,
     /// What the app has not taken yet.
     queued: Vec<Notification>,
     /// Whether the window had the keyboard when it was last drawn.
@@ -80,8 +99,21 @@ impl Watch {
         self.wanted = self.wanted.max(Some(attention));
     }
 
+    /// Whether `room` has an urgent message that is told again (T441).
+    pub(crate) fn rings(&self, room: &str) -> bool {
+        self.ringing.contains_key(room)
+    }
+
+    /// The urgent message of `room` is not told again (T441).
+    fn stop_ringing(&mut self, room: &str) {
+        if let Some(ringing) = self.ringing.remove(room) {
+            self.heard.insert(room.to_owned(), ringing.line.cursor);
+        }
+    }
+
     /// The notification for `room` goes, if one is up.
     fn take_down(&mut self, room: &str) {
+        self.stop_ringing(room);
         if self.up.remove(room) {
             self.queued.push(Notification::Clear { room: room.to_owned() });
         }
@@ -92,6 +124,8 @@ impl Watch {
         let clear = std::mem::take(&mut self.up).into_iter().map(|room| Notification::Clear { room });
         self.queued.extend(clear);
         self.newest.clear();
+        self.ringing.clear();
+        self.heard.clear();
     }
 }
 
@@ -131,6 +165,15 @@ impl Window {
         if self.rooms.settings(room).muted || self.in_front(room) {
             return;
         }
+        // The room's urgent message was told already, and says so (T441).
+        if self.watch.ringing.get(room).is_none_or(|ringing| ringing.line.cursor != line.cursor) {
+            self.show(room, line);
+            self.watch.want(Attention::Message);
+        }
+    }
+
+    /// Ask for the notification of `line`, a message in `room`.
+    fn show(&mut self, room: &str, line: &Line) {
         let title = self.label(room);
         let text = brief(&html_to_text(&line.html));
         // A direct message is titled with the person who wrote, so the words stand alone.
@@ -140,9 +183,59 @@ impl Window {
             (false, true) => text,
             (false, false) => format!("{}: {text}", line.author),
         };
+        let body = match self.marks.messages.get(room).and_then(|marks| marks.get(&line.cursor)) {
+            Some(Importance::Urgent) => format!("Urgent. {body}"),
+            Some(Importance::Important) => format!("Important. {body}"),
+            None => body,
+        };
         self.watch.up.insert(room.to_owned());
         self.watch.queued.push(Notification::Show { room: room.to_owned(), title, body });
-        self.watch.want(Attention::Message);
+    }
+
+    /// `line` is the urgent message of `room` that the person has not read, or there is none (T441).
+    pub(crate) fn watch_urgent(&mut self, room: &str, line: Option<Line>) {
+        let Some(line) = line else { return self.watch.stop_ringing(room) };
+        let known = self.watch.ringing.get(room).map(|ringing| ringing.line.cursor).max(self.watch.heard.get(room).copied());
+        if known.is_some_and(|known| known >= line.cursor) || !self.rooms.rows().iter().any(|row| row.name == room) {
+            return;
+        }
+        if self.rooms.settings(room).muted || self.in_front(room) {
+            self.watch.heard.insert(room.to_owned(), line.cursor);
+            return;
+        }
+        self.tell_urgent(room, &line);
+        self.watch.ringing.insert(room.to_owned(), Ringing { line, next: None, left: URGENT_TIMES });
+    }
+
+    fn tell_urgent(&mut self, room: &str, line: &Line) {
+        // Taken away first, so the system tells it anew.
+        if self.watch.up.remove(room) {
+            self.watch.queued.push(Notification::Clear { room: room.to_owned() });
+        }
+        self.show(room, line);
+        self.watch.want(Attention::Urgent);
+        self.announce(format!("Urgent message from {} in {}", line.author, self.label(room)));
+    }
+
+    /// Tell the urgent messages again whose time has come (T441).
+    fn ring_again(&mut self, ui: &Ui) {
+        let now = ui.input(|input| input.time);
+        let mut due = Vec::new();
+        for (room, ringing) in &mut self.watch.ringing {
+            let next = *ringing.next.get_or_insert(now + URGENT_EVERY);
+            if now >= next {
+                ringing.left -= 1;
+                ringing.next = Some(now + URGENT_EVERY);
+                due.push((room.clone(), ringing.line.clone(), ringing.left == 0));
+            }
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((next - now).max(1.0)));
+        }
+        for (room, line, last) in due {
+            self.tell_urgent(&room, &line);
+            if last {
+                self.watch.stop_ringing(&room);
+            }
+        }
     }
 
     /// A call someone else started is ringing: that asks for attention whatever the room's settings are.
@@ -172,6 +265,7 @@ impl Window {
         if let Some(room) = self.rooms.selected().filter(|room| self.in_front(room)).map(str::to_owned) {
             self.watch.take_down(&room);
         }
+        self.ring_again(ui);
         // The taskbar or dock (T349). News that came while the window has the keyboard asks for nothing.
         let wanted = self.watch.wanted.take();
         if !cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux")) {
@@ -184,7 +278,7 @@ impl Window {
                 self.watch.asking = true;
                 match attention {
                     Attention::Message => egui::UserAttentionType::Informational,
-                    Attention::Call => egui::UserAttentionType::Critical,
+                    Attention::Urgent | Attention::Call => egui::UserAttentionType::Critical,
                 }
             })
         };

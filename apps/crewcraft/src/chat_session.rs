@@ -7,7 +7,7 @@ use crewcraft_client_core::client::{Client, ClientEvent};
 use crewcraft_client_core::guest::{GuestRequest, GuestRequestError};
 use crewcraft_client_core::notify::Settings;
 use crewcraft_client_core::requests::Reply as RequestReply;
-use crewcraft_client_core::room_view::{CurrentWindow, GuestLobbyState, RoomView, Unloaded};
+use crewcraft_client_core::room_view::{CurrentWindow, GuestLobbyState, Importance, RoomView, Unloaded};
 use crewcraft_client_core::session::{ClientSession, Phase, SessionError};
 use crewcraft_proto::activity::{ActivityFilter, ActivityKind, ActivitySnapshot};
 use crewcraft_proto::frame::{self, ReceivedFrame};
@@ -83,6 +83,8 @@ pub struct ChatSession<S, D> {
     meeting_changes: u64,
     /// The direct messages among the rooms last listed: by room, the other person, or nobody (task T318).
     direct_people: std::collections::BTreeMap<String, String>,
+    /// The mark on what is posted next (task T441).
+    marking: Option<Importance>,
     /// The name and the topic of each room last listed (task T319c).
     room_details: std::collections::BTreeMap<String, (String, String)>,
 }
@@ -145,6 +147,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             meeting_lines: std::collections::BTreeMap::new(),
             meeting_changes: 0,
             direct_people: std::collections::BTreeMap::new(),
+            marking: None,
             room_details: std::collections::BTreeMap::new(),
         };
         chat.token = chat.authenticate(opening, deadline)?;
@@ -366,6 +369,17 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     /// Whether the server agreed to quote replies (`request::FEATURE_QUOTES`, task T342b).
     pub fn quotes(&self) -> bool {
         self.features() & crewcraft_proto::request::FEATURE_QUOTES != 0
+    }
+
+    /// Whether the server agreed to important and urgent messages (`request::FEATURE_IMPORTANCE`, task T441).
+    pub fn marks(&self) -> bool {
+        self.features() & crewcraft_proto::request::FEATURE_IMPORTANCE != 0
+    }
+
+    /// The mark every message gets that is posted from here on, until this is called again (task T441). Without the feature
+    /// such a post is `Unsupported`.
+    pub fn mark_next(&mut self, importance: Option<Importance>) {
+        self.marking = importance;
     }
 
     /// Whether the server agreed to forwarding (`request::FEATURE_FORWARD`, task T440).
@@ -1317,6 +1331,15 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         if self.closed {
             return Err(ChatError::Closed);
         }
+        let request = match (self.marking, request) {
+            (Some(importance), post @ (Request::Post { .. } | Request::PostFiles { .. } | Request::Quote { .. } | Request::Reply { .. })) => {
+                if !self.marks() {
+                    return Err(ChatError::Unsupported);
+                }
+                Request::Marked { importance, post: Box::new(post) }
+            }
+            (_, request) => request,
+        };
         let frame = self.session.client_mut().send(request, now_ms).map_err(ChatError::Request)?;
         self.write_frame(&frame, deadline)?;
 

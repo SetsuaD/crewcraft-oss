@@ -48,6 +48,8 @@ pub enum Command {
     /// Post `text` (may be empty with files) and `files` in `room`, quoting the message at `quoted` there (task T342b).
     /// `text` is trimmed and within `MAX_DRAFT_CHARS`.
     Quote { room: String, quoted: u64, text: String, files: Vec<[u8; 16]> },
+    /// Do what `post` says (a `Post`, `PostFiles` or `Quote`), with the message marked important or urgent (task T441).
+    Marked { importance: crewcraft_client_core::room_view::Importance, post: Box<Command> },
     /// Forward the message at `cursor` in the room `from` to the room `to`, with its files (task T440).
     Forward { from: String, cursor: u64, to: String },
     /// List the files in the person's rooms (task T331b).

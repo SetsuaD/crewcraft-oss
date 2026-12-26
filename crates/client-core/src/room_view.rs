@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crewcraft_proto::current::{CurrentPage, CurrentRecord, MAX_CURRENT_BYTES, MAX_CURRENT_MESSAGES, MAX_CURRENT_PAGE_RECORDS, MAX_CURRENT_RECORDS};
 pub use crewcraft_proto::forward::Origin;
+pub use crewcraft_proto::importance::Importance;
 use crewcraft_proto::message::CodecError;
 use crewcraft_proto::quote::Quote;
 
@@ -247,6 +248,8 @@ pub struct CurrentWindow {
     quotes: BTreeMap<u64, QuoteLine>,
     /// Where each forwarded message comes from, by its cursor (task T440).
     origins: BTreeMap<u64, Origin>,
+    /// The important and urgent messages, by cursor (task T441).
+    marks: BTreeMap<u64, Importance>,
     reactions: BTreeMap<u64, BTreeMap<u8, BTreeSet<String>>>,
     sent: BTreeMap<u64, u64>,
 }
@@ -267,6 +270,7 @@ impl CurrentWindow {
             parents: BTreeMap::new(),
             quotes: BTreeMap::new(),
             origins: BTreeMap::new(),
+            marks: BTreeMap::new(),
             reactions: BTreeMap::new(),
             sent: BTreeMap::new(),
         }
@@ -331,6 +335,12 @@ impl CurrentWindow {
                     }
                     self.quotes.insert(cursor, quote.into());
                 }
+                CurrentRecord::Importance { cursor, importance } => {
+                    if self.lines.last().is_none_or(|line| line.cursor != cursor) {
+                        return Err(CodecError::FieldLength);
+                    }
+                    self.marks.insert(cursor, importance);
+                }
                 CurrentRecord::Origin { cursor, origin } => {
                     if self.lines.last().is_none_or(|line| line.cursor != cursor) {
                         return Err(CodecError::FieldLength);
@@ -380,6 +390,8 @@ pub struct RoomView {
     quotes: BTreeMap<u64, QuoteLine>,
     /// Where each forwarded message comes from, by its cursor (task T440).
     origins: BTreeMap<u64, Origin>,
+    /// The important and urgent messages, by cursor (task T441).
+    marks: BTreeMap<u64, Importance>,
     /// Who reacted to each message, by its cursor, then by reaction code (task T341a).
     reactions: BTreeMap<u64, BTreeMap<u8, BTreeSet<String>>>,
     /// An archive room: read-only, imported (task T350d1).
@@ -434,6 +446,7 @@ impl RoomView {
             parents: BTreeMap::new(),
             quotes: BTreeMap::new(),
             origins: BTreeMap::new(),
+            marks: BTreeMap::new(),
             reactions: BTreeMap::new(),
             archived: false,
             sent: BTreeMap::new(),
@@ -525,6 +538,16 @@ impl RoomView {
     /// Keep what the message at `cursor` quotes (task T342a).
     pub fn quote(&mut self, cursor: u64, quote: Quote) {
         self.quotes.insert(cursor, quote.into());
+    }
+
+    /// Keep that the message at `cursor` is important or urgent (task T441).
+    pub fn mark(&mut self, cursor: u64, importance: Importance) {
+        self.marks.insert(cursor, importance);
+    }
+
+    /// The important and urgent messages, by cursor (task T441).
+    pub fn marks(&self) -> &BTreeMap<u64, Importance> {
+        &self.marks
     }
 
     /// Keep where the forwarded message at `cursor` comes from (task T440).
@@ -790,6 +813,7 @@ impl RoomView {
             if let Some(target) = deleted {
                 self.quotes.remove(&target);
                 self.origins.remove(&target);
+                self.marks.remove(&target);
             }
             if let Some((target, now)) = quoted {
                 for line in self.quotes.values_mut().filter(|line| line.of == target) {
@@ -857,6 +881,7 @@ impl RoomView {
         self.parents = window.parents;
         self.quotes = window.quotes;
         self.origins = window.origins;
+        self.marks = window.marks;
         self.reactions = window.reactions;
         self.sent = window.sent;
         self.archived = archived;
@@ -914,6 +939,7 @@ impl RoomView {
         self.parents.extend(window.parents);
         self.quotes.extend(window.quotes);
         self.origins.extend(window.origins);
+        self.marks.extend(window.marks);
         self.reactions.extend(window.reactions);
         self.sent.extend(window.sent);
         Ok(added)

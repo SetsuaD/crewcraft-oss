@@ -20,6 +20,7 @@ mod direct;
 mod forward;
 mod given_back;
 mod guest_lobby;
+mod importance;
 mod members;
 mod new_room;
 mod notifications;
@@ -234,6 +235,24 @@ pub enum Update {
     AppVersion(Option<NewerApp>),
     /// This device's access runs out soon, or did (T242d); `None` when there is nothing to say of it. Sent when it changes.
     Access(Option<AccessEnds>),
+    /// Whether a message can be marked important or urgent (task T441).
+    MarksOffered(bool),
+    /// The important and urgent messages in `room`, by cursor (task T441).
+    Marks {
+        room: String,
+        marks: Vec<(u64, crewcraft_client_core::room_view::Importance)>,
+    },
+    /// The newest urgent message in `room` that the person has not read, or that there is none any more (task T441). For the
+    /// room that is open here it may have been read.
+    Urgent {
+        room: String,
+        line: Option<crewcraft_client_core::timeline::Line>,
+    },
+    /// The message to `room` that was just given back was marked (task T441).
+    MarkBack {
+        room: String,
+        importance: crewcraft_client_core::room_view::Importance,
+    },
     /// Whether the server forwards messages (task T440).
     ForwardOffered(bool),
     /// Where each forwarded message in `room` comes from, by its cursor (task T440).
@@ -512,6 +531,12 @@ impl fmt::Debug for Update {
             Self::AppVersion(newer) => f.debug_tuple("AppVersion").field(newer).finish(),
             Self::Access(ends) => f.debug_tuple("Access").field(ends).finish(),
             Self::QuotesOffered(offered) => f.debug_tuple("QuotesOffered").field(offered).finish(),
+            Self::MarksOffered(offered) => f.debug_tuple("MarksOffered").field(offered).finish(),
+            Self::Marks { room, marks } => f.debug_struct("Marks").field("room", room).field("marks", &marks.len()).finish(),
+            Self::Urgent { room, line } => {
+                f.debug_struct("Urgent").field("room", room).field("cursor", &line.as_ref().map(|line| line.cursor)).finish()
+            }
+            Self::MarkBack { room, importance } => f.debug_struct("MarkBack").field("room", room).field("importance", importance).finish(),
             Self::ForwardOffered(offered) => f.debug_tuple("ForwardOffered").field(offered).finish(),
             Self::Origins { room, origins } => f.debug_struct("Origins").field("room", room).field("origins", &origins.len()).finish(),
             Self::Forwarded { from, cursor, to } => f.debug_struct("Forwarded").field("from", from).field("cursor", cursor).field("to", to).finish(),
@@ -720,6 +745,8 @@ pub struct Window {
     threads: HashMap<String, std::collections::BTreeMap<u64, u64>>,
     /// Quote replies (T342b).
     quotes: quote::Quotes,
+    /// Important and urgent messages (T441).
+    marks: importance::Marks,
     /// The Forward form, and where each room's forwarded messages come from, by cursor (T440).
     forward: forward::ForwardForm,
     origins: HashMap<String, std::collections::BTreeMap<u64, crewcraft_client_core::room_view::Origin>>,
@@ -837,8 +864,9 @@ enum Return {
     KeepMessage(u64),
     /// The control that loads more of this range, from its oldest end or its newest (T353).
     Load(Unloaded, bool),
-    /// The composer (T342b).
+    /// The composer (T342b), and the Importance button by it (T441).
     Composer,
+    Importance,
     /// The Options button over a conversation on a phone (T427).
     Options,
 }
@@ -951,6 +979,8 @@ struct Bubbles<'a> {
     /// What the room's quote replies quote (T342b), and whether a message can be quoted.
     quotes: &'a std::collections::BTreeMap<u64, quote::Block>,
     can_quote: bool,
+    /// The room's important and urgent messages (T441).
+    marks: &'a std::collections::BTreeMap<u64, crewcraft_client_core::room_view::Importance>,
     /// Where the room's forwarded messages come from (T440), and whether a message can be forwarded.
     origins: &'a std::collections::BTreeMap<u64, crewcraft_client_core::room_view::Origin>,
     can_forward: bool,
@@ -1177,6 +1207,7 @@ impl Window {
                 self.threads.remove(&room);
                 self.quotes.forget(&room);
                 self.origins.remove(&room);
+                self.marks.forget(&room);
                 self.reactions.remove(&room);
                 self.archived.remove(&room);
                 self.sent_times.remove(&room);
@@ -1195,7 +1226,8 @@ impl Window {
                 let away = self.rooms.selected() != Some(room.as_str()) && !self.archived.contains(&room);
                 let away = !self.new_room.just_added(&room) && away;
                 if self.rooms.set_unread(&room, unread) && away && before.is_some_and(|before| unread > before) {
-                    self.announce(format!("New messages in {}: {unread} unread", self.label(&room)));
+                    let what = if self.watch.rings(&room) { "Urgent message" } else { "New messages" };
+                    self.announce(format!("{what} in {}: {unread} unread", self.label(&room)));
                 }
                 self.watch_read(&room, u64::from(unread));
             }
@@ -1247,6 +1279,12 @@ impl Window {
             Update::Access(ends) => self.access = ends,
             Update::QuotesOffered(offered) => self.quotes.offered = offered,
             Update::Quotes { room, quotes } => self.quotes.set(room, quotes),
+            Update::MarksOffered(offered) => self.marks.offered = offered,
+            Update::Marks { room, marks } => {
+                self.marks.messages.insert(room, marks.into_iter().collect());
+            }
+            Update::Urgent { room, line } => self.watch_urgent(&room, line),
+            Update::MarkBack { room, importance } => self.mark_back(room, importance),
             Update::ForwardOffered(offered) => {
                 self.put_forward_away();
                 self.forward.offered = offered;
@@ -1444,6 +1482,7 @@ impl Window {
                 self.quotes = quote::Quotes::default();
                 self.forward = forward::ForwardForm::default();
                 self.origins.clear();
+                self.marks = importance::Marks::default();
                 self.reactions.clear();
                 self.archived.clear();
                 self.sent_times.clear();
@@ -1947,6 +1986,7 @@ impl Window {
         let replies = self.reply_counts(&room);
         let quotes = self.quotes.in_room(&room);
         let origins = self.origins.get(&room).cloned().unwrap_or_default();
+        let marks = self.marks.messages.get(&room).cloned().unwrap_or_default();
         let reactions = self.reactions.get(&room).cloned().unwrap_or_default();
         let saved = self.saved_in(&room);
         let times = self.sent_times.get(&room).cloned().unwrap_or_default();
@@ -1966,6 +2006,7 @@ impl Window {
             replies: &replies,
             quotes: &quotes,
             can_quote: self.quotes.offered,
+            marks: &marks,
             origins: &origins,
             can_forward: self.forward.offered,
             reactions: &reactions,
@@ -2147,21 +2188,19 @@ impl Window {
                     self.pin_bar(ui, &room);
                     self.gap_ui(ui, &room);
                 });
+                let escape = ui.input(|input| input.key_pressed(Key::Escape)) && !egui::Popup::is_any_open(ui.ctx());
                 // On a phone who is in the room takes the conversation's place, without the composer (T319b).
-                if self.members.shows(&room) {
-                    if ui.input(|input| input.key_pressed(Key::Escape)) && !egui::Popup::is_any_open(ui.ctx()) {
+                if escape && self.choosing_importance(&room) && !self.members.shows(&room) {
+                    self.close_importance();
+                } else if self.members.shows(&room) {
+                    if escape {
                         self.members_escape();
                     }
                     if self.members.shows(&room) {
                         egui::CentralPanel::default_margins().show(ui, |ui| self.members_ui(ui, &room));
                         return;
                     }
-                } else if self.room_options
-                    && self.quoting(&room).is_none()
-                    && self.attach_path.is_none()
-                    && ui.input(|input| input.key_pressed(Key::Escape))
-                    && !egui::Popup::is_any_open(ui.ctx())
-                {
+                } else if self.room_options && self.quoting(&room).is_none() && self.attach_path.is_none() && escape {
                     // Esc puts the options away once nothing else on the screen takes it.
                     self.close_options();
                 }
@@ -2178,6 +2217,7 @@ impl Window {
                 let replies = self.reply_counts(&room);
                 let quotes = self.quotes.in_room(&room);
                 let origins = self.origins.get(&room).cloned().unwrap_or_default();
+                let marks = self.marks.messages.get(&room).cloned().unwrap_or_default();
                 let reactions = self.reactions.get(&room).cloned().unwrap_or_default();
                 let saved = self.saved_in(&room);
                 let times = self.sent_times.get(&room).cloned().unwrap_or_default();
@@ -2197,6 +2237,7 @@ impl Window {
                     replies: &replies,
                     quotes: &quotes,
                     can_quote: self.quotes.offered,
+                    marks: &marks,
                     origins: &origins,
                     can_forward: self.forward.offered,
                     reactions: &reactions,
@@ -2385,7 +2426,7 @@ impl Window {
 
     /// Esc in the wide chat window closes the innermost thing open, and focus goes back to the control that opened it
     /// (rule 1 of the Craft accessibility standard, T407): the Activity, Saved or Files pane, else the search results,
-    /// else the Forward form (T440), else a message's Delete confirmation, else the Members pane (a question in it first, then a person's choices),
+    /// else the Forward form (T440), else the choices of Importance (T441), else a message's Delete confirmation, else the Members pane (a question in it first, then a person's choices),
     /// else the composer's quote (T342b), else the thread pane. The Calendar and the attach path entry handle their
     /// own Esc, and an open drop-down list takes its own.
     fn chat_escape(&mut self, ui: &Ui) {
@@ -2467,6 +2508,8 @@ impl Window {
             self.close_results();
         } else if selected.as_ref().is_some_and(|room| self.forwarding(room)) {
             self.cancel_forward();
+        } else if selected.as_ref().is_some_and(|room| self.choosing_importance(room)) {
+            self.close_importance();
         } else if let Some(cursor) = self.selected_message.filter(|_| self.confirm_delete) {
             self.confirm_delete = false;
             self.focus_to = Some(Return::Delete(cursor));
@@ -3159,6 +3202,7 @@ impl Window {
         let replies = std::collections::BTreeMap::new();
         let quotes = self.quotes.in_room(room);
         let origins = self.origins.get(room).cloned().unwrap_or_default();
+        let marks = self.marks.messages.get(room).cloned().unwrap_or_default();
         let reactions = self.reactions.get(room).cloned().unwrap_or_default();
         let saved = self.saved_in(room);
         let times = self.sent_times.get(room).cloned().unwrap_or_default();
@@ -3173,6 +3217,7 @@ impl Window {
             replies: &replies,
             quotes: &quotes,
             can_quote: self.quotes.offered,
+            marks: &marks,
             origins: &origins,
             can_forward: self.forward.offered,
             reactions: &reactions,
@@ -3350,6 +3395,9 @@ impl Window {
         }
         let editing = self.editing.as_ref().filter(|(edited_room, _)| edited_room == room).map(|(_, cursor)| *cursor);
         self.quoting_ui(ui, room);
+        if editing.is_none() {
+            self.importance_ui(ui, room);
+        }
         // Files to attach to this post (T330e): each with a way to take it off again.
         let pending = self.pending_files(room).to_vec();
         if !pending.is_empty() {
@@ -3365,7 +3413,8 @@ impl Window {
             });
         }
         if editing.is_none() && self.phone_files.offered {
-            let asked = self.phone_files.ui(ui, room, pending.len());
+            let (marks, focus_to) = (&mut self.marks, &mut self.focus_to);
+            let asked = self.phone_files.ui(ui, room, pending.len(), |ui| marks.button_ui(ui, room, focus_to));
             self.actions.extend(asked);
         } else if editing.is_none() {
             self.attach_ui(ui, room, pending.is_empty() && !phone);
@@ -3416,10 +3465,12 @@ impl Window {
                     self.pending_files.remove(room);
                     self.notice = None;
                     let room = room.to_owned();
-                    self.actions.push(Action::Room(match self.quotes.writing.remove(&room) {
-                        Some(quoted) => Command::Quote { room, quoted, text, files },
-                        None => Command::PostFiles { room, text, files },
-                    }));
+                    let post = match self.quotes.writing.remove(&room) {
+                        Some(quoted) => Command::Quote { room: room.clone(), quoted, text, files },
+                        None => Command::PostFiles { room: room.clone(), text, files },
+                    };
+                    let post = self.marked(&room, post);
+                    self.actions.push(Action::Room(post));
                     return;
                 }
                 let submitted = match (editing, self.quoting(room)) {
@@ -3439,6 +3490,7 @@ impl Window {
                         self.notice = None;
                         self.editing = None;
                         self.quotes.writing.remove(room);
+                        let command = if editing.is_none() { self.marked(room, command) } else { command };
                         self.actions.push(Action::Room(command));
                     }
                     Err(DraftError::Empty) => {}
@@ -3465,6 +3517,7 @@ impl Window {
                     self.attach_path = Some(String::new());
                     self.attach_focus = Some(true);
                 }
+                self.marks.button_ui(ui, room, &mut self.focus_to);
                 if hint {
                     ui.weak("Drop a file onto the window to attach it.");
                 }
@@ -3735,6 +3788,10 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
             ui.set_max_width(max);
             // One above the other, from the side the bubble is on.
             ui.with_layout(Layout::top_down(if mine { Align::Max } else { Align::Min }), |ui| {
+                // That it is important or urgent, above everything else (T441).
+                if let Some(importance) = message_cursor.and_then(|cursor| look.marks.get(&cursor)) {
+                    importance::mark_ui(ui, *importance);
+                }
                 // What the message quotes, above its own words (T342b).
                 if let Some(block) = message_cursor.and_then(|cursor| look.quotes.get(&cursor)) {
                     action = quote::block_ui(ui, block);

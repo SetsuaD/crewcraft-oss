@@ -80,6 +80,8 @@ pub struct DurableServer {
     pub(crate) quotes: crate::quote::Quotes,
     /// Where each forwarded message comes from (task T440).
     pub(crate) forwards: crate::forward::Forwards,
+    /// Which messages are important or urgent (task T441, `importance`).
+    pub(crate) marks: crate::importance::Marks,
     /// What imports have made: archive rooms and messages by external key (docs/IMPORT.md, task T350a).
     pub(crate) imports: crate::import::Imports,
     /// Calls, open and ended (docs/CALLS.md, task T360a1).
@@ -247,6 +249,7 @@ impl DurableServer {
         let mut parents: HashMap<(String, u64), u64> = HashMap::new();
         let mut quotes = crate::quote::Quotes::new();
         let mut forwards = crate::forward::Forwards::new();
+        let mut marks = crate::importance::Marks::default();
         let mut imports = crate::import::Imports::default();
         let mut calls = crate::calls::Calls::default();
         let mut continuations = crate::continuation::Continuations::default();
@@ -258,6 +261,15 @@ impl DurableServer {
         let mut service_reads = crate::service_reads::ServiceReads::default();
         for (index, record) in records.iter().enumerate() {
             let op = decode_op(record).map_err(|_| DurableError::Corrupt { index })?;
+            // A marked post is a post from here on; its mark is kept for the cursor it gets (task T441).
+            let op = if let Op::Marked { importance, post } = op {
+                if let Op::Post { slug, .. } | Op::PostFiles { slug, .. } | Op::Reply { slug, .. } | Op::Quote { slug, .. } = &*post {
+                    marks.keep(importance, &post, server.room(slug).map_or(0, |room| room.head() + 1));
+                }
+                *post
+            } else {
+                op
+            };
             // A service account's post is a post from here on; its key is kept once the post has its cursor (task T620f).
             let (op, service_key) = crate::service_post::unwrap(op);
             if let Op::Guest(record) = &op {
@@ -472,6 +484,7 @@ impl DurableServer {
             parents,
             quotes,
             forwards,
+            marks,
             imports,
             calls,
             media: crate::media::Media::default(),
@@ -1088,7 +1101,8 @@ impl DurableServer {
     }
 
     fn record_seen_as(&mut self, written: &Op, op: &Op, was_reacting: bool) -> Result<(), DurableError> {
-        let result = match encode_op(written) {
+        let marked = self.marks.written(written);
+        let result = match encode_op(marked.as_ref().map_or(written, |(_, op)| op)) {
             Ok(bytes) => self.journal.append(&bytes),
             Err(_) => Err(JournalError::TooLarge),
         };
@@ -1096,6 +1110,11 @@ impl DurableServer {
             self.poisoned = true;
             DurableError::Journal(e)
         })?;
+        if let Some((importance, _)) = marked
+            && let Op::Post { slug, .. } | Op::PostFiles { slug, .. } | Op::Reply { slug, .. } | Op::Quote { slug, .. } = op
+        {
+            self.marks.keep(importance, op, self.server.room(slug).map_or(0, |room| room.head()));
+        }
         self.service_reads.made(&self.server, op);
         self.activity.observe(
             op,
@@ -1143,7 +1162,7 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
             server.react_validated(&slug, &actor, target, reaction, on, now_ms)
         }
         // Handled before `replay` is called: a file record changes no room, and a post with files needs the records.
-        Op::FileStored { .. } | Op::PostFiles { .. } | Op::Reply { .. } | Op::Quote { .. } | Op::Forward { .. } => Ok(0),
+        Op::FileStored { .. } | Op::PostFiles { .. } | Op::Reply { .. } | Op::Quote { .. } | Op::Forward { .. } | Op::Marked { .. } => Ok(0),
         // Handled by `import::replay` (task T350a).
         Op::ImportRoom { .. }
         | Op::ImportMessage { .. }

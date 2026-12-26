@@ -33,6 +33,8 @@ pub(crate) struct Agreed {
     pub(crate) quotes: bool,
     /// Where forwarded messages come from (`FEATURE_FORWARD`, T440).
     pub(crate) origins: bool,
+    /// Which messages are important or urgent (`FEATURE_IMPORTANCE`, T441).
+    pub(crate) marks: bool,
     /// When every message was sent, not only imported ones (`FEATURE_MESSAGE_TIMES`, T439).
     pub(crate) times: bool,
 }
@@ -145,6 +147,9 @@ impl DurableServer {
             }
             if let Some(origin) = self.origin_of(slug, cursor).filter(|_| agreed.origins) {
                 capture.push(CurrentRecord::Origin { cursor, origin })?;
+            }
+            if let Some(importance) = self.importance_of(slug, cursor).filter(|_| agreed.marks) {
+                capture.push(CurrentRecord::Importance { cursor, importance })?;
             }
         }
         capture.finish()

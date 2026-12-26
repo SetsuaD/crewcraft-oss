@@ -40,6 +40,8 @@
 //! - tag 53 `Forward` (T440): `str slug | str author | str origin author | u8 has time (0 or 1) | u64 origin time | str
 //!   html | u64 now_ms | u8 count | count × (16 new file | 16 source file)`, a copy of a message from another room, with
 //!   who wrote it and when; its files are new records of the source files' bytes
+//! - tag 54 `Marked` (T441): `u8 importance (1 important, 2 urgent) | a whole Post, PostFiles, Reply or Quote record`, that
+//!   message with its mark
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -333,6 +335,11 @@ pub enum Op {
         now_ms: u64,
         files: Vec<[u8; 16]>,
     },
+    /// A `Post`, `PostFiles`, `Reply` or `Quote` whose message is important or urgent (task T441).
+    Marked {
+        importance: crewcraft_proto::importance::Importance,
+        post: Box<Op>,
+    },
     /// `author` forwarded a message to `slug` (task T440). `html` is what it said then. Each file is a new id, and the file
     /// it is a copy of.
     Forward {
@@ -579,6 +586,12 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             out.extend_from_slice(&now_ms.to_be_bytes());
             out.push(u8::try_from(files.len()).map_err(|_| CodecError::FieldLength)?);
             files.iter().for_each(|file| out.extend_from_slice(file));
+        }
+        Op::Marked { importance, post } => {
+            let post = encode_op(post)?;
+            can_be_marked(&post)?;
+            out.extend_from_slice(&[MARKED, importance.code()]);
+            out.extend_from_slice(&post);
         }
         Op::Forward { slug, author, origin, html, now_ms, files } => {
             out.push(FORWARD);
@@ -870,6 +883,12 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
                 return Err(CodecError::TrailingBytes);
             }
             Ok(Op::Quote { slug, author, quoted, text, now_ms, files })
+        }
+        MARKED => {
+            let [importance] = decode_array::<1>(bytes, &mut pos)?;
+            let post = &bytes[pos..];
+            can_be_marked(post)?;
+            Ok(Op::Marked { importance: crewcraft_proto::importance::Importance::from_code(importance)?, post: Box::new(decode_op(post)?) })
         }
         FORWARD => {
             let slug = decode_str(bytes, &mut pos)?;
@@ -1214,6 +1233,18 @@ const NOTICE_ROOM: u8 = 48;
 const QUOTE: u8 = 49;
 /// The tag of `Op::Forward` (task T440).
 const FORWARD: u8 = 53;
+/// The tag of `Op::Marked` (task T441).
+const MARKED: u8 = 54;
+
+/// Whether the record that starts with these bytes posts a message, which a mark can go on. Asked before it is decoded, so
+/// a record cannot nest.
+fn can_be_marked(post: &[u8]) -> Result<(), CodecError> {
+    match post.first() {
+        Some(&(4 | POST_FILES | REPLY | QUOTE)) => Ok(()),
+        Some(&other) => Err(CodecError::BadKind(other)),
+        None => Err(CodecError::Truncated),
+    }
+}
 /// The tags of `Op::ServiceReads` and `Op::ServiceReply` (task T622a).
 const SERVICE_READS: u8 = 50;
 const SERVICE_REPLY: u8 = 51;

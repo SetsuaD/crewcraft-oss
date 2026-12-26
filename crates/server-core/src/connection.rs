@@ -247,11 +247,13 @@ impl Connection {
         let agreed = crate::current::Agreed {
             quotes,
             origins: self.features & crewcraft_proto::request::FEATURE_FORWARD != 0,
+            marks: self.features & crewcraft_proto::request::FEATURE_IMPORTANCE != 0,
             times: self.features & crewcraft_proto::request::FEATURE_MESSAGE_TIMES != 0,
         };
         self.receive_with(server, bytes, now_ms, |s, user, id, request, now| {
             match activity_answer(s, user, request, quotes)
                 .or_else(|| current_answer(s, user, id, request, agreed))
+                .or_else(|| marked(s, user, request, now))
                 .or_else(|| upload(s, user, request, now))
                 .or_else(|| calls(s, user, request, now, media_device, guests_on))
                 .or_else(|| continuation(s, user, request, now))
@@ -328,6 +330,8 @@ impl Connection {
             }
             let quotes_on = self.features & crewcraft_proto::request::FEATURE_QUOTES != 0;
             let forwards_on = self.features & crewcraft_proto::request::FEATURE_FORWARD != 0;
+            let marks_on = self.features & crewcraft_proto::request::FEATURE_IMPORTANCE != 0;
+            let post = if let Request::Marked { post, .. } = &request { post } else { &request };
             let needs_pins_saved = matches!(request, Request::Pin { .. } | Request::SaveMessage { .. } | Request::ListSaved { .. });
             let (response, follow) = if (needs_pins_saved && !pins_saved)
                 || (matches!(request, Request::MarkUnread { .. }) && !reads)
@@ -338,7 +342,8 @@ impl Connection {
                 || (matches!(request, Request::OpenDirect { .. }) && !directs)
                 || (matches!(request, Request::ListMembers { .. } | Request::ChangeMember { .. }) && !members_on)
                 || (matches!(request, Request::DescribeRoom { .. }) && !details_on)
-                || (matches!(request, Request::Quote { .. }) && !quotes_on)
+                || (matches!(post, Request::Quote { .. }) && !quotes_on)
+                || (matches!(request, Request::Marked { .. }) && !marks_on)
                 || (matches!(request, Request::Forward { .. }) && !forwards_on)
                 || (matches!(request, Request::SetRoomSetting { .. } | Request::ListRoomSettings) && !room_settings)
                 || (matches!(request, Request::RoomStamps) && !room_stamps)
@@ -507,6 +512,14 @@ impl Connection {
                             encode_push(&Push::Forwarded { room: room.clone(), cursor: ev_cursor, origin }).map_err(ConnError::Request)?;
                         out.extend_from_slice(&encode(&forwarded).map_err(ConnError::Frame)?);
                     }
+                    // And that it is important or urgent (task T441).
+                    if posted
+                        && marks_on
+                        && let Some(importance) = server.importance_of(room, ev_cursor)
+                    {
+                        let marked = encode_push(&Push::Marked { room: room.clone(), cursor: ev_cursor, importance }).map_err(ConnError::Request)?;
+                        out.extend_from_slice(&encode(&marked).map_err(ConnError::Frame)?);
+                    }
                     // A message's files follow its push, for a client that agreed to them (task T330c).
                     if posted && self.features & crewcraft_proto::request::FEATURE_FILES != 0 {
                         let files = server.attachments(room, ev_cursor);
@@ -634,6 +647,9 @@ trait Reads {
     fn origin_of(&self, _room: &str, _cursor: u64) -> Option<crewcraft_proto::forward::Origin> {
         None
     }
+    fn importance_of(&self, _room: &str, _cursor: u64) -> Option<crewcraft_proto::importance::Importance> {
+        None
+    }
     /// When the message at `cursor` was sent: only an imported message's original time, or, with `every`, any message's.
     fn sent_of(&self, room: &str, cursor: u64, every: bool) -> Option<u64>;
     fn call_state(&self, room: &str, user: &str, guests_on: bool) -> Vec<Push>;
@@ -695,6 +711,9 @@ impl Reads for DurableServer {
     }
     fn origin_of(&self, room: &str, cursor: u64) -> Option<crewcraft_proto::forward::Origin> {
         DurableServer::origin_of(self, room, cursor)
+    }
+    fn importance_of(&self, room: &str, cursor: u64) -> Option<crewcraft_proto::importance::Importance> {
+        DurableServer::importance_of(self, room, cursor)
     }
     fn sent_of(&self, room: &str, cursor: u64, every: bool) -> Option<u64> {
         if every { self.sent_ms(room, cursor) } else { self.imported_sent_ms(room, cursor) }
@@ -1151,6 +1170,16 @@ fn call_state(server: &DurableServer, room: &str, user: &str, guests_on: bool) -
         }
     }
     pushes
+}
+
+/// Answer a post that is marked important or urgent as that post is answered (task T441): `None` for any other request.
+fn marked(server: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+    let Request::Marked { importance, post } = request else { return None };
+    let answer = server.marked(*importance, user, now_ms, |server| match upload(server, user, post, now_ms) {
+        Some(answer) => answer,
+        None => handle_backend(&mut Backend::Durable(server), user, post, now_ms).map(|response| (response, None)).map_err(DurableConnError::Storage),
+    });
+    Some(answer.unwrap_or_else(|| Ok((refusal_of(crate::dispatch::E_TOO_MANY_URGENT), None))))
 }
 
 /// Answer an upload request over a durable server (task T330b): `None` for any other request. A refusal is an `Error`

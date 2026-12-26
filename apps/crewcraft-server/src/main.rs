@@ -998,6 +998,7 @@ fn serve_lab(state: &Path, trusted_root: &Path, port: u16) -> io::Result<()> {
                 | crewcraft_proto::request::FEATURE_APP_UPDATE
                 | crewcraft_proto::request::FEATURE_MESSAGE_TIMES
                 | crewcraft_proto::request::FEATURE_FORWARD
+                | crewcraft_proto::request::FEATURE_IMPORTANCE
                 | FEATURE_ACTIVITY,
             name: "CrewCraft Lab".into(),
         },

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use crewcraft_client_core::camera_notes::WithoutNotes;
 use crewcraft_client_core::notify::Settings;
-use crewcraft_client_core::room_view::{GuestLobbyState, Shown, Unloaded};
+use crewcraft_client_core::room_view::{GuestLobbyState, Importance, Shown, Unloaded};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
 use crewcraft_proto::handshake::Hello;
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
@@ -177,7 +177,8 @@ pub(crate) fn sign_in(stream: Transport, credentials: &SignIn<'_>, client: &str)
             | crewcraft_proto::request::FEATURE_QUOTES
             | crewcraft_proto::request::FEATURE_APP_UPDATE
             | crewcraft_proto::request::FEATURE_MESSAGE_TIMES
-            | crewcraft_proto::request::FEATURE_FORWARD,
+            | crewcraft_proto::request::FEATURE_FORWARD
+            | crewcraft_proto::request::FEATURE_IMPORTANCE,
         client: client.into(),
     };
     let settings = Settings::new(credentials.email);
@@ -219,7 +220,8 @@ pub(crate) fn resume(stream: Transport, ticket: &ResumeTicket, client: &str) -> 
             | crewcraft_proto::request::FEATURE_QUOTES
             | crewcraft_proto::request::FEATURE_APP_UPDATE
             | crewcraft_proto::request::FEATURE_MESSAGE_TIMES
-            | crewcraft_proto::request::FEATURE_FORWARD,
+            | crewcraft_proto::request::FEATURE_FORWARD
+            | crewcraft_proto::request::FEATURE_IMPORTANCE,
         client: client.into(),
     };
     let settings = Settings::new(ticket.email());
@@ -276,7 +278,8 @@ pub(crate) fn finish_external(
             | crewcraft_proto::request::FEATURE_QUOTES
             | crewcraft_proto::request::FEATURE_APP_UPDATE
             | crewcraft_proto::request::FEATURE_MESSAGE_TIMES
-            | crewcraft_proto::request::FEATURE_FORWARD,
+            | crewcraft_proto::request::FEATURE_FORWARD
+            | crewcraft_proto::request::FEATURE_IMPORTANCE,
         client: client.into(),
     };
     let settings = Settings::new(email);
@@ -450,6 +453,24 @@ impl SignedInSession {
             return Err(LabError::Usage);
         }
         self.chat.forward(from, cursor, to, 0, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether a message can be marked important or urgent (task T441).
+    pub fn marks_offered(&self) -> bool {
+        self.chat.marks()
+    }
+
+    /// Mark what `post` sends (task T441).
+    pub fn marked<T>(&mut self, importance: Importance, post: impl FnOnce(&mut Self) -> T) -> T {
+        self.chat.mark_next(Some(importance));
+        let sent = post(self);
+        self.chat.mark_next(None);
+        sent
+    }
+
+    /// The important and urgent messages in `room`, by cursor (task T441).
+    pub fn marks_in(&mut self, room: &str) -> Vec<(u64, Importance)> {
+        self.chat.view(room).map(|view| view.marks().iter().map(|(cursor, importance)| (*cursor, *importance)).collect()).unwrap_or_default()
     }
 
     /// Where each forwarded message in `room` comes from, by its cursor (task T440).

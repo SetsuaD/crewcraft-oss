@@ -151,6 +151,11 @@ impl Inbox {
             self.views.get_mut(&room)?.quote(cursor, quote);
             return Some((Apply::Duplicate, Notify::None));
         }
+        // And that it is important or urgent (task T441).
+        if let Push::Marked { room, cursor, importance } = push {
+            self.views.get_mut(&room)?.mark(cursor, importance);
+            return Some((Apply::Duplicate, Notify::None));
+        }
         // And where a forwarded message comes from (task T440).
         if let Push::Forwarded { room, cursor, origin } = push {
             self.views.get_mut(&room)?.forwarded(cursor, origin);
@@ -183,6 +188,7 @@ impl Inbox {
             | Push::Threaded { .. }
             | Push::Quoted { .. }
             | Push::Forwarded { .. }
+            | Push::Marked { .. }
             | Push::Reacted { .. }
             | Push::Archived { .. }
             | Push::Sent { .. } => return None,

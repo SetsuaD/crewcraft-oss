@@ -15,6 +15,7 @@ pub mod forward;
 pub mod frame;
 pub mod guest;
 pub mod handshake;
+pub mod importance;
 pub mod media_control;
 pub mod meeting;
 pub mod members;

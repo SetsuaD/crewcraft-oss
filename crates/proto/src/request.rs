@@ -55,6 +55,8 @@
 //!   the same room, with files as `PostFiles` has them.
 //! - tag 70 `Forward` (task T440), announced by `FEATURE_FORWARD`: `str from | u64 cursor | str to`, answered as `Post`
 //!   in the room `to`: the server copies the live message at `cursor` in `from` there, with its files.
+//! - tag 71 `Marked` (task T441), announced by `FEATURE_IMPORTANCE`: `u8 importance | a whole Post, PostFiles, Quote or Reply
+//!   request with the same id`, answered as that request: the message it posts is important (1) or urgent (2).
 //! - tag 57 `OpenDirect` (task T318), announced by `FEATURE_DIRECT`: find or make the direct message with one person.
 //!   See `direct` for its field, its answer and the frame that then follows every room list.
 //! - tags 58 `ListMembers` and 59 `ChangeMember` (task T319a), announced by `FEATURE_MEMBERS`: who is in a room, and
@@ -211,6 +213,8 @@ pub const FEATURE_APP_UPDATE: u32 = 67_108_864;
 pub const FEATURE_MESSAGE_TIMES: u32 = 134_217_728;
 /// Forwarding: `Forward`, the `Forwarded` push, and origin records in current pages (task T440).
 pub const FEATURE_FORWARD: u32 = 268_435_456;
+/// Important and urgent messages: `Marked`, the `Marked` push, and importance records in current pages (task T441).
+pub const FEATURE_IMPORTANCE: u32 = 536_870_912;
 /// The first byte of a saved-message page.
 pub const SAVED_TAG: u8 = 136;
 /// Sixteen full rendered bodies, including their metadata, fit inside `frame::MAX_FRAME`.
@@ -313,6 +317,8 @@ pub const APP_UPDATE: u8 = 69;
 pub const QUOTE: u8 = 66;
 /// `Forward` (task T440).
 pub const FORWARD: u8 = 70;
+/// `Marked` (task T441).
+pub const MARKED: u8 = 71;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -396,6 +402,11 @@ pub enum Request {
         room: String,
         text: String,
         files: Vec<[u8; 16]>,
+    },
+    /// Post what `post` says (a `Post`, `PostFiles`, `Quote` or `Reply`), marked important or urgent (task T441).
+    Marked {
+        importance: crate::importance::Importance,
+        post: Box<Request>,
     },
     /// Copy the live message at `cursor` in the room `from` to the room `to`, with its files (task T440).
     Forward {
@@ -949,6 +960,14 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.extend_from_slice(&parent.to_be_bytes());
             write_str(&mut out, text, 0, MAX_BODY)?;
         }
+        Request::Marked { importance, post } => {
+            let post = encode_request(id, post)?;
+            can_be_marked(&post)?;
+            out.push(MARKED);
+            out.extend_from_slice(&id.to_be_bytes());
+            out.push(importance.code());
+            out.extend_from_slice(&post);
+        }
         Request::Forward { from, cursor, to } => {
             out.push(FORWARD);
             out.extend_from_slice(&id.to_be_bytes());
@@ -1150,6 +1169,16 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
     Ok(out)
 }
 
+/// Whether the request that starts with these bytes posts a message, which a mark can go on (task T441). Asked before it is
+/// decoded, so a request cannot nest.
+fn can_be_marked(post: &[u8]) -> Result<(), CodecError> {
+    match post.first() {
+        Some(&(1 | POST_FILES | QUOTE | REPLY)) => Ok(()),
+        Some(&other) => Err(CodecError::BadKind(other)),
+        None => Err(CodecError::Truncated),
+    }
+}
+
 /// Decode exactly one request. Errors in the order the bytes are read: the tag (`Truncated`, or `BadKind(tag)` for any
 /// tag that is not a request's), the id, then each field in order (a string's length is checked against its range,
 /// `FieldLength`, before its bytes are read; `Truncated` when bytes run out; `BadUtf8`), then `TrailingBytes`.
@@ -1190,6 +1219,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && !(GUEST_MEETING_SAVE..=DESCRIBE_ROOM).contains(&tag)
         && tag != QUOTE
         && tag != FORWARD
+        && tag != MARKED
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -1350,6 +1380,18 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             let parent = read_u64(bytes, &mut pos)?;
             let text = read_string(bytes, &mut pos, 0, MAX_BODY)?;
             Request::Reply { room, parent, text }
+        }
+        MARKED => {
+            let [importance] = read_array::<1>(bytes, &mut pos)?;
+            let importance = crate::importance::Importance::from_code(importance)?;
+            let post = &bytes[pos..];
+            can_be_marked(post)?;
+            let (inner, post) = decode_request(post)?;
+            if inner != id {
+                return Err(CodecError::FieldLength);
+            }
+            pos = bytes.len();
+            Request::Marked { importance, post: Box::new(post) }
         }
         FORWARD => {
             let from = read_string(bytes, &mut pos, 1, MAX_NAME)?;
@@ -2174,7 +2216,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 71, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 72, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

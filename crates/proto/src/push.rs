@@ -65,6 +65,8 @@
 //!   `request::FEATURE_QUOTES` is sent it.
 //! - tag 90 `Forwarded` (task T440): `forward::Origin`, who wrote the forwarded message at `cursor` and when. It follows
 //!   the copy's `Posted` and advances nothing. Only a client that agreed to `request::FEATURE_FORWARD` is sent it.
+//! - tag 91 `Marked` (task T441): `u8 importance`, that the message at `cursor` is important (1) or urgent (2). It follows
+//!   the message's `Posted` and advances nothing. Only a client that agreed to `request::FEATURE_IMPORTANCE` is sent it.
 //!
 //! `room`, `author` and each mention are 1 to `message::MAX_NAME` bytes; `html` is 0 to `MAX_HTML` bytes; at most
 //! `MAX_MENTIONS` mentions.
@@ -108,6 +110,8 @@ pub const ROOM_LINE: u8 = 88;
 pub const QUOTED: u8 = 89;
 /// The tag of `Push::Forwarded` (task T440).
 pub const FORWARDED: u8 = 90;
+/// The tag of `Push::Marked` (task T441).
+pub const MARKED: u8 = 91;
 /// The most participants a `CallState` lists.
 pub const MAX_PARTICIPANTS: usize = 255;
 /// The tag of `Push::Reacted` (task T341a).
@@ -208,6 +212,12 @@ pub enum Push {
         room: String,
         cursor: u64,
         quote: crate::quote::Quote,
+    },
+    /// The message at `cursor` is important or urgent (task T441).
+    Marked {
+        room: String,
+        cursor: u64,
+        importance: crate::importance::Importance,
     },
     /// The message at `cursor` was forwarded here from `origin` (task T440).
     Forwarded {
@@ -557,6 +567,12 @@ pub fn encode_push(push: &Push) -> Result<Vec<u8>, CodecError> {
             out.extend_from_slice(&cursor.to_be_bytes());
             crate::quote::write(&mut out, quote)?;
         }
+        Push::Marked { room, cursor, importance } => {
+            out.push(MARKED);
+            write_str(&mut out, room, 1, MAX_NAME)?;
+            out.extend_from_slice(&cursor.to_be_bytes());
+            out.push(importance.code());
+        }
         Push::Forwarded { room, cursor, origin } => {
             out.push(FORWARDED);
             write_str(&mut out, room, 1, MAX_NAME)?;
@@ -617,6 +633,7 @@ pub fn decode_push(bytes: &[u8]) -> Result<Push, CodecError> {
         && tag != ROOM_LINE
         && tag != QUOTED
         && tag != FORWARDED
+        && tag != MARKED
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -693,6 +710,7 @@ pub fn decode_push(bytes: &[u8]) -> Result<Push, CodecError> {
             check_quote(cursor, &quote)?;
             Push::Quoted { room, cursor, quote }
         }
+        MARKED => Push::Marked { room, cursor, importance: crate::importance::Importance::from_code(read_u8(bytes, &mut pos)?)? },
         FORWARDED => Push::Forwarded { room, cursor, origin: crate::forward::read(bytes, &mut pos)? },
         ARCHIVED => Push::Archived { room, cursor },
         SENT => Push::Sent { room, cursor, sent_ms: read_u64(bytes, &mut pos)? },

@@ -38,7 +38,7 @@ impl PhoneFiles {
     }
 
     /// The buttons, or what is happening to the files picked. `attached` files wait for the next message already.
-    pub(crate) fn ui(&self, ui: &mut Ui, room: &str, attached: usize) -> Option<Action> {
+    pub(crate) fn ui(&self, ui: &mut Ui, room: &str, attached: usize, more: impl FnOnce(&mut Ui)) -> Option<Action> {
         let mut asked = None;
         match self.adding_to(room) {
             0 => {}
@@ -48,6 +48,7 @@ impl PhoneFiles {
         let most = MAX_ATTACHMENTS.saturating_sub(attached + self.adding_to(room));
         if most == 0 {
             ui.weak(format!("A message takes at most {MAX_ATTACHMENTS} files."));
+            more(ui);
             return None;
         }
         ui.horizontal(|ui| {
@@ -56,6 +57,7 @@ impl PhoneFiles {
                     asked = Some(Action::PickFiles { room: room.to_owned(), photos, most });
                 }
             }
+            more(ui);
         });
         asked
     }

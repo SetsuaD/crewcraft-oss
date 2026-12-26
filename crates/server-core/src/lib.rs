@@ -30,6 +30,7 @@ pub mod html_text;
 pub mod import;
 pub mod import_details;
 pub mod import_media;
+pub mod importance;
 pub mod invites;
 pub mod journal;
 pub mod media;

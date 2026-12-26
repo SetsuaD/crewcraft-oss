@@ -41,7 +41,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crewcraft_client_core::guest::GuestReply;
-use crewcraft_client_core::room_view::{GapNotice, GuestLobbyState, Origin, PinnedMessage, QuoteLine, ReadState, Shown, Unloaded};
+use crewcraft_client_core::room_view::{GapNotice, GuestLobbyState, Importance, Origin, PinnedMessage, QuoteLine, ReadState, Shown, Unloaded};
+use crewcraft_client_core::timeline::Line;
 use crewcraft_proto::activity::{ActivityFilter, ActivitySnapshot};
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::new_room::FoundPeople;
@@ -125,7 +126,7 @@ pub enum Event {
     /// person already had holds when the worker first reads it is where that room starts, and is not sent.
     Newest {
         room: String,
-        line: crewcraft_client_core::timeline::Line,
+        line: Line,
     },
     /// An atomic recovered window replaced this room's side metadata, including empty lists (T345).
     Recovered {
@@ -221,6 +222,25 @@ pub enum Event {
     },
     /// Whether the server takes quote replies, before every `SignedIn` (task T342b).
     QuotesOffered(bool),
+    /// Whether a message can be marked important or urgent, before every `SignedIn` (task T441).
+    MarksOffered(bool),
+    /// The important and urgent messages in `room`, by cursor, whenever they change (task T441).
+    Marks {
+        room: String,
+        marks: Vec<(u64, Importance)>,
+    },
+    /// The newest urgent message in `room` that someone else sent and the person has not read, whenever that changes (task
+    /// T441): new since they signed in, or sent in the last `URGENT_MS`. In the open room, `read` cannot be told from having
+    /// the room open, so the window decides.
+    Urgent {
+        room: String,
+        line: Option<Line>,
+    },
+    /// A marked message was not sent (task T441). Its text came back before this.
+    MarkBack {
+        room: String,
+        importance: Importance,
+    },
     /// Whether the server forwards messages, before every `SignedIn` (task T440).
     ForwardOffered(bool),
     /// Where each forwarded message in `room` comes from, by its cursor, whenever that changes (task T440).
@@ -592,6 +612,9 @@ pub enum Problem {
     NotInRoom,
     /// The server does not take quote replies (task T342b).
     QuotesNotOffered,
+    /// The server does not mark messages, or the person sent all the urgent ones they can for now (task T441).
+    MarksNotOffered,
+    TooManyUrgent,
     /// The message to quote was deleted meanwhile (task T342b).
     QuotedGone,
     /// The server does not offer meetings (task T370b).
@@ -642,6 +665,8 @@ impl std::fmt::Display for Problem {
             Self::NotInRoom => "You are no longer in this room.",
             Self::QuotesNotOffered => "This server does not offer quoting messages.",
             Self::QuotedGone => "The message it quotes was deleted.",
+            Self::MarksNotOffered => "This server does not offer important and urgent messages.",
+            Self::TooManyUrgent => "You have sent as many urgent messages as you can in an hour. Mark it important instead, or send it later.",
             Self::MeetingsNotOffered => "This server does not offer meetings.",
             Self::RoomSettingsNotOffered => "This server does not keep pinned, muted or hidden rooms.",
             Self::ActivityNotOffered => "This server does not offer Activity.",
@@ -678,6 +703,8 @@ impl Problem {
                 | Self::NotInRoom
                 | Self::QuotesNotOffered
                 | Self::QuotedGone
+                | Self::MarksNotOffered
+                | Self::TooManyUrgent
                 | Self::MeetingsNotOffered
                 | Self::RoomSettingsNotOffered
                 | Self::ActivityNotOffered
@@ -708,6 +735,11 @@ const E_TOO_MANY_ROOMS: u16 = 22;
 const E_FIXED_ROOM: u16 = 23;
 const E_LAST_OWNER: u16 = 24;
 const E_ROOM_FULL: u16 = 25;
+
+/// The person sent all the urgent messages they can for now (task T441).
+const E_TOO_MANY_URGENT: u16 = 27;
+/// How long after it was sent an urgent message is still news to someone who signs in (task T441).
+const URGENT_MS: u64 = 20 * 60 * 1000;
 
 /// Why the server did not forward a message, in the person's words (task T440).
 fn forward_refusal(code: u16) -> String {
@@ -796,6 +828,7 @@ fn problem(error: LabError) -> Problem {
             ChatError::Closed => Problem::Lost(io::ErrorKind::NotConnected),
             ChatError::SignInRefused => Problem::SignInRefused,
             ChatError::Request(_) => Problem::InvalidRequest,
+            ChatError::Rejected(E_TOO_MANY_URGENT) => Problem::TooManyUrgent,
             ChatError::Rejected(code) => Problem::Refused(code),
             ChatError::SignInProtocol
             | ChatError::HandshakeRefused
@@ -982,6 +1015,10 @@ impl Worker {
             threads_sent: BTreeMap::new(),
             quotes_sent: BTreeMap::new(),
             origins_sent: BTreeMap::new(),
+            marks_sent: BTreeMap::new(),
+            urgent_sent: BTreeMap::new(),
+            urgent_from: BTreeMap::new(),
+            marking: None,
             reactions_sent: BTreeMap::new(),
             pins_sent: BTreeMap::new(),
             room_settings_sent: BTreeMap::new(),
@@ -1127,6 +1164,12 @@ struct Run {
     threads_sent: BTreeMap<String, Vec<(u64, u64)>>,
     /// The last quotes sent, per room (task T342b).
     quotes_sent: BTreeMap<String, Vec<(u64, QuoteLine)>>,
+    /// The last marks sent, per room; the last urgent message sent; the head each room had when it was first read, so what
+    /// is past it is new; and the mark of the message being posted (task T441).
+    marks_sent: BTreeMap<String, Vec<(u64, Importance)>>,
+    urgent_sent: BTreeMap<String, Option<u64>>,
+    urgent_from: BTreeMap<String, u64>,
+    marking: Option<Importance>,
     /// The last origins of forwarded messages sent, per room (task T440).
     origins_sent: BTreeMap<String, Vec<(u64, Origin)>>,
     /// The call this app is in, `(room, call)`, and when its next heartbeat is due (task T360a2).
@@ -1280,6 +1323,7 @@ impl Run {
                 Some(Input::Command(Command::Reply { room, parent, text })) => self.reply(room, parent, text),
                 Some(Input::Command(Command::Quote { room, quoted, text, files })) => self.quote(room, quoted, text, files),
                 Some(Input::Command(Command::Forward { from, cursor, to })) => self.forward(from, cursor, to),
+                Some(Input::Command(Command::Marked { importance, post })) => self.marked(importance, *post),
                 Some(Input::Command(Command::CallStart { room, video })) => self.call_start(room, video),
                 Some(Input::Command(Command::CallJoin { room, call })) => self.call_join(room, call),
                 Some(Input::Command(Command::CallLeave { room, call })) => self.call_leave(room, call),
@@ -1321,6 +1365,7 @@ impl Run {
                     self.end_remote_session();
                     // Whoever signs in next starts from what the rooms hold then (T348).
                     self.newest_sent.clear();
+                    self.urgent_from.clear();
                     if was_signed_in {
                         self.emit(Event::SignedOut);
                     }
@@ -1339,6 +1384,13 @@ impl Run {
     }
 
     fn emit(&mut self, event: Event) {
+        // A message that was not sent comes back with its mark (task T441).
+        if let (Event::PostFailed { room, .. }, Some(importance)) = (&event, self.marking) {
+            let back = Event::MarkBack { room: room.clone(), importance };
+            self.marking = None;
+            self.emit(event);
+            return self.emit(back);
+        }
         if self.events.send(event).is_err() {
             self.gone = true;
         } else {
@@ -1435,6 +1487,8 @@ impl Run {
         self.unloaded_sent.clear();
         self.quotes_sent.clear();
         self.origins_sent.clear();
+        self.marks_sent.clear();
+        self.urgent_sent.clear();
         self.recovery_epochs.clear();
         self.saved_sent = None;
         self.saved_requested = false;
@@ -1473,6 +1527,7 @@ impl Run {
         let manages_members = session.manages_members();
         let quotes_offered = session.quotes_offered();
         let forwards_offered = session.forwards_offered();
+        let marks_offered = session.marks_offered();
         self.polls = 0;
         self.session = Some(session);
         // Whether this version may still be used comes before SignedIn, so the chat never shows first (task T413b).
@@ -1509,6 +1564,7 @@ impl Run {
         self.emit(Event::MembersOffered(manages_members));
         self.emit(Event::QuotesOffered(quotes_offered));
         self.emit(Event::ForwardOffered(forwards_offered));
+        self.emit(Event::MarksOffered(marks_offered));
         self.publish_directs();
         self.publish_details();
         self.emit(Event::SignedIn { email: self.me.clone(), rooms });
@@ -1706,6 +1762,7 @@ impl Run {
         self.seen.retain(|room, _| followed.contains(room));
         self.unread.retain(|room, _| followed.contains(room));
         self.newest_sent.retain(|room, _| followed.contains(room));
+        self.urgent_from.retain(|room, _| followed.contains(room));
         self.read_states_sent.retain(|room, _| followed.contains(room));
         self.room_settings_sent.retain(|room, _| followed.contains(room));
         self.gaps_sent.retain(|room, _| followed.contains(room));
@@ -1744,6 +1801,8 @@ impl Run {
         self.reactions_sent.remove(room);
         self.quotes_sent.remove(room);
         self.origins_sent.remove(room);
+        self.marks_sent.remove(room);
+        self.urgent_sent.remove(room);
         self.pins_sent.remove(room);
         if let Some(session) = self.session.as_mut() {
             session.forget_room(room);
@@ -2437,7 +2496,11 @@ impl Run {
         let Some(session) = self.session.as_mut() else {
             return self.emit(Event::PostFailed { room, text, problem: Problem::NotSignedIn });
         };
-        match session.post(&room, &text) {
+        let sent = match self.marking {
+            Some(importance) => session.marked(importance, |session| session.post(&room, &text)),
+            None => session.post(&room, &text),
+        };
+        match sent {
             Ok(cursor) => {
                 self.emit(Event::Posted { room: room.clone(), cursor });
                 self.sync_room(&room, false);
@@ -2619,7 +2682,11 @@ impl Run {
         if !session.quotes_offered() {
             return self.emit(Event::PostFailed { room, text, problem: Problem::QuotesNotOffered });
         }
-        match session.quote(&room, quoted, &text, files) {
+        let sent = match self.marking {
+            Some(importance) => session.marked(importance, |session| session.quote(&room, quoted, &text, files)),
+            None => session.quote(&room, quoted, &text, files),
+        };
+        match sent {
             Ok(cursor) => {
                 self.emit(Event::Posted { room: room.clone(), cursor });
                 self.sync_room(&room, false);
@@ -2639,6 +2706,45 @@ impl Run {
                     self.fail_connection(problem, true);
                 }
             }
+        }
+    }
+
+    /// Post a marked message (task T441): as `post`, `post_files` or `quote`.
+    fn marked(&mut self, importance: Importance, post: Command) {
+        let offered = self.session.as_ref().is_none_or(SignedInSession::marks_offered);
+        self.marking = Some(importance);
+        match post {
+            Command::Post { room, text } | Command::PostFiles { room, text, .. } | Command::Quote { room, text, .. } if !offered => {
+                self.emit(Event::PostFailed { room, text, problem: Problem::MarksNotOffered });
+            }
+            Command::Post { room, text } => self.post(room, text),
+            Command::PostFiles { room, text, files } => self.post_files(room, text, files),
+            Command::Quote { room, quoted, text, files } => self.quote(room, quoted, text, files),
+            _ => {}
+        }
+        self.marking = None;
+    }
+
+    /// The urgent message `room` has for the person, when that changes (task T441; see `Event::Urgent`).
+    fn publish_urgent(&mut self, room: &str, marks: &[(u64, Importance)], lines: &[Shown], top: u64) {
+        let from = *self.urgent_from.entry(room.to_owned()).or_insert_with(|| self.newest_sent.get(room).copied().unwrap_or(top));
+        let Some(session) = self.session.as_mut() else { return };
+        let read = session.read_state(room).filter(|_| self.open.as_deref() != Some(room)).map_or(0, |state| state.position);
+        let urgent = marks.iter().rev().filter(|(cursor, importance)| *importance == Importance::Urgent && *cursor > read).find_map(|(cursor, _)| {
+            lines.iter().find_map(|entry| match entry {
+                Shown::Line(line) if line.cursor == *cursor && !line.author.eq_ignore_ascii_case(&self.me) => Some(line.clone()),
+                _ => None,
+            })
+        });
+        let recent = |cursor: u64, session: &mut SignedInSession| {
+            let sent = session.sent_times(room).into_iter().find_map(|(at, ms)| (at == cursor).then_some(ms));
+            sent.is_some_and(|ms| wall_ms().saturating_sub(ms) < URGENT_MS)
+        };
+        let urgent = urgent.filter(|line| line.cursor > from || recent(line.cursor, session));
+        let cursor = urgent.as_ref().map(|line| line.cursor);
+        if self.urgent_sent.get(room).copied().flatten() != cursor {
+            self.urgent_sent.insert(room.to_owned(), cursor);
+            self.emit(Event::Urgent { room: room.to_owned(), line: urgent });
         }
     }
 
@@ -2684,7 +2790,11 @@ impl Run {
         let Some(session) = self.session.as_mut() else {
             return self.emit(Event::PostFailed { room, text, problem: Problem::NotSignedIn });
         };
-        match session.post_files(&room, &text, files) {
+        let sent = match self.marking {
+            Some(importance) => session.marked(importance, |session| session.post_files(&room, &text, files)),
+            None => session.post_files(&room, &text, files),
+        };
+        match sent {
             Ok(cursor) => {
                 self.emit(Event::Posted { room: room.clone(), cursor });
                 self.sync_room(&room, false);
@@ -3193,6 +3303,12 @@ impl Run {
                 self.emit(Event::Origins { room: room.to_owned(), origins });
             }
         }
+        // Which messages are important or urgent, when that changes (task T441).
+        let marks = self.session.as_mut().map(|session| session.marks_in(room)).unwrap_or_default();
+        if recovered || self.marks_sent.get(room).map_or(!marks.is_empty(), |last| *last != marks) {
+            self.marks_sent.insert(room.to_owned(), marks.clone());
+            self.emit(Event::Marks { room: room.to_owned(), marks: marks.clone() });
+        }
         if is_open || recovered {
             if is_open {
                 let newest = lines.iter().filter_map(|entry| if let Shown::Line(line) = entry { Some(line.cursor) } else { None }).max();
@@ -3207,6 +3323,9 @@ impl Run {
         // The room's newest message, for a notification (T348): every followed room, whether or not it is open.
         let newest = lines.iter().filter_map(|entry| if let Shown::Line(line) = entry { Some(line) } else { None }).max_by_key(|line| line.cursor);
         let top = newest.map_or(0, |line| line.cursor);
+        if self.followed.contains(room) {
+            self.publish_urgent(room, &marks, &lines, top);
+        }
         // A room that is read without being followed (a meeting's room during its call) is not in the person's list.
         match self.newest_sent.get(room).copied().filter(|_| self.followed.contains(room)) {
             // The first read of a room the person already had: where it starts.

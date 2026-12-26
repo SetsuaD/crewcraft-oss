@@ -159,6 +159,7 @@ impl Client {
                 || first == crewcraft_proto::push::THREADED
                 || first == crewcraft_proto::push::QUOTED
                 || first == crewcraft_proto::push::FORWARDED
+                || first == crewcraft_proto::push::MARKED
                 || first == crewcraft_proto::push::REACTED
                 || first == crewcraft_proto::push::ARCHIVED
                 || first == crewcraft_proto::push::SENT
@@ -190,6 +191,7 @@ impl Client {
                     | Push::Threaded { room, .. }
                     | Push::Quoted { room, .. }
                     | Push::Forwarded { room, .. }
+                    | Push::Marked { room, .. }
                     | Push::Reacted { room, .. } => room.clone(),
                     Push::Archived { room, .. } | Push::Sent { room, .. } => room.clone(),
                     Push::CallLine { room, .. } | Push::CallState { room, .. } => room.clone(),

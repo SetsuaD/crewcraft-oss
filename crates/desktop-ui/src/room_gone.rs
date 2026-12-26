@@ -36,6 +36,7 @@ impl Window {
         self.reactions.remove(room);
         self.quotes.forget(room);
         self.origins.remove(room);
+        self.marks.forget(room);
         if self.forwarding(room) {
             self.put_forward_away();
         }

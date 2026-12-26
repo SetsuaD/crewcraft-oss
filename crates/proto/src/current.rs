@@ -6,7 +6,8 @@
 //! u64 parent (zero for none) | bool has_time | [u64 time]. File: u8 index | 16 id | str name | u64 size |
 //! bool has_image | [u32 width | u32 height]. Reaction: u8 code | str author. Quote (kind 3, T342a, only for a client
 //! that agreed to `request::FEATURE_QUOTES`): `quote::Quote`, of an older message in the room. Origin (kind 4,
-//! T440, only for a client that agreed to `request::FEATURE_FORWARD`): `forward::Origin`. Strings have u16 byte lengths;
+//! T440, only for a client that agreed to `request::FEATURE_FORWARD`): `forward::Origin`. Importance (kind 5, T441,
+//! only for a client that agreed to `request::FEATURE_IMPORTANCE`): u8 importance. Strings have u16 byte lengths;
 //! integers are big-endian and booleans are exactly zero or one. Pages are locally ordered; the receiver also
 //! validates the complete stream, including page continuity and metadata belonging to captured messages.
 
@@ -59,6 +60,11 @@ pub enum CurrentRecord {
         cursor: u64,
         quote: Quote,
     },
+    /// That the message at `cursor` is important or urgent (task T441).
+    Importance {
+        cursor: u64,
+        importance: crate::importance::Importance,
+    },
     /// Where the forwarded message at `cursor` comes from (task T440).
     Origin {
         cursor: u64,
@@ -75,6 +81,7 @@ impl CurrentRecord {
             Self::Reaction { cursor, reaction, author } => (*cursor, 2, *reaction, author),
             Self::Quote { cursor, .. } => (*cursor, 3, 0, ""),
             Self::Origin { cursor, .. } => (*cursor, 4, 0, ""),
+            Self::Importance { cursor, .. } => (*cursor, 5, 0, ""),
         }
     }
 }
@@ -166,7 +173,10 @@ fn check_page(page: &CurrentPage) -> Result<(), CodecError> {
                     let expected = match previous {
                         CurrentRecord::Message { .. } => 0,
                         CurrentRecord::File { index, .. } => index.saturating_add(1),
-                        CurrentRecord::Reaction { .. } | CurrentRecord::Quote { .. } | CurrentRecord::Origin { .. } => {
+                        CurrentRecord::Reaction { .. }
+                        | CurrentRecord::Quote { .. }
+                        | CurrentRecord::Origin { .. }
+                        | CurrentRecord::Importance { .. } => {
                             return Err(CodecError::FieldLength);
                         }
                     };
@@ -187,7 +197,7 @@ fn check_page(page: &CurrentPage) -> Result<(), CodecError> {
                 }
             }
             // `forward::write` checks it.
-            CurrentRecord::Origin { .. } => {}
+            CurrentRecord::Origin { .. } | CurrentRecord::Importance { .. } => {}
         }
         previous = Some(record);
     }
@@ -226,6 +236,7 @@ fn encode_record(out: &mut Vec<u8>, record: &CurrentRecord) -> Result<(), CodecE
         }
         CurrentRecord::Quote { quote, .. } => crate::quote::write(out, quote)?,
         CurrentRecord::Origin { origin, .. } => crate::forward::write(out, origin)?,
+        CurrentRecord::Importance { importance, .. } => out.push(importance.code()),
     }
     Ok(())
 }
@@ -279,7 +290,7 @@ impl Reader<'_> {
 
     fn record(&mut self) -> Result<CurrentRecord, CodecError> {
         let kind = self.byte()?;
-        if kind > 4 {
+        if kind > 5 {
             return Err(CodecError::BadKind(kind));
         }
         let cursor = u64::from_be_bytes(self.array()?);
@@ -310,6 +321,7 @@ impl Reader<'_> {
                 Ok(CurrentRecord::Reaction { cursor, reaction, author })
             }
             3 => Ok(CurrentRecord::Quote { cursor, quote: crate::quote::read(self.bytes, &mut self.position)? }),
+            5 => Ok(CurrentRecord::Importance { cursor, importance: crate::importance::Importance::from_code(self.byte()?)? }),
             4 => Ok(CurrentRecord::Origin { cursor, origin: crate::forward::read(self.bytes, &mut self.position)? }),
             other => Err(CodecError::BadKind(other)),
         }
@@ -346,8 +358,8 @@ mod tests {
         hostile[flags + 3] = (MAX_CURRENT_PAGE_RECORDS + 1) as u8;
         assert_eq!(decode_page(&hostile), Err(CodecError::FieldLength));
         hostile = bytes.clone();
-        hostile[flags + 4] = 5;
-        assert_eq!(decode_page(&hostile), Err(CodecError::BadKind(5)));
+        hostile[flags + 4] = 6;
+        assert_eq!(decode_page(&hostile), Err(CodecError::BadKind(6)));
         hostile = bytes.clone();
         hostile[7] = 255;
         assert_eq!(decode_page(&hostile), Err(CodecError::BadUtf8));

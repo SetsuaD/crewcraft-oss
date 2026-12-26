@@ -21,7 +21,7 @@ use crewcraft::bootstrap_transport::BootstrapEndpoint;
 use crewcraft::enroll_client::{FirstTotpCode, TotpSetup};
 use crewcraft::lab_client::LabSession;
 use crewcraft::lab_device::{LabDevice, LabDeviceKey};
-use crewcraft_client_core::room_view::Shown;
+use crewcraft_client_core::room_view::{Importance, Shown};
 use crewcraft_desktop_ui::shown_time;
 use crewcraft_enroll::EnrollmentCode;
 use crewcraft_enroll::server_trust::RootFingerprint;
@@ -386,7 +386,7 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
                     session = Some(open);
                     println!("Signed in.");
                     println!(
-                        "Commands: post <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, sync, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, quit."
+                        "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, sync, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, quit."
                     );
                 }
                 Err(error) => eprintln!("Sign-in failed ({error:?}). Try a fresh code."),
@@ -394,6 +394,11 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
         } else if let Some(active) = &mut session {
             if let Some(message) = command.strip_prefix("post ") {
                 match active.post(room, message) {
+                    Ok(cursor) => println!("Sent at {cursor}."),
+                    Err(error) => eprintln!("Post failed ({error:?})."),
+                }
+            } else if let Some((importance, message)) = marked_message(command) {
+                match active.marked(importance, |active| active.post(room, message)) {
                     Ok(cursor) => println!("Sent at {cursor}."),
                     Err(error) => eprintln!("Post failed ({error:?})."),
                 }
@@ -425,14 +430,18 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
                         // Each message with when it was sent, from a server that says (T439).
                         let times: std::collections::BTreeMap<u64, u64> = active.sent_times(room).into_iter().collect();
                         let origins: std::collections::BTreeMap<_, _> = active.origins(room).into_iter().collect();
+                        let marks: std::collections::BTreeMap<_, _> = active.marks_in(room).into_iter().collect();
                         for entry in lines {
                             if let Shown::Line(line) = entry {
                                 let clock = Some(crewcraft::local_clock::clock());
                                 let sent = times.get(&line.cursor).map_or(String::new(), |ms| format!("{} ", shown_time(clock, *ms)));
+                                // And that it is important or urgent (T441).
+                                let mark =
+                                    marks.get(&line.cursor).map_or("", |mark| if *mark == Importance::Urgent { "(urgent) " } else { "(important) " });
                                 // And who wrote a forwarded one (T440).
                                 let origin =
                                     origins.get(&line.cursor).map_or(String::new(), |origin| format!("(from {}) ", printable(&origin.author)));
-                                println!("{} {sent}{} {origin}{}", line.cursor, printable(&line.author), printable(&line.html));
+                                println!("{} {sent}{} {mark}{origin}{}", line.cursor, printable(&line.author), printable(&line.html));
                             }
                         }
                         println!("History through {head}.");
@@ -460,7 +469,7 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
                 describe_command(active, room, Detail::Topic, topic.trim());
             } else {
                 println!(
-                    "Commands: post <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, sync, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, signin, quit."
+                    "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, sync, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, signin, quit."
                 );
             }
         } else {
@@ -471,6 +480,16 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
 
 const MEMBER_COMMANDS: &str = "members, member add|remove|member|admin|owner <email>";
 const ROOM_COMMANDS: &str = "room, rename <name>, topic [<text>]";
+
+/// `important <message>` or `urgent <message>`: a marked message (T441).
+fn marked_message(command: &str) -> Option<(Importance, &str)> {
+    let (word, message) = command.split_once(' ')?;
+    match word {
+        "important" => Some((Importance::Important, message)),
+        "urgent" => Some((Importance::Urgent, message)),
+        _ => None,
+    }
+}
 
 /// `forward <cursor> <room>`: copy a message of this room, with its files, to another room (T440).
 fn forward_command(active: &mut LabSession, room: &str, arguments: &str) {
