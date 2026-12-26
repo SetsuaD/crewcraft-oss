@@ -123,8 +123,7 @@ On iOS, `crewcraft` opens `DesktopApp` through `crewcraft::ios` (`apps/crewcraft
 
 Known gaps, each for a later task: the keyboard's Return key does nothing (winit 0.30 sends it as a `"\n"` character,
 which egui does not treat as Enter; the forms' buttons and the composer's Send button work), there is no VoiceOver
-yet, the app is iPhone-only and portrait-only, and it uses the app-delegate lifecycle that winit 0.30 has, not
-UIScene. A device build adds the App Store's 1024-pixel icon in a one-image asset catalog, compiled by `actool` (T424).
+yet, and the app is iPhone-only and portrait-only. A device build adds the App Store's 1024-pixel icon in a one-image asset catalog, compiled by `actool` (T424).
 
 **Checking it on a simulator.** Nothing can tap a simulator from a script, so `crewcraft --focus-first-field` (a
 launch argument, `xcrun simctl launch <device> io.github.setsuad.crewcraft --focus-first-field`) gives the first text
@@ -160,23 +159,17 @@ on-screen keyboard shows, and tap a field.
 
 - The Info.plist declares a URL type (`CFBundleURLTypes`, scheme `crewcraft`), so iOS opens the app for a
   `crewcraft://enroll?...` link.
-- winit 0.30 starts UIKit with no app delegate of its own, on purpose, and gives Rust no event for the URL the app is
-  opened with. `crates/ios-links` fills that gap with a small app delegate declared in Rust with `objc2`
-  (`CrewCraftLinkDelegate`, no Objective-C or Swift source). `crewcraft::ios::run` installs it before the window
-  opens: it watches for the launch to finish, takes the launch options' URL (a link that started the app), then
-  becomes the app's delegate, so UIKit hands it every later link through `application:openURL:options:`. If something
-  else is already the app's delegate it stays, and links then arrive only at launch (the log says so).
+- winit 0.30 gives Rust no event for the URL the app is opened with. `crates/ios-links` fills that gap with the app's
+  scene delegate (T419, below), declared in Rust with `objc2` (no Objective-C or Swift source). UIKit hands it a link
+  that started the app in the scene's connection options, and every later link through `scene:openURLContexts:`.
 - Each link goes to the crate's inbox (only the newest, at most 4096 bytes, only the `crewcraft` scheme, wiped from
   memory when dropped), which asks the window for a frame. `PhoneApp` hands it to the app before that frame
   (`DesktopApp::open_link`, the same path as Android's T405), which fills the enrollment form when it is an
   invitation link. Only whether a link arrived and whether it was an invitation is logged, never the link.
 - Unlike Android, a link opened while the app is running fills the form too.
-- `crates/ios-links` is the one place on iOS with `unsafe` code (declaring the Objective-C class and registering it
-  with UIKit): the crate sets `unsafe_code = "deny"` and allows it in its iOS module only. Its plain-Rust half (the
+- `crates/ios-links` is the one place on iOS with `unsafe` code (declaring the Objective-C class and using the window's
+  handle): the crate sets `unsafe_code = "deny"` and allows it in its iOS module only. Its plain-Rust half (the
   inbox) and `PhoneApp`'s link handling are tested on Linux (`cargo test -p crewcraft --test t423_ios_links`).
-- The launch-options key and `application:openURL:options:` belong to the app-delegate lifecycle, which Apple marks
-  deprecated in favour of scenes. When winit moves to the UIScene lifecycle, the link moves to the scene's URL
-  contexts; this module is the one place to change.
 - Checking it on a simulator: `xcrun simctl openurl <device> '<link>'` makes iOS ask "Open in “CrewCraft”?" (for any
   link opened from outside an app), which only a person can answer. So the self-test build (`cargo xtask ios
   --self-test`), once its test is done, asks iOS to open the test's invitation link from inside the app
@@ -184,6 +177,22 @@ on-screen keyboard shows, and tap a field.
   iPhone 17 simulator (iOS 26.5), twice: `crewcraft links: open link received (168 characters)`, then `crewcraft:
   opened from an invitation link`, and the screenshot shows the link in the enrollment form. With
   `simctl openurl`, iOS offered CrewCraft for the link, which shows the URL type is registered.
+
+### The app's scene (T419)
+
+- iOS refuses to start an app built with the iOS 27 SDK (Xcode 27) that does not use the scene life cycle: it ends at
+  launch with "UIScene life cycle is required for apps built with this SDK". winit 0.30 has none, so the app brings its
+  own: the Info.plist declares one window scene (`UIApplicationSceneManifest`, no second window) and names its delegate,
+  `CrewCraftSceneDelegate` in `crates/ios-links`. UIKit finds the class by that name, so `crewcraft::ios::run` registers
+  it before the window opens; a test keeps the two names the same.
+- winit's window belongs to no scene, and iOS shows only windows that do. `crewcraft_ios_links::attach_window` puts it
+  into the connected scene as soon as eframe has made it. The window is kept, and moves to each scene iOS connects
+  later: iOS may take the scene of an app in the background away.
+- winit goes on hearing about the foreground and background from UIKit's application notifications, which iOS still
+  sends to an app with one scene.
+- Run on an iPhone 17 simulator (iOS 27.3), built with Xcode 27.3: the app starts; the text field takes the keyboard;
+  an invitation link fills the form when the app is running and when the link starts it; and the app goes to the
+  background and comes back.
 
 ## Prerequisites outside the code
 
