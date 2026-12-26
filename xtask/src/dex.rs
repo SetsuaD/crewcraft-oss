@@ -26,13 +26,14 @@
 /// The activity's class, as the manifest names it.
 pub const ACTIVITY: &str = "io.github.setsuad.crewcraft.MainActivity";
 
-/// Every name in the file, in the order the format asks for (by UTF-16 code units). The constants below are places in it.
+/// Every name in the file, in the order the format asks for (by UTF-16 code units), where `ACTIVITY` stands for the name
+/// `activity_type` makes of it. The constants below are places in it.
 const STRINGS: [&str; 11] = [
     "<init>",
     "I",
     "Landroid/app/NativeActivity;",
     "Landroid/content/Intent;",
-    "Lio/github/setsuad/crewcraft/MainActivity;",
+    ACTIVITY,
     "V",
     "VIIL",
     "answer",
@@ -56,6 +57,11 @@ const CONSTRUCTOR: u32 = 0x1_0000;
 const NONE: u32 = 0xffff_ffff;
 
 const HEADER_SIZE: u32 = 0x70;
+
+/// The activity's name as a type, which has slashes where the class has dots.
+fn activity_type() -> String {
+    format!("L{};", ACTIVITY.replace('.', "/"))
+}
 
 /// The constructor: calls `NativeActivity`'s.
 const CONSTRUCTOR_CODE: [u16; 4] = [
@@ -148,6 +154,7 @@ pub fn classes() -> Vec<u8> {
         .iter()
         .map(|text| {
             let start = file.len() as u32;
+            let text = if *text == ACTIVITY { activity_type() } else { (*text).to_owned() };
             uleb(&mut file, text.len() as u32);
             file.extend_from_slice(text.as_bytes());
             file.push(0);
