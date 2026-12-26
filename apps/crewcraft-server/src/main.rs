@@ -450,20 +450,29 @@ fn invite_service(data: &Path, name: &str, invitation_file: Option<&Path>) -> io
     show_service_invitation(data, name, out, invitation_file)
 }
 
+/// What the running server answers, or, when none is running, what the block does with the installation itself. A server on
+/// Windows has no socket to ask over.
+macro_rules! ask_or_open {
+    ($data:ident, $running:ident => $ask:expr, $offline:block) => {{
+        #[cfg(unix)]
+        {
+            if let Some($running) = ControlClient::connect($data) { $ask } else $offline
+        }
+        #[cfg(not(unix))]
+        $offline
+    }};
+}
+
 fn show_service_invitation(data: &Path, name: &str, out: InvitationOut, invitation_file: Option<&Path>) -> io::Result<()> {
     // A service never signs in, whichever way this server's people do, so its link does not say how.
     let mut display = LinkTerminal { signin: None, ..link_display(data, out)? };
-    let issued = 'issued: {
-        #[cfg(unix)]
-        if let Some(running) = ControlClient::connect(data) {
-            break 'issued running.service_code(name, |address, code| display.show_text(address, code).is_ok());
-        }
+    let issued = ask_or_open!(data, running => running.service_code(name, |address, code| display.show_text(address, code).is_ok()), {
         let (mut installation, _) = open_offline(data)?;
         lab_admin::invite_service(&mut installation.accounts, name, None, now_ms(), &mut display)
             .map_err(|error| service_admin::explain_invite(name, &error))
             .and_then(|_| service_admin::code_shown(now_in(&Audit::open(data)), name))
             .map_err(io::Error::other)
-    };
+    });
     issued?;
     if let Some(path) = invitation_file {
         println!("Invitation for the service {name} written to {} (readable by its owner only)", path.display());
@@ -473,15 +482,11 @@ fn show_service_invitation(data: &Path, name: &str, out: InvitationOut, invitati
 
 /// `service-devices`: the service's devices, one a line.
 fn service_devices(data: &Path, name: &str) -> io::Result<()> {
-    let lines = 'lines: {
-        #[cfg(unix)]
-        if let Some(running) = ControlClient::connect(data) {
-            break 'lines running.service_devices(name)?;
-        }
+    let lines = ask_or_open!(data, running => running.service_devices(name)?, {
         let (installation, _) = open_offline(data)?;
         let devices = service_admin::devices(&installation.accounts, name).map_err(io::Error::other)?;
         service_admin::device_lines(&devices, usize::MAX)
-    };
+    });
     if lines.is_empty() {
         println!("The service {name} has no devices.");
     } else {
@@ -493,14 +498,10 @@ fn service_devices(data: &Path, name: &str) -> io::Result<()> {
 /// `service-revoke`: one device of the service stops working.
 fn service_revoke(data: &Path, name: &str, device: &str) -> io::Result<()> {
     let device: u64 = device.parse().map_err(|_| usage("a device number is a whole number"))?;
-    let revoked = 'revoked: {
-        #[cfg(unix)]
-        if let Some(running) = ControlClient::connect(data) {
-            break 'revoked running.service_revoke(name, device)?;
-        }
+    let revoked = ask_or_open!(data, running => running.service_revoke(name, device)?, {
         let (mut installation, _) = open_offline(data)?;
         service_admin::revoke(&mut installation.accounts, now_in(&Audit::open(data)), name, device).map_err(io::Error::other)?
-    };
+    });
     if revoked {
         println!("Device {device} of the service {name} is revoked.");
     } else {
@@ -511,17 +512,13 @@ fn service_revoke(data: &Path, name: &str, device: &str) -> io::Result<()> {
 
 /// `service-join` and `service-leave`: the service is put in the room, or taken out of it.
 fn service_room(data: &Path, name: &str, room: &str, owner: &str, join: bool) -> io::Result<()> {
-    'changed: {
-        #[cfg(unix)]
-        if let Some(running) = ControlClient::connect(data) {
-            break 'changed if join { running.service_join(name, room, owner)? } else { running.service_leave(name, room, owner)? };
-        }
+    ask_or_open!(data, running => if join { running.service_join(name, room, owner)? } else { running.service_leave(name, room, owner)? }, {
         let (mut installation, _) = open_offline(data)?;
         let (accounts, rooms) = (&installation.accounts, &mut installation.rooms);
         let audit = Audit::open(data);
         let change = if join { service_admin::join } else { service_admin::leave };
         change(accounts, rooms, now_in(&audit), name, room, owner).map_err(io::Error::other)?;
-    }
+    });
     if join {
         println!("Service {name} is in {room}.");
     } else {
@@ -532,15 +529,11 @@ fn service_room(data: &Path, name: &str, room: &str, owner: &str, join: bool) ->
 
 /// `service-read` (task T622b): the service may read the room from now on, or no longer.
 fn service_read(data: &Path, name: &str, room: &str, owner: &str, on: bool) -> io::Result<()> {
-    let changed = 'changed: {
-        #[cfg(unix)]
-        if let Some(running) = ControlClient::connect(data) {
-            break 'changed running.service_read(name, room, owner, on)?;
-        }
+    let changed = ask_or_open!(data, running => running.service_read(name, room, owner, on)?, {
         let (mut installation, _) = open_offline(data)?;
         let (accounts, rooms) = (&installation.accounts, &mut installation.rooms);
         service_admin::reading(accounts, rooms, now_in(&Audit::open(data)), name, room, owner, on).map_err(io::Error::other)?
-    };
+    });
     match (on, changed) {
         (true, true) => println!("Service {name} may read what is written in {room} from now on. The room was told."),
         (true, false) => println!("Service {name} may read {room} already."),
@@ -552,14 +545,10 @@ fn service_read(data: &Path, name: &str, room: &str, owner: &str, on: bool) -> i
 
 /// `service-rooms` (task T622b): the rooms the service is in, one a line.
 fn service_rooms(data: &Path, name: &str) -> io::Result<()> {
-    let lines = 'lines: {
-        #[cfg(unix)]
-        if let Some(running) = ControlClient::connect(data) {
-            break 'lines running.service_rooms(name)?;
-        }
+    let lines = ask_or_open!(data, running => running.service_rooms(name)?, {
         let (installation, _) = open_offline(data)?;
         service_admin::rooms_of(&installation.accounts, &installation.rooms, name, usize::MAX).map_err(io::Error::other)?
-    };
+    });
     if lines.is_empty() {
         println!("The service {name} is in no room.");
     } else {
@@ -570,16 +559,12 @@ fn service_rooms(data: &Path, name: &str) -> io::Result<()> {
 
 /// `service-remove`: the service is gone for good, and out of its rooms.
 fn service_remove(data: &Path, name: &str) -> io::Result<()> {
-    let rooms = 'removed: {
-        #[cfg(unix)]
-        if let Some(running) = ControlClient::connect(data) {
-            break 'removed running.service_remove(name)?;
-        }
+    let rooms = ask_or_open!(data, running => running.service_remove(name)?, {
         let (mut installation, _) = open_offline(data)?;
         let audit = Audit::open(data);
         let removed = service_admin::remove(&mut installation.accounts, &mut installation.rooms, now_in(&audit), name);
         Some(removed.map_err(io::Error::other)?)
-    };
+    });
     println!("Service {name} removed. Its devices no longer work, and its name stays taken.");
     match rooms {
         Some(0) => println!("It was in no room."),
