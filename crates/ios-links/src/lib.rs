@@ -17,6 +17,9 @@
 //! Photos and files (`pick_files`, `share_file`, `file_news`; task T429) come from the system's own pickers and go to its
 //! own sheet, in `ios/files.rs`.
 //!
+//! A call's sound (`in_call`, `may_listen`; task T455): the audio session and the microphone's permission, in
+//! `ios/sound.rs`.
+//!
 //! Called by: `crewcraft::ios` (the iOS shell installs it before the window opens, attaches the window, takes links
 //! each frame, and opens and closes the page).
 //! Calls: UIKit and Foundation through objc2, on iOS only.
@@ -206,6 +209,34 @@ pub fn file_news() -> Option<FileNews> {
     #[cfg(not(target_os = "ios"))]
     {
         None
+    }
+}
+
+/// The app is in a call from now on, or no longer (task T455): microphone and speaker for a call, and iOS keeps the app
+/// running behind others. From any thread, and it may take a moment. False when iOS refused, and elsewhere than on iOS.
+pub fn in_call(on: bool) -> bool {
+    #[cfg(target_os = "ios")]
+    {
+        ios::sound::in_call(on)
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = on;
+        false
+    }
+}
+
+/// Whether the person lets the app use the microphone. When they were never asked and `ask` is set, iOS asks them now,
+/// and a later call says what they answered. From any thread. False elsewhere than on iOS.
+pub fn may_listen(ask: bool) -> bool {
+    #[cfg(target_os = "ios")]
+    {
+        ios::sound::may_listen(ask)
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = ask;
+        false
     }
 }
 

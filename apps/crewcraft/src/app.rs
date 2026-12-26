@@ -36,6 +36,7 @@ use crate::hardware_key::{HardwareKeys, new_alias};
 use crate::key_vault::{OpenVault, SystemVault};
 use crate::lab_client::LabError;
 use crate::phone_files::{FileDesk, PhoneFiles, Step, remove_copy};
+use crate::phone_sound::{PhoneDevices, PhoneSound};
 use crate::renewal::{SavedCertificate, access_ends};
 use crate::server_endpoint::ServerEndpoint;
 use crate::signed_in::{Credentials, valid_email};
@@ -239,7 +240,7 @@ pub struct Controller {
     /// Opens an organization's sign-in page (tasks T611h, T611i): the system browser, or a test's or a phone's own.
     browser: Browser,
     /// The microphone and speaker for calls (T451, T452): the system's, or a test's own.
-    call_desk: Option<Arc<CallDesk>>,
+    call_desk: Arc<CallDesk>,
     /// Someone looks for the devices there are.
     looking: Option<Receiver<Update>>,
     /// The version this app was released as (T413b); `None` for a build from source, which never asks for a newer one.
@@ -264,6 +265,8 @@ pub struct Phone {
     /// Its pickers for photos and files, and its way to keep a file (task T429). Without them the app asks for a path,
     /// as on a computer.
     pub files: Option<Arc<dyn PhoneFiles>>,
+    /// Its side of a call's sound (task T455). Without it calls use the devices as on a computer.
+    pub sound: Option<Arc<dyn PhoneSound>>,
 }
 
 impl Controller {
@@ -302,7 +305,7 @@ impl Controller {
         wake: Wake,
         config: WorkerConfig,
     ) -> (Self, Vec<Update>) {
-        Self::start_phone(dir, Phone { keys, browser: Arc::new(crate::loopback::open_browser), files: None }, join, wake, config)
+        Self::start_phone(dir, Phone { keys, browser: Arc::new(crate::loopback::open_browser), files: None, sound: None }, join, wake, config)
     }
 
     /// `start_with_hardware_keys` on a phone, whose pages open with its own call (task T414a). The call is needed from
@@ -342,18 +345,20 @@ impl Controller {
             }
         };
         let remembered = store.as_ref().and(dir.as_deref()).and_then(read_last_email);
-        let (hardware, browser, files) = match phone {
-            Some(phone) => (Some(phone.keys), phone.browser, phone.files.map(FileDesk::new)),
-            None => (None, Arc::new(crate::loopback::open_browser) as Browser, None),
+        let (hardware, browser, files, sound) = match phone {
+            Some(phone) => (Some(phone.keys), phone.browser, phone.files.map(FileDesk::new), phone.sound),
+            None => (None, Arc::new(crate::loopback::open_browser) as Browser, None, None),
         };
         if files.is_some() {
             updates.push(Update::PicksFiles);
         }
-        let call_desk = system_devices().map(|devices| {
-            let choice = dir.as_deref().map_or_else(|| Ok(DeviceChoice::default()), crate::sound_file::load);
-            updates.extend(choice.as_ref().err().cloned().map(Update::Failed));
-            Arc::new(CallDesk::new(devices, choice.unwrap_or_default()))
-        });
+        let devices = match sound {
+            Some(phone) => Arc::new(PhoneDevices::new(phone, system_devices())),
+            None => system_devices(),
+        };
+        let choice = dir.as_deref().map_or_else(|| Ok(DeviceChoice::default()), crate::sound_file::load);
+        updates.extend(choice.as_ref().err().cloned().map(Update::Failed));
+        let call_desk = Arc::new(CallDesk::new(devices, choice.unwrap_or_default()));
         let mut controller = Self {
             store,
             dir,
@@ -409,17 +414,17 @@ impl Controller {
 
     /// Use `devices` in the calls of a device enrolled after this call (tests).
     pub fn set_call_devices(&mut self, devices: Arc<dyn CallDevices>) {
-        self.call_desk = Some(Arc::new(CallDesk::new(devices, self.sound_choice().unwrap_or_default())));
+        self.call_desk = Arc::new(CallDesk::new(devices, self.call_desk.choice()));
     }
 
-    /// The microphone and speaker calls use here; `None` where none can be chosen.
+    /// The microphone and speaker calls use here; `None` where the app does not choose them.
     pub fn sound_choice(&self) -> Option<DeviceChoice> {
-        self.call_desk.as_ref().map(|desk| desk.choice())
+        self.call_desk.devices().chosen_here().then(|| self.call_desk.choice())
     }
 
     /// Look for the microphones and speakers beside the window, because a sound system may take seconds to answer.
     fn find_sound_devices(&mut self) {
-        let Some(devices) = self.call_desk.as_ref().map(|desk| desk.devices()) else { return };
+        let devices = self.call_desk.devices();
         let ((done, looking), wake) = (mpsc::channel(), self.wake.clone());
         let started = std::thread::Builder::new().name("crewcraft-sound-list".into()).spawn(move || {
             let _ = done.send(Update::SoundDevices(devices.list()));
@@ -515,9 +520,7 @@ impl Controller {
             }
             Action::UseSoundDevices(choice) => {
                 let saved = self.dir.as_deref().map(|dir| crate::sound_file::save(dir, &choice));
-                if let Some(desk) = &self.call_desk {
-                    desk.choose(choice);
-                }
+                self.call_desk.choose(choice);
                 saved.and_then(Result::err).map(Update::Failed).into_iter().collect()
             }
             Action::GetApp { link } => match (self.browser)(&link) {
@@ -770,9 +773,9 @@ impl Controller {
                 certificates: Box::new(SavedCertificate::new(store.clone(), PROFILE)),
                 browser: self.browser.clone(),
                 app: self.version.clone().map(|version| (std::env::consts::OS.to_owned(), version)),
-                sound: self.call_desk.clone(),
+                sound: Some(self.call_desk.clone()),
             },
-            _ => Installed { sound: self.call_desk.clone(), ..Installed::kept_nowhere() },
+            _ => Installed { sound: Some(self.call_desk.clone()), ..Installed::kept_nowhere() },
         };
         let started = Worker::start_installed(device.endpoint().clone(), identity, self.config, installed, move || wake());
         match started {

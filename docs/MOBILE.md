@@ -99,13 +99,31 @@ and a new layout.
 - Back puts the options away before it leaves the conversation.
 - This is the phone layout on every system: a window narrower than `PHONE_MAX_WIDTH` has it too.
 
+### Calls on a phone (T455)
+
+What both phones share is in [CALLS.md](CALLS.md). Nothing is asked of the person before their first call.
+
+| | iPhone (`crates/ios-links/src/ios/sound.rs`) | Android (`apps/crewcraft-android/src/sound.rs`) |
+|---|---|---|
+| In a call | The app's audio session is one for calls: the loudspeaker, or the headset or Bluetooth device that is connected. Music in another app stops, and may go on afterwards | The app holds the audio focus, so music in another app stops. Android takes the connected headset, otherwise the loudspeaker |
+| Another app in front | The call goes on (`UIBackgroundModes` audio) | **The others stop hearing the person**: Android gives nothing from the microphone to an app that is not in front, and may freeze it later. The app does not say so |
+| The screen | May go off | Stays on, by a wake lock, because the microphone would stop with it |
+| Permissions | The microphone, asked in the first call | The microphone, asked in the first call; `WAKE_LOCK`, never asked |
+
+- A yes counts within 3 seconds, in the same call. After a no the call goes on without a microphone. Android and iOS then stop
+  asking, and only the phone's settings can allow it.
+- Seen with real servers: on the Android 14 emulator, the question, the partner's voice played, the microphone open, and the
+  audio focus taken; on the iPhone simulator (27.3), the question and the partner speaking. The computer under the
+  simulator has no microphone, so nothing was sent from there, and the app said so.
+- Not tried: a real phone, whether its screen really stays on (the emulator's never goes off), a headset, Bluetooth, a phone call that comes in meanwhile.
+
 ### Photos and files on Android (T431)
 
 The message box offers **Attach photo** and **Attach file**, as on an iPhone (T429, below), and the same code keeps the
 order of things (`crewcraft::phone_files`). What differs is in `apps/crewcraft-android/src/files.rs`:
 
 - **Photos and videos** come from Android's photo picker (Android 13 and newer), otherwise from its document picker, as
-  files do. Both hand over only what the person picks, so the app asks for no permission.
+  files do. Both hand over only what the person picks, so this needs no permission.
 - **HEIC** (T438). A picture that the phone keeps as HEIC and that comes from **Attach photo** is made a JPEG by Android's
   own decoder, turned the way it was taken, because not every computer opens HEIC and the preview does not show it. A
   picture Android cannot read is sent as it is, and so is everything from **Attach file**.

@@ -153,7 +153,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
 /// `sound` (task T452): the choice of the dialog in the window, for this computer.
 fn sound(change: Option<(&str, &str)>) -> io::Result<()> {
     let dir = crewcraft::app::data_dir().ok_or_else(|| io::Error::other("this computer has no user data folder"))?;
-    let devices = crewcraft::call_sound::system_devices().ok_or_else(|| io::Error::other("this app has no sound in calls yet"))?;
+    let devices = crewcraft::call_sound::system_devices();
     print!("{}", crewcraft::sound_file::command(&dir, devices.as_ref(), change).map_err(io::Error::other)?);
     Ok(())
 }

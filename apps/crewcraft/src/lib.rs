@@ -22,6 +22,7 @@ pub mod local_clock;
 pub mod loopback;
 mod notices;
 pub mod phone_files;
+pub mod phone_sound;
 pub mod quiet_file;
 pub mod renewal;
 pub mod room_commands;

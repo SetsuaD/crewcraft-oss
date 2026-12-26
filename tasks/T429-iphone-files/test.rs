@@ -323,7 +323,7 @@ fn a_phone_sends_what_the_person_picks_and_hands_over_what_they_save() {
         kept: Mutex::default(),
         news: Mutex::default(),
     });
-    let given = Phone { keys: Arc::new(MemoryKeys::default()), browser: browser(&seen), files: Some(phone.clone()) };
+    let given = Phone { keys: Arc::new(MemoryKeys::default()), browser: browser(&seen), files: Some(phone.clone()), sound: None };
     let (mut app, updates) = Controller::start_phone(Some(scratch.0.join("alice")), given, join, no_wake(), quick());
     assert!(updates.contains(&Update::PicksFiles));
     assert!(!folder.exists(), "copies are not kept from run to run");

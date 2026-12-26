@@ -19,10 +19,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use crewcraft::phone_files::{FileNews, PhoneFiles, safe_name};
 use jni::errors::Result as JniResult;
 use jni::objects::{JObject, JObjectArray, JString, JValue};
-use jni::{Env, JavaVM, jni_sig, jni_str};
+use jni::{Env, jni_sig, jni_str};
 use winit::platform::android::activity::AndroidApp;
 
-use crate::jvm::{activity, java_vm};
+use crate::jvm::with_activity;
 
 /// The first Android with a photo picker of its own.
 const PHOTO_PICKER_SDK: i32 = 33;
@@ -51,19 +51,6 @@ pub struct SystemFiles {
 
 fn unavailable() -> io::Error {
     io::Error::other("Android did not take the request")
-}
-
-/// Run `ask` with the activity. The log names the step and a JNI failure or a Java exception class, never a file.
-fn with_activity<T>(app: &AndroidApp, step: &str, ask: impl FnOnce(&mut Env<'_>, &JObject<'_>) -> JniResult<Option<T>>) -> Option<T> {
-    let vm: JavaVM = java_vm()?;
-    let done = vm.attach_current_thread(|env| -> JniResult<Option<T>> {
-        let Some(activity) = activity(env, app.activity_as_ptr()) else { return Ok(None) };
-        ask(env, &activity)
-    });
-    done.unwrap_or_else(|error| {
-        log::warn!("CrewCraft could not {step}: {error}");
-        None
-    })
 }
 
 impl SystemFiles {

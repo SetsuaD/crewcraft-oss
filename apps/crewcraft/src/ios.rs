@@ -525,6 +525,23 @@ impl crate::phone_files::PhoneFiles for SystemFiles {
     }
 }
 
+/// A call's sound: iOS wants to know that the app is in a call, and asks the person for the microphone (T455).
+#[cfg(target_os = "ios")]
+struct SystemSound;
+
+#[cfg(target_os = "ios")]
+impl crate::phone_sound::PhoneSound for SystemSound {
+    fn in_call(&self, on: bool) {
+        if !crewcraft_ios_links::in_call(on) {
+            eprintln!("crewcraft: iOS did not {} the app's sound for calls", if on { "start" } else { "end" });
+        }
+    }
+
+    fn may_listen(&self, ask: bool) -> bool {
+        crewcraft_ios_links::may_listen(ask)
+    }
+}
+
 #[cfg(target_os = "ios")]
 fn shown(shown: bool) -> std::io::Result<()> {
     if shown { Ok(()) } else { Err(std::io::Error::other("iOS did not show it")) }
@@ -578,7 +595,8 @@ pub fn run(focus_first_field: bool) -> std::io::Result<()> {
                     Ok(())
                 }
             });
-            let phone = crate::app::Phone { keys, browser, files: Some(std::sync::Arc::new(SystemFiles)) };
+            let phone =
+                crate::app::Phone { keys, browser, files: Some(std::sync::Arc::new(SystemFiles)), sound: Some(std::sync::Arc::new(SystemSound)) };
             let app = crate::app::DesktopApp::with_phone(&creation.egui_ctx, join, crate::app::data_dir(), phone);
             let phone = PhoneApp::new(app, focus_first_field)
                 .with_links(crewcraft_ios_links::inbox(), crate::app::DesktopApp::open_link)

@@ -5,7 +5,7 @@
 //!
 //! Owns: those two conversions, reading the launch intent's data, reading what Android covers of the window (T408),
 //! leaving the app with the back button (T411), opening a page in the browser (T414a), and seeing that the activity is destroyed and ending the process then
-//! (T409). Called by: `keystore`, `shell`, `files`. Calls: the
+//! (T409). Called by: `keystore`, `shell`, `files`, `sound`. Calls: the
 //! JVM through the `jni` crate.
 
 #[cfg(not(feature = "selftest"))]
@@ -16,6 +16,8 @@ use jni::JavaVM;
 use jni::objects::{JObject, JString};
 #[cfg(not(feature = "selftest"))]
 use jni::{Env, jni_sig, jni_str};
+#[cfg(not(feature = "selftest"))]
+use winit::platform::android::activity::AndroidApp;
 
 /// The process's JVM, or `None` if android-activity recorded none.
 #[expect(unsafe_code, reason = "the JVM pointer comes from ndk-context, which android-activity sets before android_main runs")]
@@ -40,6 +42,20 @@ pub fn activity<'local>(env: &Env<'local>, activity: *mut c_void) -> Option<JObj
     // SAFETY: `activity` is the JNI global reference to the running `NativeActivity` that android-activity holds for
     // the life of the activity (`ANativeActivity::clazz`). A `JObject` made from it is not deleted when dropped.
     Some(unsafe { JObject::from_raw(env, activity.cast()) })
+}
+
+/// Run `ask` with the activity. The log names the step and a JNI failure or a Java exception class, never a file.
+#[cfg(not(feature = "selftest"))]
+pub fn with_activity<T>(app: &AndroidApp, step: &str, ask: impl FnOnce(&mut Env<'_>, &JObject<'_>) -> jni::errors::Result<Option<T>>) -> Option<T> {
+    let vm = java_vm()?;
+    let done = vm.attach_current_thread(|env| -> jni::errors::Result<Option<T>> {
+        let Some(activity) = activity(env, app.activity_as_ptr()) else { return Ok(None) };
+        ask(env, &activity)
+    });
+    done.unwrap_or_else(|error| {
+        log::warn!("CrewCraft could not {step}: {error}");
+        None
+    })
 }
 
 /// What Android covers of the activity's window: the insets of `getWindow().getDecorView().getRootWindowInsets()`.

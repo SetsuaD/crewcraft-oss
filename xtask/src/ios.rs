@@ -398,6 +398,8 @@ fn bundle_plist(mut strings: Vec<(&'static str, String)>, platform: Platform, ic
     text.push_str(
         "\t<key>NSPhotoLibraryAddUsageDescription</key>\n\t<string>Saves a photo or video from a conversation when you ask for it.</string>\n",
     );
+    // A call goes on while another app is in front or the screen is locked (T455).
+    text.push_str("\t<key>UIBackgroundModes</key>\n\t<array>\n\t\t<string>audio</string>\n\t</array>\n");
     // The one scene the app shows its window in, and the class UIKit tells about it. iOS does not start an app built
     // with the iOS 27 SDK that names none (T419).
     text.push_str(&format!(
@@ -418,10 +420,11 @@ fn bundle_plist(mut strings: Vec<(&'static str, String)>, platform: Platform, ic
 /// unexplained (T425: found on a real iPhone, where the connection waits until the person answers).
 pub const LOCAL_NETWORK_USAGE: &str = "CrewCraft connects to your organization's chat server, which may be on this network.";
 
-/// The string keys every build has: the bundle's identity, its versions, the oldest iOS and the local network reason.
+/// The string keys every build has: the bundle's identity, its versions, the oldest iOS, and why it asks for the local network and the microphone.
 fn common_strings(short: String, bundle_version: String) -> Vec<(&'static str, String)> {
     vec![
         ("NSLocalNetworkUsageDescription", LOCAL_NETWORK_USAGE.to_string()),
+        ("NSMicrophoneUsageDescription", macos::MICROPHONE_USAGE.to_string()),
         ("CFBundleDevelopmentRegion", "en".to_string()),
         ("CFBundleDisplayName", "CrewCraft".to_string()),
         ("CFBundleExecutable", EXECUTABLE.to_string()),

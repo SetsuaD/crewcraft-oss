@@ -30,6 +30,8 @@ crewcraft-oidc.workspace = true
 crewcraft-proto.workspace = true
 # The sound of a call: its session with the media server (T449, T451).
 crewcraft-call-media.workspace = true
+# Its microphone and speaker (T450); a phone asks the person first (T455).
+crewcraft-sound.workspace = true
 # Call keys: sealing sender keys and SFrame (T360d3).
 crewcraft-sframe = { path = "../../crates/sframe" }
 crewcraft-strict-toml.workspace = true
@@ -55,10 +57,8 @@ zeroize.workspace = true
 crewcraft-notify.workspace = true
 
 # The window. default_fonts stays off (docs/CLEAN-ROOM.md rule 3): crewcraft-desktop-ui installs the bundled Inter.
-# In calls (T451), the microphone and speaker; phones ask for them their own way and come later.
 # Desktop: wgpu first, glow (OpenGL) as the fallback, and the screen reader.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-crewcraft-sound.workspace = true
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "glow", "wgpu", "wayland", "x11"] }
 
 # On Android (apps/crewcraft-android, T401): OpenGL ES through glow, under Android's NativeActivity. eframe's

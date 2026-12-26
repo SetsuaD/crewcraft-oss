@@ -97,7 +97,7 @@ fn manifest_is_one_native_activity_with_internet_only() {
     ] {
         assert!(text.contains(expected), "manifest lacks {expected}:\n{text}");
     }
-    assert_eq!(text.matches("<uses-permission").count(), 1);
+    assert_eq!(text.matches("<uses-permission").count(), 3, "calls need the other two (T455)");
     assert_eq!(text.matches("<activity").count(), 1);
     assert!(!text.contains("<service") && !text.contains("<receiver") && !text.contains("<provider"));
     // The library the manifest names is the app crate's library.

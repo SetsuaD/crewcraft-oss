@@ -22,6 +22,8 @@ mod keystore;
 mod selftest;
 #[cfg(target_os = "android")]
 mod shell;
+#[cfg(all(target_os = "android", not(feature = "selftest")))]
+mod sound;
 
 /// The folder under the activity's internal data path (`/data/user/<user>/<package>/files`) where the app keeps
 /// its enrollment and settings. `None` when Android gives no internal data path.

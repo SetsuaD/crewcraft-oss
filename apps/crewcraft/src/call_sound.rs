@@ -58,6 +58,12 @@ pub trait CallDevices: Send + Sync {
     fn list(&self) -> Result<SoundDevices, DeviceTrouble>;
     fn microphone(&self, id: Option<&str>) -> Result<Box<dyn CallMicrophone>, DeviceTrouble>;
     fn speaker(&self, id: Option<&str>) -> Result<Box<dyn CallSpeaker>, DeviceTrouble>;
+    /// A call that uses the devices begins (before the first one opens) or is over (after the last one closed).
+    fn in_call(&self, _on: bool) {}
+    /// Whether the person chooses among them in the app; otherwise the system's own controls do.
+    fn chosen_here(&self) -> bool {
+        true
+    }
 }
 
 /// The devices, and which of them the person chose (task T452): the app changes the choice, and a running call follows it.
@@ -84,15 +90,11 @@ impl CallDesk {
     }
 }
 
-/// The computer's own devices. Phones have none here yet: `None`, and their calls carry no sound.
-pub fn system_devices() -> Option<Arc<dyn CallDevices>> {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    return Some(Arc::new(system::System::default()));
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    None
+/// The devices of this computer or phone. On a phone they are used through `phone_sound::PhoneDevices`.
+pub fn system_devices() -> Arc<dyn CallDevices> {
+    Arc::new(system::System::default())
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod system {
     use crewcraft_sound::{Device, Error, Microphone, Sound, Speaker};
     use crewcraft_ui_model::{DeviceTrouble, SoundDevice, SoundDevices};
@@ -198,6 +200,7 @@ impl CallSound {
         let media = CallMedia::new().map_err(std::io::Error::other)?;
         let (orders, queue) = mpsc::channel();
         let now = Instant::now();
+        let devices = desk.devices();
         let run = Run {
             media,
             socket: None,
@@ -216,7 +219,11 @@ impl CallSound {
             told: None,
             report: Box::new(report),
         };
-        let thread = thread::Builder::new().name("crewcraft-call".into()).spawn(move || run.run(&queue))?;
+        let thread = thread::Builder::new().name("crewcraft-call".into()).spawn(move || {
+            devices.in_call(true);
+            run.run(&queue);
+            devices.in_call(false);
+        })?;
         Ok(Self { orders: Some(orders), thread: Some(thread) })
     }
 

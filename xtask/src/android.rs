@@ -59,8 +59,18 @@ pub const ENTRY_SYMBOL: &str = "ANativeActivity_onCreate";
 pub const MAIN_SYMBOL: &str = "android_main";
 /// The libraries the app may link: the NDK's stable system libraries, which every Android 10 phone has. Anything
 /// else (such as `libc++_shared.so`) would have to ship in the APK, so the build fails on it.
-pub const SYSTEM_LIBRARIES: [&str; 9] =
-    ["libandroid.so", "libc.so", "libdl.so", "libEGL.so", "libGLESv2.so", "libGLESv3.so", "liblog.so", "libm.so", "libnativewindow.so"];
+pub const SYSTEM_LIBRARIES: [&str; 10] = [
+    "libaaudio.so",
+    "libandroid.so",
+    "libc.so",
+    "libdl.so",
+    "libEGL.so",
+    "libGLESv2.so",
+    "libGLESv3.so",
+    "liblog.so",
+    "libm.so",
+    "libnativewindow.so",
+];
 
 pub const USAGE: &str = "\
 usage: cargo xtask apk --version <version> --out <dir> [--target aarch64|x86_64]
@@ -137,7 +147,7 @@ pub fn library_path(abi: Abi) -> String {
 }
 
 /// `AndroidManifest.xml` (as text; `aapt2` compiles it). One activity ([`dex::ACTIVITY`]) that loads the app's library and is
-/// the launcher entry, and opens `crewcraft://enroll` invitation links (T405); the INTERNET permission and nothing else; no backups of the app's data (it
+/// the launcher entry, and opens `crewcraft://enroll` invitation links (T405); the INTERNET permission, the microphone for calls (T455; the person is asked when a call first wants it, and a device without one can have the app too) and nothing else; no backups of the app's data (it
 /// will hold the device's enrollment); the window resizes for the soft keyboard. The activity is not restarted when the
 /// phone's settings change ([`CONFIG_CHANGES`]). `enableOnBackInvokedCallback` is off, so Android 16 still sends the back
 /// button to the app as a key, as every older Android does; without it a NativeActivity is not told of it at all.
@@ -155,6 +165,9 @@ pub fn manifest_with_code(version: &Version, code: u32) -> String {
     android:versionName="{version}">
     <uses-sdk android:minSdkVersion="{MIN_SDK}" android:targetSdkVersion="{TARGET_SDK}" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <application
         android:label="CrewCraft"
         android:icon="@mipmap/{ICON}"

@@ -272,7 +272,7 @@ says what it is built on). A device is used as the system has set it up, and its
 here, so a call changes nothing for other apps. The speaker sets the pace of what is played. A device that is unplugged
 or falls still for two seconds is reported as lost, and the app opens another. `cargo run -p crewcraft-sound --example
 sound_check` tries a computer's devices by hand. Checked that way: PulseAudio 16, PipeWire 0.3.65 and a Mac's speaker. Not
-yet: Windows, iPhone, Android and any real microphone.
+yet: Windows and any real microphone.
 
 **Sound in the app's calls, built (T451).** `apps/crewcraft/src/call_sound.rs` runs one thread for the call the app is in:
 the `CallMedia`, its UDP socket, the microphone and the speaker. The worker owns the call and speaks to the chat server.
@@ -308,8 +308,14 @@ goes through it too and is then dropped. It is always on. A steady tone, such as
 is taken for noise. No automatic level for quiet microphones yet.
 
 The window has a call bar above every pane: mute (Ctrl+D), the way back to the call's room, who speaks, and what is wrong
-with the sound. A server without a media server, and an app that cannot use the devices (phones, for now), say so there.
+with the sound. A server without a media server, and an app that cannot use the devices, say so there.
 Not yet: a level meter, calls from the command line.
+
+**Phones, built (T455).** The same call runs on iPhone and Android. `apps/crewcraft/src/phone_sound.rs` tells the phone
+when the app is in a call, before the first device opens and after the last one closed, and has the person asked for
+the microphone once in a call; until they allow it, they hear the others and the call bar says what is missing. The phone
+chooses the devices: it takes the headset that is connected, so there is no Sound button. [MOBILE.md](MOBILE.md) says
+what each phone does.
 
 ## The app (T360g)
 
