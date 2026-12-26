@@ -2,8 +2,8 @@
 //!
 //! The app is `apps/crewcraft-android`, built as a shared library (`libcrewcraft_android.so`) for one Android ABI
 //! with the Android NDK's linker. Android's own `android.app.NativeActivity` loads it (the manifest names it in
-//! `android.app.lib_name`) and the library runs the same egui window as the desktop app (T401). The APK has no
-//! `classes.dex` (`android:hasCode="false"`).
+//! `android.app.lib_name`) and the library runs the same egui window as the desktop app (T401). The activity is a
+//! class of ours on top of `NativeActivity` that only remembers what a picker answered; [`crate::dex`] writes it (T431).
 //!
 //! What is Rust and what is not: the manifest text, the icon PNGs (rendered from `assets/icon/crewcraft.svg`), the
 //! APK zip with its alignment and the v2 signature are written here and in [`crate::apk`]. Two Android SDK tools
@@ -11,7 +11,7 @@
 //! manifest and the icon into Android's binary XML and resource table (`aapt2 link --output-to-dir`). With a release
 //! keystore (`--keystore`) the APK is signed by the build-tools' `apksigner` instead. docs/NON-RUST-DEPENDENCIES.md lists them.
 //!
-//! Called by: `main.rs`. Calls: cargo, `aapt2`, `apksigner` (only with `--keystore`), [`crate::apk`],
+//! Called by: `main.rs`. Calls: cargo, `aapt2`, `apksigner` (only with `--keystore`), [`crate::apk`], [`crate::dex`],
 //! [`crate::icon`], [`crate::version`] and the shared helpers of [`crate::dist`].
 
 use std::env;
@@ -25,6 +25,7 @@ use object::read::elf::{Dyn, FileHeader};
 use object::{Architecture, BinaryFormat, Object, ObjectSymbol, elf};
 
 use crate::apk::{self, ApkEntry, LIBRARY_ALIGN, STORED_ALIGN, SigningKey, Storage};
+use crate::dex::{self, ACTIVITY};
 use crate::dist;
 use crate::icon;
 use crate::version::Version;
@@ -135,8 +136,8 @@ pub fn library_path(abi: Abi) -> String {
     format!("lib/{}/lib{LIB_NAME}.so", abi.lib_dir())
 }
 
-/// `AndroidManifest.xml` (as text; `aapt2` compiles it). One `NativeActivity` that loads the app's library and is
-/// the launcher entry, and opens `crewcraft://enroll` invitation links (T405); the INTERNET permission and nothing else; no Java code; no backups of the app's data (it
+/// `AndroidManifest.xml` (as text; `aapt2` compiles it). One activity ([`dex::ACTIVITY`]) that loads the app's library and is
+/// the launcher entry, and opens `crewcraft://enroll` invitation links (T405); the INTERNET permission and nothing else; no backups of the app's data (it
 /// will hold the device's enrollment); the window resizes for the soft keyboard. The activity is not restarted when the
 /// phone's settings change ([`CONFIG_CHANGES`]). `enableOnBackInvokedCallback` is off, so Android 16 still sends the back
 /// button to the app as a key, as every older Android does; without it a NativeActivity is not told of it at all.
@@ -157,12 +158,12 @@ pub fn manifest_with_code(version: &Version, code: u32) -> String {
     <application
         android:label="CrewCraft"
         android:icon="@mipmap/{ICON}"
-        android:hasCode="false"
+        android:hasCode="true"
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="false"
         android:extractNativeLibs="false">
         <activity
-            android:name="android.app.NativeActivity"
+            android:name="{ACTIVITY}"
             android:label="CrewCraft"
             android:exported="true"
             android:launchMode="singleTask"
@@ -193,7 +194,7 @@ pub fn icon_resources(svg: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
 }
 
 /// The APK's entries, in order: the compiled manifest, the resource table, the compiled resources, the license
-/// files under `assets/licenses/`, and the library. `linked` is what `aapt2 link --output-to-dir` wrote, as
+/// files under `assets/licenses/`, the app's one class (`classes.dex`), and the library. `linked` is what `aapt2 link --output-to-dir` wrote, as
 /// `(path, contents)`; it must hold `AndroidManifest.xml` and `resources.arsc`. The resource table, images and
 /// library are stored (aligned) and everything else deflated.
 pub fn apk_entries(linked: &[(String, Vec<u8>)], licenses: &[(String, Vec<u8>)], abi: Abi, library: &[u8]) -> Result<Vec<ApkEntry>> {
@@ -216,6 +217,7 @@ pub fn apk_entries(linked: &[(String, Vec<u8>)], licenses: &[(String, Vec<u8>)],
     for (name, data) in licenses {
         entries.push(ApkEntry::new(format!("assets/licenses/{name}"), data.clone(), Storage::Deflated));
     }
+    entries.push(ApkEntry::new("classes.dex", dex::classes(), Storage::Deflated));
     entries.push(ApkEntry::new(library_path(abi), library.to_vec(), Storage::Stored { align: LIBRARY_ALIGN }));
     Ok(entries)
 }

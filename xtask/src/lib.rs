@@ -18,6 +18,7 @@ pub mod appimage;
 pub mod archive;
 pub mod authenticode;
 pub mod deb;
+pub mod dex;
 pub mod dist;
 pub mod icon;
 pub mod ios;

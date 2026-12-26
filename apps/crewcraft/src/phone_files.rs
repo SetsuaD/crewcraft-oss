@@ -5,7 +5,7 @@
 //! for, the folder the copies are in while they are needed, and one picker or sheet at a time. The copies are ordinary
 //! files, so sending and saving them is the worker's existing work.
 //!
-//! Called by: `app::Controller`. Implemented by: `ios` (iPhone). Calls: the file system.
+//! Called by: `app::Controller`. Implemented by: `ios` (iPhone), `crewcraft-android` (T431). Calls: the file system.
 
 use std::collections::VecDeque;
 use std::io;

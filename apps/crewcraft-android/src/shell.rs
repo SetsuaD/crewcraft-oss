@@ -6,7 +6,8 @@
 //! wants text input; asking here as well, explicitly, makes it appear on phones where winit's implicit request is
 //! ignored. The layout stays clear of Android's bars, a camera cutout and the keyboard (T408): the insets are read
 //! before every frame and laid out by the wrapper the iPhone app uses (`crewcraft::ios::PhoneApp`). The controller
-//! keeps the device key in the Android Keystore (`keystore`, T403), and the app ends with its activity (T409,
+//! keeps the device key in the Android Keystore (`keystore`, T403), photos and files come from the phone's pickers
+//! (`files`, T431), and the app ends with its activity (T409,
 //! `EndsWithActivity`). A `selftest` build runs the emulator self-test instead of the window. Called by:
 //! `android-activity` (`android_main`). Calls: `crewcraft::app`, eframe, `keystore`, `selftest`, the crate root.
 
@@ -35,6 +36,8 @@ use crewcraft::hardware_key::HardwareKeys;
 use crewcraft::ios::{self, Screen};
 #[cfg(not(feature = "selftest"))]
 use crewcraft::loopback::phone_browser;
+#[cfg(not(feature = "selftest"))]
+use crewcraft::phone_files::PhoneFiles;
 
 /// The app's entry point, called by `android-activity` on its own thread once the activity is created; returning
 /// ends the app.
@@ -94,6 +97,7 @@ fn window(app: AndroidApp, dir: Option<std::path::PathBuf>) {
     let keystore = crate::keystore::AndroidKeystore::new().ok().map(|keys| Arc::new(keys) as Arc<dyn HardwareKeys>);
     let launch_link = crate::jvm::java_vm().and_then(|vm| crate::jvm::launch_link(&vm, app.activity_as_ptr()));
     let _ = APP.set(app.clone());
+    let files = crate::files::SystemFiles::new(app.clone()).map(|files| Arc::new(files) as Arc<dyn PhoneFiles>);
     let options = eframe::NativeOptions { android_app: Some(app.clone()), renderer: eframe::Renderer::Glow, ..Default::default() };
     let join = join_from_link(JOIN_TIMEOUT);
     let event_loop = match EventLoop::<eframe::UserEvent>::with_user_event().with_android_app(app.clone()).build() {
@@ -106,7 +110,7 @@ fn window(app: AndroidApp, dir: Option<std::path::PathBuf>) {
         options,
         Box::new(move |creation| {
             let mut inner = match keystore {
-                Some(keys) => DesktopApp::with_phone(&creation.egui_ctx, join, dir, Phone { keys, browser: phone_browser(open_page), files: None }),
+                Some(keys) => DesktopApp::with_phone(&creation.egui_ctx, join, dir, Phone { keys, browser: phone_browser(open_page), files }),
                 None => DesktopApp::with_data_dir(&creation.egui_ctx, join, dir),
             };
             // Opened from a crewcraft://enroll link (T405): the link fills the enrollment form. Never logged.

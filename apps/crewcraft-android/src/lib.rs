@@ -12,6 +12,8 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(all(target_os = "android", not(feature = "selftest")))]
+mod files;
 #[cfg(target_os = "android")]
 mod jvm;
 #[cfg(target_os = "android")]
@@ -25,6 +27,22 @@ mod shell;
 /// its enrollment and settings. `None` when Android gives no internal data path.
 pub fn data_dir(internal: Option<&Path>) -> Option<PathBuf> {
     internal.map(|dir| dir.join("crewcraft"))
+}
+
+/// A path for `name` in `folder` that no file has yet: a number goes in front of the extension if it is taken, because
+/// two picked files may have the same name. Task T431.
+pub fn free_path(folder: &Path, name: &str) -> PathBuf {
+    let (stem, extension) = match name.rfind('.') {
+        Some(at) if at > 0 => name.split_at(at),
+        _ => (name, ""),
+    };
+    let mut path = folder.join(name);
+    let mut number = 2;
+    while path.exists() {
+        path = folder.join(format!("{stem} ({number}){extension}"));
+        number += 1;
+    }
+    path
 }
 
 /// Whether the frame that produced `output` wants the soft keyboard: egui asks for text input (IME) while a text

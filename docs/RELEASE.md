@@ -214,9 +214,10 @@ densities, compiles the generated `AndroidManifest.xml` and the icons with `aapt
 
 | Entry | Contents |
 |---|---|
-| `AndroidManifest.xml` | Package `io.github.setsuad.crewcraft`, `versionName` the version, `versionCode` as below, Android 10 (API 29) or later, target API 36, the INTERNET permission only, no Java code (`hasCode="false"`), no backups, one `android.app.NativeActivity` that loads `libcrewcraft_android.so` and is the launcher entry |
+| `AndroidManifest.xml` | Package `io.github.setsuad.crewcraft`, `versionName` the version, `versionCode` as below, Android 10 (API 29) or later, target API 36, the INTERNET permission only, no backups, one activity (`MainActivity`, a `NativeActivity`) that loads `libcrewcraft_android.so` and is the launcher entry |
 | `resources.arsc`, `res/mipmap-*/crewcraft.png` | The app label and the icon at 48 to 192 px; stored, 4-byte aligned |
 | `assets/licenses/` | `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE` and the font's `OFL.txt` |
+| `classes.dex` | `MainActivity`, which remembers what a picker answered; written by `xtask/src/dex.rs` |
 | `lib/<abi>/libcrewcraft_android.so` | The app; stored and 16 KiB aligned, so Android maps it from the APK (`extractNativeLibs="false"`) |
 
 The `versionCode` is `MAJOR * 10000000 + MINOR * 100000 + PATCH * 1000 + STAGE`, with STAGE as in the MSI version
