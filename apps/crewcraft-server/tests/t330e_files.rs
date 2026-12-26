@@ -338,7 +338,7 @@ fn a_file_goes_from_one_person_to_another() {
     let saved = scratch.0.join("saved.jpg");
     let save = Command::Save { file: chip.file, size: chip.size, name: chip.name.clone(), to: Some(saved.clone()) };
     assert!(bob.act(Action::Room(save)).is_empty());
-    poll_until(&mut bob, "the photo's save", |update| matches!(update, Update::Failed(text) if text.starts_with("Saved to")));
+    poll_until(&mut bob, "the photo's save", |update| matches!(update, Update::Done(text) if text.starts_with("Saved to")));
     assert_eq!(fs::read(&saved).unwrap(), [start.as_slice(), picture].concat());
     drop(alice);
     drop(bob);
