@@ -146,6 +146,10 @@ impl<A: eframe::App> PhoneApp<A> {
         &self.inner
     }
 
+    pub fn inner_mut(&mut self) -> &mut A {
+        &mut self.inner
+    }
+
     /// What the app did with the links taken so far.
     pub fn links_seen(&self) -> LinksSeen {
         self.seen
