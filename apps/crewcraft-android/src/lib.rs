@@ -38,6 +38,48 @@ pub fn keyboard_change(shown: bool, wanted: bool) -> Option<bool> {
     (shown != wanted).then_some(wanted)
 }
 
+/// How much of the window Android covers at each edge, in pixels: its status and navigation bars, a camera cutout,
+/// and the soft keyboard while it is up. Task T408.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Covered {
+    pub top: i32,
+    pub left: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+/// `pixels` in egui points on a screen of `density` dots per inch, by the rule winit takes its scale factor from (160
+/// dots per inch are one pixel per point, also when Android does not say). Never negative.
+pub fn points(pixels: i32, density: Option<u32>) -> f32 {
+    let density = density.filter(|density| *density > 0).unwrap_or(160);
+    pixels.max(0) as f32 * 160.0 / density as f32
+}
+
+/// When to look at [`Covered`] again although nothing else asks for a frame. Android tells the app neither when it
+/// has the first answer (the first frame can come before it) nor when the answer follows a rotation or a fold, which
+/// can be a moment after the frame at the new size. Task T408.
+#[derive(Debug, Default)]
+pub struct Recheck {
+    size: egui::Vec2,
+    frames: u8,
+}
+
+impl Recheck {
+    /// How many more frames ask after a change of the window's size.
+    pub const FRAMES: u8 = 12;
+
+    /// After a frame of a window of `size`, in which Android's answer was `known`: whether to draw another one soon.
+    pub fn after_frame(&mut self, size: egui::Vec2, known: bool) -> bool {
+        if size != self.size {
+            self.size = size;
+            self.frames = Self::FRAMES;
+        }
+        let again = !known || self.frames > 0;
+        self.frames = self.frames.saturating_sub(1);
+        again
+    }
+}
+
 /// The line the app writes to the log when it starts, as `crewcraft --version` prints it on the desktop.
 pub fn version_line() -> String {
     let (major, minor) = crewcraft_client_core::PROTOCOL_VERSION;
