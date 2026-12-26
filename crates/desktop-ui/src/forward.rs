@@ -154,7 +154,7 @@ impl Window {
                 many => format!("{many} rooms"),
             };
             live_label(ui, "crewcraft-forward-found", RichText::new(found));
-            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ScrollArea::vertical().id_salt("forward").auto_shrink(false).show(ui, |ui| {
                 for row in &rooms {
                     part(ui, ("forward", &row.name), |ui| {
                         let chosen = form.to.as_deref() == Some(row.name.as_str());

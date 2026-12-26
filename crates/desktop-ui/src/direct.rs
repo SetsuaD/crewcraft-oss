@@ -169,7 +169,7 @@ impl Window {
         let mut cancel = false;
         let mut picked = None;
         egui::CentralPanel::default_margins().show(ui, |ui| {
-            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ScrollArea::vertical().id_salt("direct").auto_shrink(false).show(ui, |ui| {
                 ui.heading("Direct message");
                 if ui.add_enabled(!form.opening, Button::new("Notes (only you)")).clicked() {
                     picked = Some(String::new());

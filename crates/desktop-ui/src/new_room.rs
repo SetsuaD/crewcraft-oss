@@ -273,7 +273,7 @@ impl Window {
         let mut cancel = false;
         let mut create = false;
         egui::CentralPanel::default_margins().show(ui, |ui| {
-            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ScrollArea::vertical().id_salt("new-room").auto_shrink(false).show(ui, |ui| {
                 ui.heading("New room");
                 let label = ui.label("Room name");
                 let name = ui.add(TextEdit::singleline(&mut form.name).char_limit(MAX_NAME_CHARS).desired_width(320.0)).labelled_by(label.id);

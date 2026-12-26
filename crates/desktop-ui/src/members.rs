@@ -482,7 +482,7 @@ impl Window {
         let mut act: Option<(String, MemberChange, Id)> = None;
         let mut focus_row = None;
         let mut focus_leave = false;
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        ScrollArea::vertical().id_salt(("members", room)).auto_shrink(false).show(ui, |ui| {
             ui.heading(format!("Members of {label}"));
             let button = ui.button("Close members");
             take_focus(&mut pane.focus_to, &Return::Close, &button);

@@ -804,6 +804,9 @@ pub struct Window {
     reading: Option<(String, Spot)>,
     /// The place to go back to once something is drawn above it, as in `reading` (T353).
     keep_place: Option<(String, Spot)>,
+    /// Goes up with each room opened. How far a conversation is scrolled is kept for one visit: without a place of its
+    /// own it would start where the last room, or a phone's list of rooms, was left.
+    room_visit: u64,
     /// The rooms whose messages are from before a reconnect. They stay readable until the room comes again, but may be
     /// loaded no longer (T353).
     stale: std::collections::HashSet<String>,
@@ -1174,6 +1177,7 @@ impl Window {
                 } else {
                     self.announce(format!("Signed in to {}.", self.title()));
                     self.arrival = true;
+                    self.room_visit += 1;
                 }
                 self.focus_to = None;
                 self.thread_opener = None;
@@ -1612,7 +1616,7 @@ impl Window {
             // The form scrolls where it does not fit, such as above the on-screen keyboard of a phone held sideways.
             // Not animated: `keep_focus_in_view` needs its scroll in the same frame.
             let view = ui.available_size();
-            ScrollArea::vertical().auto_shrink(false).animated(false).show(ui, |ui| {
+            ScrollArea::vertical().id_salt("sign-in").auto_shrink(false).animated(false).show(ui, |ui| {
                 ui.add_space((view.y * 0.12).min(80.0));
                 ui.vertical_centered(|ui| {
                     // On a phone the form is as wide as the screen: a wider one would push its fields past both edges,
@@ -1940,7 +1944,7 @@ impl Window {
                 ui.weak(if self.room_filter.trim().is_empty() { "No rooms yet." } else { "No room matches." });
             }
             let (archive, rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| self.archived.contains(&row.name));
-            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ScrollArea::vertical().id_salt("rooms").auto_shrink(false).show(ui, |ui| {
                 for row in rows {
                     let settings = self.rooms.settings(&row.name);
                     let unsent = self.rooms.selected() != Some(&row.name) && self.has_unsent(&row.name);
@@ -2084,6 +2088,7 @@ impl Window {
         ui.scope_builder(egui::UiBuilder::new().scope_id(feed), |ui| {
             egui::CentralPanel::default_margins().show(ui, |ui| {
                 let scrolled = ScrollArea::vertical()
+                    .id_salt(("conversation", self.room_visit))
                     .animated(false)
                     .stick_to_bottom(place.keep.is_none() && (focus.is_none() || self.focus_scrolled))
                     .auto_shrink(false)
@@ -2313,6 +2318,7 @@ impl Window {
                 let mut focus_to = self.conversation_focus(ui, &place);
                 egui::CentralPanel::default_margins().show(ui, |ui| {
                     let scrolled = ScrollArea::vertical()
+                        .id_salt(("conversation", self.room_visit))
                         .animated(false)
                         .stick_to_bottom(place.keep.is_none() && (focus.is_none() || self.focus_scrolled))
                         .auto_shrink(false)
@@ -2397,7 +2403,7 @@ impl Window {
                     if rows.is_empty() {
                         ui.label("You are not in any rooms yet.");
                     }
-                    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    ScrollArea::vertical().id_salt("rooms").auto_shrink(false).show(ui, |ui| {
                         let mut open = None;
                         let (archive, rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| self.archived.contains(&row.name));
                         for row in rows {
@@ -2454,7 +2460,7 @@ impl Window {
             if results.is_empty() {
                 ui.label("No messages match.");
             }
-            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ScrollArea::vertical().id_salt(("results", &query)).auto_shrink(false).show(ui, |ui| {
                 for result in &results {
                     let who = if result.author.is_empty() { String::new() } else { format!("{} ", author_text(&result.author)) };
                     let text = format!("{who}in {}: {}", self.rooms.label(&result.room), result.snippet);
@@ -2889,7 +2895,7 @@ impl Window {
                     ui.weak("Showing the newest matching activity.");
                 }
                 let seen = self.activity_counters.map_or(snapshot.seen, |(_, seen)| seen);
-                ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ScrollArea::vertical().id_salt("activity").auto_shrink(false).show(ui, |ui| {
                     for item in &snapshot.items {
                         egui::Frame::group(ui.style()).show(ui, |ui| {
                             let kind = match &item.kind {
@@ -3058,7 +3064,7 @@ impl Window {
                 ui.label("No saved messages yet.");
             }
             Some(messages) => {
-                ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ScrollArea::vertical().id_salt("saved").auto_shrink(false).show(ui, |ui| {
                     for message in &messages {
                         ui.push_id((&message.room, message.cursor), |ui| {
                             let room = format!("in {}", self.rooms.label(&message.room));
@@ -3172,7 +3178,7 @@ impl Window {
                 ui.label("No files in your rooms yet.");
             }
             Some(files) => {
-                ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ScrollArea::vertical().id_salt("files").auto_shrink(false).show(ui, |ui| {
                     for file in files {
                         let button = format!("Save {}", file.name);
                         let name = format!("{} ({})", file.name, short_size(file.size));
@@ -3312,7 +3318,7 @@ impl Window {
         };
         let mut action = None;
         let below = 90.0 + self.mentions.height(mentions::Field::Thread);
-        ScrollArea::vertical().max_height(ui.available_height() - below).auto_shrink(false).show(ui, |ui| {
+        ScrollArea::vertical().id_salt(("thread", room, parent)).max_height(ui.available_height() - below).auto_shrink(false).show(ui, |ui| {
             // The thread's copies of its messages take no returning focus: that goes to the conversation.
             for row in &rows {
                 author_ui(ui, row, &me);
@@ -3665,6 +3671,8 @@ impl Window {
             self.opening = None;
             self.reading = None;
             self.keep_place = None;
+            // After a reconnect the same room is opened again, and is still being read.
+            self.room_visit += u64::from(deliberate);
             self.selected_message = None;
             self.confirm_delete = false;
             self.room_options = false;
