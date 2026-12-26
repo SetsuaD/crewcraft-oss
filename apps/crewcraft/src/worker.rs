@@ -2694,6 +2694,12 @@ impl Run {
         let (Some(session), Some(crypto)) = (self.session.as_mut(), self.crypto.as_mut()) else { return };
         let (keys, boxes) = session.call_inputs(&room, call);
         let Ok(sends) = crypto.step(&keys, &boxes) else { return };
+        if crypto.replaced() {
+            // Out of it here only: the person is still in the call.
+            self.in_call = None;
+            self.crypto = None;
+            return self.emit(Event::LeftCall { room, reason: Some("You are in this call on another device now.".to_owned()) });
+        }
         for send in sends {
             let request = match send {
                 crate::call_crypto::Send::Publish(public) => crewcraft_proto::request::Request::CallKey { room: room.clone(), call, public },

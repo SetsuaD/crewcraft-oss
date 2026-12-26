@@ -322,11 +322,15 @@ impl DurableServer {
         Ok(calls.len())
     }
 
-    /// Publish `actor`'s call key for `call` (task T360d2): only someone in the call.
+    /// Publish `actor`'s call key for `call` (task T360d2): only someone in the call. Another key than before means another
+    /// device, or the same one again after it left: sealed keys to and from the one before are of no more use, and the
+    /// key ids start again.
     pub fn call_key(&mut self, slug: &str, actor: &str, call: u64, public: [u8; 32], now_ms: u64) -> Result<(), CallError> {
         self.call_heartbeat(slug, actor, call, now_ms)?;
-        if let Some(record) = self.calls.open_in_mut(slug, call) {
-            record.keys.insert(actor.to_owned(), public);
+        if let Some(record) = self.calls.open_in_mut(slug, call)
+            && record.keys.insert(actor.to_owned(), public).is_some_and(|before| before != public)
+        {
+            record.sealed.retain(|(to, from, _), _| to != actor && from != actor);
         }
         Ok(())
     }

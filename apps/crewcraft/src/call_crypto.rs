@@ -6,7 +6,10 @@
 //! sealed to, and the keys others sealed to it. Rules: publish the call key whenever the server's list does not show
 //! it; seal the current sender key to every other participant once; when anyone leaves, rotate (a new sender key
 //! under the next key id, sealed again to everyone still there), so the person who left never gets it; open every box
-//! sealed to this person once. Called by the worker (`worker.rs`); calls `crewcraft_sframe::seal`.
+//! sealed to this person once. Someone who shows another call key left and came back, or went on with another device:
+//! they start anew, their key ids included, so nothing of theirs from before is kept. When that is this person, this
+//! device is no longer the one in the call ([`CallCrypto::replaced`]). Called by the worker (`worker.rs`); calls
+//! `crewcraft_sframe::seal`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -43,10 +46,16 @@ pub struct CallCrypto {
     kid: u64,
     sender_key: Zeroizing<[u8; 32]>,
     sealed_to: BTreeSet<String>,
+    /// Who else is in the call.
     others: BTreeSet<String>,
+    /// The last call key of everybody who was ever in it.
+    known: BTreeMap<String, [u8; 32]>,
     received: BTreeMap<(String, u64), Zeroizing<Vec<u8>>>,
-    /// Boxes that would not open (sealed to an old key, or changed): not tried again.
-    refused: BTreeSet<(String, u64)>,
+    /// The boxes tried, opened or not: each is tried once.
+    tried: BTreeMap<(String, u64), Vec<u8>>,
+    /// The server showed this device's call key as this person's; and later another one.
+    shown: bool,
+    replaced: bool,
 }
 
 impl std::fmt::Debug for CallCrypto {
@@ -66,8 +75,11 @@ impl CallCrypto {
             sender_key: random_key()?,
             sealed_to: BTreeSet::new(),
             others: BTreeSet::new(),
+            known: BTreeMap::new(),
             received: BTreeMap::new(),
-            refused: BTreeSet::new(),
+            tried: BTreeMap::new(),
+            shown: false,
+            replaced: false,
         })
     }
 
@@ -79,12 +91,26 @@ impl CallCrypto {
     /// sealed to me by (sender, kid). Returns what to send, in order.
     pub fn step(&mut self, keys: &BTreeMap<String, [u8; 32]>, boxes: &BTreeMap<(String, u64), Vec<u8>>) -> Result<Vec<Send>, Error> {
         let mut out = Vec::new();
-        if keys.get(&self.me) != Some(&self.pair.public_key()) {
+        let mine = keys.get(&self.me);
+        if mine == Some(&self.pair.public_key()) {
+            self.shown = true;
+        } else if self.replaced || (self.shown && mine.is_some()) {
+            // Publishing again would only take the call back from the other device, and that one from this, for ever.
+            self.replaced = true;
+            return Ok(out);
+        } else {
             out.push(Send::Publish(self.pair.public_key()));
         }
         let now: BTreeSet<String> = keys.keys().filter(|person| **person != self.me).cloned().collect();
-        // Someone left: a new sender key they will never get.
-        if self.others.iter().any(|person| !now.contains(person)) {
+        let mut anew = false;
+        for (person, key) in keys.iter().filter(|(person, _)| **person != self.me) {
+            if self.known.insert(person.clone(), *key).is_some_and(|before| before != *key) {
+                self.received.retain(|(from, _), _| from != person);
+                anew = true;
+            }
+        }
+        // Someone left, for good or to come back: a new sender key they will never get, or not get as who they were.
+        if anew || self.others.iter().any(|person| !now.contains(person)) {
             self.kid += 1;
             self.sender_key = random_key()?;
             self.sealed_to.clear();
@@ -103,19 +129,20 @@ impl CallCrypto {
         }
         for ((from, kid), sealed) in boxes {
             let id = (from.clone(), *kid);
-            if self.received.contains_key(&id) || self.refused.contains(&id) {
+            if self.tried.insert(id.clone(), sealed.clone()).as_ref() == Some(sealed) {
                 continue;
             }
-            match open(&self.pair, context(self.call, from, *kid).as_bytes(), sealed) {
-                Ok(key) => {
-                    self.received.insert(id, key);
-                }
-                Err(_) => {
-                    self.refused.insert(id);
-                }
+            // One that does not open was sealed to an old key, or changed on its way.
+            if let Ok(key) = open(&self.pair, context(self.call, from, *kid).as_bytes(), sealed) {
+                self.received.insert(id, key);
             }
         }
         Ok(out)
+    }
+
+    /// Whether this person is in the call with another device now, so this one is out of it.
+    pub fn replaced(&self) -> bool {
+        self.replaced
     }
 
     /// The key id this person sends under now.
@@ -133,9 +160,8 @@ impl CallCrypto {
         self.received.get(&(from.to_owned(), kid)).map(|key| &key[..])
     }
 
-    /// The people whose sender key reached me (any key id), sorted.
+    /// The people in the call whose sender key reached me (any key id), sorted.
     pub fn received_from(&self) -> Vec<String> {
-        let people: BTreeSet<&String> = self.received.keys().map(|(from, _)| from).collect();
-        people.into_iter().cloned().collect()
+        self.others.iter().filter(|person| self.received.keys().any(|(from, _)| from == *person)).cloned().collect()
     }
 }
