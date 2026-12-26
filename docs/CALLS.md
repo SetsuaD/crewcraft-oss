@@ -357,8 +357,21 @@ pictures and 500 kilobits a second). In the app, `call_pictures` runs beside the
 - The camera is off when a call begins, and closes when it is turned off or the call is over. One that is missing or
   unplugged is tried again every three seconds.
 
-`crewcraft lab call` takes `camera on` and `camera off`, and says who shows a camera. The window's controls come next
-(T459); phones do not offer a camera yet, because they have to ask the person first.
+`crewcraft lab call` takes `camera on` and `camera off`, and says who shows a camera. Phones do not offer a camera yet,
+because they have to ask the person first.
+
+**The pictures in the window, built (T459).** "Turn camera on" is in the call bar, on Ctrl+Shift+D and in the Ctrl+K box; a
+video call starts with the camera on for the person who starts it, and for nobody else. The pictures are between the call
+bar and the pane that is open, whichever that is (`crates/desktop-ui/src/call_stage.rs`):
+
+- All have one size, as large as fits. Pressing one makes it large with the others beside it, below it on a phone, and
+  pressing it again puts it back. A screen share is large from the start.
+- The pictures take up to a third of the window, or three quarters with "Larger pictures", and can be hidden. The others
+  still see the person's camera then.
+- One's own camera is shown as a mirror. The others see it as it is.
+- The call has the window drawn when a picture arrives; nothing is drawn for the call otherwise.
+
+Not yet: choosing among several cameras, sharing a screen, pictures in a window of their own.
 
 **Phones, built (T455).** The same call runs on iPhone and Android. `apps/crewcraft/src/phone_sound.rs` tells the phone
 when the app is in a call, before the first device opens and after the last one closed, and has the person asked for

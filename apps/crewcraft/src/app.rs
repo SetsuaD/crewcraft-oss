@@ -382,6 +382,7 @@ impl Controller {
             person: None,
             pace: Pace::default(),
         };
+        controller.wake_on_pictures();
         let saved = controller.store.as_ref().map(|store| store.load(PROFILE));
         match saved {
             Some(Ok(device)) => {
@@ -415,6 +416,17 @@ impl Controller {
     /// Use `devices` in the calls of a device enrolled after this call (tests).
     pub fn set_call_devices(&mut self, devices: Arc<dyn CallDevices>) {
         self.call_desk = Arc::new(CallDesk::new(devices, self.call_desk.choice()));
+        self.wake_on_pictures();
+    }
+
+    /// Where the pictures of a call are, and whether there is a camera to offer here.
+    pub fn call_stage(&self) -> (crewcraft_ui_model::CallStage, bool) {
+        (self.call_desk.stage(), self.call_desk.devices().has_camera())
+    }
+
+    fn wake_on_pictures(&self) {
+        let wake = self.wake.clone();
+        self.call_desk.stage().on_change(move || wake());
     }
 
     /// The microphone and speaker calls use here; `None` where the app does not choose them.
@@ -884,8 +896,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::InCall { room, call } => vec![Update::InCall { room, call: Some(call), reason: None }],
         Event::LeftCall { room, reason } => vec![Update::InCall { room, call: None, reason }],
         Event::CallSound(sound) => vec![Update::CallSound(sound)],
-        // Shown in the window with T459; until then only the command line turns a camera on.
-        Event::CallPictures(_) => Vec::new(),
+        Event::CallPictures(pictures) => vec![Update::CallPictures(pictures)],
         Event::CallSecurity { room, call, kid, from } => vec![Update::CallSecurity { room, call, kid, from }],
         Event::SearchResults { query, hits } => vec![Update::SearchResults {
             query,
@@ -1115,6 +1126,8 @@ impl DesktopApp {
             quiet_dir: None,
         };
         app.window.set_title(appearance.title());
+        let (stage, has_camera) = app.controller.call_stage();
+        app.window.set_call_stage(stage, has_camera);
         if let Some(choice) = app.controller.sound_choice() {
             app.window.set_sound_choice(choice);
         }

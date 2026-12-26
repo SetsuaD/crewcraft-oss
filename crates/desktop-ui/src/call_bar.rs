@@ -83,11 +83,17 @@ impl Window {
         let scope = egui::UiBuilder::new().scope_id(egui::Id::unique("crewcraft-call-bar-buttons"));
         egui::Panel::top("crewcraft-call-bar").show(ui, |ui| {
             ui.scope_builder(scope, |ui| {
-                ui.horizontal(|ui| {
+                let buttons = |ui: &mut Ui| {
                     if let Some(muted) = self.call_muted() {
                         let text = if muted { "Unmute microphone" } else { "Mute microphone" };
                         if ui.add(Button::new(text).min_size(vec2(0.0, height))).clicked() {
                             self.toggle_mute();
+                        }
+                    }
+                    if let Some(on) = self.camera_on() {
+                        let text = if on { "Turn camera off" } else { "Turn camera on" };
+                        if ui.add(Button::new(text).min_size(vec2(0.0, height))).clicked() {
+                            self.toggle_camera();
                         }
                     }
                     if self.sound_offered() {
@@ -102,13 +108,17 @@ impl Window {
                     if !phone {
                         ui.add(Label::new(text.as_str()).truncate());
                     }
-                })
+                };
+                // A phone is too narrow for all of them in one row.
+                if phone { ui.horizontal_wrapped(buttons) } else { ui.horizontal(buttons) }
             });
             // Beside the buttons of a phone there is no room left for who is speaking.
             if phone {
                 ui.add(Label::new(text.as_str()).truncate());
             }
-            let problems = self.call_sound.as_ref().map(|sound| problems(sound).join(" ")).unwrap_or_default();
+            let mut problems = self.call_sound.as_ref().map(problems).unwrap_or_default();
+            problems.extend(camera_problem(&self.pictures.state));
+            let problems = problems.join(" ");
             if !problems.is_empty() {
                 live_label(ui, "crewcraft-call-sound", RichText::new(problems).color(ui.visuals().warn_fg_color));
             }

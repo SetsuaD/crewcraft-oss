@@ -64,6 +64,10 @@ pub trait CallDevices: Send + Sync {
     fn camera(&self, _id: Option<&str>) -> Result<Box<dyn CallCamera>, DeviceTrouble> {
         Err(DeviceTrouble::Missing)
     }
+    /// Whether the app can use a camera on this system, be there one or not.
+    fn has_camera(&self) -> bool {
+        false
+    }
     /// A call that uses the devices begins (before the first one opens) or is over (after the last one closed).
     fn in_call(&self, _on: bool) {}
     /// Whether the person chooses among them in the app; otherwise the system's own controls do.
@@ -148,6 +152,10 @@ mod system {
 
         fn camera(&self, id: Option<&str>) -> Result<Box<dyn CallCamera>, DeviceTrouble> {
             self.1.open(id)
+        }
+
+        fn has_camera(&self) -> bool {
+            true
         }
     }
 

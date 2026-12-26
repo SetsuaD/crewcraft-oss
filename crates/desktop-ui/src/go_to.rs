@@ -42,6 +42,7 @@ enum Do {
     JoinCall,
     LeaveCall,
     Mute,
+    Camera,
     Sound,
     Pause,
     EndPause,
@@ -53,7 +54,7 @@ const COMMAND_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
 const ALT_SHIFT: Modifiers = Modifiers::ALT.plus(Modifiers::SHIFT);
 
 /// The keys, in the order the list shows them.
-const KEYS: [(Modifiers, Key, Do); 17] = [
+const KEYS: [(Modifiers, Key, Do); 18] = [
     (Modifiers::COMMAND, Key::K, Do::Find),
     (Modifiers::NONE, Key::F1, Do::Keys),
     (Modifiers::COMMAND, Key::Num1, Do::Activity),
@@ -71,6 +72,7 @@ const KEYS: [(Modifiers, Key, Do); 17] = [
     (Modifiers::COMMAND, Key::O, Do::Attach),
     (COMMAND_SHIFT, Key::M, Do::Members),
     (Modifiers::COMMAND, Key::D, Do::Mute),
+    (COMMAND_SHIFT, Key::D, Do::Camera),
 ];
 
 /// Keys that belong to the control they are pressed in, which the list names too.
@@ -120,6 +122,7 @@ impl Do {
             Self::JoinCall => "Join the call in this room",
             Self::LeaveCall => "Leave the call",
             Self::Mute => "Mute or unmute your microphone in the call",
+            Self::Camera => "Turn your camera on or off in the call",
             Self::Sound => "Choose the microphone and speaker for calls",
             Self::Pause => "Pause notifications for 1 hour",
             Self::EndPause => "End the pause of notifications",
@@ -250,6 +253,7 @@ impl Window {
             }
         }
         can.extend(self.call_muted().map(|_| Do::Mute));
+        can.extend(self.camera_on().map(|_| Do::Camera));
         can.extend(self.sound_offered().then_some(Do::Sound));
         if self.quiet_offered() {
             can.push(if self.quiet_paused() { Do::EndPause } else { Do::Pause });
@@ -325,7 +329,13 @@ impl Window {
             Do::Read => return in_room(|room| Command::Read { room }),
             Do::Unread => return in_room(|room| Command::MarkUnread { room, target: 0 }),
             Do::Call { video: false } => return in_room(|room| Command::CallStart { room, video: false }),
-            Do::Call { video: true } => return in_room(|room| Command::CallStart { room, video: true }),
+            Do::Call { video: true } => {
+                if let Some(room) = shown {
+                    self.video_call_started(&room);
+                    self.actions.push(Action::Room(Command::CallStart { room, video: true }));
+                }
+                return false;
+            }
             Do::Set(setting, on) => {
                 self.actions.extend(shown.map(|room| Action::Room(Command::SetRoomSetting { room, setting, on })));
                 return false;
@@ -341,6 +351,10 @@ impl Window {
             }
             Do::Mute => {
                 self.toggle_mute();
+                return false;
+            }
+            Do::Camera => {
+                self.toggle_camera();
                 return false;
             }
             Do::Pause | Do::EndPause => {

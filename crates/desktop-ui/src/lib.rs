@@ -16,6 +16,7 @@ mod app_update;
 pub mod appearance;
 mod calendar;
 mod call_bar;
+mod call_stage;
 mod clock;
 mod direct;
 mod forward;
@@ -343,6 +344,8 @@ pub enum Update {
     SoundDevices(Result<crewcraft_ui_model::SoundDevices, crewcraft_ui_model::DeviceTrouble>),
     /// How the call this app is in sounds (task T451).
     CallSound(crewcraft_ui_model::CallSoundState),
+    /// Which pictures there are in the call this app is in, when that changed (T459).
+    CallPictures(crewcraft_ui_model::CallPicturesState),
     /// This app's call in `room` is end-to-end encrypted under key id `kid`, with the sender keys of `from` received
     /// (task T360d3).
     CallSecurity {
@@ -599,6 +602,7 @@ impl fmt::Debug for Update {
                 f.debug_struct("CallSecurity").field("room", room).field("call", call).field("kid", kid).field("from", &from.len()).finish()
             }
             Self::SoundDevices(found) => f.debug_tuple("SoundDevices").field(found).finish(),
+            Self::CallPictures(pictures) => f.debug_struct("CallPictures").field("shown", &pictures.shown.len()).finish_non_exhaustive(),
             Self::CallSound(sound) => {
                 f.debug_struct("CallSound").field("link", &sound.link).field("muted", &sound.muted).field("speaking", &sound.speaking.len()).finish()
             }
@@ -866,6 +870,8 @@ pub struct Window {
     in_call: Option<(String, u64)>,
     /// How it sounds, once the app has said (T451).
     call_sound: Option<crewcraft_ui_model::CallSoundState>,
+    /// The pictures of the call this app is in (T459).
+    pictures: call_stage::Pictures,
     /// Whose sender keys reached this app in the call it is in (T360d3).
     call_security: Option<(u64, Vec<String>)>,
     /// Archive rooms (T350d2): listed under Archive, read-only.
@@ -1409,16 +1415,19 @@ impl Window {
                 }
             }
             Update::CallSound(sound) => self.call_sounds(sound),
+            Update::CallPictures(pictures) => self.call_pictures(pictures),
             Update::SoundDevices(found) => self.sound_found(found),
             Update::InCall { room, call, reason } => {
                 let entered = call.map(|call| (room, call));
                 if entered.is_none() {
                     self.call_security = None;
                 }
-                if entered != self.in_call {
-                    self.call_sound = None;
-                }
+                let another = entered != self.in_call;
                 self.in_call = entered;
+                if another {
+                    self.call_sound = None;
+                    self.call_pictures_anew();
+                }
                 if let Some(reason) = reason {
                     self.notice = Some(reason);
                 }
@@ -1650,6 +1659,7 @@ impl Window {
                     .show(ui, |ui| live_label(ui, "crewcraft-access", RichText::new(text).color(ui.visuals().warn_fg_color)));
             }
             self.call_bar(ui);
+            self.call_stage(ui);
             // The chat draws in a scope of its own id, so its controls keep their ids whether or not the status line
             // shows: otherwise a line appearing or going would move keyboard focus off the control that has it.
             let chat = ui.scope_id().with("crewcraft-chat");
@@ -3226,6 +3236,7 @@ impl Window {
             }
             None => {
                 if ui.button("Video call").clicked() {
+                    self.video_call_started(room);
                     self.actions.push(Action::Room(Command::CallStart { room: room.to_owned(), video: true }));
                 }
                 if ui.button("Call").clicked() {
