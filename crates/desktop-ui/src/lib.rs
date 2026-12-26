@@ -1204,7 +1204,10 @@ impl Window {
                             live_label(ui, "crewcraft-notice-text", RichText::new(notice).color(ui.visuals().warn_fg_color));
                         }
                         match screen {
-                            Screen::Enroll => self.enroll_ui(ui),
+                            Screen::Enroll => {
+                                self.enroll_ui(ui);
+                                self.keep_device_ui(ui);
+                            }
                             Screen::Authenticator => self.authenticator_ui(ui),
                             Screen::SignIn | Screen::Chat => self.sign_in_ui(ui),
                         }
@@ -1332,6 +1335,28 @@ impl Window {
                 self.busy = true;
                 self.actions.push(Action::SignInExternal { email: self.email.trim().to_owned() });
             }
+        }
+        // The way out for a device the server no longer lets in: revoked, or its certificate ran out (T417). Only the
+        // person goes there: a link opened here is ignored, because any web page can open one, and the form asks for a
+        // password for the server the link names.
+        ui.separator();
+        if ui.add_enabled(!self.busy, egui::Button::new("Use a new invitation link")).clicked() {
+            self.go(Screen::Enroll);
+        }
+    }
+
+    /// Below the enrollment form on a device that is enrolled already: the way back (T417). The saved enrollment is
+    /// replaced only when a new one has worked.
+    fn keep_device_ui(&mut self, ui: &mut Ui) {
+        if self.server.is_empty() {
+            return;
+        }
+        ui.separator();
+        ui.label("This device is enrolled already. That stays as it is until a new invitation link has worked.");
+        if ui.add_enabled(!self.busy, egui::Button::new("Back to sign-in")).clicked() {
+            self.link = Zeroizing::default();
+            self.password = Zeroizing::default();
+            self.go(Screen::SignIn);
         }
     }
 

@@ -479,7 +479,10 @@ impl Controller {
             }
             updates.extend(self.use_device(&device));
         }
-        if let Some((_, events)) = &self.worker {
+        // While a device that is enrolled already enrolls again, what its present connection reports waits: a session
+        // that resumes or ends must not take the person off the enrollment (T417). A new enrollment replaces it.
+        let enrolling = self.joining.is_some() || self.enrollment.is_some();
+        if let Some((_, events)) = self.worker.as_ref().filter(|_| !enrolling) {
             loop {
                 match events.try_recv() {
                     Ok(event) => {
