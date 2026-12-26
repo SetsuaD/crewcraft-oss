@@ -277,6 +277,15 @@ Revoking the device or resetting the person's authenticator ends it as before. T
 owner's decision of 2026-11-24 ("12 h resume ticket"), weighing a fresh code on every phone reconnect against the
 device-bound token.
 
+**Unsent text (task T435).** What a person wrote and did not send is the only message text the app keeps on a device.
+It is in the file `unsent-text` in the data folder and is given back only to the same person at the same server; signing
+out, or somebody else signing in, deletes it. Where the device record is sealed, this file is sealed under the same key
+(XChaCha20-Poly1305 with a random nonce; the authenticated first line tells the two kinds of file apart), so someone with
+a copy of the files reads neither. When that key cannot be had, nothing is kept. On a phone the text is in the app's
+private storage and not sealed: other apps cannot read it, and Android does not back it up, but an iPhone's backup
+includes it. For a person who opted out of the key store the file is protected by its permissions only, like the record.
+A session that is lost or runs out keeps the text, because the person did not choose to leave.
+
 ## 6. The web client
 
 A browser can only present a client certificate from its OS certificate store. The desktop client (D2) registers the
