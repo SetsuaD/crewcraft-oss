@@ -971,6 +971,8 @@ pub struct DesktopApp {
     /// The entry that starts CrewCraft when the person signs in to the computer (T355); `None` until the tray is
     /// started, and where this system has no such entry.
     autostart: Option<crewcraft_autostart::Autostart>,
+    /// The data folder, where the quiet hours are kept (T444); `None` on a phone, which shows no notifications yet.
+    quiet_dir: Option<PathBuf>,
 }
 
 /// The tray, started on the first frame (its event loop must already run on Windows and macOS).
@@ -1006,7 +1008,15 @@ impl DesktopApp {
     /// The app with its enrollment in `dir`: on Android, a folder in the app's private storage (T401).
     pub fn with_data_dir(context: &eframe::egui::Context, join: Join, dir: Option<PathBuf>) -> Self {
         let look = load_appearance(dir.as_deref());
-        Self::with_controller(context, look, |wake| Controller::start(dir, join, wake, WorkerConfig::default()))
+        let quiet_dir = dir.clone().filter(|_| cfg!(not(any(target_os = "android", target_os = "ios"))));
+        let mut app = Self::with_controller(context, look, |wake| Controller::start(dir, join, wake, WorkerConfig::default()));
+        if let Some(dir) = quiet_dir {
+            if let Err(problem) = crate::quiet_file::start(&mut app.window, &dir) {
+                app.apply(Update::Failed(problem));
+            }
+            app.quiet_dir = Some(dir);
+        }
+        app
     }
 
     /// Whether the app is waiting for the person on an organization's sign-in page in the browser.
@@ -1048,6 +1058,7 @@ impl DesktopApp {
             notices: crate::notices::Notices::new(tray_wake.clone()),
             wake: tray_wake,
             autostart: None,
+            quiet_dir: None,
         };
         app.window.set_title(appearance.title());
         app.window.set_clock(crate::local_clock::clock());
@@ -1161,6 +1172,11 @@ impl eframe::App for DesktopApp {
         let leaving = context.input(|input| !input.focused || input.viewport().close_requested());
         if let Some(wait) = self.controller.keep_unsent(&self.window, leaving) {
             context.request_repaint_after(wait);
+        }
+        if let Some(dir) = &self.quiet_dir
+            && let Err(problem) = crate::quiet_file::keep(&mut self.window, dir)
+        {
+            self.apply(Update::Failed(problem));
         }
         self.run_tray(&context);
         self.run_notices(&context);

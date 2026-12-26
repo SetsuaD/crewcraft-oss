@@ -68,7 +68,7 @@ impl UnsentFile {
             };
             match bytes {
                 Some(bytes) if bytes.len() <= MAX_FILE => {
-                    if self.replace(&bytes).is_err() {
+                    if replace(&self.dir, UNSENT_FILE, &bytes).is_err() {
                         self.clear();
                     }
                     return;
@@ -108,25 +108,25 @@ impl UnsentFile {
         let rooms = value.get("rooms")?.as_object()?;
         rooms.iter().map(|(room, text)| Some((room.clone(), text.as_str()?.to_owned()))).collect()
     }
+}
 
-    /// A new owner-only file, renamed over the old one.
-    fn replace(&self, bytes: &[u8]) -> std::io::Result<()> {
-        let temporary = self.dir.join(format!(".{UNSENT_FILE}.{}.tmp", std::process::id()));
-        let _ = fs::remove_file(&temporary);
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let written = options.open(&temporary).and_then(|mut file| file.write_all(bytes));
-        let renamed = written.and_then(|()| fs::rename(&temporary, self.dir.join(UNSENT_FILE)));
-        if renamed.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        renamed
+/// A new owner-only file `name` in `dir`, renamed over the old one.
+pub(crate) fn replace(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let temporary = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let _ = fs::remove_file(&temporary);
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
+    let written = options.open(&temporary).and_then(|mut file| file.write_all(bytes));
+    let renamed = written.and_then(|()| fs::rename(&temporary, dir.join(name)));
+    if renamed.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    renamed
 }
 
 /// When the file is written while someone types.

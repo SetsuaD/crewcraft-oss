@@ -26,6 +26,7 @@ mod mentions;
 mod new_room;
 mod notifications;
 mod phone_files;
+pub mod quiet;
 mod quote;
 mod room_details;
 mod room_gone;
@@ -831,6 +832,8 @@ pub struct Window {
     call_security: Option<(u64, Vec<String>)>,
     /// Archive rooms (T350d2): listed under Archive, read-only.
     archived: std::collections::HashSet<String>,
+    /// When this computer shows no notifications (T444).
+    quiet: quiet::QuietForm,
     /// The time zone and the current time, for the times shown (T439); without one they are shown in UTC.
     clock: Option<Clock>,
     /// When each loaded message was sent, per room and cursor (T439); in an archive, first sent (T350d2).
@@ -1598,6 +1601,7 @@ impl Window {
             let chat = ui.scope_id().with("crewcraft-chat");
             self.conversation_drawn = false;
             ui.scope_builder(egui::UiBuilder::new().scope_id(chat), |ui| self.chat_ui(ui));
+            self.quiet_ui(ui);
             // A load that ended behind another pane moves no focus later.
             if !self.conversation_drawn {
                 self.after_load = None;
@@ -1890,6 +1894,7 @@ impl Window {
             if saved.clicked() && !self.saved_view {
                 self.open_saved();
             }
+            self.quiet_button(ui, [ui.available_width(), 40.0], false);
         });
         if self.activity_filter.is_some() {
             self.activity_ui(ui);
@@ -2345,6 +2350,7 @@ impl Window {
                         ui.label(format!("Server: {}", self.server));
                     }
                     ui.add_space(12.0);
+                    self.quiet_button(ui, [ui.available_width(), TOUCH_TARGET], true);
                     if ui.add_sized([ui.available_width(), TOUCH_TARGET], egui::Button::new("Sign out")).clicked() {
                         self.actions.push(Action::SignOut);
                     }
@@ -2463,7 +2469,7 @@ impl Window {
     /// else the composer's quote (T342b), else the thread pane. The Calendar and the attach path entry handle their
     /// own Esc, and an open drop-down list takes its own.
     fn chat_escape(&mut self, ui: &Ui) {
-        if self.calendar.open || (self.attach_path.is_some() && self.attach_focused) {
+        if self.quiet.open || self.calendar.open || (self.attach_path.is_some() && self.attach_focused) {
             return;
         }
         if !ui.input(|input| input.key_pressed(Key::Escape)) || egui::Popup::is_any_open(ui.ctx()) {

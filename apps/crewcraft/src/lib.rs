@@ -21,6 +21,7 @@ pub mod local_clock;
 pub mod loopback;
 mod notices;
 pub mod phone_files;
+pub mod quiet_file;
 pub mod renewal;
 #[cfg(feature = "selftest")]
 pub mod selftest;
