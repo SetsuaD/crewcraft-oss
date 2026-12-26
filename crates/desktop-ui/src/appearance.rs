@@ -232,10 +232,13 @@ pub fn style(theme: &Theme, variant: Variant) -> Style {
     widgets.hovered.weak_bg_fill = c("surface-hover");
     widgets.hovered.bg_stroke = Stroke::new(1.0, c("accent-hover"));
     widgets.hovered.fg_stroke = Stroke::new(1.5, c("text"));
-    widgets.active.bg_fill = c("accent-pressed");
-    widgets.active.weak_bg_fill = c("accent-pressed");
+    // egui draws a pressed control with `text` too (the override above), and draws `strong` text anywhere in this
+    // state's foreground colour. So that colour must read on every surface, and the fill must let `text` be read
+    // (T415): `accent-pressed` with `on-accent` does neither.
+    widgets.active.bg_fill = c("accent-soft");
+    widgets.active.weak_bg_fill = c("accent-soft");
     widgets.active.bg_stroke = Stroke::new(1.0, c("focus-ring"));
-    widgets.active.fg_stroke = Stroke::new(2.0, c("on-accent"));
+    widgets.active.fg_stroke = Stroke::new(2.0, c("text"));
     widgets.open.bg_fill = c("accent-soft");
     widgets.open.weak_bg_fill = c("accent-soft");
     widgets.open.bg_stroke = Stroke::new(1.0, c("accent"));
