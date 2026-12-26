@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crewcraft_proto::current::{CurrentPage, CurrentRecord, MAX_CURRENT_BYTES, MAX_CURRENT_MESSAGES, MAX_CURRENT_PAGE_RECORDS, MAX_CURRENT_RECORDS};
+pub use crewcraft_proto::forward::Origin;
 use crewcraft_proto::message::CodecError;
 use crewcraft_proto::quote::Quote;
 
@@ -244,6 +245,8 @@ pub struct CurrentWindow {
     attachments: BTreeMap<u64, Vec<crewcraft_proto::push::AttachedFile>>,
     parents: BTreeMap<u64, u64>,
     quotes: BTreeMap<u64, QuoteLine>,
+    /// Where each forwarded message comes from, by its cursor (task T440).
+    origins: BTreeMap<u64, Origin>,
     reactions: BTreeMap<u64, BTreeMap<u8, BTreeSet<String>>>,
     sent: BTreeMap<u64, u64>,
 }
@@ -263,6 +266,7 @@ impl CurrentWindow {
             attachments: BTreeMap::new(),
             parents: BTreeMap::new(),
             quotes: BTreeMap::new(),
+            origins: BTreeMap::new(),
             reactions: BTreeMap::new(),
             sent: BTreeMap::new(),
         }
@@ -327,6 +331,12 @@ impl CurrentWindow {
                     }
                     self.quotes.insert(cursor, quote.into());
                 }
+                CurrentRecord::Origin { cursor, origin } => {
+                    if self.lines.last().is_none_or(|line| line.cursor != cursor) {
+                        return Err(CodecError::FieldLength);
+                    }
+                    self.origins.insert(cursor, origin);
+                }
             }
         }
         self.bytes = bytes;
@@ -368,6 +378,8 @@ pub struct RoomView {
     parents: BTreeMap<u64, u64>,
     /// What each quote reply quotes, by the reply's cursor (task T342a).
     quotes: BTreeMap<u64, QuoteLine>,
+    /// Where each forwarded message comes from, by its cursor (task T440).
+    origins: BTreeMap<u64, Origin>,
     /// Who reacted to each message, by its cursor, then by reaction code (task T341a).
     reactions: BTreeMap<u64, BTreeMap<u8, BTreeSet<String>>>,
     /// An archive room: read-only, imported (task T350d1).
@@ -421,6 +433,7 @@ impl RoomView {
             attachments: BTreeMap::new(),
             parents: BTreeMap::new(),
             quotes: BTreeMap::new(),
+            origins: BTreeMap::new(),
             reactions: BTreeMap::new(),
             archived: false,
             sent: BTreeMap::new(),
@@ -512,6 +525,16 @@ impl RoomView {
     /// Keep what the message at `cursor` quotes (task T342a).
     pub fn quote(&mut self, cursor: u64, quote: Quote) {
         self.quotes.insert(cursor, quote.into());
+    }
+
+    /// Keep where the forwarded message at `cursor` comes from (task T440).
+    pub fn forwarded(&mut self, cursor: u64, origin: Origin) {
+        self.origins.insert(cursor, origin);
+    }
+
+    /// Where each forwarded message comes from, by its cursor (task T440).
+    pub fn origins(&self) -> &BTreeMap<u64, Origin> {
+        &self.origins
     }
 
     /// What each quote reply quotes, by the reply's cursor (task T342a).
@@ -766,6 +789,7 @@ impl RoomView {
         if result == Apply::Applied {
             if let Some(target) = deleted {
                 self.quotes.remove(&target);
+                self.origins.remove(&target);
             }
             if let Some((target, now)) = quoted {
                 for line in self.quotes.values_mut().filter(|line| line.of == target) {
@@ -832,6 +856,7 @@ impl RoomView {
         self.attachments = window.attachments;
         self.parents = window.parents;
         self.quotes = window.quotes;
+        self.origins = window.origins;
         self.reactions = window.reactions;
         self.sent = window.sent;
         self.archived = archived;
@@ -888,6 +913,7 @@ impl RoomView {
         self.attachments.extend(window.attachments);
         self.parents.extend(window.parents);
         self.quotes.extend(window.quotes);
+        self.origins.extend(window.origins);
         self.reactions.extend(window.reactions);
         self.sent.extend(window.sent);
         Ok(added)

@@ -368,6 +368,11 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.features() & crewcraft_proto::request::FEATURE_QUOTES != 0
     }
 
+    /// Whether the server agreed to forwarding (`request::FEATURE_FORWARD`, task T440).
+    pub fn forwards(&self) -> bool {
+        self.features() & crewcraft_proto::request::FEATURE_FORWARD != 0
+    }
+
     /// Whether the server agreed to calls (`request::FEATURE_CALLS`, task T360a2).
     pub fn calls(&self) -> bool {
         self.features() & FEATURE_CALLS != 0
@@ -1031,6 +1036,15 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             return Err(ChatError::Unsupported);
         }
         self.request(Request::Quote { room: room.to_owned(), quoted, text: text.to_owned(), files }, now_ms, 0, deadline)
+    }
+
+    /// Forward the message at `cursor` in `from` to `to` (task T440); returns the copy's cursor. `Unsupported` without the
+    /// feature.
+    pub fn forward(&mut self, from: &str, cursor: u64, to: &str, now_ms: u64, deadline: Instant) -> Result<u64, ChatError> {
+        if !self.forwards() {
+            return Err(ChatError::Unsupported);
+        }
+        self.request(Request::Forward { from: from.to_owned(), cursor, to: to.to_owned() }, now_ms, 0, deadline)
     }
 
     /// The bytes the signed-in person's files take and their quota (task T332b). `Unsupported` without files.

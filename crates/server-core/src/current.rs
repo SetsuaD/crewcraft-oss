@@ -31,6 +31,8 @@ pub enum CurrentError {
 pub(crate) struct Agreed {
     /// The messages' quotes (`FEATURE_QUOTES`, T342a).
     pub(crate) quotes: bool,
+    /// Where forwarded messages come from (`FEATURE_FORWARD`, T440).
+    pub(crate) origins: bool,
     /// When every message was sent, not only imported ones (`FEATURE_MESSAGE_TIMES`, T439).
     pub(crate) times: bool,
 }
@@ -124,7 +126,7 @@ impl DurableServer {
                 html: message.html.clone(),
                 edited: message.edited,
                 parent: self.parent_of(slug, cursor),
-                sent_ms: self.imported_sent_ms(slug, cursor).or_else(|| room.sent_ms(cursor).filter(|_| agreed.times)),
+                sent_ms: if agreed.times { self.sent_ms(slug, cursor) } else { self.imported_sent_ms(slug, cursor) },
             })?;
             // Stored filenames are validated at acceptance, and the accessor fits imported ones to a push.
             for (index, file) in self.attachments(slug, cursor).into_iter().enumerate() {
@@ -140,6 +142,9 @@ impl DurableServer {
             }
             if let Some(quote) = self.quote_of(slug, cursor).filter(|_| agreed.quotes) {
                 capture.push(CurrentRecord::Quote { cursor, quote })?;
+            }
+            if let Some(origin) = self.origin_of(slug, cursor).filter(|_| agreed.origins) {
+                capture.push(CurrentRecord::Origin { cursor, origin })?;
             }
         }
         capture.finish()

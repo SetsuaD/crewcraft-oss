@@ -11,6 +11,7 @@ pub mod app_update;
 pub mod bootstrap;
 pub mod current;
 pub mod direct;
+pub mod forward;
 pub mod frame;
 pub mod guest;
 pub mod handshake;

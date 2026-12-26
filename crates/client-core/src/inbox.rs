@@ -151,6 +151,11 @@ impl Inbox {
             self.views.get_mut(&room)?.quote(cursor, quote);
             return Some((Apply::Duplicate, Notify::None));
         }
+        // And where a forwarded message comes from (task T440).
+        if let Push::Forwarded { room, cursor, origin } = push {
+            self.views.get_mut(&room)?.forwarded(cursor, origin);
+            return Some((Apply::Duplicate, Notify::None));
+        }
         // A reaction is an event of its own (task T341a): it advances the cursor, and is kept once it is applied.
         if let Push::Reacted { room, cursor, target, author, reaction, on } = push {
             let view = self.views.get_mut(&room)?;
@@ -177,6 +182,7 @@ impl Inbox {
             Push::Attached { .. }
             | Push::Threaded { .. }
             | Push::Quoted { .. }
+            | Push::Forwarded { .. }
             | Push::Reacted { .. }
             | Push::Archived { .. }
             | Push::Sent { .. } => return None,

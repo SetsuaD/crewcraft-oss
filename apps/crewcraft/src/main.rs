@@ -385,7 +385,9 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
                 Ok(open) => {
                     session = Some(open);
                     println!("Signed in.");
-                    println!("Commands: post <message>, edit <cursor> <message>, delete <cursor>, sync, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, quit.");
+                    println!(
+                        "Commands: post <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, sync, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, quit."
+                    );
                 }
                 Err(error) => eprintln!("Sign-in failed ({error:?}). Try a fresh code."),
             }
@@ -415,16 +417,22 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
                 } else {
                     eprintln!("Use delete <cursor>.");
                 }
+            } else if let Some(arguments) = command.strip_prefix("forward ") {
+                forward_command(active, room, arguments);
             } else if command == "sync" {
                 match active.sync(room) {
                     Ok((head, lines)) => {
                         // Each message with when it was sent, from a server that says (T439).
                         let times: std::collections::BTreeMap<u64, u64> = active.sent_times(room).into_iter().collect();
+                        let origins: std::collections::BTreeMap<_, _> = active.origins(room).into_iter().collect();
                         for entry in lines {
                             if let Shown::Line(line) = entry {
                                 let clock = Some(crewcraft::local_clock::clock());
                                 let sent = times.get(&line.cursor).map_or(String::new(), |ms| format!("{} ", shown_time(clock, *ms)));
-                                println!("{} {sent}{} {}", line.cursor, printable(&line.author), printable(&line.html));
+                                // And who wrote a forwarded one (T440).
+                                let origin =
+                                    origins.get(&line.cursor).map_or(String::new(), |origin| format!("(from {}) ", printable(&origin.author)));
+                                println!("{} {sent}{} {origin}{}", line.cursor, printable(&line.author), printable(&line.html));
                             }
                         }
                         println!("History through {head}.");
@@ -452,7 +460,7 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
                 describe_command(active, room, Detail::Topic, topic.trim());
             } else {
                 println!(
-                    "Commands: post <message>, edit <cursor> <message>, delete <cursor>, sync, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, signin, quit."
+                    "Commands: post <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, sync, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, signin, quit."
                 );
             }
         } else {
@@ -463,6 +471,17 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
 
 const MEMBER_COMMANDS: &str = "members, member add|remove|member|admin|owner <email>";
 const ROOM_COMMANDS: &str = "room, rename <name>, topic [<text>]";
+
+/// `forward <cursor> <room>`: copy a message of this room, with its files, to another room (T440).
+fn forward_command(active: &mut LabSession, room: &str, arguments: &str) {
+    let Some((Ok(target @ 1..), to)) = arguments.split_once(' ').map(|(cursor, to)| (cursor.parse::<u64>(), to.trim())) else {
+        return eprintln!("Use forward <cursor> <room>.");
+    };
+    match active.forward(room, target, to) {
+        Ok(cursor) => println!("Forwarded {target} to {} at {cursor}.", printable(to)),
+        Err(error) => eprintln!("Forward failed ({error:?})."),
+    }
+}
 
 /// `room`: the room's name and topic, as the server lists them now.
 fn room_command(active: &mut LabSession, room: &str) {

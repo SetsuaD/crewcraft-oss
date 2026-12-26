@@ -78,6 +78,8 @@ pub struct DurableServer {
     pub(crate) parents: HashMap<(String, u64), u64>,
     /// The message each quote reply quotes (task T342a).
     pub(crate) quotes: crate::quote::Quotes,
+    /// Where each forwarded message comes from (task T440).
+    pub(crate) forwards: crate::forward::Forwards,
     /// What imports have made: archive rooms and messages by external key (docs/IMPORT.md, task T350a).
     pub(crate) imports: crate::import::Imports,
     /// Calls, open and ended (docs/CALLS.md, task T360a1).
@@ -244,6 +246,7 @@ impl DurableServer {
         let mut detached: HashSet<[u8; 16]> = HashSet::new();
         let mut parents: HashMap<(String, u64), u64> = HashMap::new();
         let mut quotes = crate::quote::Quotes::new();
+        let mut forwards = crate::forward::Forwards::new();
         let mut imports = crate::import::Imports::default();
         let mut calls = crate::calls::Calls::default();
         let mut continuations = crate::continuation::Continuations::default();
@@ -359,6 +362,19 @@ impl DurableServer {
                 files.insert(file, StoredFile { room: slug, uploader, sha256, size, name, image });
                 continue;
             }
+            // A forwarded message (task T440) is nobody's news: activity does not hear of it.
+            if let Op::Forward { slug, author, .. } = &op {
+                let places = crate::forward::Places {
+                    server: &mut server,
+                    files: &mut files,
+                    attached: &mut attached,
+                    attachments: &mut attachments,
+                    forwards: &mut forwards,
+                };
+                let cursor = crate::forward::place(places, &op).map_err(|_| DurableError::Corrupt { index })?;
+                index_event_with_source(&server, &mut search, &mut previews, slug, author, cursor, None);
+                continue;
+            }
             // A quote reply (task T342a) is a post with a quoted message, and with files or none.
             let quoted = if let Op::Quote { quoted, .. } = &op { Some(*quoted) } else { None };
             if let Op::PostFiles { slug, author, text, now_ms, files: posted } | Op::Quote { slug, author, text, now_ms, files: posted, .. } = op {
@@ -455,6 +471,7 @@ impl DurableServer {
             detached,
             parents,
             quotes,
+            forwards,
             imports,
             calls,
             media: crate::media::Media::default(),
@@ -623,6 +640,23 @@ impl DurableServer {
         if !files.is_empty() {
             self.attachments.insert((slug.to_owned(), cursor), files.to_vec());
         }
+        Ok(cursor)
+    }
+
+    /// Make and record the copy `op`, an `Op::Forward` (task T440; `forward` has checked what it copies).
+    pub(crate) fn copy_message(&mut self, op: &Op) -> Result<u64, DurableError> {
+        let Op::Forward { slug, author, .. } = op else { return Err(DurableError::Server(ServerError::NoSuchRoom)) };
+        let places = crate::forward::Places {
+            server: &mut self.server,
+            files: &mut self.files,
+            attached: &mut self.attached,
+            attachments: &mut self.attachments,
+            forwards: &mut self.forwards,
+        };
+        let cursor = crate::forward::place(places, op)
+            .map_err(|error| DurableError::Server(error.unwrap_or(ServerError::Service(ServiceError::NoSuchMessage))))?;
+        self.record(op)?;
+        index_event_with_source(&self.server, &mut self.search, &mut self.previews, slug, author, cursor, None);
         Ok(cursor)
     }
 
@@ -864,6 +898,10 @@ impl DurableServer {
 
     pub fn edit(&mut self, slug: &str, actor: &str, target: u64, text: &str, now_ms: u64) -> Result<u64, DurableError> {
         self.check_alive()?;
+        // A forwarded message says what someone else wrote (task T440).
+        if self.origin_of(slug, target).is_some() {
+            return Err(DurableError::Server(ServerError::Service(ServiceError::NotAllowed)));
+        }
         let author = self.previews.get(slug).and_then(|room| room.get(&target)).map(|message| message.author.clone());
         let cursor = self.server.edit_validated(slug, actor, target, author.as_deref(), text, now_ms).map_err(DurableError::Server)?;
         self.record(&Op::Edit { slug: slug.to_string(), actor: actor.to_string(), target, text: text.to_string(), now_ms })?;
@@ -1105,7 +1143,7 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
             server.react_validated(&slug, &actor, target, reaction, on, now_ms)
         }
         // Handled before `replay` is called: a file record changes no room, and a post with files needs the records.
-        Op::FileStored { .. } | Op::PostFiles { .. } | Op::Reply { .. } | Op::Quote { .. } => Ok(0),
+        Op::FileStored { .. } | Op::PostFiles { .. } | Op::Reply { .. } | Op::Quote { .. } | Op::Forward { .. } => Ok(0),
         // Handled by `import::replay` (task T350a).
         Op::ImportRoom { .. }
         | Op::ImportMessage { .. }

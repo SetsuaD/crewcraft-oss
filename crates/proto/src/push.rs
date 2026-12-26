@@ -63,6 +63,8 @@
 //! - tag 89 `Quoted` (task T342a): `quote::Quote`. Its `cursor` is the quote reply's own; it follows the reply's
 //!   `Posted` and advances nothing. The quote says what the quoted message says now. Only a client that agreed to
 //!   `request::FEATURE_QUOTES` is sent it.
+//! - tag 90 `Forwarded` (task T440): `forward::Origin`, who wrote the forwarded message at `cursor` and when. It follows
+//!   the copy's `Posted` and advances nothing. Only a client that agreed to `request::FEATURE_FORWARD` is sent it.
 //!
 //! `room`, `author` and each mention are 1 to `message::MAX_NAME` bytes; `html` is 0 to `MAX_HTML` bytes; at most
 //! `MAX_MENTIONS` mentions.
@@ -104,6 +106,8 @@ pub const GUEST_LOBBY_STATE: u8 = 87;
 pub const ROOM_LINE: u8 = 88;
 /// The tag of `Push::Quoted` (task T342a).
 pub const QUOTED: u8 = 89;
+/// The tag of `Push::Forwarded` (task T440).
+pub const FORWARDED: u8 = 90;
 /// The most participants a `CallState` lists.
 pub const MAX_PARTICIPANTS: usize = 255;
 /// The tag of `Push::Reacted` (task T341a).
@@ -204,6 +208,12 @@ pub enum Push {
         room: String,
         cursor: u64,
         quote: crate::quote::Quote,
+    },
+    /// The message at `cursor` was forwarded here from `origin` (task T440).
+    Forwarded {
+        room: String,
+        cursor: u64,
+        origin: crate::forward::Origin,
     },
     /// `author` added (`on`) or took back their `reaction` (a code, see `REACTIONS`) on the message at `target`
     /// (task T341a). The event's own cursor is `cursor`.
@@ -547,6 +557,12 @@ pub fn encode_push(push: &Push) -> Result<Vec<u8>, CodecError> {
             out.extend_from_slice(&cursor.to_be_bytes());
             crate::quote::write(&mut out, quote)?;
         }
+        Push::Forwarded { room, cursor, origin } => {
+            out.push(FORWARDED);
+            write_str(&mut out, room, 1, MAX_NAME)?;
+            out.extend_from_slice(&cursor.to_be_bytes());
+            crate::forward::write(&mut out, origin)?;
+        }
         Push::Attached { room, cursor, files } => {
             if files.is_empty() || files.len() > MAX_ATTACHMENTS {
                 return Err(CodecError::FieldLength);
@@ -600,6 +616,7 @@ pub fn decode_push(bytes: &[u8]) -> Result<Push, CodecError> {
         && tag != GUEST_LOBBY_STATE
         && tag != ROOM_LINE
         && tag != QUOTED
+        && tag != FORWARDED
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -676,6 +693,7 @@ pub fn decode_push(bytes: &[u8]) -> Result<Push, CodecError> {
             check_quote(cursor, &quote)?;
             Push::Quoted { room, cursor, quote }
         }
+        FORWARDED => Push::Forwarded { room, cursor, origin: crate::forward::read(bytes, &mut pos)? },
         ARCHIVED => Push::Archived { room, cursor },
         SENT => Push::Sent { room, cursor, sent_ms: read_u64(bytes, &mut pos)? },
         ROOM_LINE => Push::RoomLine { room, cursor, text: read_string(bytes, &mut pos, 0, MAX_HTML)? },

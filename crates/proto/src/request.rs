@@ -53,6 +53,8 @@
 //! - tag 66 `Quote` (task T342a), announced by `FEATURE_QUOTES`: `str room | u64 quoted | str text (0 to MAX_BODY) |
 //!   u8 n (0 to MAX_POST_FILES) | n × 16 file`, answered as `Post`: a message that quotes the live message at `quoted` in
 //!   the same room, with files as `PostFiles` has them.
+//! - tag 70 `Forward` (task T440), announced by `FEATURE_FORWARD`: `str from | u64 cursor | str to`, answered as `Post`
+//!   in the room `to`: the server copies the live message at `cursor` in `from` there, with its files.
 //! - tag 57 `OpenDirect` (task T318), announced by `FEATURE_DIRECT`: find or make the direct message with one person.
 //!   See `direct` for its field, its answer and the frame that then follows every room list.
 //! - tags 58 `ListMembers` and 59 `ChangeMember` (task T319a), announced by `FEATURE_MEMBERS`: who is in a room, and
@@ -207,6 +209,8 @@ pub const FEATURE_APP_UPDATE: u32 = 67_108_864;
 /// When each message was sent: the `Sent` push after every new message and the time in every current-state record
 /// (task T439). Without it only an archive's imported messages carry their times. 33_554_432 is reserved.
 pub const FEATURE_MESSAGE_TIMES: u32 = 134_217_728;
+/// Forwarding: `Forward`, the `Forwarded` push, and origin records in current pages (task T440).
+pub const FEATURE_FORWARD: u32 = 268_435_456;
 /// The first byte of a saved-message page.
 pub const SAVED_TAG: u8 = 136;
 /// Sixteen full rendered bodies, including their metadata, fit inside `frame::MAX_FRAME`.
@@ -307,6 +311,8 @@ pub const SERVICE_REPLY: u8 = 68;
 pub const APP_UPDATE: u8 = 69;
 /// `Quote` (task T342a).
 pub const QUOTE: u8 = 66;
+/// `Forward` (task T440).
+pub const FORWARD: u8 = 70;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -390,6 +396,12 @@ pub enum Request {
         room: String,
         text: String,
         files: Vec<[u8; 16]>,
+    },
+    /// Copy the live message at `cursor` in the room `from` to the room `to`, with its files (task T440).
+    Forward {
+        from: String,
+        cursor: u64,
+        to: String,
     },
     /// Post `text` in `room` with `files` (there may be none), quoting the live message at `quoted` there (task T342a).
     Quote {
@@ -937,6 +949,13 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.extend_from_slice(&parent.to_be_bytes());
             write_str(&mut out, text, 0, MAX_BODY)?;
         }
+        Request::Forward { from, cursor, to } => {
+            out.push(FORWARD);
+            out.extend_from_slice(&id.to_be_bytes());
+            write_str(&mut out, from, 1, MAX_NAME)?;
+            out.extend_from_slice(&cursor.to_be_bytes());
+            write_str(&mut out, to, 1, MAX_NAME)?;
+        }
         Request::Quote { room, quoted, text, files } => {
             if files.len() > MAX_POST_FILES {
                 return Err(CodecError::FieldLength);
@@ -1170,6 +1189,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && !(MEETING_SAVE..=MEETING_JOIN).contains(&tag)
         && !(GUEST_MEETING_SAVE..=DESCRIBE_ROOM).contains(&tag)
         && tag != QUOTE
+        && tag != FORWARD
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -1330,6 +1350,11 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             let parent = read_u64(bytes, &mut pos)?;
             let text = read_string(bytes, &mut pos, 0, MAX_BODY)?;
             Request::Reply { room, parent, text }
+        }
+        FORWARD => {
+            let from = read_string(bytes, &mut pos, 1, MAX_NAME)?;
+            let cursor = read_u64(bytes, &mut pos)?;
+            Request::Forward { from, cursor, to: read_string(bytes, &mut pos, 1, MAX_NAME)? }
         }
         QUOTE => {
             let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
@@ -2149,7 +2174,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 70, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 71, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

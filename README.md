@@ -81,6 +81,8 @@ under `tasks/`.
   current state after a gap in history.
 - Every message says when it was sent, in your own time zone: the time today, with the date on any other day.
 - Send, edit and delete your own messages; threaded replies; quote replies; reactions; pinned messages and a Saved list.
+- Forward a message, with its files, to another room or person. The server makes the copy, so it says who wrote the
+  message and when, whoever sent it on. The command-line chat does the same (`forward <cursor> <room>`).
 - Scroll back to a room's first message, and message search that opens the room on the hit, however old it is.
 - Files: attach them (also from the keyboard), download them, image previews, a Files area for every file in your
   rooms, and per-person storage quotas.

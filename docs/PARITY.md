@@ -14,7 +14,7 @@ REQUIREMENTS section is fully met.
 | Chat | One-to-one and group chats, formatting, emoji, reactions, replies, edit and delete, pin | 2.1, 2.2 | M1, M3 | partial |
 | Chat | Mentions of people, teams, channels and groups | 2.1, 2.12 | M1, M4 | partial |
 | Chat | Priority and urgent messages, scheduled send, read receipts | 2.1, 2.3 | M3 | partial |
-| Chat | Forward, share to another chat, save for later | 2.1 | M3 | partial (pinned messages and a Saved list; no forward or share yet) |
+| Chat | Forward, share to another chat, save for later | 2.1 | M3 | partial (forwarding with files, pinned messages and a Saved list; no words of one's own with a forward, and no share from another app yet) |
 | Teams | Teams with owners and members, standard and private channels, General channel | 2.2 | M1, M3 | partial |
 | Teams | Posts with threaded replies, announcements, channel moderation | 2.2, 2.11 | M3 | partial |
 | Teams | Team templates, archive and restore a team | 2.2 | M4 | planned |

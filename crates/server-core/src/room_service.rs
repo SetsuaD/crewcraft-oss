@@ -180,6 +180,20 @@ impl RoomService {
         Ok(self.append_post(author, &trimmed))
     }
 
+    /// Post a copy of a message from another room (task T440), under the rules of `post`. `html` is what the server
+    /// rendered for the message, not a person's text. Nobody is mentioned.
+    pub(crate) fn forward(&mut self, author: &str, html: &str) -> Result<u64, ServiceError> {
+        if self.room.role(author).is_none() {
+            return Err(ServiceError::Room(RoomError::NotMember));
+        }
+        if !self.room.can_post(author) || self.read_only {
+            return Err(ServiceError::NotAllowed);
+        }
+        let event =
+            Event { cursor: self.log.head() + 1, actor: author.to_string(), kind: EventKind::Posted, html: html.to_owned(), mentions: Vec::new() };
+        Ok(self.log.append(event))
+    }
+
     /// Keep that the message at `cursor` was sent at `now_ms` (task T439).
     pub(crate) fn keep_sent(&mut self, cursor: u64, now_ms: u64) {
         self.sent.insert(cursor, now_ms);

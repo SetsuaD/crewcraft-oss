@@ -35,6 +35,10 @@ impl Window {
         self.threads.remove(room);
         self.reactions.remove(room);
         self.quotes.forget(room);
+        self.origins.remove(room);
+        if self.forwarding(room) {
+            self.put_forward_away();
+        }
         self.pins.remove(room);
         self.gaps.remove(room);
         self.unloaded.remove(room);

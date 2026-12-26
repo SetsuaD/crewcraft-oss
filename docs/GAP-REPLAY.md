@@ -27,6 +27,8 @@ releases the mutex before network writes. It keeps no snapshot cache, generation
 
 A client that agreed to `FEATURE_QUOTES` (T342a) also gets, after a quote reply's other records, one record with what
 the quoted message says at that moment; other clients are not sent it.
+Likewise a client that agreed to `FEATURE_FORWARD` (T440) gets, after a forwarded message's other records, one record
+with who wrote it and when.
 
 The acknowledgement is `Ok { cursor: captured_head }`, followed by one or more CurrentPage frames with the same
 request ID, room, head, archive flag and `older` flag. `older` means live current messages exist outside this
