@@ -748,6 +748,11 @@ enum Input {
     /// An external sign-in for the person with this email (task T611h).
     SignInExternal(String),
     Command(Command),
+    /// `Command::Attach` for a copy made only for it, removed afterwards (task T429).
+    AttachCopy {
+        room: String,
+        path: std::path::PathBuf,
+    },
     SignOut,
 }
 
@@ -976,6 +981,12 @@ impl Worker {
         self.input(Input::Command(command))
     }
 
+    /// Upload `path`, a copy made only for this, to attach to a post in `room`, and remove the copy whatever came of it
+    /// (task T429). False if the worker has stopped.
+    pub fn attach_copy(&self, room: String, path: std::path::PathBuf) -> bool {
+        self.input(Input::AttachCopy { room, path })
+    }
+
     /// End the session. Followed rooms are kept for the next sign-in. False if the worker has stopped.
     pub fn sign_out(&self) -> bool {
         self.input(Input::SignOut)
@@ -1190,7 +1201,11 @@ impl Run {
                         .unwrap_or_default();
                     self.emit(Event::Preview { file, bytes });
                 }
-                Some(Input::Command(Command::Attach { room, path })) => self.attach(room, path),
+                Some(Input::Command(Command::Attach { room, path })) => self.attach(room, &path),
+                Some(Input::AttachCopy { room, path }) => {
+                    self.attach(room, &path);
+                    crate::phone_files::remove_copy(&path);
+                }
                 Some(Input::Command(Command::Reply { room, parent, text })) => self.reply(room, parent, text),
                 Some(Input::Command(Command::Quote { room, quoted, text, files })) => self.quote(room, quoted, text, files),
                 Some(Input::Command(Command::CallStart { room, video })) => self.call_start(room, video),
@@ -2360,11 +2375,11 @@ impl Run {
     }
 
     /// Upload a file to attach (task T330e): `Uploaded`, or `Failed`.
-    fn attach(&mut self, room: String, path: std::path::PathBuf) {
+    fn attach(&mut self, room: String, path: &std::path::Path) {
         let Some(session) = self.session.as_mut() else {
             return self.emit(Event::Failed(Problem::NotSignedIn));
         };
-        match session.upload(&room, &path, &mut |_, _| {}) {
+        match session.upload(&room, path, &mut |_, _| {}) {
             Ok(uploaded) => self.emit(Event::Uploaded { room, file: uploaded.file, name: uploaded.name, size: uploaded.size }),
             Err(crate::signed_in::FileOpError::Local(kind)) => self.emit(Event::Failed(Problem::LocalFile(kind))),
             Err(crate::signed_in::FileOpError::Lab(LabError::Chat(ChatError::Unsupported))) => self.emit(Event::Failed(Problem::FilesNotOffered)),

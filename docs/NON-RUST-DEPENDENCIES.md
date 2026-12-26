@@ -105,4 +105,5 @@ Each is decided when its milestone starts, and recorded here if it adds a row.
   Rust through a small scene delegate declared in Rust with `objc2` (`crates/ios-links`, its one unsafe module): no
   Objective-C or Swift source, and nothing compiled from C. The same crate shows an organization's sign-in page over
   the app with Apple's `SFSafariViewController` (T414b): it links the system's SafariServices framework, declares the
-  one class it uses, and ships nothing more.
+  one class it uses, and ships nothing more. Its pickers for photos and files (T429) do the same with PhotosUI and
+  UniformTypeIdentifiers.

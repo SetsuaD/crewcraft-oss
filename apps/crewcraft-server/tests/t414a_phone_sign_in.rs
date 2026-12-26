@@ -252,7 +252,7 @@ fn a_phone_opens_the_providers_page_with_its_own_call_also_after_a_restart() {
         });
         let page = browser(&seen);
         let call = phone_browser(move |url| if works { page(url) } else { Err(io::Error::other("no browser")) });
-        Controller::start_phone(Some(folder.clone()), Phone { keys: Arc::new(keys.clone()), browser: call }, join, no_wake(), quick())
+        Controller::start_phone(Some(folder.clone()), Phone { keys: Arc::new(keys.clone()), browser: call, files: None }, join, no_wake(), quick())
     };
 
     let (mut app, updates) = open_app(true);

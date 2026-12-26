@@ -20,6 +20,7 @@ mod guest_lobby;
 mod members;
 mod new_room;
 mod notifications;
+mod phone_files;
 mod quote;
 mod room_details;
 mod room_gone;
@@ -84,6 +85,13 @@ pub enum Action {
         password: Zeroizing<String>,
         code: Zeroizing<String>,
     },
+    /// Show the phone's own picker for photos and videos, or for any file, for at most `most` files to add to the next
+    /// message in `room` (task T429).
+    PickFiles {
+        room: String,
+        photos: bool,
+        most: usize,
+    },
     /// Sign in through the organization's sign-in page in the system browser (task T611h). `email` names the person
     /// this device is enrolled for.
     SignInExternal {
@@ -108,6 +116,9 @@ impl fmt::Debug for Action {
             Self::ConfirmAuthenticator { .. } => f.write_str("ConfirmAuthenticator { .. }"),
             Self::SignIn { email, .. } => f.debug_struct("SignIn").field("email", email).finish_non_exhaustive(),
             Self::SignInExternal { email } => f.debug_struct("SignInExternal").field("email", email).finish(),
+            Self::PickFiles { room, photos, most } => {
+                f.debug_struct("PickFiles").field("room", room).field("photos", photos).field("most", most).finish()
+            }
             Self::CancelSignIn => f.write_str("CancelSignIn"),
             Self::GetApp { link } => f.debug_struct("GetApp").field("link", link).finish(),
             Self::Room(command) => f.debug_tuple("Room").field(command).finish(),
@@ -185,6 +196,14 @@ pub enum Update {
     /// The email address last used to sign in on this device, or the one it was just enrolled for (sent before
     /// `Enrolled`), to fill in the sign-in form.
     LastEmail(String),
+    /// The app can show the phone's own pickers for photos and files (task T429); sent once, at the start.
+    PicksFiles,
+    /// `files` picked on the phone for `room` are on their way to the server: an `Uploaded` or a `Failed` follows for
+    /// each (task T429).
+    Adding {
+        room: String,
+        files: usize,
+    },
     /// What a message search found (task T320c), newest first.
     SearchResults {
         query: String,
@@ -437,6 +456,8 @@ impl fmt::Debug for Update {
             }
             Self::MarkedUnread { room } => f.debug_struct("MarkedUnread").field("room", room).finish(),
             Self::LastEmail(email) => f.debug_tuple("LastEmail").field(email).finish(),
+            Self::PicksFiles => f.write_str("PicksFiles"),
+            Self::Adding { room, files } => f.debug_struct("Adding").field("room", room).field("files", files).finish(),
             Self::SearchResults { query, results } => f.debug_struct("SearchResults").field("query", query).field("results", &results.len()).finish(),
             Self::Uploaded { room, file } => f.debug_struct("Uploaded").field("room", room).field("name", &file.name).finish(),
             Self::Attachments { room, files } => f.debug_struct("Attachments").field("room", room).field("messages", &files.len()).finish(),
@@ -613,6 +634,8 @@ pub struct Window {
     results: Option<(String, Vec<SearchResult>)>,
     /// Files uploaded to attach to the next post, per room (T330e).
     pending_files: HashMap<String, Vec<FileChip>>,
+    /// The phone's own pickers (task T429).
+    phone_files: phone_files::PhoneFiles,
     /// The typed path of a file to attach, while the composer's path entry is open: attaching without dragging.
     attach_path: Option<String>,
     /// Give keyboard focus to the path entry (`Some(true)`) or back to the Attach file button (`Some(false)`) when they
@@ -1118,7 +1141,12 @@ impl Window {
                 self.results = Some((query, results));
                 self.put_forms_away();
             }
-            Update::Uploaded { room, file } => self.pending_files.entry(room).or_default().push(file),
+            Update::Uploaded { room, file } => {
+                self.phone_files.one_done();
+                self.pending_files.entry(room).or_default().push(file);
+            }
+            Update::PicksFiles => self.phone_files.offered = true,
+            Update::Adding { room, files } => self.phone_files.adding(room, files),
             Update::Attachments { room, files } => {
                 self.message_files.insert(room, files.into_iter().collect());
             }
@@ -1268,6 +1296,7 @@ impl Window {
             Update::InvitationLink(_) | Update::WaitingForBrowser => {}
             Update::Failed(text) => {
                 self.app_update.failed();
+                self.phone_files.one_done();
                 self.notice = Some(text);
             }
             Update::SignedOut => {
@@ -1293,6 +1322,7 @@ impl Window {
                 self.results = None;
                 self.message_query.clear();
                 self.pending_files.clear();
+                self.phone_files.signed_out();
                 self.attach_path = None;
                 self.attach_focus = None;
                 self.message_files.clear();
@@ -3171,9 +3201,14 @@ impl Window {
                 }
             });
         }
-        if editing.is_none() {
+        if editing.is_none() && self.phone_files.offered {
+            let asked = self.phone_files.ui(ui, room, pending.len());
+            self.actions.extend(asked);
+        } else if editing.is_none() {
             self.attach_ui(ui, room, pending.is_empty() && !phone);
         }
+        // Files on their way belong to the message being written, so it waits for them (T429).
+        let ready = editing.is_some() || self.phone_files.adding_to(room) == 0;
         ui.horizontal(|ui| {
             // A phone has no room for the label, and no Shift key to explain (T427).
             let label = (!phone).then(|| ui.label("Message").id);
@@ -3201,7 +3236,7 @@ impl Window {
             self.focus_composer(&composer);
             self.composer.set(room, &self.draft);
             let send = if editing.is_some() { "Save" } else { "Send" };
-            if ui.button(send).clicked() || enter {
+            if ui.add_enabled(ready, egui::Button::new(send)).clicked() || (enter && ready) {
                 // A post with files may have no text (T330e).
                 let files: Vec<[u8; 16]> = self.pending_files(room).iter().map(|chip| chip.file).collect();
                 if editing.is_none() && !files.is_empty() {

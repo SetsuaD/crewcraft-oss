@@ -393,6 +393,11 @@ fn bundle_plist(mut strings: Vec<(&'static str, String)>, platform: Platform, ic
     // An empty launch screen: the system background until the first frame, and the app fills the whole screen
     // instead of running letterboxed at an old iPhone size.
     text.push_str("\t<key>UILaunchScreen</key>\n\t<dict/>\n");
+    // The system's sheet for a received photo offers to save it to the library, and iOS ends an app that does not say why
+    // (T429). CrewCraft itself never opens the library: the system's picker gives it only what the person picks.
+    text.push_str(
+        "\t<key>NSPhotoLibraryAddUsageDescription</key>\n\t<string>Saves a photo or video from a conversation when you ask for it.</string>\n",
+    );
     // The one scene the app shows its window in, and the class UIKit tells about it. iOS does not start an app built
     // with the iOS 27 SDK that names none (T419).
     text.push_str(&format!(

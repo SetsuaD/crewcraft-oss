@@ -1,6 +1,6 @@
 [package]
 name = "crewcraft-ios-links"
-description = "The app's scene on an iPhone: its window, the crewcraft:// link it was opened with, and a web page over the app (tasks T419, T423, T414b)"
+description = "The app's scene on an iPhone: its window, the crewcraft:// link it was opened with, a web page over the app, and photos and files (tasks T419, T423, T414b, T429)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,15 +15,21 @@ selftest = []
 [dependencies]
 zeroize.workspace = true
 
-# The scene delegate and the page over the app, on iOS only (src/ios.rs). These are the Objective-C bindings winit, eframe
+# The scene delegate, the page over the app and the file pickers, on iOS only (src/ios.rs, src/ios/files.rs). These are the Objective-C bindings winit, eframe
 # and the app's own iOS code already use; they declare Apple's functions, nothing is compiled from C.
 [target.'cfg(target_os = "ios")'.dependencies]
+block2 = "0.6.2"
 objc2 = "0.6.3"
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
+    "block2",
+    "NSArray",
     "NSDictionary",
     "NSEnumerator",
+    "NSError",
+    "NSItemProvider",
     "NSObject",
+    "NSProgress",
     "NSSet",
     "NSString",
     "NSURL",
@@ -31,7 +37,10 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "std",
     "block2",
+    "UIActivity",
+    "UIActivityViewController",
     "UIApplication",
+    "UIDocumentPickerViewController",
     "UIOpenURLContext",
     "UIResponder",
     "UIScene",
@@ -46,9 +55,9 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
 raw-window-handle = "0.6.2"
 
 # The workspace lints, except `unsafe_code`: `deny` here instead of `forbid`, so that the one module that needs it can
-# say so. Declaring an Objective-C class (the scene delegate), using the window's handle and calling a class these
-# bindings do not have (Safari's page) are unsafe code to the compiler, and src/ios.rs, compiled for iOS only, is the one
-# exception (`#![expect(unsafe_code)]` with the reason).
+# say so. Declaring an Objective-C class (the scene delegate), using the window's handle and calling classes these
+# bindings do not have (Safari's page, the photo picker) are unsafe code to the compiler, and src/ios.rs with its part
+# src/ios/files.rs, compiled for iOS only, is the one exception (`#![expect(unsafe_code)]` with the reason).
 # Everything else in this crate is checked as strictly as the workspace.
 [lints.rust]
 unsafe_code = "deny"

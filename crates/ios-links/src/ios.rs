@@ -16,8 +16,10 @@
 
 #![expect(
     unsafe_code,
-    reason = "the scene delegate class (task T423), the window's handle (task T419) and Safari's page, which has no Rust binding (task T414b)"
+    reason = "the scene delegate class (task T423), the window's handle (task T419), Safari's page (task T414b) and the pickers (task T429), which have no Rust binding"
 )]
+
+pub(crate) mod files;
 
 use std::cell::RefCell;
 
