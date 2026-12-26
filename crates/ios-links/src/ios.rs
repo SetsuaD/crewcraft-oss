@@ -1,5 +1,6 @@
-//! The app delegate that receives `crewcraft://` links on iOS (task T423). The crate's one `unsafe` module: declaring
-//! an Objective-C class and registering it with Foundation and UIKit is unsafe code to the compiler.
+//! The app delegate that receives `crewcraft://` links on iOS (task T423), and a web page shown over the app (task
+//! T414b). The crate's one `unsafe` module: declaring an Objective-C class, registering it with Foundation and UIKit,
+//! and calling a class the Rust bindings do not have are unsafe code to the compiler.
 //!
 //! `install`, before winit starts UIKit, makes one `CrewCraftLinkDelegate` and asks the notification centre to call it
 //! when the launch has finished. Then it reads the launch options for the link that started the app (if any) and
@@ -7,19 +8,24 @@
 //! neither the observer nor the delegate alive (both references are unretained), so the one delegate is kept for the
 //! life of the process. If something else already is the app's delegate, it is left in place: links then arrive only
 //! at launch, and the log says so.
+//!
+//! The page is `SFSafariViewController`: the person's sign-in happens in Safari's own process, which this app cannot
+//! look into, and the app stays in front, so iOS keeps it running.
 
-#![expect(unsafe_code, reason = "declaring the app delegate class and registering it with UIKit (task T423)")]
+#![expect(unsafe_code, reason = "the app delegate class (task T423) and Safari's page, which has no Rust binding (task T414b)")]
 // winit 0.30 runs the app without scenes (no UIApplicationSceneManifest), so links come through the app delegate's
 // launch options and `application:openURL:options:`, which Apple marks deprecated in favour of the scene lifecycle.
 #![expect(deprecated, reason = "winit 0.30 uses the app-delegate lifecycle, where these are how links arrive")]
 
+use std::cell::RefCell;
+
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_foundation::{NSDictionary, NSNotification, NSNotificationCenter, NSURL};
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, extern_class, msg_send, sel};
+use objc2_foundation::{NSDictionary, NSNotification, NSNotificationCenter, NSString, NSURL};
 use objc2_ui_kit::{
     UIApplication, UIApplicationDelegate, UIApplicationDidFinishLaunchingNotification, UIApplicationLaunchOptionsURLKey,
-    UIApplicationOpenURLOptionsKey,
+    UIApplicationOpenURLOptionsKey, UIResponder, UIViewController,
 };
 
 use crate::Installed;
@@ -96,7 +102,7 @@ fn become_delegate(delegate: &LinkDelegate) {
 #[cfg(feature = "selftest")]
 pub(crate) fn open_from_app(link: &str) -> bool {
     let Some(main_thread) = MainThreadMarker::new() else { return false };
-    let Some(url) = NSURL::URLWithString(&objc2_foundation::NSString::from_str(link)) else { return false };
+    let Some(url) = NSURL::URLWithString(&NSString::from_str(link)) else { return false };
     let options = NSDictionary::new();
     // SAFETY: an empty options dictionary of the declared key and value types, and no completion handler.
     unsafe { UIApplication::sharedApplication(main_thread).openURL_options_completionHandler(&url, &options, None) };
@@ -120,4 +126,57 @@ pub(crate) fn install() -> Installed {
     // Kept for the life of the process: UIKit and the notification centre hold it unretained.
     std::mem::forget(delegate);
     Installed::Watching
+}
+
+#[link(name = "SafariServices", kind = "framework")]
+unsafe extern "C" {}
+
+extern_class!(
+    /// Safari's page inside an app (`SFSafariViewController`, iOS 9), as far as this module uses it.
+    // SAFETY: the class and its superclasses are the ones Apple's SafariServices declares; it is a view controller, so
+    // it belongs to the main thread.
+    #[unsafe(super(UIViewController, UIResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "SFSafariViewController"]
+    struct SafariPage;
+);
+
+/// `SFSafariViewControllerDismissButtonStyleCancel`: leaving the page ends what the app opened it for.
+const DISMISS_BUTTON_CANCEL: isize = 2;
+
+thread_local! {
+    /// The page shown last, on the main thread; no other thread ever has one.
+    static PAGE: RefCell<Option<Retained<SafariPage>>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn open_page(url: &str) -> bool {
+    let Some(main_thread) = MainThreadMarker::new() else { return false };
+    // `initWithURL:` raises an exception for any other scheme.
+    if !url.starts_with("https://") {
+        return false;
+    }
+    let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) else { return false };
+    let Some(window) = UIApplication::sharedApplication(main_thread).keyWindow().and_then(|window| window.rootViewController()) else {
+        return false;
+    };
+    close_page();
+    // SAFETY: the declared initialiser, with a URL whose scheme it accepts.
+    let page: Retained<SafariPage> = unsafe { msg_send![SafariPage::alloc(main_thread), initWithURL: &*url] };
+    // SAFETY: a declared property (iOS 11), an NSInteger enumeration with this value.
+    let () = unsafe { msg_send![&page, setDismissButtonStyle: DISMISS_BUTTON_CANCEL] };
+    window.presentViewController_animated_completion(&page, true, None);
+    PAGE.set(Some(page));
+    page_is_open()
+}
+
+pub(crate) fn page_is_open() -> bool {
+    PAGE.with_borrow(|page| page.as_ref().is_some_and(|page| page.presentingViewController().is_some()))
+}
+
+pub(crate) fn close_page() {
+    if let Some(page) = PAGE.take()
+        && let Some(under) = page.presentingViewController()
+    {
+        under.dismissViewControllerAnimated_completion(true, None);
+    }
 }
