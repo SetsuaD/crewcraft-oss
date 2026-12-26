@@ -119,7 +119,7 @@ fn open_store(dir: &Path, open_vault: OpenVault<'_>) -> Result<DeviceStore, Stri
     DeviceStore::open_sealed(dir, vault).map_err(store_problem)
 }
 
-/// The file in the data folder that remembers the email last used to sign in (not a secret; it fills the form).
+/// The file in the data folder that remembers the email last used to sign in, or enrolled for (not a secret; it fills the form).
 pub const LAST_EMAIL_FILE: &str = "last-email";
 const MAX_EMAIL_FILE: u64 = 512;
 
@@ -534,6 +534,14 @@ impl Controller {
             // A new enrollment is a new device: a resume ticket from the old one would only be refused.
             if let Some(dir) = self.dir.as_deref() {
                 crate::worker::TicketKeeper::clear(&TicketFile::new(dir));
+            }
+            // The person need not type the address this device was just enrolled for, now or at the next start (T428).
+            let person = crate::service_cli::subject_name(device.certificate());
+            if valid_email(&person) {
+                if let Some(dir) = self.store.as_ref().and(self.dir.as_deref()) {
+                    write_last_email(dir, &person);
+                }
+                updates.push(Update::LastEmail(person));
             }
             updates.extend(self.use_device(&device));
         }

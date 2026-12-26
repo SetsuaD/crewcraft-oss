@@ -182,7 +182,8 @@ pub enum Update {
     MarkedUnread {
         room: String,
     },
-    /// The email address last used to sign in on this device, to fill in the sign-in form.
+    /// The email address last used to sign in on this device, or the one it was just enrolled for (sent before
+    /// `Enrolled`), to fill in the sign-in form.
     LastEmail(String),
     /// What a message search found (task T320c), newest first.
     SearchResults {
@@ -1259,7 +1260,8 @@ impl Window {
             }
             Update::GuestLobby(update) => self.apply_guest_lobby(update),
             Update::LastEmail(email) => {
-                if self.email.is_empty() {
+                // What the person has typed on the sign-in form stays; a new enrollment may be for someone else (T428).
+                if self.email.is_empty() || self.screen() != Screen::SignIn {
                     self.email = email;
                 }
             }
@@ -1444,12 +1446,21 @@ impl Window {
         self.code = Zeroizing::default();
     }
 
+    /// The way in that the invitation link in the form names, if it names one (T611k).
+    fn way_in(&self) -> Option<crewcraft_enroll::SignInWay> {
+        crewcraft_enroll::InvitationLink::parse(self.link.trim()).ok().and_then(|link| link.signin())
+    }
+
     fn enroll_ui(&mut self, ui: &mut Ui) {
         screen_heading(ui, "Join a CrewCraft server");
-        ui.label("Paste the invitation link your administrator sent you, and choose a password.");
+        ui.label(if self.way_in() == Some(crewcraft_enroll::SignInWay::Organization) {
+            "Paste the invitation link your administrator sent you."
+        } else {
+            "Paste the invitation link your administrator sent you, and choose a password."
+        });
         let link_field = secret_field(ui, "Invitation link", &mut self.link, false);
         // A link that names the way in offers only that way (T611k); otherwise both are offered.
-        let way = crewcraft_enroll::InvitationLink::parse(self.link.trim()).ok().and_then(|link| link.signin());
+        let way = self.way_in();
         if way != Some(crewcraft_enroll::SignInWay::Organization) {
             ui.label("If you have an account on this server already, type the password you have.");
             let password_field = secret_field(ui, "New password", &mut self.password, true);

@@ -446,7 +446,8 @@ fn load(store_dir: &Path) -> Result<StoredDevice, ServiceError> {
     DeviceStore::open(store_dir).and_then(|store| store.load(PROFILE)).map_err(ServiceError::Record)
 }
 
-fn subject_name(certificate: &[u8]) -> String {
+/// Whom a device's certificate names; empty when it cannot be read.
+pub(crate) fn subject_name(certificate: &[u8]) -> String {
     let Ok((_, certificate)) = X509Certificate::from_der(certificate) else { return String::new() };
     let name = certificate.subject().iter_common_name().next().and_then(|name| name.as_str().ok()).unwrap_or_default();
     name.chars().filter(|c| !c.is_control()).collect()

@@ -242,7 +242,7 @@ fn the_key_is_made_in_the_key_store_and_the_record_only_names_it() {
 
     // A restart goes straight to sign-in with the same key.
     let (_restarted, updates) = phone(&scratch.0, &keys, refused_join());
-    assert_eq!(updates, vec![Update::Enrolled { server: server.address.clone() }]);
+    assert_eq!(updates, vec![Update::Enrolled { server: server.address.clone() }, Update::LastEmail(USER.to_owned())]);
     let device = DeviceStore::open_hardware(&scratch.0, Arc::new(keys.clone())).unwrap().load(PROFILE).unwrap();
     assert_eq!(device.hardware_alias(), Some(alias.as_str()));
     assert!(!format!("{device:?}").contains(alias.as_str()));
