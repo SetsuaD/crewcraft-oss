@@ -31,6 +31,7 @@ pub mod quiet;
 mod quote;
 mod room_details;
 mod room_gone;
+mod room_list;
 pub mod text;
 
 pub use access::AccessEnds;
@@ -53,6 +54,8 @@ use crewcraft_ui_model::room_list::RoomList;
 use crewcraft_ui_model::{Command, DraftError, FeedRow, RoomRow};
 use egui::{Align, FontData, FontDefinitions, FontFamily, Key, Layout, Modifiers, RichText, ScrollArea, TextEdit, Ui};
 use zeroize::Zeroizing;
+
+use room_list::Show;
 
 /// The width of the enrollment and sign-in forms, or the window's width when that is narrower (a phone).
 const FORM_WIDTH: f32 = 460.0;
@@ -733,6 +736,9 @@ pub struct Window {
     title: String,
     /// The room search box's text: the list pane shows only rooms whose name contains it (T315).
     room_filter: String,
+    show_rooms: Show,
+    /// Focus goes to the button of `show_rooms`.
+    focus_shown: bool,
     /// The bubble colours from the theme, or `None` to derive them from egui's visuals (T315).
     bubbles: Option<appearance::BubbleColors>,
     /// The person's own message they clicked, by cursor: its Edit and Delete show under it (T316).
@@ -1505,6 +1511,7 @@ impl Window {
                 self.activity_unread = 0;
                 self.activity_marking = None;
                 self.activity_failed = false;
+                self.show_rooms = Show::All;
                 self.phone_pane = PhonePane::Chats;
                 self.selected_message = None;
                 self.focus_room = None;
@@ -1934,58 +1941,7 @@ impl Window {
             ui.add_space(4.0);
             self.new_room_button(ui, 28.0);
             self.direct_button(ui, 28.0);
-            let mut open = None;
-            let rows = visible_rooms(self.rooms.rows(), &self.room_filter);
-            // A room search also finds the rooms the person hid (T346).
-            let hidden = if self.room_filter.trim().is_empty() { Vec::new() } else { visible_rooms(self.rooms.hidden_rows(), &self.room_filter) };
-            if rows.is_empty() && hidden.is_empty() {
-                ui.weak(if self.room_filter.trim().is_empty() { "No rooms yet." } else { "No room matches." });
-            }
-            let (archive, rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| self.archived.contains(&row.name));
-            ScrollArea::vertical().id_salt("rooms").auto_shrink(false).show(ui, |ui| {
-                for row in rows {
-                    let settings = self.rooms.settings(&row.name);
-                    let unsent = self.rooms.selected() != Some(&row.name) && self.has_unsent(&row.name);
-                    let text = self.lobby_room_label(&row.name, room_label(&row, settings, unsent));
-                    let text = if row.unread > 0 && !settings.muted { RichText::new(text).strong() } else { RichText::new(text) };
-                    let response = room_button(ui, 28.0, &row, text);
-                    if self.focus_room.as_deref() == Some(row.name.as_str()) {
-                        response.request_focus();
-                        self.focus_room = None;
-                    }
-                    if response.clicked() {
-                        open = Some(row.name);
-                    }
-                }
-                // Archive rooms, under their own heading (T350d2).
-                if !archive.is_empty() {
-                    ui.add_space(10.0);
-                    ui.strong("Archive");
-                    for row in archive {
-                        let response = room_button(ui, 28.0, &row, row.label.clone());
-                        if self.focus_room.as_deref() == Some(row.name.as_str()) {
-                            response.request_focus();
-                            self.focus_room = None;
-                        }
-                        if response.clicked() {
-                            open = Some(row.name);
-                        }
-                    }
-                }
-                // Hidden rooms the room search found, under their own heading (T346).
-                if !hidden.is_empty() {
-                    ui.add_space(10.0);
-                    ui.strong("Hidden");
-                    for row in hidden {
-                        let unsent = self.rooms.selected() != Some(&row.name) && self.has_unsent(&row.name);
-                        let text = room_label(&row, self.rooms.settings(&row.name), unsent);
-                        if room_button(ui, 28.0, &row, text).clicked() {
-                            open = Some(row.name);
-                        }
-                    }
-                }
-            });
-            if let Some(room) = open {
+            if let Some(room) = self.room_list_ui(ui, 28.0, false) {
                 self.open_room(&room, true);
             }
         });
@@ -2397,43 +2353,10 @@ impl Window {
                     }
                     self.new_room_button(ui, TOUCH_TARGET);
                     self.direct_button(ui, TOUCH_TARGET);
-                    let rows = self.rooms.rows();
-                    if rows.is_empty() {
-                        ui.label("You are not in any rooms yet.");
+                    if let Some(room) = self.room_list_ui(ui, TOUCH_TARGET, true) {
+                        self.open_room(&room, true);
+                        self.phone_pane = PhonePane::Conversation;
                     }
-                    ScrollArea::vertical().id_salt("rooms").auto_shrink(false).show(ui, |ui| {
-                        let mut open = None;
-                        let (archive, rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| self.archived.contains(&row.name));
-                        for row in rows {
-                            let text = self.lobby_room_label(&row.name, room_label(&row, self.rooms.settings(&row.name), self.has_unsent(&row.name)));
-                            let response = room_button(ui, TOUCH_TARGET, &row, text);
-                            if self.focus_room.as_deref() == Some(row.name.as_str()) {
-                                response.request_focus();
-                                self.focus_room = None;
-                            }
-                            if response.clicked() {
-                                open = Some(row.name);
-                            }
-                        }
-                        if !archive.is_empty() {
-                            ui.add_space(10.0);
-                            ui.strong("Archive");
-                            for row in archive {
-                                let response = room_button(ui, TOUCH_TARGET, &row, row.label.clone());
-                                if self.focus_room.as_deref() == Some(row.name.as_str()) {
-                                    response.request_focus();
-                                    self.focus_room = None;
-                                }
-                                if response.clicked() {
-                                    open = Some(row.name);
-                                }
-                            }
-                        }
-                        if let Some(room) = open {
-                            self.open_room(&room, true);
-                            self.phone_pane = PhonePane::Conversation;
-                        }
-                    });
                 });
             }
         }

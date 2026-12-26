@@ -368,7 +368,7 @@ impl Window {
         if self.screen() != Screen::Chat || !listed {
             return false;
         }
-        self.room_filter.clear();
+        self.list_all_rooms();
         self.results = None;
         self.show_chat();
         self.open_room(room, true);

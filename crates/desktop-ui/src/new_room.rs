@@ -213,7 +213,7 @@ impl Window {
             let waiting = self.form_shows(self.new_room.open);
             self.new_room = self.new_room.cleared();
             if waiting {
-                self.room_filter.clear();
+                self.list_all_rooms();
                 self.results = None;
                 self.open_room(room, true);
                 self.phone_pane = PhonePane::Conversation;

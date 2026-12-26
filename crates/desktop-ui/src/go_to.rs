@@ -8,7 +8,8 @@ use crewcraft_client_core::room_view::RoomSetting;
 use crewcraft_proto::activity::ActivityFilter;
 use crewcraft_ui_model::Command;
 
-use super::{Action, PHONE_MAX_WIDTH, PhonePane, Return, Window, app_bar_button, live_label, room_label, visible_rooms};
+use super::room_list::{Listed, Show};
+use super::{Action, PHONE_MAX_WIDTH, PhonePane, Return, Window, app_bar_button, live_label, room_label};
 
 /// The most rooms the box lists; what is typed narrows them down.
 const MOST_ROOMS: usize = 8;
@@ -35,6 +36,7 @@ enum Do {
     Read,
     Unread,
     Set(RoomSetting, bool),
+    List(Show),
     Call { video: bool },
     JoinCall,
     LeaveCall,
@@ -104,6 +106,10 @@ impl Do {
             Self::Set(RoomSetting::Muted, false) => "Unmute this room",
             Self::Set(RoomSetting::MentionsOnly, true) => "Notify me only of mentions in this room",
             Self::Set(RoomSetting::MentionsOnly, false) => "Notify me of all messages in this room",
+            Self::List(Show::All) => "List all rooms",
+            Self::List(Show::Unread) => "List only unread rooms",
+            Self::List(Show::Direct) => "List only direct messages",
+            Self::List(Show::Rooms) => "List only rooms, no direct messages",
             Self::Call { video: false } => "Start a call in this room",
             Self::Call { video: true } => "Start a video call in this room",
             Self::JoinCall => "Join the call in this room",
@@ -200,6 +206,7 @@ impl Window {
             can.push(Do::NewRoom);
         }
         can.extend([Do::PreviousRoom, Do::NextRoom, Do::NextUnread]);
+        can.extend(Show::ALL.into_iter().filter(|show| *show != self.show_rooms).map(Do::List));
         if let Some(room) = self.room_shown() {
             let settings = self.rooms.settings(room);
             let archive = self.archived.contains(room);
@@ -325,6 +332,12 @@ impl Window {
                 return false;
             }
             Do::Quiet => self.open_quiet(),
+            Do::List(show) => {
+                self.show_chat();
+                self.phone_pane = PhonePane::Chats;
+                self.show_rooms = show;
+                self.focus_shown = true;
+            }
             Do::SignOut => self.actions.push(Action::SignOut),
         }
         true
@@ -332,9 +345,8 @@ impl Window {
 
     /// Open the room above or below the open one, or the next with something unread, in the order of the list.
     fn step_room(&mut self, what: Do) {
-        let rows = visible_rooms(self.rooms.rows(), &self.room_filter);
-        let (archives, mut rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| self.archived.contains(&row.name));
-        rows.extend(archives);
+        let Listed { rooms: mut rows, archive, .. } = self.listed_rooms(self.go_to.narrow);
+        rows.extend(archive);
         let at = rows.iter().position(|row| row.selected);
         let next = match what {
             Do::PreviousRoom => at.map_or(rows.last(), |at| at.checked_sub(1).and_then(|at| rows.get(at))),
@@ -440,7 +452,7 @@ impl Window {
                 self.open_direct(Some(typed));
             }
             Choice::Room(room) => {
-                self.room_filter.clear();
+                self.list_all_rooms();
                 self.go_to_room(&room);
                 if self.archived.contains(&room) {
                     self.focus_room = Some(room);

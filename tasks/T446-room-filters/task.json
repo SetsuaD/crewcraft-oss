@@ -1,0 +1,25 @@
+{
+  "id": "T446-room-filters",
+  "title": "Narrow the room list to unread, direct messages or rooms",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "crates/desktop-ui/src/direct.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/new_room.rs",
+    "crates/desktop-ui/src/notifications.rs",
+    "crates/desktop-ui/src/room_list.rs",
+    "docs/ACCESSIBILITY.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t446_room_filters_window.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t446_room_filters_window",
+  "depends_on": [
+    "T445-go-to"
+  ],
+  "spec": "Four buttons above the room list, in the wide layout and in the phone layout's Chats, choose what it lists: all, unread, direct messages (notes to self too), or rooms that are no direct message. One is chosen; it says so, and how many of the rooms are shown is written under it, or why there are none. Pinned rooms stay first and archive rooms last, under their heading. Among the unread are muted rooms, and in the wide layout the open room too until another is opened. What is typed in Search rooms narrows the list further and finds hidden rooms of the chosen kind. The keys that go from room to room follow the list, and each choice is a command in the box of T445. Opening a room by its name, by a notification or by making it lists every room again. The choice is this window's: it outlives a lost connection, is not saved, and ends when the person signs out. Focus meant for a room that is not listed goes to the chosen button.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md"
+  ]
+}

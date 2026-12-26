@@ -144,7 +144,7 @@ impl Window {
         if !here {
             return self.announce(format!("{label} is in your room list."));
         }
-        self.room_filter.clear();
+        self.list_all_rooms();
         self.results = None;
         self.open_room(room, true);
         self.phone_pane = PhonePane::Conversation;
