@@ -6,16 +6,26 @@
 //! wants text input; asking here as well, explicitly, makes it appear on phones where winit's implicit request is
 //! ignored. The layout stays clear of Android's bars, a camera cutout and the keyboard (T408): the insets are read
 //! before every frame and laid out by the wrapper the iPhone app uses (`crewcraft::ios::PhoneApp`). The controller
-//! keeps the device key in the Android Keystore (`keystore`, T403). A `selftest` build runs the emulator self-test
-//! instead of the window. Called by: `android-activity` (`android_main`). Calls: `crewcraft::app`, eframe, `keystore`,
-//! `selftest`, the crate root.
+//! keeps the device key in the Android Keystore (`keystore`, T403), and the app ends with its activity (T409,
+//! `EndsWithActivity`). A `selftest` build runs the emulator self-test instead of the window. Called by:
+//! `android-activity` (`android_main`). Calls: `crewcraft::app`, eframe, `keystore`, `selftest`, the crate root.
 
 #[cfg(not(feature = "selftest"))]
 use std::sync::{Arc, OnceLock};
 
 #[cfg(not(feature = "selftest"))]
 use eframe::egui;
+#[cfg(not(feature = "selftest"))]
+use winit::application::ApplicationHandler;
+#[cfg(not(feature = "selftest"))]
+use winit::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
+#[cfg(not(feature = "selftest"))]
+use winit::event_loop::{ActiveEventLoop, EventLoop};
+#[cfg(not(feature = "selftest"))]
+use winit::platform::android::EventLoopBuilderExtAndroid;
 use winit::platform::android::activity::AndroidApp;
+#[cfg(not(feature = "selftest"))]
+use winit::window::WindowId;
 
 #[cfg(not(feature = "selftest"))]
 use crewcraft::app::{DesktopApp, JOIN_TIMEOUT, join_from_link};
@@ -69,7 +79,12 @@ fn window(app: AndroidApp, dir: Option<std::path::PathBuf>) {
     let _ = APP.set(app.clone());
     let options = eframe::NativeOptions { android_app: Some(app.clone()), renderer: eframe::Renderer::Glow, ..Default::default() };
     let join = join_from_link(JOIN_TIMEOUT);
-    let started = eframe::run_native(
+    let event_loop = match EventLoop::<eframe::UserEvent>::with_user_event().with_android_app(app.clone()).build() {
+        Ok(event_loop) => event_loop,
+        Err(error) => return log::error!("CrewCraft could not open its window: {error}"),
+    };
+    let activity = app.clone();
+    let inner = eframe::create_native(
         "CrewCraft",
         options,
         Box::new(move |creation| {
@@ -92,10 +107,79 @@ fn window(app: AndroidApp, dir: Option<std::path::PathBuf>) {
                 recheck: crate::Recheck::default(),
             }))
         }),
+        &event_loop,
     );
+    let started = event_loop.run_app(&mut EndsWithActivity { inner, app: activity, hidden: true });
     match started {
         Ok(()) => log::info!("CrewCraft closed"),
         Err(error) => log::error!("CrewCraft could not open its window: {error}"),
+    }
+    // winit makes one event loop in a process, so a new activity needs a new process.
+    if let Some(vm) = crate::jvm::java_vm() {
+        crate::jvm::end_process(&vm);
+    }
+}
+
+/// The window's event handler, which also ends the app when Android destroys the activity. Android's main thread waits
+/// in `onDestroy` until `android_main` returns, and winit 0.30 only logs that event: without this the app would hang
+/// there for good, and so would the activity Android starts in its place. The process ends here rather than through
+/// `ActiveEventLoop::exit`, on which eframe 0.37 panics once Android has taken the window. The app opens again when
+/// the person returns to it, or at once if Android was only replacing the activity, and signs in again from what it
+/// keeps on the phone.
+#[cfg(not(feature = "selftest"))]
+struct EndsWithActivity<H> {
+    inner: H,
+    app: AndroidApp,
+    /// Whether the activity has no window. Android takes the window away before it destroys the activity.
+    hidden: bool,
+}
+
+#[cfg(not(feature = "selftest"))]
+impl<H: ApplicationHandler<eframe::UserEvent>> ApplicationHandler<eframe::UserEvent> for EndsWithActivity<H> {
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        self.inner.new_events(event_loop, cause);
+    }
+
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        self.hidden = false;
+        self.inner.resumed(event_loop);
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: eframe::UserEvent) {
+        self.inner.user_event(event_loop, event);
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, window: WindowId, event: WindowEvent) {
+        self.inner.window_event(event_loop, window, event);
+    }
+
+    fn device_event(&mut self, event_loop: &ActiveEventLoop, device: DeviceId, event: DeviceEvent) {
+        self.inner.device_event(event_loop, device, event);
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.inner.about_to_wait(event_loop);
+        if self.hidden
+            && let Some(vm) = crate::jvm::java_vm()
+            && crate::jvm::destroyed(&vm, self.app.activity_as_ptr())
+        {
+            log::info!("CrewCraft ends with its activity");
+            crate::jvm::reopen_if_replaced(&vm, self.app.activity_as_ptr());
+            crate::jvm::end_process(&vm);
+        }
+    }
+
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        self.hidden = true;
+        self.inner.suspended(event_loop);
+    }
+
+    fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+        self.inner.exiting(event_loop);
+    }
+
+    fn memory_warning(&mut self, event_loop: &ActiveEventLoop) {
+        self.inner.memory_warning(event_loop);
     }
 }
 

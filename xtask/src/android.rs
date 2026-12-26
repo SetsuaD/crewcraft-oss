@@ -41,6 +41,11 @@ pub const APP_CRATE: &str = "crewcraft-android";
 pub const LIB_NAME: &str = "crewcraft_android";
 /// The icon's resource name (`@mipmap/crewcraft`).
 pub const ICON: &str = "crewcraft";
+/// The changes Android tells the running activity about instead of destroying it and starting a new one, which would
+/// close the app's window and connection (T409): every one that [`TARGET_SDK`]'s platform names. The window is drawn
+/// by the app at whatever size it gets, and nothing in it comes from Android's resources.
+pub const CONFIG_CHANGES: &str = "mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|\
+smallestScreenSize|density|layoutDirection|colorMode|grammaticalGender|fontWeightAdjustment|fontScale";
 /// The launcher icon densities and their sizes in pixels (48 dp at each density).
 pub const MIPMAPS: [(&str, u32); 5] = [("mdpi", 48), ("hdpi", 72), ("xhdpi", 96), ("xxhdpi", 144), ("xxxhdpi", 192)];
 /// The environment variable that holds the password of a `--keystore`, passed to `apksigner` by name.
@@ -131,8 +136,8 @@ pub fn library_path(abi: Abi) -> String {
 
 /// `AndroidManifest.xml` (as text; `aapt2` compiles it). One `NativeActivity` that loads the app's library and is
 /// the launcher entry, and opens `crewcraft://enroll` invitation links (T405); the INTERNET permission and nothing else; no Java code; no backups of the app's data (it
-/// will hold the device's enrollment); the window resizes for the soft keyboard and is not restarted by rotation,
-/// a keyboard or a size change (egui redraws at the new size).
+/// will hold the device's enrollment); the window resizes for the soft keyboard. The activity is not restarted when the
+/// phone's settings change ([`CONFIG_CHANGES`]).
 pub fn manifest(version: &Version) -> Result<String> {
     let code = version.android_version_code()?;
     Ok(format!(
@@ -156,7 +161,7 @@ pub fn manifest(version: &Version) -> Result<String> {
             android:launchMode="singleTask"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
             android:windowSoftInputMode="adjustResize"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode">
+            android:configChanges="{CONFIG_CHANGES}">
             <meta-data android:name="android.app.lib_name" android:value="{LIB_NAME}" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

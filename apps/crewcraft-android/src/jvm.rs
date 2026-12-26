@@ -3,7 +3,8 @@
 //! Application, not the activity) and hands out the activity through `AndroidApp::activity_as_ptr`; turning those
 //! raw pointers into `jni` handles is the crate's unsafe code besides `android_main` itself.
 //!
-//! Owns: those two conversions, reading the launch intent's data, and reading what Android covers of the window (T408). Called by: `keystore`, `shell`. Calls: the
+//! Owns: those two conversions, reading the launch intent's data, reading what Android covers of the window (T408), and
+//! seeing that the activity is destroyed and ending the process then (T409). Called by: `keystore`, `shell`. Calls: the
 //! JVM through the `jni` crate.
 
 #[cfg(not(feature = "selftest"))]
@@ -63,6 +64,55 @@ pub fn covered(vm: &JavaVM, activity_ptr: *mut c_void) -> Option<crate::Covered>
     });
     // Asked before every frame, so a failure is not logged each time; the layout then uses the whole window.
     read.unwrap_or(None)
+}
+
+/// Whether Android is destroying, or has destroyed, the activity (`Activity.isDestroyed`, true from just before its
+/// `onDestroy` runs).
+#[cfg(not(feature = "selftest"))]
+pub fn destroyed(vm: &JavaVM, activity_ptr: *mut c_void) -> bool {
+    let read = vm.attach_current_thread(|env| -> jni::errors::Result<bool> {
+        let Some(activity) = activity(env, activity_ptr) else { return Ok(false) };
+        env.call_method(&activity, jni_str!("isDestroyed"), jni_sig!("()Z"), &[])?.z()
+    });
+    read.unwrap_or(false)
+}
+
+/// Opens the app again if Android is destroying the activity only to start a new one in its place
+/// (`isChangingConfigurations`). Call it right before [`end_process`]: Android does not bring back an activity whose
+/// process ends while it is in use. The new one starts without the link the old one may have been opened with.
+#[cfg(not(feature = "selftest"))]
+pub fn reopen_if_replaced(vm: &JavaVM, activity_ptr: *mut c_void) {
+    let reopened = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        let Some(activity) = activity(env, activity_ptr) else { return Ok(()) };
+        if !env.call_method(&activity, jni_str!("isChangingConfigurations"), jni_sig!("()Z"), &[])?.z()? {
+            return Ok(());
+        }
+        let component = env.call_method(&activity, jni_str!("getComponentName"), jni_sig!("()Landroid/content/ComponentName;"), &[])?.l()?;
+        let class = env.find_class(jni_str!("android/content/Intent"))?;
+        let signature = jni_sig!("(Landroid/content/ComponentName;)Landroid/content/Intent;");
+        let intent = env.call_static_method(&class, jni_str!("makeRestartActivityTask"), signature, &[(&component).into()])?.l()?;
+        let context = env.call_method(&activity, jni_str!("getApplicationContext"), jni_sig!("()Landroid/content/Context;"), &[])?.l()?;
+        env.call_method(&context, jni_str!("startActivity"), jni_sig!("(Landroid/content/Intent;)V"), &[(&intent).into()])?.v()
+    });
+    if let Err(error) = reopened {
+        log::warn!("CrewCraft could not open again after a change of settings: {error}");
+    }
+}
+
+/// Ends this process the way Android apps do (`Process.killProcess(Process.myPid())`): at once, without the C
+/// library's exit handlers, which could take things away from the system's threads that still run in it.
+#[cfg(not(feature = "selftest"))]
+pub fn end_process(vm: &JavaVM) -> ! {
+    let ended = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        let process = env.find_class(jni_str!("android/os/Process"))?;
+        let pid = env.call_static_method(&process, jni_str!("myPid"), jni_sig!("()I"), &[])?.i()?;
+        env.call_static_method(&process, jni_str!("killProcess"), jni_sig!("(I)V"), &[pid.into()])?;
+        Ok(())
+    });
+    if let Err(error) = ended {
+        log::error!("CrewCraft could not end its process: {error}");
+    }
+    std::process::exit(0)
 }
 
 /// The data of the intent that started the activity (`getIntent().getDataString()`): the link when the app was

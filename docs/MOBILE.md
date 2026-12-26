@@ -54,6 +54,16 @@ and a new layout.
   sends the app no event for them, so it looks again until the first answer comes, and for a moment after the
   keyboard, a rotation or a fold. On the Android 14 emulator the enrollment screen stays below the status bar and
   moves up above the keyboard, upright and sideways. Sideways with the keyboard up, little of the screen is left.
+- The app ends with its activity (T409). When Android destroys an activity it waits in `onDestroy` until `android_main`
+  returns, and winit 0.30 does not pass that event on, so the app used to hang there, and with it the activity Android
+  started in its place. The manifest now names every settings change the running app can take as it is
+  (`CONFIG_CHANGES`), so most changes do not restart it. When Android destroys the activity all the same, the app ends
+  its process, and opens again at once if the activity was only being replaced (Android does that when its theme
+  colours change). A message being typed at that moment is lost.
+- To check it on an emulator: change the text size while the app is open (`adb shell settings put system font_scale
+  1.3`); start the app on an emulator with wiped data right after it boots, when Android sets its theme colours; and,
+  with `adb shell settings put global always_finish_activities 1` and a reboot, leave the app and open it again. It
+  must take a tap each time.
 
 ### The device key in the Android Keystore (T403)
 
