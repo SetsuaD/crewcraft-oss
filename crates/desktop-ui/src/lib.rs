@@ -2010,10 +2010,17 @@ impl Window {
             return;
         }
         egui::Panel::top("crewcraft-conversation-header").show(ui, |ui| {
+            // Beside a call's state, or in a narrow pane, the room's name would have no place.
+            let one_row = ui.available_width() >= PHONE_MAX_WIDTH * 0.75 && !self.open_calls.contains_key(&room);
             ui.horizontal(|ui| {
-                direct::room_heading(ui, RichText::new(self.rooms.label(&room)).heading(), 0.6);
-                self.call_controls(ui, &room);
+                direct::room_heading(ui, RichText::new(self.rooms.label(&room)).heading(), if one_row { 0.6 } else { 1.0 });
+                if one_row {
+                    self.call_controls(ui, &room);
+                }
             });
+            if !one_row {
+                ui.horizontal(|ui| self.call_controls(ui, &room));
+            }
             self.topic_line(ui, &room);
             self.pin_bar(ui, &room);
             self.read_controls(ui, &room);
@@ -2435,7 +2442,9 @@ impl Window {
         let mut open = None;
         egui::Panel::top("crewcraft-results-header").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.heading(format!("Messages matching \"{query}\""));
+                // What was searched for can be long: the button keeps its place.
+                let share = 1.0 - 120.0 / ui.available_width();
+                direct::room_heading(ui, RichText::new(format!("Messages matching \"{query}\"")).heading(), share);
                 if ui.button("Close search").clicked() {
                     self.close_results();
                 }
@@ -3052,9 +3061,10 @@ impl Window {
                 ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                     for message in &messages {
                         ui.push_id((&message.room, message.cursor), |ui| {
-                            ui.horizontal(|ui| {
+                            let room = format!("in {}", self.rooms.label(&message.room));
+                            row_or_lines(ui, &format!("{} {room} Edited", message.author), |ui| {
                                 author_name_ui(ui, &message.author);
-                                ui.weak(format!("in {}", self.rooms.label(&message.room)));
+                                ui.weak(room);
                                 if message.edited {
                                     ui.weak("Edited");
                                 }
@@ -3164,12 +3174,15 @@ impl Window {
             Some(files) => {
                 ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                     for file in files {
-                        ui.horizontal(|ui| {
-                            if ui.small_button(format!("Save {}", file.name)).clicked() {
+                        let button = format!("Save {}", file.name);
+                        let name = format!("{} ({})", file.name, short_size(file.size));
+                        let room = format!("in {}", self.rooms.label(&file.room));
+                        row_or_lines(ui, &format!("{button} {name} {room}"), |ui| {
+                            if ui.small_button(button).clicked() {
                                 save = Some(file.clone());
                             }
-                            ui.label(format!("{} ({})", file.name, short_size(file.size)));
-                            ui.weak(format!("in {}", self.rooms.label(&file.room)));
+                            ui.label(name);
+                            ui.weak(room);
                         });
                     }
                 });
@@ -3203,7 +3216,8 @@ impl Window {
                 // End-to-end encryption (T360d3): whose keys have arrived, of the others in the call.
                 if let Some((_, from)) = self.call_security.as_ref().filter(|(c, _)| *c == open.call) {
                     let others = open.participants.len().saturating_sub(1);
-                    ui.weak(format!("End-to-end encrypted: keys from {} of {others}", from.len().min(others)));
+                    let text = RichText::new(format!("End-to-end encrypted: keys from {} of {others}", from.len().min(others)));
+                    ui.add(egui::Label::new(text.weak()).truncate());
                 }
             }
             Some(open) => {
@@ -3909,23 +3923,27 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
             shown.response.scroll_to_me(Some(Align::Center));
         }
     });
+    // What stands under the bubble is on its side too. Buttons that do not fit go on in the next line: a row wider than
+    // the pane would push all that follows out of view.
+    let under = layout.with_main_wrap(true);
     // When the message was sent (T439); an imported one, first sent (T350d2).
     if let FeedRow::Message { cursor, .. } = row
         && let Some(&sent_ms) = look.times.get(cursor)
     {
-        let layout = if mine { Layout::right_to_left(Align::Min) } else { Layout::left_to_right(Align::Min) };
         ui.with_layout(layout, |ui| ui.weak(shown_time(look.clock, sent_ms)));
     }
     // The message's files, each with Save (T330e); an image above its chip (T333), named by its file name so a screen
     // reader meets "photo.png, image" rather than an unnamed image.
     for chip in chips {
-        let layout = if mine { Layout::right_to_left(Align::Min) } else { Layout::left_to_right(Align::Min) };
         if let Some(texture) = look.previews.get(&chip.file) {
             let size = texture.resolution_vec2();
-            let scale = (PREVIEW_WIDTH / size.x).min(1.0);
+            let scale = (PREVIEW_WIDTH.min(ui.available_width()) / size.x).min(1.0);
             ui.with_layout(layout, |ui| ui.add(egui::Image::new((texture.id(), size * scale)).alt_text(chip.name.clone())));
         }
-        ui.with_layout(layout, |ui| {
+        // A long name stands under its button.
+        let side_by_side = text_width(ui, &format!("Save {} {}", chip.name, chip.label())) + 40.0 < ui.available_width();
+        let row = if side_by_side { layout } else { Layout::top_down(if mine { Align::Max } else { Align::Min }) };
+        ui.with_layout(row, |ui| {
             // A file an import could not capture has no bytes to save (T350e).
             if chip.file == [0; 16] {
                 ui.weak(format!("{} (not archived)", chip.name));
@@ -3942,8 +3960,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
     if let FeedRow::Message { cursor, .. } = row
         && let Some(by_code) = look.reactions.get(cursor)
     {
-        let layout = if mine { Layout::right_to_left(Align::Min) } else { Layout::left_to_right(Align::Min) };
-        ui.with_layout(layout, |ui| {
+        ui.with_layout(under, |ui| {
             for (code, people) in by_code {
                 let Some(name) = crewcraft_proto::push::reaction_name(*code) else { continue };
                 let yours = people.iter().any(|person| person == me);
@@ -3962,8 +3979,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
                 .and_then(|by_code| by_code.iter().find(|(c, _)| *c == code))
                 .is_some_and(|(_, people)| people.iter().any(|p| p == me))
         };
-        let layout = if mine { Layout::right_to_left(Align::Min) } else { Layout::left_to_right(Align::Min) };
-        ui.with_layout(layout, |ui| {
+        ui.with_layout(under, |ui| {
             for (index, name) in crewcraft_proto::push::REACTIONS.iter().enumerate() {
                 let code = index as u8 + 1;
                 if ui.small_button(*name).clicked() {
@@ -3974,8 +3990,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
     }
     if let Some(cursor) = selectable.filter(|cursor| Some(*cursor) == selected) {
         let saved = look.saved.contains(&cursor);
-        let layout = if mine { Layout::right_to_left(Align::Min) } else { Layout::left_to_right(Align::Min) };
-        ui.with_layout(layout, |ui| {
+        ui.with_layout(under, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if ui.small_button(if saved { "Remove from saved" } else { "Save message" }).clicked() {
                     action = Some(MessageAction::SaveMessage(cursor, !saved));
@@ -4000,8 +4015,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
     if let Some(cursor) = message_cursor
         && let Some(&count) = look.replies.get(&cursor)
     {
-        let layout = if mine { Layout::right_to_left(Align::Min) } else { Layout::left_to_right(Align::Min) };
-        ui.with_layout(layout, |ui| {
+        ui.with_layout(under, |ui| {
             let text = if count == 1 { "1 reply".to_owned() } else { format!("{count} replies") };
             let replies = ui.small_button(text);
             if look.actions {
@@ -4019,7 +4033,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
         && !look.read_only
     {
         // Reply goes away with the selection, so focus comes back to the message itself when the thread closes.
-        ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
+        ui.with_layout(under, |ui| {
             if ui.button("Reply").clicked() {
                 action = Some(MessageAction::OpenThread(cursor, Return::Message(cursor)));
             }
@@ -4029,7 +4043,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
         });
     }
     if let Some((cursor, text)) = own_message.filter(|(cursor, _)| Some(*cursor) == selected && look.actions && !look.read_only) {
-        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+        ui.with_layout(under, |ui| {
             if confirming {
                 let keep = ui.button("Keep");
                 focus_if(focus_to, Return::KeepMessage(cursor), &keep);
@@ -4061,6 +4075,21 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
     }
     ui.add_space(2.0);
     action
+}
+
+/// How wide `text` is in one line, in the font of labels.
+fn text_width(ui: &Ui, text: &str) -> f32 {
+    egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x
+}
+
+/// What `add` draws, which is `text` in all: in one row where that fits, else one under the other.
+fn row_or_lines(ui: &mut Ui, text: &str, add: impl FnOnce(&mut Ui)) {
+    if text_width(ui, text) + 60.0 < ui.available_width() {
+        ui.horizontal(add);
+    } else {
+        ui.vertical(add);
+        ui.add_space(4.0);
+    }
 }
 
 /// Draw the call history lines with cursors from `from` up to (not including) `upto`, centred and quiet, and return

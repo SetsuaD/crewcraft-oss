@@ -2,9 +2,12 @@
 //! the window's edge, and what a short window scrolls out of view comes into view when it gets the keyboard.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use crewcraft_client_core::room_view::{OpenCall, QuoteLine, Quoted, Shown};
+use crewcraft_client_core::timeline::Line;
 use crewcraft_desktop_ui::appearance::Appearance;
 use crewcraft_desktop_ui::quiet::QuietTimes;
-use crewcraft_desktop_ui::{PHONE_MAX_WIDTH, TITLE_BAR_SERVER_WIDTH, Update, Window, fonts};
+use crewcraft_desktop_ui::{Clock, FileChip, PHONE_MAX_WIDTH, SearchResult, TITLE_BAR_SERVER_WIDTH, Update, Window, fonts};
+use crewcraft_proto::request::{ListedFile, SavedMessage};
 use egui::accesskit::Role;
 use egui::{Key, Rect};
 use egui_kittest::Harness;
@@ -66,6 +69,161 @@ fn nothing_is_covered_or_cut_off_at_any_width() {
             h.run_steps(4);
             h.get_by_label("Path of the file to attach");
             assert_fits(&h, &format!("{width} wide, attaching"));
+        }
+    }
+}
+
+const NAME: &str = "drawings-of-the-north-entrance-and-the-stairs-revision-12-final.pdf";
+const TITLE: &str = "Everything about the work at the north entrance of the building";
+const WORDS: &str = "The delivery comes on Thursday between seven and nine, so please leave the gate free and tell the driver to ring first.";
+const KEYS: &str = "End-to-end encrypted: keys from 1 of 1";
+const LAST: &str = "Thanks! I will be there with the plans, and with coffee.";
+
+/// A room with a long name in which each person sent a long text, quoted one, sent a file with a long name, and got
+/// reactions; the other person's `LAST` ends it.
+fn long_names(width: f32) -> Harness<'static, Window> {
+    let mut h = chat(width, 900.0, 128);
+    let line =
+        |cursor: u64, author: &str, text: &str| Shown::Line(Line { cursor, author: author.into(), html: format!("<p>{text}</p>"), edited: false });
+    let bo = "bo@example.org";
+    let file = || vec![FileChip { file: [1; 16], name: NAME.into(), size: 4_200_000 }];
+    let quote = || QuoteLine { of: 1, author: bo.into(), says: Quoted::Text(WORDS.into()) };
+    let room = || "general".to_owned();
+    h.state_mut().set_clock(Clock { now_ms: || 1_795_695_600_000, offset_seconds: |_| 0 });
+    for update in [
+        Update::RoomDetails { offered: true, details: [(room(), (TITLE.to_owned(), WORDS.to_owned()))].into_iter().collect() },
+        Update::QuotesOffered(true),
+        Update::ForwardOffered(true),
+        Update::MentionsOnlyOffered(true),
+        Update::Snapshot {
+            room: room(),
+            shown: vec![line(1, bo, WORDS), line(2, ADDRESS, WORDS), line(3, bo, "Here it is."), line(4, ADDRESS, "Mine."), line(5, bo, LAST)],
+        },
+        Update::Times { room: room(), times: (1..=5).map(|cursor| (cursor, 1_795_695_600_000)).collect() },
+        Update::Quotes { room: room(), quotes: vec![(2, quote()), (3, quote())] },
+        Update::Attachments { room: room(), files: vec![(3, file()), (4, file())] },
+        Update::Reactions { room: room(), reactions: vec![(4, (1..=6).map(|code| (code, vec![bo.to_owned()])).collect())] },
+    ] {
+        h.state_mut().apply(update);
+    }
+    h.run_steps(4);
+    h
+}
+
+/// Like `assert_fits`, for what is in view of the pane that scrolls: from the last text up, nothing leaves the pane at
+/// its sides and nothing covers anything else.
+fn assert_conversation_fits(h: &Harness<'_, Window>, what: &str) {
+    // A time is one line high, also where much room is left below it.
+    let times: Vec<_> = drawn(h).into_iter().filter(|(name, _)| name == "12:20").collect();
+    assert!(times.len() == 5 && times.iter().all(|(_, rect)| rect.height() < 30.0), "{what}: {times:?}");
+    let last = h.get_by_label(LAST).rect();
+    let top = h.get_by_label("Nothing").rect().bottom();
+    let pane = h.get_by_label("Attach file").rect().left();
+    let drawn: Vec<_> = drawn(h).into_iter().filter(|(_, rect)| rect.left() > 330.0 && rect.top() > top).collect();
+    assert!(drawn.len() > 20, "{what}: {drawn:?}");
+    assert!(last.left() >= pane, "{what}: the last message is out of view: {last:?}");
+    for (at, (name, rect)) in drawn.iter().enumerate() {
+        assert!(rect.left() >= pane - 0.5 && rect.right() <= h.ctx.content_rect().right() + 0.5, "{what}: {name:?} is cut off: {rect:?}");
+        for (other, covered) in &drawn[at + 1..] {
+            // A quote is a button with its text in it.
+            assert!(!rect.shrink(1.0).intersects(covered.shrink(1.0)), "{what}: {name:?} and {other:?} cover each other: {rect:?} {covered:?}");
+        }
+    }
+}
+
+#[test]
+fn long_names_and_texts_stay_in_the_conversation() {
+    for width in [NARROWEST, 960.0, 1400.0] {
+        let mut h = long_names(width);
+        assert_conversation_fits(&h, &format!("{width} wide"));
+        // What can be done with a message, for one's own and for another's.
+        for message in ["Mine.", LAST] {
+            h.get_by_label(message).click();
+            h.run_steps(4);
+            h.get_by_label("Quote");
+            assert_conversation_fits(&h, &format!("{width} wide, {message:?} selected"));
+        }
+    }
+}
+
+#[test]
+fn long_names_and_texts_stay_on_a_phone_too() {
+    let mut h = long_names(390.0);
+    h.get_by_label_contains(TITLE).click();
+    h.run_steps(4);
+    for message in ["Mine.", LAST] {
+        h.get_by_label(message).click();
+        h.run_steps(4);
+        h.get_by_label("Quote");
+        for (name, rect) in drawn(&h) {
+            assert!(rect.left() >= 0.0 && rect.right() <= 390.0, "{message:?} selected: {name:?} is cut off: {rect:?}");
+        }
+    }
+}
+
+#[test]
+fn a_call_has_its_place_beside_a_long_room_name() {
+    let mut keys = Vec::new();
+    for width in [NARROWEST, 960.0, 1400.0] {
+        let mut h = long_names(width);
+        let people = vec!["bo@example.org".to_owned(), ADDRESS.to_owned()];
+        let open = OpenCall { call: 7, video: true, started_by: ADDRESS.into(), started_ms: 0, participants: people };
+        let header = |h: &Harness<'_, Window>, controls: &[&str]| {
+            let title = drawn(h).into_iter().find(|(name, rect)| name == TITLE && rect.left() > 330.0).unwrap().1;
+            for name in controls {
+                let control = h.get_by_label(name).rect();
+                let inside = control.left() >= title.left() - 0.5 && h.ctx.content_rect().contains_rect(control);
+                assert!(inside && !control.intersects(title.shrink(1.0)), "{width} wide: {name} {control:?} {title:?}");
+            }
+        };
+        header(&h, &["Call", "Video call"]);
+        h.state_mut().apply(Update::Calls { room: "general".into(), open: Some(open), lines: Vec::new() });
+        h.run_steps(4);
+        header(&h, &["Join call", "Call in progress (2)"]);
+        h.state_mut().apply(Update::InCall { room: "general".into(), call: Some(7), reason: None });
+        h.state_mut().apply(Update::CallSecurity { room: "general".into(), call: 7, kid: 1, from: vec!["bo@example.org".into()] });
+        h.run_steps(4);
+        header(&h, &["Leave call", "In call (2)", KEYS]);
+        keys.push(h.get_by_label(KEYS).rect().width());
+    }
+    // In a very small window it is cut short; at the size the window opens with, all of it is there to read.
+    assert!(keys[0] < keys[1] && (keys[1] - keys[2]).abs() < 1.0, "{keys:?}");
+}
+
+#[test]
+fn the_lists_of_files_saved_messages_and_results_fit() {
+    let room = || "general".to_owned();
+    for width in [NARROWEST, 960.0] {
+        for list in ["Files", "Saved", "Search"] {
+            let mut h = long_names(width);
+            if list != "Search" {
+                h.get_by_label(list).click();
+                h.run_steps(2);
+            }
+            h.state_mut().apply(match list {
+                "Files" => {
+                    let file = ListedFile {
+                        file: [1; 16],
+                        room: room(),
+                        cursor: 3,
+                        uploader: ADDRESS.into(),
+                        name: NAME.into(),
+                        size: 4_200_000,
+                        image: None,
+                    };
+                    Update::Files { files: vec![file.clone(), ListedFile { file: [2; 16], ..file }] }
+                }
+                "Saved" => {
+                    let message = SavedMessage { room: room(), cursor: 1, author: ADDRESS.into(), html: format!("<p>{WORDS}</p>"), edited: true };
+                    Update::SavedMessages { messages: vec![message] }
+                }
+                _ => Update::SearchResults {
+                    query: WORDS.into(),
+                    results: vec![SearchResult { room: room(), cursor: 1, author: ADDRESS.into(), snippet: WORDS.into() }],
+                },
+            });
+            h.run_steps(4);
+            assert_fits(&h, &format!("{list}, {width} wide"));
         }
     }
 }
