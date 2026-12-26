@@ -123,10 +123,8 @@ fn fields_have(fields: &[(String, String)], name: &str, wanted: &str) -> bool {
 
 fn calendar_part(text: &str) -> (String, String) {
     let (fields, body) = split(text);
-    let found: Vec<_> = leaves(&fields, &body)
-        .into_iter()
-        .filter(|(f, _)| field(f, "content-type").to_ascii_lowercase().starts_with("text/calendar"))
-        .collect();
+    let found: Vec<_> =
+        leaves(&fields, &body).into_iter().filter(|(f, _)| field(f, "content-type").to_ascii_lowercase().starts_with("text/calendar")).collect();
     assert_eq!(found.len(), 1, "expected one text/calendar part");
     let (part_fields, content) = &found[0];
     assert!(field(part_fields, "content-transfer-encoding").eq_ignore_ascii_case("base64"));
@@ -171,10 +169,8 @@ fn the_text_part_carries_the_link_and_the_code_stays_out_of_headers() {
     let (head, _) = text.split_once("\r\n\r\n").unwrap();
     assert!(!head.contains(CODE), "the guest code reached a header");
     let (fields, body) = split(&text);
-    let plain: Vec<_> = leaves(&fields, &body)
-        .into_iter()
-        .filter(|(f, _)| field(f, "content-type").to_ascii_lowercase().starts_with("text/plain"))
-        .collect();
+    let plain: Vec<_> =
+        leaves(&fields, &body).into_iter().filter(|(f, _)| field(f, "content-type").to_ascii_lowercase().starts_with("text/plain")).collect();
     assert_eq!(plain.len(), 1, "expected one text/plain part");
     let (part_fields, content) = &plain[0];
     let base64 = fields_have(part_fields, "content-transfer-encoding", "base64");
@@ -214,4 +210,32 @@ fn names_and_addresses_cannot_inject_headers() {
         assert!(fields.iter().all(|(name, _)| name != "bcc"), "a name injected a header");
         assert!(!text.contains("\r\nBcc:"));
     }
+}
+
+#[test]
+fn any_name_is_written_in_short_ascii_lines() {
+    let mut inv = invitation(&"Réunion 会议 ".repeat(8));
+    let names = ["会议 Ångström ".repeat(20), r"Back \ slash".to_owned(), "=?UTF-8?B?QmVu?=".to_owned()];
+    inv.guests = names.iter().map(|name| Person { name: name.clone(), email: "ben@example.com".to_owned() }).collect();
+    let text = message(&inv, Method::Request).unwrap();
+    let (head, _) = text.split_once("\r\n\r\n").unwrap();
+    assert!(head.is_ascii() && head.split("\r\n").all(|line| line.len() <= 90), "{head}");
+    let (fields, _) = split(&text);
+    let to = field(&fields, "to");
+    let guests: Vec<&str> = to.split("<ben@example.com>").collect();
+    let decode = |words: &str| {
+        let words = words.split_whitespace().filter_map(|word| word.strip_prefix("=?UTF-8?B?")?.strip_suffix("?="));
+        words.map(|word| String::from_utf8(base64_decode(word)).unwrap()).collect::<String>()
+    };
+    assert_eq!(decode(guests[0]), names[0]);
+    assert!(guests[1].contains(r#""Back \\ slash""#), "{to}");
+    assert_eq!(decode(guests[2]), names[2], "a name that looks encoded must be shown as it was typed");
+}
+
+#[test]
+fn a_cancellation_does_not_ask_anybody_to_join() {
+    let (fields, body) = split(&message(&invitation("Planning"), Method::Cancel).unwrap());
+    let (_, content) = leaves(&fields, &body).remove(0);
+    let text = String::from_utf8(base64_decode(&content)).unwrap();
+    assert!(text.contains("cancelled") && text.contains("Looking forward to it.") && !text.contains(CODE), "{text}");
 }

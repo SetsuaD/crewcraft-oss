@@ -213,3 +213,25 @@ fn addresses_and_names_cannot_inject_lines() {
     assert!(all(&lines, "X-INJECTED").is_empty(), "a name started a new content line");
     assert_eq!(all(&lines, "ATTENDEE").len(), 1);
 }
+
+#[test]
+fn an_unusual_address_stays_one_address() {
+    // Each of these symbols may be in an address, and means something else in a mailto link.
+    let mut inv = invitation(meeting(42, 1, "Planning"));
+    inv.guests = vec![person("Ben", "ben+a/b?cc=x&d%41@example.com")];
+    let lines = unfold(&ics(&inv, Method::Request).unwrap());
+    assert!(all(&lines, "ATTENDEE")[0].ends_with(":mailto:ben+a%2Fb%3Fcc%3Dx%26d%2541@example.com"), "{lines:?}");
+}
+
+#[test]
+fn what_no_calendar_can_hold_is_refused() {
+    let refused = |change: fn(&mut Invitation)| {
+        let mut inv = invitation(meeting(42, 1, "Planning"));
+        change(&mut inv);
+        ics(&inv, Method::Request).unwrap_err()
+    };
+    assert_eq!(refused(|inv| inv.meeting.start_ms = u64::MAX), InvitationError::BadTime);
+    assert_eq!(refused(|inv| inv.stamp_ms = 1 << 60), InvitationError::BadTime);
+    assert_eq!(refused(|inv| inv.link.push_str("\r\nATTENDEE:mailto:mallory@example.com")), InvitationError::BadLink);
+    assert_eq!(refused(|inv| inv.uid_domain.push_str("\r\nX-A:1")), InvitationError::BadDomain);
+}

@@ -9,6 +9,7 @@ pub mod camera_notes;
 pub mod client;
 pub mod guest;
 pub mod inbox;
+pub mod invitation;
 pub mod notify;
 pub mod outbox;
 pub mod requests;

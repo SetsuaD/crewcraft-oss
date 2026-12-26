@@ -32,7 +32,7 @@ call keys (T360c, T360d1 to T360d3) and Opus audio (T360e2). [MEETINGS.md](../ME
 | SFrame and sealed sender keys | done for enrolled devices (T360c, T360d) | a guest key, and SFrame inside the browser |
 | A guest page that does anything | static status page only | the whole browser client (Rust compiled to WebAssembly) |
 | The staff side of a call in the desktop app | call records and buttons; audio not yet connected to speakers and microphone; no video | either the browser stage for staff (decision D1) or the native stage (the rest of M7) |
-| Invitations | none | iCalendar file, email message, a way to send it |
+| Invitations | the join link, the iCalendar file and the email message (T370j, T370h, T370i) | the app's Invite guests, which makes and saves them (T370r) |
 
 ## 2. Architecture
 

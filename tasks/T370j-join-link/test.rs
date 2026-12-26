@@ -78,6 +78,7 @@ fn anything_else_is_refused() {
         format!("https://{HOST}:0/m/{GATE}#{CODE}"),
         format!("https://{HOST}:99999/m/{GATE}#{CODE}"),
         format!("https://{HOST}:/m/{GATE}#{CODE}"),
+        format!("https://{HOST}:+443/m/{GATE}#{CODE}"),
         format!("https:///m/{GATE}#{CODE}"),
         format!("https://meet example.org/m/{GATE}#{CODE}"),
         format!("https://meet.example.org\u{0}/m/{GATE}#{CODE}"),

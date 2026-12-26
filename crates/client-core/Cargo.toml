@@ -11,6 +11,8 @@ publish.workspace = true
 # The calendar's work week as a UTC window (T370a; Craft time standard).
 chrono.workspace = true
 crewcraft-proto.workspace = true
+# The invitation email carries its parts in Base64 (T370i).
+base64.workspace = true
 
 [lints]
 workspace = true
