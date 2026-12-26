@@ -1,7 +1,7 @@
 //! The tray icon: Windows' notification area, the macOS menu bar, and a StatusNotifierItem on Linux desktops.
 //!
 //! Owns: what the icon says (`TrayStatus`, fed the same `Update`s as the window) and what its menu does
-//! (`TrayAction`: open the window, exit). The status is real: not set up yet, signed out, signed in with the unread
+//! (`TrayAction`: open the window, start with the system or not, exit). The status is real: not set up yet, signed out, signed in with the unread
 //! total, or the last problem the window showed. Called by: `app::DesktopApp`, which creates the tray once its event
 //! loop runs, passes every update through `TrayStatus::observe`, and turns each `TrayAction` into a viewport command.
 //! Calls: the `tray-icon` crate on Windows and macOS (its bindings declare the systems' own functions; no C is
@@ -20,9 +20,14 @@ use crewcraft_desktop_ui::Update;
 pub enum TrayAction {
     /// Show and focus the window.
     Open,
+    /// Change whether CrewCraft starts when the person signs in to the computer (task T355).
+    StartWithSystem,
     /// Quit CrewCraft.
     Exit,
 }
+
+/// The menu's check item for starting with the system.
+pub const START_WITH_SYSTEM: &str = "Start when I sign in to this computer";
 
 /// Called when a tray event is waiting, so the window polls it (`request_repaint`).
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -52,7 +57,7 @@ impl TrayStatus {
     pub fn observe(&mut self, update: &Update) -> bool {
         let before = self.clone();
         match update {
-            Update::NeedsEnrollment | Update::AuthenticatorSetup { .. } => {
+            Update::NeedsEnrollment | Update::AuthenticatorSetup { .. } | Update::ExistingAccount => {
                 self.phase = Phase::NotEnrolled;
                 self.unread.clear();
             }
@@ -165,9 +170,10 @@ pub fn downscale(rgba: &[u8], width: u32, height: u32, size: u32) -> Option<Vec<
     Some(out)
 }
 
-/// The tray of this platform, or the reason there is none.
-pub fn start(wake: Wake) -> Result<Tray, String> {
-    Tray::start(wake)
+/// The tray of this platform, or the reason there is none. `start_with_system` is whether CrewCraft starts when the
+/// person signs in to the computer, or `None` to leave that item out of the menu.
+pub fn start(wake: Wake, start_with_system: Option<bool>) -> Result<Tray, String> {
+    Tray::start(wake, start_with_system)
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -182,12 +188,15 @@ pub struct Tray;
 
 #[cfg(any(target_os = "ios", target_os = "android"))]
 impl Tray {
-    fn start(_wake: Wake) -> Result<Self, String> {
+    fn start(_wake: Wake, _start_with_system: Option<bool>) -> Result<Self, String> {
         Err("phones have no tray".to_owned())
     }
 
     /// Nothing to show.
     pub fn show(&mut self, _status: &TrayStatus) {}
+
+    /// Nothing to show.
+    pub fn start_with_system(&mut self, _on: bool) {}
 
     /// Nothing to choose.
     pub fn poll(&mut self) -> Vec<TrayAction> {
@@ -199,24 +208,31 @@ impl Tray {
 mod native {
     use std::sync::{Arc, mpsc};
 
-    use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem};
+    use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-    use super::{TrayAction, TrayStatus, Wake, icon_rgba};
+    use super::{START_WITH_SYSTEM, TrayAction, TrayStatus, Wake, icon_rgba};
 
-    /// The notification-area icon (Windows) or menu-bar extra (macOS), with Open and Exit in its menu.
+    /// The notification-area icon (Windows) or menu-bar extra (macOS), with Open, the start-with-the-system check
+    /// item (when it is offered) and Exit in its menu.
     pub struct Tray {
         icon: TrayIcon,
         actions: mpsc::Receiver<TrayAction>,
         shown: String,
+        start_item: Option<CheckMenuItem>,
     }
 
     impl Tray {
-        pub(super) fn start(wake: Wake) -> Result<Self, String> {
+        pub(super) fn start(wake: Wake, start_with_system: Option<bool>) -> Result<Self, String> {
             let open = MenuItem::new("Open CrewCraft", true, None);
+            let start_item = start_with_system.map(|on| CheckMenuItem::new(START_WITH_SYSTEM, true, on, None));
             let exit = MenuItem::new("Exit", true, None);
             let menu = Menu::new();
-            menu.append_items(&[&open, &exit]).map_err(|error| format!("tray menu: {error}"))?;
+            menu.append(&open).map_err(|error| format!("tray menu: {error}"))?;
+            if let Some(item) = &start_item {
+                menu.append(item).map_err(|error| format!("tray menu: {error}"))?;
+            }
+            menu.append(&exit).map_err(|error| format!("tray menu: {error}"))?;
             let rgba = icon_rgba(32).ok_or("the app icon could not be decoded")?;
             let picture = Icon::from_rgba(rgba, 32, 32).map_err(|error| format!("tray icon: {error}"))?;
             let icon = TrayIconBuilder::new()
@@ -227,6 +243,7 @@ mod native {
                 .map_err(|error| format!("tray: {error}"))?;
             let (send, actions) = mpsc::channel();
             let (open_id, exit_id): (MenuId, MenuId) = (open.id().clone(), exit.id().clone());
+            let start_id: Option<MenuId> = start_item.as_ref().map(|item| item.id().clone());
             let menu_send = send.clone();
             let menu_wake = wake.clone();
             // A handler replaces the crate's own channel, so every event is forwarded here, then the window woken.
@@ -235,6 +252,8 @@ mod native {
                     Some(TrayAction::Open)
                 } else if event.id == exit_id {
                     Some(TrayAction::Exit)
+                } else if Some(&event.id) == start_id.as_ref() {
+                    Some(TrayAction::StartWithSystem)
                 } else {
                     None
                 };
@@ -250,7 +269,15 @@ mod native {
                     wake();
                 }
             }));
-            Ok(Self { icon, actions, shown: String::new() })
+            Ok(Self { icon, actions, shown: String::new(), start_item })
+        }
+
+        /// Show whether CrewCraft starts with the system. The system flips the check itself when the item is chosen,
+        /// so this is also how a change that failed is put back.
+        pub fn start_with_system(&mut self, on: bool) {
+            if let Some(item) = &self.start_item {
+                item.set_checked(on);
+            }
         }
 
         /// Show `status` (the tooltip; only when it changed).
@@ -280,13 +307,14 @@ pub mod sni {
     use zbus::object_server::SignalEmitter;
     use zbus::zvariant::{OwnedObjectPath, OwnedValue, Structure, Value};
 
-    use super::{TrayAction, TrayStatus, Wake, icon_rgba};
+    use super::{START_WITH_SYSTEM, TrayAction, TrayStatus, Wake, icon_rgba};
 
     pub const ITEM_PATH: &str = "/StatusNotifierItem";
     pub const MENU_PATH: &str = "/MenuBar";
     /// Menu item ids (0 is the root).
     pub const OPEN_ID: i32 = 1;
     pub const EXIT_ID: i32 = 2;
+    pub const START_ID: i32 = 3;
 
     /// One icon picture: width, height, ARGB32 in network byte order.
     pub type Pixmap = (i32, i32, Vec<u8>);
@@ -399,15 +427,46 @@ pub mod sni {
         async fn new_status(emitter: &SignalEmitter<'_>, status: &str) -> zbus::Result<()>;
     }
 
-    /// The icon's two-entry menu.
+    /// The icon's menu: Open, the start-with-the-system check item (when it is offered) and Exit.
     pub struct MenuBar {
         actions: mpsc::Sender<TrayAction>,
         wake: Wake,
+        /// Whether CrewCraft starts with the system; `None` when that cannot be offered here.
+        start: Option<bool>,
+        /// Goes up each time the menu changes, so a tray host reads it again.
+        revision: u32,
     }
 
     impl MenuBar {
-        pub fn new(actions: mpsc::Sender<TrayAction>, wake: Wake) -> Self {
-            Self { actions, wake }
+        pub fn new(actions: mpsc::Sender<TrayAction>, wake: Wake, start_with_system: Option<bool>) -> Self {
+            Self { actions, wake, start: start_with_system, revision: 1 }
+        }
+
+        fn properties(&self, id: i32) -> HashMap<String, OwnedValue> {
+            let mut map = HashMap::new();
+            match (id, self.start) {
+                (0, _) => {
+                    map.insert("children-display".to_owned(), value("submenu"));
+                }
+                (OPEN_ID, _) => {
+                    map.insert("label".to_owned(), value("Open CrewCraft"));
+                }
+                (EXIT_ID, _) => {
+                    map.insert("label".to_owned(), value("Exit"));
+                }
+                (START_ID, Some(on)) => {
+                    map.insert("label".to_owned(), value(START_WITH_SYSTEM));
+                    map.insert("toggle-type".to_owned(), value("checkmark"));
+                    map.insert("toggle-state".to_owned(), value(i32::from(on)));
+                }
+                _ => {}
+            }
+            map
+        }
+
+        fn node(&self, id: i32) -> OwnedValue {
+            let children: Vec<OwnedValue> = Vec::new();
+            value(Structure::from((id, self.properties(id), children)))
         }
     }
 
@@ -415,44 +474,23 @@ pub mod sni {
         OwnedValue::try_from(v.into()).unwrap_or_else(|_| OwnedValue::from(0u8))
     }
 
-    fn properties(id: i32) -> HashMap<String, OwnedValue> {
-        let mut map = HashMap::new();
-        match id {
-            0 => {
-                map.insert("children-display".to_owned(), value("submenu"));
-            }
-            OPEN_ID => {
-                map.insert("label".to_owned(), value("Open CrewCraft"));
-            }
-            EXIT_ID => {
-                map.insert("label".to_owned(), value("Exit"));
-            }
-            _ => {}
-        }
-        map
-    }
-
     /// One layout node `(id, properties, children)`; children are variants of the same structure.
     pub type Layout = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
-
-    fn node(id: i32) -> OwnedValue {
-        let children: Vec<OwnedValue> = Vec::new();
-        value(Structure::from((id, properties(id), children)))
-    }
 
     #[zbus::interface(name = "com.canonical.dbusmenu")]
     impl MenuBar {
         fn get_layout(&self, parent_id: i32, _recursion_depth: i32, _property_names: Vec<String>) -> (u32, Layout) {
-            let children = if parent_id == 0 { vec![node(OPEN_ID), node(EXIT_ID)] } else { Vec::new() };
-            (1, (parent_id, properties(parent_id), children))
+            let shown = [OPEN_ID, START_ID, EXIT_ID].into_iter().filter(|id| *id != START_ID || self.start.is_some());
+            let children = if parent_id == 0 { shown.map(|id| self.node(id)).collect() } else { Vec::new() };
+            (self.revision, (parent_id, self.properties(parent_id), children))
         }
 
         fn get_group_properties(&self, ids: Vec<i32>, _property_names: Vec<String>) -> Vec<(i32, HashMap<String, OwnedValue>)> {
-            ids.into_iter().map(|id| (id, properties(id))).collect()
+            ids.into_iter().map(|id| (id, self.properties(id))).collect()
         }
 
         fn get_property(&self, id: i32, name: String) -> zbus::fdo::Result<OwnedValue> {
-            properties(id).remove(&name).ok_or_else(|| zbus::fdo::Error::InvalidArgs(format!("no property {name} on item {id}")))
+            self.properties(id).remove(&name).ok_or_else(|| zbus::fdo::Error::InvalidArgs(format!("no property {name} on item {id}")))
         }
 
         fn event(&self, id: i32, event_id: String, _data: OwnedValue, _timestamp: u32) {
@@ -462,6 +500,7 @@ pub mod sni {
             let action = match id {
                 OPEN_ID => TrayAction::Open,
                 EXIT_ID => TrayAction::Exit,
+                START_ID if self.start.is_some() => TrayAction::StartWithSystem,
                 _ => return,
             };
             let _ = self.actions.send(action);
@@ -502,6 +541,9 @@ pub mod sni {
         fn icon_theme_path(&self) -> Vec<String> {
             Vec::new()
         }
+
+        #[zbus(signal)]
+        async fn layout_updated(emitter: &SignalEmitter<'_>, revision: u32, parent: i32) -> zbus::Result<()>;
     }
 
     /// The icon on the session bus, registered with the desktop's tray host.
@@ -512,13 +554,13 @@ pub mod sni {
     }
 
     impl Tray {
-        pub(super) fn start(wake: Wake) -> Result<Self, String> {
+        pub(super) fn start(wake: Wake, start_with_system: Option<bool>) -> Result<Self, String> {
             let (send, actions) = mpsc::channel();
             let name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
             let connection = zbus::blocking::connection::Builder::session()
                 .and_then(|b| b.name(name.as_str()))
                 .and_then(|b| b.serve_at(ITEM_PATH, Item::new(send.clone(), wake.clone())))
-                .and_then(|b| b.serve_at(MENU_PATH, MenuBar::new(send, wake)))
+                .and_then(|b| b.serve_at(MENU_PATH, MenuBar::new(send, wake, start_with_system)))
                 .and_then(|b| b.build())
                 .map_err(|error| format!("no session bus for the tray: {error}"))?;
             let watcher =
@@ -544,6 +586,27 @@ pub mod sni {
         pub fn poll(&mut self) -> Vec<TrayAction> {
             self.actions.try_iter().collect()
         }
+
+        /// Show whether CrewCraft starts with the system.
+        pub fn start_with_system(&mut self, on: bool) {
+            let _ = check(&self.connection, on);
+        }
+    }
+
+    /// Set the menu's start-with-the-system check, and tell the tray host the menu changed. A menu that does not
+    /// offer the item stays without it.
+    pub fn check(connection: &zbus::blocking::Connection, on: bool) -> zbus::Result<()> {
+        let menu = connection.object_server().interface::<_, MenuBar>(MENU_PATH)?;
+        let revision = {
+            let mut state = menu.get_mut();
+            if state.start.is_none() || state.start == Some(on) {
+                return Ok(());
+            }
+            state.start = Some(on);
+            state.revision += 1;
+            state.revision
+        };
+        zbus::block_on(MenuBar::layout_updated(menu.signal_emitter(), revision, 0))
     }
 
     /// Set the served item's tooltip and attention, and tell the tray host.
@@ -620,11 +683,16 @@ mod tests {
 
         use zbus::zvariant::{OwnedValue, Structure};
 
-        use super::super::sni::{EXIT_ID, Item, Layout, MENU_PATH, MenuBar, OPEN_ID, Pixmap, ToolTip, argb, update};
-        use super::super::{TrayAction, Wake};
+        use super::super::sni::{EXIT_ID, Item, Layout, MENU_PATH, MenuBar, OPEN_ID, Pixmap, START_ID, ToolTip, argb, check, update};
+        use super::super::{START_WITH_SYSTEM, TrayAction, Wake};
 
-        /// The served objects and a client, peer to peer over a socket pair (no session bus needed).
+        /// The served objects and a client, peer to peer over a socket pair (no session bus needed). The menu
+        /// offers starting with the system when `start_with_system` says whether it is on.
         fn pair() -> (zbus::blocking::Connection, zbus::blocking::Connection, mpsc::Receiver<TrayAction>) {
+            pair_with(None)
+        }
+
+        fn pair_with(start_with_system: Option<bool>) -> (zbus::blocking::Connection, zbus::blocking::Connection, mpsc::Receiver<TrayAction>) {
             let (a, b) = UnixStream::pair().unwrap();
             let (send, actions) = mpsc::channel();
             let wake: Wake = Arc::new(|| {});
@@ -636,7 +704,7 @@ mod tests {
                     .p2p()
                     .serve_at("/StatusNotifierItem", Item::new(send.clone(), wake.clone()))
                     .unwrap()
-                    .serve_at(MENU_PATH, MenuBar::new(send, wake))
+                    .serve_at(MENU_PATH, MenuBar::new(send, wake, start_with_system))
                     .unwrap()
                     .build()
                     .unwrap()
@@ -698,6 +766,66 @@ mod tests {
             menu.call_method("Event", &(OPEN_ID, "hovered", &none, 0u32)).unwrap();
             menu.call_method("Event", &(OPEN_ID, "clicked", &none, 0u32)).unwrap();
             assert_eq!(actions.try_iter().collect::<Vec<_>>(), [TrayAction::Exit, TrayAction::Open]);
+        }
+
+        /// The menu as a tray host reads it: its revision, then each item's id, label and check (`None` when the
+        /// item is not a check item).
+        fn items(menu: &zbus::blocking::Proxy<'_>) -> (u32, Vec<(i32, String, Option<i32>)>) {
+            let (revision, layout): (u32, Layout) = menu.call("GetLayout", &(0i32, -1i32, Vec::<String>::new())).unwrap();
+            let items = layout
+                .2
+                .iter()
+                .map(|child| {
+                    let structure: Structure = child.try_clone().unwrap().try_into().unwrap();
+                    let (id, props, _): Layout = structure.try_into().unwrap();
+                    let label = String::try_from(props["label"].try_clone().unwrap()).unwrap();
+                    let checked = props.get("toggle-state").map(|state| i32::try_from(state.try_clone().unwrap()).unwrap());
+                    assert_eq!(checked.is_some(), props.contains_key("toggle-type"), "a check needs its type to be drawn");
+                    (id, label, checked)
+                })
+                .collect();
+            (revision, items)
+        }
+
+        #[test]
+        fn the_menu_offers_starting_with_the_system_as_a_check_that_follows_what_is_set() {
+            let (server, client, actions) = pair_with(Some(false));
+            let menu = proxy(&client, MENU_PATH, "com.canonical.dbusmenu");
+            let (first, shown) = items(&menu);
+            // Between Open and Exit, so Exit stays last.
+            assert_eq!(shown.iter().map(|item| item.0).collect::<Vec<_>>(), [OPEN_ID, START_ID, EXIT_ID]);
+            assert_eq!(shown[1], (START_ID, START_WITH_SYSTEM.to_owned(), Some(0)));
+            assert_eq!((shown[0].2, shown[2].2), (None, None));
+
+            // Choosing it asks; the check moves only when the app says it is set.
+            let none = OwnedValue::from(0i32);
+            menu.call_method("Event", &(START_ID, "clicked", &none, 0u32)).unwrap();
+            assert_eq!(actions.try_iter().collect::<Vec<_>>(), [TrayAction::StartWithSystem]);
+            assert_eq!(items(&menu), (first, shown));
+
+            check(&server, true).unwrap();
+            let (second, shown) = items(&menu);
+            assert_eq!(shown[1].2, Some(1));
+            assert!(second > first, "a tray host reads the menu again only when its revision went up");
+            check(&server, true).unwrap();
+            assert_eq!(items(&menu).0, second, "nothing changed, so nothing is read again");
+            check(&server, false).unwrap();
+            let (third, shown) = items(&menu);
+            assert_eq!(shown[1].2, Some(0));
+            assert!(third > second);
+        }
+
+        #[test]
+        fn a_menu_that_cannot_offer_starting_with_the_system_leaves_it_out() {
+            let (server, client, actions) = pair();
+            let menu = proxy(&client, MENU_PATH, "com.canonical.dbusmenu");
+            let (first, shown) = items(&menu);
+            assert_eq!(shown.iter().map(|item| item.0).collect::<Vec<_>>(), [OPEN_ID, EXIT_ID]);
+            let none = OwnedValue::from(0i32);
+            menu.call_method("Event", &(START_ID, "clicked", &none, 0u32)).unwrap();
+            assert_eq!(actions.try_iter().collect::<Vec<_>>(), []);
+            check(&server, true).unwrap();
+            assert_eq!(items(&menu), (first, shown));
         }
     }
 }

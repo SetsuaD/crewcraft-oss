@@ -28,6 +28,20 @@
 //! - tag 13 `ActivatedExternal`: the fields of `Activated`, then `str issuer | str subject`: an activation through an
 //!   external provider (task T611i, SECURITY-DESIGN.md section 9) and its binding in ONE record, so a person enrolled
 //!   that way never exists unbound. A new person here has no password.
+//! - tag 14 `DeviceRenewed` (task T242): `str email | u64 device id | u32 length | the new leaf certificate (DER, at
+//!   most `MAX_CERT`) | 32 SHA-256 of its SubjectPublicKeyInfo | 32 SHA-256 of the certificate the request came in on |
+//!   u64 now_ms`. The device is then admitted with the new certificate and with the one the request came in on, and
+//!   with no other.
+//! - tag 15 `RenewalSettled` (task T242): `str email | u64 device id`. The device connected with its new certificate,
+//!   so the one its renewal came in on is no longer admitted.
+//! - tag 16 `ServiceCreated` (task T620a): `str name | u64 now_ms`. A service account (`service`). A name is never
+//!   used twice.
+//! - tag 17 `ServiceEnrolled` (task T620a): `32 bootstrap public key | u64 device id | str device name | u32 length |
+//!   the issued leaf certificate (DER, at most `MAX_CERT`) | 32 SHA-256 of its SubjectPublicKeyInfo | u64 now_ms`. A
+//!   device of the service the redeemed invitation names. A service's invitation is an `InviteIssued` whose email is
+//!   the service's address.
+//! - tag 18 `ServiceRemoved` (task T620a): `str name`. Also revokes every device of the service and withdraws every
+//!   invitation for it. The name stays taken.
 //!
 //! A raw session token is never in a record: only its SHA-256.
 //!
@@ -127,6 +141,40 @@ pub enum AccountOp {
         email: String,
         record: Record,
     },
+    /// A device's new certificate for the key it already has (task T242). `kept` is the SHA-256 of the certificate
+    /// the request came in on, which stays good beside the new one until `RenewalSettled`.
+    DeviceRenewed {
+        email: String,
+        device_id: u64,
+        certificate: Vec<u8>,
+        spki_sha256: [u8; 32],
+        kept: [u8; 32],
+        now_ms: u64,
+    },
+    /// The device holds its new certificate: the one its renewal came in on is no longer admitted (task T242).
+    RenewalSettled {
+        email: String,
+        device_id: u64,
+    },
+    /// A service account (task T620a).
+    ServiceCreated {
+        name: String,
+        now_ms: u64,
+    },
+    /// A device of the service whose invitation `bootstrap_pub` redeems (task T620a). Like `Activated`, the account
+    /// is not in the record: it comes from the invitation.
+    ServiceEnrolled {
+        bootstrap_pub: [u8; 32],
+        device_id: u64,
+        device_name: String,
+        certificate: Vec<u8>,
+        spki_sha256: [u8; 32],
+        now_ms: u64,
+    },
+    /// The service is removed for good, with its devices and invitations (task T620a).
+    ServiceRemoved {
+        name: String,
+    },
     /// `Activated` through an external provider, with the person's binding to `(issuer, subject)` (task T611i).
     ActivatedExternal {
         bootstrap_pub: [u8; 32],
@@ -189,7 +237,12 @@ impl fmt::Debug for AccountOp {
             AccountOp::TotpAccepted { email, counter } => write!(f, "TotpAccepted {{ email: {email:?}, counter: {counter} }}"),
             AccountOp::PasswordChanged { email, .. } => write!(f, "PasswordChanged {{ email: {email:?}, .. }}"),
             AccountOp::DeviceRevoked { email, device_id } => write!(f, "DeviceRevoked {{ email: {email:?}, device_id: {device_id} }}"),
+            AccountOp::DeviceRenewed { email, device_id, .. } => write!(f, "DeviceRenewed {{ email: {email:?}, device_id: {device_id}, .. }}"),
+            AccountOp::RenewalSettled { email, device_id } => write!(f, "RenewalSettled {{ email: {email:?}, device_id: {device_id} }}"),
             AccountOp::SessionCreated { email, device_id, .. } => write!(f, "SessionCreated {{ email: {email:?}, device_id: {device_id}, .. }}"),
+            AccountOp::ServiceCreated { name, .. } => write!(f, "ServiceCreated {{ name: {name:?}, .. }}"),
+            AccountOp::ServiceEnrolled { device_id, .. } => write!(f, "ServiceEnrolled {{ device_id: {device_id}, .. }}"),
+            AccountOp::ServiceRemoved { name } => write!(f, "ServiceRemoved {{ name: {name:?} }}"),
             AccountOp::SessionRevoked { .. } => f.write_str("SessionRevoked { .. }"),
             AccountOp::SignedIn { email, device_id, counter, .. } => {
                 write!(f, "SignedIn {{ email: {email:?}, device_id: {device_id}, counter: {counter}, .. }}")
@@ -285,6 +338,46 @@ pub fn encode_account_op(op: &AccountOp) -> Result<Vec<u8>, CodecError> {
             out.push(7);
             put_str(&mut out, email)?;
             out.extend_from_slice(&device_id.to_be_bytes());
+        }
+        AccountOp::ServiceCreated { name, now_ms } => {
+            out.push(16);
+            put_str(&mut out, name)?;
+            out.extend_from_slice(&now_ms.to_be_bytes());
+        }
+        AccountOp::ServiceEnrolled { bootstrap_pub, device_id, device_name, certificate, spki_sha256, now_ms } => {
+            if certificate.is_empty() || certificate.len() > MAX_CERT {
+                return Err(CodecError::FieldLength);
+            }
+            out.push(17);
+            out.extend_from_slice(bootstrap_pub);
+            out.extend_from_slice(&device_id.to_be_bytes());
+            put_str(&mut out, device_name)?;
+            out.extend_from_slice(&(certificate.len() as u32).to_be_bytes());
+            out.extend_from_slice(certificate);
+            out.extend_from_slice(spki_sha256);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+        }
+        AccountOp::ServiceRemoved { name } => {
+            out.push(18);
+            put_str(&mut out, name)?;
+        }
+        AccountOp::RenewalSettled { email, device_id } => {
+            out.push(15);
+            put_str(&mut out, email)?;
+            out.extend_from_slice(&device_id.to_be_bytes());
+        }
+        AccountOp::DeviceRenewed { email, device_id, certificate, spki_sha256, kept, now_ms } => {
+            if certificate.is_empty() || certificate.len() > MAX_CERT {
+                return Err(CodecError::FieldLength);
+            }
+            out.push(14);
+            put_str(&mut out, email)?;
+            out.extend_from_slice(&device_id.to_be_bytes());
+            out.extend_from_slice(&(certificate.len() as u32).to_be_bytes());
+            out.extend_from_slice(certificate);
+            out.extend_from_slice(spki_sha256);
+            out.extend_from_slice(kept);
+            out.extend_from_slice(&now_ms.to_be_bytes());
         }
         AccountOp::SessionCreated { token_sha256, email, device_id, created_ms } => {
             out.push(8);
@@ -440,6 +533,25 @@ pub fn decode_account_op(bytes: &[u8]) -> Result<AccountOp, CodecError> {
         5 => AccountOp::TotpAccepted { email: r.str()?, counter: r.u64()? },
         6 => AccountOp::PasswordChanged { email: r.str()?, phc: r.str()? },
         7 => AccountOp::DeviceRevoked { email: r.str()?, device_id: r.u64()? },
+        14 => AccountOp::DeviceRenewed {
+            email: r.str()?,
+            device_id: r.u64()?,
+            certificate: r.cert()?,
+            spki_sha256: r.array()?,
+            kept: r.array()?,
+            now_ms: r.u64()?,
+        },
+        15 => AccountOp::RenewalSettled { email: r.str()?, device_id: r.u64()? },
+        16 => AccountOp::ServiceCreated { name: r.str()?, now_ms: r.u64()? },
+        17 => AccountOp::ServiceEnrolled {
+            bootstrap_pub: r.array()?,
+            device_id: r.u64()?,
+            device_name: r.str()?,
+            certificate: r.cert()?,
+            spki_sha256: r.array()?,
+            now_ms: r.u64()?,
+        },
+        18 => AccountOp::ServiceRemoved { name: r.str()? },
         8 => AccountOp::SessionCreated { token_sha256: r.array()?, email: r.str()?, device_id: r.u64()?, created_ms: r.u64()? },
         9 => AccountOp::SessionRevoked { token_sha256: r.array()? },
         10 => AccountOp::SignedIn { email: r.str()?, device_id: r.u64()?, counter: r.u64()?, token_sha256: r.array()?, created_ms: r.u64()? },

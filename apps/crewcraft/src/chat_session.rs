@@ -14,6 +14,7 @@ use crewcraft_proto::frame::{self, ReceivedFrame};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
 use crewcraft_proto::handshake::Hello;
 use crewcraft_proto::meeting::{Meeting, MeetingPage};
+use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::{CodecError, MAX_NAME};
 use crewcraft_proto::new_room::FoundPeople;
 use crewcraft_proto::request::{
@@ -82,6 +83,8 @@ pub struct ChatSession<S, D> {
     meeting_changes: u64,
     /// The direct messages among the rooms last listed: by room, the other person, or nobody (task T318).
     direct_people: std::collections::BTreeMap<String, String>,
+    /// The name and the topic of each room last listed (task T319c).
+    room_details: std::collections::BTreeMap<String, (String, String)>,
 }
 
 impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
@@ -142,6 +145,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             meeting_lines: std::collections::BTreeMap::new(),
             meeting_changes: 0,
             direct_people: std::collections::BTreeMap::new(),
+            room_details: std::collections::BTreeMap::new(),
         };
         chat.token = chat.authenticate(opening, deadline)?;
 
@@ -185,7 +189,8 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     /// The rooms the signed-in person is a member of, as the server lists them. `Unsupported`, with nothing sent, when
     /// the server did not agree to `FEATURE_LIST_ROOMS`. The answer announces how many rooms follow; a room list of
     /// another length is `UnexpectedResponse` and closes the session. Where direct messages were agreed on, which of them
-    /// are such rooms follows, and `direct_people` has it (task T318).
+    /// are such rooms follows, and `direct_people` has it (task T318). Where room details were agreed on, each room's
+    /// name and topic follow, and `room_details` has them (task T319c).
     pub fn list_rooms(&mut self, now_ms: u64, deadline: Instant) -> Result<Vec<String>, ChatError> {
         if !self.lists_rooms() {
             return Err(ChatError::Unsupported);
@@ -196,6 +201,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         };
         let mut listed = None;
         let mut among = (!self.directs()).then(Vec::new);
+        let mut details = (!self.describes_rooms()).then(Vec::new);
         loop {
             for event in self.receive(now_ms, 0, deadline)? {
                 match event {
@@ -207,13 +213,13 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                         listed = Some(rooms);
                     }
                     ClientEvent::Directs { id: answered, directs } if answered == id => among = Some(directs),
+                    ClientEvent::RoomDetails { id: answered, rooms } if answered == id => details = Some(rooms),
                     _ => {}
                 }
             }
-            if listed.is_some()
-                && let Some(directs) = among.take()
-            {
-                self.direct_people = directs.into_iter().map(|direct| (direct.room, direct.person)).collect();
+            if listed.is_some() && among.is_some() && details.is_some() {
+                self.direct_people = among.unwrap_or_default().into_iter().map(|direct| (direct.room, direct.person)).collect();
+                self.room_details = details.unwrap_or_default().into_iter().map(|detail| (detail.room, (detail.name, detail.topic))).collect();
                 return Ok(listed.unwrap_or_default());
             }
         }
@@ -357,6 +363,11 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.features() & FEATURE_THREADS != 0
     }
 
+    /// Whether the server agreed to quote replies (`request::FEATURE_QUOTES`, task T342b).
+    pub fn quotes(&self) -> bool {
+        self.features() & crewcraft_proto::request::FEATURE_QUOTES != 0
+    }
+
     /// Whether the server agreed to calls (`request::FEATURE_CALLS`, task T360a2).
     pub fn calls(&self) -> bool {
         self.features() & FEATURE_CALLS != 0
@@ -416,7 +427,10 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         let wrong_filter = match filter {
             ActivityFilter::Badge => !snapshot.items.is_empty() || snapshot.more,
             ActivityFilter::Unread => snapshot.items.iter().any(|item| item.id <= snapshot.seen),
-            ActivityFilter::Mentions => snapshot.items.iter().any(|item| !matches!(item.kind, ActivityKind::Message { mentioned: true, .. })),
+            ActivityFilter::Mentions => {
+                let mentions = |kind| matches!(kind, ActivityKind::Message { mentioned: true, .. } | ActivityKind::Quote { mentioned: true });
+                snapshot.items.iter().any(|item| !mentions(item.kind))
+            }
             ActivityFilter::Saved => snapshot.items.iter().any(|item| matches!(item.kind, ActivityKind::MissedCall)),
             ActivityFilter::All => false,
         };
@@ -689,6 +703,80 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         Ok(room)
     }
 
+    /// Whether the server agreed to listing and changing who is in a room (`request::FEATURE_MEMBERS`, task T319a).
+    pub fn manages_members(&self) -> bool {
+        self.features() & crewcraft_proto::request::FEATURE_MEMBERS != 0
+    }
+
+    /// The people in `room` and their roles (task T319a): `ListMembers`, then the members frame. `Unsupported`, with
+    /// nothing sent, without the feature. An answer that counts other people than it lists is `UnexpectedResponse` and
+    /// closes the session.
+    pub fn list_members(&mut self, room: &str, deadline: Instant) -> Result<Members, ChatError> {
+        if !self.manages_members() {
+            return Err(ChatError::Unsupported);
+        }
+        let (id, count) = match self.exchange(Request::ListMembers { room: room.to_owned() }, 0, 0, deadline)? {
+            (id, Response::Ok { cursor }) => (id, cursor),
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Members { id: answered, members } = event
+                    && answered == id
+                {
+                    if u64::try_from(members.people.len()).ok() != Some(count) {
+                        self.closed = true;
+                        return Err(ChatError::UnexpectedResponse);
+                    }
+                    return Ok(members);
+                }
+            }
+        }
+    }
+
+    /// Make one `change` to `person` in `room`, who had the role `seen` when the asker last looked (task T319a), and
+    /// return the cursor of the line it wrote there, or the room's head when there was nothing to change. `Unsupported`,
+    /// with nothing sent, without the feature.
+    pub fn change_member(&mut self, room: &str, person: &str, change: MemberChange, seen: MemberRole, deadline: Instant) -> Result<u64, ChatError> {
+        if !self.manages_members() {
+            return Err(ChatError::Unsupported);
+        }
+        self.request(Request::ChangeMember { room: room.to_owned(), person: person.to_owned(), change, seen }, 0, 0, deadline)
+    }
+
+    /// Stop following `room` and drop what this session keeps of it: the person is no longer in it (task T319a).
+    pub fn forget_room(&mut self, room: &str) {
+        self.session.client_mut().inbox_mut().unfollow(room);
+        self.meeting_lines.remove(room);
+        self.direct_people.remove(room);
+        self.room_details.remove(room);
+    }
+
+    /// Whether the server agreed to room names and topics (`request::FEATURE_ROOM_DETAILS`, task T319c).
+    pub fn describes_rooms(&self) -> bool {
+        self.features() & crewcraft_proto::request::FEATURE_ROOM_DETAILS != 0
+    }
+
+    /// The name and the topic (empty: none) of each room of the last room list; nothing without the feature.
+    pub fn room_details(&self) -> &std::collections::BTreeMap<String, (String, String)> {
+        &self.room_details
+    }
+
+    /// Give `room` the name or the topic `text` (task T319c), and return the cursor of the line that wrote in the
+    /// room, or the room's head when the room already had it. `Unsupported`, with nothing sent, without the feature.
+    pub fn describe_room(
+        &mut self,
+        room: &str,
+        what: crewcraft_proto::room_details::Detail,
+        text: &str,
+        deadline: Instant,
+    ) -> Result<u64, ChatError> {
+        if !self.describes_rooms() {
+            return Err(ChatError::Unsupported);
+        }
+        self.request(Request::DescribeRoom { room: room.to_owned(), what, text: text.to_owned() }, 0, 0, deadline)
+    }
+
     /// Send `request` and return the room of the room frame that answers it.
     fn room_made(&mut self, request: Request, deadline: Instant) -> Result<String, ChatError> {
         let id = match self.exchange(request, 0, 0, deadline)? {
@@ -709,6 +797,66 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     /// A deliberate read advances the existing monotonic server marker (T344).
     pub fn mark_read(&mut self, room: &str, cursor: u64, now_ms: u64, deadline: Instant) -> Result<u64, ChatError> {
         self.request(Request::MarkRead { room: room.to_owned(), cursor }, now_ms, 0, deadline)
+    }
+
+    /// Whether the server renews device certificates (`request::FEATURE_RENEWAL`, T242).
+    pub fn renewal(&self) -> bool {
+        self.features() & crewcraft_proto::request::FEATURE_RENEWAL != 0
+    }
+
+    /// Ask for a new certificate for this device's key with the request `csr`; returns it and its end in Unix seconds
+    /// (T242). The certificate this session connected with stays good until it runs out.
+    pub fn renew_certificate(&mut self, csr: &[u8], now_ms: u64, deadline: Instant) -> Result<(crewcraft_proto::renewal::Renewed, u64), ChatError> {
+        if !self.renewal() {
+            return Err(ChatError::Unsupported);
+        }
+        let (id, not_after) = match self.exchange(Request::RenewCertificate { csr: csr.to_vec() }, now_ms, 0, deadline)? {
+            (id, Response::Ok { cursor }) => (id, cursor),
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(now_ms, 0, deadline)? {
+                if let ClientEvent::Renewed { id: answered, renewed } = event
+                    && answered == id
+                {
+                    return Ok((renewed, not_after));
+                }
+            }
+        }
+    }
+
+    /// Whether the server can say which version of the app people should have (T413a).
+    pub fn app_updates(&self) -> bool {
+        self.features() & crewcraft_proto::request::FEATURE_APP_UPDATE != 0
+    }
+
+    /// The newer version of the app the server has for one of `version` on `platform`, if any (T413a).
+    /// `Unsupported` on a server that does not know.
+    pub fn app_update(
+        &mut self,
+        platform: &str,
+        version: &str,
+        now_ms: u64,
+        deadline: Instant,
+    ) -> Result<Option<crewcraft_proto::app_update::Offer>, ChatError> {
+        if !self.app_updates() {
+            return Err(ChatError::Unsupported);
+        }
+        let ask = Request::AppUpdate { platform: platform.to_owned(), version: version.to_owned() };
+        let id = match self.exchange(ask, now_ms, 0, deadline)? {
+            (_, Response::Ok { cursor: 0 }) => return Ok(None),
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(now_ms, 0, deadline)? {
+                if let ClientEvent::AppOffer { id: answered, offer } = event
+                    && answered == id
+                {
+                    return Ok(Some(offer));
+                }
+            }
+        }
     }
 
     /// Whether personal room settings were negotiated (T346).
@@ -757,6 +905,43 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     let inbox = self.session.client_mut().inbox_mut();
                     for row in &rows {
                         inbox.set_muted(&row.room, row.settings.muted);
+                    }
+                    return Ok(rows);
+                }
+            }
+        }
+    }
+
+    /// Whether the server can say which rooms changed in one answer (T354).
+    pub fn room_stamps(&self) -> bool {
+        self.features() & crewcraft_proto::request::FEATURE_ROOM_STAMPS != 0
+    }
+
+    /// Whether `sync` returns only once everything the server sent for it has arrived: one of the snapshots that end
+    /// a Sync's answer was agreed. Without one it returns at the room's head, and frames that follow the last event,
+    /// or an equal head, are applied by a later request (T354).
+    pub fn syncs_whole(&self) -> bool {
+        self.pins_saved() || self.read_states() || self.room_settings() || self.guest_meetings_offered()
+    }
+
+    /// Every room the person is in, with its head and their change stamp for it, as the server lists them (T354). A
+    /// stamps frame of another length than the answer said closes the session.
+    pub fn list_room_stamps(&mut self, now_ms: u64, deadline: Instant) -> Result<Vec<crewcraft_proto::room_stamps::RoomStamp>, ChatError> {
+        if !self.room_stamps() {
+            return Err(ChatError::Unsupported);
+        }
+        let (id, count) = match self.exchange(Request::RoomStamps, now_ms, 0, deadline)? {
+            (id, Response::Ok { cursor }) => (id, cursor),
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(now_ms, 0, deadline)? {
+                if let ClientEvent::RoomStamps { id: answered, rows } = event
+                    && answered == id
+                {
+                    if u64::try_from(rows.len()).ok() != Some(count) {
+                        self.closed = true;
+                        return Err(ChatError::UnexpectedResponse);
                     }
                     return Ok(rows);
                 }
@@ -837,6 +1022,15 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             return Err(ChatError::Unsupported);
         }
         self.request(Request::Reply { room: room.to_owned(), parent, text: text.to_owned() }, now_ms, 0, deadline)
+    }
+
+    /// Post `text` with `files`, quoting the message at `quoted` (task T342b); returns the new message's cursor.
+    /// `Unsupported` without the feature.
+    pub fn quote(&mut self, room: &str, quoted: u64, text: &str, files: Vec<[u8; 16]>, now_ms: u64, deadline: Instant) -> Result<u64, ChatError> {
+        if !self.quotes() {
+            return Err(ChatError::Unsupported);
+        }
+        self.request(Request::Quote { room: room.to_owned(), quoted, text: text.to_owned(), files }, now_ms, 0, deadline)
     }
 
     /// The bytes the signed-in person's files take and their quota (task T332b). `Unsupported` without files.

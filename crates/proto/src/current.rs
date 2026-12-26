@@ -2,15 +2,17 @@
 //!
 //! One Current request is answered by Ok at the captured head, then CurrentPage frames sharing its request id.
 //! Wire: tag139 | u32 id | str room | u64 head | u32 index | bool last | bool older | bool archived | u8 count |
-//! records. A record starts with kind0/1/2 and u64 message cursor. Message: str author | str html | bool edited |
+//! records. A record starts with kind0/1/2/3 and u64 message cursor. Message: str author | str html | bool edited |
 //! u64 parent (zero for none) | bool has_time | [u64 time]. File: u8 index | 16 id | str name | u64 size |
-//! bool has_image | [u32 width | u32 height]. Reaction: u8 code | str author. Strings have u16 byte lengths;
+//! bool has_image | [u32 width | u32 height]. Reaction: u8 code | str author. Quote (kind 3, T342a, only for a client
+//! that agreed to `request::FEATURE_QUOTES`): `quote::Quote`, of an older message in the room. Strings have u16 byte lengths;
 //! integers are big-endian and booleans are exactly zero or one. Pages are locally ordered; the receiver also
 //! validates the complete stream, including page continuity and metadata belonging to captured messages.
 
 use crate::frame::MAX_FRAME;
 use crate::message::{CodecError, MAX_NAME};
 use crate::push::{AttachedFile, MAX_ATTACHMENT_NAME, MAX_ATTACHMENTS, MAX_HTML, reaction_name};
+use crate::quote::Quote;
 use crate::request::MAX_AUTHOR;
 
 pub const CURRENT_TAG: u8 = 139;
@@ -36,6 +38,7 @@ pub enum CurrentRecord {
     Message { cursor: u64, author: String, html: String, edited: bool, parent: Option<u64>, sent_ms: Option<u64> },
     File { cursor: u64, index: u8, file: AttachedFile },
     Reaction { cursor: u64, reaction: u8, author: String },
+    Quote { cursor: u64, quote: Quote },
 }
 
 impl CurrentRecord {
@@ -45,6 +48,7 @@ impl CurrentRecord {
             Self::Message { cursor, .. } => (*cursor, 0, 0, ""),
             Self::File { cursor, index, .. } => (*cursor, 1, *index, ""),
             Self::Reaction { cursor, reaction, author } => (*cursor, 2, *reaction, author),
+            Self::Quote { cursor, .. } => (*cursor, 3, 0, ""),
         }
     }
 }
@@ -136,7 +140,7 @@ fn check_page(page: &CurrentPage) -> Result<(), CodecError> {
                     let expected = match previous {
                         CurrentRecord::Message { .. } => 0,
                         CurrentRecord::File { index, .. } => index.saturating_add(1),
-                        CurrentRecord::Reaction { .. } => return Err(CodecError::FieldLength),
+                        CurrentRecord::Reaction { .. } | CurrentRecord::Quote { .. } => return Err(CodecError::FieldLength),
                     };
                     if *index != expected {
                         return Err(CodecError::FieldLength);
@@ -147,6 +151,11 @@ fn check_page(page: &CurrentPage) -> Result<(), CodecError> {
                 check_string(author, 1, MAX_AUTHOR)?;
                 if reaction_name(*reaction).is_none() {
                     return Err(CodecError::BadKind(*reaction));
+                }
+            }
+            CurrentRecord::Quote { cursor, quote } => {
+                if quote.of >= *cursor {
+                    return Err(CodecError::FieldLength);
                 }
             }
         }
@@ -185,6 +194,7 @@ fn encode_record(out: &mut Vec<u8>, record: &CurrentRecord) -> Result<(), CodecE
             out.push(*reaction);
             write_string(out, author, 1, MAX_AUTHOR)?;
         }
+        CurrentRecord::Quote { quote, .. } => crate::quote::write(out, quote)?,
     }
     Ok(())
 }
@@ -238,7 +248,7 @@ impl Reader<'_> {
 
     fn record(&mut self) -> Result<CurrentRecord, CodecError> {
         let kind = self.byte()?;
-        if kind > 2 {
+        if kind > 3 {
             return Err(CodecError::BadKind(kind));
         }
         let cursor = u64::from_be_bytes(self.array()?);
@@ -268,6 +278,7 @@ impl Reader<'_> {
                 let author = self.string(1, MAX_AUTHOR)?;
                 Ok(CurrentRecord::Reaction { cursor, reaction, author })
             }
+            3 => Ok(CurrentRecord::Quote { cursor, quote: crate::quote::read(self.bytes, &mut self.position)? }),
             other => Err(CodecError::BadKind(other)),
         }
     }
@@ -303,8 +314,8 @@ mod tests {
         hostile[flags + 3] = (MAX_CURRENT_PAGE_RECORDS + 1) as u8;
         assert_eq!(decode_page(&hostile), Err(CodecError::FieldLength));
         hostile = bytes.clone();
-        hostile[flags + 4] = 3;
-        assert_eq!(decode_page(&hostile), Err(CodecError::BadKind(3)));
+        hostile[flags + 4] = 4;
+        assert_eq!(decode_page(&hostile), Err(CodecError::BadKind(4)));
         hostile = bytes.clone();
         hostile[7] = 255;
         assert_eq!(decode_page(&hostile), Err(CodecError::BadUtf8));

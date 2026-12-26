@@ -1,0 +1,165 @@
+//! A room's name and topic: changing them, and what they are for the rooms a person lists (T319c, REQUIREMENTS 2.2
+//! "Group rooms").
+//!
+//! Owns: `DurableServer::describe_room`, the replay of its record (`replay`, called by `DurableServer::open`), the
+//! words of the line a change writes in the room, the topic's own rules (`clean_topic`; the name's are `room_name`'s),
+//! and the details frame's rows (`of`). Called by `connection`. The wire is `crewcraft_proto::room_details`.
+//!
+//! A room's short name never changes: the journal, cursors, settings, search and every request go by it. A rename
+//! changes only the name people read.
+//!
+//! Every refusal is made here, on the live request only, so a journal written under other rules still replays.
+
+use crewcraft_proto::members::Changes;
+use crewcraft_proto::new_room::MAX_ROOM_NAME;
+use crewcraft_proto::room_details::{Detail, MAX_ROOM_TOPIC, RoomDetail, hidden};
+
+use crate::durable::{DurableError, DurableServer};
+use crate::op::Op;
+use crate::room::Role;
+use crate::server::{Server, ServerError};
+
+/// The most characters a topic has.
+pub const MAX_TOPIC_CHARS: usize = 200;
+
+/// Why a room's name or topic was not changed. Nothing changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DescribeError {
+    /// No such room, or the asker is not in it.
+    NoSuchRoom,
+    /// The room is a direct message, someone's notes or an archive: it is named for its people.
+    Fixed,
+    /// The asker is not an admin or an owner of the room.
+    NotAllowed,
+    /// The name or the topic is not one a room may have.
+    BadText,
+    /// The asker's message bucket is empty.
+    RateLimited,
+    /// The journal failed (the server is then poisoned), or the room refused what the checks let through.
+    Durable(DurableError),
+}
+
+/// The cleaned topic: one line, every run of whitespace one space, none at either end, at most `MAX_TOPIC_CHARS`
+/// characters. `None` for a control character anywhere, or for more. Empty means no topic.
+pub fn clean_topic(topic: &str) -> Option<String> {
+    if topic.chars().any(char::is_control) {
+        return None;
+    }
+    let cleaned = topic.split_whitespace().collect::<Vec<_>>().join(" ");
+    (cleaned.chars().count() <= MAX_TOPIC_CHARS).then_some(cleaned)
+}
+
+/// The text as the room will have it, or `None` when it is not one a room may have. Nothing in it draws nothing or
+/// turns the text around (`hidden`), so a name is not made to read like another by a character nobody sees.
+fn cleaned(what: Detail, text: &str) -> Option<String> {
+    if text.chars().any(hidden) {
+        return None;
+    }
+    match what {
+        Detail::Name => crate::room_name::validate(text).ok(),
+        Detail::Topic => clean_topic(text),
+    }
+}
+
+/// The words of the line for a change `actor` made.
+fn line(actor: &str, what: Detail, text: &str) -> String {
+    match what {
+        Detail::Name => format!("{actor} renamed the room to {text}."),
+        Detail::Topic if text.is_empty() => format!("{actor} removed the topic."),
+        Detail::Topic => format!("{actor} changed the topic to {text}."),
+    }
+}
+
+/// Apply a `Describe` record at start-up, as the change that wrote it did: `None` once applied, any other record
+/// handed back untouched. `Err` means the journal does not match (corrupt).
+pub(crate) fn replay(server: &mut Server, op: Op) -> Result<Option<Op>, ()> {
+    match op {
+        Op::Describe { slug, actor, what, text, .. } => apply(server, &slug, &actor, what, &text).map(|_| None).map_err(|_| ()),
+        other => Ok(Some(other)),
+    }
+}
+
+/// Make the change one `Describe` record describes, on a live request and on replay alike, and return the cursor of
+/// its line.
+fn apply(server: &mut Server, slug: &str, actor: &str, what: Detail, text: &str) -> Result<u64, ServerError> {
+    server.describe_room(slug, what, text, actor, &line(actor, what, text))
+}
+
+/// The name and topic of each of the `listed` rooms, in their order. A name or topic that would not fit the frame
+/// (none is stored by a live request) is left as the short name, or as no topic, so one room never costs a person their
+/// whole list. A room whose details are fixed lists no topic: one it was given while they were not has no field that
+/// would remove it.
+pub fn of(server: &Server, listed: &[String]) -> Vec<RoomDetail> {
+    let detail = |room: &String| {
+        let fits = |text: &&str, least: usize, most: usize| (least..=most).contains(&text.len());
+        let name = server.room_name(room).filter(|name| fits(name, 1, MAX_ROOM_NAME)).unwrap_or(room.as_str());
+        let fixed = crate::members::changes_of(server, room) == Changes::Fixed;
+        let topic = Some(server.room_topic(room)).filter(|topic| !fixed && fits(topic, 0, MAX_ROOM_TOPIC)).unwrap_or_default();
+        RoomDetail { room: room.clone(), name: name.to_owned(), topic: topic.to_owned() }
+    };
+    listed.iter().map(detail).collect()
+}
+
+impl DurableServer {
+    /// Give the room `slug` the name or the topic `text` as `actor`, and return the cursor of the line that says so,
+    /// or the room's head when the room already has it. Checks, in order: `actor` is in the room (`NoSuchRoom`
+    /// otherwise, exactly as for a room that does not exist); the room is not a direct message, someone's notes or an
+    /// archive; `actor` is an admin or an owner; the text, cleaned, is one a room may have; and `actor`'s message
+    /// bucket, which is asked last and only for a change the rest allows.
+    pub fn describe_room(&mut self, actor: &str, slug: &str, what: Detail, text: &str, now_ms: u64) -> Result<u64, DescribeError> {
+        self.check_alive().map_err(DescribeError::Durable)?;
+        let room = self.server.room(slug).map_err(|_| DescribeError::NoSuchRoom)?;
+        let mine = room.role(actor).ok_or(DescribeError::NoSuchRoom)?;
+        if crate::members::changes_of(&self.server, slug) == Changes::Fixed {
+            return Err(DescribeError::Fixed);
+        }
+        if mine < Role::Admin {
+            return Err(DescribeError::NotAllowed);
+        }
+        let text = cleaned(what, text).ok_or(DescribeError::BadText)?;
+        let has = match what {
+            Detail::Name => self.server.room_name(slug).unwrap_or_default(),
+            Detail::Topic => self.server.room_topic(slug),
+        };
+        if has == text {
+            return Ok(room.head());
+        }
+        if !self.server.take_token(actor, now_ms) {
+            return Err(DescribeError::RateLimited);
+        }
+        let cursor = apply(&mut self.server, slug, actor, what, &text).map_err(|error| DescribeError::Durable(DurableError::Server(error)))?;
+        let record = Op::Describe { slug: slug.to_owned(), actor: actor.to_owned(), what, text, now_ms };
+        self.record(&record).map_err(DescribeError::Durable)?;
+        Ok(cursor)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_topic_is_one_clean_line_of_at_most_its_length() {
+        assert_eq!(clean_topic("  what we ship,\u{a0} and   when "), Some("what we ship, and when".to_owned()));
+        assert_eq!(clean_topic("   "), Some(String::new()));
+        assert_eq!(clean_topic("two\nlines"), None);
+        assert_eq!(clean_topic(&"é".repeat(MAX_TOPIC_CHARS)).map(|topic| topic.chars().count()), Some(MAX_TOPIC_CHARS));
+        assert_eq!(clean_topic(&"é".repeat(MAX_TOPIC_CHARS + 1)), None);
+    }
+
+    #[test]
+    fn details_no_request_could_have_stored_do_not_cost_the_person_their_list() -> Result<(), ServerError> {
+        let mut server = Server::new();
+        let room = server.create_room("ana@example.org", "Plans")?;
+        let listed = vec![room.clone()];
+        apply(&mut server, &room, "ana@example.org", Detail::Topic, "May")?;
+        assert_eq!(of(&server, &listed), [RoomDetail { room: room.clone(), name: "Plans".into(), topic: "May".into() }]);
+        // As a journal from a server with other limits would replay them.
+        apply(&mut server, &room, "ana@example.org", Detail::Name, &"n".repeat(MAX_ROOM_NAME + 1))?;
+        apply(&mut server, &room, "ana@example.org", Detail::Topic, &"t".repeat(MAX_ROOM_TOPIC + 1))?;
+        let details = of(&server, &listed);
+        assert_eq!(details, [RoomDetail { room: room.clone(), name: room, topic: String::new() }]);
+        assert!(crewcraft_proto::room_details::encode_details(1, &details).is_ok());
+        Ok(())
+    }
+}

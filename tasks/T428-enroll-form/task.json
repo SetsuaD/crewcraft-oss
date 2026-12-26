@@ -1,0 +1,25 @@
+{
+  "id": "T428-enroll-form",
+  "title": "The sign-in form knows whom the device was enrolled for",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/service_cli.rs",
+    "apps/crewcraft-server/tests/t611i_enroll_and_sign_in.rs",
+    "apps/crewcraft/tests/t309_desktop_app.rs",
+    "apps/crewcraft/tests/t403_hardware_device_key.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/tests/t428_enroll_form.rs"
+  ],
+  "test_path": "crates/desktop-ui/tests/t428_enroll_form.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t428_enroll_form",
+  "depends_on": [
+    "T417-enroll-again",
+    "T611k-signin-link"
+  ],
+  "spec": "After an enrollment the sign-in form asked for an email address the app already had: the device's certificate names the person. The controller reads it when an enrollment succeeds, remembers it as the last email used (the same file, for the next start) and sends Update::LastEmail before Update::Enrolled. The window keeps what is on the sign-in form, but an address that comes while another screen shows replaces the old one, because a device can be enrolled again for someone else. The enrollment screen says 'and choose a password' only when the invitation link does not name the organization's sign-in.",
+  "status": "done",
+  "context": [
+    "docs/SPEC.md"
+  ]
+}

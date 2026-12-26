@@ -1,0 +1,32 @@
+{
+  "id": "T620k-service-audit",
+  "title": "The audit log records what is done to service accounts",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft-server/src/audit_file.rs",
+    "apps/crewcraft-server/src/control.rs",
+    "apps/crewcraft-server/src/health.rs",
+    "apps/crewcraft-server/src/lab_bootstrap.rs",
+    "apps/crewcraft-server/src/lab_runtime.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/service_admin.rs",
+    "apps/crewcraft-server/tests/t620k_service_audit.rs",
+    "crates/bootstrap/src/store.rs",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t620k_service_audit.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t620k_service_audit",
+  "depends_on": [
+    "T611l-audited-rebind",
+    "T620i-service-remove-rooms",
+    "T620j-service-refusals"
+  ],
+  "spec": "What the owner does to a service account leaves a line in the audit log (audit.log, T611l), whether a server is running or not. Lines (actor: action): `operator <user>`: `service.create <service>`, `service.code <service>` (an invitation was shown), `service.revoke <service> device <n>`, `service.join <service> <room> by <owner>`, `service.leave <service> <room> by <owner>`, `service.remove <service>` and then `service.leave <service> <room> by service:<service>` for each room it was taken out of; and `service:<service>`: `service.enroll <service> device <n>`. A refusal, a listing, and a change that changed nothing leave none. The device's own name is not in the line: the enrolling program chose it. Writer: `audit_file::Writer` checks the whole log once when opened and keeps the head of the chain and the file's length, so an entry costs one write; a file of another length was changed by something else and is not added to; a failed write is cut back. `audit_file::append` is now `Writer::open(dir)?.append(..)`. `audit_file::Audit` is the one writer a running server's threads share, with a count of the actions it could not record. The operations in `service_admin` take a `Record { audit, now_ms }` and record themselves, so the offline commands and the control socket leave the same lines; `StoreServices::on_service_enrolled` tells the server of an enrollment, after it is durable and with the account store unlocked. A log that cannot be written never stops the action (revoking a device matters more than the line about it): the command exits non-zero and says the change was made and not recorded, the server starts and serves, and `health` has a new check `audit` that fails until the log is dealt with and the server started again. Its detail is at most 100 characters so that a report with everything failing still fits one control message. Not in this task: lines for `invite`, `room` and `add-member`; repairing a damaged log; meeting entries (docs/MEETINGS.md).",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SERVER.md",
+    "apps/crewcraft-server/src/audit_file.rs",
+    "crates/server-core/src/audit.rs"
+  ]
+}

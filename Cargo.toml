@@ -31,6 +31,8 @@ crewcraft-ui-model = { path = "crates/ui-model" }
 crewcraft-desktop-ui = { path = "crates/desktop-ui" }
 crewcraft-audio = { path = "crates/audio" }
 crewcraft-ios-links = { path = "crates/ios-links" }
+crewcraft-notify = { path = "crates/notify" }
+crewcraft-autostart = { path = "crates/autostart" }
 
 # crypto: audited RustCrypto crates only, never hand-rolled primitives (docs/SECURITY-DESIGN.md)
 hmac = "0.12"

@@ -20,13 +20,16 @@ A bundle is a directory:
   - `rooms`: a list of `{ key, kind, name, members }`. `key` is the source's stable id for the conversation (1 to 200
     bytes). `kind` is `"direct"`, `"group"` or `"channel"`. `name` may be empty for a direct conversation. `members`
     is a list of email addresses.
-  - `messages`: a list of `{ room, key, author, sent_ms, text, reply_to, edited_ms, deleted, files }`. `room` is a
-    room's `key`; `key` is the message's stable id; `author` an email address; `sent_ms` the original time (Unix
-    milliseconds); `text` plain text up to the usual 4,000 characters (a reader turns rich text into plain text);
-    `reply_to` an optional message `key` in the same room; `edited_ms` optional; `deleted` true for a message the
-    source deleted (it is kept as redacted, with no text); `files` a list of `{ name, size, sha256, path }`, where
-    `path` is optional: a file the export captured lives at `files/<path>` inside the bundle, and one it did not
-    capture has no path.
+  - `messages`: a list of `{ room, key, author, sent_ms, text, reply_to, edited_ms, earlier, quotes, reactions, deleted,
+    files }`. `room` is a room's `key`; `key` is the message's stable id; `author` an email address; `sent_ms` the
+    original time (Unix milliseconds); `text` plain text up to the usual 4,000 characters (a reader turns rich text into
+    plain text); `reply_to` an optional message `key` in the same room; `edited_ms` optional; `earlier` optional, the
+    texts the message had before its edits, oldest first (at most 100); `quotes` an optional `key` of an earlier message
+    in the same room; `reactions` an optional list of `{ author, reaction }`, where `reaction` is `like`, `heart`,
+    `laugh`, `surprised`, `sad` or `angry` (at most 500 a message; a reader turns any other into the nearest); `deleted`
+    true for a message the source deleted (it is kept as redacted, with no text); `files` a list of `{ name, size,
+    sha256, path }`, where `path` is optional: a file the export captured lives at `files/<path>` inside the bundle, and
+    one it did not capture has no path.
 - `files/`: the captured media, if any.
 
 The bundle is the contract between a reader and the server. It is plain, inspectable and editable by hand (workspace
@@ -52,6 +55,13 @@ the server host as the administrator, with the server stopped or through the sam
   run adds them once they have accounts (lesson 8).
 - `reply_to` makes the message a reply in its parent's thread (T340), when the parent is a top-level message of the
   same room; otherwise the message is imported as top-level, and the report says so.
+- `edited_ms` marks the message as edited. With `earlier`, the room's record holds each of those texts and then the
+  current one, as for a message edited here (T350g).
+- `quotes` makes the message a quote reply (T342). What the quote shows is what the quoted message says in CrewCraft, so
+  a message deleted in the source shows as deleted there too. A quote of a message that is not in the room, or by a
+  reply in a thread, is left out, and the report says so.
+- `reactions` are shown under the message, by the people's addresses, who need not have accounts. Nobody can add one in
+  an archive room.
 - Files: a captured file is stored in the file store exactly as an upload is (hashed and checked against `sha256`
   and `size`; identical bytes stored once) and attached to its message. A file the export did not capture is recorded
   by name and size only, and the app shows its name and "not archived".
@@ -59,18 +69,20 @@ the server host as the administrator, with the server stopped or through the sam
   organisation that moved domains.
 
 **Re-runs are safe.** Rooms and messages are found by their external keys, so a second run of the same bundle adds
-nothing. A later, larger export adds what is new and updates what the source now knows more about: an edit (the
-text changes, the message is marked edited), a deletion (the message is redacted), and newly captured media (a file
-that was "not archived" gets its bytes). A run never drops media an earlier run captured, and never un-deletes.
+nothing. A later, larger export adds what is new and updates what the source now knows more about: an edit (the text
+changes, the message is marked edited), a quote or reactions that were not known before, a reaction taken back (only
+when the bundle gives the message's `reactions`), a deletion (the message is redacted), and newly captured media (a file
+that was "not archived" gets its bytes). A run never drops media an earlier run captured, and never un-deletes. It
+reaches a message however many came after it (T350f).
 
-All of it is written to the journal as import records (`Op::ImportRoom`, `Op::ImportMessage`, `Op::ImportFile`), each
-carrying its external key, so a restart replays an import exactly as any other change, and the import's own
-bookkeeping (key to room, key to cursor) is rebuilt from them.
+All of it is written to the journal as import records (`Op::ImportRoom`, `Op::ImportMessage`, `Op::ImportFiles`,
+`Op::ImportDetails` and the others), each carrying its external key, so a restart replays an import exactly as any other
+change, and the import's own bookkeeping (key to room, key to cursor) is rebuilt from them.
 
 **The report.** Every run, dry or not, prints and writes `import-report.json` next to the bundle: rooms created and
-found, messages added, updated and unchanged, files stored and not archived, people skipped (by room), replies made
-top-level, and every refusal with its bundle position. It exits non-zero when anything was refused (workspace rule
-29(ii)), and a dry run changes nothing.
+found, messages added, updated and unchanged, reactions added and taken back, quotes left out, files stored and not
+archived, people skipped (by room), replies made top-level, and every refusal with its bundle position. It exits
+non-zero when anything was refused (workspace rule 29(ii)), and a dry run changes nothing.
 
 ## Reading a Teams export (T350c)
 
@@ -87,14 +99,16 @@ input is what the documented Graph calls return, saved as JSON:
 
 It maps:
 
-- `id` to the message key, `replyToId` to `reply_to`, `createdDateTime` to `sent_ms`, `lastModifiedDateTime` to
-  `edited_ms` when it differs, `deletedDateTime` to `deleted`;
+- `id` to the message key, `replyToId` to `reply_to`, `createdDateTime` to `sent_ms`, `lastEditedDateTime` to
+  `edited_ms` (`lastModifiedDateTime` also changes when someone reacts), `deletedDateTime` to `deleted`;
 - `from.user.id` through `users.json` to `author`; senders it cannot map are reported, their messages left out, and the
   command exits non-zero after writing the bundle;
 - `body` to `text`, turning HTML into plain text (paragraphs, line breaks and list items kept; everything else
   dropped);
 - `attachments` to `files`, marked captured only when the export folder holds the bytes;
 - system and event messages (`messageType` other than `message`) are left out and counted in the report.
+
+It does not read reactions or quoted messages yet; the bundle can hold them (T350g).
 
 The reader never talks to Microsoft. The export it reads can be saved by any tool that calls the documented Graph
 API, or by CrewCraft's own exporter below.

@@ -39,6 +39,8 @@ impl Inbox {
     pub fn unfollow(&mut self, room: &str) -> bool {
         if self.views.remove(room).is_some() {
             self.direct.remove(room);
+            // Someone put back in the room later starts from the server's settings, not from an old mute.
+            self.muted.remove(room);
             true
         } else {
             false
@@ -125,6 +127,15 @@ impl Inbox {
             }
             return Some((apply, Notify::None));
         }
+        // So is the line for a change to who is in the room (task T319a).
+        if let Push::RoomLine { room, cursor, text } = push {
+            let view = self.views.get_mut(&room)?;
+            let apply = view.event(cursor, Change::Other);
+            if apply == Apply::Applied {
+                view.room_line(cursor, text);
+            }
+            return Some((apply, Notify::None));
+        }
         // So is a meeting's system line (task T370a); the client reports it as its own event.
         if let Push::MeetingLine { room, cursor, .. } = push {
             let apply = self.views.get_mut(&room)?.event(cursor, Change::Other);
@@ -133,6 +144,11 @@ impl Inbox {
         // So does a reply's thread (task T340a).
         if let Push::Threaded { room, cursor, parent } = push {
             self.views.get_mut(&room)?.thread(cursor, parent);
+            return Some((Apply::Duplicate, Notify::None));
+        }
+        // And what a quote reply quotes (task T342a).
+        if let Push::Quoted { room, cursor, quote } = push {
+            self.views.get_mut(&room)?.quote(cursor, quote);
             return Some((Apply::Duplicate, Notify::None));
         }
         // A reaction is an event of its own (task T341a): it advances the cursor, and is kept once it is applied.
@@ -158,7 +174,12 @@ impl Inbox {
             }
             Push::Deleted { room, cursor, target } => (room.as_str(), *cursor, Change::Deleted { target: *target }, false, None, None),
             Push::Other { room, cursor } => (room.as_str(), *cursor, Change::Other, false, None, None),
-            Push::Attached { .. } | Push::Threaded { .. } | Push::Reacted { .. } | Push::Archived { .. } | Push::Sent { .. } => return None,
+            Push::Attached { .. }
+            | Push::Threaded { .. }
+            | Push::Quoted { .. }
+            | Push::Reacted { .. }
+            | Push::Archived { .. }
+            | Push::Sent { .. } => return None,
             Push::CallLine { .. }
             | Push::CallState { .. }
             | Push::CallKeys { .. }
@@ -167,7 +188,7 @@ impl Inbox {
             | Push::ReadState { .. }
             | Push::GuestLobbyState { .. }
             | Push::RoomSettings { .. } => return None,
-            Push::Gap { .. } | Push::Continued { .. } | Push::MeetingLine { .. } => return None,
+            Push::Gap { .. } | Push::Continued { .. } | Push::MeetingLine { .. } | Push::RoomLine { .. } => return None,
         };
 
         let is_direct = self.direct.get(room).copied().unwrap_or(false);

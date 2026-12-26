@@ -1,0 +1,28 @@
+{
+  "id": "T414b-iphone-sign-in-page",
+  "title": "An iPhone opens an organization's sign-in page",
+  "crate": "crewcraft",
+  "files": [
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/ios.rs",
+    "apps/crewcraft/tests/t414b_page_over_app.rs",
+    "crates/ios-links/Cargo.toml",
+    "crates/ios-links/src/ios.rs",
+    "crates/ios-links/src/lib.rs",
+    "docs/MOBILE.md",
+    "docs/NON-RUST-DEPENDENCIES.md"
+  ],
+  "test_path": "apps/crewcraft/tests/t414b_page_over_app.rs",
+  "test_cmd": "cargo test -p crewcraft --test t414b_page_over_app",
+  "depends_on": [
+    "T414a-android-browser",
+    "T419-ios-scene",
+    "T426-egui-038"
+  ],
+  "spec": "On an iPhone, enrollment and sign-in through an organization's identity provider (T611) failed with 'The browser could not be opened for the sign-in'. Opening Safari would not help: iOS stops an app soon after another one comes to the front, and the app must be running to receive the browser that comes back to its 127.0.0.1 port. The page opens over the app instead, in SFSafariViewController (crewcraft-ios-links: open_page, page_is_open, close_page), so the app stays in front and the sign-in happens in Safari's own process, which the app cannot look into. The page is presented over the full screen without taking the app's view away, because the app's frames are what notices that the sign-in is over. The controller's thread asks through PageRequest and the window's thread shows the page. PhoneApp::turn_page runs each frame: it opens the page that was asked for, closes it when the app no longer waits for the browser, and stops the app's wait when the person has left the page or it could not be shown, so the window never waits for a page nobody sees. While a page is shown the app looks four times a second; without one it sleeps. Only https addresses are opened (loopback::phone_browser and open_page both check), and an address is never logged.",
+  "status": "done",
+  "context": [
+    "docs/MOBILE.md",
+    "docs/SECURITY-DESIGN.md"
+  ]
+}

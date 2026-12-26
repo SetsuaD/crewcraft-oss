@@ -89,7 +89,10 @@ fn assert_redacted(room: &RoomService, slug: &str) {
 #[test]
 fn replay_redacts_the_post_and_each_held_revision() {
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let path = std::env::temp_dir().join(format!("t147_redaction_{}_{nonce}", std::process::id()));
+    // The clock is too coarse to tell two tests apart that start together.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let nth = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("t147_redaction_{}_{nonce}-{nth}", std::process::id()));
     let room;
     {
         let mut server = DurableServer::open(&path).unwrap();

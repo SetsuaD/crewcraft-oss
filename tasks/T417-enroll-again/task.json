@@ -1,0 +1,22 @@
+{
+  "id": "T417-enroll-again",
+  "title": "A device that is enrolled can enroll again",
+  "crate": "crewcraft",
+  "files": [
+    "apps/crewcraft-server/tests/t417_enroll_again.rs",
+    "apps/crewcraft/src/app.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/tests/t417_enroll_again_window.rs"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t417_enroll_again.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t417_enroll_again",
+  "depends_on": [
+    "T418b-second-device-password",
+    "T611i-app"
+  ],
+  "spec": "A device that is enrolled had no way back to the enrollment form: after a start the app showed the sign-in screen, and nothing on it led on. A device the server no longer lets in (revoked, or its certificate ran out after 90 days) could therefore not be enrolled again without deleting the app's files by hand, although docs/SECURITY-DESIGN.md says such a device enrolls again. The sign-in screen now has 'Use a new invitation link', which opens the form, and the form, on a device that is enrolled, says so and has 'Back to sign-in', which also empties the form. An invitation link that is opened still fills in the form only once the form shows (T405): any web page can open one, and the form asks for a password for the server the link names, so the person goes there themselves. The saved enrollment is replaced only when a new one has worked, as before: each enrollment makes a new key. While an enrollment runs, the controller leaves the reports of the present device's connection waiting, so a session that resumes or ends does not take the person off the enrollment; after a failed one they are delivered, after a successful one that connection is replaced.",
+  "status": "done",
+  "context": [
+    "docs/SECURITY-DESIGN.md"
+  ]
+}

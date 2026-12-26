@@ -5,6 +5,7 @@
 
 pub use crewcraft_proto::PROTOCOL_VERSION;
 pub mod calendar;
+pub mod camera_notes;
 pub mod client;
 pub mod guest;
 pub mod inbox;

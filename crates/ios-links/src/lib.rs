@@ -1,19 +1,27 @@
-//! Hands the `crewcraft://` link an iPhone opens the app with to the Rust app. Task T423.
+//! The app's scene on an iPhone: hands the `crewcraft://` link iOS opens the app with to the Rust app (task T423), puts
+//! the app's window on the screen (task T419), and shows a web page over the app (task T414b).
 //!
-//! Owns: the link inbox (`LinkInbox`), plain Rust and tested everywhere, and on iOS the app delegate that fills it
-//! (`ios`, the crate's one `unsafe` module). winit 0.30 starts UIKit with no app delegate of its own, on purpose, so an
-//! app can add one, and offers no event for an opened URL. iOS hands a link to the app in two ways: in the launch
-//! options when the link starts the app, and through the delegate's `application:openURL:options:` when the app is
-//! already running. `install` covers both: it watches for the launch to finish, reads the launch options there, and
-//! then makes its delegate the app's, so later links arrive too.
+//! Owns: the link inbox (`LinkInbox`), plain Rust and tested everywhere, and on iOS the scene delegate that fills it
+//! (`ios`, the crate's one `unsafe` module). winit 0.30 has no scene support and offers no event for an opened URL. iOS
+//! hands a link to the scene delegate in two ways: with the scene's connection when the link starts the app, and through
+//! `scene:openURLContexts:` when the app is already running.
 //!
 //! The inbox keeps only the newest link, at most `MAX_LINK_BYTES` long and only with the `crewcraft` scheme; the app
 //! takes it before its next frame and decides whether it is an invitation link. A link carries an invitation code, a
 //! secret: it is wiped from memory when dropped and never logged here.
 //!
-//! Called by: `crewcraft::ios` (the iOS shell installs it before the window opens and takes links each frame).
+//! The page (`open_page`, `page_is_open`, `close_page`) is Safari's own view inside the app. An organization's sign-in
+//! page opens there, because iOS stops an app soon after another one comes to the front, and the app must be running to
+//! receive the browser that comes back from the page.
+//!
+//! Photos and files (`pick_files`, `share_file`, `file_news`; task T429) come from the system's own pickers and go to its
+//! own sheet, in `ios/files.rs`.
+//!
+//! Called by: `crewcraft::ios` (the iOS shell installs it before the window opens, attaches the window, takes links
+//! each frame, and opens and closes the page).
 //! Calls: UIKit and Foundation through objc2, on iOS only.
 
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use zeroize::Zeroizing;
@@ -94,14 +102,14 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The app's inbox, which the iOS app delegate fills.
+/// The app's inbox, which the iOS scene delegate fills.
 pub fn inbox() -> &'static LinkInbox {
     static INBOX: LinkInbox = LinkInbox::new();
     &INBOX
 }
 
 /// Test only (feature `selftest`, never in a release): ask iOS to open `link` from inside the app, as a link the app
-/// opens itself, so it goes through iOS's routing to the app delegate's `application:openURL:options:` without the
+/// opens itself, so it goes through iOS's routing to the scene delegate's `scene:openURLContexts:` without the
 /// confirmation iOS shows for a link opened from outside (which a script cannot tap). Call it on the main thread.
 /// False when it could not be asked (not iOS, not the main thread, not a URL).
 #[cfg(feature = "selftest")]
@@ -117,10 +125,94 @@ pub fn open_from_app(link: &str) -> bool {
     }
 }
 
+/// Show the page at `url` over the app, in Safari's own view, which has a button to leave it. Call it on the main
+/// thread. False when it could not be shown (not iOS, not the main thread, no window yet, not a URL).
+pub fn open_page(url: &str) -> bool {
+    #[cfg(target_os = "ios")]
+    {
+        ios::open_page(url)
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = url;
+        false
+    }
+}
+
+/// Whether the page `open_page` showed is still there: false once the person has left it. Main thread only (false
+/// elsewhere).
+pub fn page_is_open() -> bool {
+    #[cfg(target_os = "ios")]
+    {
+        ios::page_is_open()
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        false
+    }
+}
+
+/// Take away the page `open_page` showed, if it is still there. Main thread only.
+pub fn close_page() {
+    #[cfg(target_os = "ios")]
+    ios::close_page();
+}
+
+/// What became of the picker or the sheet `pick_files` or `share_file` showed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileNews {
+    /// The person is done picking: the copies in the order they were picked (none when they left the picker), how many
+    /// could not be copied, and how many were left out because they picked more than was asked for.
+    Picked { files: Vec<PathBuf>, missed: usize, over: usize },
+    /// The sheet is closed, whatever the person did with the file.
+    Shared,
+}
+
+/// Show the system's picker for photos and videos, or for any file, and copy at most `most` of them into folders of
+/// their own under `into`, which exists. Call it on the main thread. False when it could not be shown (not iOS, no window
+/// yet, something else is shown over the app).
+pub fn pick_files(photos: bool, most: usize, into: &Path) -> bool {
+    #[cfg(target_os = "ios")]
+    {
+        ios::files::pick(photos, most, into)
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = (photos, most, into);
+        false
+    }
+}
+
+/// Show the system's sheet to keep or share the file at `path`, which must stay until `FileNews::Shared`. As
+/// `pick_files`.
+pub fn share_file(path: &Path) -> bool {
+    #[cfg(target_os = "ios")]
+    {
+        ios::files::share(path)
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// What happened since `pick_files` or `share_file`, told once. Main thread only (`None` elsewhere).
+pub fn file_news() -> Option<FileNews> {
+    #[cfg(target_os = "ios")]
+    {
+        ios::files::news()
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        None
+    }
+}
+
 /// What `install` did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Installed {
-    /// The delegate watches for the launch and then receives every link (iOS).
+    /// The scene delegate is ready for UIKit, and receives every link (iOS).
     Watching,
     /// Not on the main thread, so nothing was registered.
     NotMainThread,
@@ -128,8 +220,8 @@ pub enum Installed {
     Unsupported,
 }
 
-/// Start receiving links into `inbox()`. Call it once, on the main thread, before the window opens (before winit
-/// starts UIKit), so the launch is not missed. Elsewhere than on iOS it does nothing.
+/// Make the scene delegate ready, which receives links into `inbox()`. Call it once, on the main thread, before the
+/// window opens (before winit starts UIKit), so UIKit finds it. Elsewhere than on iOS it does nothing.
 pub fn install() -> Installed {
     #[cfg(target_os = "ios")]
     {
@@ -139,4 +231,11 @@ pub fn install() -> Installed {
     {
         Installed::Unsupported
     }
+}
+
+/// Put the app's window on the screen: into the app's scene, and into each scene iOS connects later. Call it on the main
+/// thread once the window exists. False when that was not possible (not the main thread, not a window of UIKit's).
+#[cfg(target_os = "ios")]
+pub fn attach_window(window: &impl raw_window_handle::HasWindowHandle) -> bool {
+    ios::attach_window(window)
 }

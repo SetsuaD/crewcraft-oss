@@ -1,0 +1,30 @@
+{
+  "id": "T435-kept-unsent",
+  "title": "Unsent text is there again after the app restarts",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft-server/tests/t435_kept_unsent.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/device_store.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/unsent_file.rs",
+    "apps/crewcraft/tests/t435_unsent_file.rs",
+    "crates/desktop-ui/src/app_update.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/tests/t435_drafts_restored.rs",
+    "crates/ui-model/src/composer.rs",
+    "docs/SECURITY-DESIGN.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t435_kept_unsent.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t435_kept_unsent",
+  "depends_on": [
+    "T240-session-resume",
+    "T313-sealed-device-record",
+    "T434-unsent-text"
+  ],
+  "spec": "What a person wrote for a room and did not send is there again when the app is started anew, on every platform. The app keeps it in the file unsent-text in its data folder: a first line, then JSON with the server's root fingerprint, the person's address and the text by room. Where the device record is sealed the file is sealed under the same key with XChaCha20-Poly1305, a random nonce and the first line and profile as associated data; without that key nothing is kept. On a phone, and for a person who opted out of the key store, it is unsealed and owner-only. It is given back after SignedIn (Update::Drafts) only to the same person at the same server, and only while nothing was written since; any other file is deleted. While someone types it is written at most once a second, and at once when the app loses the focus, is closed, or the session ends. Signing out deletes it; a lost session keeps it. It holds at most 1 MiB, leaving out the longest text first. Attached files, quotes, edits in progress and thread replies are not kept.",
+  "status": "done",
+  "context": [
+    "docs/SECURITY-DESIGN.md"
+  ]
+}

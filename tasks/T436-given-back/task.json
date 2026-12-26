@@ -1,0 +1,22 @@
+{
+  "id": "T436-given-back",
+  "title": "The text of a message that was not sent goes back into its message box",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft-server/tests/t436_given_back.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/desktop-ui/src/given_back.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/room_gone.rs",
+    "crates/desktop-ui/tests/t436_given_back_window.rs"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t436_given_back.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t436_given_back",
+  "depends_on": [
+    "T435-kept-unsent"
+  ],
+  "spec": "When a message, a quote reply, a message with files or a thread reply is not sent, for any reason but the person no longer being in the room (task T319a covers that), its text goes back where it was written, in front of what was typed there since: a thread reply to its thread's box while that thread is open, everything else, also a reply whose thread is closed, to the room's message box. The reason shows as before; the status line also says where the text is, and, when the connection was lost before the server answered, that the message may have arrived. Keyboard focus does not move. The picked files and the quote are not put back.",
+  "status": "done",
+  "context": []
+}

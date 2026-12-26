@@ -49,6 +49,10 @@ pub struct Server {
     pub(crate) rooms_made: HashMap<String, Vec<u64>>,
     /// Which room each two people have (task T318, `direct`).
     pub(crate) directs: crate::direct::Directs,
+    /// By room, the people someone else took out of it who have not been put back since (task T319a, `members`).
+    pub(crate) taken_out: HashMap<String, std::collections::BTreeSet<String>>,
+    /// The topic of each room that has one (task T319c, `room_details`).
+    room_topics: HashMap<String, String>,
 }
 
 impl Default for Server {
@@ -67,6 +71,8 @@ impl Server {
             presence: Presence::new(),
             rooms_made: HashMap::new(),
             directs: crate::direct::Directs::default(),
+            taken_out: HashMap::new(),
+            room_topics: HashMap::new(),
         }
     }
 
@@ -158,15 +164,21 @@ impl Server {
     }
 
     /// `RoomService::import_edit` in the room (task T350a).
-    pub fn import_edit(&mut self, slug: &str, target: u64, text: &str) -> Result<u64, ServerError> {
+    pub(crate) fn import_edit(&mut self, slug: &str, target: u64, author: &str, text: &str) -> Result<u64, ServerError> {
         let service = self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?;
-        service.import_edit(target, text).map_err(ServerError::Service)
+        service.import_edit(target, author, text).map_err(ServerError::Service)
     }
 
     /// `RoomService::import_delete` in the room, by `ARCHIVE_OWNER` (task T350a).
-    pub fn import_delete(&mut self, slug: &str, target: u64) -> Result<u64, ServerError> {
+    pub(crate) fn import_delete(&mut self, slug: &str, target: u64) -> Result<u64, ServerError> {
         let service = self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?;
         service.import_delete(crate::import::ARCHIVE_OWNER, target).map_err(ServerError::Service)
+    }
+
+    /// `RoomService::import_react` in the room (task T350g).
+    pub(crate) fn import_react(&mut self, slug: &str, person: &str, target: u64, reaction: u8, on: bool) -> Result<u64, ServerError> {
+        let service = self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?;
+        service.import_react(person, target, reaction, on).map_err(ServerError::Service)
     }
 
     /// The room with this slug, for reads (`sync`, `unread`, `head`); `NoSuchRoom` if none.
@@ -189,13 +201,76 @@ impl Server {
     /// `RoomService::add_member` in the room. `NoSuchRoom` first. No rate limit.
     pub fn add_member(&mut self, slug: &str, actor: &str, user: &str, role: Role) -> Result<u64, ServerError> {
         let service = self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?;
-        service.add_member(actor, user, role).map_err(ServerError::Service)
+        let cursor = service.add_member(actor, user, role).map_err(ServerError::Service)?;
+        crate::members::put_back(&mut self.taken_out, slug, user);
+        Ok(cursor)
+    }
+
+    /// `RoomService::change_member` in the room (task T319a). `NoSuchRoom` first. No rate limit: `take_token` is the
+    /// caller's to ask.
+    pub(crate) fn change_member(
+        &mut self,
+        slug: &str,
+        actor: &str,
+        person: &str,
+        change: crewcraft_proto::members::MemberChange,
+        text: &str,
+    ) -> Result<u64, ServerError> {
+        let service = self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?;
+        service.change_member(actor, person, change, text).map_err(ServerError::Service)
+    }
+
+    /// Append a line by `actor` to the room `slug`, whose words are `text`, and return its cursor (task T622a).
+    pub(crate) fn room_line(&mut self, slug: &str, actor: &str, text: &str) -> Result<u64, ServerError> {
+        Ok(self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?.room_line(actor, text))
+    }
+
+    /// Give the room `slug` the name or the topic `text` (an empty topic: none), and append `line` by `actor`, which
+    /// says so (task T319c). `NoSuchRoom` first. No other check and no rate limit: they are `room_details`'s.
+    pub(crate) fn describe_room(
+        &mut self,
+        slug: &str,
+        what: crewcraft_proto::room_details::Detail,
+        text: &str,
+        actor: &str,
+        line: &str,
+    ) -> Result<u64, ServerError> {
+        use crewcraft_proto::room_details::Detail;
+        let service = self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?;
+        let cursor = service.room_line(actor, line);
+        match what {
+            Detail::Name => {
+                self.room_names.insert(slug.to_owned(), text.to_owned());
+            }
+            Detail::Topic if text.is_empty() => {
+                self.room_topics.remove(slug);
+            }
+            Detail::Topic => {
+                self.room_topics.insert(slug.to_owned(), text.to_owned());
+            }
+        }
+        Ok(cursor)
+    }
+
+    /// The topic of the room with this slug; empty when it has none, or there is no such room (task T319c).
+    pub fn room_topic(&self, slug: &str) -> &str {
+        self.room_topics.get(slug).map_or("", String::as_str)
+    }
+
+    /// Take one token from `user`'s message bucket at `now_ms`; false when it is empty.
+    pub(crate) fn take_token(&mut self, user: &str, now_ms: u64) -> bool {
+        self.limiter.check(&user.to_owned(), now_ms)
     }
 
     /// `RoomService::remove_member` in the room. `NoSuchRoom` first. No rate limit.
     pub fn remove_member(&mut self, slug: &str, actor: &str, user: &str) -> Result<u64, ServerError> {
         let service = self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?;
         service.remove_member(actor, user).map_err(ServerError::Service)
+    }
+
+    /// Whether `author` has a post left in their rate limit at `now_ms`. Takes nothing from it.
+    pub(crate) fn may_post_now(&self, author: &str, now_ms: u64) -> bool {
+        self.limiter.ready(&author.to_owned(), now_ms)
     }
 
     /// `Ok` when `user` is a member of the room. A missing room is `NoSuchRoom`; a room `user` is not in is

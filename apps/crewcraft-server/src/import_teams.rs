@@ -127,7 +127,8 @@ pub fn read_teams(export: &Path, out: &Path) -> io::Result<TeamsReport> {
                 continue;
             };
             let Some(sent_ms) = text_of(message, "createdDateTime").and_then(iso_ms) else { continue };
-            let edited_ms = text_of(message, "lastModifiedDateTime").and_then(iso_ms).filter(|&edited| edited > sent_ms);
+            // Not `lastModifiedDateTime`, which a reaction changes too (task T350g).
+            let edited_ms = text_of(message, "lastEditedDateTime").and_then(iso_ms).filter(|&edited| edited > sent_ms);
             let deleted = message.get("deletedDateTime").is_some_and(|d| !d.is_null());
             let body = message.get("body");
             let content = body.and_then(|b| text_of(b, "content")).unwrap_or("");

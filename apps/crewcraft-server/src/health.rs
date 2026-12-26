@@ -2,7 +2,7 @@
 //!
 //! Owns: the checks, what each one reports, and the JSON report. The running server makes the checks only it can make
 //! (`HealthProbe::run`, asked over the control socket): its two stores, a real write and read in the data directory,
-//! and, when `identity.toml` configures them, the identity provider and the external authorizer. The command makes the
+//! the audit log (task T620k), and, when `identity.toml` configures them, the identity provider and the external authorizer. The command makes the
 //! one that has to come from outside the server (`listener`): its own listen address, tried from this machine, completes a
 //! TLS handshake with a certificate clients accept. DNS, port forwarding and firewalls are not covered.
 //! Does not own: the control socket's format (`control`), how the provider and the authorizer are asked
@@ -15,6 +15,9 @@
 //! The write goes to a small journal of its own beside the stores, never into them: a check that runs every few minutes
 //! must neither grow a journal that is replayed at every start nor be able to damage one. So it shows that the disk
 //! takes and returns a record; a store whose own last write failed says so itself.
+//!
+//! The report also carries, beside the checks, how many requests of service accounts the server refused since it
+//! started (task T620j, `service_refusals`). That is for whoever reads the report; it fails nothing.
 //!
 //! Every wait on the server's side shares one deadline (`CHECK_WAIT`), because the report matters most when something hangs: a check that has
 //! not finished by then is reported as such, and the others are still reported.
@@ -37,9 +40,11 @@ use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConnection, RootCertStore};
 use serde_json::{Map, Value, json};
 
+use crate::audit_file::Audit;
 use crate::external_signin::ExternalSignIn;
 use crate::lab_installation::{ACCOUNTS, ROOMS};
 use crate::server_install::{self, ServerConfig};
+use crate::service_refusals::{ServiceRefusals, Shown};
 
 /// The file the disk check writes, in the data directory. It is removed again after each check.
 pub const PROBE_FILE: &str = "health.probe";
@@ -52,6 +57,11 @@ const LOCK_RETRY: Duration = Duration::from_millis(5);
 pub const LISTENER_WAIT: Duration = Duration::from_secs(5);
 /// The longest detail in a report, in characters. It keeps the server's report inside one control message.
 const MAX_DETAIL: usize = 300;
+/// The longest detail of the audit log's check. Shorter, so that the whole report still fits one control message.
+pub(crate) const MAX_AUDIT_DETAIL: usize = 100;
+/// The most bytes of the report that service accounts' refusals take, so that it still fits one control message with
+/// every check failing at full length. Services that do not fit are counted instead of shown.
+pub const REFUSALS_BYTES: usize = 600;
 
 /// What one check found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,9 +81,12 @@ impl From<Result<(), String>> for State {
     }
 }
 
-/// Every check's result, by name.
+/// Every check's result, by name, and the refusals of service accounts when a running server reported them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Report(Vec<(String, State)>);
+pub struct Report {
+    checks: Vec<(String, State)>,
+    refusals: Option<Shown>,
+}
 
 impl Report {
     pub fn add(&mut self, name: &str, state: impl Into<State>) {
@@ -84,17 +97,26 @@ impl Report {
             }
             other => other,
         };
-        self.0.push((name.to_owned(), state));
+        self.checks.push((name.to_owned(), state));
+    }
+
+    /// The refusals of service accounts a running server counted (task T620j).
+    pub fn set_service_refusals(&mut self, refusals: Shown) {
+        self.refusals = Some(refusals);
+    }
+
+    pub fn service_refusals(&self) -> Option<&Shown> {
+        self.refusals.as_ref()
     }
 
     /// The names of the checks that failed.
     pub fn failing(&self) -> Vec<&str> {
-        self.0.iter().filter(|(_, state)| matches!(state, State::Failing(_))).map(|(name, _)| name.as_str()).collect()
+        self.checks.iter().filter(|(_, state)| matches!(state, State::Failing(_))).map(|(name, _)| name.as_str()).collect()
     }
 
     /// The checks as a JSON object: each name with its `state`, and the `detail` of a failure.
     fn checks(&self) -> Value {
-        let checks = self.0.iter().map(|(name, state)| {
+        let checks = self.checks.iter().map(|(name, state)| {
             let value = match state {
                 State::Ok => json!({"state": "ok"}),
                 State::NotConfigured => json!({"state": "not configured"}),
@@ -135,7 +157,13 @@ impl Report {
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let status = if self.failing().is_empty() { "ok" } else { "failing" };
-        write!(f, "{}", json!({"status": status, "checks": self.checks()}))
+        let mut report = json!({"status": status, "checks": self.checks()});
+        // Only what a running server reported: with no answer from it, nothing is known, which is not "none".
+        if let (Some(refusals), Some(fields)) = (&self.refusals, report.as_object_mut()) {
+            fields.insert("service_refusals".to_owned(), refusals.json());
+            fields.insert("service_refusals_not_shown".to_owned(), json!(refusals.not_shown));
+        }
+        write!(f, "{report}")
     }
 }
 
@@ -146,12 +174,26 @@ pub struct HealthProbe {
     disk: Background,
     provider: Background,
     authorizer: Background,
+    refusals: Option<Arc<ServiceRefusals>>,
+    audit: Option<Arc<Audit>>,
 }
 
 impl HealthProbe {
     pub fn new(data: &Path, external: Option<Arc<ExternalSignIn>>) -> Self {
         let (disk, provider, authorizer) = Default::default();
-        Self { data: data.to_path_buf(), external, disk, provider, authorizer }
+        Self { data: data.to_path_buf(), external, disk, provider, authorizer, refusals: None, audit: None }
+    }
+
+    /// Also report the refused requests of service accounts counted in `refusals` (task T620j).
+    pub fn with_service_refusals(mut self, refusals: Arc<ServiceRefusals>) -> Self {
+        self.refusals = Some(refusals);
+        self
+    }
+
+    /// Also check that administrative actions can be, and were, recorded in `audit` (task T620k).
+    pub fn with_audit(mut self, audit: Arc<Audit>) -> Self {
+        self.audit = Some(audit);
+        self
     }
 
     /// Make every check within `CHECK_WAIT`. No store is locked while the disk or another system is waited for.
@@ -173,8 +215,15 @@ impl HealthProbe {
         let look = |store: &DurableServer| (store.healthy(), store.journal_size(), store.journal_metadata());
         report.add("rooms", check_store(rooms, &self.data.join(ROOMS), deadline, look));
         report.add("disk", self.disk.wait(deadline));
+        if let Some(audit) = &self.audit {
+            let checked = lock_until(audit.shared(), deadline).and_then(|audit| audit.check());
+            report.add("audit", checked.map_err(|why| why.chars().take(MAX_AUDIT_DETAIL).collect::<String>()));
+        }
         report.add("identity_provider", if external.is_some() { self.provider.wait(deadline).into() } else { State::NotConfigured });
         report.add("authorizer", if deciding.is_some() { self.authorizer.wait(deadline).into() } else { State::NotConfigured });
+        if let Some(refusals) = &self.refusals {
+            report.set_service_refusals(refusals.shown(REFUSALS_BYTES));
+        }
         report
     }
 }

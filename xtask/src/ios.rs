@@ -74,6 +74,8 @@ pub const SELF_TEST_KEY: &str = "CrewCraftSelfTest";
 pub const ARCHIVE_APP_PATH: &str = "Applications/CrewCraft.app";
 /// The URL scheme of invitation links (`CFBundleURLSchemes`, task T423): `crewcraft://enroll?...`.
 pub const URL_SCHEME: &str = "crewcraft";
+/// The class UIKit tells about the app's scene, declared in `crates/ios-links/src/ios.rs` (task T419).
+pub const SCENE_DELEGATE: &str = "CrewCraftSceneDelegate";
 
 /// The program inside the bundle (`CFBundleExecutable`).
 pub const EXECUTABLE: &str = CLIENT;
@@ -375,7 +377,7 @@ fn bundle_plist(mut strings: Vec<(&'static str, String)>, platform: Platform, ic
          \t\t\t<array>\n\t\t\t\t<string>{ICON_NAME}</string>\n\t\t\t</array>\n{icon_name}\t\t</dict>\n\t</dict>\n"
     ));
     text.push_str(&format!("\t<key>CFBundleSupportedPlatforms</key>\n\t<array>\n\t\t<string>{}</string>\n\t</array>\n", platform.plist_name()));
-    // Invitation links (task T423): iOS opens the app for a `crewcraft://` link and hands it to the app delegate.
+    // Invitation links (task T423): iOS opens the app for a `crewcraft://` link and hands it to the scene delegate.
     text.push_str(&format!(
         "\t<key>CFBundleURLTypes</key>\n\t<array>\n\t\t<dict>\n\t\t\t<key>CFBundleURLName</key>\n\t\t\t<string>{BUNDLE_ID}</string>\n\
          \t\t\t<key>CFBundleURLSchemes</key>\n\t\t\t<array>\n\t\t\t\t<string>{URL_SCHEME}</string>\n\t\t\t</array>\n\t\t</dict>\n\t</array>\n"
@@ -391,6 +393,20 @@ fn bundle_plist(mut strings: Vec<(&'static str, String)>, platform: Platform, ic
     // An empty launch screen: the system background until the first frame, and the app fills the whole screen
     // instead of running letterboxed at an old iPhone size.
     text.push_str("\t<key>UILaunchScreen</key>\n\t<dict/>\n");
+    // The system's sheet for a received photo offers to save it to the library, and iOS ends an app that does not say why
+    // (T429). CrewCraft itself never opens the library: the system's picker gives it only what the person picks.
+    text.push_str(
+        "\t<key>NSPhotoLibraryAddUsageDescription</key>\n\t<string>Saves a photo or video from a conversation when you ask for it.</string>\n",
+    );
+    // The one scene the app shows its window in, and the class UIKit tells about it. iOS does not start an app built
+    // with the iOS 27 SDK that names none (T419).
+    text.push_str(&format!(
+        "\t<key>UIApplicationSceneManifest</key>\n\t<dict>\n\t\t<key>UIApplicationSupportsMultipleScenes</key>\n\t\t<false/>\n\
+         \t\t<key>UISceneConfigurations</key>\n\t\t<dict>\n\t\t\t<key>UIWindowSceneSessionRoleApplication</key>\n\t\t\t<array>\n\
+         \t\t\t\t<dict>\n\t\t\t\t\t<key>UISceneConfigurationName</key>\n\t\t\t\t\t<string>CrewCraft</string>\n\
+         \t\t\t\t\t<key>UISceneDelegateClassName</key>\n\t\t\t\t\t<string>{SCENE_DELEGATE}</string>\n\
+         \t\t\t\t</dict>\n\t\t\t</array>\n\t\t</dict>\n\t</dict>\n"
+    ));
     text.push_str("\t<key>UIRequiresFullScreen</key>\n\t<true/>\n");
     text.push_str("\t<key>UISupportedInterfaceOrientations</key>\n\t<array>\n\t\t<string>UIInterfaceOrientationPortrait</string>\n\t</array>\n");
     text.push_str("</dict>\n</plist>\n");

@@ -5,7 +5,8 @@
 //! request at a time, and never makes a room itself: it hands `Command::CreateRoom` to the worker.
 //!
 //! What was typed and picked stays until the room is made or the person cancels: opening a room or another area only
-//! puts the form away. Finding people (`PeopleSearch`) is shared with the Direct message form (`direct`).
+//! puts the form away. Finding people (`PeopleSearch`) is shared with the Direct message form (`direct`) and the
+//! Members pane (`members`).
 
 use std::collections::BTreeSet;
 
@@ -184,12 +185,14 @@ impl Window {
 
     pub(crate) fn found_people(&mut self, query: String, found: Option<FoundPeople>) {
         self.new_room.people.answered(&query, found.clone());
+        self.members.people.answered(&query, found.clone());
         self.direct.people.answered(&query, found);
     }
 
-    /// The connection is new, for both forms.
+    /// The connection is new, for the forms and the Members pane.
     pub(crate) fn forms_reconnected(&mut self) {
         self.new_room.reconnected();
+        self.members.people.reconnected();
         self.direct.people.reconnected();
     }
 

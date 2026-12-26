@@ -16,7 +16,7 @@ use crate::server::{Server, ServerError};
 /// non-member cannot probe which rooms exist.
 pub const E_NO_SUCH_ROOM: u16 = 1;
 pub const E_RATE_LIMITED: u16 = 2;
-/// `Service(NotAllowed)` and `Service(Room(Forbidden))`.
+/// `Service(NotAllowed)` and `Service(Room(Forbidden))`; a notice's person took the service out of its room (task T621).
 pub const E_NOT_ALLOWED: u16 = 3;
 /// `Service(EmptyText)` and `Service(TooLong)`.
 pub const E_BAD_TEXT: u16 = 4;
@@ -47,10 +47,22 @@ pub const E_NO_SUCH_GUEST: u16 = 18;
 pub const E_GUEST_LINK_CLOSED: u16 = 19;
 /// Someone named has no account here they can use (task T317).
 pub const E_NO_SUCH_PERSON: u16 = 20;
-/// A new room's name is empty, too long or has a control character (task T317).
+/// A room's name is empty, too long or has a control character (task T317), or its topic is too long or has one
+/// (task T319c).
 pub const E_BAD_NAME: u16 = 21;
-/// The person made as many rooms in the last day as one person may (`new_room::MAX_ROOMS_A_DAY`, task T317).
+/// The person made as many rooms in the last day as one person may (`new_room::MAX_ROOMS_A_DAY`, task T317), or the
+/// service has as many for this person as it may (`service_notice::MAX_NOTICE_ROOMS`, task T621).
 pub const E_TOO_MANY_ROOMS: u16 = 22;
+/// The room's people cannot be changed that way: a direct message, someone's notes or an archive (task T319a). Such
+/// a room's name and topic cannot be changed either (task T319c).
+pub const E_FIXED_ROOM: u16 = 23;
+/// The room would be left without an owner who can sign in (task T319a).
+pub const E_LAST_OWNER: u16 = 24;
+/// The room has as many people as one may be filled to (`members::MAX_ROOM_MEMBERS`, task T319a).
+pub const E_ROOM_FULL: u16 = 25;
+/// A service's post has a key that is not `crewcraft_proto::service_post::valid_key` (task T620f; 23 to 25 are in
+/// use by open pull requests).
+pub const E_BAD_KEY: u16 = 26;
 /// Anything else (`AlreadyMember`, `LastOwner`, `BadName`).
 pub const E_OTHER: u16 = 99;
 
@@ -113,6 +125,7 @@ pub fn error_code(error: ServerError) -> u16 {
 /// - `SetRoomSetting` (task T346): one of the member's own settings for the room; `Ok.cursor` is their settings
 ///   revision for it afterwards. Anyone else gets `E_NO_SUCH_ROOM`.
 /// - `ListRoomSettings` (task T346): `Ok { cursor }` counts `listed_room_settings`; the rows follow in one frame.
+/// - `RoomStamps` (task T354): `Ok { cursor }` counts `room_heads`; the rows follow in one frame.
 /// - `Ping`: `Ok { cursor: 0 }`; it needs no room and never fails.
 /// - `ListRooms`: `Ok { cursor }` is how many rooms `listed_rooms` gives for `user`. The names themselves go out as
 ///   one room-list frame after this response (`request::encode_rooms`), as `Sync`'s events do. It never fails.
@@ -181,6 +194,15 @@ pub fn listed_room_settings(server: &Server, user: &str) -> Vec<crewcraft_proto:
         .collect()
 }
 
+/// Every room `listed_rooms` lists with its event head, strictly ordered by room (task T354). The connection adds
+/// the asking person's change stamp to each row (`connection::room_stamp`).
+pub fn room_heads(server: &Server, user: &str) -> Vec<(String, u64)> {
+    let mut rooms = listed_rooms(server, user);
+    rooms.sort();
+    rooms.dedup();
+    rooms.into_iter().filter_map(|room| Some((server.room(&room).ok()?.head(), room))).map(|(head, room)| (room, head)).collect()
+}
+
 fn refusal(code: u16) -> Response {
     Response::Error { code, detail: String::new() }
 }
@@ -190,6 +212,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         Request::Ping => return Ok(Response::Ok { cursor: 0 }),
         Request::ListRooms => return Ok(Response::Ok { cursor: listed_rooms(backend.server(), user).len() as u64 }),
         Request::ListRoomSettings => return Ok(Response::Ok { cursor: listed_room_settings(backend.server(), user).len() as u64 }),
+        Request::RoomStamps => return Ok(Response::Ok { cursor: room_heads(backend.server(), user).len() as u64 }),
         Request::Search { query } => return Ok(Response::Ok { cursor: backend.found(user, query).len() as u64 }),
         // Current and Window require a full durable projection and correlated follow frames, supplied by the connection.
         Request::Current { room } | Request::Window { room, .. } => {
@@ -198,6 +221,8 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
                 _ => refusal(E_NO_SUCH_ROOM),
             });
         }
+        // A certificate is renewed by the transport, which knows the device (task T242): never here.
+        Request::RenewCertificate { .. } | Request::AppUpdate { .. } => return Ok(refusal(E_NOT_ALLOWED)),
         // Uploads (task T330b) need a journal; the connection answers them (`connection::Connection::receive_durable`)
         // because their answer carries an id frame. Without a journal there is nowhere to keep files.
         Request::UploadBegin { .. }
@@ -230,6 +255,14 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::FindPeople { .. }
         | Request::CreateRoom { .. }
         | Request::OpenDirect { .. }
+        | Request::ListMembers { .. }
+        | Request::ChangeMember { .. }
+        | Request::DescribeRoom { .. }
+        | Request::ServicePost { .. }
+        | Request::ServiceNotify { .. }
+        | Request::ServiceRead { .. }
+        | Request::ServiceReply { .. }
+        | Request::Quote { .. }
         | Request::Reply { .. } => {
             return Ok(refusal(E_NO_STORAGE));
         }

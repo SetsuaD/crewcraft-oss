@@ -18,6 +18,10 @@ pub struct RoomList {
     settings: BTreeMap<String, RoomSettings>,
     /// What to show for a room instead of its name, for a direct message (T318).
     labels: BTreeMap<String, String>,
+    /// The name people gave each room, by room, as the server lists it (T319c).
+    names: BTreeMap<String, String>,
+    /// What to show for a room that is not a direct message: its name, told apart from every other room's (T319c).
+    shown: BTreeMap<String, String>,
 }
 
 impl RoomList {
@@ -33,6 +37,21 @@ impl RoomList {
             return false;
         }
         self.rooms.push((name.to_owned(), 0));
+        self.tell_apart();
+        true
+    }
+
+    /// Take a room out of the list, with its unread count, settings and selection (T319a): the person is no longer in
+    /// it. Returns whether it was listed.
+    pub fn remove(&mut self, name: &str) -> bool {
+        let Some(index) = self.position(name) else {
+            return false;
+        };
+        self.rooms.remove(index);
+        self.settings.remove(name);
+        self.names.remove(name);
+        self.clear_selection(name);
+        self.tell_apart();
         true
     }
 
@@ -69,16 +88,52 @@ impl RoomList {
     /// room does.
     pub fn set_labels(&mut self, labels: BTreeMap<String, String>) {
         self.labels = labels;
+        self.tell_apart();
     }
 
-    /// What to show for the room `name`: its label, or its name.
+    /// Show the name people gave each of these rooms, by room, instead of the short name the app knows it by (T319c).
+    /// A direct message keeps its label. No two rooms read the same, so `named` finds one room: a name that another
+    /// room has too, or that is another room's label or short name, is followed by the room's own short name.
+    pub fn set_names(&mut self, names: BTreeMap<String, String>) {
+        self.names = names;
+        self.tell_apart();
+    }
+
+    fn tell_apart(&mut self) {
+        let group = |room: &String| !self.labels.contains_key(room);
+        let taken = |room: &String, name: &String| {
+            self.labels.values().any(|label| label == name)
+                || self.rooms.iter().any(|(other, _)| other != room && other == name)
+                || self.names.iter().any(|(other, theirs)| other != room && (other == name || (theirs == name && group(other))))
+        };
+        let told = |(room, name): (&String, &String)| {
+            let text = if taken(room, name) { format!("{name} ({room})") } else { name.clone() };
+            (room.clone(), text)
+        };
+        let mut shown: BTreeMap<String, String> = self.names.iter().filter(|(room, _)| group(room)).map(told).collect();
+        // A name with a short name after it can still be what another room reads as: such rooms keep their short names.
+        let reads = |text: &String| {
+            let unnamed = |(room, _): &&(String, u32)| room == text && group(room) && !shown.contains_key(room);
+            self.labels.values().filter(|label| *label == text).count()
+                + shown.values().filter(|other| *other == text).count()
+                + self.rooms.iter().filter(unnamed).count()
+        };
+        let twice: Vec<String> = shown.iter().filter(|(_, text)| reads(text) > 1).map(|(room, _)| room.clone()).collect();
+        for room in twice {
+            shown.remove(&room);
+        }
+        self.shown = shown;
+    }
+
+    /// What to show for the room `name`: its label, else the name people gave it, else its own name.
     pub fn label<'a>(&'a self, name: &'a str) -> &'a str {
-        self.labels.get(name).map_or(name, String::as_str)
+        self.labels.get(name).or_else(|| self.shown.get(name)).map_or(name, String::as_str)
     }
 
-    /// The name of the room shown as `text`; `text` itself when no label reads so.
+    /// The name of the room shown as `text`; `text` itself when no room reads so.
     pub fn named<'a>(&'a self, text: &'a str) -> &'a str {
-        self.labels.iter().find(|(_, label)| label.as_str() == text).map_or(text, |(name, _)| name)
+        let reads = |(_, label): &(&String, &String)| label.as_str() == text;
+        self.labels.iter().find(reads).or_else(|| self.shown.iter().find(reads)).map_or(text, |(name, _)| name)
     }
 
     fn rows_where(&self, keep: impl Fn(RoomSettings) -> bool) -> Vec<RoomRow> {
@@ -199,5 +254,71 @@ mod room_settings_tests {
         list.set_settings("beta", RoomSettings::default());
         assert_eq!(names(&list.rows()), vec!["alpha", "beta", "delta", "gamma"]);
         assert!(list.select("beta").is_some(), "a once-hidden room can be opened again");
+    }
+}
+
+#[cfg(test)]
+mod room_names_tests {
+    use super::*;
+
+    fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs.iter().map(|(room, text)| ((*room).to_owned(), (*text).to_owned())).collect()
+    }
+
+    /// Every room reads differently, and what it reads as finds it.
+    #[track_caller]
+    fn told_apart(list: &RoomList, rooms: &[&str]) {
+        let mut read: Vec<&str> = rooms.iter().map(|room| list.label(room)).collect();
+        read.sort_unstable();
+        read.dedup();
+        assert_eq!(read.len(), rooms.len(), "{read:?}");
+        for room in rooms {
+            assert_eq!(list.named(list.label(room)), *room);
+        }
+    }
+
+    #[test]
+    fn no_two_rooms_read_the_same_whatever_people_called_them() {
+        let rooms = ["general", "plans", "pair", "team", "notes"];
+        let mut list = RoomList::new();
+        for room in rooms {
+            assert!(list.add(room));
+        }
+        list.set_labels(map(&[("pair", "bo@example.org")]));
+        // One name twice, a direct message's own name, the address a direct message reads as, and nothing for `notes`.
+        list.set_names(map(&[("general", "Team"), ("plans", "Team"), ("pair", "Our pair"), ("team", "bo@example.org")]));
+        told_apart(&list, &rooms);
+        assert_eq!(list.label("pair"), "bo@example.org", "a direct message reads as its person");
+        assert!(list.label("general").starts_with("Team") && list.label("plans").starts_with("Team"));
+        assert!(list.label("team").starts_with("bo@example.org "), "the name people gave it is still what it starts with");
+
+        // A room named as the app knows another, and one named as that room then reads.
+        list.set_names(map(&[("general", "notes"), ("plans", "notes (general)")]));
+        told_apart(&list, &rooms);
+        assert_eq!(list.label("notes"), "notes");
+
+        list.set_names(map(&[("general", "notes")]));
+        assert!(list.label("general").starts_with("notes "), "{}", list.label("general"));
+
+        // Alone with its name, a room reads as just that, in whichever order the two lists came.
+        list.set_names(map(&[("general", "Team")]));
+        assert_eq!(list.label("general"), "Team");
+        list.set_labels(map(&[("pair", "Team")]));
+        told_apart(&list, &rooms);
+        assert_eq!(list.label("pair"), "Team");
+        assert!(list.remove("pair"));
+        list.set_labels(BTreeMap::new());
+        assert_eq!(list.label("general"), "Team");
+
+        // A room that comes after the names is told apart from them, and one that goes frees what it read as.
+        list.set_names(map(&[("general", "late")]));
+        assert_eq!(list.label("general"), "late");
+        assert!(list.add("late"));
+        told_apart(&list, &["general", "late"]);
+        assert!(list.remove("late"));
+        assert_eq!(list.label("general"), "late");
+        // A room that is gone is not what its name finds.
+        assert!(list.remove("general"));
+        assert_eq!(list.named("late"), "late");
     }
 }
