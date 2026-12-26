@@ -30,6 +30,7 @@ impl Window {
         self.stale.remove(room);
         self.room_settings.remove(room);
         self.pending_files.remove(room);
+        self.edits_back.remove(room);
         self.message_files.remove(room);
         self.threads.remove(room);
         self.reactions.remove(room);

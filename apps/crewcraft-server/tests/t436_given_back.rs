@@ -293,6 +293,12 @@ fn text_that_was_not_sent_comes_back() {
     let why = updates.iter().find_map(|update| if let Update::Failed(why) = update { Some(why.as_str()) } else { None });
     assert!(why.is_some_and(|why| why.starts_with("A message to general was not sent")), "{why:?}");
 
+    // So does the new wording of a message the server does not have (task T437).
+    assert!(alice.act(Action::Room(Command::Edit { room: room.clone(), target: nowhere, text: "a better plan".into() })).is_empty());
+    let updates = poll_until(&mut alice, "the refused edit", |update| matches!(update, Update::EditGivenBack { .. }));
+    let back = Update::EditGivenBack { room: room.clone(), target: nowhere, text: "a better plan".into(), may_have_arrived: false };
+    assert!(updates.contains(&back) && updates.iter().any(|update| matches!(update, Update::Failed(_))), "{updates:?}");
+
     // The server goes away. Whether the app has noticed by now decides if the message may have arrived.
     drop(running);
     assert!(alice.act(Action::Room(Command::Post { room: room.clone(), text: "half a thought".into() })).is_empty());

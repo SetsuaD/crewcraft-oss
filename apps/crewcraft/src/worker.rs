@@ -415,6 +415,13 @@ pub enum Event {
         text: String,
         problem: Problem,
     },
+    /// As `PostFailed`, for the new `text` of the message at `target` (task T437).
+    EditFailed {
+        room: String,
+        target: u64,
+        text: String,
+        problem: Problem,
+    },
     /// Something the window can show. See `Problem`.
     Failed(Problem),
     /// The signed-in session ended (lost, or signed out).
@@ -1194,9 +1201,7 @@ impl Run {
                 Some(Input::Command(Command::MarkUnread { room, target })) => self.mark_unread(room, target),
                 Some(Input::Command(Command::SetRoomSetting { room, setting, on })) => self.set_room_setting(room, setting, on),
                 Some(Input::Command(Command::Post { room, text })) => self.post(room, text),
-                Some(Input::Command(Command::Edit { room, target, text })) => {
-                    self.change(room, |session, room| session.edit(room, target, &text));
-                }
+                Some(Input::Command(Command::Edit { room, target, text })) => self.edit(room, target, text),
                 Some(Input::Command(Command::Delete { room, target })) => self.change(room, |session, room| session.delete(room, target)),
                 Some(Input::Command(Command::Search { query })) => self.search(query),
                 Some(Input::Command(Command::ListFiles)) => self.list_files(),
@@ -2803,6 +2808,29 @@ impl Run {
             }
             Err(error) => {
                 self.request_failed(error);
+            }
+        }
+    }
+
+    /// The new text of a message (task T316): as `change`, but the text comes back when it was not saved.
+    fn edit(&mut self, room: String, target: u64, text: String) {
+        if let Err(problem) = self.follow(&room) {
+            return self.emit(Event::EditFailed { room, target, text, problem });
+        }
+        let Some(session) = self.session.as_mut() else {
+            return self.emit(Event::EditFailed { room, target, text, problem: Problem::NotSignedIn });
+        };
+        match session.edit(&room, target, &text) {
+            Ok(cursor) => {
+                self.emit(Event::Changed { room: room.clone(), cursor });
+                self.sync_room(&room, false);
+            }
+            Err(error) => {
+                let problem = problem(error);
+                self.emit(Event::EditFailed { room, target, text, problem });
+                if problem.ends_session() {
+                    self.fail_connection(problem, true);
+                }
             }
         }
     }

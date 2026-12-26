@@ -1,6 +1,6 @@
 //! The text of a message that was not sent goes back where it was written (task T436), so nobody types it again.
 //!
-//! Called by `lib.rs` with the app's `GivenBack`, and `before` also by `room_gone`. The status line shows why it was not
+//! Called by `lib.rs` with the app's `GivenBack` and `EditGivenBack` (task T437), and `before` also by `room_gone`. The status line shows why it was not
 //! sent (`Update::Failed`) and, from here, where the text is. Keyboard focus stays where it is: the person may have gone
 //! on to something else.
 
@@ -26,5 +26,26 @@ impl Window {
         let place = if thread { "the thread's message box".to_owned() } else { format!("the message box of {}", self.label(room)) };
         let again = if may_have_arrived { " It may have arrived all the same, so look before you send it again." } else { "" };
         self.announce(format!("Your message is back in {place}.{again}"));
+    }
+
+    /// Edit on where a new wording was not saved: now, or when its room is opened next if the person is elsewhere or already
+    /// editing or quoting. It never becomes the room's unsent message, which would post it a second time.
+    pub(crate) fn edit_given_back(&mut self, room: String, target: u64, text: String, may_have_arrived: bool) {
+        self.edits_back.insert(room.clone(), (target, text));
+        let here = self.rooms.selected() == Some(room.as_str()) && self.editing.is_none() && self.quoting(&room).is_none();
+        if here {
+            self.edit_on(&room);
+        }
+        let place = if here { "in the message box".to_owned() } else { format!("there when you open {} again", self.label(&room)) };
+        let again = if may_have_arrived { " It may have been saved all the same." } else { "" };
+        self.announce(format!("Your new wording is {place}.{again}"));
+    }
+
+    /// Take up the edit of a message in `room` that was not saved, if there is one.
+    pub(crate) fn edit_on(&mut self, room: &str) {
+        if let Some((target, text)) = self.edits_back.remove(room) {
+            self.editing = Some((room.to_owned(), target));
+            self.draft = text;
+        }
     }
 }
