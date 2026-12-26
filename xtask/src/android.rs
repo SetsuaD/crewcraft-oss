@@ -34,8 +34,9 @@ use crate::{Context, Error, Result};
 pub const PACKAGE: &str = "io.github.setsuad.crewcraft";
 /// Android 10 (docs/SPEC.md decision D4).
 pub const MIN_SDK: u32 = 29;
-/// The platform the APK is compiled and targeted against (`platforms;android-34`).
-pub const TARGET_SDK: u32 = 34;
+/// The platform the APK is compiled and targeted against (`platforms;android-36`, Android 16): the oldest target Google Play takes for
+/// a new app.
+pub const TARGET_SDK: u32 = 36;
 /// The app crate and its library name, which the manifest's `android.app.lib_name` names.
 pub const APP_CRATE: &str = "crewcraft-android";
 pub const LIB_NAME: &str = "crewcraft_android";
@@ -45,7 +46,7 @@ pub const ICON: &str = "crewcraft";
 /// close the app's window and connection (T409): every one that [`TARGET_SDK`]'s platform names. The window is drawn
 /// by the app at whatever size it gets, and nothing in it comes from Android's resources.
 pub const CONFIG_CHANGES: &str = "mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|\
-smallestScreenSize|density|layoutDirection|colorMode|grammaticalGender|fontWeightAdjustment|fontScale";
+smallestScreenSize|density|layoutDirection|colorMode|grammaticalGender|fontWeightAdjustment|fontScale|assetsPaths|resourcesUnused";
 /// The launcher icon densities and their sizes in pixels (48 dp at each density).
 pub const MIPMAPS: [(&str, u32); 5] = [("mdpi", 48), ("hdpi", 72), ("xhdpi", 96), ("xxhdpi", 144), ("xxxhdpi", 192)];
 /// The environment variable that holds the password of a `--keystore`, passed to `apksigner` by name.
@@ -66,7 +67,7 @@ usage: cargo xtask apk --version <version> --out <dir> [--target aarch64|x86_64]
 
 Builds the Android app (apps/crewcraft-android) for one ABI, aarch64 (phones, the default) or x86_64 (the
 emulator), and writes crewcraft-<version>-android-<arch>.apk into <dir>. Needs ANDROID_HOME (the SDK, with
-build-tools and platforms;android-34) and the NDK (ANDROID_NDK_HOME, or the newest under $ANDROID_HOME/ndk).
+build-tools and platforms;android-36) and the NDK (ANDROID_NDK_HOME, or the newest under $ANDROID_HOME/ndk).
 
 Without --keystore the APK is signed with a test key, made on the first build and kept under the target folder
 (target/xtask-apk/test-signing-key/), so later test builds install over earlier ones. --keystore signs with a
@@ -137,7 +138,8 @@ pub fn library_path(abi: Abi) -> String {
 /// `AndroidManifest.xml` (as text; `aapt2` compiles it). One `NativeActivity` that loads the app's library and is
 /// the launcher entry, and opens `crewcraft://enroll` invitation links (T405); the INTERNET permission and nothing else; no Java code; no backups of the app's data (it
 /// will hold the device's enrollment); the window resizes for the soft keyboard. The activity is not restarted when the
-/// phone's settings change ([`CONFIG_CHANGES`]).
+/// phone's settings change ([`CONFIG_CHANGES`]). `enableOnBackInvokedCallback` is off, so Android 16 still sends the back
+/// button to the app as a key, as every older Android does; without it a NativeActivity is not told of it at all.
 pub fn manifest(version: &Version) -> Result<String> {
     let code = version.android_version_code()?;
     Ok(format!(
@@ -153,6 +155,7 @@ pub fn manifest(version: &Version) -> Result<String> {
         android:icon="@mipmap/{ICON}"
         android:hasCode="false"
         android:allowBackup="false"
+        android:enableOnBackInvokedCallback="false"
         android:extractNativeLibs="false">
         <activity
             android:name="android.app.NativeActivity"
@@ -300,7 +303,7 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
 /// The Android SDK and NDK pieces the build uses.
 #[derive(Debug)]
 struct Sdk {
-    /// `platforms/android-34/android.jar`, the platform's resources that aapt2 links against.
+    /// `platforms/android-36/android.jar`, the platform's resources that aapt2 links against.
     android_jar: PathBuf,
     /// The newest build-tools folder (aapt2, apksigner).
     build_tools: PathBuf,

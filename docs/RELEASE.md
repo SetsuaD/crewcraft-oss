@@ -201,7 +201,7 @@ a Mac, with Rust 1.95 and the Android SDK and NDK from Google's command-line too
 
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android
-sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;27.3.13750724"
+sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.3.13750724"
 export ANDROID_HOME=/path/to/android-sdk     # the NDK is found under $ANDROID_HOME/ndk, or set ANDROID_NDK_HOME
 
 cargo xtask apk --version 0.1.0-beta.1 --out dist                   # phones: crewcraft-<v>-android-aarch64.apk
@@ -214,7 +214,7 @@ densities, compiles the generated `AndroidManifest.xml` and the icons with `aapt
 
 | Entry | Contents |
 |---|---|
-| `AndroidManifest.xml` | Package `io.github.setsuad.crewcraft`, `versionName` the version, `versionCode` as below, Android 10 (API 29) or later, target API 34, the INTERNET permission only, no Java code (`hasCode="false"`), no backups, one `android.app.NativeActivity` that loads `libcrewcraft_android.so` and is the launcher entry |
+| `AndroidManifest.xml` | Package `io.github.setsuad.crewcraft`, `versionName` the version, `versionCode` as below, Android 10 (API 29) or later, target API 36, the INTERNET permission only, no Java code (`hasCode="false"`), no backups, one `android.app.NativeActivity` that loads `libcrewcraft_android.so` and is the launcher entry |
 | `resources.arsc`, `res/mipmap-*/crewcraft.png` | The app label and the icon at 48 to 192 px; stored, 4-byte aligned |
 | `assets/licenses/` | `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE` and the font's `OFL.txt` |
 | `lib/<abi>/libcrewcraft_android.so` | The app; stored and 16 KiB aligned, so Android maps it from the APK (`extractNativeLibs="false"`) |
@@ -239,9 +239,9 @@ which signs the same APK with the build-tools' `apksigner` (a Java program; it n
 Check an APK independently, install it and read its log:
 
 ```sh
-$ANDROID_HOME/build-tools/34.0.0/apksigner verify --verbose dist/crewcraft-*-android-x86_64.apk
-$ANDROID_HOME/build-tools/34.0.0/zipalign -c -p 4 dist/crewcraft-*-android-x86_64.apk
-$ANDROID_HOME/build-tools/34.0.0/aapt2 dump badging dist/crewcraft-*-android-x86_64.apk
+$ANDROID_HOME/build-tools/36.0.0/apksigner verify --verbose dist/crewcraft-*-android-x86_64.apk
+$ANDROID_HOME/build-tools/36.0.0/zipalign -c -p 4 dist/crewcraft-*-android-x86_64.apk
+$ANDROID_HOME/build-tools/36.0.0/aapt2 dump badging dist/crewcraft-*-android-x86_64.apk
 adb install -r dist/crewcraft-*-android-x86_64.apk
 adb shell am start -n io.github.setsuad.crewcraft/android.app.NativeActivity
 adb logcat -s CrewCraft      # crewcraft <version> (protocol <n>) on Android

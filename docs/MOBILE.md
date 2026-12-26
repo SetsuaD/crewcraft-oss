@@ -58,8 +58,12 @@ and a new layout.
   returns, and winit 0.30 does not pass that event on, so the app used to hang there, and with it the activity Android
   started in its place. The manifest now names every settings change the running app can take as it is
   (`CONFIG_CHANGES`), so most changes do not restart it. When Android destroys the activity all the same, the app ends
-  its process, and opens again at once if the activity was only being replaced (Android does that when its theme
-  colours change). A message being typed at that moment is lost.
+  its process, and opens again at once if the activity was only being replaced. A message being typed at that moment
+  is lost.
+- The app targets Android 16 (API 36, T410), which Google Play asks of a new app. Android then draws every app behind
+  its bars, which T408 already handles, and no longer sends the back button as a key unless the manifest asks for it,
+  which ours does. Building against that platform also lets the manifest name a change of theme colours
+  (`assetsPaths`), so that no longer restarts the app; older Android versions honour it too (seen on Android 14).
 - To check it on an emulator: change the text size while the app is open (`adb shell settings put system font_scale
   1.3`); start the app on an emulator with wiped data right after it boots, when Android sets its theme colours; and,
   with `adb shell settings put global always_finish_activities 1` and a reboot, leave the app and open it again. It
