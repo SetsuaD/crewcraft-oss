@@ -10,7 +10,7 @@ use egui::{Button, Label, RichText, Ui, vec2};
 use crate::{Action, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, live_label};
 
 /// What is wrong with the sound, a sentence each.
-fn problems(sound: &CallSoundState) -> Vec<String> {
+pub fn problems(sound: &CallSoundState) -> Vec<String> {
     let mut problems = Vec::new();
     match sound.link {
         SoundLink::Connecting => problems.push("Connecting the sound...".to_owned()),

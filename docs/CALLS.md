@@ -309,7 +309,13 @@ is taken for noise. No automatic level for quiet microphones yet.
 
 The window has a call bar above every pane: mute (Ctrl+D), the way back to the call's room, who speaks, and what is wrong
 with the sound. A server without a media server, and an app that cannot use the devices, say so there.
-Not yet: a level meter, calls from the command line.
+Not yet: a level meter.
+
+**From the command line, built (T454).** `crewcraft lab call`, beside the development client `lab chat` and like it only
+for a server on the same computer, enrolls a device, signs in, and starts the call of a room or joins the one there is.
+It uses the microphone and speaker of `crewcraft sound`, takes `mute`, `unmute`, `who` and `leave`, and prints what the call
+bar would say. A terminal that closes leaves the call. The call is the window's own: `apps/crewcraft/src/call_command.rs`
+only drives the worker. An installed app's own sign-in cannot be used from the command line yet.
 
 **Phones, built (T455).** The same call runs on iPhone and Android. `apps/crewcraft/src/phone_sound.rs` tells the phone
 when the app is in a call, before the first device opens and after the last one closed, and has the person asked for

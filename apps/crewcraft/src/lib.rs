@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod bootstrap_transport;
+pub mod call_command;
 pub mod call_crypto;
 pub mod call_sound;
 pub mod chat_session;

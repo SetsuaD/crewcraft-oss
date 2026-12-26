@@ -1,6 +1,6 @@
 //! CrewCraft client executable: with no arguments it opens the desktop window (`app`, task T309); `start-with-system`
 //! reads or sets whether it starts when its person signs in to the computer (T355); `--version` and the loopback
-//! `lab chat` terminal client stay for development. On iOS the same window opens through `crewcraft::ios`
+//! `lab chat` and `lab call` (T454) terminal clients stay for development. On iOS the same window opens through `crewcraft::ios`
 //! (task T421). `service enroll` enrolls this host as a device of a service account (task T620d), `service check`
 //! asks the server whether it still admits it (task T620e), `service post` posts a message as it (task T620f),
 //! `service notify` posts one in a person's own room (task T621), and `service read` and `service reply` follow a room
@@ -15,13 +15,18 @@ use std::fs::File;
 use std::io::{self, BufRead, Cursor, IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use crewcraft::bootstrap_transport::BootstrapEndpoint;
+use crewcraft::call_sound::CallDesk;
 use crewcraft::enroll_client::{FirstTotpCode, TotpSetup};
 use crewcraft::lab_client::LabSession;
 use crewcraft::lab_device::{LabDevice, LabDeviceKey};
 use crewcraft::room_commands::{self, printable};
+use crewcraft::server_endpoint::ServerEndpoint;
+use crewcraft::signed_in::Credentials;
+use crewcraft::worker::{Installed, Worker, WorkerConfig};
 use crewcraft_client_core::room_view::{Importance, Shown};
 use crewcraft_desktop_ui::shown_time;
 use crewcraft_enroll::EnrollmentCode;
@@ -63,7 +68,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [word, choice] if word == "start-with-system" && (choice == "on" || choice == "off") => start_with_system(Some(choice == "on"))?,
         [word] if word == "sound" => sound(None)?,
         [word, kind, which] if word == "sound" => sound(Some((text_arg(kind)?, text_arg(which)?)))?,
-        [lab, chat, address, root_path, fingerprint, email, room] if lab == "lab" && chat == "chat" => {
+        [lab, what, address, root_path, fingerprint, email, room] if lab == "lab" && (what == "chat" || what == "call") => {
             if !io::stdin().is_terminal() || !io::stdout().is_terminal() || !io::stderr().is_terminal() {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, "use a private interactive terminal"));
             }
@@ -91,7 +96,12 @@ fn run(args: &[OsString]) -> io::Result<()> {
             drop(password);
             println!("Enrollment complete. Use a newer authenticator code for the first sign-in.");
             println!("Keep this client open to retain its lab device key across server restarts.");
-            chat_loop(&device, email, room)?;
+            if what == "chat" {
+                chat_loop(&device, email, room)?;
+            } else {
+                let server = ServerEndpoint::new(address, "localhost", pin, &root_der).map_err(lab_error)?;
+                call(server, &device, email, room)?;
+            }
         }
         [service, enroll, invitation, store, name] if service == "service" && enroll == "enroll" => {
             service_enroll(Path::new(invitation), Path::new(store), text_arg(name)?)?
@@ -144,6 +154,9 @@ fn run(args: &[OsString]) -> io::Result<()> {
             eprintln!("    Post the text on standard input in a room the service may read, as an answer to that message, once for");
             eprintln!("    the key. Prints what service post prints.");
             eprintln!("crewcraft lab chat <loopback-address> <root.der> <root-sha256> <email> <room>");
+            eprintln!("crewcraft lab call <loopback-address> <root.der> <root-sha256> <email> <room>");
+            eprintln!("    Start the call of a room or join the one there is, with this computer's microphone and speaker");
+            eprintln!("    (crewcraft sound). In the call: {}.", crewcraft::call_command::COMMANDS);
             return Err(invalid("unknown command"));
         }
     }
@@ -374,6 +387,22 @@ fn typed_code(deadline: Instant) -> Option<FirstTotpCode> {
     }
     eprintln!("That was not a 6-digit code.");
     None
+}
+
+/// `lab call` (task T454): a call with the devices chosen for this computer, for the lab device just enrolled.
+fn call(server: ServerEndpoint, device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> {
+    let choice = crewcraft::app::data_dir().as_deref().map_or_else(|| Ok(Default::default()), crewcraft::sound_file::load);
+    let choice = choice.map_err(io::Error::other)?;
+    let desk = CallDesk::new(crewcraft::call_sound::system_devices(), choice);
+    let installed = Installed { sound: Some(Arc::new(desk)), ..Installed::kept_nowhere() };
+    let worker = Worker::start_installed(server, device.identity(), WorkerConfig::default(), installed, || {})?;
+    let password = read_secret("Password: ", MAX_PASSWORD_BYTES)?;
+    let code = read_secret("Current authenticator code: ", 6)?;
+    let credentials = Credentials::new(email, &password, &code).ok_or_else(|| invalid("invalid credentials"))?;
+    let (typed, lines) = mpsc::channel();
+    // It ends with the program: a read of the terminal cannot be stopped.
+    std::thread::spawn(move || io::stdin().lines().map_while(Result::ok).all(|line| typed.send(line).is_ok()));
+    crewcraft::call_command::run(&worker, credentials, room, &lines, &mut |line| println!("{line}")).map_err(io::Error::other)
 }
 
 fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> {
