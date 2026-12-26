@@ -58,6 +58,10 @@ and a new layout.
   open for ever, because egui asks for it only while the field is visible.
   Android also reports the whole window as covered once a keyboard is up sideways, which is not so; the app then
   keeps what the keyboard covered while it slid in (`KeyboardReach`).
+- The back button (T411) closes the innermost thing open, as Esc does on the desktop; then a conversation or the account
+  gives way to the room list; and from there, or from the enrollment and sign-in screens, the app goes behind whatever
+  was used before it and keeps running. The keyboard takes the button first while it is up. Android sends the button
+  as a key (`Key::BrowserBack`), and `crewcraft-desktop-ui` decides what it does (`Window::take_leaving`).
 - The app ends with its activity (T409). When Android destroys an activity it waits in `onDestroy` until `android_main`
   returns, and winit 0.30 does not pass that event on, so the app used to hang there, and with it the activity Android
   started in its place. The manifest now names every settings change the running app can take as it is

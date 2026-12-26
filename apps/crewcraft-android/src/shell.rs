@@ -222,6 +222,11 @@ impl eframe::App for PhoneApp {
             Some(false) => self.app.hide_soft_input(false),
             None => {}
         }
+        if self.inner.inner_mut().take_leaving()
+            && let Some(vm) = crate::jvm::java_vm()
+        {
+            crate::jvm::leave(&vm, self.app.activity_as_ptr());
+        }
         if self.recheck.after_frame(ui.ctx().viewport_rect().size(), self.inner.last_insets().is_some()) {
             ui.ctx().request_repaint_after(ios::SETTLE_INTERVAL);
         }

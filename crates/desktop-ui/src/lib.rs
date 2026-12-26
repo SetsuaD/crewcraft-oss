@@ -543,6 +543,8 @@ pub struct Window {
     conversation_drawn: bool,
     /// The room the enrollment or sign-in form had in the last frame; when it changes, the field in use stays in view.
     form_view: egui::Vec2,
+    /// The phone's back button was pressed with nothing left to go back from (T411).
+    leaving: bool,
     /// The message being opened, `(room, cursor)`, until it and the message it replies to are shown. True once what is
     /// missing was asked for (T353).
     opening: Option<(String, u64, bool)>,
@@ -791,6 +793,12 @@ impl Window {
     /// The pane the phone layout shows.
     pub fn phone_pane(&self) -> PhonePane {
         self.phone_pane
+    }
+
+    /// Whether the phone's back button was pressed where there is nothing to go back from, since the last call: the
+    /// app then gives way to whatever was used before it (T411).
+    pub fn take_leaving(&mut self) -> bool {
+        std::mem::take(&mut self.leaving)
     }
 
     pub fn screen(&self) -> Screen {
@@ -1154,6 +1162,9 @@ impl Window {
             ui.memory_mut(|memory| memory.stop_text_input());
         }
         self.drawn = Some(screen);
+        if back_pressed(ui) && !self.go_back(ui) {
+            self.leaving = true;
+        }
         // The screen's arrival was announced; once focus lands on a control the person is working there, and the
         // status line is left for changes away from focus.
         if self.arrival && ui.memory(|memory| memory.focused().is_some()) {
@@ -1937,6 +1948,57 @@ impl Window {
         if !ui.input(|input| input.key_pressed(Key::Escape)) || egui::Popup::is_any_open(ui.ctx()) {
             return;
         }
+        self.close_innermost();
+    }
+
+    /// Android's back button (T411): close the innermost thing open, as Esc does; else, in the phone layout, go back to
+    /// the room list. False if there is nothing to go back from.
+    fn go_back(&mut self, ui: &Ui) -> bool {
+        if self.screen() != Screen::Chat {
+            return false;
+        }
+        if egui::Popup::is_any_open(ui.ctx()) {
+            egui::Popup::close_all(ui.ctx());
+            return true;
+        }
+        if self.calendar.open {
+            // The Calendar takes Esc itself, later in this frame.
+            let (key, modifiers) = (Key::Escape, egui::Modifiers::NONE);
+            ui.input_mut(|input| input.events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }));
+            return true;
+        }
+        let phone = ui.available_width() < PHONE_MAX_WIDTH;
+        let composing = !phone || self.phone_pane == PhonePane::Conversation;
+        if composing && self.attach_focused && self.attach_path.take().is_some() {
+            self.attach_focused = false;
+            self.attach_focus = Some(false);
+            return true;
+        }
+        if !phone || self.activity_filter.is_some() || self.saved_view {
+            return self.close_innermost();
+        }
+        let form = self.new_room.open || self.direct.open;
+        match self.phone_pane {
+            PhonePane::Account => self.phone_pane = PhonePane::Chats,
+            PhonePane::Conversation if self.rooms.selected().is_some() => {
+                // What only a wide window shows stays as it is.
+                let wide = (self.files_view.take(), self.results.take());
+                let closed = !form && self.close_innermost();
+                (self.files_view, self.results) = wide;
+                if !closed {
+                    self.phone_pane = PhonePane::Chats;
+                    self.focus_room = self.rooms.selected().map(str::to_owned);
+                }
+            }
+            _ if self.direct.open => self.cancel_direct(),
+            _ if self.new_room.open => self.cancel_new_room(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Close the innermost thing open in the chat and give focus back to what opened it. False if nothing was open.
+    fn close_innermost(&mut self) -> bool {
         let selected = self.rooms.selected().map(str::to_owned);
         if self.activity_filter.is_some() {
             self.close_activity();
@@ -1958,7 +2020,10 @@ impl Window {
             self.focus_to = Some(Return::Delete(cursor));
         } else if self.open_thread.as_ref().is_some_and(|(room, _)| Some(room) == selected.as_ref()) {
             self.close_thread();
+        } else {
+            return false;
         }
+        true
     }
 
     fn open_message(&mut self, room: &str, cursor: u64) {
@@ -3342,6 +3407,11 @@ fn keep_focus_in_view(ui: &Ui) {
         ui.scroll_to_rect(focused.rect, None);
         ui.ctx().request_discard("the focused field moved out of view");
     }
+}
+
+/// Whether the back button was pressed. Holding it down counts once.
+fn back_pressed(ui: &Ui) -> bool {
+    ui.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Key { key: Key::BrowserBack, pressed: true, repeat: false, .. })))
 }
 
 fn screen_heading(ui: &mut Ui, text: &str) {

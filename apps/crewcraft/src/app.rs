@@ -713,6 +713,11 @@ enum TraySlot {
 }
 
 impl DesktopApp {
+    /// Whether the phone's back button left the app, since the last call (T411).
+    pub fn take_leaving(&mut self) -> bool {
+        self.window.take_leaving()
+    }
+
     /// Fill the enrollment form with the invitation link the app was opened with (`opened_with_link`). False if the
     /// text is not an invitation link.
     pub fn open_link(&mut self, text: &str) -> bool {

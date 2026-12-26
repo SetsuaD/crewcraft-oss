@@ -1,0 +1,26 @@
+{
+  "id": "T411-android-back",
+  "title": "The Android back button goes back",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "crates/desktop-ui/src/lib.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/ios.rs",
+    "apps/crewcraft-android/src/jvm.rs",
+    "apps/crewcraft-android/src/shell.rs",
+    "docs/MOBILE.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t411_back_button.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t411_back_button",
+  "depends_on": [
+    "T402-phone-layout",
+    "T407-keyboard-panels",
+    "T410-android-16"
+  ],
+  "spec": "docs/MOBILE.md, \"How the Android app is built\". Android sends its back button as the key BrowserBack, which nothing used. It closes the innermost thing open (the same as Esc in the wide window: a drop-down list, the Calendar's own steps, Activity, Saved, a form, a Delete confirmation, a thread); in the phone layout a conversation or the account then gives way to the room list; where there is nothing left to go back from, the app is put behind the one used before it (Activity.moveTaskToBack) and keeps running. Holding the button counts once.",
+  "status": "done",
+  "context": [
+    "docs/MOBILE.md",
+    "crates/desktop-ui/src/lib.rs"
+  ]
+}

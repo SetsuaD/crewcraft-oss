@@ -3,8 +3,9 @@
 //! Application, not the activity) and hands out the activity through `AndroidApp::activity_as_ptr`; turning those
 //! raw pointers into `jni` handles is the crate's unsafe code besides `android_main` itself.
 //!
-//! Owns: those two conversions, reading the launch intent's data, reading what Android covers of the window (T408), and
-//! seeing that the activity is destroyed and ending the process then (T409). Called by: `keystore`, `shell`. Calls: the
+//! Owns: those two conversions, reading the launch intent's data, reading what Android covers of the window (T408),
+//! leaving the app with the back button (T411), and seeing that the activity is destroyed and ending the process then
+//! (T409). Called by: `keystore`, `shell`. Calls: the
 //! JVM through the `jni` crate.
 
 #[cfg(not(feature = "selftest"))]
@@ -64,6 +65,20 @@ pub fn covered(vm: &JavaVM, activity_ptr: *mut c_void) -> Option<crate::Covered>
     });
     // Asked before every frame, so a failure is not logged each time; the layout then uses the whole window.
     read.unwrap_or(None)
+}
+
+/// Put the app behind whatever was used before it, as Android does for the back button on an app's first screen
+/// (`Activity.moveTaskToBack`). It keeps running.
+#[cfg(not(feature = "selftest"))]
+pub fn leave(vm: &JavaVM, activity_ptr: *mut c_void) {
+    let left = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        let Some(activity) = activity(env, activity_ptr) else { return Ok(()) };
+        env.call_method(&activity, jni_str!("moveTaskToBack"), jni_sig!("(Z)Z"), &[true.into()])?;
+        Ok(())
+    });
+    if let Err(error) = left {
+        log::warn!("CrewCraft could not go to the background: {error}");
+    }
 }
 
 /// Whether Android is destroying, or has destroyed, the activity (`Activity.isDestroyed`, true from just before its
