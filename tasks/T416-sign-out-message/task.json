@@ -1,0 +1,20 @@
+{
+  "id": "T416-sign-out-message",
+  "title": "Signing out is not reported as a lost connection",
+  "crate": "crewcraft",
+  "files": [
+    "apps/crewcraft-server/tests/t416_sign_out.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/worker.rs"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t416_sign_out.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t416_sign_out",
+  "depends_on": [
+    "T611i-app"
+  ],
+  "spec": "When a person signed out, the app went to the sign-in screen and then said 'The connection was lost. Sign in again with a new code.' The worker reported the end of the session as Event::Disconnected, the event for a connection that was lost and cannot be resumed, and the window's words for that event followed. The worker now reports Event::SignedOut after Worker::sign_out, which the window shows as the sign-in screen with no message. Disconnected keeps its meaning and its words for a connection that really was lost.",
+  "status": "done",
+  "context": [
+    "docs/SPEC.md"
+  ]
+}
