@@ -270,7 +270,7 @@ is flat and written by xtask in Rust, with no Xcode project:
 | File | Contents |
 |---|---|
 | `crewcraft` | The program (stripped, with the build machine's folders remapped as in the release builds) |
-| `Info.plist` | Identifier `io.github.setsuad.crewcraft`, `CFBundleShortVersionString` the release's three numbers (the only form the App Store accepts), `CFBundleVersion` the same numbers as the MSI and macOS (`0.1.0-beta.1` is `0.1.201`), `MinimumOSVersion` 17.0, an empty `UILaunchScreen`, iPhone (`UIDeviceFamily` 1), portrait, `CFBundleSupportedPlatforms` `iPhoneSimulator` |
+| `Info.plist` | Identifier `io.github.setsuad.crewcraft`, `CFBundleShortVersionString` the release's three numbers (the only form the App Store accepts), `CFBundleVersion` the same numbers as the MSI and macOS (`0.1.0-beta.1` is `0.1.201`), `MinimumOSVersion` 17.0, an empty `UILaunchScreen`, one window scene and its delegate (`UIApplicationSceneManifest`, T419), iPhone (`UIDeviceFamily` 1), portrait, `CFBundleSupportedPlatforms` `iPhoneSimulator` |
 | `AppIcon60x60` at `@2x` and `@3x` | The home-screen icon at 120 and 180 px, rendered from `assets/icon/crewcraft.svg` and named in `CFBundleIcons` |
 | `PkgInfo`, `licenses/` | `APPL????`, and the license files with the font's license |
 
