@@ -167,11 +167,15 @@ impl Window {
         let button = ui.add_sized([ui.available_width(), height], Button::selectable(self.new_room.open, "New room"));
         focus_if(&mut self.new_room.focus_to, Return::Open, &button);
         if button.clicked() && !self.new_room.open {
-            self.put_forms_away();
-            self.new_room.open = true;
-            self.new_room.people.ask_again();
-            self.new_room.focus_to = Some(Return::Name);
+            self.open_new_room();
         }
+    }
+
+    pub(crate) fn open_new_room(&mut self) {
+        self.put_forms_away();
+        self.new_room.open = true;
+        self.new_room.people.ask_again();
+        self.new_room.focus_to = Some(Return::Name);
     }
 
     /// Put the form away and forget what was typed, with focus back on the button that opened it. A room already asked

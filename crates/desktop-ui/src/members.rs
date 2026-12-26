@@ -28,7 +28,7 @@ use crate::{Action, MAX_SEARCH_BYTES, Window, live_label};
 #[derive(Default)]
 pub(crate) struct MembersPane {
     /// The server says and changes who is in a room.
-    offered: bool,
+    pub(crate) offered: bool,
     /// The room the pane shows.
     room: Option<String>,
     /// Who is in it, as the server last said.
@@ -295,8 +295,12 @@ impl Window {
         let button = ui.add(Button::selectable(open, "Members"));
         take_focus(&mut self.members.focus_to, &Return::Open, &button);
         if button.clicked() {
-            if open { self.close_members() } else { self.open_members(room) }
+            self.toggle_members(room);
         }
+    }
+
+    pub(crate) fn toggle_members(&mut self, room: &str) {
+        if self.members.shows(room) { self.close_members() } else { self.open_members(room) }
     }
 
     fn open_members(&mut self, room: &str) {

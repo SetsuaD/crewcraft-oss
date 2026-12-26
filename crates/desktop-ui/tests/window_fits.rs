@@ -7,6 +7,9 @@ use crewcraft_client_core::timeline::Line;
 use crewcraft_desktop_ui::appearance::Appearance;
 use crewcraft_desktop_ui::quiet::QuietTimes;
 use crewcraft_desktop_ui::{Clock, FileChip, PHONE_MAX_WIDTH, SearchResult, TITLE_BAR_SERVER_WIDTH, Update, Window, fonts};
+use crewcraft_proto::activity::{ActivityFilter, ActivityItem, ActivityKind, ActivitySnapshot};
+use crewcraft_proto::meeting::{Audience, Meeting, MeetingState};
+use crewcraft_proto::members::{Changes, MemberRole, Members};
 use crewcraft_proto::request::{ListedFile, SavedMessage};
 use egui::accesskit::Role;
 use egui::{Key, Rect};
@@ -225,6 +228,89 @@ fn the_lists_of_files_saved_messages_and_results_fit() {
             h.run_steps(4);
             assert_fits(&h, &format!("{list}, {width} wide"));
         }
+    }
+}
+
+/// Every other area and form, with long names in it, and what opens over the window.
+#[test]
+fn every_area_form_and_dialog_fits() {
+    let room = || "general".to_owned();
+    let bo = || "bo@example.org".to_owned();
+    let (now, day) = (1_795_695_600_000, 86_400_000);
+    for width in [NARROWEST, 960.0] {
+        for open in ["Activity", "Calendar", "Schedule a meeting", "Members", "New room", "Direct message", "Quiet", "Go to"] {
+            let mut h = long_names(width);
+            h.state_mut().apply(Update::MembersOffered(true));
+            h.state_mut().apply(Update::CreateRoomsOffered(true));
+            h.state_mut().apply(Update::Directs { offered: true, labels: Default::default() });
+            h.run_steps(4);
+            if open == "Schedule a meeting" {
+                h.get_by_label("Calendar").click();
+                h.run_steps(4);
+            }
+            h.get_by_label(open).click();
+            h.run_steps(4);
+            let update = match open {
+                "Activity" => {
+                    let item = |id, kind| ActivityItem {
+                        id,
+                        room: room(),
+                        actor: ADDRESS.into(),
+                        at_ms: now,
+                        target: 5,
+                        parent: None,
+                        kind,
+                        snippet: WORDS.into(),
+                    };
+                    let items =
+                        vec![item(2, ActivityKind::Message { mentioned: true, replied: true }), item(1, ActivityKind::Reaction { reaction: 1 })];
+                    Some(Update::Activity {
+                        filter: ActivityFilter::All,
+                        snapshot: ActivitySnapshot { head: 2, seen: 0, unread: 2, more: true, items },
+                    })
+                }
+                "Calendar" => {
+                    let monday = now - 3 * day - now % day;
+                    let (audience, state) = (Audience::Staff, MeetingState::Scheduled);
+                    let start_ms = monday + day / 2;
+                    let meeting = Meeting {
+                        id: 1,
+                        room: room(),
+                        version: 1,
+                        owner: ADDRESS.into(),
+                        audience,
+                        start_ms,
+                        duration: 45,
+                        title: TITLE.into(),
+                        agenda: WORDS.into(),
+                        state,
+                    };
+                    Some(Update::Meetings { from_ms: monday, to_ms: monday + 5 * day, now_ms: now, meetings: vec![meeting], more: false })
+                }
+                "Members" => {
+                    let people = vec![(ADDRESS.to_owned(), MemberRole::Owner), (bo(), MemberRole::Admin)];
+                    Some(Update::Members { room: room(), members: Members { mine: MemberRole::Owner, changes: Changes::Any, more: false, people } })
+                }
+                _ => None,
+            };
+            if let Some(update) = update {
+                h.state_mut().apply(update);
+                h.run_steps(4);
+            }
+            let what = format!("{open}, {width} wide");
+            match open {
+                // The conversation, which scrolls, is beside or behind these.
+                "Members" | "Quiet" | "Go to" => assert_conversation_sides(&h, &what),
+                _ => assert_fits(&h, &what),
+            }
+        }
+    }
+}
+
+/// Where the conversation is drawn too, which scrolls: nothing leaves the window at its sides.
+fn assert_conversation_sides(h: &Harness<'_, Window>, what: &str) {
+    for (name, rect) in drawn(h) {
+        assert!(rect.left() >= 0.0 && rect.right() <= h.ctx.content_rect().right() + 0.5, "{what}: {name:?} is cut off: {rect:?}");
     }
 }
 

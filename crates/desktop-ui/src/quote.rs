@@ -132,5 +132,6 @@ impl Window {
     /// Focus the composer, if that is where focus goes.
     pub(crate) fn focus_composer(&mut self, composer: &egui::Response) {
         focus_if(&mut self.focus_to, Return::Composer, composer);
+        self.go_to.in_composer = composer.has_focus();
     }
 }

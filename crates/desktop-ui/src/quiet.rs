@@ -201,10 +201,33 @@ impl Window {
             button.request_focus();
         }
         if button.clicked() {
-            let QuietTimes { from, to, .. } = self.quiet.times;
-            (self.quiet.from, self.quiet.to) = (time_text(from), time_text(to));
-            (self.quiet.open, self.quiet.focus_first) = (true, true);
+            self.open_quiet();
         }
+    }
+
+    pub(crate) fn open_quiet(&mut self) {
+        let QuietTimes { from, to, .. } = self.quiet.times;
+        (self.quiet.from, self.quiet.to) = (time_text(from), time_text(to));
+        (self.quiet.open, self.quiet.focus_first) = (true, true);
+    }
+
+    pub(crate) fn quiet_offered(&self) -> bool {
+        self.quiet.offered && self.clock.is_some()
+    }
+
+    pub(crate) fn quiet_paused(&self) -> bool {
+        self.clock.is_some_and(|clock| self.quiet.times.paused_until > (clock.now_ms)())
+    }
+
+    /// Pause for an hour, or end the pause, and say so.
+    pub(crate) fn pause_notifications(&mut self, pause: bool) {
+        let Some(clock) = self.clock else { return };
+        let paused_until = if pause { (clock.now_ms)().saturating_add(HOUR_MS) } else { 0 };
+        self.quiet.set(QuietTimes { paused_until, ..self.quiet.times });
+        self.announce(match self.quiet_until() {
+            Some((end, _)) => format!("Quiet until {}.", shown_time(self.clock, end)),
+            None => "Notifications are on.".to_owned(),
+        });
     }
 
     /// The dialog, over whatever the window shows. Esc closes it.

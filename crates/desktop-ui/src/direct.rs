@@ -49,6 +49,10 @@ impl DirectForm {
         Self { offered, people: people.cleared(), cancelled, ..Self::default() }
     }
 
+    pub(crate) fn offered(&self) -> bool {
+        self.offered
+    }
+
     fn answers_cancelled(&mut self) -> bool {
         let answers = self.cancelled > 0;
         self.cancelled = self.cancelled.saturating_sub(1);
@@ -93,12 +97,20 @@ impl Window {
         let button = ui.add_sized([ui.available_width(), height], Button::selectable(self.direct.open, "Direct message"));
         focus_if(&mut self.direct.focus_to, Return::Open, &button);
         if button.clicked() && !self.direct.open {
-            self.put_forms_away();
-            self.direct.open = true;
-            self.direct.error = None;
-            self.direct.people.ask_again();
-            self.direct.focus_to = Some(Return::Find);
+            self.open_direct(None);
         }
+    }
+
+    /// Open the form, looking for `find` when that is given.
+    pub(crate) fn open_direct(&mut self, find: Option<String>) {
+        self.put_forms_away();
+        self.direct.open = true;
+        self.direct.error = None;
+        if let Some(find) = find {
+            self.direct.people.text = find;
+        }
+        self.direct.people.ask_again();
+        self.direct.focus_to = Some(Return::Find);
     }
 
     /// Put the form away and forget what was typed, with focus back on the button that opened it. A direct message

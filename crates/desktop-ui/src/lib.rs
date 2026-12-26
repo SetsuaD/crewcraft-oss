@@ -19,6 +19,7 @@ mod clock;
 mod direct;
 mod forward;
 mod given_back;
+mod go_to;
 mod guest_lobby;
 mod importance;
 mod members;
@@ -837,6 +838,8 @@ pub struct Window {
     archived: std::collections::HashSet<String>,
     /// When this computer shows no notifications (T444).
     quiet: quiet::QuietForm,
+    /// The box that goes to a room, a person or a command, and the list of the keys (T445).
+    go_to: go_to::GoTo,
     /// The time zone and the current time, for the times shown (T439); without one they are shown in UTC.
     clock: Option<Clock>,
     /// When each loaded message was sent, per room and cursor (T439); in an archive, first sent (T350d2).
@@ -1603,9 +1606,11 @@ impl Window {
             // The chat draws in a scope of its own id, so its controls keep their ids whether or not the status line
             // shows: otherwise a line appearing or going would move keyboard focus off the control that has it.
             let chat = ui.scope_id().with("crewcraft-chat");
+            self.command_keys(ui);
             self.conversation_drawn = false;
             ui.scope_builder(egui::UiBuilder::new().scope_id(chat), |ui| self.chat_ui(ui));
             self.quiet_ui(ui);
+            self.go_to_ui(ui);
             // A load that ended behind another pane moves no focus later.
             if !self.conversation_drawn {
                 self.after_load = None;
@@ -1896,11 +1901,7 @@ impl Window {
                 let files = app_bar_button(ui, 40.0, self.files_view.is_some(), "Files");
                 focus_if(&mut self.focus_to, Return::Files, &files);
                 if files.clicked() && self.files_view.is_none() {
-                    self.close_activity();
-                    self.files_view = Some(None);
-                    self.saved_view = false;
-                    self.close_calendar();
-                    self.actions.push(Action::Room(Command::ListFiles));
+                    self.open_files();
                 }
                 let saved = app_bar_button(ui, 40.0, self.saved_view, "Saved");
                 focus_if(&mut self.focus_to, Return::Saved, &saved);
@@ -1908,6 +1909,7 @@ impl Window {
                     self.open_saved();
                 }
                 self.quiet_button(ui, false);
+                self.go_to_button(ui);
             })
         });
         if self.activity_filter.is_some() {
@@ -2503,7 +2505,7 @@ impl Window {
     /// else the composer's quote (T342b), else the thread pane. The Calendar and the attach path entry handle their
     /// own Esc, and an open drop-down list takes its own.
     fn chat_escape(&mut self, ui: &Ui) {
-        if self.quiet.open || self.calendar.open || (self.attach_path.is_some() && self.attach_focused) {
+        if self.quiet.open || self.go_to_open() || self.calendar.open || (self.attach_path.is_some() && self.attach_focused) {
             return;
         }
         if !ui.input(|input| input.key_pressed(Key::Escape)) || egui::Popup::is_any_open(ui.ctx()) {
@@ -2523,6 +2525,10 @@ impl Window {
         }
         if egui::Popup::is_any_open(ui.ctx()) {
             egui::Popup::close_all(ui.ctx());
+            return true;
+        }
+        if self.go_to_open() {
+            self.close_go_to();
             return true;
         }
         if self.close_mentions(ui.ctx()) {
@@ -2804,6 +2810,14 @@ impl Window {
                 ui.label("Earlier current messages are not loaded in this window.");
             }
         }
+    }
+
+    fn open_files(&mut self) {
+        self.close_activity();
+        self.files_view = Some(None);
+        self.saved_view = false;
+        self.close_calendar();
+        self.actions.push(Action::Room(Command::ListFiles));
     }
 
     fn open_saved(&mut self) {
