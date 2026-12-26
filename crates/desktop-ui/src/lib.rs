@@ -678,7 +678,7 @@ pub struct SearchResult {
     pub snippet: String,
 }
 
-/// Below this width (in points) the title bar leaves out the server's name, so its search boxes and Sign out fit.
+/// Below this width (in points) the title bar leaves out the server's name and gives its search boxes a second row.
 pub const TITLE_BAR_SERVER_WIDTH: f32 = 1050.0;
 
 /// The longest message search the window sends, in bytes (`proto::request::MAX_QUERY`).
@@ -1805,6 +1805,27 @@ impl Window {
         }
     }
 
+    /// The room filter and the message search (T320c): Enter or the button sends the search, and the main pane then shows
+    /// what it found.
+    fn search_boxes(&mut self, ui: &mut Ui, width: f32) {
+        let label = ui.label("Search rooms");
+        ui.add(TextEdit::singleline(&mut self.room_filter).hint_text("Type to filter").desired_width(width)).labelled_by(label.id);
+        ui.add_space(16.0);
+        let label = ui.label("Search messages");
+        let search = ui.add(TextEdit::singleline(&mut self.message_query).hint_text("Find a message").desired_width(width)).labelled_by(label.id);
+        focus_if(&mut self.focus_to, Return::SearchBox, &search);
+        let enter = search.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+        let button = ui.button("Search");
+        focus_if(&mut self.focus_to, Return::SearchButton, &button);
+        if button.clicked() || enter {
+            let query = self.message_query.trim();
+            if !query.is_empty() && query.len() <= MAX_SEARCH_BYTES {
+                self.actions.push(Action::Room(Command::Search { query: query.to_owned() }));
+                self.search_opener = Some(if enter { Return::SearchBox } else { Return::SearchButton });
+            }
+        }
+    }
+
     fn chat_ui(&mut self, ui: &mut Ui) {
         if ui.available_width() < PHONE_MAX_WIDTH {
             self.phone_chat_ui(ui);
@@ -1812,89 +1833,82 @@ impl Window {
         }
         self.chat_escape(ui);
         egui::Panel::top("crewcraft-title-bar").show(ui, |ui| {
-            // In a narrow window the server's name gives way, so the search boxes and Sign out always fit (T320c).
-            let show_server = ui.available_width() >= TITLE_BAR_SERVER_WIDTH;
+            // Too narrow for one row, the search boxes have a row of their own.
+            let one_row = ui.available_width() >= TITLE_BAR_SERVER_WIDTH;
             ui.horizontal(|ui| {
                 ui.strong(self.title().to_owned());
-                ui.add_space(16.0);
-                let label = ui.label("Search rooms");
-                ui.add(TextEdit::singleline(&mut self.room_filter).hint_text("Type to filter").desired_width(160.0)).labelled_by(label.id);
-                ui.add_space(16.0);
-                // Message search (T320c): Enter or the button sends it; the main pane then shows what it found.
-                let label = ui.label("Search messages");
-                let search =
-                    ui.add(TextEdit::singleline(&mut self.message_query).hint_text("Find a message").desired_width(180.0)).labelled_by(label.id);
-                focus_if(&mut self.focus_to, Return::SearchBox, &search);
-                let enter = search.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
-                let button = ui.button("Search");
-                focus_if(&mut self.focus_to, Return::SearchButton, &button);
-                if button.clicked() || enter {
-                    let query = self.message_query.trim();
-                    if !query.is_empty() && query.len() <= MAX_SEARCH_BYTES {
-                        self.actions.push(Action::Room(Command::Search { query: query.to_owned() }));
-                        self.search_opener = Some(if enter { Return::SearchBox } else { Return::SearchButton });
-                    }
+                if one_row {
+                    ui.add_space(16.0);
+                    self.search_boxes(ui, 180.0);
                 }
                 let total = self.rooms.total_unread();
                 if total > 0 {
                     ui.label(format!("{total} unread"));
                 }
+                // The address and the server's name are cut short where they would cover something else.
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("Sign out").clicked() {
                         self.actions.push(Action::SignOut);
                     }
-                    ui.label(&self.email);
-                    if show_server && !self.server.is_empty() {
-                        ui.weak(&self.server);
+                    ui.add(egui::Label::new(&self.email).truncate());
+                    if one_row && !self.server.is_empty() {
+                        ui.add(egui::Label::new(RichText::new(&self.server).weak()).truncate());
                     }
                 });
             });
+            if !one_row {
+                // Half of what the labels and the button leave.
+                let width = ((ui.available_width() - 320.0) / 2.0).clamp(80.0, 180.0);
+                ui.horizontal_wrapped(|ui| self.search_boxes(ui, width));
+            }
         });
         // The app bar: Chat, Calendar, Files and Saved; Teams, Calls and Apps join it as they ship, so the bar never offers
         // a button that does nothing.
-        egui::Panel::left("crewcraft-app-bar").resizable(false).exact_size(72.0).show(ui, |ui| {
-            ui.add_space(8.0);
-            // Activity, Files and Saved take focus back when their pane closes from inside it (T407).
-            let activity = self.activity_label();
-            let activity = ui.add_sized([ui.available_width(), TOUCH_TARGET], egui::Button::selectable(self.activity_filter.is_some(), activity));
-            focus_if(&mut self.focus_to, Return::Activity, &activity);
-            if activity.clicked() && self.activity_filter.is_none() {
-                self.open_activity(ActivityFilter::All);
-            }
-            let total = self.rooms.total_unread();
-            let chat = if total > 0 { format!("Chat ({total})") } else { "Chat".to_owned() };
-            let in_chat = self.files_view.is_none() && !self.saved_view && self.activity_filter.is_none() && !self.calendar.open;
-            if ui.add_sized([ui.available_width(), 40.0], egui::Button::selectable(in_chat, chat)).clicked() {
-                self.close_activity();
-                self.files_view = None;
-                self.saved_view = false;
-                self.close_calendar();
-                self.put_forms_away();
-            }
-            // The Calendar area (T370b): the work week's meetings in my rooms. Closing it from inside brings focus back here.
-            let calendar = ui.add_sized([ui.available_width(), 40.0], egui::Button::selectable(self.calendar.open, "Calendar"));
-            if std::mem::take(&mut self.calendar.focus_button) {
-                calendar.request_focus();
-            }
-            if calendar.clicked() && !self.calendar.open {
-                self.open_calendar();
-            }
-            // The Files area (T331b): every file in my rooms.
-            let files = ui.add_sized([ui.available_width(), 40.0], egui::Button::selectable(self.files_view.is_some(), "Files"));
-            focus_if(&mut self.focus_to, Return::Files, &files);
-            if files.clicked() && self.files_view.is_none() {
-                self.close_activity();
-                self.files_view = Some(None);
-                self.saved_view = false;
-                self.close_calendar();
-                self.actions.push(Action::Room(Command::ListFiles));
-            }
-            let saved = ui.add_sized([ui.available_width(), 40.0], egui::Button::selectable(self.saved_view, "Saved"));
-            focus_if(&mut self.focus_to, Return::Saved, &saved);
-            if saved.clicked() && !self.saved_view {
-                self.open_saved();
-            }
-            self.quiet_button(ui, [ui.available_width(), 40.0], false);
+        egui::Panel::left("crewcraft-app-bar").resizable(false).exact_size(100.0).show(ui, |ui| {
+            ScrollArea::vertical().show(ui, |ui| {
+                ui.add_space(8.0);
+                // Activity, Files and Saved take focus back when their pane closes from inside it (T407).
+                let activity = self.activity_label();
+                let activity = app_bar_button(ui, TOUCH_TARGET, self.activity_filter.is_some(), &activity);
+                focus_if(&mut self.focus_to, Return::Activity, &activity);
+                if activity.clicked() && self.activity_filter.is_none() {
+                    self.open_activity(ActivityFilter::All);
+                }
+                let total = self.rooms.total_unread();
+                let chat = if total > 0 { format!("Chat ({total})") } else { "Chat".to_owned() };
+                let in_chat = self.files_view.is_none() && !self.saved_view && self.activity_filter.is_none() && !self.calendar.open;
+                if app_bar_button(ui, 40.0, in_chat, &chat).clicked() {
+                    self.close_activity();
+                    self.files_view = None;
+                    self.saved_view = false;
+                    self.close_calendar();
+                    self.put_forms_away();
+                }
+                // The Calendar area (T370b): the work week's meetings in my rooms. Closing it from inside brings focus back here.
+                let calendar = app_bar_button(ui, 40.0, self.calendar.open, "Calendar");
+                if std::mem::take(&mut self.calendar.focus_button) {
+                    calendar.request_focus();
+                }
+                if calendar.clicked() && !self.calendar.open {
+                    self.open_calendar();
+                }
+                // The Files area (T331b): every file in my rooms.
+                let files = app_bar_button(ui, 40.0, self.files_view.is_some(), "Files");
+                focus_if(&mut self.focus_to, Return::Files, &files);
+                if files.clicked() && self.files_view.is_none() {
+                    self.close_activity();
+                    self.files_view = Some(None);
+                    self.saved_view = false;
+                    self.close_calendar();
+                    self.actions.push(Action::Room(Command::ListFiles));
+                }
+                let saved = app_bar_button(ui, 40.0, self.saved_view, "Saved");
+                focus_if(&mut self.focus_to, Return::Saved, &saved);
+                if saved.clicked() && !self.saved_view {
+                    self.open_saved();
+                }
+                self.quiet_button(ui, false);
+            })
         });
         if self.activity_filter.is_some() {
             self.activity_ui(ui);
@@ -2350,7 +2364,7 @@ impl Window {
                         ui.label(format!("Server: {}", self.server));
                     }
                     ui.add_space(12.0);
-                    self.quiet_button(ui, [ui.available_width(), TOUCH_TARGET], true);
+                    self.quiet_button(ui, true);
                     if ui.add_sized([ui.available_width(), TOUCH_TARGET], egui::Button::new("Sign out")).clicked() {
                         self.actions.push(Action::SignOut);
                     }
@@ -3577,13 +3591,13 @@ impl Window {
                 }
                 self.marks.button_ui(ui, room, &mut self.focus_to);
                 if hint {
-                    ui.weak("Drop a file onto the window to attach it.");
+                    ui.add(egui::Label::new(RichText::new("Drop a file onto the window to attach it.").weak()).truncate());
                 }
             });
             return;
         };
         let mut close = false;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let label = ui.label("Path of the file to attach");
             let id = ui.make_persistent_id("crewcraft-attach-path");
             let entry = ui.add(TextEdit::singleline(&mut typed).id(id).desired_width(320.0)).labelled_by(label.id);
@@ -4139,6 +4153,15 @@ fn keep_focus_in_view(ui: &Ui) {
         ui.scroll_to_rect(focused.rect, None);
         ui.ctx().request_discard("the focused field moved out of view");
     }
+}
+
+/// A button of the app bar, as wide as the bar. In a short window the bar scrolls to the one that gets the focus.
+pub(crate) fn app_bar_button(ui: &mut Ui, height: f32, selected: bool, text: &str) -> egui::Response {
+    let button = ui.add_sized([ui.available_width(), height], egui::Button::selectable(selected, text));
+    if button.gained_focus() {
+        button.scroll_to_me(None);
+    }
+    button
 }
 
 /// Whether the back button was pressed. Holding it down counts once.

@@ -13,7 +13,7 @@ use crewcraft_client_core::notify::Quiet;
 use crewcraft_strict_toml as toml;
 use egui::{Button, Key, RichText, TextEdit, Ui};
 
-use crate::{Clock, Window, live_label, shown_time};
+use crate::{Clock, TOUCH_TARGET, Window, app_bar_button, live_label, shown_time};
 
 /// The largest file accepted.
 pub const MAX_QUIET_BYTES: usize = 4 * 1024;
@@ -180,8 +180,9 @@ impl Window {
         Some((end, end.saturating_sub((clock.now_ms)())))
     }
 
-    /// The button that opens the dialog, `size` large. A `wide` one also says until when it is quiet now.
-    pub(crate) fn quiet_button(&mut self, ui: &mut Ui, size: [f32; 2], wide: bool) {
+    /// The button that opens the dialog, in the app bar or, `wide`, in the Account pane, where it also says until when it
+    /// is quiet now.
+    pub(crate) fn quiet_button(&mut self, ui: &mut Ui, wide: bool) {
         if !self.quiet.offered {
             return;
         }
@@ -191,7 +192,11 @@ impl Window {
             Some(_) => "Quiet: on".to_owned(),
             None => "Quiet".to_owned(),
         };
-        let button = ui.add_sized(size, if wide { Button::new(label) } else { Button::selectable(self.quiet.open, label) });
+        let button = if wide {
+            ui.add_sized([ui.available_width(), TOUCH_TARGET], Button::new(label))
+        } else {
+            app_bar_button(ui, 40.0, self.quiet.open, &label)
+        };
         if std::mem::take(&mut self.quiet.focus_button) {
             button.request_focus();
         }
