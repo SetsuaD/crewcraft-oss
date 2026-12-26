@@ -1,5 +1,6 @@
 //! Transport adapters for the CrewCraft server binary.
 
+pub mod app_releases;
 pub mod audit_file;
 // The control socket is a Unix socket (T238); on Windows, invite, room and add-member run with the server stopped.
 #[cfg(unix)]

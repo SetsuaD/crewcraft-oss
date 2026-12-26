@@ -19,6 +19,7 @@ use crewcraft_tls::Identity;
 use rustls::RootCertStore;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 
+use crate::app_releases::AppReleases;
 use crate::audit_file::Audit;
 #[cfg(unix)]
 use crate::control::ControlSocket;
@@ -51,6 +52,8 @@ pub struct LabRuntime {
     guest_lab: Option<GuestLab>,
     /// Service accounts' refused requests, counted by the device sessions and shown by `health` (task T620j).
     refusals: Arc<ServiceRefusals>,
+    /// The versions of the app this server's people should have, from `apps.toml` (task T413a).
+    apps: Option<Arc<AppReleases>>,
     /// The audit log, written by the control socket's commands and by enrollment, and checked by `health` (task T620k).
     audit: Arc<Audit>,
 }
@@ -60,6 +63,12 @@ impl LabRuntime {
     /// invitations through it instead of a password and an authenticator (task T611i).
     pub fn with_external(mut self, external: Arc<ExternalSignIn>) -> Self {
         self.external = Some(external);
+        self
+    }
+
+    /// Tell the apps that sign in about a newer version in `apps` (task T413a).
+    pub fn with_apps(mut self, apps: AppReleases) -> Self {
+        self.apps = Some(Arc::new(apps));
         self
     }
 
@@ -112,7 +121,19 @@ impl LabRuntime {
         let admission: Arc<dyn Admission> = Arc::new(InstalledAdmission { accounts: accounts.clone(), now_ms: now_ms.clone() });
         let server = bind(options, identity, roots, admission, rooms)?;
         let audit = Arc::new(Audit::open(ownership.path()));
-        Ok(Self { server, accounts, issuer, now_ms, ownership, external: None, media: None, guest_lab: None, refusals: Arc::default(), audit })
+        Ok(Self {
+            server,
+            accounts,
+            issuer,
+            now_ms,
+            ownership,
+            external: None,
+            media: None,
+            guest_lab: None,
+            refusals: Arc::default(),
+            apps: None,
+            audit,
+        })
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -168,7 +189,7 @@ impl LabRuntime {
         B: Fn([u8; 32], &mut BootstrapStream) + Send + Sync + 'static,
         S: FnOnce(&dyn Fn() -> bool, &Mutex<AccountStore>, &Mutex<DurableServer>, &dyn Fn() -> u64) + Send,
     {
-        let Self { server, accounts, issuer, now_ms, ownership, external, media, guest_lab, refusals, audit: _ } = self;
+        let Self { server, accounts, issuer, now_ms, ownership, external, media, guest_lab, refusals, apps, audit: _ } = self;
         // Device sessions renew certificates with the same key enrollment issues them with (task T242).
         let renewals = issuer.device_issuer();
         let bootstrap = make_bootstrap(accounts.clone(), issuer)?;
@@ -220,7 +241,8 @@ impl LabRuntime {
                 move |der, now| {
                     let auth = StoredDeviceAuth::bind(device_accounts.clone(), throttle.clone(), der, now)?
                         .with_renewals(renewals.clone())
-                        .with_service_refusals(refusals.clone());
+                        .with_service_refusals(refusals.clone())
+                        .with_apps(apps.clone());
                     Ok(match &external {
                         Some(external) => auth.with_external(external.clone()),
                         None => auth,

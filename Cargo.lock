@@ -1339,6 +1339,7 @@ dependencies = [
  "crewcraft-tls",
  "crewcraft-totp",
  "crewcraft-ui-model",
+ "crewcraft-update",
  "ctrlc",
  "httparse",
  "rand_core 0.6.4",

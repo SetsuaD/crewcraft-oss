@@ -31,6 +31,8 @@ crewcraft-server-core.workspace = true
 crewcraft-strict-toml.workspace = true
 crewcraft-tls.workspace = true
 crewcraft-totp.workspace = true
+# apps.toml (T413a): versions of the app and their order.
+crewcraft-update.workspace = true
 # The lab guest listener parses bounded HTTP request headers.
 httparse = "=1.10.1"
 rand_core.workspace = true

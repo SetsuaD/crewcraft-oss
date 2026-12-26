@@ -37,6 +37,7 @@ use crewcraft_totp::Totp;
 use rand_core::{OsRng, RngCore};
 use x509_parser::parse_x509_certificate;
 
+use crate::app_releases::AppReleases;
 use crate::device_session::{AuthError, CommittedSignIn, DeviceAuth, Renewal};
 use crate::external_signin::{ExternalSignIn, Redirect, Start};
 use crate::service_refusals::ServiceRefusals;
@@ -61,6 +62,8 @@ pub struct StoredDeviceAuth {
     renewals: Option<DeviceIssuer>,
     /// Where a service's refused requests are counted (task T620j); `None` counts nothing.
     refusals: Option<Arc<ServiceRefusals>>,
+    /// The versions of the app this server's people should have (task T413a); `None` tells an app nothing.
+    apps: Option<Arc<AppReleases>>,
 }
 
 impl StoredDeviceAuth {
@@ -79,6 +82,12 @@ impl StoredDeviceAuth {
     /// Also renew this device's certificate when it asks (task T242).
     pub fn with_renewals(mut self, issuer: DeviceIssuer) -> Self {
         self.renewals = Some(issuer);
+        self
+    }
+
+    /// Tell this device's app about a newer version in `apps` (task T413a).
+    pub fn with_apps(mut self, apps: Option<Arc<AppReleases>>) -> Self {
+        self.apps = apps;
         self
     }
 
@@ -109,6 +118,7 @@ impl StoredDeviceAuth {
             revoked: AtomicBool::new(false),
             renewals: None,
             refusals: None,
+            apps: None,
         })
     }
 }
@@ -263,6 +273,10 @@ impl DeviceAuth for StoredDeviceAuth {
     fn with_live_people<T>(&self, session: &Self::Session, now_ms: u64, action: impl FnOnce(&dyn People) -> T) -> Result<Option<T>, AuthError> {
         let authorizer = self.asks_authorizer();
         self.with_live_store(session, now_ms, |store| action(&Accounts { store: &*store, authorizer }))
+    }
+
+    fn app_offer(&self, platform: &str, version: &str) -> Option<crewcraft_proto::app_update::Offer> {
+        self.apps.as_ref()?.offer(platform, version)
     }
 
     fn renew(&self, session: &Self::Session, csr: &[u8], now_ms: u64) -> Result<Option<Renewal>, AuthError> {
