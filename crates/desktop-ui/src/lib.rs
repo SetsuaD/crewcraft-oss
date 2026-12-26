@@ -3432,7 +3432,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
     for chip in chips {
         let layout = if mine { Layout::right_to_left(Align::Min) } else { Layout::left_to_right(Align::Min) };
         if let Some(texture) = look.previews.get(&chip.file) {
-            let size = texture.size_vec2();
+            let size = texture.resolution_vec2();
             let scale = (PREVIEW_WIDTH / size.x).min(1.0);
             ui.with_layout(layout, |ui| ui.add(egui::Image::new((texture.id(), size * scale)).alt_text(chip.name.clone())));
         }
