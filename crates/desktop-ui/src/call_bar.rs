@@ -60,26 +60,30 @@ impl Window {
     pub(crate) fn call_bar(&mut self, ui: &mut Ui) {
         let Some((room, _)) = self.in_call.clone() else { return };
         let height = if ui.available_width() < PHONE_MAX_WIDTH { TOUCH_TARGET } else { 0.0 };
+        // A scope of its own id: what shows above the bar comes and goes, and must not take the focus off its buttons.
+        let scope = egui::UiBuilder::new().scope_id(egui::Id::unique("crewcraft-call-bar-buttons"));
         egui::Panel::top("crewcraft-call-bar").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if let Some(muted) = self.call_muted() {
-                    let text = if muted { "Unmute microphone" } else { "Mute microphone" };
-                    if ui.add(Button::new(text).min_size(vec2(0.0, height))).clicked() {
-                        self.toggle_mute();
+            ui.scope_builder(scope, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some(muted) = self.call_muted() {
+                        let text = if muted { "Unmute microphone" } else { "Mute microphone" };
+                        if ui.add(Button::new(text).min_size(vec2(0.0, height))).clicked() {
+                            self.toggle_mute();
+                        }
                     }
-                }
-                if self.room_shown() != Some(room.as_str()) && ui.add(Button::new("Go to the call").min_size(vec2(0.0, height))).clicked() {
-                    self.go_to_room(&room);
-                }
-                let mut text = format!("In a call in {}.", self.rooms.label(&room));
-                if self.call_muted() == Some(true) {
-                    text.push_str(" You are muted.");
-                }
-                let speaking = self.call_sound.as_ref().map(|sound| sound.speaking.join(", ")).unwrap_or_default();
-                if !speaking.is_empty() {
-                    text = format!("{text} Speaking: {speaking}");
-                }
-                ui.add(Label::new(text).truncate());
+                    if self.room_shown() != Some(room.as_str()) && ui.add(Button::new("Go to the call").min_size(vec2(0.0, height))).clicked() {
+                        self.go_to_room(&room);
+                    }
+                    let mut text = format!("In a call in {}.", self.rooms.label(&room));
+                    if self.call_muted() == Some(true) {
+                        text.push_str(" You are muted.");
+                    }
+                    let speaking = self.call_sound.as_ref().map(|sound| sound.speaking.join(", ")).unwrap_or_default();
+                    if !speaking.is_empty() {
+                        text = format!("{text} Speaking: {speaking}");
+                    }
+                    ui.add(Label::new(text).truncate());
+                })
             });
             let problems = self.call_sound.as_ref().map(|sound| problems(sound).join(" ")).unwrap_or_default();
             if !problems.is_empty() {

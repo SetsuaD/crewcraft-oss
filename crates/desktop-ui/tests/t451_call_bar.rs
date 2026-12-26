@@ -111,3 +111,26 @@ fn it_fits_in_every_window() {
         }
     }
 }
+
+#[test]
+fn the_focus_stays_on_its_button() {
+    let mut h = in_call(1100.0);
+    sounds(&mut h, |_| {});
+    h.get_by_label("Mute microphone").focus();
+    h.run_steps(2);
+    let on = |h: &Harness<'_, Window>, label: &str| h.get_by_label(label).accesskit_node().is_focused();
+    assert!(on(&h, "Mute microphone"));
+    // A line above the bar, a problem in it, another room behind it.
+    h.state_mut().apply(Update::Failed("The message was not sent.".into()));
+    h.run_steps(4);
+    assert!(on(&h, "Mute microphone"));
+    sounds(&mut h, |sound| (sound.muted, sound.microphone) = (true, Some(DeviceTrouble::Missing)));
+    assert!(on(&h, "Unmute microphone"));
+    h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::Num3);
+    h.run_steps(4);
+    h.get_by_label("Unmute microphone").focus();
+    h.run_steps(2);
+    h.state_mut().apply(Update::Failed("The message was not sent again.".into()));
+    h.run_steps(4);
+    assert!(on(&h, "Unmute microphone"));
+}
