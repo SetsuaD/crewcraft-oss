@@ -407,6 +407,14 @@ pub enum Event {
         text: String,
         problem: Problem,
     },
+    /// As `PostFailed`, for a reply in the thread of `parent` (task T436). A reply to a room the person is no longer in
+    /// comes as `PostFailed`: its thread is gone with the room.
+    ReplyFailed {
+        room: String,
+        parent: u64,
+        text: String,
+        problem: Problem,
+    },
     /// Something the window can show. See `Problem`.
     Failed(Problem),
     /// The signed-in session ended (lost, or signed out).
@@ -2518,10 +2526,10 @@ impl Run {
     /// A reply in a thread (task T340b): as `post`.
     fn reply(&mut self, room: String, parent: u64, text: String) {
         if let Err(problem) = self.follow(&room) {
-            return self.emit(Event::PostFailed { room, text, problem });
+            return self.emit(Event::ReplyFailed { room, parent, text, problem });
         }
         let Some(session) = self.session.as_mut() else {
-            return self.emit(Event::PostFailed { room, text, problem: Problem::NotSignedIn });
+            return self.emit(Event::ReplyFailed { room, parent, text, problem: Problem::NotSignedIn });
         };
         match session.reply(&room, parent, &text) {
             Ok(cursor) => {
@@ -2535,7 +2543,7 @@ impl Run {
             }
             Err(error) => {
                 let problem = problem(error);
-                self.emit(Event::PostFailed { room, text, problem });
+                self.emit(Event::ReplyFailed { room, parent, text, problem });
                 if problem.ends_session() {
                     self.fail_connection(problem, true);
                 }

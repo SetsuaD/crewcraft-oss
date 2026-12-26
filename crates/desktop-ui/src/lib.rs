@@ -16,6 +16,7 @@ mod app_update;
 pub mod appearance;
 mod calendar;
 mod direct;
+mod given_back;
 mod guest_lobby;
 mod members;
 mod new_room;
@@ -310,6 +311,14 @@ pub enum Update {
     /// The `(room, text)` the person had not sent when the app last ran (task T435). Comes after `SignedIn`; ignored once
     /// something was written since. `Debug` shows how many there are.
     Drafts(Vec<(String, String)>),
+    /// `text` was not sent to `room`, or to the thread of `parent` there: put it back where it was written (task T436).
+    /// With `may_have_arrived` the connection was lost before the server answered. Comes with a `Failed` that says why.
+    GivenBack {
+        room: String,
+        parent: Option<u64>,
+        text: String,
+        may_have_arrived: bool,
+    },
     /// A message to `room`, which the person is no longer in, was not sent (task T319a): keep `text` as its draft.
     Unsent {
         room: String,
@@ -500,6 +509,13 @@ impl fmt::Debug for Update {
             Self::RoomsShown { rooms } => f.debug_struct("RoomsShown").field("rooms", rooms).finish(),
             Self::RoomGone { room } => f.debug_struct("RoomGone").field("room", room).finish(),
             Self::Drafts(drafts) => f.debug_tuple("Drafts").field(&drafts.len()).finish(),
+            Self::GivenBack { room, parent, text, may_have_arrived } => f
+                .debug_struct("GivenBack")
+                .field("room", room)
+                .field("parent", parent)
+                .field("text", &text.len())
+                .field("may_have_arrived", may_have_arrived)
+                .finish(),
             Self::Unsent { room, text } => f.debug_struct("Unsent").field("room", room).field("text", &text.len()).finish(),
             Self::MembersOffered(offered) => f.debug_tuple("MembersOffered").field(offered).finish(),
             Self::Members { room, members } => f.debug_struct("Members").field("room", room).field("people", &members.people.len()).finish(),
@@ -1241,6 +1257,7 @@ impl Window {
                     self.back_to_draft(&open);
                 }
             }
+            Update::GivenBack { room, parent, text, may_have_arrived } => self.given_back(&room, parent, &text, may_have_arrived),
             Update::Unsent { room, text } => self.unsent(&room, &text),
             Update::RoomsAdded { rooms } => {
                 self.rooms_added(&rooms);

@@ -611,14 +611,20 @@ impl Controller {
                             continue;
                         }
                         let signed_in = if let Event::SignedIn { email, .. } = &event { Some(email.clone()) } else { None };
-                        // The one sentence made here that names a room.
+                        let given_back = given_back(&event);
+                        // The sentences made here that name a room.
                         updates.extend(worker_update(match event {
                             Event::PostFailed { room, text, problem } if problem != Problem::NotInRoom => {
                                 let label = self.labels.get(&room).or_else(|| self.names.get(&room)).cloned();
                                 Event::PostFailed { room: label.unwrap_or(room), text, problem }
                             }
+                            Event::ReplyFailed { room, parent, text, problem } => {
+                                let label = self.labels.get(&room).or_else(|| self.names.get(&room)).cloned();
+                                Event::ReplyFailed { room: label.unwrap_or(room), parent, text, problem }
+                            }
                             event => event,
                         }));
+                        updates.extend(given_back);
                         if let Some(person) = signed_in {
                             let drafts = self.unsent.as_ref().map(|unsent| unsent.load(&person)).unwrap_or_default();
                             self.person = Some(person);
@@ -738,6 +744,19 @@ fn newer_app(current: Option<&str>, offer: Option<crewcraft_proto::app_update::O
     offer.map(|offer| crewcraft_desktop_ui::NewerApp { current, newest: offer.newest, required: offer.required, link: offer.link })
 }
 
+/// The text of a message that was not sent, for the box it was written in (task T436). A message to a room the person is no
+/// longer in comes back through `worker_update`.
+pub fn given_back(event: &Event) -> Option<Update> {
+    let (room, parent, text, problem) = match event {
+        Event::PostFailed { problem: Problem::NotInRoom, .. } => return None,
+        Event::PostFailed { room, text, problem } => (room, None, text, problem),
+        Event::ReplyFailed { room, parent, text, problem } => (room, Some(*parent), text, problem),
+        _ => return None,
+    };
+    let may_have_arrived = matches!(problem, Problem::Lost(_) | Problem::Protocol);
+    (!text.is_empty()).then(|| Update::GivenBack { room: room.clone(), parent, text: text.clone(), may_have_arrived })
+}
+
 /// The window update for one worker event, if any.
 pub fn worker_update(event: Event) -> Vec<Update> {
     match event {
@@ -821,7 +840,9 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::MarkedUnread { room } => vec![Update::MarkedUnread { room }],
         // The window already said the room is gone; what was typed goes back where it was typed.
         Event::PostFailed { room, text, problem: Problem::NotInRoom } => vec![Update::Unsent { room, text }],
-        Event::PostFailed { room, problem, .. } => vec![Update::Failed(format!("A message to {room} was not sent: {problem}"))],
+        Event::PostFailed { room, problem, .. } | Event::ReplyFailed { room, problem, .. } => {
+            vec![Update::Failed(format!("A message to {room} was not sent: {problem}"))]
+        }
         Event::Failed(problem) => vec![Update::Failed(problem.to_string())],
         Event::SignedOut => vec![Update::SignedOut],
         Event::Disconnected => vec![Update::SignedOut, Update::Failed("The connection was lost. Sign in again with a new code.".to_owned())],
