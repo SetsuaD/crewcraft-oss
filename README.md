@@ -94,6 +94,8 @@ under `tasks/`.
 - Narrow the room list to what is unread, to direct messages or to rooms.
 - Put your rooms under headings of your own, in your order, and fold away the ones you do not need now. Your sections are
   the same on all your devices.
+- The command-line chat also marks a room read or unread, keeps it at the top of your list, hides it and changes your
+  sections (`read`, `unread`, `pin`, `unpin`, `hide`, `unhide`, `sections`, `section ...`).
 - Work without the mouse: Ctrl+K (Cmd+K on a Mac) opens a box that goes to a room, a person or a command by part of its
   name, such as "mute" or "pause", and F1 lists the keyboard shortcuts.
 - Scroll back to a room's first message, and message search that opens the room on the hit, however old it is.

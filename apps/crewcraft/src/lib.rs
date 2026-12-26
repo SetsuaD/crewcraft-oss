@@ -23,6 +23,7 @@ mod notices;
 pub mod phone_files;
 pub mod quiet_file;
 pub mod renewal;
+pub mod room_commands;
 #[cfg(feature = "selftest")]
 pub mod selftest;
 pub mod server_endpoint;

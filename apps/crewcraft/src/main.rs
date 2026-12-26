@@ -21,15 +21,14 @@ use crewcraft::bootstrap_transport::BootstrapEndpoint;
 use crewcraft::enroll_client::{FirstTotpCode, TotpSetup};
 use crewcraft::lab_client::LabSession;
 use crewcraft::lab_device::{LabDevice, LabDeviceKey};
+use crewcraft::room_commands::{self, printable};
 use crewcraft_client_core::room_view::{Importance, Shown};
-use crewcraft_client_core::sections::Edit;
 use crewcraft_desktop_ui::shown_time;
 use crewcraft_enroll::EnrollmentCode;
 use crewcraft_enroll::server_trust::RootFingerprint;
 use crewcraft_proto::members::{Changes, MemberChange, MemberRole};
 use crewcraft_proto::message::MAX_BODY;
 use crewcraft_proto::room_details::Detail;
-use crewcraft_proto::room_settings::RoomSetting;
 use crewcraft_proto::signin::{MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES};
 use zeroize::Zeroizing;
 
@@ -388,7 +387,8 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
                     session = Some(open);
                     println!("Signed in.");
                     println!(
-                        "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, sync, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, quit."
+                        "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, sync, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {}, quit.",
+                        room_commands::COMMANDS
                     );
                 }
                 Err(error) => eprintln!("Sign-in failed ({error:?}). Try a fresh code."),
@@ -465,19 +465,19 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
                 member_command(active, room, arguments);
             } else if command == "room" {
                 room_command(active, room);
-            } else if let Some(what) = command.strip_prefix("notify").filter(|rest| rest.is_empty() || rest.starts_with(' ')) {
-                notify_command(active, room, what.trim());
-            } else if command == "sections" {
-                sections_command(active);
-            } else if let Some(what) = command.strip_prefix("section ") {
-                section_command(active, room, what.trim());
             } else if let Some(name) = command.strip_prefix("rename ") {
                 describe_command(active, room, Detail::Name, name.trim());
             } else if let Some(topic) = command.strip_prefix("topic").filter(|rest| rest.is_empty() || rest.starts_with(' ')) {
                 describe_command(active, room, Detail::Topic, topic.trim());
+            } else if let Some(answer) = room_commands::run(active, room, command) {
+                match answer {
+                    Ok(said) => println!("{said}"),
+                    Err(why) => eprintln!("{why}"),
+                }
             } else {
                 println!(
-                    "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, sync, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, signin, quit."
+                    "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, sync, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {}, signin, quit.",
+                    room_commands::COMMANDS
                 );
             }
         } else {
@@ -487,7 +487,7 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
 }
 
 const MEMBER_COMMANDS: &str = "members, member add|remove|member|admin|owner <email>";
-const ROOM_COMMANDS: &str = "room, rename <name>, topic [<text>], notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>";
+const ROOM_COMMANDS: &str = "room, rename <name>, topic [<text>]";
 
 /// `important <message>` or `urgent <message>`: a marked message (T441).
 fn marked_message(command: &str) -> Option<(Importance, &str)> {
@@ -507,71 +507,6 @@ fn forward_command(active: &mut LabSession, room: &str, arguments: &str) {
     match active.forward(room, target, to) {
         Ok(cursor) => println!("Forwarded {target} to {} at {cursor}.", printable(to)),
         Err(error) => eprintln!("Forward failed ({error:?})."),
-    }
-}
-
-/// `notify all|mentions|nothing`: what this room tells the person of, on all their devices; `notify` alone says it (T443).
-fn notify_command(active: &mut LabSession, room: &str, what: &str) {
-    let (setting, on) = match what {
-        "" => {
-            let settings = match active.list_room_settings() {
-                Ok(Some(rows)) => rows.into_iter().find(|row| row.room == room).map(|row| row.settings).unwrap_or_default(),
-                Ok(None) => return eprintln!("This server keeps no personal room settings."),
-                Err(error) => return eprintln!("Notify failed ({error:?})."),
-            };
-            let now = if settings.muted {
-                "nothing"
-            } else if settings.mentions_only {
-                "mentions"
-            } else {
-                "all"
-            };
-            return println!("Notifies of: {now}.");
-        }
-        "all" => (RoomSetting::MentionsOnly, false),
-        "mentions" => (RoomSetting::MentionsOnly, true),
-        "nothing" => (RoomSetting::Muted, true),
-        _ => return eprintln!("Use notify all|mentions|nothing."),
-    };
-    match active.set_room_setting(room, setting, on) {
-        Ok(_) => println!("Done."),
-        Err(error) => eprintln!("Notify failed ({error:?})."),
-    }
-}
-
-/// `sections`: the person's own sections of their room list, with their rooms (T447).
-fn sections_command(active: &mut LabSession) {
-    match active.list_sections(0) {
-        Ok(None) => println!("No sections."),
-        Ok(Some((_, sections))) => {
-            for section in sections {
-                println!("{}: {}", printable(&section.name), section.rooms.iter().map(|room| printable(room)).collect::<Vec<_>>().join(", "));
-            }
-        }
-        Err(error) => eprintln!("Sections failed ({error:?})."),
-    }
-}
-
-/// `section put <name>` puts this room in a section, `section none` in none, `section up` and `down` move it in its section;
-/// `make`, `remove`, `raise`, `lower` and `rename <name> = <new name>` change a section (T447).
-fn section_command(active: &mut LabSession, room: &str, what: &str) {
-    let (verb, name) = what.split_once(' ').unwrap_or((what, ""));
-    let (room, name) = (room.to_owned(), name.trim().to_owned());
-    let edit = match (verb, name.is_empty()) {
-        ("none", true) => Edit::Put { room, section: None },
-        ("up" | "down", true) => Edit::MoveRoom { room, up: verb == "up" },
-        ("put", false) => Edit::Put { room, section: Some(name) },
-        ("make", false) => Edit::Make { name, room: None },
-        ("remove", false) => Edit::Remove { name },
-        ("raise" | "lower", false) => Edit::Move { name, up: verb == "raise" },
-        ("rename", false) if let Some((name, to)) = name.split_once('=') => Edit::Rename { name: name.trim().to_owned(), to: to.trim().to_owned() },
-        _ => return eprintln!("Use section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>."),
-    };
-    let read = active.list_sections(0).map(Option::unwrap_or_default);
-    match read.and_then(|mut now| active.edit_sections(&mut now, &edit)) {
-        Ok(Ok(())) => println!("Done."),
-        Ok(Err(refused)) => eprintln!("{refused}"),
-        Err(error) => eprintln!("Section failed ({error:?})."),
     }
 }
 
@@ -644,8 +579,4 @@ fn member_command(active: &mut LabSession, room: &str, arguments: &str) {
         Ok(cursor) => println!("Done at {cursor}."),
         Err(error) => eprintln!("Member change failed ({error:?})."),
     }
-}
-
-fn printable(text: &str) -> String {
-    text.chars().filter(|character| !character.is_control() && !crewcraft_proto::room_details::hidden(*character)).collect()
 }
