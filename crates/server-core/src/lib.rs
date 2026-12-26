@@ -51,6 +51,7 @@ pub mod room_search;
 pub mod room_service;
 pub mod seal;
 pub mod search;
+pub mod sections;
 pub mod server;
 pub mod service;
 pub mod service_notice;

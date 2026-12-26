@@ -32,6 +32,7 @@ mod quote;
 mod room_details;
 mod room_gone;
 mod room_list;
+mod sections;
 pub mod text;
 
 pub use access::AccessEnds;
@@ -250,6 +251,11 @@ pub enum Update {
     MentionsOffered(bool),
     /// Whether a room can notify only of what mentions the person (task T443).
     MentionsOnlyOffered(bool),
+    /// The person's own sections of the room list, and whether the server keeps any (T447).
+    Sections {
+        offered: bool,
+        sections: Vec<crewcraft_client_core::sections::Section>,
+    },
     /// Who is in `room`, after `Command::ListMentionable` (task T442).
     Mentionable {
         room: String,
@@ -554,6 +560,7 @@ impl fmt::Debug for Update {
             Self::QuotesOffered(offered) => f.debug_tuple("QuotesOffered").field(offered).finish(),
             Self::MentionsOffered(offered) => f.debug_tuple("MentionsOffered").field(offered).finish(),
             Self::MentionsOnlyOffered(offered) => f.debug_tuple("MentionsOnlyOffered").field(offered).finish(),
+            Self::Sections { offered, sections } => f.debug_struct("Sections").field("offered", offered).field("sections", &sections.len()).finish(),
             Self::Mentionable { room, members } => f.debug_struct("Mentionable").field("room", room).field("people", &members.people.len()).finish(),
             Self::MarksOffered(offered) => f.debug_tuple("MarksOffered").field(offered).finish(),
             Self::Marks { room, marks } => f.debug_struct("Marks").field("room", room).field("marks", &marks.len()).finish(),
@@ -749,6 +756,8 @@ pub struct Window {
     room_settings: HashMap<String, crewcraft_client_core::room_view::RoomSettings>,
     /// Whether a room can notify only of what mentions the person (T443).
     mentions_only_offered: bool,
+    /// The person's own sections of the room list (T447).
+    sections: sections::Sections,
     /// Asking "Delete this message?" for this selected message (T316).
     confirm_delete: bool,
     /// The composer is replacing the text of this message, `(room, cursor)` (T316).
@@ -1323,6 +1332,7 @@ impl Window {
             Update::Quotes { room, quotes } => self.quotes.set(room, quotes),
             Update::MentionsOffered(offered) => self.mentions.offered = offered,
             Update::MentionsOnlyOffered(offered) => self.mentions_only_offered = offered,
+            Update::Sections { offered, sections } => self.sections.told(offered, sections),
             Update::Mentionable { room, members } => self.mentions.listed(room, members),
             Update::MarksOffered(offered) => self.marks.offered = offered,
             Update::Marks { room, marks } => {
@@ -1490,6 +1500,7 @@ impl Window {
             Update::Failed(text) => {
                 self.app_update.failed();
                 self.phone_files.one_done();
+                self.sections.failed(&text);
                 self.notice = Some(text);
             }
             Update::Done(text) => {
@@ -1512,6 +1523,7 @@ impl Window {
                 self.activity_marking = None;
                 self.activity_failed = false;
                 self.show_rooms = Show::All;
+                self.sections = sections::Sections::default();
                 self.phone_pane = PhonePane::Chats;
                 self.selected_message = None;
                 self.focus_room = None;
@@ -1618,6 +1630,8 @@ impl Window {
             ui.scope_builder(egui::UiBuilder::new().scope_id(chat), |ui| self.chat_ui(ui));
             self.quiet_ui(ui);
             self.go_to_ui(ui);
+            // After it: the focus it gives back goes to its control in the next frame, without this dialog over that.
+            self.sections_ui(ui);
             // A load that ended behind another pane moves no focus later.
             if !self.conversation_drawn {
                 self.after_load = None;
@@ -2428,7 +2442,7 @@ impl Window {
     /// else the composer's quote (T342b), else the thread pane. The Calendar and the attach path entry handle their
     /// own Esc, and an open drop-down list takes its own.
     fn chat_escape(&mut self, ui: &Ui) {
-        if self.quiet.open || self.go_to_open() || self.calendar.open || (self.attach_path.is_some() && self.attach_focused) {
+        if self.quiet.open || self.sections.open || self.go_to_open() || self.calendar.open || (self.attach_path.is_some() && self.attach_focused) {
             return;
         }
         if !ui.input(|input| input.key_pressed(Key::Escape)) || egui::Popup::is_any_open(ui.ctx()) {
@@ -2925,6 +2939,7 @@ impl Window {
                     self.actions.push(Action::Room(Command::SetRoomSetting { room: room.to_owned(), setting, on: !on }));
                 }
             }
+            self.section_button(ui, room);
             self.members_button(ui, room);
         });
         if choice {

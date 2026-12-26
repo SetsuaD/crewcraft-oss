@@ -52,6 +52,8 @@ pub enum ClientEvent {
     RoomSettings { id: u32, rows: Vec<crewcraft_proto::room_settings::ListedRoomSettings> },
     /// Every room's head and the person's change stamp for it, answering `RoomStamps` request `id` (T354).
     RoomStamps { id: u32, rows: Vec<crewcraft_proto::room_stamps::RoomStamp> },
+    /// The person's own sections of their room list, answering `ListSections` request `id` (T447).
+    Sections { id: u32, revision: u64, sections: Vec<crewcraft_proto::sections::Section> },
     /// Explicit missing event history, sent after this Sync's other metadata (T345).
     Gap { room: String, head: u64, after: u64, oldest: u64 },
     /// The upload or file id that follows the `Ok` answering an upload request `id` (task T330e).
@@ -256,6 +258,9 @@ impl Client {
             } else if first == crewcraft_proto::room_stamps::ROOM_STAMPS_TAG {
                 let (id, rows) = crewcraft_proto::room_stamps::decode_stamps(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::RoomStamps { id, rows });
+            } else if first == crewcraft_proto::sections::SECTIONS_TAG {
+                let (id, revision, sections) = crewcraft_proto::sections::decode_sections(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Sections { id, revision, sections });
             } else if first == crewcraft_proto::current::CURRENT_TAG {
                 let (id, page) = crewcraft_proto::current::decode_page(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Current { id, page, framed_bytes: payload.len() + 4 });

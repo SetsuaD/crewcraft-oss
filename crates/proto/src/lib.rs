@@ -30,6 +30,7 @@ pub mod request;
 pub mod room_details;
 pub mod room_settings;
 pub mod room_stamps;
+pub mod sections;
 pub mod service;
 pub mod service_post;
 pub mod service_read;

@@ -22,6 +22,7 @@ use crewcraft_proto::request::{
     FEATURE_OLDER_MESSAGES, FEATURE_PINS_SAVED, FEATURE_REACTIONS, FEATURE_READ_STATE, FEATURE_SEARCH, FEATURE_THREADS, MAX_SAVED_PAGE, Request,
     Response, SavedMessage, SavedPage, SearchHit, WindowFrom,
 };
+use crewcraft_proto::sections::Section;
 use crewcraft_proto::signin::{self, Opening, SignIn};
 use zeroize::Zeroizing;
 
@@ -901,6 +902,41 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     /// Whether a room can notify only of what mentions the person (`more::MENTIONS_ONLY`, task T443).
     pub fn mentions_only(&self) -> bool {
         self.room_settings() && self.more & crewcraft_proto::more::MENTIONS_ONLY != 0
+    }
+
+    /// Whether the server keeps the person's own sections of their room list (`more::SECTIONS`, task T447).
+    pub fn sections(&self) -> bool {
+        self.more & crewcraft_proto::more::SECTIONS != 0
+    }
+
+    /// Make `sections` all of the person's own if `base` is still the revision of what the server has; returns the
+    /// revision afterwards (task T447).
+    pub fn set_sections(&mut self, base: u64, sections: Vec<Section>, now_ms: u64, deadline: Instant) -> Result<u64, ChatError> {
+        if !self.sections() {
+            return Err(ChatError::Unsupported);
+        }
+        self.request(Request::SetSections { base, sections }, now_ms, 0, deadline)
+    }
+
+    /// The person's own sections with their revision; `None` when `known` is still that (task T447).
+    pub fn list_sections(&mut self, known: u64, now_ms: u64, deadline: Instant) -> Result<Option<(u64, Vec<Section>)>, ChatError> {
+        if !self.sections() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = match self.exchange(Request::ListSections { known }, now_ms, 0, deadline)? {
+            (_, Response::Ok { cursor }) if cursor == known => return Ok(None),
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(now_ms, 0, deadline)? {
+                if let ClientEvent::Sections { id: answered, revision, sections } = event
+                    && answered == id
+                {
+                    return Ok(Some((revision, sections)));
+                }
+            }
+        }
     }
 
     /// Turn one of the person's own settings for `room` on or off; returns their settings revision for it (T346).

@@ -42,6 +42,8 @@
 //!   who wrote it and when; its files are new records of the source files' bytes
 //! - tag 54 `Marked` (T441): `u8 importance (1 important, 2 urgent) | a whole Post, PostFiles, Reply or Quote record`, that
 //!   message with its mark
+//! - tag 55 `Sections` (T447): `str user | sections (as `crewcraft_proto::sections` writes them)`, all of a person's own
+//!   sections of their room list as they are from here on
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -335,6 +337,11 @@ pub enum Op {
         now_ms: u64,
         files: Vec<[u8; 16]>,
     },
+    /// All of a person's own sections of their room list, as they are from here on (task T447).
+    Sections {
+        user: String,
+        sections: Vec<crewcraft_proto::sections::Section>,
+    },
     /// A `Post`, `PostFiles`, `Reply` or `Quote` whose message is important or urgent (task T441).
     Marked {
         importance: crewcraft_proto::importance::Importance,
@@ -432,6 +439,11 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             encode_str(&mut out, user)?;
             out.push(setting.code());
             out.push(u8::from(*on));
+        }
+        Op::Sections { user, sections } => {
+            out.push(SECTIONS);
+            encode_str(&mut out, user)?;
+            crewcraft_proto::sections::write(&mut out, sections)?;
         }
         Op::MarkUnread { slug, user, target } => {
             out.push(MARK_UNREAD);
@@ -791,6 +803,14 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
                 return Err(CodecError::TrailingBytes);
             }
             Ok(Op::RoomSetting { slug, user, setting, on })
+        }
+        SECTIONS => {
+            let user = decode_str(bytes, &mut pos)?;
+            let sections = crewcraft_proto::sections::read(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Sections { user, sections })
         }
         MARK_ACTIVITY_SEEN => {
             let user = decode_str(bytes, &mut pos)?;
@@ -1233,6 +1253,8 @@ const NOTICE_ROOM: u8 = 48;
 const QUOTE: u8 = 49;
 /// The tag of `Op::Forward` (task T440).
 const FORWARD: u8 = 53;
+/// The tag of `Op::Sections` (task T447).
+const SECTIONS: u8 = 55;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 

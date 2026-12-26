@@ -330,6 +330,7 @@ impl Connection {
             let details_on = self.features & crewcraft_proto::request::FEATURE_ROOM_DETAILS != 0;
             let room_settings = self.features & crewcraft_proto::request::FEATURE_ROOM_SETTINGS != 0;
             let mentions_only = self.more & crewcraft_proto::more::MENTIONS_ONLY != 0;
+            let sections_on = self.more & crewcraft_proto::more::SECTIONS != 0;
             let room_stamps = self.features & crewcraft_proto::request::FEATURE_ROOM_STAMPS != 0;
             let meetings_on = self.features & crewcraft_proto::request::FEATURE_MEETINGS != 0;
             let guests_on = guest_meetings_enabled(self.features);
@@ -370,6 +371,7 @@ impl Connection {
                 || (matches!(request, Request::SetRoomSetting { setting: RoomSetting::MentionsOnly, .. }) && !mentions_only)
                 || (matches!(request, Request::MoreFeatures { .. }) && self.features & crewcraft_proto::request::FEATURE_MORE == 0)
                 || (matches!(request, Request::RoomStamps) && !room_stamps)
+                || (matches!(request, Request::SetSections { .. } | Request::ListSections { .. }) && !sections_on)
                 || (is_meeting(&request) && !meetings_on)
                 || (is_guest_meeting(&request) && !guests_on)
                 || (matches!(request, Request::ListActivity { .. } | Request::MarkActivitySeen { .. }) && !activity)
@@ -621,6 +623,15 @@ impl Connection {
                 let mut rows = crate::dispatch::listed_room_settings(server.server(), &self.user);
                 rows.iter_mut().for_each(|row| row.settings = row.settings.told(mentions_only));
                 let frame = crewcraft_proto::room_settings::encode_list(id, &rows).map_err(ConnError::Request)?;
+                out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+            }
+            // After a ListSections, the sections, when the client has others (task T447).
+            if let Request::ListSections { known } = &request
+                && let Response::Ok { cursor } = &response
+                && cursor != known
+            {
+                let (revision, sections) = server.server().sections(&self.user);
+                let frame = crewcraft_proto::sections::encode_sections(id, revision, sections).map_err(ConnError::Request)?;
                 out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
             }
             // After a successful RoomStamps, the stamps frame its answer counted (task T354).

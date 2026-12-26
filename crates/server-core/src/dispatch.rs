@@ -35,7 +35,8 @@ pub const E_BAD_ATTACHMENT: u16 = 10;
 pub const E_NO_SUCH_CALL: u16 = 11;
 /// The upload would take the person past their storage quota (task T332a).
 pub const E_OVER_QUOTA: u16 = 12;
-/// A meeting edit or cancel carried a version that is no longer current (task T370a): reload, never resend blindly.
+/// A meeting edit or cancel carried a version that is no longer current (task T370a), or a person's sections were changed
+/// on another device since (task T447): reload, never resend blindly.
 pub const E_CONFLICT: u16 = 13;
 /// No such meeting, or one in a room the person is not in (task T370a).
 pub const E_NO_SUCH_MEETING: u16 = 14;
@@ -104,6 +105,7 @@ pub fn error_code(error: ServerError) -> u16 {
         ServerError::NoSuchRoom => E_NO_SUCH_ROOM,
         ServerError::RateLimited => E_RATE_LIMITED,
         ServerError::BadName(_) => E_OTHER,
+        ServerError::Changed => E_CONFLICT,
         ServerError::Service(se) => match se {
             ServiceError::Room(re) => match re {
                 RoomError::NotMember => E_NO_SUCH_ROOM,
@@ -215,6 +217,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         Request::ListRooms => return Ok(Response::Ok { cursor: listed_rooms(backend.server(), user).len() as u64 }),
         Request::ListRoomSettings => return Ok(Response::Ok { cursor: listed_room_settings(backend.server(), user).len() as u64 }),
         Request::RoomStamps => return Ok(Response::Ok { cursor: room_heads(backend.server(), user).len() as u64 }),
+        Request::ListSections { .. } => return Ok(Response::Ok { cursor: backend.server().sections(user).0 }),
         Request::Search { query } => return Ok(Response::Ok { cursor: backend.found(user, query).len() as u64 }),
         // Current and Window require a full durable projection and correlated follow frames, supplied by the connection.
         Request::Current { room } | Request::Window { room, .. } => {
@@ -293,6 +296,10 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         Request::SetRoomSetting { room, setting, on } => backend.change(
             |s| s.set_room_setting(room, user, *setting, *on).map(|(revision, _)| revision),
             |s| s.set_room_setting(room, user, *setting, *on),
+        ),
+        Request::SetSections { base, sections } => backend.change(
+            |s| s.set_sections(user, *base, sections, now_ms).map(|(revision, _)| revision),
+            |s| s.set_sections(user, *base, sections, now_ms),
         ),
     };
     match result {

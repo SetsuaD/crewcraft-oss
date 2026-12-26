@@ -13,5 +13,6 @@ pub mod notify;
 pub mod outbox;
 pub mod requests;
 pub mod room_view;
+pub mod sections;
 pub mod session;
 pub mod timeline;

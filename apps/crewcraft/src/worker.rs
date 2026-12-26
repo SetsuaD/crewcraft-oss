@@ -42,6 +42,7 @@ use std::time::{Duration, Instant};
 
 use crewcraft_client_core::guest::GuestReply;
 use crewcraft_client_core::room_view::{GapNotice, GuestLobbyState, Importance, Origin, PinnedMessage, QuoteLine, ReadState, Shown, Unloaded};
+use crewcraft_client_core::sections::Section;
 use crewcraft_client_core::timeline::Line;
 use crewcraft_proto::activity::{ActivityFilter, ActivitySnapshot};
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
@@ -58,7 +59,7 @@ use crate::external_flow::{BROWSER_TIMEOUT, ExternalServer, FlowError, run_unles
 use crate::lab_client::LabError;
 use crate::loopback::LoopbackError;
 use crate::server_endpoint::ServerEndpoint;
-use crate::signed_in::{Credentials, MeetingSave, ResumeTicket, SignedInSession, valid_room};
+use crate::signed_in::{Credentials, E_CONFLICT, MeetingSave, ResumeTicket, SignedInSession, valid_room};
 
 /// The most rooms one worker follows on a server that cannot say which rooms changed (task T354): each of them is
 /// asked for in every poll. On a server that can, the worker follows every room the server lists
@@ -232,6 +233,12 @@ pub enum Event {
     MentionsOffered(bool),
     /// Whether a room can notify only of what mentions the person (task T443).
     MentionsOnlyOffered(bool),
+    /// The person's own sections of their room list, before every `SignedIn` and when they changed on any of their devices;
+    /// not `offered` by a server that keeps none (task T447).
+    Sections {
+        offered: bool,
+        sections: Vec<Section>,
+    },
     /// Who is in `room`, after `ListMentionable`; nothing comes when it could not be read (task T442).
     Mentionable {
         room: String,
@@ -638,6 +645,10 @@ pub enum Problem {
     RoomSettingsNotOffered,
     /// The server does not tell mentions from other messages in a room's notifications (T443).
     MentionsOnlyNotOffered,
+    /// The server does not keep sections of the room list, or the change to them cannot be made (T447).
+    SectionsNotOffered,
+    Sections(crewcraft_client_core::sections::Refused),
+    TooFast,
     ActivityNotOffered,
     /// A file on this computer could not be read or written (task T330e).
     LocalFile(io::ErrorKind),
@@ -650,8 +661,11 @@ impl std::fmt::Display for Problem {
             let (rooms, are) = if *rooms == 1 { ("1 room".to_owned(), "is") } else { (format!("{rooms} rooms"), "are") };
             return write!(output, "{rooms} you are in {are} not shown. An update of the server shows every room.");
         }
+        if let Self::Sections(refused) = self {
+            return refused.fmt(output);
+        }
         output.write_str(match self {
-            Self::RoomsLeftOut(_) => "",
+            Self::RoomsLeftOut(_) | Self::Sections(_) => "",
             Self::NotSignedIn => "Sign in first.",
             Self::InvalidRoom => "That room name is not valid.",
             Self::TooManyRooms => "Too many rooms are open.",
@@ -687,6 +701,8 @@ impl std::fmt::Display for Problem {
             Self::MeetingsNotOffered => "This server does not offer meetings.",
             Self::RoomSettingsNotOffered => "This server does not keep pinned, muted or hidden rooms.",
             Self::MentionsOnlyNotOffered => "This server cannot notify you of mentions only.",
+            Self::SectionsNotOffered => "This server does not keep sections of the room list.",
+            Self::TooFast => "Too many changes at once. Try again in a moment.",
             Self::ActivityNotOffered => "This server does not offer Activity.",
             Self::LocalFile(_) => "CrewCraft could not read or write that file on this computer.",
         })
@@ -726,6 +742,9 @@ impl Problem {
                 | Self::MeetingsNotOffered
                 | Self::RoomSettingsNotOffered
                 | Self::MentionsOnlyNotOffered
+                | Self::SectionsNotOffered
+                | Self::Sections(_)
+                | Self::TooFast
                 | Self::ActivityNotOffered
                 | Self::LocalFile(_)
         )
@@ -743,8 +762,6 @@ const E_RATE_LIMITED: u16 = 2;
 const E_NOT_ALLOWED: u16 = 3;
 /// The person's files would take more storage than they have.
 const E_OVER_QUOTA: u16 = 12;
-/// A stale meeting version (docs/MEETINGS.md "Wire": `E_CONFLICT`).
-const E_CONFLICT: u16 = 13;
 /// The message is not a live one in the room.
 const E_NO_SUCH_MESSAGE: u16 = 5;
 /// Why a room was not made (task T317).
@@ -1041,6 +1058,7 @@ impl Worker {
             reactions_sent: BTreeMap::new(),
             pins_sent: BTreeMap::new(),
             room_settings_sent: BTreeMap::new(),
+            sections: Default::default(),
             directs_sent: None,
             details_sent: None,
             saved_sent: None,
@@ -1218,6 +1236,8 @@ struct Run {
     pins_sent: BTreeMap<String, Option<PinnedMessage>>,
     /// The person's own room settings last sent, per room (T346).
     room_settings_sent: BTreeMap<String, crewcraft_proto::room_settings::RoomSettings>,
+    /// The person's own sections of their room list with their revision, as last read (T447).
+    sections: (u64, Vec<Section>),
     /// What the last `Directs` said, on this connection (task T318).
     directs_sent: Option<BTreeMap<String, String>>,
     /// What the last `RoomDetails` said, on this connection (task T319c).
@@ -1308,6 +1328,7 @@ impl Run {
                 Some(Input::Command(Command::LoadAround { room, target })) => self.load_around(&room, target),
                 Some(Input::Command(Command::MarkUnread { room, target })) => self.mark_unread(room, target),
                 Some(Input::Command(Command::SetRoomSetting { room, setting, on })) => self.set_room_setting(room, setting, on),
+                Some(Input::Command(Command::EditSections { edit })) => self.edit_sections(&edit),
                 Some(Input::Command(Command::Post { room, text })) => self.post(room, text),
                 Some(Input::Command(Command::Edit { room, target, text })) => self.edit(room, target, text),
                 Some(Input::Command(Command::Delete { room, target })) => self.change(room, |session, room| session.delete(room, target)),
@@ -1542,6 +1563,20 @@ impl Run {
                 Vec::new()
             }
         };
+        // So do their sections of it (T447).
+        let sections_offered = session.sections_offered();
+        self.sections = match session.list_sections(0) {
+            Ok(read) => read.unwrap_or_default(),
+            Err(LabError::Chat(ChatError::Unsupported)) => Default::default(),
+            Err(error) => {
+                let problem = problem(error);
+                if problem.ends_session() {
+                    return self.fail_connection(problem, false);
+                }
+                self.emit(Event::Failed(problem));
+                Default::default()
+            }
+        };
         let guests_offered = session.guest_meetings_offered();
         let creates_rooms = session.creates_rooms();
         let manages_members = session.manages_members();
@@ -1589,6 +1624,7 @@ impl Run {
         self.emit(Event::MarksOffered(marks_offered));
         self.emit(Event::MentionsOffered(mentions_offered));
         self.emit(Event::MentionsOnlyOffered(mentions_only_offered));
+        self.emit(Event::Sections { offered: sections_offered, sections: self.sections.1.clone() });
         self.publish_directs();
         self.publish_details();
         self.emit(Event::SignedIn { email: self.me.clone(), rooms });
@@ -2503,6 +2539,44 @@ impl Run {
         }
     }
 
+    /// Change the person's own sections of their room list (T447). The window shows what the server has then.
+    fn edit_sections(&mut self, edit: &crewcraft_client_core::sections::Edit) {
+        let Some(session) = self.session.as_mut() else {
+            return self.emit(Event::Failed(Problem::NotSignedIn));
+        };
+        if !session.sections_offered() {
+            return self.emit(Event::Failed(Problem::SectionsNotOffered));
+        }
+        let before = self.sections.0;
+        let made = session.edit_sections(&mut self.sections, edit);
+        if self.sections.0 != before {
+            self.emit(Event::Sections { offered: true, sections: self.sections.1.clone() });
+        }
+        match made {
+            Ok(Ok(())) => {}
+            Ok(Err(refused)) => self.emit(Event::Failed(Problem::Sections(refused))),
+            Err(LabError::Chat(ChatError::Rejected(E_RATE_LIMITED))) => self.emit(Event::Failed(Problem::TooFast)),
+            Err(error) => {
+                self.request_failed(error);
+            }
+        }
+    }
+
+    /// Look whether another of the person's devices changed the sections (T447).
+    fn refresh_sections(&mut self) {
+        let Some(session) = self.session.as_mut().filter(|session| session.sections_offered()) else { return };
+        match session.list_sections(self.sections.0) {
+            Ok(Some(read)) => {
+                self.sections = read;
+                self.emit(Event::Sections { offered: true, sections: self.sections.1.clone() });
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.request_failed(error);
+            }
+        }
+    }
+
     /// Send the room's settings when they differ from the last ones sent (or always with `force`).
     fn publish_room_settings(&mut self, room: &str, force: bool) {
         let state = self.session.as_mut().and_then(|session| session.room_settings(room));
@@ -3085,6 +3159,7 @@ impl Run {
             self.follow_new_rooms();
             // Not every change to who is in a room writes a line there (the operator's tool, a continued archive).
             self.list_members(false);
+            self.refresh_sections();
         }
         if self.followed.is_empty() && self.open_guest_lobby.is_none() {
             if let Some(session) = self.session.as_mut()

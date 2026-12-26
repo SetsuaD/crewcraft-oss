@@ -59,6 +59,8 @@
 //!   request with the same id`, answered as that request: the message it posts is important (1) or urgent (2).
 //! - tag 72 `MoreFeatures` (task T443), announced by `FEATURE_MORE`: `u64 features`, the second set of features the
 //!   client knows; `Ok.cursor` is those the server knows too. See `more`.
+//! - tags 73 `SetSections` and 74 `ListSections` (task T447), announced by `more::SECTIONS`: a person's own sections of
+//!   their room list. See `sections` for their fields and the sections frame (156).
 //! - tag 57 `OpenDirect` (task T318), announced by `FEATURE_DIRECT`: find or make the direct message with one person.
 //!   See `direct` for its field, its answer and the frame that then follows every room list.
 //! - tags 58 `ListMembers` and 59 `ChangeMember` (task T319a), announced by `FEATURE_MEMBERS`: who is in a room, and
@@ -327,6 +329,9 @@ pub const FORWARD: u8 = 70;
 pub const MARKED: u8 = 71;
 /// `MoreFeatures` (task T443).
 pub const MORE_FEATURES: u8 = 72;
+/// `SetSections` and `ListSections` (task T447).
+pub const SET_SECTIONS: u8 = 73;
+pub const LIST_SECTIONS: u8 = 74;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -383,6 +388,16 @@ pub enum Request {
     /// Settle the second set of features (task T443; `more`).
     MoreFeatures {
         features: u64,
+    },
+    /// The asking person's sections of their room list from now on, if `base` is still the revision of what they were
+    /// (task T447; `sections`).
+    SetSections {
+        base: u64,
+        sections: Vec<crate::sections::Section>,
+    },
+    /// The asking person's sections, unless `known` is still their revision (task T447).
+    ListSections {
+        known: u64,
     },
     /// For every room `ListRooms` lists, its head and the asking person's change stamp (task T354).
     RoomStamps,
@@ -916,6 +931,17 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.extend_from_slice(&id.to_be_bytes());
             out.extend_from_slice(&features.to_be_bytes());
         }
+        Request::SetSections { base, sections } => {
+            out.push(SET_SECTIONS);
+            out.extend_from_slice(&id.to_be_bytes());
+            out.extend_from_slice(&base.to_be_bytes());
+            crate::sections::write(&mut out, sections)?;
+        }
+        Request::ListSections { known } => {
+            out.push(LIST_SECTIONS);
+            out.extend_from_slice(&id.to_be_bytes());
+            out.extend_from_slice(&known.to_be_bytes());
+        }
         Request::RoomStamps => {
             out.push(ROOM_STAMPS);
             out.extend_from_slice(&id.to_be_bytes());
@@ -1238,6 +1264,8 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != FORWARD
         && tag != MARKED
         && tag != MORE_FEATURES
+        && tag != SET_SECTIONS
+        && tag != LIST_SECTIONS
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -1357,6 +1385,8 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         LIST_ROOM_SETTINGS => Request::ListRoomSettings,
         ROOM_STAMPS => Request::RoomStamps,
         MORE_FEATURES => Request::MoreFeatures { features: read_u64(bytes, &mut pos)? },
+        SET_SECTIONS => Request::SetSections { base: read_u64(bytes, &mut pos)?, sections: crate::sections::read(bytes, &mut pos)? },
+        LIST_SECTIONS => Request::ListSections { known: read_u64(bytes, &mut pos)? },
         6 => Request::Ping,
         LIST_ROOMS => Request::ListRooms,
         SEARCH => Request::Search { query: read_string(bytes, &mut pos, 1, MAX_QUERY)? },
@@ -2235,7 +2265,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 73, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 75, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

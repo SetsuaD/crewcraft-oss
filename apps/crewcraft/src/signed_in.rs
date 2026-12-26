@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use crewcraft_client_core::camera_notes::WithoutNotes;
 use crewcraft_client_core::notify::Settings;
 use crewcraft_client_core::room_view::{GuestLobbyState, Importance, Shown, Unloaded};
+use crewcraft_client_core::sections::{self, Edit, Section};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
 use crewcraft_proto::handshake::Hello;
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
@@ -36,6 +37,8 @@ use crate::lab_client::LabError;
 
 const FRAME_TIMEOUT: Duration = Duration::from_secs(3);
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
+/// The server has a newer version of what was to be changed (`crewcraft_server_core::dispatch::E_CONFLICT`).
+pub(crate) const E_CONFLICT: u16 = 13;
 
 type SetDeadline = fn(&mut Transport, Instant);
 
@@ -399,6 +402,43 @@ impl SignedInSession {
     /// Whether a room can notify only of what mentions the person (task T443).
     pub fn mentions_only_offered(&self) -> bool {
         self.chat.mentions_only()
+    }
+
+    /// Whether the server keeps the person's own sections of their room list (task T447).
+    pub fn sections_offered(&self) -> bool {
+        self.chat.sections()
+    }
+
+    /// The person's own sections with their revision; `None` when `known` is still that (task T447).
+    pub fn list_sections(&mut self, known: u64) -> Result<Option<(u64, Vec<Section>)>, LabError> {
+        self.chat.list_sections(known, 0, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Make one change to the person's sections, which `now` holds as last read, with their revision. If they changed
+    /// meanwhile on another device, the change is made to what they are by then. `now` holds what the server has
+    /// afterwards, also when the change could not be made: the inner error says why (task T447).
+    pub fn edit_sections(&mut self, now: &mut (u64, Vec<Section>), edit: &Edit) -> Result<Result<(), sections::Refused>, LabError> {
+        let mut again = true;
+        loop {
+            let wanted = match sections::edited(&now.1, edit) {
+                Ok(wanted) => wanted,
+                Err(refused) => return Ok(Err(refused)),
+            };
+            if wanted == now.1 {
+                return Ok(Ok(()));
+            }
+            let set = self.chat.set_sections(now.0, wanted, 0, Instant::now() + OPERATION_TIMEOUT);
+            let changed = matches!(set, Err(ChatError::Rejected(E_CONFLICT)));
+            if set.is_ok() || changed {
+                // Read back: a room the person is not in any more was left out.
+                if let Some(read) = self.list_sections(now.0)? {
+                    *now = read;
+                }
+            }
+            if !(changed && std::mem::take(&mut again)) {
+                return set.map(|_| Ok(())).map_err(LabError::Chat);
+            }
+        }
     }
 
     /// The newest message of a followed room that the server said mentions the person (task T443).

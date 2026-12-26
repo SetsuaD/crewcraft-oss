@@ -92,6 +92,8 @@ under `tasks/`.
 - Mark a message important or urgent. An urgent one tells people again every two minutes until they read it, for twenty
   minutes at most, and a person can send five an hour. In the command-line chat: `important <message>`, `urgent <message>`.
 - Narrow the room list to what is unread, to direct messages or to rooms.
+- Put your rooms under headings of your own, in your order, and fold away the ones you do not need now. Your sections are
+  the same on all your devices.
 - Work without the mouse: Ctrl+K (Cmd+K on a Mac) opens a box that goes to a room, a person or a command by part of its
   name, such as "mute" or "pause", and F1 lists the keyboard shortcuts.
 - Scroll back to a room's first message, and message search that opens the room on the hit, however old it is.

@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crewcraft_proto::message::MAX_NAME;
 use crewcraft_proto::request::{MAX_AUTHOR, MAX_HITS, MAX_SAVED_PAGE, MAX_SNIPPET, SavedMessage, SavedPage, SearchHit};
 use crewcraft_proto::room_settings::RoomSetting;
+use crewcraft_proto::sections::Section;
 
 use rand_core::{OsRng, RngCore};
 
@@ -1042,6 +1043,18 @@ impl DurableServer {
         Ok(revision)
     }
 
+    /// Make `sections` all of `user`'s own (task T447), recording them only when that changes something; returns their
+    /// revision afterwards.
+    pub fn set_sections(&mut self, user: &str, base: u64, sections: &[Section], now_ms: u64) -> Result<u64, DurableError> {
+        self.check_alive()?;
+        let (revision, changed) = self.server.set_sections(user, base, sections, now_ms).map_err(DurableError::Server)?;
+        if changed {
+            let sections = self.server.sections(user).1.to_vec();
+            self.record(&Op::Sections { user: user.to_owned(), sections })?;
+        }
+        Ok(revision)
+    }
+
     /// As above, except that a `MarkRead` is recorded only when the marker moved (`Ok(true)`).
     pub fn mark_read(&mut self, slug: &str, user: &str, cursor: u64) -> Result<bool, DurableError> {
         self.check_alive()?;
@@ -1146,6 +1159,10 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         Op::MarkActivitySeen { .. } => Ok(0),
         Op::MarkRead { slug, user, cursor } => server.mark_read(&slug, &user, cursor).map(|_| 0),
         Op::RoomSetting { slug, user, setting, on } => server.set_room_setting(&slug, &user, setting, on).map(|_| 0),
+        Op::Sections { user, sections } => {
+            server.replace_sections(&user, sections);
+            Ok(0)
+        }
         Op::MarkUnread { slug, user, target } => {
             if target == 0 {
                 return Err(ServerError::Service(ServiceError::NoSuchMessage));

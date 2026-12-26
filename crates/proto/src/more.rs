@@ -11,5 +11,8 @@
 /// Being told of a room's messages only when they mention the person: `room_settings::RoomSetting::MentionsOnly`.
 pub const MENTIONS_ONLY: u64 = 1;
 
+/// A person's own sections of their room list: `sections` (task T447).
+pub const SECTIONS: u64 = 2;
+
 /// Every feature of the second set this build knows.
-pub const ALL: u64 = MENTIONS_ONLY;
+pub const ALL: u64 = MENTIONS_ONLY | SECTIONS;

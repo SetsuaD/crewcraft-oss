@@ -36,6 +36,8 @@ pub enum ServerError {
     NoSuchRoom,
     /// The user's message bucket is empty; the room is unchanged.
     RateLimited,
+    /// What the change was made from is no longer what there is (task T447).
+    Changed,
     /// The room refused it (passed through from `RoomService`).
     Service(ServiceError),
 }
@@ -53,6 +55,8 @@ pub struct Server {
     pub(crate) taken_out: HashMap<String, std::collections::BTreeSet<String>>,
     /// The topic of each room that has one (task T319c, `room_details`).
     room_topics: HashMap<String, String>,
+    /// Each person's sections of their room list, with their revision (task T447, `sections`).
+    pub(crate) sections: HashMap<String, (u64, Vec<crewcraft_proto::sections::Section>)>,
 }
 
 impl Default for Server {
@@ -73,6 +77,7 @@ impl Server {
             directs: crate::direct::Directs::default(),
             taken_out: HashMap::new(),
             room_topics: HashMap::new(),
+            sections: HashMap::new(),
         }
     }
 

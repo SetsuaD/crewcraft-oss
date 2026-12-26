@@ -8,7 +8,7 @@ use crewcraft_client_core::room_view::RoomSetting;
 use crewcraft_proto::activity::ActivityFilter;
 use crewcraft_ui_model::Command;
 
-use super::room_list::{Listed, Show};
+use super::room_list::{Group, Listed, Show};
 use super::{Action, PHONE_MAX_WIDTH, PhonePane, Return, Window, app_bar_button, live_label, room_label};
 
 /// The most rooms the box lists; what is typed narrows them down.
@@ -37,6 +37,7 @@ enum Do {
     Unread,
     Set(RoomSetting, bool),
     List(Show),
+    Sections,
     Call { video: bool },
     JoinCall,
     LeaveCall,
@@ -110,6 +111,7 @@ impl Do {
             Self::List(Show::Unread) => "List only unread rooms",
             Self::List(Show::Direct) => "List only direct messages",
             Self::List(Show::Rooms) => "List only rooms, no direct messages",
+            Self::Sections => "Change the sections of the room list",
             Self::Call { video: false } => "Start a call in this room",
             Self::Call { video: true } => "Start a video call in this room",
             Self::JoinCall => "Join the call in this room",
@@ -186,7 +188,7 @@ fn take(input: &mut InputState, modifiers: Modifiers, wanted: Key) -> bool {
 
 impl Window {
     /// The room whose conversation is on the screen.
-    fn room_shown(&self) -> Option<&str> {
+    pub(crate) fn room_shown(&self) -> Option<&str> {
         self.rooms.selected().filter(|_| self.conversation_drawn)
     }
 
@@ -207,6 +209,9 @@ impl Window {
         }
         can.extend([Do::PreviousRoom, Do::NextRoom, Do::NextUnread]);
         can.extend(Show::ALL.into_iter().filter(|show| *show != self.show_rooms).map(Do::List));
+        if self.sections.offered {
+            can.push(Do::Sections);
+        }
         if let Some(room) = self.room_shown() {
             let settings = self.rooms.settings(room);
             let archive = self.archived.contains(room);
@@ -338,6 +343,10 @@ impl Window {
                 self.show_rooms = show;
                 self.focus_shown = true;
             }
+            Do::Sections => {
+                let opener = self.go_to.before.take();
+                self.open_sections(opener);
+            }
             Do::SignOut => self.actions.push(Action::SignOut),
         }
         true
@@ -345,15 +354,18 @@ impl Window {
 
     /// Open the room above or below the open one, or the next with something unread, in the order of the list.
     fn step_room(&mut self, what: Do) {
-        let Listed { rooms: mut rows, archive, .. } = self.listed_rooms(self.go_to.narrow);
-        rows.extend(archive);
+        let Listed { groups, .. } = self.listed_rooms(self.go_to.narrow);
+        // The keys pass over the rooms of a folded section; what is unread is found there too.
+        let folded = |group: &Group| group.folded && what != Do::NextUnread;
+        let shown = groups.iter().flat_map(|group| group.rooms.iter().filter(|row| row.selected || !folded(group)));
+        let rows: Vec<_> = shown.collect();
         let at = rows.iter().position(|row| row.selected);
         let next = match what {
-            Do::PreviousRoom => at.map_or(rows.last(), |at| at.checked_sub(1).and_then(|at| rows.get(at))),
-            Do::NextRoom => at.map_or(rows.first(), |at| rows.get(at + 1)),
+            Do::PreviousRoom => at.map_or(rows.last(), |at| at.checked_sub(1).and_then(|at| rows.get(at))).copied(),
+            Do::NextRoom => at.map_or(rows.first(), |at| rows.get(at + 1)).copied(),
             _ => {
                 let from = at.map_or(0, |at| at + 1);
-                rows.iter().cycle().skip(from).take(rows.len()).find(|row| row.unread > 0 && !self.rooms.settings(&row.name).muted)
+                rows.iter().copied().cycle().skip(from).take(rows.len()).find(|row| row.unread > 0 && !self.rooms.settings(&row.name).muted)
             }
         };
         match next.map(|row| row.name.clone()) {
@@ -366,6 +378,7 @@ impl Window {
     fn go_to_room(&mut self, room: &str) {
         self.show_chat();
         self.results = None;
+        self.sections.unfold(room);
         self.open_room(room, true);
         self.phone_pane = PhonePane::Conversation;
         self.announce(format!("Opened {}.", self.label(room)));
@@ -374,7 +387,7 @@ impl Window {
     /// Act on the keys pressed, before anything is drawn that would take them.
     pub(crate) fn command_keys(&mut self, ui: &mut Ui) {
         self.go_to.narrow = ui.available_width() < PHONE_MAX_WIDTH;
-        if self.go_to_open() || self.quiet.open {
+        if self.go_to_open() || self.quiet.open || self.sections.open {
             return;
         }
         let can = self.can_do();
@@ -398,6 +411,11 @@ impl Window {
             self.run(Do::Find);
         }
         button.on_hover_text(Do::Find.keys(ui.ctx()));
+    }
+
+    /// Focus goes to `control` once the dialog over it is gone.
+    pub(crate) fn give_focus_back(&mut self, control: Option<Id>) {
+        self.go_to.give_back = control;
     }
 
     /// Put the dialog away, with focus back where it was.

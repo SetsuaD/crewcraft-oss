@@ -783,6 +783,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::QuotesOffered(offered) => vec![Update::QuotesOffered(offered)],
         Event::MentionsOffered(offered) => vec![Update::MentionsOffered(offered)],
         Event::MentionsOnlyOffered(offered) => vec![Update::MentionsOnlyOffered(offered)],
+        Event::Sections { offered, sections } => vec![Update::Sections { offered, sections }],
         Event::Mentionable { room, members } => vec![Update::Mentionable { room, members }],
         Event::MarksOffered(offered) => vec![Update::MarksOffered(offered)],
         Event::Marks { room, marks } => vec![Update::Marks { room, marks }],
