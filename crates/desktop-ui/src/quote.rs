@@ -55,7 +55,7 @@ impl Quotes {
 }
 
 /// Who wrote what, on one line.
-fn line(author: &str, text: &str) -> String {
+pub(crate) fn line(author: &str, text: &str) -> String {
     let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let start: String = words.chars().take(MAX_SHOWN).collect();
     let more = if start.len() < words.len() { "..." } else { "" };

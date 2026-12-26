@@ -103,6 +103,7 @@ impl ServiceReads {
         | Op::PostFiles { slug, .. }
         | Op::Reply { slug, .. }
         | Op::Quote { slug, .. }
+        | Op::Forward { slug, .. }
         | Op::Edit { slug, .. }
         | Op::Delete { slug, .. }) = op
         else {
@@ -128,6 +129,9 @@ impl ServiceReads {
             Op::Post { author, text, now_ms, .. } => posted(author, text, *now_ms),
             Op::PostFiles { author, text, now_ms, files, .. } => Row { files: !files.is_empty(), ..posted(author, text, *now_ms) },
             Op::Reply { author, parent, text, now_ms, .. } => Row { parent: Some(*parent), ..posted(author, text, *now_ms) },
+            Op::Forward { author, html, now_ms, files, .. } => {
+                Row { files: !files.is_empty(), ..posted(author, &crate::html_text::html_text(html), *now_ms) }
+            }
             Op::Quote { author, quoted, text, now_ms, files, .. } => {
                 Row { quoted: Some(*quoted), files: !files.is_empty(), ..posted(author, text, *now_ms) }
             }

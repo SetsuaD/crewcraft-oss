@@ -17,6 +17,7 @@ pub mod appearance;
 mod calendar;
 mod clock;
 mod direct;
+mod forward;
 mod given_back;
 mod guest_lobby;
 mod members;
@@ -233,6 +234,25 @@ pub enum Update {
     AppVersion(Option<NewerApp>),
     /// This device's access runs out soon, or did (T242d); `None` when there is nothing to say of it. Sent when it changes.
     Access(Option<AccessEnds>),
+    /// Whether the server forwards messages (task T440).
+    ForwardOffered(bool),
+    /// Where each forwarded message in `room` comes from, by its cursor (task T440).
+    Origins {
+        room: String,
+        origins: Vec<(u64, crewcraft_client_core::room_view::Origin)>,
+    },
+    /// The message at `cursor` in `from` was forwarded to `to` (task T440), or was not, for this reason.
+    Forwarded {
+        from: String,
+        cursor: u64,
+        to: String,
+    },
+    NotForwarded {
+        from: String,
+        cursor: u64,
+        to: String,
+        reason: String,
+    },
     /// What each quote reply in `room` quotes, by the reply's cursor (task T342b).
     Quotes {
         room: String,
@@ -492,6 +512,12 @@ impl fmt::Debug for Update {
             Self::AppVersion(newer) => f.debug_tuple("AppVersion").field(newer).finish(),
             Self::Access(ends) => f.debug_tuple("Access").field(ends).finish(),
             Self::QuotesOffered(offered) => f.debug_tuple("QuotesOffered").field(offered).finish(),
+            Self::ForwardOffered(offered) => f.debug_tuple("ForwardOffered").field(offered).finish(),
+            Self::Origins { room, origins } => f.debug_struct("Origins").field("room", room).field("origins", &origins.len()).finish(),
+            Self::Forwarded { from, cursor, to } => f.debug_struct("Forwarded").field("from", from).field("cursor", cursor).field("to", to).finish(),
+            Self::NotForwarded { from, cursor, to, reason } => {
+                f.debug_struct("NotForwarded").field("from", from).field("cursor", cursor).field("to", to).field("reason", reason).finish()
+            }
             Self::Quotes { room, quotes } => f.debug_struct("Quotes").field("room", room).field("quotes", &quotes.len()).finish(),
             Self::Threads { room, parents } => f.debug_struct("Threads").field("room", room).field("replies", &parents.len()).finish(),
             Self::Files { files } => f.debug_struct("Files").field("files", &files.len()).finish(),
@@ -694,6 +720,9 @@ pub struct Window {
     threads: HashMap<String, std::collections::BTreeMap<u64, u64>>,
     /// Quote replies (T342b).
     quotes: quote::Quotes,
+    /// The Forward form, and where each room's forwarded messages come from, by cursor (T440).
+    forward: forward::ForwardForm,
+    origins: HashMap<String, std::collections::BTreeMap<u64, crewcraft_client_core::room_view::Origin>>,
     /// The thread shown beside the conversation: `(room, parent)` (T340b).
     open_thread: Option<(String, u64)>,
     /// The thread composer's text (T340b).
@@ -922,6 +951,9 @@ struct Bubbles<'a> {
     /// What the room's quote replies quote (T342b), and whether a message can be quoted.
     quotes: &'a std::collections::BTreeMap<u64, quote::Block>,
     can_quote: bool,
+    /// Where the room's forwarded messages come from (T440), and whether a message can be forwarded.
+    origins: &'a std::collections::BTreeMap<u64, crewcraft_client_core::room_view::Origin>,
+    can_forward: bool,
     /// Who reacted to each message with what (T341b).
     reactions: &'a std::collections::BTreeMap<u64, crewcraft_ui_model::MessageReactions>,
     pinned: Option<u64>,
@@ -953,6 +985,8 @@ enum MessageAction {
     Quote(u64),
     /// Show the quoted message at this cursor (T342b).
     OpenQuoted(u64),
+    /// Ask where the message at this cursor goes (T440).
+    Forward(u64),
     /// Add (`true`) or take back a reaction on the message at this cursor (T341b).
     React(u64, u8, bool),
     Pin(u64, bool),
@@ -1142,6 +1176,7 @@ impl Window {
                 self.message_files.remove(&room);
                 self.threads.remove(&room);
                 self.quotes.forget(&room);
+                self.origins.remove(&room);
                 self.reactions.remove(&room);
                 self.archived.remove(&room);
                 self.sent_times.remove(&room);
@@ -1212,6 +1247,15 @@ impl Window {
             Update::Access(ends) => self.access = ends,
             Update::QuotesOffered(offered) => self.quotes.offered = offered,
             Update::Quotes { room, quotes } => self.quotes.set(room, quotes),
+            Update::ForwardOffered(offered) => {
+                self.put_forward_away();
+                self.forward.offered = offered;
+            }
+            Update::Origins { room, origins } => {
+                self.origins.insert(room, origins.into_iter().collect());
+            }
+            Update::Forwarded { from, cursor, to } => self.forwarded(&from, cursor, &to),
+            Update::NotForwarded { from, cursor, to, reason } => self.not_forwarded(&from, cursor, &to, &reason),
             Update::Storage { used, quota } => self.storage = Some((used, quota)),
             Update::Preview { file, bytes } => {
                 let state = match decode_preview(&bytes) {
@@ -1398,6 +1442,8 @@ impl Window {
                 self.message_files.clear();
                 self.threads.clear();
                 self.quotes = quote::Quotes::default();
+                self.forward = forward::ForwardForm::default();
+                self.origins.clear();
                 self.reactions.clear();
                 self.archived.clear();
                 self.sent_times.clear();
@@ -1871,6 +1917,10 @@ impl Window {
             self.results_ui(ui);
             return;
         }
+        if self.forwarding(&room) {
+            self.forward_ui(ui, &room);
+            return;
+        }
         egui::Panel::top("crewcraft-conversation-header").show(ui, |ui| {
             ui.horizontal(|ui| {
                 direct::room_heading(ui, RichText::new(self.rooms.label(&room)).heading(), 0.6);
@@ -1896,6 +1946,7 @@ impl Window {
         let previews = self.shown_previews();
         let replies = self.reply_counts(&room);
         let quotes = self.quotes.in_room(&room);
+        let origins = self.origins.get(&room).cloned().unwrap_or_default();
         let reactions = self.reactions.get(&room).cloned().unwrap_or_default();
         let saved = self.saved_in(&room);
         let times = self.sent_times.get(&room).cloned().unwrap_or_default();
@@ -1915,6 +1966,8 @@ impl Window {
             replies: &replies,
             quotes: &quotes,
             can_quote: self.quotes.offered,
+            origins: &origins,
+            can_forward: self.forward.offered,
             reactions: &reactions,
             pinned: self.pins.get(&room).map(|pin| pin.target),
             saved: &saved,
@@ -2067,6 +2120,12 @@ impl Window {
         match self.phone_pane {
             PhonePane::Conversation if in_conversation => {
                 let room = self.rooms.selected().map(str::to_owned).unwrap_or_default();
+                if self.forwarding(&room) {
+                    if !ui.input(|input| input.key_pressed(Key::Escape)) {
+                        return self.forward_ui(ui, &room);
+                    }
+                    self.cancel_forward();
+                }
                 egui::Panel::top("crewcraft-conversation-bar").show(ui, |ui| {
                     ui.horizontal(|ui| {
                         if ui.add_sized([96.0, TOUCH_TARGET], egui::Button::new("< Chats")).clicked() {
@@ -2118,6 +2177,7 @@ impl Window {
                 let previews = self.shown_previews();
                 let replies = self.reply_counts(&room);
                 let quotes = self.quotes.in_room(&room);
+                let origins = self.origins.get(&room).cloned().unwrap_or_default();
                 let reactions = self.reactions.get(&room).cloned().unwrap_or_default();
                 let saved = self.saved_in(&room);
                 let times = self.sent_times.get(&room).cloned().unwrap_or_default();
@@ -2137,6 +2197,8 @@ impl Window {
                     replies: &replies,
                     quotes: &quotes,
                     can_quote: self.quotes.offered,
+                    origins: &origins,
+                    can_forward: self.forward.offered,
                     reactions: &reactions,
                     pinned: self.pins.get(&room).map(|pin| pin.target),
                     saved: &saved,
@@ -2323,7 +2385,7 @@ impl Window {
 
     /// Esc in the wide chat window closes the innermost thing open, and focus goes back to the control that opened it
     /// (rule 1 of the Craft accessibility standard, T407): the Activity, Saved or Files pane, else the search results,
-    /// else a message's Delete confirmation, else the Members pane (a question in it first, then a person's choices),
+    /// else the Forward form (T440), else a message's Delete confirmation, else the Members pane (a question in it first, then a person's choices),
     /// else the composer's quote (T342b), else the thread pane. The Calendar and the attach path entry handle their
     /// own Esc, and an open drop-down list takes its own.
     fn chat_escape(&mut self, ui: &Ui) {
@@ -2403,6 +2465,8 @@ impl Window {
             self.cancel_direct();
         } else if self.results.is_some() && selected.is_some() {
             self.close_results();
+        } else if selected.as_ref().is_some_and(|room| self.forwarding(room)) {
+            self.cancel_forward();
         } else if let Some(cursor) = self.selected_message.filter(|_| self.confirm_delete) {
             self.confirm_delete = false;
             self.focus_to = Some(Return::Delete(cursor));
@@ -3094,6 +3158,7 @@ impl Window {
         let previews = self.shown_previews();
         let replies = std::collections::BTreeMap::new();
         let quotes = self.quotes.in_room(room);
+        let origins = self.origins.get(room).cloned().unwrap_or_default();
         let reactions = self.reactions.get(room).cloned().unwrap_or_default();
         let saved = self.saved_in(room);
         let times = self.sent_times.get(room).cloned().unwrap_or_default();
@@ -3108,6 +3173,8 @@ impl Window {
             replies: &replies,
             quotes: &quotes,
             can_quote: self.quotes.offered,
+            origins: &origins,
+            can_forward: self.forward.offered,
             reactions: &reactions,
             pinned: self.pins.get(room).map(|pin| pin.target),
             saved: &saved,
@@ -3207,6 +3274,7 @@ impl Window {
             }
             Some(MessageAction::Quote(cursor)) => self.start_quote(room, cursor),
             Some(MessageAction::OpenQuoted(cursor)) => self.open_quoted(room, cursor),
+            Some(MessageAction::Forward(cursor)) => self.start_forward(room, cursor),
             Some(MessageAction::Load(range, oldest, control)) => {
                 self.loading.insert(room.to_owned(), (range, oldest, control));
                 self.announce("Loading messages...".to_owned());
@@ -3665,33 +3733,40 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
         let stroke = if focused { egui::Stroke::new(2.0, ui.visuals().selection.stroke.color) } else { egui::Stroke::NONE };
         let shown = egui::Frame::new().fill(fill).stroke(stroke).corner_radius(radius).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
             ui.set_max_width(max);
-            // What the message quotes, above its own words (T342b).
-            if let Some(block) = message_cursor.and_then(|cursor| look.quotes.get(&cursor)) {
-                action = quote::block_ui(ui, block);
-            }
-            let rich = RichText::new(text);
-            let rich = if failed {
-                rich.color(ui.visuals().error_fg_color)
-            } else if pending {
-                rich.color(ui.visuals().weak_text_color())
-            } else {
-                rich
-            };
-            let label = egui::Label::new(rich).wrap();
-            let label = if selectable.is_some() { label.sense(egui::Sense::click()) } else { label };
-            let response = ui.add(label);
-            if let Some(cursor) = selectable.filter(|_| look.actions) {
-                focus_if(focus_to, Return::Message(cursor), &response);
-                // A message focus moves to comes into view.
-                if response.gained_focus() {
-                    response.scroll_to_me(None);
+            // One above the other, from the side the bubble is on.
+            ui.with_layout(Layout::top_down(if mine { Align::Max } else { Align::Min }), |ui| {
+                // What the message quotes, above its own words (T342b).
+                if let Some(block) = message_cursor.and_then(|cursor| look.quotes.get(&cursor)) {
+                    action = quote::block_ui(ui, block);
                 }
-            }
-            if response.clicked()
-                && let Some(cursor) = selectable
-            {
-                action = Some(MessageAction::Select(cursor));
-            }
+                // Who wrote a forwarded message, and when (T440).
+                if let Some(origin) = message_cursor.and_then(|cursor| look.origins.get(&cursor)) {
+                    ui.label(RichText::new(forward::origin_line(look.clock, origin)).small().italics());
+                }
+                let rich = RichText::new(text);
+                let rich = if failed {
+                    rich.color(ui.visuals().error_fg_color)
+                } else if pending {
+                    rich.color(ui.visuals().weak_text_color())
+                } else {
+                    rich
+                };
+                let label = egui::Label::new(rich).wrap();
+                let label = if selectable.is_some() { label.sense(egui::Sense::click()) } else { label };
+                let response = ui.add(label);
+                if let Some(cursor) = selectable.filter(|_| look.actions) {
+                    focus_if(focus_to, Return::Message(cursor), &response);
+                    // A message focus moves to comes into view.
+                    if response.gained_focus() {
+                        response.scroll_to_me(None);
+                    }
+                }
+                if response.clicked()
+                    && let Some(cursor) = selectable
+                {
+                    action = Some(MessageAction::Select(cursor));
+                }
+            });
         });
         // A search result's message comes into view once (T321).
         if focused && look.scroll {
@@ -3772,6 +3847,10 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
                 if ui.button("Mark unread from here").clicked() {
                     action = Some(MessageAction::MarkUnread(cursor));
                 }
+                // From an archive too: it is the room it goes to that must take messages (T440).
+                if look.can_forward && ui.button("Forward").clicked() {
+                    action = Some(MessageAction::Forward(cursor));
+                }
                 if !look.read_only {
                     let pinned = look.pinned == Some(cursor);
                     if ui.small_button(if pinned { "Unpin message" } else { "Pin message" }).clicked() {
@@ -3831,7 +3910,8 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
                 if delete.clicked() {
                     action = Some(MessageAction::AskDelete);
                 }
-                if ui.button("Edit").clicked() {
+                // A forwarded message says what someone else wrote (T440).
+                if !look.origins.contains_key(&cursor) && ui.button("Edit").clicked() {
                     action = Some(MessageAction::Edit(cursor, text));
                 }
                 if ui.button("Reply").clicked() {

@@ -176,7 +176,8 @@ pub(crate) fn sign_in(stream: Transport, credentials: &SignIn<'_>, client: &str)
             | crewcraft_proto::request::FEATURE_RENEWAL
             | crewcraft_proto::request::FEATURE_QUOTES
             | crewcraft_proto::request::FEATURE_APP_UPDATE
-            | crewcraft_proto::request::FEATURE_MESSAGE_TIMES,
+            | crewcraft_proto::request::FEATURE_MESSAGE_TIMES
+            | crewcraft_proto::request::FEATURE_FORWARD,
         client: client.into(),
     };
     let settings = Settings::new(credentials.email);
@@ -217,7 +218,8 @@ pub(crate) fn resume(stream: Transport, ticket: &ResumeTicket, client: &str) -> 
             | crewcraft_proto::request::FEATURE_RENEWAL
             | crewcraft_proto::request::FEATURE_QUOTES
             | crewcraft_proto::request::FEATURE_APP_UPDATE
-            | crewcraft_proto::request::FEATURE_MESSAGE_TIMES,
+            | crewcraft_proto::request::FEATURE_MESSAGE_TIMES
+            | crewcraft_proto::request::FEATURE_FORWARD,
         client: client.into(),
     };
     let settings = Settings::new(ticket.email());
@@ -273,7 +275,8 @@ pub(crate) fn finish_external(
             | crewcraft_proto::request::FEATURE_RENEWAL
             | crewcraft_proto::request::FEATURE_QUOTES
             | crewcraft_proto::request::FEATURE_APP_UPDATE
-            | crewcraft_proto::request::FEATURE_MESSAGE_TIMES,
+            | crewcraft_proto::request::FEATURE_MESSAGE_TIMES
+            | crewcraft_proto::request::FEATURE_FORWARD,
         client: client.into(),
     };
     let settings = Settings::new(email);
@@ -434,6 +437,24 @@ impl SignedInSession {
             return Err(LabError::Usage);
         }
         self.chat.quote(room, quoted, text, files, 0, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server forwards messages (task T440).
+    pub fn forwards_offered(&self) -> bool {
+        self.chat.forwards()
+    }
+
+    /// Forward the message at `cursor` in `from`, with its files, to `to` (task T440).
+    pub fn forward(&mut self, from: &str, cursor: u64, to: &str) -> Result<u64, LabError> {
+        if !valid_room(from) || !valid_room(to) || cursor == 0 {
+            return Err(LabError::Usage);
+        }
+        self.chat.forward(from, cursor, to, 0, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Where each forwarded message in `room` comes from, by its cursor (task T440).
+    pub fn origins(&mut self, room: &str) -> Vec<(u64, crewcraft_client_core::room_view::Origin)> {
+        self.chat.view(room).map(|view| view.origins().iter().map(|(cursor, origin)| (*cursor, origin.clone())).collect()).unwrap_or_default()
     }
 
     /// Add (`on`) or take back `reaction` on the message at `target` in `room` (task T341b).

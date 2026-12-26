@@ -300,6 +300,18 @@ impl Server {
         Ok(cursor)
     }
 
+    /// As `post`, for `RoomService::forward`, from the same bucket (task T440).
+    pub(crate) fn forward(&mut self, slug: &str, author: &str, html: &str, now_ms: u64) -> Result<u64, ServerError> {
+        self.require_member(slug, author)?;
+        if !self.limiter.check(&author.to_owned(), now_ms) {
+            return Err(ServerError::RateLimited);
+        }
+        let service = self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?;
+        let cursor = service.forward(author, html).map_err(ServerError::Service)?;
+        service.keep_sent(cursor, now_ms);
+        Ok(cursor)
+    }
+
     /// As `post`, for `RoomService::edit`, from the same bucket.
     pub fn edit(&mut self, slug: &str, actor: &str, target: u64, text: &str, now_ms: u64) -> Result<u64, ServerError> {
         self.require_member(slug, actor)?;

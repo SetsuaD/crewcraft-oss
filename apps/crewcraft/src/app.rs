@@ -781,6 +781,10 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         }],
         Event::Saved { path } => vec![Update::Done(format!("Saved to {}", path.display()))],
         Event::QuotesOffered(offered) => vec![Update::QuotesOffered(offered)],
+        Event::ForwardOffered(offered) => vec![Update::ForwardOffered(offered)],
+        Event::Origins { room, origins } => vec![Update::Origins { room, origins }],
+        Event::Forwarded { from, cursor, to } => vec![Update::Forwarded { from, cursor, to }],
+        Event::NotForwarded { from, cursor, to, reason } => vec![Update::NotForwarded { from, cursor, to, reason }],
         // The controller knows which version is running (`newer_app`, in `Controller::poll`).
         Event::AppVersion(_) | Event::CertificateEnds { .. } => Vec::new(),
         Event::Quotes { room, quotes } => vec![Update::Quotes { room, quotes }],

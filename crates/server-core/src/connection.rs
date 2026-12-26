@@ -244,7 +244,11 @@ impl Connection {
         let media_device = self.device.filter(|_| self.features & crewcraft_proto::request::FEATURE_MEDIA != 0);
         let guests_on = guest_meetings_enabled(self.features);
         let quotes = self.features & crewcraft_proto::request::FEATURE_QUOTES != 0;
-        let agreed = crate::current::Agreed { quotes, times: self.features & crewcraft_proto::request::FEATURE_MESSAGE_TIMES != 0 };
+        let agreed = crate::current::Agreed {
+            quotes,
+            origins: self.features & crewcraft_proto::request::FEATURE_FORWARD != 0,
+            times: self.features & crewcraft_proto::request::FEATURE_MESSAGE_TIMES != 0,
+        };
         self.receive_with(server, bytes, now_ms, |s, user, id, request, now| {
             match activity_answer(s, user, request, quotes)
                 .or_else(|| current_answer(s, user, id, request, agreed))
@@ -323,6 +327,7 @@ impl Connection {
                 break;
             }
             let quotes_on = self.features & crewcraft_proto::request::FEATURE_QUOTES != 0;
+            let forwards_on = self.features & crewcraft_proto::request::FEATURE_FORWARD != 0;
             let needs_pins_saved = matches!(request, Request::Pin { .. } | Request::SaveMessage { .. } | Request::ListSaved { .. });
             let (response, follow) = if (needs_pins_saved && !pins_saved)
                 || (matches!(request, Request::MarkUnread { .. }) && !reads)
@@ -334,6 +339,7 @@ impl Connection {
                 || (matches!(request, Request::ListMembers { .. } | Request::ChangeMember { .. }) && !members_on)
                 || (matches!(request, Request::DescribeRoom { .. }) && !details_on)
                 || (matches!(request, Request::Quote { .. }) && !quotes_on)
+                || (matches!(request, Request::Forward { .. }) && !forwards_on)
                 || (matches!(request, Request::SetRoomSetting { .. } | Request::ListRoomSettings) && !room_settings)
                 || (matches!(request, Request::RoomStamps) && !room_stamps)
                 || (is_meeting(&request) && !meetings_on)
@@ -492,6 +498,15 @@ impl Connection {
                         let quoted = encode_push(&Push::Quoted { room: room.clone(), cursor: ev_cursor, quote }).map_err(ConnError::Request)?;
                         out.extend_from_slice(&encode(&quoted).map_err(ConnError::Frame)?);
                     }
+                    // And where a forwarded message comes from (task T440).
+                    if posted
+                        && forwards_on
+                        && let Some(origin) = server.origin_of(room, ev_cursor)
+                    {
+                        let forwarded =
+                            encode_push(&Push::Forwarded { room: room.clone(), cursor: ev_cursor, origin }).map_err(ConnError::Request)?;
+                        out.extend_from_slice(&encode(&forwarded).map_err(ConnError::Frame)?);
+                    }
                     // A message's files follow its push, for a client that agreed to them (task T330c).
                     if posted && self.features & crewcraft_proto::request::FEATURE_FILES != 0 {
                         let files = server.attachments(room, ev_cursor);
@@ -616,6 +631,9 @@ trait Reads {
     fn quote_of(&self, _room: &str, _cursor: u64) -> Option<crewcraft_proto::quote::Quote> {
         None
     }
+    fn origin_of(&self, _room: &str, _cursor: u64) -> Option<crewcraft_proto::forward::Origin> {
+        None
+    }
     /// When the message at `cursor` was sent: only an imported message's original time, or, with `every`, any message's.
     fn sent_of(&self, room: &str, cursor: u64, every: bool) -> Option<u64>;
     fn call_state(&self, room: &str, user: &str, guests_on: bool) -> Vec<Push>;
@@ -675,8 +693,11 @@ impl Reads for DurableServer {
     fn quote_of(&self, room: &str, cursor: u64) -> Option<crewcraft_proto::quote::Quote> {
         DurableServer::quote_of(self, room, cursor)
     }
+    fn origin_of(&self, room: &str, cursor: u64) -> Option<crewcraft_proto::forward::Origin> {
+        DurableServer::origin_of(self, room, cursor)
+    }
     fn sent_of(&self, room: &str, cursor: u64, every: bool) -> Option<u64> {
-        self.imported_sent_ms(room, cursor).or_else(|| self.server.room(room).ok()?.sent_ms(cursor).filter(|_| every))
+        if every { self.sent_ms(room, cursor) } else { self.imported_sent_ms(room, cursor) }
     }
     fn call_state(&self, room: &str, user: &str, guests_on: bool) -> Vec<Push> {
         call_state(self, room, user, guests_on)
@@ -1158,6 +1179,16 @@ fn upload(server: &mut DurableServer, user: &str, request: &Request, now_ms: u64
                 Err(QuoteError::BadAttachment) => Ok((refusal_of(crate::dispatch::E_BAD_ATTACHMENT), None)),
                 Err(QuoteError::Durable(DurableError::Server(error))) => Ok((refusal_of(crate::dispatch::error_code(error)), None)),
                 Err(QuoteError::Durable(error)) => Err(DurableConnError::Storage(error)),
+            });
+        }
+        Request::Forward { from, cursor, to } => {
+            use crate::forward::ForwardError;
+            return Some(match server.forward(from, *cursor, to, user, now_ms) {
+                Ok(cursor) => Ok((Response::Ok { cursor }, None)),
+                Err(ForwardError::NoSuchMessage) => Ok((refusal_of(crate::dispatch::E_NO_SUCH_MESSAGE), None)),
+                Err(ForwardError::OverQuota) => Ok((refusal_of(crate::dispatch::E_OVER_QUOTA), None)),
+                Err(ForwardError::Durable(DurableError::Server(error))) => Ok((refusal_of(crate::dispatch::error_code(error)), None)),
+                Err(ForwardError::Durable(error)) => Err(DurableConnError::Storage(error)),
             });
         }
         Request::Reply { room, parent, text } => {

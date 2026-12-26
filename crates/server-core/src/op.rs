@@ -37,6 +37,9 @@
 //!   service account `service` read the room from here on, or ended that, with the line that says so
 //! - tag 51 `ServiceReply` (T622a): `str slug | str author | str key | u64 quoted | str text | u64 now_ms`, a service
 //!   account's quote reply and the key it was made for, in one record
+//! - tag 53 `Forward` (T440): `str slug | str author | str origin author | u8 has time (0 or 1) | u64 origin time | str
+//!   html | u64 now_ms | u8 count | count × (16 new file | 16 source file)`, a copy of a message from another room, with
+//!   who wrote it and when; its files are new records of the source files' bytes
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -330,6 +333,16 @@ pub enum Op {
         now_ms: u64,
         files: Vec<[u8; 16]>,
     },
+    /// `author` forwarded a message to `slug` (task T440). `html` is what it said then. Each file is a new id, and the file
+    /// it is a copy of.
+    Forward {
+        slug: String,
+        author: String,
+        origin: crewcraft_proto::forward::Origin,
+        html: String,
+        now_ms: u64,
+        files: Vec<([u8; 16], [u8; 16])>,
+    },
     /// The archive room `slug` was a one-to-one conversation in its source (task T352).
     ArchiveDirect {
         slug: String,
@@ -566,6 +579,18 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             out.extend_from_slice(&now_ms.to_be_bytes());
             out.push(u8::try_from(files.len()).map_err(|_| CodecError::FieldLength)?);
             files.iter().for_each(|file| out.extend_from_slice(file));
+        }
+        Op::Forward { slug, author, origin, html, now_ms, files } => {
+            out.push(FORWARD);
+            encode_str(&mut out, slug)?;
+            encode_str(&mut out, author)?;
+            encode_str(&mut out, &origin.author)?;
+            out.push(u8::from(origin.sent_ms.is_some()));
+            out.extend_from_slice(&origin.sent_ms.unwrap_or(0).to_be_bytes());
+            encode_str(&mut out, html)?;
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            out.push(u8::try_from(files.len()).map_err(|_| CodecError::FieldLength)?);
+            files.iter().for_each(|(file, source)| out.extend_from_slice(&[*file, *source].concat()));
         }
         Op::CreateGroup { owner, name, people, now_ms } => {
             out.push(CREATE_GROUP);
@@ -845,6 +870,28 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
                 return Err(CodecError::TrailingBytes);
             }
             Ok(Op::Quote { slug, author, quoted, text, now_ms, files })
+        }
+        FORWARD => {
+            let slug = decode_str(bytes, &mut pos)?;
+            let author = decode_str(bytes, &mut pos)?;
+            let origin_author = decode_str(bytes, &mut pos)?;
+            let [has_time] = decode_array::<1>(bytes, &mut pos)?;
+            let time = decode_u64(bytes, &mut pos)?;
+            let sent_ms = match has_time {
+                0 if time == 0 => None,
+                1 => Some(time),
+                _ => return Err(CodecError::BadKind(has_time)),
+            };
+            let html = decode_str(bytes, &mut pos)?;
+            let now_ms = decode_u64(bytes, &mut pos)?;
+            let [count] = decode_array::<1>(bytes, &mut pos)?;
+            let files = (0..count)
+                .map(|_| Ok((decode_array::<16>(bytes, &mut pos)?, decode_array::<16>(bytes, &mut pos)?)))
+                .collect::<Result<_, CodecError>>()?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Forward { slug, author, origin: crewcraft_proto::forward::Origin { author: origin_author, sent_ms }, html, now_ms, files })
         }
         REACT => {
             let slug = decode_str(bytes, &mut pos)?;
@@ -1165,6 +1212,8 @@ const SERVICE_POST: u8 = 47;
 const NOTICE_ROOM: u8 = 48;
 /// The tag of `Op::Quote` (task T342a).
 const QUOTE: u8 = 49;
+/// The tag of `Op::Forward` (task T440).
+const FORWARD: u8 = 53;
 /// The tags of `Op::ServiceReads` and `Op::ServiceReply` (task T622a).
 const SERVICE_READS: u8 = 50;
 const SERVICE_REPLY: u8 = 51;

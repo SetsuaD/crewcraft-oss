@@ -41,7 +41,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crewcraft_client_core::guest::GuestReply;
-use crewcraft_client_core::room_view::{GapNotice, GuestLobbyState, PinnedMessage, QuoteLine, ReadState, Shown, Unloaded};
+use crewcraft_client_core::room_view::{GapNotice, GuestLobbyState, Origin, PinnedMessage, QuoteLine, ReadState, Shown, Unloaded};
 use crewcraft_proto::activity::{ActivityFilter, ActivitySnapshot};
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::new_room::FoundPeople;
@@ -221,6 +221,25 @@ pub enum Event {
     },
     /// Whether the server takes quote replies, before every `SignedIn` (task T342b).
     QuotesOffered(bool),
+    /// Whether the server forwards messages, before every `SignedIn` (task T440).
+    ForwardOffered(bool),
+    /// Where each forwarded message in `room` comes from, by its cursor, whenever that changes (task T440).
+    Origins {
+        room: String,
+        origins: Vec<(u64, Origin)>,
+    },
+    /// The answer to `Command::Forward` (task T440).
+    Forwarded {
+        from: String,
+        cursor: u64,
+        to: String,
+    },
+    NotForwarded {
+        from: String,
+        cursor: u64,
+        to: String,
+        reason: String,
+    },
     /// The newer version of the app the server has, or `None` when this one is the newest (task T413b): once for each
     /// session, before `SignedIn`, and when the answer changes.
     AppVersion(Option<crewcraft_proto::app_update::Offer>),
@@ -676,6 +695,8 @@ impl Problem {
 const E_NO_SUCH_ROOM: u16 = 1;
 const E_RATE_LIMITED: u16 = 2;
 const E_NOT_ALLOWED: u16 = 3;
+/// The person's files would take more storage than they have.
+const E_OVER_QUOTA: u16 = 12;
 /// A stale meeting version (docs/MEETINGS.md "Wire": `E_CONFLICT`).
 const E_CONFLICT: u16 = 13;
 /// The message is not a live one in the room.
@@ -687,6 +708,19 @@ const E_TOO_MANY_ROOMS: u16 = 22;
 const E_FIXED_ROOM: u16 = 23;
 const E_LAST_OWNER: u16 = 24;
 const E_ROOM_FULL: u16 = 25;
+
+/// Why the server did not forward a message, in the person's words (task T440).
+fn forward_refusal(code: u16) -> String {
+    match code {
+        E_NO_SUCH_ROOM => "You are no longer in that room.",
+        E_RATE_LIMITED => "Too many messages at once. Try again in a moment.",
+        E_NOT_ALLOWED => "You cannot send messages there.",
+        E_NO_SUCH_MESSAGE => "The message is not there any more.",
+        E_OVER_QUOTA => "Its files would take more storage than you have. Delete messages with files you no longer need.",
+        code => return Problem::Refused(code).to_string(),
+    }
+    .to_owned()
+}
 
 /// Why the server did not make `change` to `person`, or did not say who is in a room, in the person's words (task
 /// T319b).
@@ -947,6 +981,7 @@ impl Worker {
             files_sent: BTreeMap::new(),
             threads_sent: BTreeMap::new(),
             quotes_sent: BTreeMap::new(),
+            origins_sent: BTreeMap::new(),
             reactions_sent: BTreeMap::new(),
             pins_sent: BTreeMap::new(),
             room_settings_sent: BTreeMap::new(),
@@ -1092,6 +1127,8 @@ struct Run {
     threads_sent: BTreeMap<String, Vec<(u64, u64)>>,
     /// The last quotes sent, per room (task T342b).
     quotes_sent: BTreeMap<String, Vec<(u64, QuoteLine)>>,
+    /// The last origins of forwarded messages sent, per room (task T440).
+    origins_sent: BTreeMap<String, Vec<(u64, Origin)>>,
     /// The call this app is in, `(room, call)`, and when its next heartbeat is due (task T360a2).
     in_call: Option<(String, u64)>,
     next_heartbeat: Instant,
@@ -1242,6 +1279,7 @@ impl Run {
                 }
                 Some(Input::Command(Command::Reply { room, parent, text })) => self.reply(room, parent, text),
                 Some(Input::Command(Command::Quote { room, quoted, text, files })) => self.quote(room, quoted, text, files),
+                Some(Input::Command(Command::Forward { from, cursor, to })) => self.forward(from, cursor, to),
                 Some(Input::Command(Command::CallStart { room, video })) => self.call_start(room, video),
                 Some(Input::Command(Command::CallJoin { room, call })) => self.call_join(room, call),
                 Some(Input::Command(Command::CallLeave { room, call })) => self.call_leave(room, call),
@@ -1396,6 +1434,7 @@ impl Run {
         self.gaps_sent.clear();
         self.unloaded_sent.clear();
         self.quotes_sent.clear();
+        self.origins_sent.clear();
         self.recovery_epochs.clear();
         self.saved_sent = None;
         self.saved_requested = false;
@@ -1433,6 +1472,7 @@ impl Run {
         let creates_rooms = session.creates_rooms();
         let manages_members = session.manages_members();
         let quotes_offered = session.quotes_offered();
+        let forwards_offered = session.forwards_offered();
         self.polls = 0;
         self.session = Some(session);
         // Whether this version may still be used comes before SignedIn, so the chat never shows first (task T413b).
@@ -1468,6 +1508,7 @@ impl Run {
         self.emit(Event::CreateRoomsOffered(creates_rooms));
         self.emit(Event::MembersOffered(manages_members));
         self.emit(Event::QuotesOffered(quotes_offered));
+        self.emit(Event::ForwardOffered(forwards_offered));
         self.publish_directs();
         self.publish_details();
         self.emit(Event::SignedIn { email: self.me.clone(), rooms });
@@ -1702,6 +1743,7 @@ impl Run {
         self.continued_sent.remove(room);
         self.reactions_sent.remove(room);
         self.quotes_sent.remove(room);
+        self.origins_sent.remove(room);
         self.pins_sent.remove(room);
         if let Some(session) = self.session.as_mut() {
             session.forget_room(room);
@@ -2600,6 +2642,40 @@ impl Run {
         }
     }
 
+    /// Forward a message (task T440): `Forwarded`, or `NotForwarded` with why.
+    fn forward(&mut self, from: String, cursor: u64, to: String) {
+        let refused = |from, to, reason: String| Event::NotForwarded { from, cursor, to, reason };
+        if let Err(problem) = self.follow(&to) {
+            return self.emit(refused(from, to, problem.to_string()));
+        }
+        let Some(session) = self.session.as_mut() else {
+            return self.emit(refused(from, to, Problem::NotSignedIn.to_string()));
+        };
+        if !session.forwards_offered() {
+            return self.emit(refused(from, to, "This server does not forward messages.".to_owned()));
+        }
+        match session.forward(&from, cursor, &to) {
+            Ok(_) => {
+                self.sync_room(&to, false);
+                self.emit(Event::Forwarded { from, cursor, to });
+            }
+            Err(LabError::Chat(ChatError::Rejected(code))) => {
+                // The person was taken out of the room before the app heard (task T319a).
+                if code == E_NO_SUCH_ROOM && self.synced.contains(&to) {
+                    self.drop_room(&to);
+                }
+                self.emit(refused(from, to, forward_refusal(code)));
+            }
+            Err(error) => {
+                let problem = problem(error);
+                self.emit(refused(from, to, format!("{problem} It may have arrived all the same.")));
+                if problem.ends_session() {
+                    self.fail_connection(problem, true);
+                }
+            }
+        }
+    }
+
     /// A post with files (task T330e): as `post`.
     fn post_files(&mut self, room: String, text: String, files: Vec<[u8; 16]>) {
         if let Err(problem) = self.follow(&room) {
@@ -3107,6 +3183,14 @@ impl Run {
             if recovered || self.quotes_sent.get(room).map_or(!quotes.is_empty(), |last| *last != quotes) {
                 self.quotes_sent.insert(room.to_owned(), quotes.clone());
                 self.emit(Event::Quotes { room: room.to_owned(), quotes });
+            }
+        }
+        // Where the room's forwarded messages come from, when that changes (task T440).
+        if let Some(session) = self.session.as_mut() {
+            let origins = session.origins(room);
+            if recovered || self.origins_sent.get(room).map_or(!origins.is_empty(), |last| *last != origins) {
+                self.origins_sent.insert(room.to_owned(), origins.clone());
+                self.emit(Event::Origins { room: room.to_owned(), origins });
             }
         }
         if is_open || recovered {

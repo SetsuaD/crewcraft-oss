@@ -78,10 +78,11 @@ impl Window {
         self.room_labels = labels;
     }
 
-    /// Put both forms away. What was typed stays.
+    /// Put the forms away. What was typed in New room and Direct message stays.
     pub(crate) fn put_forms_away(&mut self) {
         self.new_room.open = false;
         self.direct.open = false;
+        self.put_forward_away();
     }
 
     /// The button that opens the form, `height` high, when the server opens direct messages.
