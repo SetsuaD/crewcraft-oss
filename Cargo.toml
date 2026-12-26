@@ -32,6 +32,7 @@ crewcraft-desktop-ui = { path = "crates/desktop-ui" }
 crewcraft-audio = { path = "crates/audio" }
 crewcraft-call-media = { path = "crates/call-media" }
 crewcraft-sound = { path = "crates/sound" }
+crewcraft-video = { path = "crates/video" }
 crewcraft-ios-links = { path = "crates/ios-links" }
 crewcraft-notify = { path = "crates/notify" }
 crewcraft-autostart = { path = "crates/autostart" }
@@ -85,6 +86,19 @@ debug = false
 # A call's sound has 20 ms for every 20 ms. Unoptimised, the codec and the echo canceller take 16 of them on a fast
 # computer, and a call in a test or a development build drops out.
 [profile.dev.package.opus-pure]
+opt-level = 2
+debug = false
+
+# The same for its pictures: 15 a second, each encoded once and decoded by everybody else.
+[profile.dev.package.kessel-video]
+opt-level = 2
+debug = false
+
+[profile.dev.package.vp8-decoder]
+opt-level = 2
+debug = false
+
+[profile.dev.package.vp8-encoder]
 opt-level = 2
 debug = false
 

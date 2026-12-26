@@ -49,7 +49,7 @@ use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::new_room::FoundPeople;
 use crewcraft_proto::room_details::Detail;
 use crewcraft_ui_model::guest::{GuestCommand, GuestMeetingChange, GuestUpdate};
-use crewcraft_ui_model::{CallSoundState, Command, SoundLink};
+use crewcraft_ui_model::{CallPicturesState, CallSoundState, Command, SoundLink};
 use rand_core::{OsRng, RngCore};
 use rustls::client::ResolvesClientCert;
 
@@ -450,6 +450,8 @@ pub enum Event {
     },
     /// How the call this app is in sounds, when that changed (task T451).
     CallSound(CallSoundState),
+    /// Which pictures there are in the call this app is in, when that changed (task T458).
+    CallPictures(CallPicturesState),
     /// This app left its call in `room`; `reason` says why when it did not choose to (task T360a2).
     LeftCall {
         room: String,
@@ -1421,6 +1423,11 @@ impl Run {
                     self.muted = on;
                     if let Some(sound) = &self.sound {
                         sound.order(Order::Mute(on));
+                    }
+                }
+                Some(Input::Command(Command::CallCamera { on })) => {
+                    if let Some(sound) = &self.sound {
+                        sound.order(Order::Camera(on));
                     }
                 }
                 Some(Input::Sound(of, report)) if of == self.calls_entered => self.sound_report(report),
@@ -2878,6 +2885,7 @@ impl Run {
                 }
                 self.emit(Event::CallSound(state));
             }
+            Report::Pictures(state) => self.emit(Event::CallPictures(state)),
         }
     }
 

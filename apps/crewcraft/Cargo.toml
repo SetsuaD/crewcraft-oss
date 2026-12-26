@@ -32,6 +32,8 @@ crewcraft-proto.workspace = true
 crewcraft-call-media.workspace = true
 # Its microphone and speaker (T450); a phone asks the person first (T455).
 crewcraft-sound.workspace = true
+# Its camera and the video codec (T458).
+crewcraft-video.workspace = true
 # Call keys: sealing sender keys and SFrame (T360d3).
 crewcraft-sframe = { path = "../../crates/sframe" }
 crewcraft-strict-toml.workspace = true

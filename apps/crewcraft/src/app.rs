@@ -884,6 +884,8 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::InCall { room, call } => vec![Update::InCall { room, call: Some(call), reason: None }],
         Event::LeftCall { room, reason } => vec![Update::InCall { room, call: None, reason }],
         Event::CallSound(sound) => vec![Update::CallSound(sound)],
+        // Shown in the window with T459; until then only the command line turns a camera on.
+        Event::CallPictures(_) => Vec::new(),
         Event::CallSecurity { room, call, kid, from } => vec![Update::CallSecurity { room, call, kid, from }],
         Event::SearchResults { query, hits } => vec![Update::SearchResults {
             query,

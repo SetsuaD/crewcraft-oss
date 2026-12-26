@@ -170,7 +170,7 @@ ask themselves (PLI or FIR), at most twice a second for each camera or share, so
 camera send nothing else. The server does not adapt video to a slow connection.
 
 **Built (T457).** The app's side of it, in `crates/call-media`: a session offers a camera and a screen share to send, and
-takes eight cameras and one screen share. Encoded VP8 frames go in and come out; cameras, codecs and the pictures in the
+takes eight cameras and one screen share. Encoded VP8 frames go in and come out; the camera and the codec are T458's, and the pictures in the
 window come next.
 
 - **Keys.** Each picture is a stream of its own under the person's sender key. Its SFrame key id is the sender key's id
@@ -339,9 +339,26 @@ Not yet: a level meter.
 
 **From the command line, built (T454).** `crewcraft lab call`, beside the development client `lab chat` and like it only
 for a server on the same computer, enrolls a device, signs in, and starts the call of a room or joins the one there is.
-It uses the microphone and speaker of `crewcraft sound`, takes `mute`, `unmute`, `who` and `leave`, and prints what the call
+It uses the microphone and speaker of `crewcraft sound`, takes `mute`, `unmute`, `camera on`, `camera off`, `who` and `leave`, and prints what the call
 bar would say. A terminal that closes leaves the call. The call is the window's own: `apps/crewcraft/src/call_command.rs`
 only drives the worker. An installed app's own sign-in cannot be used from the command line yet.
+
+**Cameras, built (T458).** A camera can be turned on in a call, and everybody in it gets the picture. `crates/video` has the
+cameras (`kessel-video`: V4L2, Media Foundation, AVFoundation, Camera2) and the codec (VP8 at no more than 640 by 480, 15
+pictures and 500 kilobits a second). In the app, `call_pictures` runs beside the call's sound:
+
+- The camera and its encoder have a thread while the camera is on, and what the others show is decoded in another, so no
+  voice waits for a picture.
+- The newest picture of each person is put on a stage (`CallStage`) that the window draws from. Older ones nobody drew are
+  dropped, so a window that is slow or hidden holds nothing up. When decoding falls behind by 60 frames the picture starts
+  again with a keyframe.
+- A picture from somebody else's app is decoded only up to 2560 by 1600, and a frame that cannot be decoded costs no more
+  than the wait for a keyframe.
+- The camera is off when a call begins, and closes when it is turned off or the call is over. One that is missing or
+  unplugged is tried again every three seconds.
+
+`crewcraft lab call` takes `camera on` and `camera off`, and says who shows a camera. The window's controls come next
+(T459); phones do not offer a camera yet, because they have to ask the person first.
 
 **Phones, built (T455).** The same call runs on iPhone and Android. `apps/crewcraft/src/phone_sound.rs` tells the phone
 when the app is in a call, before the first device opens and after the last one closed, and has the person asked for

@@ -36,6 +36,7 @@ crewcraft-enroll.workspace = true
 crewcraft-tls.workspace = true
 crewcraft-totp.workspace = true
 crewcraft-ui-model.workspace = true
+crewcraft-video.workspace = true
 # PEM for the test's certificates (rcgen is built without its PEM feature).
 base64.workspace = true
 

@@ -1,5 +1,6 @@
 //! The sound of the call this app is in (docs/CALLS.md, task T451): one thread that owns the call's media session
-//! (`crewcraft-call-media`), its UDP socket, and the microphone and speaker.
+//! (`crewcraft-call-media`), its UDP socket, and the microphone and speaker. The call's pictures go through the same
+//! session (`call_pictures`, task T458).
 //!
 //! The worker (`worker.rs`) owns the call itself and talks to the chat server. It hands orders in with
 //! [`CallSound::order`]; the thread's [`Report`]s come back among the worker's inputs. A session is made in three steps:
@@ -19,8 +20,10 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crewcraft_call_media::{CallMedia, Cleaner, State};
-use crewcraft_ui_model::{CallSoundState, DeviceChoice, DeviceTrouble, SoundDevice, SoundDevices, SoundLink};
+use crewcraft_ui_model::{CallPicturesState, CallSoundState, CallStage, DeviceChoice, DeviceTrouble, SoundDevice, SoundDevices, SoundLink};
 use zeroize::Zeroizing;
+
+use crate::call_pictures::{CallCamera, Pictures};
 
 /// The length of one frame.
 const FRAME: Duration = Duration::from_millis(20);
@@ -58,6 +61,9 @@ pub trait CallDevices: Send + Sync {
     fn list(&self) -> Result<SoundDevices, DeviceTrouble>;
     fn microphone(&self, id: Option<&str>) -> Result<Box<dyn CallMicrophone>, DeviceTrouble>;
     fn speaker(&self, id: Option<&str>) -> Result<Box<dyn CallSpeaker>, DeviceTrouble>;
+    fn camera(&self, _id: Option<&str>) -> Result<Box<dyn CallCamera>, DeviceTrouble> {
+        Err(DeviceTrouble::Missing)
+    }
     /// A call that uses the devices begins (before the first one opens) or is over (after the last one closed).
     fn in_call(&self, _on: bool) {}
     /// Whether the person chooses among them in the app; otherwise the system's own controls do.
@@ -67,14 +73,20 @@ pub trait CallDevices: Send + Sync {
 }
 
 /// The devices, and which of them the person chose (task T452): the app changes the choice, and a running call follows it.
+/// The window sees the pictures of the call on the stage.
 pub struct CallDesk {
     devices: Arc<dyn CallDevices>,
     choice: Mutex<DeviceChoice>,
+    stage: CallStage,
 }
 
 impl CallDesk {
     pub fn new(devices: Arc<dyn CallDevices>, choice: DeviceChoice) -> Self {
-        Self { devices, choice: Mutex::new(choice) }
+        Self { devices, choice: Mutex::new(choice), stage: CallStage::default() }
+    }
+
+    pub fn stage(&self) -> CallStage {
+        self.stage.clone()
     }
 
     pub fn devices(&self) -> Arc<dyn CallDevices> {
@@ -99,13 +111,14 @@ mod system {
     use crewcraft_sound::{Device, Error, Microphone, Sound, Speaker};
     use crewcraft_ui_model::{DeviceTrouble, SoundDevice, SoundDevices};
 
-    use super::{CallDevices, CallMicrophone, CallSpeaker};
+    use super::{CallCamera, CallDevices, CallMicrophone, CallSpeaker};
+    use crate::call_pictures::SystemCameras;
 
-    pub struct System(Sound);
+    pub struct System(Sound, SystemCameras);
 
     impl Default for System {
         fn default() -> Self {
-            Self(Sound::new("CrewCraft"))
+            Self(Sound::new("CrewCraft"), SystemCameras::default())
         }
     }
 
@@ -131,6 +144,10 @@ mod system {
 
         fn speaker(&self, id: Option<&str>) -> Result<Box<dyn CallSpeaker>, DeviceTrouble> {
             Ok(Box::new(self.0.speaker(id).map_err(trouble)?))
+        }
+
+        fn camera(&self, id: Option<&str>) -> Result<Box<dyn CallCamera>, DeviceTrouble> {
+            self.1.open(id)
         }
     }
 
@@ -172,6 +189,8 @@ pub enum Order {
         others: OthersKeys,
     },
     Mute(bool),
+    /// Turn the camera on or off.
+    Camera(bool),
 }
 
 /// The sender keys of the others in the call, by person and key id.
@@ -186,6 +205,8 @@ pub enum Report {
     Lost,
     /// How the call sounds now, when it changed.
     State(CallSoundState),
+    /// Which pictures there are now, when that changed.
+    Pictures(CallPicturesState),
 }
 
 /// The running thread. Dropping it ends the session and closes the devices.
@@ -204,6 +225,8 @@ impl CallSound {
         let run = Run {
             media,
             socket: None,
+            pictures: Pictures::new(desk.clone()),
+            told_pictures: CallPicturesState::default(),
             desk,
             microphone: Device::new(now),
             speaker: Device::new(now),
@@ -250,27 +273,27 @@ impl Drop for CallSound {
 type Opened<T> = Result<(Box<T>, bool), DeviceTrouble>;
 
 /// A device that is open, being opened, or tried again later.
-struct Device<T: ?Sized> {
+pub(crate) struct Device<T: ?Sized> {
     /// What the person chose; `None` is the system's.
     chosen: Option<SoundDevice>,
-    open: Option<Box<T>>,
+    pub(crate) open: Option<Box<T>>,
     /// Whether `open` is the system's in place of the chosen one, which is then tried again.
     instead: bool,
     /// `open` is new since this was last looked at.
     new: bool,
     opening: Option<Receiver<Opened<T>>>,
     next_try: Instant,
-    trouble: Option<DeviceTrouble>,
+    pub(crate) trouble: Option<DeviceTrouble>,
 }
 
 impl<T: ?Sized + Send + 'static> Device<T> {
-    fn new(now: Instant) -> Self {
+    pub(crate) fn new(now: Instant) -> Self {
         Self { chosen: None, open: None, instead: false, new: false, opening: None, next_try: now, trouble: None }
     }
 
     /// Change to `chosen`, take what was opened, let go of what was `lost`, and open one when it is time. In place of a
     /// chosen one that cannot be used the system's is.
-    fn turn(
+    pub(crate) fn turn(
         &mut self,
         now: Instant,
         chosen: Option<SoundDevice>,
@@ -305,7 +328,7 @@ impl<T: ?Sized + Send + 'static> Device<T> {
         if (self.open.is_none() || self.instead) && now >= self.next_try {
             let (done, opening) = mpsc::channel();
             let (id, only) = (self.chosen.as_ref().map(|chosen| chosen.id.clone()), self.open.is_some());
-            let started = thread::Builder::new().name("crewcraft-sound-device".into()).spawn(move || {
+            let started = thread::Builder::new().name("crewcraft-device".into()).spawn(move || {
                 let opened = open(id.as_deref()).map(|device| (device, true));
                 let _ = done.send(match opened {
                     Err(_) if id.is_some() && !only => open(None).map(|device| (device, false)),
@@ -321,6 +344,8 @@ impl<T: ?Sized + Send + 'static> Device<T> {
 struct Run {
     media: CallMedia,
     socket: Option<UdpSocket>,
+    pictures: Pictures,
+    told_pictures: CallPicturesState,
     desk: Arc<CallDesk>,
     microphone: Device<dyn CallMicrophone>,
     speaker: Device<dyn CallSpeaker>,
@@ -361,6 +386,7 @@ impl Run {
             }
             self.receive(now);
             self.sound(now);
+            self.pictures.turn(now, &mut self.media);
             let next = self.media.poll(now, &mut out);
             self.send(&mut out);
             self.tell();
@@ -391,6 +417,7 @@ impl Run {
                 self.set_others(others);
             }
             Order::Mute(muted) => self.muted = muted,
+            Order::Camera(on) => self.pictures.camera(Instant::now(), &mut self.media, on),
         }
     }
 
@@ -515,6 +542,11 @@ impl Run {
         if self.told.as_ref() != Some(&state) {
             self.told = Some(state.clone());
             (self.report)(Report::State(state));
+        }
+        let pictures = self.pictures.state();
+        if self.told_pictures != pictures {
+            self.told_pictures.clone_from(&pictures);
+            (self.report)(Report::Pictures(pictures));
         }
     }
 }

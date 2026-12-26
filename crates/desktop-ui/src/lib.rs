@@ -40,7 +40,7 @@ pub mod text;
 pub use access::AccessEnds;
 pub use app_update::NewerApp;
 pub use calendar::parse_start;
-pub use call_bar::problems as call_problems;
+pub use call_bar::{camera_problem, problems as call_problems};
 pub use clock::{Clock, shown_time};
 pub use notifications::Notification;
 

@@ -11,7 +11,10 @@
 pub mod composer;
 pub mod feed;
 pub mod guest;
+pub mod pictures;
 pub mod room_list;
+
+pub use pictures::{CallPicture, CallPicturesState, CallStage, PictureImage, PictureOf, StageOfCall, StagePicture};
 
 /// Longest message the composer submits, in characters (`char`s) after trimming. It matches the server's limit
 /// (`crewcraft_server_core::room_service::MAX_TEXT_CHARS`), so a draft the composer accepts is never refused for length.
@@ -29,7 +32,7 @@ pub enum SoundLink {
     NotHere,
 }
 
-/// Why a microphone or a speaker cannot be used (task T451).
+/// Why a microphone, a speaker or a camera cannot be used (task T451).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceTrouble {
     NoSoundSystem,
@@ -131,6 +134,8 @@ pub enum Command {
     CallLeave { room: String, call: u64 },
     /// Mute the microphone in the call this app is in, or unmute it (task T451).
     CallMute { on: bool },
+    /// Turn the camera on or off in the call this app is in (task T458). It is off when a call begins.
+    CallCamera { on: bool },
     /// Add (`on`) or take back the reaction with code `reaction` (see `crewcraft_proto::push::REACTIONS`) on the message
     /// at `target` in `room` (task T341b).
     React { room: String, target: u64, reaction: u8, on: bool },

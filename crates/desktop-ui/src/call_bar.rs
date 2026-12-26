@@ -4,7 +4,7 @@
 //! Called by `lib.rs` with the app's `CallSound` updates and in every frame; the keys are in `go_to.rs`. Joining and
 //! leaving stay in the room's header (`call_controls`).
 
-use crewcraft_ui_model::{CallSoundState, Command, DeviceTrouble, SoundLink};
+use crewcraft_ui_model::{CallPicturesState, CallSoundState, Command, DeviceTrouble, SoundLink};
 use egui::{Button, Label, RichText, Ui, vec2};
 
 use crate::{Action, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, live_label};
@@ -21,15 +21,24 @@ pub fn problems(sound: &CallSoundState) -> Vec<String> {
     for (device, trouble, so) in
         [("microphone", &sound.microphone, "the others cannot hear you"), ("speaker", &sound.speaker, "you cannot hear the others")]
     {
-        problems.extend(trouble.as_ref().map(|trouble| match trouble {
-            DeviceTrouble::NoSoundSystem => format!("The sound of this computer cannot be reached, so {so}."),
-            DeviceTrouble::Missing => format!("There is no {device}, so {so}."),
-            DeviceTrouble::Denied => format!("The system does not let this app use the {device}, so {so}. Its privacy settings can allow it."),
-            DeviceTrouble::Instead(name) => format!("{name} cannot be used now, so the system's {device} is used instead."),
-            DeviceTrouble::Other(why) => format!("The {device} does not work ({why}), so {so}."),
-        }));
+        problems.extend(trouble.as_ref().map(|trouble| device_problem(device, trouble, so)));
     }
     problems
+}
+
+/// Why the others cannot see this person, though their camera is on.
+pub fn camera_problem(pictures: &CallPicturesState) -> Option<String> {
+    pictures.camera.as_ref().map(|trouble| device_problem("camera", trouble, "the others cannot see you"))
+}
+
+fn device_problem(device: &str, trouble: &DeviceTrouble, so: &str) -> String {
+    match trouble {
+        DeviceTrouble::NoSoundSystem => format!("The sound of this computer cannot be reached, so {so}."),
+        DeviceTrouble::Missing => format!("There is no {device}, so {so}."),
+        DeviceTrouble::Denied => format!("The system does not let this app use the {device}, so {so}. Its privacy settings can allow it."),
+        DeviceTrouble::Instead(name) => format!("{name} cannot be used now, so the system's {device} is used instead."),
+        DeviceTrouble::Other(why) => format!("The {device} does not work ({why}), so {so}."),
+    }
 }
 
 impl Window {

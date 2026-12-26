@@ -80,8 +80,9 @@ Each is decided when its milestone starts, and recorded here if it adds a row.
 - **DTLS and SRTP for calls (M7). Decided 2026-11-26:** CrewCraft's own provider built from RustCrypto crates,
   `crewcraft-media-crypto` (listed under "Crates that stay pure Rust"). It adds no row.
 - **Audio and video codecs (M7).** Opus audio is **decided** (2026-11-26): `opus-pure`, pure Rust, chosen by the
-  conformance vectors ([CALLS.md](CALLS.md)); it adds no row. Video codecs are still open: Rust encoders and decoders
-  exist for AV1, and hardware codecs are reached through the operating system.
+  conformance vectors ([CALLS.md](CALLS.md)); it adds no row. Video is VP8 (**decided** 2026-12-26, T458):
+  `vp8-encoder` and `vp8-decoder`, Rust alone. Cameras come through `kessel-video`, which declares each system's own
+  functions and compiles no C. Neither adds a row.
 - **Audio input and output (M7). Decided 2026-11-30: no C on any platform; built in T450 (`crates/sound`).** The common
   crate, `cpal`, reaches ALSA on Linux through `alsa-sys`, which uses `pkg-config` and links the system's C library. So on
   Linux the app does not use it: the `pulseaudio` crate speaks the sound server's protocol over its socket in Rust, which
