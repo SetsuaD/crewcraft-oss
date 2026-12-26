@@ -295,14 +295,17 @@ required = "2026.12.20"                        # optional: the oldest version th
 get = "https://chat.example.org/get-crewcraft" # optional: where people get it; https only
 ```
 
-An app older than `newest` can learn that there is a newer version, and one older than `required` that it must be
-updated before it is used. Put a platform's new version where `get` leads before you raise `required`, or its people
-are told to update to something they cannot get yet.
+An app older than `newest` shows a line that a newer version is available, which the person can put off. An app older
+than `required` shows only that it must be updated, in place of the chat, as soon as its person is signed in and not in
+a call. Its Update button opens `get` in the browser. Set `required` to the same version as `newest` to have everyone on
+the newest version before they go on. Put a platform's new version where `get` leads before you raise `required`, or its
+people are told to update to something they cannot get yet.
 
-The file counts at once, without a restart. A server does not start with a file that does not check out, and it says
-which line is wrong; a server that is already running goes on with what the file said before and writes the reason to
-its log. Without the file no app is told anything. This reminds people and keeps old versions out of use by their own
-screen. It does not make the server refuse an app that hides its version.
+The file counts without a restart: an app asks when it connects and every ten minutes. A server does not start with a
+file that does not check out, and it says which line is wrong; a server that is already running goes on with what the
+file said before and writes the reason to its log. Without the file no app is told anything, and an app that cannot ask
+stays open. This keeps old versions out of use by their own screen. It does not make the server refuse an app that hides
+its version.
 
 ## 5. Watch its health
 

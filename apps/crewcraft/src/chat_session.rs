@@ -825,6 +825,11 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         }
     }
 
+    /// Whether the server can say which version of the app people should have (T413a).
+    pub fn app_updates(&self) -> bool {
+        self.features() & crewcraft_proto::request::FEATURE_APP_UPDATE != 0
+    }
+
     /// The newer version of the app the server has for one of `version` on `platform`, if any (T413a).
     /// `Unsupported` on a server that does not know.
     pub fn app_update(
@@ -834,7 +839,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         now_ms: u64,
         deadline: Instant,
     ) -> Result<Option<crewcraft_proto::app_update::Offer>, ChatError> {
-        if self.features() & crewcraft_proto::request::FEATURE_APP_UPDATE == 0 {
+        if !self.app_updates() {
             return Err(ChatError::Unsupported);
         }
         let ask = Request::AppUpdate { platform: platform.to_owned(), version: version.to_owned() };

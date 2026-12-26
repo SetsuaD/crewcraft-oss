@@ -11,6 +11,7 @@
 //! Secrets typed into the window (password, invitation link, authenticator code) live in `Zeroizing` buffers, are
 //! moved into the `Action` that needs them, and are cleared from the form when it is submitted.
 
+mod app_update;
 pub mod appearance;
 mod calendar;
 mod direct;
@@ -18,11 +19,12 @@ mod guest_lobby;
 mod members;
 mod new_room;
 mod notifications;
+mod quote;
 mod room_details;
 mod room_gone;
-mod quote;
 pub mod text;
 
+pub use app_update::NewerApp;
 pub use calendar::parse_start;
 pub use notifications::Notification;
 
@@ -87,6 +89,10 @@ pub enum Action {
     },
     /// Stop waiting for the browser in that sign-in.
     CancelSignIn,
+    /// Open the page the server names for getting the newest version of the app (task T413b).
+    GetApp {
+        link: String,
+    },
     /// A room action for the connection worker.
     Room(Command),
     SignOut,
@@ -101,6 +107,7 @@ impl fmt::Debug for Action {
             Self::SignIn { email, .. } => f.debug_struct("SignIn").field("email", email).finish_non_exhaustive(),
             Self::SignInExternal { email } => f.debug_struct("SignInExternal").field("email", email).finish(),
             Self::CancelSignIn => f.write_str("CancelSignIn"),
+            Self::GetApp { link } => f.debug_struct("GetApp").field("link", link).finish(),
             Self::Room(command) => f.debug_tuple("Room").field(command).finish(),
             Self::SignOut => f.write_str("SignOut"),
         }
@@ -195,6 +202,8 @@ pub enum Update {
     },
     /// Whether the server takes quote replies (task T342b).
     QuotesOffered(bool),
+    /// The newer version of the app the server has, or `None` when this one is the newest (task T413b).
+    AppVersion(Option<NewerApp>),
     /// What each quote reply in `room` quotes, by the reply's cursor (task T342b).
     Quotes {
         room: String,
@@ -423,6 +432,7 @@ impl fmt::Debug for Update {
             Self::SearchResults { query, results } => f.debug_struct("SearchResults").field("query", query).field("results", &results.len()).finish(),
             Self::Uploaded { room, file } => f.debug_struct("Uploaded").field("room", room).field("name", &file.name).finish(),
             Self::Attachments { room, files } => f.debug_struct("Attachments").field("room", room).field("messages", &files.len()).finish(),
+            Self::AppVersion(newer) => f.debug_tuple("AppVersion").field(newer).finish(),
             Self::QuotesOffered(offered) => f.debug_tuple("QuotesOffered").field(offered).finish(),
             Self::Quotes { room, quotes } => f.debug_struct("Quotes").field("room", room).field("quotes", &quotes.len()).finish(),
             Self::Threads { room, parents } => f.debug_struct("Threads").field("room", room).field("replies", &parents.len()).finish(),
@@ -540,8 +550,11 @@ pub enum Screen {
 #[derive(Default)]
 pub struct Window {
     screen: Option<Screen>,
-    /// The screen the last frame drew: a new screen starts with nothing focused.
-    drawn: Option<Screen>,
+    /// The screen the last frame drew, and whether it was the update gate (T413b): a new screen starts with nothing
+    /// focused.
+    drawn: Option<(Screen, bool)>,
+    /// A newer version of the app (T413b).
+    app_update: app_update::AppUpdate,
     server: String,
     email: String,
     otpauth_uri: String,
@@ -1083,6 +1096,7 @@ impl Window {
             Update::Threads { room, parents } => {
                 self.threads.insert(room, parents.into_iter().collect());
             }
+            Update::AppVersion(newer) => self.newer_app(newer),
             Update::QuotesOffered(offered) => self.quotes.offered = offered,
             Update::Quotes { room, quotes } => self.quotes.set(room, quotes),
             Update::Storage { used, quota } => self.storage = Some((used, quota)),
@@ -1221,7 +1235,10 @@ impl Window {
                 }
             }
             Update::InvitationLink(_) | Update::WaitingForBrowser => {}
-            Update::Failed(text) => self.notice = Some(text),
+            Update::Failed(text) => {
+                self.app_update.failed();
+                self.notice = Some(text);
+            }
             Update::SignedOut => {
                 self.reset_guest_lobby();
                 self.watch.signed_out();
@@ -1294,17 +1311,18 @@ impl Window {
         let screen = self.screen();
         // A new screen starts with nothing focused. The control that had focus is gone, and egui would otherwise hand
         // focus to whatever on the new screen happens to share its id. The first Tab then reaches the first field.
-        if self.drawn.is_some_and(|drawn| drawn != screen) {
+        let gate = self.must_update();
+        if self.drawn.is_some_and(|drawn| drawn != (screen, gate)) {
             ui.memory_mut(|memory| memory.stop_text_input());
         }
-        self.drawn = Some(screen);
+        self.drawn = Some((screen, gate));
         // The screen's arrival was announced; once focus lands on a control the person is working there, and the
         // status line is left for changes away from focus.
         if self.arrival && ui.memory(|memory| memory.focused().is_some()) {
             self.arrival = false;
             self.announcement = None;
         }
-        if screen == Screen::Chat {
+        if screen == Screen::Chat && !gate {
             self.lobby_attention(ui);
             self.watch_focus(ui);
             // The status line: the last problem or hint, and the last change away from focus. Both are live regions,
@@ -1318,6 +1336,9 @@ impl Window {
                         live_label(ui, "crewcraft-announcement", RichText::new(announcement));
                     }
                 });
+            }
+            if self.tells_of_newer_app() {
+                egui::Panel::top("crewcraft-newer-app-panel").show(ui, |ui| self.newer_app_ui(ui));
             }
             // The chat draws in a scope of its own id, so its controls keep their ids whether or not the status line
             // shows: otherwise a line appearing or going would move keyboard focus off the control that has it.
@@ -1346,7 +1367,12 @@ impl Window {
                         match screen {
                             Screen::Enroll => self.enroll_ui(ui),
                             Screen::Authenticator => self.authenticator_ui(ui),
-                            Screen::SignIn | Screen::Chat => self.sign_in_ui(ui),
+                            Screen::SignIn => self.sign_in_ui(ui),
+                            // In a scope of its own id, as the chat: a notice that appears above leaves focus where it is.
+                            Screen::Chat => {
+                                let gate = ui.scope_id().with("crewcraft-update-gate");
+                                ui.scope_builder(egui::UiBuilder::new().scope_id(gate), |ui| self.must_update_ui(ui));
+                            }
                         }
                     });
                 });

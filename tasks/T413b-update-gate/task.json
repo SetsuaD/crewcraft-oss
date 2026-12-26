@@ -1,0 +1,28 @@
+{
+  "id": "T413b-update-gate",
+  "title": "The app shows that it must be updated, in place of the chat",
+  "crate": "crewcraft",
+  "files": [
+    "apps/crewcraft-server/tests/t413b_app_gate.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/desktop-ui/src/app_update.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/tests/t413b_update_gate_window.rs",
+    "crates/ui-model/src/composer.rs",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t413b_app_gate.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t413b_app_gate && cargo test -p crewcraft-desktop-ui --test t413b_update_gate_window",
+  "depends_on": [
+    "T413a-app-versions"
+  ],
+  "spec": "T413a lets a signed-in app learn from its server whether a newer version exists and whether its own may still be used; nothing asked. Now the app asks by itself and shows the answer (docs/REQUIREMENTS.md 2.21). Worker (apps/crewcraft/src/worker.rs): Worker::start_installed takes Installed (ticket keeper, certificate keeper, browser, and app: what it runs on and its release version, or None). With a version, and on a server with FEATURE_APP_UPDATE, the worker asks at the start of every session, before SignedIn, and every ten minutes after a poll (APP_CHECK), and reports Event::AppVersion once for each session and when the answer changes. A refusal or a server without the feature leaves the last answer standing; a lost connection is handled as any other. App (apps/crewcraft/src/app.rs): the version is the one cargo xtask stamps (CREWCRAFT_VERSION); a build from source has none and never asks. Controller::start_as takes a version for tests. Action::GetApp opens the server's link with the app's browser; when that fails the person is told the link. Window (crates/desktop-ui/src/app_update.rs): Update::AppVersion(Option<NewerApp { current, newest, required, link }>). When required, a screen headed Update CrewCraft takes the chat's place: it says which version this is and which is needed and has one Update button, or sends the person to their administrator when the server names no link. It waits while the person is in a call, with a line above the chat that says so. Text typed and not sent (Composer::unsent and the thread box) is kept, and Copy unsent text puts it on the clipboard. Signed out, the sign-in screen is shown as always, because signing in is how the app learns more. When not required, a line above the chat says that a newer version is available, with Update and Later; Later puts off that version until the app is started again. Every text is in a live region, the first Tab reaches Update, and an error line that appears does not take focus from the button. Not in this task: opening the page on a phone, where the person is told the link; downloading and checking the installer inside the app; a line in the lab chat command.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SERVER.md"
+  ]
+}

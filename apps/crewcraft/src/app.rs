@@ -37,7 +37,7 @@ use crate::renewal::SavedCertificate;
 use crate::server_endpoint::ServerEndpoint;
 use crate::signed_in::{Credentials, valid_email};
 use crate::ticket_file::TicketFile;
-use crate::worker::{Browser, Event, Problem, Worker, WorkerConfig};
+use crate::worker::{Browser, Event, Installed, Problem, Worker, WorkerConfig};
 
 /// The one saved server profile of the first beta. Several servers come later.
 pub const PROFILE: &str = "default";
@@ -211,6 +211,9 @@ pub fn device_name() -> String {
     format!("CrewCraft desktop on {os}")
 }
 
+/// The release version `cargo xtask` stamps into this build.
+const OWN_VERSION: Option<&str> = option_env!("CREWCRAFT_VERSION");
+
 /// The app without its window: it takes the window's actions and gives back window updates.
 pub struct Controller {
     store: Option<DeviceStore>,
@@ -231,6 +234,8 @@ pub struct Controller {
     hardware: Option<Arc<dyn HardwareKeys>>,
     /// Opens an organization's sign-in page (tasks T611h, T611i): the system browser, or a test's or a phone's own.
     browser: Browser,
+    /// The version this app was released as (T413b); `None` for a build from source, which never asks for a newer one.
+    version: Option<String>,
 }
 
 impl Controller {
@@ -244,7 +249,20 @@ impl Controller {
     /// data folder or the person has opted out of the key store (`PLAIN_RECORD_SETTING`). When it cannot be opened, or
     /// does not answer, the app says so and still starts; it never falls back to a plain file on its own.
     pub fn start_with_vault(dir: Option<PathBuf>, open_vault: OpenVault<'_>, join: Join, wake: Wake, config: WorkerConfig) -> (Self, Vec<Update>) {
-        Self::start_with_store(dir, |dir| open_store(dir, open_vault), None, join, wake, config)
+        Self::start_as(OWN_VERSION, dir, open_vault, join, wake, config)
+    }
+
+    /// `start_with_vault` for an app released as `version` (T413b; tests pass their own), or for one that was not
+    /// released, which never asks its server for a newer one.
+    pub fn start_as(
+        version: Option<&str>,
+        dir: Option<PathBuf>,
+        open_vault: OpenVault<'_>,
+        join: Join,
+        wake: Wake,
+        config: WorkerConfig,
+    ) -> (Self, Vec<Update>) {
+        Self::start_with_store(version, dir, |dir| open_store(dir, open_vault), None, join, wake, config)
     }
 
     /// Start a phone app whose device keys live in the hardware key store `keys` (the Android Keystore; tests pass
@@ -257,10 +275,19 @@ impl Controller {
         config: WorkerConfig,
     ) -> (Self, Vec<Update>) {
         let store_keys = keys.clone();
-        Self::start_with_store(dir, move |dir| DeviceStore::open_hardware(dir, store_keys).map_err(store_problem), Some(keys), join, wake, config)
+        Self::start_with_store(
+            OWN_VERSION,
+            dir,
+            move |dir| DeviceStore::open_hardware(dir, store_keys).map_err(store_problem),
+            Some(keys),
+            join,
+            wake,
+            config,
+        )
     }
 
     fn start_with_store(
+        version: Option<&str>,
         dir: Option<PathBuf>,
         open: impl FnOnce(&Path) -> Result<DeviceStore, String>,
         hardware: Option<Arc<dyn HardwareKeys>>,
@@ -295,6 +322,7 @@ impl Controller {
             names: BTreeMap::new(),
             hardware,
             browser,
+            version: version.filter(|version| !version.is_empty()).map(str::to_owned),
         };
         let saved = controller.store.as_ref().map(|store| store.load(PROFILE));
         match saved {
@@ -407,6 +435,10 @@ impl Controller {
                 }
                 Vec::new()
             }
+            Action::GetApp { link } => match (self.browser)(&link) {
+                Ok(()) => Vec::new(),
+                Err(_) => vec![Update::Failed(format!("The page could not be opened. Get the new version of CrewCraft at {link}"))],
+            },
             Action::Room(command) => match &self.worker {
                 Some((worker, _)) if worker.send(command) => Vec::new(),
                 _ => vec![Update::SignedOut],
@@ -495,6 +527,11 @@ impl Controller {
                         if let Event::RoomDetails { details, .. } = &event {
                             self.names = details.iter().map(|(room, (name, _))| (room.clone(), name.clone())).collect();
                         }
+                        // The window is told which version is running, which the worker's event does not say.
+                        if let Event::AppVersion(offer) = event {
+                            updates.push(Update::AppVersion(newer_app(self.version.as_deref(), offer)));
+                            continue;
+                        }
                         // The one sentence made here that names a room.
                         updates.extend(worker_update(match event {
                             Event::PostFailed { room, text, problem } if problem != Problem::NotInRoom => {
@@ -529,15 +566,15 @@ impl Controller {
         // code; with nowhere to keep the device, it is kept in memory only.
         let started = match (&self.store, self.dir.as_deref()) {
             // With a saved device, its certificate is also renewed before it runs out (T242b).
-            (Some(store), Some(dir)) => Worker::start_renewing(
-                device.endpoint().clone(),
-                identity,
-                self.config,
-                Box::new(TicketFile::new(dir)),
-                Box::new(SavedCertificate::new(store.clone(), PROFILE)),
-                self.browser.clone(),
-                move || wake(),
-            ),
+            (Some(store), Some(dir)) => {
+                let installed = Installed {
+                    keeper: Box::new(TicketFile::new(dir)),
+                    certificates: Box::new(SavedCertificate::new(store.clone(), PROFILE)),
+                    browser: self.browser.clone(),
+                    app: self.version.clone().map(|version| (std::env::consts::OS.to_owned(), version)),
+                };
+                Worker::start_installed(device.endpoint().clone(), identity, self.config, installed, move || wake())
+            }
             _ => Worker::start(device.endpoint().clone(), identity, self.config, move || wake()),
         };
         match started {
@@ -548,6 +585,12 @@ impl Controller {
             Err(_) => vec![Update::Enrolled { server }, Update::Failed("CrewCraft could not start its connection.".to_owned())],
         }
     }
+}
+
+/// What the window is told about a newer version than `current`.
+fn newer_app(current: Option<&str>, offer: Option<crewcraft_proto::app_update::Offer>) -> Option<crewcraft_desktop_ui::NewerApp> {
+    let current = current?.to_owned();
+    offer.map(|offer| crewcraft_desktop_ui::NewerApp { current, newest: offer.newest, required: offer.required, link: offer.link })
 }
 
 /// The window update for one worker event, if any.
@@ -569,6 +612,8 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         }],
         Event::Saved { path } => vec![Update::Failed(format!("Saved to {}", path.display()))],
         Event::QuotesOffered(offered) => vec![Update::QuotesOffered(offered)],
+        // The controller knows which version is running (`newer_app`, in `Controller::poll`).
+        Event::AppVersion(_) => Vec::new(),
         Event::Quotes { room, quotes } => vec![Update::Quotes { room, quotes }],
         Event::Threads { room, parents } => vec![Update::Threads { room, parents }],
         Event::Reactions { room, reactions } => vec![Update::Reactions { room, reactions }],

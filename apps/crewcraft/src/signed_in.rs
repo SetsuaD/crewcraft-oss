@@ -512,6 +512,11 @@ impl SignedInSession {
         self.chat.renew_certificate(csr, 0, Instant::now() + OPERATION_TIMEOUT).map(Some).map_err(LabError::Chat)
     }
 
+    /// Whether the server can say which version of the app people should have (T413a).
+    pub fn app_update_offered(&self) -> bool {
+        self.chat.app_updates()
+    }
+
     /// The newer version of the app the server has for one of `version` on `platform` (T413a); `None` when there is none
     /// or the server does not know.
     pub fn app_update(&mut self, platform: &str, version: &str) -> Result<Option<crewcraft_proto::app_update::Offer>, LabError> {
