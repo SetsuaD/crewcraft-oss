@@ -12,7 +12,7 @@
 //! winit, so after it moves `PhoneApp` looks again for a moment until it stops.
 //!
 //! Invitation links (T423): winit 0.30 gives the app no event for the URL iOS opens it with, so `run` installs
-//! `crewcraft-ios-links`' app delegate before the window opens; it puts each `crewcraft://` link (the one that started
+//! `crewcraft-ios-links`' scene delegate before the window opens; it puts each `crewcraft://` link (the one that started
 //! the app, and any opened while it runs) in that crate's inbox and asks for a frame. `PhoneApp::with_links` takes the
 //! link before the next frame and hands it to the app (`DesktopApp::open_link`, which fills the enrollment form when it
 //! is an invitation link). Only whether a link was an invitation link is logged, never the link.
@@ -358,8 +358,8 @@ fn self_test_link() -> std::sync::MutexGuard<'static, Option<&'static str>> {
 }
 
 /// The self-test's window (never in a release): once the test is done it asks iOS to open the test's invitation link
-/// from inside the app (`crewcraft_ios_links::open_from_app`). iOS hands it to the app delegate's
-/// `application:openURL:options:`, and the enrollment form fills as for a tapped link, without the confirmation iOS
+/// from inside the app (`crewcraft_ios_links::open_from_app`). iOS hands it to the scene delegate's
+/// `scene:openURLContexts:`, and the enrollment form fills as for a tapped link, without the confirmation iOS
 /// shows for a link opened from outside, which nothing can tap on a simulator from a script.
 #[cfg(all(target_os = "ios", feature = "selftest"))]
 struct OpensLinkAfterTest<A> {
@@ -424,6 +424,10 @@ pub fn run(focus_first_field: bool) -> std::io::Result<()> {
         "CrewCraft",
         options,
         Box::new(move |creation| {
+            // winit's window belongs to no scene, and iOS shows only windows that do (T419).
+            if !crewcraft_ios_links::attach_window(creation) {
+                eprintln!("crewcraft: the window could not be given to iOS, so it stays invisible");
+            }
             let app = crate::app::DesktopApp::with_hardware_keys(&creation.egui_ctx, join, crate::app::data_dir(), keys);
             let phone = PhoneApp::new(app, focus_first_field).with_links(crewcraft_ios_links::inbox(), crate::app::DesktopApp::open_link);
             #[cfg(feature = "selftest")]
