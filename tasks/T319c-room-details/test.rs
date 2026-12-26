@@ -110,6 +110,7 @@ fn pane(size: [f32; 2], mine: MemberRole, changes: Changes) -> Harness<'static, 
     let mut h = chat(size);
     if size == PHONE {
         activate(&mut h, "General chat");
+        activate(&mut h, "Options");
     }
     activate(&mut h, "Members");
     let people = vec![(ANA.to_owned(), mine), (BO.to_owned(), if mine == Owner { Member } else { Owner })];

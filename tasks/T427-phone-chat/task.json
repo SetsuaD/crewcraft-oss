@@ -1,0 +1,26 @@
+{
+  "id": "T427-phone-chat",
+  "title": "The chat screen fits a phone",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/tests/t318_direct_window.rs",
+    "crates/desktop-ui/tests/t319b_members_window.rs",
+    "crates/desktop-ui/tests/t319c_room_details_window.rs",
+    "crates/desktop-ui/tests/t344_mark_unread_window.rs",
+    "crates/desktop-ui/tests/t346_room_settings_window.rs",
+    "crates/desktop-ui/tests/t427_phone_chat.rs",
+    "docs/MOBILE.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t427_phone_chat.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t427_phone_chat",
+  "depends_on": [
+    "T402",
+    "T411-android-back"
+  ],
+  "spec": "On a phone the bar over a conversation held up to eight buttons in three rows. It holds the way back, the room's name and one Options button now. Options shows and hides, under the name, the buttons that were there: Call, Video call, Mark as unread, Mark as read, Pin to top, Mute, Hide from list and Members. A call that is going on, with Join or Leave, stays in sight. Back and Escape put the options away before they leave the conversation, with focus on Options again; opening another room or going back to the list puts them away too. A screen reader hears whether Options is expanded. The composer on a phone says 'Write a message' without explaining Enter and Shift, does not say to drop a file onto the window, and leaves its visible label out; its accessible name stays Message. A wide window is unchanged.",
+  "status": "done",
+  "context": [
+    "docs/MOBILE.md"
+  ]
+}

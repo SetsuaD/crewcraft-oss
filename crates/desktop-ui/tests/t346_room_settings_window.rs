@@ -117,6 +117,8 @@ fn a_phone_lists_pinned_rooms_first_and_hiding_the_open_room_returns_to_the_list
     h.get_by_label("delta  pinned").click();
     h.run();
     assert_eq!(h.state().phone_pane(), PhonePane::Conversation);
+    h.get_by_label("Options").click();
+    h.run();
     h.get_by_label("Hide from list").click();
     h.run();
     assert_eq!(

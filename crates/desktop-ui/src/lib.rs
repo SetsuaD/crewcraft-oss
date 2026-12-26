@@ -588,6 +588,8 @@ pub struct Window {
     actions: Vec<Action>,
     /// Which pane a phone-width window shows (one at a time, T402).
     phone_pane: PhonePane,
+    /// Whether the open room's options show under its name on a phone (T427).
+    room_options: bool,
     /// The title-bar name: the organization's, or empty for "CrewCraft" (T314).
     title: String,
     /// The room search box's text: the list pane shows only rooms whose name contains it (T315).
@@ -735,6 +737,8 @@ enum Return {
     Load(Unloaded, bool),
     /// The composer (T342b).
     Composer,
+    /// The Options button over a conversation on a phone (T427).
+    Options,
 }
 
 /// A message in the conversation, and how far below the top of the view its bubble starts and it ends (T353).
@@ -1765,7 +1769,7 @@ impl Window {
             self.room_settings_controls(ui, &room);
             self.gap_ui(ui, &room);
         });
-        egui::Panel::bottom("crewcraft-composer").show(ui, |ui| self.composer_ui(ui, &room));
+        egui::Panel::bottom("crewcraft-composer").show(ui, |ui| self.composer_ui(ui, &room, false));
         // Who is in the room shows beside the conversation, where a thread does (T319b); a thread opens beside it
         // (T340b).
         if self.members.shows(&room) {
@@ -1953,14 +1957,21 @@ impl Window {
                     ui.horizontal(|ui| {
                         if ui.add_sized([96.0, TOUCH_TARGET], egui::Button::new("< Chats")).clicked() {
                             self.phone_pane = PhonePane::Chats;
+                            self.room_options = false;
                         }
-                        direct::room_heading(ui, RichText::new(self.rooms.label(&room)).strong(), 0.5);
-                        self.call_controls(ui, &room);
+                        direct::room_heading(ui, RichText::new(self.rooms.label(&room)).strong(), 0.7);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.options_button(ui));
                     });
                     self.topic_line(ui, &room);
+                    // A call that is going on stays in sight; starting one is among the options.
+                    if (self.room_options || self.open_calls.contains_key(&room)) && !self.archived.contains(&room) {
+                        ui.horizontal(|ui| self.call_controls(ui, &room));
+                    }
+                    if self.room_options {
+                        self.read_controls(ui, &room);
+                        self.room_settings_controls(ui, &room);
+                    }
                     self.pin_bar(ui, &room);
-                    self.read_controls(ui, &room);
-                    self.room_settings_controls(ui, &room);
                     self.gap_ui(ui, &room);
                 });
                 // On a phone who is in the room takes the conversation's place, without the composer (T319b).
@@ -1972,8 +1983,16 @@ impl Window {
                         egui::CentralPanel::default_margins().show(ui, |ui| self.members_ui(ui, &room));
                         return;
                     }
+                } else if self.room_options
+                    && self.quoting(&room).is_none()
+                    && self.attach_path.is_none()
+                    && ui.input(|input| input.key_pressed(Key::Escape))
+                    && !egui::Popup::is_any_open(ui.ctx())
+                {
+                    // Esc puts the options away once nothing else on the screen takes it.
+                    self.close_options();
                 }
-                egui::Panel::bottom("crewcraft-composer").show(ui, |ui| self.composer_ui(ui, &room));
+                egui::Panel::bottom("crewcraft-composer").show(ui, |ui| self.composer_ui(ui, &room, true));
                 // On a phone an open thread takes the conversation's place (T340b).
                 if let Some(parent) = self.open_thread.as_ref().filter(|(thread_room, _)| *thread_room == room).map(|(_, parent)| *parent) {
                     egui::CentralPanel::default_margins().show(ui, |ui| self.thread_ui(ui, &room, parent));
@@ -2237,7 +2256,9 @@ impl Window {
                 let wide = (self.files_view.take(), self.results.take());
                 let closed = !form && self.close_innermost();
                 (self.files_view, self.results) = wide;
-                if !closed {
+                if !closed && self.room_options {
+                    self.close_options();
+                } else if !closed {
                     self.phone_pane = PhonePane::Chats;
                     self.focus_room = self.rooms.selected().map(str::to_owned);
                 }
@@ -2666,6 +2687,24 @@ impl Window {
         });
     }
 
+    /// Shows and hides what can be done with the room, which on a phone would take the conversation's space (T427).
+    fn options_button(&mut self, ui: &mut Ui) {
+        let button = ui.button("Options");
+        ui.ctx().accesskit_node_builder(button.id, |node| node.set_expanded(self.room_options));
+        if self.focus_to == Some(Return::Options) {
+            self.focus_to = None;
+            button.request_focus();
+        }
+        if button.clicked() {
+            self.room_options = !self.room_options;
+        }
+    }
+
+    fn close_options(&mut self) {
+        self.room_options = false;
+        self.focus_to = Some(Return::Options);
+    }
+
     fn read_controls(&mut self, ui: &mut Ui, room: &str) {
         ui.horizontal_wrapped(|ui| {
             if ui.button("Mark as unread").clicked() {
@@ -3073,7 +3112,7 @@ impl Window {
         lines
     }
 
-    fn composer_ui(&mut self, ui: &mut Ui, room: &str) {
+    fn composer_ui(&mut self, ui: &mut Ui, room: &str, phone: bool) {
         // An archive room takes no messages (T350d2); it can be continued as an active conversation (T352).
         if self.archived.contains(room) {
             ui.add_space(6.0);
@@ -3122,10 +3161,11 @@ impl Window {
             });
         }
         if editing.is_none() {
-            self.attach_ui(ui, room, pending.is_empty());
+            self.attach_ui(ui, room, pending.is_empty() && !phone);
         }
         ui.horizontal(|ui| {
-            let label = ui.label("Message");
+            // A phone has no room for the label, and no Shift key to explain (T427).
+            let label = (!phone).then(|| ui.label("Message").id);
             // Enter sends, as in other chat apps; Shift+Enter starts a new line. The key is taken before the text box
             // sees it, so the draft never gets a stray newline. Ctrl+Enter (Cmd+Enter on macOS) also sends.
             let id = ui.make_persistent_id("crewcraft-composer");
@@ -3138,9 +3178,15 @@ impl Window {
             let edit = TextEdit::multiline(&mut self.draft)
                 .id(id)
                 .desired_rows(2)
-                .hint_text("Write a message (Enter sends, Shift+Enter for a new line)")
+                .hint_text(if phone { "Write a message" } else { "Write a message (Enter sends, Shift+Enter for a new line)" })
                 .desired_width(ui.available_width() - 80.0);
-            let composer = ui.add(edit).labelled_by(label.id);
+            let mut composer = ui.add(edit);
+            match label {
+                Some(label) => composer = composer.labelled_by(label),
+                None => {
+                    ui.ctx().accesskit_node_builder(composer.id, |node| node.set_label("Message"));
+                }
+            }
             self.focus_composer(&composer);
             self.composer.set(room, &self.draft);
             let send = if editing.is_some() { "Save" } else { "Send" };
@@ -3189,7 +3235,7 @@ impl Window {
     /// Attach a file without dragging: the Attach file button opens a path entry in the composer, and Enter or Attach
     /// uploads the file through the same command a dropped file uses. Esc or Cancel closes it. Focus moves into the
     /// entry when it opens and back to the button when it closes, so the whole path works from the keyboard.
-    fn attach_ui(&mut self, ui: &mut Ui, room: &str, nothing_pending: bool) {
+    fn attach_ui(&mut self, ui: &mut Ui, room: &str, hint: bool) {
         let Some(mut typed) = self.attach_path.take() else {
             ui.horizontal(|ui| {
                 let button = ui.button("Attach file");
@@ -3201,7 +3247,7 @@ impl Window {
                     self.attach_path = Some(String::new());
                     self.attach_focus = Some(true);
                 }
-                if nothing_pending {
+                if hint {
                     ui.weak("Drop a file onto the window to attach it.");
                 }
             });
@@ -3264,6 +3310,7 @@ impl Window {
             self.keep_place = None;
             self.selected_message = None;
             self.confirm_delete = false;
+            self.room_options = false;
             self.editing = None;
             self.draft = self.composer.draft(room).to_owned();
             self.actions.push(Action::Room(if deliberate { Command::Read { room: room.to_owned() } } else { command }));
