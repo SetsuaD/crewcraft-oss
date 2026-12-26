@@ -411,6 +411,9 @@ pub enum Event {
     Failed(Problem),
     /// The signed-in session ended (lost, or signed out).
     Disconnected,
+    /// The person signed out (`Worker::sign_out`), and the session has ended here and, if it could be reached, on the
+    /// server.
+    SignedOut,
     /// The server no longer accepts the resume ticket (more than 12 hours since the sign-in, signed out elsewhere, or
     /// the device was revoked): sign in again with a new code (task T240).
     SessionEnded,
@@ -1232,7 +1235,7 @@ impl Run {
                     // Whoever signs in next starts from what the rooms hold then (T348).
                     self.newest_sent.clear();
                     if was_signed_in {
-                        self.emit(Event::Disconnected);
+                        self.emit(Event::SignedOut);
                     }
                 }
                 None if self.session.is_some() => {

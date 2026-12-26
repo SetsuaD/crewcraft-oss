@@ -717,6 +717,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::PostFailed { room, text, problem: Problem::NotInRoom } => vec![Update::Unsent { room, text }],
         Event::PostFailed { room, problem, .. } => vec![Update::Failed(format!("A message to {room} was not sent: {problem}"))],
         Event::Failed(problem) => vec![Update::Failed(problem.to_string())],
+        Event::SignedOut => vec![Update::SignedOut],
         Event::Disconnected => vec![Update::SignedOut, Update::Failed("The connection was lost. Sign in again with a new code.".to_owned())],
         Event::SessionEnded => vec![Update::SignedOut, Update::Failed("Your session has ended. Sign in again with a new code.".to_owned())],
     }
