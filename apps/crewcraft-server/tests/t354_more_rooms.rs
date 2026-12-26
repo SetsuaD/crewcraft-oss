@@ -20,7 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crewcraft::enroll_client::{EnrollmentRequest, FirstTotpCode};
 use crewcraft::server_endpoint::ServerEndpoint;
 use crewcraft::signed_in::{Credentials, SignedInSession};
-use crewcraft::worker::{Event, MAX_FOLLOWED, Worker, WorkerConfig};
+use crewcraft::worker::{Event, MAX_FOLLOWED, Problem, Worker, WorkerConfig};
 use crewcraft_bootstrap::Environment;
 use crewcraft_enroll::EnrollmentCode;
 use crewcraft_enroll::server_trust::RootFingerprint;
@@ -361,7 +361,8 @@ fn the_app_follows_every_room_and_asks_once_for_all_of_them() {
     running.stop();
 }
 
-/// The app follows `MAX_FOLLOWED` rooms and asks for each of them, as it did before, on a server with `features`.
+/// The app follows `MAX_FOLLOWED` rooms and asks for each of them, as it did before, on a server with `features`, and says
+/// how many it leaves out.
 fn the_app_keeps_its_limit(features: u32) {
     let (fixture, running) = Fixture::new(features, MAX_FOLLOWED + 2);
     let mut alice = fixture.sign_in(&running, 0);
@@ -372,6 +373,8 @@ fn the_app_keeps_its_limit(features: u32) {
     let followed = next(&bob_sees, "sign-in", signed_in);
     assert_eq!(followed.len(), MAX_FOLLOWED);
     assert!(followed.contains(&rooms[0]) && !followed.contains(&rooms[rooms.len() - 1]));
+    let left_out = |event| if let Event::Failed(Problem::RoomsLeftOut(rooms)) = event { Some(rooms) } else { None };
+    assert_eq!(next(&bob_sees, "word of the rooms left out", left_out), 2);
     alice.post(&rooms[0], "hello").unwrap();
     next(&bob_sees, "unread message", unread_in(&rooms[0]));
     drop((alice, bob));
