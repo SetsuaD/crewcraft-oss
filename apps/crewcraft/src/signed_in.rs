@@ -12,6 +12,7 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crewcraft_client_core::camera_notes::WithoutNotes;
 use crewcraft_client_core::notify::Settings;
 use crewcraft_client_core::room_view::{GuestLobbyState, Shown, Unloaded};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
@@ -300,16 +301,17 @@ impl SignedInSession {
     }
 
     /// Upload the file at `path` to `room` under its own name (task T330e): hash it, then send it in `MAX_CHUNK`
-    /// chunks, calling `progress(sent, size)` after each. Returns the uploaded file.
+    /// chunks, calling `progress(sent, size)` after each. A photo or video goes without what the camera wrote about it
+    /// (task T432). Returns the uploaded file.
     pub fn upload(&mut self, room: &str, path: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<Uploaded, FileOpError> {
         if !valid_room(room) {
             return Err(FileOpError::Lab(LabError::Usage));
         }
         let name = path.file_name().and_then(|name| name.to_str()).map(str::to_owned).ok_or(FileOpError::Local(io::ErrorKind::InvalidInput))?;
         let local = |error: io::Error| FileOpError::Local(error.kind());
-        let size = std::fs::metadata(path).map_err(local)?.len();
+        let mut file = File::open(path).and_then(WithoutNotes::new).map_err(local)?;
+        let size = file.size();
         let mut hasher = Sha256::new();
-        let mut file = File::open(path).map_err(local)?;
         let mut buffer = vec![0u8; MAX_CHUNK];
         loop {
             let n = file.read(&mut buffer).map_err(local)?;
@@ -321,7 +323,7 @@ impl SignedInSession {
         let sha256: [u8; 32] = hasher.finalize().into();
         let lab = |error: ChatError| FileOpError::Lab(LabError::Chat(error));
         let upload = self.chat.upload_begin(room, &name, size, sha256, 0, Instant::now() + OPERATION_TIMEOUT).map_err(lab)?;
-        let mut file = File::open(path).map_err(local)?;
+        file.rewind();
         let mut offset = 0u64;
         loop {
             let n = file.read(&mut buffer).map_err(local)?;
