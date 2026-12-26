@@ -5,7 +5,7 @@
 //!
 //! Owns: those two conversions, reading the launch intent's data, reading what Android covers of the window (T408),
 //! leaving the app with the back button (T411), opening a page in the browser (T414a), and seeing that the activity is destroyed and ending the process then
-//! (T409). Called by: `keystore`, `shell`. Calls: the
+//! (T409). Called by: `keystore`, `shell`, `files`. Calls: the
 //! JVM through the `jni` crate.
 
 #[cfg(not(feature = "selftest"))]
@@ -33,7 +33,7 @@ pub fn java_vm() -> Option<JavaVM> {
 /// does not read the launch link, so it leaves this out.
 #[cfg(not(feature = "selftest"))]
 #[expect(unsafe_code, reason = "the activity reference comes from android-activity's AndroidApp::activity_as_ptr")]
-fn activity<'local>(env: &Env<'local>, activity: *mut c_void) -> Option<JObject<'local>> {
+pub fn activity<'local>(env: &Env<'local>, activity: *mut c_void) -> Option<JObject<'local>> {
     if activity.is_null() {
         return None;
     }

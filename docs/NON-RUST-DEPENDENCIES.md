@@ -91,7 +91,8 @@ Each is decided when its milestone starts, and recorded here if it adds a row.
   `android_log-sys` (logging), which declare the system's own functions and compile no C. Their FFI is in those
   crates. The app has three unsafe items: the `android_main` entry symbol, and turning the JVM and activity pointers
   android-activity hands out into `jni` handles (T403, T405), through which it calls the Android Keystore's Java API
-  and reads the link it was opened with, with no Java source of its own (docs/MOBILE.md).
+  and reads the link it was opened with, with no Java source of its own (docs/MOBILE.md). The one class Android has to
+  find in the app, which remembers what a picker answered (T431), is written as bytecode by `xtask/src/dex.rs`, in Rust.
 - **Android push (M6).** The Google push library is Java; a held connection or a UnifiedPush distributor avoids it.
 - **Platform APIs.** Operating-system services (key stores, camera, notifications, call screens) are reached from Rust
   through bindings. Bindings that only declare the system's own functions, such as `libc` or `windows-sys`, compile no

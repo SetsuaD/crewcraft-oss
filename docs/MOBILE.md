@@ -7,8 +7,8 @@ platform features are reached from Rust.
 
 "Working" for the dates means: install the app, enroll the phone from an invitation link, sign in with an
 authenticator code, see your rooms, read and send messages, and come back to it after the app was closed, with the
-device key held by the phone's hardware key store. Photos and files come from the phone's own pickers on an iPhone
-(T429). Calls and push notifications come with M7 and M8.
+device key held by the phone's hardware key store. Photos and files come from the phone's own pickers
+(T429, T431). Calls and push notifications come with M7 and M8.
 
 ## What carries over unchanged
 
@@ -32,8 +32,9 @@ and a new layout.
 ### How the Android app is built (T400, T401)
 
 - `apps/crewcraft-android` is a library (`libcrewcraft_android.so`) that Android's own `android.app.NativeActivity`
-  loads; the manifest names it in `android.app.lib_name` and sets `hasCode="false"`, so the APK has no
-  `classes.dex`. `android-activity` (through winit and eframe) runs the app's `android_main` on its own thread, and
+  loads; the manifest names it in `android.app.lib_name`. The activity itself is `MainActivity`, a class on top of
+  `NativeActivity` that only remembers what a picker answered (T431, below). There is no Java source for it: `cargo xtask`
+  writes the 680 bytes of `classes.dex` (`xtask/src/dex.rs`). `android-activity` (through winit and eframe) runs the app's `android_main` on its own thread, and
   that opens the same `DesktopApp` and `Window` as the desktop, with the bundled Inter font, rendered with OpenGL ES
   (glow). eframe's screen-reader support needs GameActivity (Java) on Android, so it is off there for now.
 - The exceptions to `unsafe_code = "forbid"`, all in `apps/crewcraft-android`, which lowers the lint to `deny` and
@@ -97,6 +98,25 @@ and a new layout.
   calls, read marks, the person's own settings for the room, and Members. A call that is going on stays in sight.
 - Back puts the options away before it leaves the conversation.
 - This is the phone layout on every system: a window narrower than `PHONE_MAX_WIDTH` has it too.
+
+### Photos and files on Android (T431)
+
+The message box offers **Attach photo** and **Attach file**, as on an iPhone (T429, below), and the same code keeps the
+order of things (`crewcraft::phone_files`). What differs is in `apps/crewcraft-android/src/files.rs`:
+
+- **Photos and videos** come from Android's photo picker (Android 13 and newer), otherwise from its document picker, as
+  files do. Both hand over only what the person picks, so the app asks for no permission. A photo is sent as the phone
+  keeps it: HEIC is not turned into JPEG, and the preview does not show it.
+- **The answer.** Android tells only the activity's own class what was picked. `MainActivity` puts it in fields, and the
+  app looks at them while a picker is open. Each request has a number, so an old answer is never taken for a new one.
+- **Saving** puts a received file in the phone's Downloads folder (`MediaStore`, no permission needed from Android 10
+  on), says so, and never replaces a file with the same name.
+- If Android ends the app while a picker is open (it is short of memory, for one), the pick is lost and has to be made
+  again.
+
+The Android 14 emulator showed: two pictures picked and sent, a document picked and sent, both saved (the same bytes; twice
+gives two files), and pickers left with the back button. Not tried: a real phone, the document picker for photos on
+Android 10 to 12, a file from the network.
 
 ### The device key in the Android Keystore (T403)
 

@@ -11,7 +11,7 @@
 //! (docs/RELEASE.md), so no key is needed here.
 //!
 //! Called by: `main.rs`. Calls: [`crate::android`] (the library, the manifest and `aapt2`), the NDK's `llvm-strip`,
-//! [`crate::apk::zip`] and the shared helpers of [`crate::dist`].
+//! [`crate::apk::zip`], [`crate::dex`] and the shared helpers of [`crate::dist`].
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,6 +19,7 @@ use std::process::Command;
 
 use crate::android::{self, Abi, LIB_NAME, Sdk};
 use crate::apk::{self, ApkEntry, Storage};
+use crate::dex;
 use crate::dist;
 use crate::version::Version;
 use crate::{Context, Error, Result};
@@ -165,6 +166,7 @@ pub fn entries(linked: &[(String, Vec<u8>)], licenses: &[(String, Vec<u8>)], lib
         entry("base/manifest/AndroidManifest.xml".to_owned(), manifest),
         entry("base/resources.pb".to_owned(), resources),
         entry("base/native.pb".to_owned(), &native_config(&abis)),
+        entry("base/dex/classes.dex".to_owned(), &dex::classes()),
     ];
     for (path, data) in linked {
         if !path.starts_with("res/") {

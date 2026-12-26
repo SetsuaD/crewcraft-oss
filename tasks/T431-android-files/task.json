@@ -1,0 +1,36 @@
+{
+  "id": "T431-android-files",
+  "title": "Photos and files on an Android phone",
+  "crate": "xtask",
+  "files": [
+    "apps/crewcraft-android/src/files.rs",
+    "apps/crewcraft-android/src/jvm.rs",
+    "apps/crewcraft-android/src/lib.rs",
+    "apps/crewcraft-android/src/shell.rs",
+    "apps/crewcraft-android/tests/t431_free_path.rs",
+    "apps/crewcraft/src/phone_files.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/MOBILE.md",
+    "docs/NON-RUST-DEPENDENCIES.md",
+    "docs/RELEASE.md",
+    "xtask/src/aab.rs",
+    "xtask/src/android.rs",
+    "xtask/src/dex.rs",
+    "xtask/src/lib.rs",
+    "xtask/tests/t400_android_apk.rs",
+    "xtask/tests/t431_android_activity.rs"
+  ],
+  "test_path": "xtask/tests/t431_android_activity.rs",
+  "test_cmd": "cargo test -p xtask --test t431_android_activity",
+  "depends_on": [
+    "T400-android-apk",
+    "T412-android-bundle",
+    "T429-iphone-files"
+  ],
+  "spec": "Android's half of T429: SystemFiles (apps/crewcraft-android/src/files.rs) implements crewcraft::phone_files::PhoneFiles. Photos come from ACTION_PICK_IMAGES (API 33 and newer) or ACTION_OPEN_DOCUMENT limited to pictures and videos, files from ACTION_OPEN_DOCUMENT. Android gives the answer only to Activity.onActivityResult, so the app's activity becomes io.github.setsuad.crewcraft.MainActivity, a subclass of NativeActivity that stores the answer in three fields; xtask/src/dex.rs writes it as classes.dex, with no Java source, and the APK and the bundle carry it (hasCode true). The app reads the fields through JNI while a picker is open, copies the picked files on a thread of its own through ContentResolver and FileUtils.copy, and names two files with one name apart. Saving a received file inserts it into MediaStore.Downloads, pending until it is whole. No new permission. The self-test build leaves all of it out.",
+  "status": "done",
+  "context": [
+    "docs/MOBILE.md",
+    "docs/RELEASE.md"
+  ]
+}
