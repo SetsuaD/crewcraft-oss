@@ -264,7 +264,15 @@ media server cannot repeat or reorder what somebody said. When a connection is l
 `CallMedia` goes on with the frame counter: two frames with one counter under one key would give the key away. Muting sends
 nothing at all, so the media server and the others can see that somebody is muted. Everybody in a call holds everybody's
 sender key, so a participant could send in another's name; the media server's per-device sessions are what stands
-against that. Not here yet: devices, the app's call running on it, and echo cancellation.
+against that. Not here yet: the app's call running on it, and echo cancellation.
+
+**Audio devices, built (T450).** `crates/sound` (`crewcraft-sound`) lists the microphones and speakers and opens one, the
+system's default or a chosen one, always as 48 kHz mono in 20 ms frames ([NON-RUST-DEPENDENCIES.md](NON-RUST-DEPENDENCIES.md)
+says what it is built on). A device is used as the system has set it up, and its format, channels and rate are converted
+here, so a call changes nothing for other apps. The speaker sets the pace of what is played. A device that is unplugged
+or falls still for two seconds is reported as lost, and the app opens another. `cargo run -p crewcraft-sound --example
+sound_check` tries a computer's devices by hand. Checked that way: PulseAudio 16, PipeWire 0.3.65 and a Mac's speaker. Not
+yet: Windows, iPhone, Android and any real microphone.
 
 ## The app (T360g)
 

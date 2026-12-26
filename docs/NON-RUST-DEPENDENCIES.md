@@ -11,7 +11,7 @@ same change that adds the dependency; the security contributor reviews it (CODEO
 | Helper | Pulled in by | Why it is needed | Pure-Rust option considered | Approved |
 |---|---|---|---|---|
 | `cc` | `ring` 0.17 (through `rustls`, crate `crewcraft-tls`, in the chat server and, for its control connection only, the media server binary `crewcraft-media-server` (decided 2026-11-26, docs/CALLS.md);  directly in `xtask`, which signs the Android APK with it; and directly in `crewcraft-sframe` (AES-GCM and HKDF of end-to-end encrypted calls, T360c)). `iana-time-zone-haiku` (through `chrono`, which tells the app the time zone, T439) also names it, for the Haiku operating system only: it is in `Cargo.lock` and no CrewCraft build compiles it | ring compiles its C and assembly routines with `cc`. It is the crypto provider of the first owned TLS proof (M2, work item W0). | `rustls-graviola` (no C, but x86_64 and aarch64 only and very new), `rustls-rustcrypto` (pre-release), `aws-lc-rs` (audited, but also needs `cmake`) | No: waits for the security contributor's review (CODEOWNERS) |
-| `pkg-config` | `wayland-sys` 0.31 (through `winit` and `glutin`, used by `eframe` for the desktop window on Linux, crate `crewcraft`) | wayland-sys's build script can look up the system's Wayland library. The window loads libwayland at run time (winit's `wayland-dlopen`), so nothing is compiled or linked at build time; the helper is listed because it is in `Cargo.lock`. Linux desktops supply libwayland, libxkbcommon, X11 and OpenGL; they are run-time requirements of the package, not build inputs | None mature: winit is the Rust windowing library egui uses, and it reaches the display server through these system libraries | No: waits for the security contributor's review (CODEOWNERS) |
+| `pkg-config` | `wayland-sys` 0.31 (through `winit` and `glutin`, used by `eframe` for the desktop window on Linux, crate `crewcraft`). `alsa-sys` (the Linux half of `cpal`, which `crewcraft-sound` uses on the other systems only, T450) also names it: it is in `Cargo.lock` and no CrewCraft build compiles it | wayland-sys's build script can look up the system's Wayland library. The window loads libwayland at run time (winit's `wayland-dlopen`), so nothing is compiled or linked at build time; the helper is listed because it is in `Cargo.lock`. Linux desktops supply libwayland, libxkbcommon, X11 and OpenGL; they are run-time requirements of the package, not build inputs | None mature: winit is the Rust windowing library egui uses, and it reaches the display server through these system libraries | No: waits for the security contributor's review (CODEOWNERS) |
 
 Only the helpers in the table are native; every other dependency is pure Rust.
 
@@ -82,11 +82,14 @@ Each is decided when its milestone starts, and recorded here if it adds a row.
 - **Audio and video codecs (M7).** Opus audio is **decided** (2026-11-26): `opus-pure`, pure Rust, chosen by the
   conformance vectors ([CALLS.md](CALLS.md)); it adds no row. Video codecs are still open: Rust encoders and decoders
   exist for AV1, and hardware codecs are reached through the operating system.
-- **Audio input and output (M7). Decided 2026-11-30: CrewCraft's own pure-Rust backends.** The common crate,
-  `cpal`, reaches ALSA on Linux through `alsa-sys`, which uses `pkg-config` and links the system's C library. Instead,
-  the app reaches each platform's audio API through bindings that compile no C: WASAPI through `windows-sys`,
-  Core Audio through the `objc2` family, and on Linux the system's audio library loaded at run time (as the window
-  loads libwayland), so it is a run-time requirement of the package, not a build input. It adds no row.
+- **Audio input and output (M7). Decided 2026-11-30: no C on any platform; built in T450 (`crates/sound`).** The common
+  crate, `cpal`, reaches ALSA on Linux through `alsa-sys`, which uses `pkg-config` and links the system's C library. So on
+  Linux the app does not use it: the `pulseaudio` crate speaks the sound server's protocol over its socket in Rust, which
+  PipeWire answers as PulseAudio does, and no library is linked or loaded. On Windows, macOS, iOS and Android `cpal` reaches
+  WASAPI, Core Audio and AAudio through bindings that compile no C (`windows`, the `objc2` family, `ndk`). The decision
+  first named backends of our own on those bindings; with these two crates there is nothing left for them to do, and
+  CrewCraft needs no `unsafe` for sound. `Cargo.lock` names `alsa-sys` as cpal's Linux half; no build uses it. It adds no
+  row.
 - **Android (M6).** The window reaches Android through `android-activity`, `ndk`, `ndk-sys`, `jni` and
   `android_log-sys` (logging), which declare the system's own functions and compile no C. Their FFI is in those
   crates. The app has three unsafe items: the `android_main` entry symbol, and turning the JVM and activity pointers
