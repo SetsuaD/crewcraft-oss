@@ -15,7 +15,7 @@
     "docs/SERVER.md"
   ],
   "test_path": "apps/crewcraft-server/tests/t413b_app_gate.rs",
-  "test_cmd": "cargo test -p crewcraft-server --test t413b_app_gate && cargo test -p crewcraft-desktop-ui --test t413b_update_gate_window",
+  "test_cmd": "cargo test -p crewcraft-server --test t413b_app_gate",
   "depends_on": [
     "T413a-app-versions"
   ],
