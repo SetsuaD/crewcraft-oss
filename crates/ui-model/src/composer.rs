@@ -32,6 +32,13 @@ impl Composer {
         self.drafts.get(room).map_or("", String::as_str)
     }
 
+    /// Every draft that would be sent as more than blank space, in the order of the rooms' names (task T413b).
+    pub fn unsent(&self) -> Vec<&str> {
+        let mut drafts: Vec<_> = self.drafts.iter().filter(|(_, text)| !text.trim().is_empty()).collect();
+        drafts.sort();
+        drafts.into_iter().map(|(_, text)| text.as_str()).collect()
+    }
+
     /// Send the room's draft. The text sent is the draft with leading and trailing whitespace removed (inner
     /// newlines and spaces are kept). Refuses with `DraftError::Empty` when nothing is left, and `DraftError::TooLong`
     /// when more than `MAX_DRAFT_CHARS` characters are left; a refusal keeps the draft unchanged. On success the

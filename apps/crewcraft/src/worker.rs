@@ -215,6 +215,9 @@ pub enum Event {
     },
     /// Whether the server takes quote replies, before every `SignedIn` (task T342b).
     QuotesOffered(bool),
+    /// The newer version of the app the server has, or `None` when this one is the newest (task T413b): once for each
+    /// session, before `SignedIn`, and when the answer changes.
+    AppVersion(Option<crewcraft_proto::app_update::Offer>),
     /// What each quote reply in `room` quotes, by the reply's cursor, whenever that changes (task T342b).
     Quotes {
         room: String,
@@ -454,6 +457,9 @@ impl CertificateKeeper for NoRenewal {
 
 /// How often a signed-in worker looks whether the device's certificate is due for renewal.
 const RENEWAL_CHECK: Duration = Duration::from_secs(60 * 60);
+
+/// How often a signed-in worker asks whether there is a newer version of the app (task T413b).
+const APP_CHECK: Duration = Duration::from_secs(10 * 60);
 /// How long the worker waits after asking for a certificate before it asks again. The server gives a device one a
 /// day, so sooner would only be refused.
 const RENEWAL_RETRY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -780,6 +786,17 @@ pub struct Worker {
     thread: Option<JoinHandle<()>>,
 }
 
+/// What an installed app gives its worker (`Worker::start_installed`).
+pub struct Installed {
+    pub keeper: Box<dyn TicketKeeper>,
+    pub certificates: Box<dyn CertificateKeeper>,
+    pub browser: Browser,
+    /// What the app runs on (`std::env::consts::OS`) and its release version (task T413b): the worker asks the server at
+    /// each session's start and every `APP_CHECK` whether there is a newer one. `None` for an app that was not released,
+    /// which never asks.
+    pub app: Option<(String, String)>,
+}
+
 impl std::fmt::Debug for Worker {
     fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         output.write_str("Worker { .. }")
@@ -835,6 +852,18 @@ impl Worker {
         browser: Browser,
         wake: impl Fn() + Send + 'static,
     ) -> io::Result<(Self, Receiver<Event>)> {
+        Self::start_installed(endpoint, device, config, Installed { keeper, certificates, browser, app: None }, wake)
+    }
+
+    /// As `start_renewing`, for an app that knows which version it is (task T413b).
+    pub fn start_installed(
+        endpoint: ServerEndpoint,
+        device: Arc<dyn ResolvesClientCert>,
+        config: WorkerConfig,
+        installed: Installed,
+        wake: impl Fn() + Send + 'static,
+    ) -> io::Result<(Self, Receiver<Event>)> {
+        let Installed { keeper, certificates, browser, app } = installed;
         let ticket = keeper.load();
         let retry = ticket.as_ref().map(|_| Retry { at: Instant::now(), wait: config.first_retry });
         let (inputs, input_queue) = mpsc::channel();
@@ -898,6 +927,9 @@ impl Worker {
             browser,
             certificates,
             next_renewal: Instant::now(),
+            app,
+            app_sent: None,
+            next_app_check: Instant::now(),
         };
         let thread = thread::Builder::new().name("crewcraft-connection".into()).spawn(move || run.run(&input_queue))?;
         Ok((Self { inputs: Some(inputs), shared, thread: Some(thread) }, event_queue))
@@ -1047,6 +1079,11 @@ struct Run {
     /// The device's certificate renewal, and when the worker next looks whether one is due (task T242b).
     certificates: Box<dyn CertificateKeeper>,
     next_renewal: Instant,
+    /// What this app runs on and its version (`Installed::app`), what the server last said of it in this session,
+    /// and when the worker next asks (task T413b).
+    app: Option<(String, String)>,
+    app_sent: Option<Option<crewcraft_proto::app_update::Offer>>,
+    next_app_check: Instant,
 }
 
 /// Fresh random bytes for the external sign-in's PKCE verifier and state.
@@ -1185,6 +1222,9 @@ impl Run {
                 }
                 None if self.session.is_some() => {
                     self.poll(false);
+                    if let Some(problem) = self.check_app() {
+                        self.fail_connection(problem, true);
+                    }
                     self.renew_certificate();
                 }
                 None => self.probe(),
@@ -1328,6 +1368,11 @@ impl Run {
         let quotes_offered = session.quotes_offered();
         self.polls = 0;
         self.session = Some(session);
+        // Whether this version may still be used comes before SignedIn, so the chat never shows first (task T413b).
+        (self.app_sent, self.next_app_check) = (None, Instant::now());
+        if let Some(problem) = self.check_app() {
+            return self.fail_connection(problem, false);
+        }
         let same_person = self.me == email;
         if !same_person {
             self.left.clear();
@@ -1367,6 +1412,27 @@ impl Run {
             self.emit(Event::GuestLobby(GuestUpdate::Available(true)));
         }
         self.poll(true);
+    }
+
+    /// Ask the server whether there is a newer version of this app, when it is time, and tell the window what changed
+    /// (task T413b). A refusal leaves the last answer standing. Returns a problem that ends the session.
+    fn check_app(&mut self) -> Option<Problem> {
+        if Instant::now() < self.next_app_check {
+            return None;
+        }
+        let (platform, version) = self.app.as_ref()?;
+        let session = self.session.as_mut().filter(|session| session.app_update_offered())?;
+        self.next_app_check = Instant::now() + APP_CHECK;
+        match session.app_update(platform, version) {
+            Ok(offer) => {
+                if self.app_sent.as_ref() != Some(&offer) {
+                    self.app_sent = Some(offer.clone());
+                    self.emit(Event::AppVersion(offer));
+                }
+                None
+            }
+            Err(error) => Some(problem(error)).filter(|problem| problem.ends_session()),
+        }
     }
 
     /// Get the device's next certificate when the one it has is due for renewal (task T242b), and move the session to
