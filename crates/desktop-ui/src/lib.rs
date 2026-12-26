@@ -3678,17 +3678,28 @@ pub fn previewable(chip: &FileChip) -> bool {
 }
 
 /// Decode an image for a preview (T333), within limits (8192 pixels a side, 256 MiB while decoding), scaled down to
-/// `PREVIEW_WIDTH` pixels wide. `None` for anything that is not such an image.
+/// `PREVIEW_WIDTH` pixels wide, and turned the way the camera noted (T430): a phone stores a photo as its sensor saw it
+/// and writes down which way is up. `None` for anything that is not such an image.
 pub fn decode_preview(bytes: &[u8]) -> Option<egui::ColorImage> {
+    use image::ImageDecoder as _;
+    use image::metadata::Orientation;
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(256 * 1024 * 1024);
-    reader.limits(limits);
-    let decoded = reader.decode().ok()?;
-    let width = PREVIEW_WIDTH as u32;
-    let small = if decoded.width() > width { decoded.thumbnail(width, u32::MAX) } else { decoded };
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder().ok()?;
+    let turn = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    limits.reserve(decoder.total_bytes()).ok()?;
+    decoder.set_limits(limits).ok()?;
+    let decoded = image::DynamicImage::from_decoder(decoder).ok()?;
+    // Scaled down first, so only the small picture is turned. A quarter turn makes its height the width.
+    let on_its_side = matches!(turn, Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH);
+    let (across, most) =
+        if on_its_side { (decoded.height(), (u32::MAX, PREVIEW_WIDTH as u32)) } else { (decoded.width(), (PREVIEW_WIDTH as u32, u32::MAX)) };
+    let mut small = if across > PREVIEW_WIDTH as u32 { decoded.thumbnail(most.0, most.1) } else { decoded };
+    small.apply_orientation(turn);
     let rgba = small.to_rgba8();
     Some(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
 }
