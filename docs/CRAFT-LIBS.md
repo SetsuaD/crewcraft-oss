@@ -21,7 +21,7 @@ These apply to every "later" and "candidate" row below, so they are stated once.
   `cargo deny` and `tools/rust-only.sh`.
 - **egui.** craft-libs patches egui, epaint, egui-winit and egui-wgpu to a storytold fork (`[patch.crates-io]` in its
   workspace `Cargo.toml`, pinned to one commit). Its UI crates (`ui-contract`, `ui-widgets`) assume that fork.
-  CrewCraft uses egui 0.37 from crates.io. Taking the UI crates means taking the fork, which is a decision of its own,
+  CrewCraft uses egui 0.38 from crates.io. Taking the UI crates means taking the fork, which is a decision of its own,
   not a side effect of one pull request.
 - **CrewCraft's limits stay.** A move keeps CrewCraft's input limits, refusals and tests (AGENTS.md rule 9: a move
   keeps behaviour, limits, attribution and tests). The security-sensitive crates are reviewed by the security
