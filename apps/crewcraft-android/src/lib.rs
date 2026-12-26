@@ -38,6 +38,27 @@ pub fn keyboard_change(shown: bool, wanted: bool) -> Option<bool> {
     (shown != wanted).then_some(wanted)
 }
 
+/// The soft keyboard as the app last asked for it. Task T408.
+#[derive(Debug, Default)]
+pub struct Keyboard {
+    shown: bool,
+}
+
+impl Keyboard {
+    /// After the app has drawn: what to do with the soft keyboard, as [`keyboard_change`] says. egui sometimes draws a
+    /// frame twice and throws the first drawing away (the forms ask for that to keep the field in use in view above the
+    /// keyboard); acting on that one too would close and open the keyboard at once.
+    pub fn after_drawing(&mut self, ctx: &egui::Context) -> Option<bool> {
+        if ctx.will_discard() {
+            return None;
+        }
+        let wanted = ctx.output(keyboard_wanted);
+        let change = keyboard_change(self.shown, wanted);
+        self.shown = wanted;
+        change
+    }
+}
+
 /// How much of the window Android covers at each edge, in pixels: its status and navigation bars, a camera cutout,
 /// and the soft keyboard while it is up. Task T408.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,6 +67,35 @@ pub struct Covered {
     pub left: i32,
     pub right: i32,
     pub bottom: i32,
+}
+
+/// How far the keyboard reaches up into the window. On a phone held sideways, Android keyboards by default claim the
+/// whole screen for a text box of their own. They show it only over Android's own text fields, so not here, but Android
+/// then reports the whole window as covered while the app is still seen above the keyboard. Task T408.
+#[derive(Debug, Default)]
+pub struct KeyboardReach {
+    /// The height of the window and the part of it the keyboard covered, when Android last gave a believable answer.
+    last: Option<(i32, i32)>,
+}
+
+impl KeyboardReach {
+    pub const fn new() -> Self {
+        Self { last: None }
+    }
+
+    /// `bottom` as Android reports it for a window `height` pixels high, or, when that leaves less than a quarter of
+    /// the window, what the keyboard covered just before (Android gives the true answer while the keyboard slides in);
+    /// without one, three fifths of the window, about what a keyboard covers sideways.
+    pub fn believable(&mut self, bottom: i32, height: i32) -> i32 {
+        let quarter = height / 4;
+        if height <= 0 || bottom <= height - quarter {
+            if bottom > quarter {
+                self.last = Some((height, bottom));
+            }
+            return bottom;
+        }
+        self.last.filter(|(known, _)| *known == height).map_or(height / 5 * 3, |(_, covered)| covered)
+    }
 }
 
 /// `pixels` in egui points on a screen of `density` dots per inch, by the rule winit takes its scale factor from (160

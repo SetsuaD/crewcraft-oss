@@ -53,7 +53,11 @@ and a new layout.
   (`jvm::covered`) and lays out inside them with the wrapper the iPhone app uses (`crewcraft::ios::PhoneApp`). Android
   sends the app no event for them, so it looks again until the first answer comes, and for a moment after the
   keyboard, a rotation or a fold. On the Android 14 emulator the enrollment screen stays below the status bar and
-  moves up above the keyboard, upright and sideways. Sideways with the keyboard up, little of the screen is left.
+  moves up above the keyboard, upright and sideways. Sideways with the keyboard up, little of the screen is left, so the
+  enrollment and sign-in forms scroll and keep the field in use in view; without that, the keyboard would close and
+  open for ever, because egui asks for it only while the field is visible.
+  Android also reports the whole window as covered once a keyboard is up sideways, which is not so; the app then
+  keeps what the keyboard covered while it slid in (`KeyboardReach`).
 
 ### The device key in the Android Keystore (T403)
 
