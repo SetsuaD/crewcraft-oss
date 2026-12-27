@@ -120,6 +120,9 @@ pub enum Command {
     ListVersions { room: String, target: u64 },
     /// The person uses the app: sent now and then while they do, so that others see them there (task T481).
     InUse,
+    /// The end of this room's conversation is in front of the person, up to the message with this cursor; or of no room. What
+    /// arrives there is read (task T484).
+    Looking { at: Option<(String, u64)> },
     /// The person writes a message in the room, sent every few seconds while they do, so that others see it (task T483).
     Writing { room: String },
     /// Show others this from now on, for `minutes` or, with 0, until it is changed (task T481).

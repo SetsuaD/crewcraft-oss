@@ -157,6 +157,17 @@ impl Window {
         self.watch.focused && self.conversation_drawn && self.rooms.selected() == Some(room)
     }
 
+    /// Tell the app what the person reads as it arrives: the room in front of them, at its end, up to the newest message
+    /// that was drawn there (T484). Only a server that says who is there makes the app learn whether anybody is.
+    pub(crate) fn say_looking(&mut self) {
+        let room = self.rooms.selected().filter(|room| self.status.offered && self.at_end && self.in_front(room));
+        let at = room.and_then(|room| Some((room.to_owned(), self.message_cursors(room).last().copied()?)));
+        if self.looking != at {
+            self.looking.clone_from(&at);
+            self.actions.push(Action::Room(Command::Looking { at }));
+        }
+    }
+
     /// `line` is the newest message of `room` and arrived since the person signed in: ask for a notification when
     /// it is news they are not looking at.
     pub(crate) fn watch_newest(&mut self, room: &str, line: &Line) {

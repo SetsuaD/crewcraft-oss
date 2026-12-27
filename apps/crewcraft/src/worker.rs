@@ -75,7 +75,8 @@ pub const MAX_FOLLOWED: usize = 64;
 const LIST_EVERY: u32 = 5;
 /// How often the server is told that the person is here, and asked who else is (task T481).
 const HERE_EVERY: Duration = Duration::from_secs(20);
-/// An app nobody used for this long does not ask who is writing in its open room (task T483).
+/// An app nobody used for this long does not ask who is writing in its open room (task T483), and what arrives there is not
+/// read (T484).
 const WATCHED_FOR: Duration = Duration::from_secs(60);
 
 /// Opens a URL (the provider's https sign-in page) in the system browser (task T611h): `loopback::open_browser`, or a
@@ -902,6 +903,12 @@ fn meeting_refusal(code: u16) -> &'static str {
     }
 }
 
+/// Whether the unread messages of a room in front of the person only arrived there: nothing was unread at the same
+/// revision of their read position (`caught_up`), and they used the computer `idle` ago (T484).
+fn read_as_it_arrives(state: &ReadState, caught_up: Option<u64>, idle: Duration) -> bool {
+    state.unread > 0 && caught_up == Some(state.revision) && idle < WATCHED_FOR
+}
+
 /// Reconnect and permission recovery start with a quiet baseline. Later counts
 /// can request attention once at a newer lobby revision, unless the room is muted.
 fn guest_waiting_increased(previous: Option<GuestLobbyState>, latest: GuestLobbyState, muted: bool) -> bool {
@@ -1153,6 +1160,9 @@ impl Worker {
             next_here: Instant::now(),
             presence_known: 0,
             writing_sent: Default::default(),
+            looking: None,
+            waited: false,
+            caught_up: BTreeMap::new(),
             directs_sent: None,
             details_sent: None,
             saved_sent: None,
@@ -1386,6 +1396,13 @@ struct Run {
     presence_known: u64,
     /// The last `Event::Writing` (T483).
     writing_sent: (String, Vec<String>),
+    /// The room whose end is in front of the person, and the newest message the window drew there (T484).
+    looking: Option<(String, u64)>,
+    /// Whether the unread messages of the open room were kept back in the last poll.
+    waited: bool,
+    /// By room, the revision of the person's read position at which nothing there was unread. Another one with unread
+    /// messages means that somebody, here or on another device, marked them unread.
+    caught_up: BTreeMap<String, u64>,
     /// What the last `Directs` said, on this connection (task T318).
     directs_sent: Option<BTreeMap<String, String>>,
     /// What the last `RoomDetails` said, on this connection (task T319c).
@@ -1486,6 +1503,15 @@ impl Run {
                 Some(Input::Command(Command::ListVersions { room, target })) => self.list_versions(room, target),
                 Some(Input::Command(Command::ListCalls { missed, before })) => self.list_calls(missed, before),
                 Some(Input::Command(Command::InUse)) => self.in_use(),
+                Some(Input::Command(Command::Looking { at })) => {
+                    self.looking = at;
+                    if let Some((room, _)) = self.looking.clone() {
+                        self.read_along(&room);
+                        if !self.about_to_be_read(&room) {
+                            self.publish_read_state(&room, false);
+                        }
+                    }
+                }
                 Some(Input::Command(Command::Writing { room })) => {
                     self.in_use();
                     if self.open.as_ref() == Some(&room) {
@@ -1720,6 +1746,7 @@ impl Run {
         self.directs_sent = None;
         self.details_sent = None;
         self.read_states_sent.clear();
+        self.caught_up.clear();
         self.gaps_sent.clear();
         self.unloaded_sent.clear();
         self.quotes_sent.clear();
@@ -2037,6 +2064,7 @@ impl Run {
         self.newest_sent.retain(|room, _| followed.contains(room));
         self.urgent_from.retain(|room, _| followed.contains(room));
         self.read_states_sent.retain(|room, _| followed.contains(room));
+        self.caught_up.retain(|room, _| followed.contains(room));
         self.room_settings_sent.retain(|room, _| followed.contains(room));
         self.gaps_sent.retain(|room, _| followed.contains(room));
         self.unloaded_sent.retain(|room, _| followed.contains(room));
@@ -2061,6 +2089,7 @@ impl Run {
         self.seen.remove(room);
         self.unread.remove(room);
         self.read_states_sent.remove(room);
+        self.caught_up.remove(room);
         self.room_settings_sent.remove(room);
         self.gaps_sent.remove(room);
         self.unloaded_sent.remove(room);
@@ -2937,6 +2966,46 @@ impl Run {
             self.room_settings_sent.insert(room.to_owned(), state.settings);
             self.emit(Event::RoomSettings { room: room.to_owned(), settings: state.settings });
         }
+    }
+
+    /// Whether what is unread in `room` only arrived there, while the person was at its end and the computer in use.
+    fn arrived_in_front(&self, room: &str, state: &ReadState) -> bool {
+        let there = self.looking.as_ref().is_some_and(|(at, _)| at == room) && self.open.as_deref() == Some(room);
+        there && read_as_it_arrives(state, self.caught_up.get(room).copied(), self.last_used.elapsed())
+    }
+
+    /// Mark read what arrived in `room` and is in front of the person (T484).
+    fn read_along(&mut self, room: &str) {
+        let Some(mut state) = self.session.as_mut().and_then(|session| session.read_state(room)) else { return };
+        let through = self.looking.as_ref().map_or(0, |(_, through)| *through);
+        if through > state.position && self.arrived_in_front(room, &state) {
+            let Some(session) = self.session.as_mut() else { return };
+            if let Err(error) = session.mark_read(room, through).and_then(|_| session.sync(room)) {
+                self.request_failed(error);
+                return;
+            }
+            let before = state.revision;
+            let Some(read) = session.read_state(room) else { return };
+            state = read;
+            // This app's own change. With a second one, another device changed it too.
+            if state.revision == before + 1 {
+                self.caught_up.insert(room.to_owned(), state.revision);
+            }
+        }
+        if state.unread == 0 {
+            self.caught_up.insert(room.to_owned(), state.revision);
+        }
+    }
+
+    /// Whether to keep to itself until the next poll that `room` has unread messages: they just arrived in front of the
+    /// person, and the window is about to say so. Its count would go up and down with every message.
+    fn about_to_be_read(&mut self, room: &str) -> bool {
+        let Some(state) = self.session.as_mut().and_then(|session| session.read_state(room)) else { return false };
+        let wait = self.arrived_in_front(room, &state) && !self.waited;
+        if self.open.as_deref() == Some(room) {
+            self.waited = wait;
+        }
+        wait
     }
 
     fn publish_read_state(&mut self, room: &str, force: bool) -> bool {
@@ -3973,7 +4042,11 @@ impl Run {
             }
             Some(_) => {}
         }
-        let authoritative = self.publish_read_state(room, force || recovered);
+        if failure.is_none() {
+            self.read_along(room);
+        }
+        let wait = !force && !recovered && self.about_to_be_read(room);
+        let authoritative = wait || self.publish_read_state(room, force || recovered);
         if let Some(error) = failure {
             self.request_failed(error);
             return false;
@@ -4017,6 +4090,22 @@ pub fn downloads_path(name: &str) -> Option<std::path::PathBuf> {
         _ => (safe.clone(), String::new()),
     };
     (1..1000).map(|n| if n == 1 { dir.join(&safe) } else { dir.join(format!("{stem} ({n}){extension}")) }).find(|path| !path.exists())
+}
+
+#[cfg(test)]
+mod reading_tests {
+    use super::*;
+
+    #[test]
+    fn only_what_arrived_while_somebody_is_there_is_read() {
+        let state = |revision, unread| ReadState { head: 9, position: 7, revision, unread };
+        let now = Duration::ZERO;
+        assert!(read_as_it_arrives(&state(4, 2), Some(4), now));
+        assert!(!read_as_it_arrives(&state(4, 0), Some(4), now), "there is nothing to read");
+        assert!(!read_as_it_arrives(&state(5, 2), Some(4), now), "they were marked unread");
+        assert!(!read_as_it_arrives(&state(4, 2), None, now), "they were unread before the room was opened");
+        assert!(!read_as_it_arrives(&state(4, 2), Some(4), WATCHED_FOR), "nobody is there");
+    }
 }
 
 #[cfg(test)]

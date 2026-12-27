@@ -1,0 +1,25 @@
+{
+  "id": "T484-read-along",
+  "title": "What arrives in front of the person is read",
+  "crate": "crewcraft-server",
+  "files": [
+    "README.md",
+    "apps/crewcraft/src/worker.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/notifications.rs",
+    "crates/desktop-ui/tests/t484_read_along_window.rs",
+    "crates/ui-model/src/lib.rs"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t484_read_along.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t484_read_along",
+  "depends_on": [
+    "T344-mark-unread",
+    "T481-presence"
+  ],
+  "spec": "REQUIREMENTS 2.3: \"A read position only moves forward and only for messages the client actually displayed.\" Until now only opening a room or Mark as read moved it, so what arrived in the open room stayed unread, on this device and the others. The window tells the app what is in front of the person (`Command::Looking`): the open room and the newest message drawn there, while the end of the conversation is in view and the window has the keyboard; nothing otherwise. The app marks the room read up to that message when nothing was unread there at the same revision of the read position, so messages that were unread before the room was opened, or that were marked unread here or on another device (T344), stay unread; and only while somebody used the computer in the last minute. Between the message and the window's word for it the app keeps the count to itself for at most one poll, so it does not go up and down. It needs a server that says who is there (T481), because only then the app learns whether the computer is in use.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SPEC.md"
+  ]
+}

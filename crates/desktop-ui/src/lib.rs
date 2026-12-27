@@ -968,6 +968,9 @@ pub struct Window {
     after_load: Option<(Return, egui::Id)>,
     /// Whether this frame drew the conversation (T353).
     conversation_drawn: bool,
+    /// Whether that showed its end, and what the app was last told the person looks at (T484).
+    at_end: bool,
+    looking: Option<(String, u64)>,
     /// The room the enrollment or sign-in form had in the last frame; when it changes, the field in use stays in view.
     form_view: egui::Vec2,
     /// The phone's back button was pressed with nothing left to go back from (T411).
@@ -1094,6 +1097,8 @@ struct Place {
     at_control: bool,
     /// Where the conversation starts, on the screen.
     top: f32,
+    /// Whether the end of the conversation is in view.
+    at_end: bool,
 }
 
 impl Place {
@@ -1130,6 +1135,7 @@ impl Place {
         let offset = area.state.clamped_offset().y;
         let by = offset - (area.inner_rect.top() - self.top);
         let at_end = offset + area.inner_rect.height() >= area.content_size.y - 1.0;
+        self.at_end = at_end;
         self.seen = self.seen.filter(|_| !at_end).map(|seen| Spot { start: seen.start - by, end: seen.end - by, ..seen });
     }
 
@@ -1716,6 +1722,7 @@ impl Window {
                 self.own_devices = own_devices::OwnDevices::default();
                 self.status = self.status.signed_out();
                 self.writing = writing::Writing::default();
+                self.looking = None;
                 self.versions = versions::Versions::default();
                 self.calls_page = calls_page::CallsPage::default();
                 self.colors.open = false;
@@ -1828,6 +1835,7 @@ impl Window {
             self.command_keys(ui);
             self.conversation_drawn = false;
             ui.scope_builder(egui::UiBuilder::new().scope_id(chat), |ui| self.chat_ui(ui));
+            self.say_looking();
             self.quiet_ui(ui);
             self.go_to_ui(ui);
             // After it: the focus these give back goes to its control in the next frame, without the dialog over that.
@@ -2980,6 +2988,7 @@ impl Window {
             loading: self.loading.get(room).map(|(range, oldest, _)| (*range, *oldest)),
             at_control: false,
             top: 0.0,
+            at_end: false,
         }
     }
 
@@ -2987,6 +2996,7 @@ impl Window {
     /// pressed is out of view.
     fn note_place(&mut self, room: &str, place: &Place) {
         self.conversation_drawn = true;
+        self.at_end = place.at_end;
         if let Some((range, _, control)) = self.loading.get_mut(room)
             && !place.at_control
             && self.unloaded.get(room).is_some_and(|ranges| ranges.contains(range))
