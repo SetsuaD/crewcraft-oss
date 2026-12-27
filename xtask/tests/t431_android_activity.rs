@@ -53,10 +53,25 @@ fn the_file_is_what_android_accepts() {
 
 #[test]
 fn the_app_reads_fields_the_class_has() {
-    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../apps/crewcraft-android/src/files.rs")).unwrap();
-    let read: Vec<&str> = source.split("env.get_field(activity, jni_str!(\"").skip(1).map(|rest| rest.split_once('"').unwrap().0).collect();
+    let source = |name: &str| std::fs::read_to_string(format!("{}/../apps/crewcraft-android/src/{name}.rs", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let (files, jvm) = (source("files"), source("jvm"));
+    let after = files.split("env.get_field(activity, jni_str!(\"").skip(1).chain(jvm.split("env.set_field(activity, jni_str!(\"").skip(1));
+    let read: Vec<&str> = after.map(|rest| rest.split_once('"').unwrap().0).collect();
     let names = names(&dex::classes());
-    assert!(!read.is_empty() && read.iter().all(|field| names.iter().any(|name| name == field)), "{read:?} are not all in {names:?}");
+    assert!(
+        read.contains(&"answer") && read.contains(&"bars") && read.iter().all(|field| names.iter().any(|name| name == field)),
+        "{read:?} are not all in {names:?}"
+    );
+}
+
+/// The activity itself is handed to `runOnUiThread`, so Android must see that it is a `Runnable`.
+#[test]
+fn the_activity_can_run_on_androids_main_thread() {
+    let file = dex::classes();
+    let interfaces = word(&file, word(&file, 0x64) + 12);
+    assert_eq!(word(&file, interfaces), 1);
+    assert_eq!(type_name(&file, usize::from(file[interfaces + 4])), "Ljava/lang/Runnable;");
+    assert!(names(&file).iter().any(|name| name == "run"));
 }
 
 #[test]

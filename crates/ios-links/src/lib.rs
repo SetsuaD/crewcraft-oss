@@ -20,6 +20,8 @@
 //! A call's sound (`in_call`, `may_listen`; task T455): the audio session and the microphone's permission, in
 //! `ios/sound.rs`.
 //!
+//! Light and dark (`phone_is_dark`, `set_dark`): what the phone is set to, and the look of what iOS draws over the app.
+//!
 //! Called by: `crewcraft::ios` (the iOS shell installs it before the window opens, attaches the window, takes links
 //! each frame, and opens and closes the page).
 //! Calls: UIKit and Foundation through objc2, on iOS only.
@@ -269,4 +271,17 @@ pub fn install() -> Installed {
 #[cfg(target_os = "ios")]
 pub fn attach_window(window: &impl raw_window_handle::HasWindowHandle) -> bool {
     ios::attach_window(window)
+}
+
+/// Whether the phone is set to dark colors; `None` before `attach_window`, or if iOS does not say.
+#[cfg(target_os = "ios")]
+pub fn phone_is_dark() -> Option<bool> {
+    ios::phone_is_dark()
+}
+
+/// Give the app's window iOS's dark or light look: the status bar, the keyboard, and the system's pages and pickers over the
+/// app follow. False when there is no window yet.
+#[cfg(target_os = "ios")]
+pub fn set_dark(dark: bool) -> bool {
+    ios::set_dark(dark)
 }

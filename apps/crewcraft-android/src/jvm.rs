@@ -95,6 +95,34 @@ pub fn turned(app: &AndroidApp) -> Option<u32> {
     Some(360 - 90 * u32::try_from(quarters.rem_euclid(4)).ok()?)
 }
 
+/// Whether the phone is set to dark colors (`getResources().getConfiguration().uiMode`). `AndroidApp::config` says only what
+/// it was when the app started: it reads the activity's first assets, which Android replaces when the setting changes.
+#[cfg(not(feature = "selftest"))]
+pub fn night(app: &AndroidApp) -> Option<bool> {
+    const NIGHT_MASK: i32 = 0x30;
+    const NIGHT_YES: i32 = 0x20;
+    with_activity(app, "read the light or dark setting", |env, activity| {
+        let resources = env.call_method(activity, jni_str!("getResources"), jni_sig!("()Landroid/content/res/Resources;"), &[])?.l()?;
+        let set = env.call_method(&resources, jni_str!("getConfiguration"), jni_sig!("()Landroid/content/res/Configuration;"), &[])?.l()?;
+        Ok(Some(env.get_field(&set, jni_str!("uiMode"), jni_sig!("I"))?.i()? & NIGHT_MASK == NIGHT_YES))
+    })
+}
+
+/// Have the icons in the status and navigation bars drawn for dark colors behind them, or for light ones; whether Android
+/// was asked. `View.setSystemUiVisibility` is the one way that every version since Android 10 has. It belongs to Android's
+/// main thread, so the activity does it there: its `run` (xtask/src/dex.rs) sets what its field `bars` holds.
+#[cfg(not(feature = "selftest"))]
+pub fn set_bars(app: &AndroidApp, dark: bool) -> bool {
+    const LIGHT_STATUS_BAR: i32 = 0x2000;
+    const LIGHT_NAVIGATION_BAR: i32 = 0x10;
+    let flags = if dark { 0 } else { LIGHT_STATUS_BAR | LIGHT_NAVIGATION_BAR };
+    let asked = with_activity(app, "set the colors of Android's bars", |env, activity| {
+        env.set_field(activity, jni_str!("bars"), jni_sig!("I"), flags.into())?;
+        env.call_method(activity, jni_str!("runOnUiThread"), jni_sig!("(Ljava/lang/Runnable;)V"), &[activity.into()])?.v().map(Some)
+    });
+    asked.is_some()
+}
+
 /// Put the app behind whatever was used before it, as Android does for the back button on an app's first screen
 /// (`Activity.moveTaskToBack`). It keeps running.
 #[cfg(not(feature = "selftest"))]

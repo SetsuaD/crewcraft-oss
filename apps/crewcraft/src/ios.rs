@@ -66,6 +66,8 @@ pub struct Screen {
     pub safe_bottom: f32,
     pub keyboard_top: f32,
     pub keyboard_height: f32,
+    /// Whether the phone is set to dark colors, if it says. winit reports this on neither kind of phone.
+    pub dark: Option<bool>,
 }
 
 fn points(value: f32) -> f32 {
@@ -88,6 +90,10 @@ pub fn insets(screen: &Screen) -> SafeAreaInsets {
 
 /// Reads the key window's [`Screen`]. `None` before the window exists, off the main thread, and on other systems.
 pub type ReadScreen = fn() -> Option<Screen>;
+
+/// Tells the phone whether the app is dark behind the phone's own bars, so that their icons can be read there; false when
+/// it cannot be told yet.
+pub type SetBars = fn(dark: bool) -> bool;
 
 /// Hands a link the app was opened with to the app; true when it was an invitation link (`DesktopApp::open_link`).
 pub type OpenLink<A> = fn(&mut A, &str) -> bool;
@@ -158,6 +164,11 @@ pub struct PhoneApp<A> {
     waker_set: bool,
     seen: LinksSeen,
     last: Option<SafeAreaInsets>,
+    /// The phone's light or dark setting, as last read.
+    system: Option<egui::Theme>,
+    /// How the phone is told what is behind its bars (`with_bars`), and whether that was dark when it was last told.
+    bars: Option<SetBars>,
+    bars_dark: Option<bool>,
     /// Whether a text field had the keyboard focus in the last frame.
     typing: bool,
     /// Frames left to keep reading the insets after the keyboard or the insets moved.
@@ -184,6 +195,9 @@ impl<A: eframe::App> PhoneApp<A> {
             waker_set: false,
             seen: LinksSeen::default(),
             last: None,
+            system: None,
+            bars: None,
+            bars_dark: None,
             typing: false,
             settle: 0,
             focus_tries: if focus_first_field { FOCUS_TRIES } else { 0 },
@@ -194,6 +208,12 @@ impl<A: eframe::App> PhoneApp<A> {
     /// told to ask for a frame when a link comes, so a link opened while the app is running is taken at once.
     pub fn with_links(mut self, inbox: &'static LinkInbox, open: OpenLink<A>) -> Self {
         self.links = Some((inbox, open));
+        self
+    }
+
+    /// Keep the phone's own bars readable over the app's colors with `set`.
+    pub fn with_bars(mut self, set: SetBars) -> Self {
+        self.bars = Some(set);
         self
     }
 
@@ -248,6 +268,9 @@ impl<A: eframe::App> eframe::App for PhoneApp<A> {
         if let Some(screen) = (self.read)() {
             let insets = insets(&screen);
             raw_input.safe_area_insets = Some(insets);
+            if let Some(dark) = screen.dark {
+                self.system = Some(if dark { egui::Theme::Dark } else { egui::Theme::Light });
+            }
             if self.last != Some(insets) {
                 self.last = Some(insets);
                 self.settle = SETTLE_FRAMES;
@@ -260,6 +283,7 @@ impl<A: eframe::App> eframe::App for PhoneApp<A> {
                 );
             }
         }
+        raw_input.system_theme = self.system.or(raw_input.system_theme);
         if self.focus_tries > 0 && !self.typing {
             self.focus_tries -= 1;
             focus_step(ctx, raw_input);
@@ -268,6 +292,7 @@ impl<A: eframe::App> eframe::App for PhoneApp<A> {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         inside_insets(ui, |ui| self.inner.ui(ui, frame));
+        self.match_bars(ui.visuals().panel_fill);
         let ctx = ui.ctx().clone();
         // egui asks for text input (`ime`) exactly when a text field has the keyboard focus.
         let typing = ctx.output(|output| output.ime.is_some());
@@ -277,6 +302,17 @@ impl<A: eframe::App> eframe::App for PhoneApp<A> {
 }
 
 impl<A> PhoneApp<A> {
+    /// After each frame: tell the phone when `behind`, the color drawn behind its bars, turns light or dark.
+    pub fn match_bars(&mut self, behind: egui::Color32) {
+        let dark = behind.intensity() < 0.5;
+        if let Some(set) = self.bars
+            && self.bars_dark != Some(dark)
+            && set(dark)
+        {
+            self.bars_dark = Some(dark);
+        }
+    }
+
     /// After each frame: open a page that was asked for, close it once the app no longer waits for it, and stop the
     /// app's wait when the person has left the page (nothing else would lead back to it).
     pub fn turn_page(&mut self, ctx: &egui::Context) {
@@ -395,6 +431,7 @@ fn read_uikit() -> Option<Screen> {
             safe_bottom: safe.bottom as f32,
             keyboard_top: keyboard.origin.y as f32,
             keyboard_height: keyboard.size.height as f32,
+            dark: crewcraft_ios_links::phone_is_dark(),
         });
     }
     None
@@ -600,7 +637,8 @@ pub fn run(focus_first_field: bool) -> std::io::Result<()> {
             let app = crate::app::DesktopApp::with_phone(&creation.egui_ctx, join, crate::app::data_dir(), phone);
             let phone = PhoneApp::new(app, focus_first_field)
                 .with_links(crewcraft_ios_links::inbox(), crate::app::DesktopApp::open_link)
-                .with_pages(request, OVER_THE_APP);
+                .with_pages(request, OVER_THE_APP)
+                .with_bars(crewcraft_ios_links::set_dark);
             #[cfg(feature = "selftest")]
             let phone = OpensLinkAfterTest { inner: phone, opened: false };
             Ok(Box::new(phone))

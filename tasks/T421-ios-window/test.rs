@@ -4,11 +4,13 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use crewcraft::ios::{self, FOCUS_FIRST_FIELD, FOCUS_TRIES, PhoneApp, Screen};
 use crewcraft_desktop_ui::{Update, Window, fonts};
 use eframe::App as _;
-use eframe::egui::{self, Event, Key, Pos2, RawInput, Rect, vec2};
+use eframe::egui::{self, Color32, Event, Key, Pos2, RawInput, Rect, Theme, vec2};
 
 /// An iPhone 16 in portrait, in points: 393 x 852, a 62-point status bar and Dynamic Island, a 34-point home indicator.
 const HEIGHT: f32 = 852.0;
@@ -28,6 +30,7 @@ fn screen(keyboard_shown: bool) -> Screen {
         safe_bottom: SAFE_BOTTOM,
         keyboard_top: HEIGHT - keyboard_height,
         keyboard_height,
+        dark: None,
     }
 }
 
@@ -90,6 +93,7 @@ fn nonsense_from_the_system_never_becomes_a_negative_or_endless_inset() {
         safe_bottom: -1.0,
         keyboard_top: -400.0,
         keyboard_height: 2000.0,
+        dark: None,
     };
     let insets = ios::insets(&odd).0;
     assert_eq!((insets.top, insets.left, insets.right), (0.0, 0.0, 0.0));
@@ -127,6 +131,43 @@ fn every_frame_gets_the_insets_from_the_system() {
     early.raw_input_hook(&ctx, &mut input);
     assert_eq!(input.safe_area_insets, None);
     assert_eq!(early.last_insets(), None);
+}
+
+#[test]
+fn the_app_follows_the_phones_light_or_dark_setting() {
+    static SET: AtomicU8 = AtomicU8::new(0);
+    let read = || match SET.load(Ordering::Relaxed) {
+        0 => None,
+        1 => Some(Screen { dark: Some(false), ..screen(false) }),
+        2 => Some(Screen { dark: Some(true), ..screen(false) }),
+        _ => Some(screen(false)),
+    };
+    let ctx = egui::Context::default();
+    let mut app = PhoneApp::with_reader(Empty, false, read);
+    // What the phone is set to, and what the app looks like then. A phone that says nothing leaves it as it was.
+    for (set, theme) in [(1, Theme::Light), (2, Theme::Dark), (0, Theme::Dark), (3, Theme::Dark), (1, Theme::Light)] {
+        SET.store(set, Ordering::Relaxed);
+        let mut input = phone_input();
+        app.raw_input_hook(&ctx, &mut input);
+        frame(&ctx, input, |_| {});
+        assert_eq!(ctx.theme(), theme, "set to {set}");
+    }
+}
+
+#[test]
+fn the_phone_is_told_once_what_is_behind_its_bars() {
+    static TOLD: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+    let bars = |dark| {
+        let mut told = TOLD.lock().unwrap();
+        told.push(dark);
+        // The first time the phone is not ready yet.
+        told.len() > 1
+    };
+    let mut app = PhoneApp::with_reader(Empty, false, no_window).with_bars(bars);
+    for color in [Color32::from_gray(20), Color32::BLACK, Color32::from_gray(30), Color32::WHITE, Color32::from_gray(240), Color32::BLACK] {
+        app.match_bars(color);
+    }
+    assert_eq!(*TOLD.lock().unwrap(), [true, true, false, true]);
 }
 
 #[test]

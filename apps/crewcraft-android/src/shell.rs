@@ -62,6 +62,10 @@ fn android_main(app: AndroidApp) {
 #[cfg(not(feature = "selftest"))]
 static APP: OnceLock<AndroidApp> = OnceLock::new();
 
+/// The window's egui, to ask for a frame from outside one.
+#[cfg(not(feature = "selftest"))]
+static WINDOW: OnceLock<egui::Context> = OnceLock::new();
+
 /// How far the keyboard reaches, for `screen` too.
 #[cfg(not(feature = "selftest"))]
 static KEYBOARD_REACH: Mutex<crate::KeyboardReach> = Mutex::new(crate::KeyboardReach::new());
@@ -79,8 +83,15 @@ fn screen() -> Option<Screen> {
         safe_left: crate::points(covered.left, density),
         safe_right: crate::points(covered.right, density),
         safe_bottom: crate::points(bottom, density),
+        dark: crate::jvm::night(app),
         ..Screen::default()
     })
+}
+
+/// Has the icons in Android's bars drawn light over dark colors and dark over light ones.
+#[cfg(not(feature = "selftest"))]
+fn bars(dark: bool) -> bool {
+    APP.get().is_some_and(|app| crate::jvm::set_bars(app, dark))
 }
 
 /// Opens a page in the phone's browser (T414a), from whichever thread asks.
@@ -112,6 +123,7 @@ fn window(app: AndroidApp, dir: Option<std::path::PathBuf>) {
         "CrewCraft",
         options,
         Box::new(move |creation| {
+            let _ = WINDOW.set(creation.egui_ctx.clone());
             let mut inner = match keystore {
                 Some(keys) => DesktopApp::with_phone(
                     &creation.egui_ctx,
@@ -130,7 +142,7 @@ fn window(app: AndroidApp, dir: Option<std::path::PathBuf>) {
                 }
             }
             Ok(Box::new(PhoneApp {
-                inner: ios::PhoneApp::with_reader(inner, false, screen),
+                inner: ios::PhoneApp::with_reader(inner, false, screen).with_bars(bars),
                 app,
                 keyboard: crate::Keyboard::default(),
                 recheck: crate::Recheck::default(),
@@ -138,7 +150,7 @@ fn window(app: AndroidApp, dir: Option<std::path::PathBuf>) {
         }),
         &event_loop,
     );
-    let started = event_loop.run_app(&mut EndsWithActivity { inner, app: activity, hidden: true });
+    let started = event_loop.run_app(&mut EndsWithActivity { inner, night: crate::jvm::night(&activity), app: activity, hidden: true });
     match started {
         Ok(()) => log::info!("CrewCraft closed"),
         Err(error) => log::error!("CrewCraft could not open its window: {error}"),
@@ -149,7 +161,8 @@ fn window(app: AndroidApp, dir: Option<std::path::PathBuf>) {
     }
 }
 
-/// The window's event handler, which also ends the app when Android destroys the activity. Android's main thread waits
+/// The window's event handler, which also has the window drawn again when the phone's light or dark setting changes (winit
+/// keeps that to itself), and ends the app when Android destroys the activity. Android's main thread waits
 /// in `onDestroy` until `android_main` returns, and winit 0.30 only logs that event: without this the app would hang
 /// there for good, and so would the activity Android starts in its place. The process ends here rather than through
 /// `ActiveEventLoop::exit`, on which eframe 0.37 panics once Android has taken the window. The app opens again when
@@ -161,6 +174,8 @@ struct EndsWithActivity<H> {
     app: AndroidApp,
     /// Whether the activity has no window. Android takes the window away before it destroys the activity.
     hidden: bool,
+    /// The phone's setting at the last look.
+    night: Option<bool>,
 }
 
 #[cfg(not(feature = "selftest"))]
@@ -189,6 +204,13 @@ impl<H: ApplicationHandler<eframe::UserEvent>> ApplicationHandler<eframe::UserEv
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.inner.about_to_wait(event_loop);
+        let night = crate::jvm::night(&self.app);
+        if night != self.night {
+            self.night = night;
+            if let Some(window) = WINDOW.get() {
+                window.request_repaint();
+            }
+        }
         if self.hidden
             && let Some(vm) = crate::jvm::java_vm()
             && crate::jvm::destroyed(&vm, self.app.activity_as_ptr())

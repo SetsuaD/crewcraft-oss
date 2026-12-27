@@ -2,13 +2,15 @@
 //!
 //! Android tells some things only to a class of the app's own: what a person picked in a picker goes to
 //! `Activity.onActivityResult`, which `android.app.NativeActivity` drops, and an app that goes on listening behind other
-//! apps must have a running `Service`. So there are two classes, which only remember what the Rust code asks for
-//! (`apps/crewcraft-android/src/files.rs` and `sound.rs`). In Java they would be:
+//! apps must have a running `Service`. And what the icons in its bars look like may only be set on its main thread, which
+//! the Rust code does not run on. So there are two classes, which remember what the Rust code asks for and set the bars as
+//! it says (`apps/crewcraft-android/src/files.rs`, `sound.rs` and `jvm.rs`). In Java they would be:
 //!
 //! ```java
-//! public class MainActivity extends android.app.NativeActivity {
+//! public class MainActivity extends android.app.NativeActivity implements Runnable {
 //!     public static volatile android.app.Service call;
 //!     public volatile android.content.Intent answer;
+//!     public volatile int bars;
 //!     public volatile int request;
 //!     public volatile int result;
 //!     protected void onActivityResult(int request, int result, android.content.Intent answer) {
@@ -16,6 +18,7 @@
 //!         this.result = result;
 //!         this.request = request;
 //!     }
+//!     public void run() { getWindow().getDecorView().setSystemUiVisibility(bars); }
 //! }
 //!
 //! public class CallService extends android.app.Service {
@@ -44,6 +47,9 @@ const NATIVE_ACTIVITY: &str = "Landroid/app/NativeActivity;";
 const SERVICE: &str = "Landroid/app/Service;";
 const INTENT: &str = "Landroid/content/Intent;";
 const BINDER: &str = "Landroid/os/IBinder;";
+const RUNNABLE: &str = "Ljava/lang/Runnable;";
+const WINDOW: &str = "Landroid/view/Window;";
+const VIEW: &str = "Landroid/view/View;";
 const INT: &str = "I";
 const VOID: &str = "V";
 
@@ -89,11 +95,13 @@ enum Part<'a> {
     Field(Field<'a>),
 }
 
-/// A method with its code. All registers it uses are its arguments, `passes` of them go to the method it calls.
+/// A method with its code. The first `locals` of its registers are its own and the others its arguments; at most `passes` go
+/// to a method it calls.
 struct Code<'a> {
     method: Method<'a>,
     access: u32,
     registers: u16,
+    locals: u16,
     passes: u16,
     parts: Vec<Part<'a>>,
 }
@@ -102,6 +110,7 @@ struct Code<'a> {
 struct Class<'a> {
     name: &'a str,
     parent: &'a str,
+    interfaces: Vec<&'a str>,
     statics: Vec<Field<'a>>,
     fields: Vec<Field<'a>>,
     constructor: Code<'a>,
@@ -126,13 +135,14 @@ fn constructor<'a>(class: &'a str, parent: &'a str) -> Code<'a> {
     let method = |class| Method { class, name: "<init>", shape: Shape { returns: VOID, takes: &[] } };
     // invoke-direct {v0}, the parent's; return-void
     let parts = vec![Part::Is(0x1070), Part::Method(method(parent)), Part::Is(0), Part::Is(0x000e)];
-    Code { method: method(class), access: PUBLIC | CONSTRUCTOR, registers: 1, passes: 1, parts }
+    Code { method: method(class), access: PUBLIC | CONSTRUCTOR, registers: 1, locals: 0, passes: 1, parts }
 }
 
 /// The two classes, by the types of their names.
 fn app<'a>(activity: &'a str, service: &'a str) -> [Class<'a>; 2] {
     let field = |name, kind| Field { class: activity, name, kind };
-    let (answer, request, result) = (field("answer", INTENT), field("request", INT), field("result", INT));
+    let (answer, bars) = (field("answer", INTENT), field("bars", INT));
+    let (request, result) = (field("request", INT), field("result", INT));
     let call = field("call", SERVICE);
     let method = |class, name, returns, takes| Method { class, name, shape: Shape { returns, takes } };
     // v0 is the activity, v1 the request, v2 the result, v3 the answer.
@@ -145,6 +155,23 @@ fn app<'a>(activity: &'a str, service: &'a str) -> [Class<'a>; 2] {
         Part::Field(request),
         Part::Is(0x000e), // return-void
     ];
+    // v0 is a register of its own, v1 the activity.
+    let set_bars = vec![
+        Part::Is(0x106e), // invoke-virtual {v1}
+        Part::Method(method(activity, "getWindow", WINDOW, &[])),
+        Part::Is(0x0001),
+        Part::Is(0x000c), // move-result-object v0
+        Part::Is(0x106e), // invoke-virtual {v0}
+        Part::Method(method(WINDOW, "getDecorView", VIEW, &[])),
+        Part::Is(0x0000),
+        Part::Is(0x000c), // move-result-object v0
+        Part::Is(0x1152), // iget v1, v1
+        Part::Field(bars),
+        Part::Is(0x206e), // invoke-virtual {v0, v1}
+        Part::Method(method(VIEW, "setSystemUiVisibility", VOID, &[INT])),
+        Part::Is(0x0010),
+        Part::Is(0x000e), // return-void
+    ];
     // const/4 v0, 0; return-object v0
     let bound = vec![Part::Is(0x0012), Part::Is(0x0011)];
     // sput-object v0; const/4 v0, 2 (START_NOT_STICKY: a call does not come back with a new process); return v0
@@ -153,26 +180,39 @@ fn app<'a>(activity: &'a str, service: &'a str) -> [Class<'a>; 2] {
         Class {
             name: activity,
             parent: NATIVE_ACTIVITY,
+            interfaces: vec![RUNNABLE],
             statics: vec![call],
-            fields: vec![answer, request, result],
+            fields: vec![answer, bars, request, result],
             constructor: constructor(activity, NATIVE_ACTIVITY),
-            methods: vec![Code {
-                method: method(activity, "onActivityResult", VOID, &[INT, INT, INTENT]),
-                access: PROTECTED,
-                registers: 4,
-                passes: 0,
-                parts: answered,
-            }],
+            methods: vec![
+                Code {
+                    method: method(activity, "onActivityResult", VOID, &[INT, INT, INTENT]),
+                    access: PROTECTED,
+                    registers: 4,
+                    locals: 0,
+                    passes: 0,
+                    parts: answered,
+                },
+                Code { method: method(activity, "run", VOID, &[]), access: PUBLIC, registers: 2, locals: 1, passes: 2, parts: set_bars },
+            ],
         },
         Class {
             name: service,
             parent: SERVICE,
+            interfaces: Vec::new(),
             statics: Vec::new(),
             fields: Vec::new(),
             constructor: constructor(service, SERVICE),
             methods: vec![
-                Code { method: method(service, "onBind", BINDER, &[INTENT]), access: PUBLIC, registers: 2, passes: 0, parts: bound },
-                Code { method: method(service, "onStartCommand", INT, &[INTENT, INT, INT]), access: PUBLIC, registers: 4, passes: 0, parts: started },
+                Code { method: method(service, "onBind", BINDER, &[INTENT]), access: PUBLIC, registers: 2, locals: 0, passes: 0, parts: bound },
+                Code {
+                    method: method(service, "onStartCommand", INT, &[INTENT, INT, INT]),
+                    access: PUBLIC,
+                    registers: 4,
+                    locals: 0,
+                    passes: 0,
+                    parts: started,
+                },
             ],
         },
     ]
@@ -244,6 +284,7 @@ impl<'a> Tables<'a> {
         }
         let shapes: BTreeSet<Shape<'a>> = methods.iter().map(|method| method.shape).collect();
         let mut types: BTreeSet<&str> = classes.iter().flat_map(|class| [class.name, class.parent]).collect();
+        types.extend(classes.iter().flat_map(|class| &class.interfaces));
         types.extend(fields.iter().flat_map(|field| [field.class, field.kind]));
         types.extend(methods.iter().map(|method| method.class));
         types.extend(shapes.iter().flat_map(|shape| shape.takes.iter().chain([&shape.returns])));
@@ -270,7 +311,7 @@ impl<'a> Tables<'a> {
     /// Write one method's code and say where it is.
     fn code(&self, out: &mut Vec<u8>, code: &Code<'_>) -> u32 {
         let at = align(out);
-        for value in [code.registers, code.registers, code.passes, 0] {
+        for value in [code.registers, code.registers - code.locals, code.passes, 0] {
             short(out, value.into());
         }
         word(out, 0);
@@ -337,21 +378,25 @@ pub fn classes() -> Vec<u8> {
         .map(|class| std::iter::once(&class.constructor).chain(&class.methods).map(|code| all.code(&mut file, code)).collect())
         .collect();
     map.push((0x2001, codes.iter().map(Vec::len).sum::<usize>() as u32, codes[0][0]));
-    let lists: Vec<u32> = all
+    // Lists of types: what each shape takes, then the interfaces of each class.
+    let mut lists: Vec<u32> = all
         .shapes
         .iter()
-        .map(|shape| {
-            if shape.takes.is_empty() {
+        .map(|shape| shape.takes)
+        .chain(classes.iter().map(|class| class.interfaces.as_slice()))
+        .map(|types| {
+            if types.is_empty() {
                 return 0;
             }
             let at = align(&mut file);
-            word(&mut file, shape.takes.len() as u32);
-            shape.takes.iter().for_each(|name| short(&mut file, all.kind(name)));
+            word(&mut file, types.len() as u32);
+            types.iter().for_each(|name| short(&mut file, all.kind(name)));
             at
         })
         .collect();
     let written = || lists.iter().copied().filter(|&at| at != 0);
     map.push((0x1001, written().count() as u32, written().min().unwrap_or_default()));
+    let interfaces = lists.split_off(all.shapes.len());
     let texts: Vec<u32> = all
         .strings
         .iter()
@@ -399,8 +444,8 @@ pub fn classes() -> Vec<u8> {
         short(&mut tables, place(&all.shapes, &method.shape));
         word(&mut tables, all.string(method.name));
     }
-    for (class, &body) in classes.iter().zip(&bodies) {
-        [all.kind(class.name), PUBLIC, all.kind(class.parent), 0, NONE, 0, body, 0].into_iter().for_each(|value| word(&mut tables, value));
+    for ((class, &body), &interfaces) in classes.iter().zip(&bodies).zip(&interfaces) {
+        [all.kind(class.name), PUBLIC, all.kind(class.parent), interfaces, NONE, 0, body, 0].into_iter().for_each(|value| word(&mut tables, value));
     }
     file[HEADER_SIZE as usize..data_at as usize].copy_from_slice(&tables);
 

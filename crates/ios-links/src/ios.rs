@@ -16,7 +16,7 @@
 
 #![expect(
     unsafe_code,
-    reason = "the scene delegate class (task T423), the window's handle (task T419), Safari's page (task T414b) the pickers (task T429), which have no Rust binding, and the audio session (task T455), whose binding is unsafe"
+    reason = "the scene delegate class (task T423), the window's handle (task T419), Safari's page (task T414b) the pickers (task T429), which have no Rust binding, the phone's light or dark setting, whose binding is unsafe, and the audio session (task T455), whose binding is unsafe"
 )]
 
 pub(crate) mod files;
@@ -25,12 +25,13 @@ pub(crate) mod sound;
 use std::cell::RefCell;
 
 use objc2::rc::Retained;
-use objc2::runtime::{NSObject, NSObjectProtocol};
+use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, extern_class, msg_send};
 use objc2_foundation::{NSSet, NSString, NSURL};
 use objc2_ui_kit::{
-    UIApplication, UIModalPresentationStyle, UIOpenURLContext, UIResponder, UIScene, UISceneConnectionOptions, UISceneDelegate, UISceneSession,
-    UIView, UIViewController, UIWindow, UIWindowScene, UIWindowSceneDelegate,
+    UIApplication, UICoordinateSpace, UIInterfaceOrientation, UIModalPresentationStyle, UIOpenURLContext, UIResponder, UIScene,
+    UISceneConnectionOptions, UISceneDelegate, UISceneSession, UITraitCollection, UIUserInterfaceStyle, UIView, UIViewController, UIWindow,
+    UIWindowScene, UIWindowSceneDelegate,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -74,7 +75,13 @@ define_class!(
         }
     }
 
-    unsafe impl UIWindowSceneDelegate for SceneDelegate {}
+    unsafe impl UIWindowSceneDelegate for SceneDelegate {
+        // Also when the phone's light or dark setting changes. The app sees it in its next frame.
+        #[unsafe(method(windowScene:didUpdateCoordinateSpace:interfaceOrientation:traitCollection:))]
+        fn traits_changed(&self, _: &UIWindowScene, _: &ProtocolObject<dyn UICoordinateSpace>, _: UIInterfaceOrientation, _: &UITraitCollection) {
+            crate::inbox().wake();
+        }
+    }
 );
 
 /// Hand the links' text to the inbox. A link is a secret: only whether it was kept is logged, never the link.
@@ -108,6 +115,24 @@ pub(crate) fn attach_window(window: &impl HasWindowHandle) -> bool {
     // Without a scene yet, the delegate shows the window when one connects.
     WINDOW.set(Some(window));
     true
+}
+
+/// `crate::phone_is_dark`.
+pub(crate) fn phone_is_dark() -> Option<bool> {
+    // The scene's setting is the phone's own; the window's is what `set_dark` made it.
+    let scene = WINDOW.with_borrow(|window| window.as_ref()?.windowScene())?;
+    // SAFETY: reading a property of the scene's traits on the main thread: `WINDOW` holds the window on that thread only.
+    match unsafe { scene.traitCollection().userInterfaceStyle() } {
+        UIUserInterfaceStyle::Dark => Some(true),
+        UIUserInterfaceStyle::Light => Some(false),
+        _ => None,
+    }
+}
+
+/// `crate::set_dark`.
+pub(crate) fn set_dark(dark: bool) -> bool {
+    let style = if dark { UIUserInterfaceStyle::Dark } else { UIUserInterfaceStyle::Light };
+    WINDOW.with_borrow(|window| window.as_ref().map(|window| window.setOverrideUserInterfaceStyle(style))).is_some()
 }
 
 /// `crate::open_from_app` (self-test only).

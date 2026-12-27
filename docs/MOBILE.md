@@ -74,6 +74,12 @@ and a new layout.
   its bars, which T408 already handles, and no longer sends the back button as a key unless the manifest asks for it,
   which ours does. Building against that platform also lets the manifest name a change of theme colours
   (`assetsPaths`), so that no longer restarts the app; older Android versions honour it too (seen on Android 14).
+- The app follows the phone's light or dark setting, also while it is open, on Android and on iPhone. winit reports the
+  setting on neither, so the app reads it before each frame (`crewcraft::ios::PhoneApp`): from the activity's resources
+  on Android, and from the scene on iPhone. It tells the phone in turn whether its colors behind the phone's bars are
+  dark, so that the icons there can be read. On Android only the main thread may do that, so the activity's own class
+  does (`run` in `xtask/src/dex.rs`). To check it: `adb shell cmd uimode night yes`, or
+  `xcrun simctl ui booted appearance dark`.
 - To check it on an emulator: change the text size while the app is open (`adb shell settings put system font_scale
   1.3`); start the app on an emulator with wiped data right after it boots, when Android sets its theme colours; and,
   with `adb shell settings put global always_finish_activities 1` and a reboot, leave the app and open it again. It
