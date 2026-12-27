@@ -536,6 +536,8 @@ impl Connection {
                         push = Push::Other { room: room.clone(), cursor: ev_cursor };
                     }
                     let posted = matches!(push, Push::Posted { .. });
+                    // A deleted reply's thread is told too, so that the client knows where it was (task T478).
+                    let was_posted = matches!(ev.kind, EventKind::Posted);
                     let times_on = self.features & crewcraft_proto::request::FEATURE_MESSAGE_TIMES != 0;
                     let push_bytes = encode_push(&push).map_err(ConnError::Request)?;
                     let framed_push = encode(&push_bytes).map_err(ConnError::Frame)?;
@@ -550,7 +552,7 @@ impl Connection {
                         out.extend_from_slice(&encode(&sent).map_err(ConnError::Frame)?);
                     }
                     // A reply's thread follows its push, for a client that agreed to threads (task T340a).
-                    if posted
+                    if was_posted
                         && self.features & crewcraft_proto::request::FEATURE_THREADS != 0
                         && let Some(parent) = server.parent_of(room, ev_cursor)
                     {

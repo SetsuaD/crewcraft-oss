@@ -84,7 +84,7 @@ under `tasks/`.
   marks, and links that open in your browser: a link that names one site and leads to another shows where it goes.
   The Format button writes the marks for you, around the words you select; so do Ctrl+B, Ctrl+I and Ctrl+E.
 - Send, edit and delete your own messages (an admin or an owner of a room can delete what others wrote in it, and the
-  server's audit log says so); threaded replies; quote replies; reactions; pinned messages and a Saved list.
+  server's audit log says so); a line says where a message was deleted; threaded replies; quote replies; reactions; pinned messages and a Saved list.
 - Forward a message, with its files, to another room or person. The server makes the copy, so it says who wrote the
   message and when, whoever sent it on. The command-line chat does the same (`forward <cursor> <room>`).
 - Mention a person, or everyone in the room: type `@` and pick from the people offered, or write the name yourself.

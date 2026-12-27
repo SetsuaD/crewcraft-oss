@@ -8,7 +8,7 @@
 //! - tag 66 `Deleted`: `u64 target`
 //! - tag 67 `Other` (membership and settings changes): no fields
 //! - tag 71 `Threaded` (task T340a): `u64 parent`. Its `cursor` is the reply's own; it follows the reply's `Posted`
-//!   and advances nothing. Only a client that agreed to `request::FEATURE_THREADS` is sent it.
+//!   (or the `Other` in the place of a deleted reply, task T478) and advances nothing. Only a client that agreed to `request::FEATURE_THREADS` is sent it.
 //! - tag 70 `Attached` (task T330c; 68 and 69 stay unassigned): `u8 count (1 to MAX_ATTACHMENTS) | count × (16 file id | str name | u64 size |
 //!   u8 has image size | [u32 width | u32 height])`. Its `cursor` is the message's own; it follows that message's
 //!   `Posted` and advances nothing. Only a client that agreed to `request::FEATURE_FILES` is sent it.

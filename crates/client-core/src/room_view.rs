@@ -408,6 +408,11 @@ pub struct RoomView {
     continued: BTreeMap<u64, ContinuedLine>,
     /// The lines for changes to who is in the room, by cursor (task T319a).
     room_lines: BTreeMap<u64, String>,
+    /// The messages that were deleted, by cursor, each with its parent when it was a reply (task T478).
+    deleted: BTreeMap<u64, Option<u64>>,
+    /// The head of the last snapshot; 0 when the room was read from its start. A message up to there that is not held may
+    /// be one that is not loaded, so nothing says that it was deleted.
+    from: u64,
     /// The open call's participants' call keys, for the call they belong to (task T360d2).
     call_keys: Option<(u64, BTreeMap<String, [u8; 32]>)>,
     /// Sender keys sealed to me, by call, then (sender, kid) (task T360d2).
@@ -457,6 +462,8 @@ impl RoomView {
             call_lines: BTreeMap::new(),
             continued: BTreeMap::new(),
             room_lines: BTreeMap::new(),
+            deleted: BTreeMap::new(),
+            from: 0,
             call_keys: None,
             sealed: BTreeMap::new(),
             pinned: None,
@@ -805,6 +812,12 @@ impl RoomView {
         &self.attachments
     }
 
+    /// The cursors of the conversation's messages that were deleted while this view knew of them, oldest first (task
+    /// T478). A deleted reply is not among them: it was in its thread.
+    pub fn deleted(&self) -> impl Iterator<Item = u64> + '_ {
+        self.deleted.iter().filter(|(_, parent)| parent.is_none()).map(|(cursor, _)| *cursor)
+    }
+
     pub fn event(&mut self, cursor: u64, change: Change) -> Apply {
         let deleted = match &change {
             Change::Deleted { target } => Some(*target),
@@ -816,9 +829,15 @@ impl RoomView {
             Change::Deleted { target } => Some((*target, Quoted::Gone)),
             _ => None,
         };
+        let known = deleted.is_some_and(|target| target > self.from || self.timeline.lines().iter().any(|line| line.cursor == target));
         let result = self.timeline.apply(cursor, change);
         if result == Apply::Applied {
             if let Some(target) = deleted {
+                // It is no reply of its thread any more either, so the thread's count goes down.
+                let parent = self.parents.remove(&target);
+                if known {
+                    self.deleted.insert(target, parent);
+                }
                 self.quotes.remove(&target);
                 self.origins.remove(&target);
                 self.marks.remove(&target);
@@ -851,6 +870,8 @@ impl RoomView {
     pub fn snapshot(&mut self, lines: Vec<Line>, cursor: u64) {
         self.timeline.reset(lines, cursor);
         self.unloaded.clear();
+        self.deleted.clear();
+        self.from = cursor;
         self.needs_resync = false;
         self.drop_reached();
     }

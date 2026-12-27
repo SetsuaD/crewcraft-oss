@@ -3727,7 +3727,7 @@ impl Run {
         // The room's threads, when they change (task T340b).
         if let Some(session) = self.session.as_mut() {
             let parents: Vec<(u64, u64)> = session.parents(room).into_iter().collect();
-            if recovered || (!parents.is_empty() && self.threads_sent.get(room) != Some(&parents)) {
+            if recovered || self.threads_sent.get(room).map_or(!parents.is_empty(), |last| *last != parents) {
                 self.threads_sent.insert(room.to_owned(), parents.clone());
                 self.emit(Event::Threads { room: room.to_owned(), parents });
             }

@@ -763,14 +763,15 @@ impl SignedInSession {
     }
 
     /// The room's open call and its call history lines by cursor, as the server pushed them (task T360a2).
-    /// Meeting lines (task T370b2) and the lines for changes to who is in the room (task T319a) are among the history
-    /// lines, in cursor order.
+    /// Meeting lines (task T370b2), the lines for changes to who is in the room (task T319a) and one in the place of each
+    /// deleted message (task T478) are among the history lines, in cursor order.
     pub fn calls(&mut self, room: &str) -> (Option<crewcraft_client_core::room_view::OpenCall>, Vec<(u64, String)>) {
         let meetings = self.chat.meeting_lines(room);
         let Some(view) = self.chat.view(room) else { return (None, Vec::new()) };
         let mut lines: Vec<(u64, String)> = view.call_lines().iter().map(|(cursor, line)| (*cursor, line.text.clone())).collect();
         lines.extend(meetings);
         lines.extend(view.room_lines().iter().map(|(cursor, text)| (*cursor, text.clone())));
+        lines.extend(view.deleted().map(|cursor| (cursor, "This message has been deleted.".to_owned())));
         lines.sort_by_key(|(cursor, _)| *cursor);
         (view.call().cloned(), lines)
     }
