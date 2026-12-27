@@ -1,0 +1,27 @@
+{
+  "id": "T482-computer-in-use",
+  "title": "A person who works in another program is not away",
+  "crate": "crewcraft",
+  "files": [
+    "Cargo.lock",
+    "README.md",
+    "apps/crewcraft/Cargo.toml",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/computer_use.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/desktop-ui/src/status.rs",
+    "docs/NON-RUST-DEPENDENCIES.md"
+  ],
+  "test_path": "apps/crewcraft/tests/t482_computer_in_use.rs",
+  "test_cmd": "cargo test -p crewcraft --test t482_computer_in_use",
+  "depends_on": [
+    "T481-presence"
+  ],
+  "spec": "On computers the app asks the system every 10 seconds how long ago the last input was, in any program, and counts a use since the time before as a use of CrewCraft (`Command::InUse`, T481). It reads the time and nothing about the input. Where the system does not say (phones, some Wayland desktops), the input of the app's own window counts, as before. The question is asked on a thread of its own, which ends with the connection to the server.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SPEC.md"
+  ]
+}

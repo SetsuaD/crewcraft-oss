@@ -8,6 +8,7 @@ pub mod call_pictures;
 pub mod call_sound;
 pub mod chat_session;
 pub mod colors_file;
+pub mod computer_use;
 mod connect;
 pub mod device;
 pub mod device_commands;

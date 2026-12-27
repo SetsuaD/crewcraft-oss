@@ -101,6 +101,11 @@ security-framework = { version = "3.7", default-features = false }
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { version = "0.30.1", default-features = false, features = ["signal", "term"] }
 
+# How long the computer has lain unused (src/computer_use.rs, T482). On Linux it asks through x11rb and zbus, which winit
+# and the key store use already; it links no C library there.
+[target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
+system-idle-time = "1.0.4"
+
 # The key store per platform (src/key_vault.rs): Credential Manager, the login Keychain, the Secret Service over zbus
 # (pure Rust, with RustCrypto for the session encryption; not the libdbus backend, which links C).
 [target.'cfg(windows)'.dependencies]

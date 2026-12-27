@@ -116,7 +116,8 @@ under `tasks/`.
 - Personal room settings shared across your devices: pin a room to the top, mute it, hide it.
 - An activity feed of mentions, replies, reactions and missed calls.
 - See who is there, busy, away or in a call, and say it of yourself with a line of your own, until a time you choose.
-  Do not disturb keeps every device of yours quiet.
+  Do not disturb keeps every device of yours quiet. You are away once you have not used your computer for 5 minutes,
+  whatever program you use there; CrewCraft reads how long ago the last input was and nothing else about it.
 - A system notification for a new message in a room you are not looking at, on Linux and Windows; choosing it opens
   that room in the app that is already running. The Windows part is built but has not been tried on a Windows desktop
   yet, and a Wayland desktop that does not say which window has the keyboard may notify for the room you are reading.

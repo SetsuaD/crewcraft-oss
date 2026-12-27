@@ -1215,6 +1215,16 @@ impl Worker {
         self.input(Input::Command(command))
     }
 
+    /// Count every use of the computer as a use of this app from now on (task T482): ask `idle` every `look`, on a thread of
+    /// its own, since the system may take its time to answer.
+    pub fn follow_use(&self, look: Duration, idle: impl Fn() -> Option<Duration> + Send + 'static) -> io::Result<()> {
+        let Some(inputs) = self.inputs.clone() else { return Ok(()) };
+        let shared = self.shared.clone();
+        let used = move || inputs.send(Input::Command(Command::InUse)).is_ok();
+        let watch = move || crate::computer_use::watch(look, idle, || !shared.stopped(), used);
+        thread::Builder::new().name("crewcraft-in-use".into()).spawn(watch).map(|_| ())
+    }
+
     /// How the person says what to share, for an app without a window (task T460). The system may take a moment.
     pub fn screens(&self) -> Result<ScreensOffered, DeviceTrouble> {
         self.sound.as_ref().map_or(Err(DeviceTrouble::Missing), |desk| desk.devices().screens(false))

@@ -1177,6 +1177,7 @@ dependencies = [
  "security-framework",
  "serde_json",
  "sha2 0.10.9",
+ "system-idle-time",
  "time",
  "tray-icon",
  "windows-native-keyring-store",
@@ -5406,6 +5407,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "system-idle-time"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "76b62d1c49068469ff8b0cd0896d0de4601658f21d0abd70e16b0ce0ddc9fa5a"
+dependencies = [
+ "core-foundation 0.10.1",
+ "serde",
+ "windows-sys 0.61.2",
+ "x11rb 0.13.2",
+ "zbus",
 ]
 
 [[package]]

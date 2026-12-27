@@ -852,6 +852,8 @@ impl Controller {
         let started = Worker::start_installed(device.endpoint().clone(), identity, self.config, installed, move || wake());
         match started {
             Ok(worker) => {
+                // Without it the window's own input still says that the person is there.
+                let _ = worker.0.follow_use(crate::computer_use::LOOK, crate::computer_use::idle);
                 self.worker = Some(worker);
                 vec![Update::Enrolled { server }]
             }

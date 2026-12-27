@@ -50,7 +50,7 @@ pub fn choice_words(choice: Choice) -> &'static str {
 /// What it does, where its name does not say so.
 fn explained(choice: Choice) -> &'static str {
     match choice {
-        Choice::Automatic => "available while you use CrewCraft, away after 5 minutes without, in a call during one",
+        Choice::Automatic => "available, away after 5 minutes without use, in a call during one",
         Choice::DoNotDisturb => "no notifications and no ringing on any of your devices",
         Choice::Offline => "you still get everything",
         _ => "",

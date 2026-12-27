@@ -102,7 +102,9 @@ Each is decided when its milestone starts, and recorded here if it adds a row.
 - **Platform APIs.** Operating-system services (key stores, camera, notifications, call screens) are reached from Rust
   through bindings. Bindings that only declare the system's own functions, such as `libc` or `windows-sys`, compile no
   C and need no row. Desktop notifications (T348, `crates/notify`) are reached this way: the Linux notification
-  service over D-Bus in Rust (`zbus`), and Windows toasts through Microsoft's `windows` and `windows-registry` crates. The key stores that seal the desktop's device record (T313) are reached this way: Credential
+  service over D-Bus in Rust (`zbus`), and Windows toasts through Microsoft's `windows` and `windows-registry` crates.
+  How long a computer has lain unused (T482, `system-idle-time`) is asked the same way: `windows-sys`, macOS' IOKit
+  framework, and on Linux `x11rb` and `zbus`, both Rust. The key stores that seal the desktop's device record (T313) are reached this way: Credential
   Manager through `windows-sys`, the macOS Keychain through `security-framework-sys`, and the Linux Secret Service
   over D-Bus in Rust (`zbus`, with RustCrypto for the session encryption), not through `libdbus`, whose crates
   would need `pkg-config` and the C library. On iOS the window's safe area and the keyboard's frame come from UIKit
