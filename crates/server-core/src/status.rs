@@ -80,6 +80,12 @@ impl DurableServer {
     /// `user` says one of their devices is there and was last used `idle_s` seconds ago, or, with `NOT_HERE`, only asks.
     /// Returns their own choice, and what they and everybody they share a room with show.
     pub fn here(&mut self, user: &str, idle_s: u32, now_ms: u64) -> Presence {
+        self.here_with(user, idle_s, &[], now_ms)
+    }
+
+    /// As `here`, on a server where `expected` have not signed in yet: those among them who share a room with `user` are
+    /// shown so (task T497).
+    pub fn here_with(&mut self, user: &str, idle_s: u32, expected: &[&str], now_ms: u64) -> Presence {
         if idle_s != NOT_HERE {
             self.server.statuses.here(user, idle_s, now_ms);
         }
@@ -93,6 +99,8 @@ impl DurableServer {
             .map(|person| (person.clone(), show(person)))
             .filter(|(_, shown)| shown.state != State::Offline || !shown.text.is_empty())
             .collect();
+        let expected = expected.iter().filter(|person| rooms.iter().any(|room| room.role(person).is_some()));
+        people.extend(expected.map(|person| ((*person).to_owned(), Shown { state: State::NotYet, text: String::new(), until_ms: 0 })));
         people.sort_by(|a, b| a.0.cmp(&b.0));
         people.truncate(MAX_LISTED_PEOPLE);
         Presence { choice: server.statuses.chosen(user, now_ms).choice, own: show(user), people }

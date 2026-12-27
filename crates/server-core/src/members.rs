@@ -170,7 +170,7 @@ impl DurableServer {
     /// or the room's head when there was nothing to change (someone added who is in, a role they have). Checks, in
     /// order: `actor` is in the room; the room allows the change; `actor`'s role may make it at all; `person` is in the
     /// room, for anything but adding; the role `seen` is still theirs, for a role change; someone added or made an
-    /// owner is one of `known`, and the room has space; the roles' rules; an owner who leaves or steps down leaves
+    /// owner is one of `known` (an owner also has signed in before), and the room has space; the roles' rules; an owner who leaves or steps down leaves
     /// another owner who is one of `known`; and `actor`'s message bucket, which is asked last and only for a change the
     /// rest allows. Someone taken out is out of the room's call at once, and the guest links of the meetings they made
     /// there close.
@@ -180,6 +180,8 @@ impl DurableServer {
         let room = self.server.room(slug).map_err(|_| MemberError::NoSuchRoom)?;
         let mine = room.role(actor).ok_or(MemberError::NoSuchRoom)?;
         let own = actor == person;
+        // A room needs an owner who is there: not one who has yet to sign in for the first time (task T497).
+        let signs_in = |person: &str| known.includes(person) && !known.is_expected(person);
         match changes_of(&self.server, slug) {
             Changes::Fixed => return Err(MemberError::Fixed),
             Changes::RemovalOnly if change != MemberChange::Remove => return Err(MemberError::Fixed),
@@ -209,7 +211,7 @@ impl DurableServer {
                 if wire(has) != seen {
                     return Err(MemberError::Changed);
                 }
-                if change == MemberChange::MakeOwner && !known.includes(person) {
+                if change == MemberChange::MakeOwner && !signs_in(person) {
                     return Err(MemberError::NoSuchPerson);
                 }
             }
@@ -219,10 +221,7 @@ impl DurableServer {
             RoomError::NotMember | RoomError::Forbidden | RoomError::AlreadyMember => MemberError::NotAllowed,
         })?;
         // An owner who cannot sign in any more owns nothing: the room must keep one who can.
-        if own
-            && mine == Role::Owner
-            && !room.members().iter().any(|(member, role)| *role == Role::Owner && member != actor && known.includes(member))
-        {
+        if own && mine == Role::Owner && !room.members().iter().any(|(member, role)| *role == Role::Owner && member != actor && signs_in(member)) {
             return Err(MemberError::LastOwner);
         }
         if !self.server.take_token(actor, now_ms) {

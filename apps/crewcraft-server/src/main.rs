@@ -74,6 +74,9 @@ crewcraft-server restore <backup-directory> <new-data-directory>
 crewcraft-server invite <data-directory> <email> [--invitation-file <new-file>]
     Invite a person; shows the code and link in a private interactive terminal, or writes them to a new owner-only
     file.
+crewcraft-server person-add <data-directory> <email>
+    Add a person before they sign in for the first time: others can write to them and put them in rooms, and they find
+    all of it when they come. They still need an invitation (invite). person-reset takes this back.
 crewcraft-server person-devices <data-directory> <email>
     List a person's devices: number, live or revoked, and name.
 crewcraft-server person-revoke <data-directory> <email> <device-number>
@@ -170,6 +173,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [command, data, email, flag, path] if command == "invite" && flag == "--invitation-file" => {
             invite(Path::new(data), text_arg(email)?, Some(Path::new(path)))?
         }
+        [command, data, email] if command == "person-add" => person_add(Path::new(data), &lab_email(email)?)?,
         [command, data, email] if command == "person-devices" => person_devices(Path::new(data), &lab_email(email)?)?,
         [command, data, email, device] if command == "person-revoke" => person_revoke(Path::new(data), &lab_email(email)?, text_arg(device)?)?,
         [command, data, email, on] if command == "person-moderator" && (on == "on" || on == "off") => {
@@ -585,6 +589,16 @@ fn person_revoke(data: &Path, email: &str, device: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// `person-add`: others can write to the person before they sign in for the first time (task T497).
+fn person_add(data: &Path, email: &str) -> io::Result<()> {
+    let added = ask_or_open!(data, running => running.person_add(email)?, {
+        let (mut installation, _) = open_offline(data)?;
+        person_admin::add(&mut installation.accounts, now_in(&Audit::open(data)), email).map_err(io::Error::other)?
+    });
+    println!("{email} {} added. Others can write to them now. To let them sign in, invite them.", if added { "is" } else { "was already" });
+    Ok(())
+}
+
 /// `person-moderator`: whether the person reads what people report (task T486).
 fn person_moderator(data: &Path, email: &str, on: bool) -> io::Result<()> {
     let changed = ask_or_open!(data, running => running.person_moderator(email, on)?, {
@@ -919,7 +933,7 @@ fn import(data: &Path, rest: &[OsString]) -> io::Result<()> {
     bundle.map_domains(&domains);
     let (mut installation, _) = open_offline(data)?;
     let accounts = &installation.accounts;
-    let has_account = |email: &str| accounts.person(email).is_some();
+    let has_account = |email: &str| accounts.knows(email);
     let report = installation.rooms.import(&bundle, &has_account, dry_run).map_err(lab_error)?;
     let report_path = bundle_dir.join(import_bundle::REPORT_FILE);
     fs::write(&report_path, import_bundle::report_json(&report, dry_run))?;

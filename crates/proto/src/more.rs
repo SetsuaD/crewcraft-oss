@@ -49,6 +49,9 @@ pub const FILE_PAGES: u64 = 4096;
 /// A moderator looks into rooms they are not in: `look_into` (task T495).
 pub const LOOK_INTO: u64 = 8192;
 
+/// The presence frame says who has not signed in yet: `presence::State::NotYet` (task T497).
+pub const NOT_YET: u64 = 16384;
+
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
     | SECTIONS
@@ -63,4 +66,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | POLLS
     | FIND
     | FILE_PAGES
-    | LOOK_INTO;
+    | LOOK_INTO
+    | NOT_YET;

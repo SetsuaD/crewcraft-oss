@@ -9,6 +9,7 @@
 //!
 //! Each change leaves one line in the audit log, a refusal or a change that was made before none:
 //! - `device.revoke <email> <number>`
+//! - `person.add <email>` (task T497)
 //! - `person.reset <email>`
 //! - `person.moderator <email> <on or off>` (task T486)
 //! - `person.archives <email> <rooms they were put in>` (task T496)
@@ -58,6 +59,19 @@ pub fn revoke<L: AppendLog>(accounts: &mut AccountStore<L>, record: Record<'_>, 
     Ok(revoked)
 }
 
+/// Name a person before their first sign-in (task T497). `Ok(false)` when they were named already.
+pub fn add<L: AppendLog>(accounts: &mut AccountStore<L>, record: Record<'_>, email: &str) -> Result<bool, String> {
+    person(email)?;
+    let added = accounts.expect_person(email).map_err(|error| match error {
+        StoreError::PersonExists => format!("{email} has an account already"),
+        other => explain(email, &other),
+    })?;
+    if added {
+        record.operator(&format!("{email} is added"), &["person.add", email])?;
+    }
+    Ok(added)
+}
+
 /// Make the person a moderator of the server, or no longer (task T486). `Ok(false)` when they were that already.
 pub fn moderator<L: AppendLog>(accounts: &mut AccountStore<L>, record: Record<'_>, email: &str, on: bool) -> Result<bool, String> {
     person(email)?;
@@ -79,8 +93,8 @@ pub fn archives<L: AppendLog>(
     dry_run: bool,
 ) -> Result<ArchivesOf, String> {
     person(email)?;
-    if accounts.person(email).is_none() {
-        return Err(format!("no one has an account as {email}"));
+    if !accounts.knows(email) {
+        return Err(format!("no one has an account as {email}, and no one was added as that"));
     }
     let of = rooms.put_in_archives(email, one_to_one, dry_run).map_err(|error| format!("the rooms refused: {error:?}"))?;
     if !dry_run && of.added > 0 {

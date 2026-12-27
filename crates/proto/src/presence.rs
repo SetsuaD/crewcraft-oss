@@ -68,10 +68,13 @@ pub enum State {
     Away,
     Offline,
     InCall,
+    /// They were named on the server and have not signed in for the first time (task T497). Only with `more::NOT_YET`.
+    NotYet,
 }
 
 impl State {
-    pub const ALL: [Self; 7] = [Self::Available, Self::Busy, Self::DoNotDisturb, Self::BeRightBack, Self::Away, Self::Offline, Self::InCall];
+    pub const ALL: [Self; 8] =
+        [Self::Available, Self::Busy, Self::DoNotDisturb, Self::BeRightBack, Self::Away, Self::Offline, Self::InCall, Self::NotYet];
 
     fn from_code(code: u8) -> Result<Self, CodecError> {
         Self::ALL.get(usize::from(code)).copied().ok_or(CodecError::BadKind(code))

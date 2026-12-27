@@ -52,7 +52,8 @@ the server host as the administrator, with the server stopped or through the sam
   `source:room:key`. The author need not have an account: the message keeps the author's email address, and the
   app shows the address until that person has signed in.
 - Members who already have accounts are added to the room. Members who do not are **reported and skipped**; a later
-  run adds them once they have accounts (lesson 8).
+  run adds them once they have accounts (lesson 8). Someone added with `person-add` before their first sign-in counts as
+  having one (T497).
 - Someone who came after the import, or was in few of the source's rooms, can be put in all archive rooms with
   `crewcraft-server person-archives <data> <email> [--direct] [--dry-run]` (T496), with the server running or stopped.
   They can then read and search all of it. One-to-one conversations of others are left out, and counted, unless

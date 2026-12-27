@@ -44,7 +44,8 @@
 //!   number]` as `service-revoke`; `[VERSION, "person-reset", email]` is answered `["ok", devices]`, the number of
 //!   devices that stopped working (task T468). `[VERSION, "person-moderator", email, "on" or "off"]` is answered
 //!   `["ok", "changed"]` or `["ok", "already so"]` (task T486). `[VERSION, "person-archives", email, "all" or "no-direct",
-//!   "do" or "try"]` is answered `["ok", added, already, left out]`, three numbers of rooms (task T496).
+//!   "do" or "try"]` is answered `["ok", added, already, left out]`, three numbers of rooms (task T496). `[VERSION, "person-add",
+//!   email]` is answered as `person-moderator` is (task T497).
 //!
 //! Any request the server cannot carry out is answered `["error", text]`, with the text the offline command prints.
 //!
@@ -237,6 +238,8 @@ fn answer(
             accounts_change(accounts, |accounts| person_admin::moderator(accounts, record, &canonical(email)?, *on == "on"))
                 .map(|changed| vec!["ok".to_owned(), if changed { "changed" } else { "already so" }.to_owned()])
         }
+        [VERSION, "person-add", email] => accounts_change(accounts, |accounts| person_admin::add(accounts, record, &canonical(email)?))
+            .map(|changed| vec!["ok".to_owned(), if changed { "changed" } else { "already so" }.to_owned()]),
         [VERSION, "person-archives", email, which @ ("all" | "no-direct"), how @ ("do" | "try")] => {
             let change = |accounts: &mut AccountStore, rooms: &mut DurableServer| {
                 person_admin::archives(accounts, rooms, record, &canonical(email)?, *which == "all", *how == "try")
@@ -453,8 +456,17 @@ impl ControlClient {
     }
 
     /// Make the person `email` a moderator, or no longer (task T486); `false` when they were that already.
-    pub fn person_moderator(mut self, email: &str, on: bool) -> io::Result<bool> {
-        write_message(&mut self.0, &[VERSION, "person-moderator", email, if on { "on" } else { "off" }])?;
+    pub fn person_moderator(self, email: &str, on: bool) -> io::Result<bool> {
+        self.changed(&[VERSION, "person-moderator", email, if on { "on" } else { "off" }])
+    }
+
+    /// Name the person `email` before their first sign-in (task T497); `false` when they were named already.
+    pub fn person_add(self, email: &str) -> io::Result<bool> {
+        self.changed(&[VERSION, "person-add", email])
+    }
+
+    fn changed(mut self, request: &[&str]) -> io::Result<bool> {
+        write_message(&mut self.0, request)?;
         let reply = read_message(&mut self.0)?;
         match reply.as_slice() {
             [ok, changed] if ok == "ok" => Ok(changed == "changed"),

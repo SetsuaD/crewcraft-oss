@@ -31,6 +31,7 @@ pub fn state_words(state: State) -> &'static str {
         State::Away => "Away",
         State::Offline => "Offline",
         State::InCall => "In a call",
+        State::NotYet => "Not signed in yet",
     }
 }
 
@@ -154,7 +155,7 @@ impl Status {
             State::Available => 0,
             State::Busy | State::DoNotDisturb | State::InCall => 1,
             State::BeRightBack | State::Away => 2,
-            State::Offline => 3,
+            State::Offline | State::NotYet => 3,
         };
         let color = self.colors.map_or(ui.visuals().text_color(), |colors| colors.0[usize::from(dark)][index]);
         let (center, line) = (area.center(), Stroke::new(1.8, ui.visuals().panel_fill));
@@ -163,6 +164,9 @@ impl Status {
         match state {
             State::Offline => {
                 painter.circle_stroke(center, 4.5, Stroke::new(2.0, color));
+            }
+            State::NotYet => {
+                painter.line_segment([at(-4.5, 0.0), at(4.5, 0.0)], Stroke::new(2.0, color));
             }
             State::InCall => {
                 painter.add(Shape::convex_polygon(vec![at(-6.5, 0.0), at(0.0, -6.5), at(6.5, 0.0), at(0.0, 6.5)], color, Stroke::NONE));
@@ -184,7 +188,7 @@ impl Status {
             State::BeRightBack | State::Away => {
                 painter.line(vec![at(0.0, -3.2), at(0.0, 0.4), at(2.4, 1.8)], line);
             }
-            State::Busy | State::Offline | State::InCall => {}
+            State::Busy | State::Offline | State::NotYet | State::InCall => {}
         }
         response.on_hover_text(state_words(state));
     }

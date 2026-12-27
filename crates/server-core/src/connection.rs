@@ -293,7 +293,9 @@ impl Connection {
             marks: self.features & crewcraft_proto::request::FEATURE_IMPORTANCE != 0,
             times: self.features & crewcraft_proto::request::FEATURE_MESSAGE_TIMES != 0,
         };
+        let not_yet = self.more & crewcraft_proto::more::NOT_YET != 0;
         self.receive_with(server, bytes, now_ms, |s, user, id, request, now| {
+            let expected = if not_yet { people.expected() } else { Vec::new() };
             match activity_answer(s, user, request, quotes)
                 .or_else(|| current_answer(s, user, id, request, agreed))
                 .or_else(|| marked(s, user, request, now))
@@ -311,7 +313,7 @@ impl Connection {
                 .or_else(|| find(s, user, request))
                 .or_else(|| find_files(s, user, request))
                 .or_else(|| look_into(s, people, user, request))
-                .or_else(|| presence(s, user, request, now))
+                .or_else(|| presence(s, &expected, user, request, now))
                 .or_else(|| writing(s, user, request, now))
                 .or_else(|| receipts(s, user, request, now))
                 .or_else(|| reports(s, people, user, request, now))
@@ -1260,11 +1262,11 @@ fn receipts(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -
     })
 }
 
-/// Answer `Here` and `SetStatus` (task T481): `None` for any other request. A storage failure is fatal.
-fn presence(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+/// Answer `Here` and `SetStatus` (task T481), where `expected` have not signed in yet (task T497): `None` for any other request. A storage failure is fatal.
+fn presence(s: &mut DurableServer, expected: &[&str], user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
     Some(match request {
         Request::Here { idle_s, known } => {
-            let presence = s.here(user, *idle_s, now_ms);
+            let presence = s.here_with(user, *idle_s, expected, now_ms);
             crewcraft_proto::presence::cursor(&presence)
                 .map(|cursor| (Response::Ok { cursor }, (cursor != *known).then_some(Follow::Presence(presence))))
                 .map_err(|error| DurableConnError::Protocol(ConnError::Request(error)))

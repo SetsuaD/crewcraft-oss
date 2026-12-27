@@ -226,6 +226,8 @@ pub struct AccountStore<L: AppendLog = AccountJournal> {
     previous: BTreeMap<u64, Vec<u8>>,
     /// Every service account ever made, by name; a removed one stays, so its name is never used again (task T620a).
     services: BTreeMap<String, ServiceAccount>,
+    /// The people `expect_person` named who have no account yet.
+    expected: std::collections::BTreeSet<String>,
     /// The people `set_moderator` made moderators.
     moderators: std::collections::BTreeSet<String>,
     sessions: Sessions,
@@ -296,6 +298,7 @@ impl<L: AppendLog> AccountStore<L> {
             certificates: BTreeMap::new(),
             previous: BTreeMap::new(),
             services: BTreeMap::new(),
+            expected: std::collections::BTreeSet::new(),
             moderators: std::collections::BTreeSet::new(),
             sessions: Sessions::new(),
             external: BTreeMap::new(),
@@ -458,7 +461,11 @@ impl<L: AppendLog> AccountStore<L> {
             }
             AccountOp::PersonReset { email } => {
                 canonical(email)?;
-                if self.people.contains_key(email) || self.invites.holds_for(email) { Ok(()) } else { Err(StoreError::NoSuchPerson) }
+                if self.knows(email) || self.invites.holds_for(email) { Ok(()) } else { Err(StoreError::NoSuchPerson) }
+            }
+            AccountOp::PersonExpected { email } => {
+                canonical(email)?;
+                if self.knows(email) { Err(StoreError::PersonExists) } else { Ok(()) }
             }
             AccountOp::ServiceEnrolled { bootstrap_pub, device_id, device_name, certificate, spki_sha256, now_ms } => {
                 if certificate.is_empty() || certificate.len() > MAX_CERT {
@@ -589,6 +596,7 @@ impl<L: AppendLog> AccountStore<L> {
                 self.certificates.insert(id, certificate.clone());
                 match new_person {
                     Some(NewPerson { password_phc, totp }) => {
+                        self.expected.remove(&email);
                         self.people.insert(email, Person { password_phc: password_phc.clone(), totp: totp.clone(), last_counter: *counter });
                     }
                     None => self.people.get_mut(&email).ok_or(StoreError::NoSuchPerson)?.last_counter = *counter,
@@ -622,8 +630,13 @@ impl<L: AppendLog> AccountStore<L> {
                 };
                 Ok(())
             }
+            AccountOp::PersonExpected { email } => {
+                self.expected.insert(email.clone());
+                Ok(())
+            }
             AccountOp::PersonReset { email } => {
                 self.people.remove(email);
+                self.expected.remove(email);
                 self.moderators.remove(email);
                 if let Some(identity) = self.bound.remove(email) {
                     self.external.remove(&identity);
@@ -873,6 +886,31 @@ impl<L: AppendLog> AccountStore<L> {
         Ok(signed_in)
     }
 
+    /// Name somebody who is to come (task T497): from now on others can write to them and put them in rooms, and what they
+    /// find when they enroll with their first invitation is all there. `Ok(false)` when they were named already,
+    /// `PersonExists` when they have an account.
+    pub fn expect_person(&mut self, email: &str) -> Result<bool, StoreError> {
+        if self.expects(email) {
+            return Ok(false);
+        }
+        self.commit(AccountOp::PersonExpected { email: email.to_string() }).map(|()| true)
+    }
+
+    /// Whether the person was named with `expect_person` and has no account yet.
+    pub fn expects(&self, email: &str) -> bool {
+        !self.poisoned && self.expected.contains(email)
+    }
+
+    /// Those people, by address.
+    pub fn expected(&self) -> impl Iterator<Item = &str> {
+        self.expected.iter().filter(|_| !self.poisoned).map(String::as_str)
+    }
+
+    /// Whether the person has an account, or was named as one to come.
+    pub fn knows(&self, email: &str) -> bool {
+        !self.poisoned && (self.people.contains_key(email) || self.expected.contains(email))
+    }
+
     /// Make a person a moderator of the server, or no longer (task T486). `Ok(false)` when they were that already.
     pub fn set_moderator(&mut self, email: &str, on: bool) -> Result<bool, StoreError> {
         let changes = on != self.moderators.contains(email);
@@ -897,8 +935,8 @@ impl<L: AppendLog> AccountStore<L> {
 
     /// Let a person start over (task T468), in one record: their password, authenticator and binding to an external
     /// provider are forgotten, all their devices are revoked, their sessions end and their unused invitation is
-    /// withdrawn. The next invitation for the address enrolls them like someone new. What they wrote and the rooms they
-    /// are in are not here and stay. An authorizer's last answer about them stays too: a new account does not undo a
+    /// withdrawn. The next invitation for the address enrolls them like someone new. Somebody only named as one to come
+    /// (`expect_person`) is named no more. What they wrote and the rooms they are in are not here and stay. An authorizer's last answer about them stays too: a new account does not undo a
     /// refusal. Returns how many devices stopped working. `NoSuchPerson` when there is neither an account nor an
     /// invitation, `NotCanonical` for a service's address.
     pub fn reset_person(&mut self, email: &str) -> Result<usize, StoreError> {

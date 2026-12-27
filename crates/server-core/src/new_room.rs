@@ -22,12 +22,22 @@ use crate::server::{Server, ServerError};
 pub const MAX_ROOMS_A_DAY: usize = 30;
 const DAY_MS: u64 = 86_400_000;
 
-/// The people who can be put in a room: those with an account who can still use the server.
+/// The people who can be put in a room: those with an account who can still use the server, and those who were named
+/// before their first sign-in (task T497).
 pub trait People {
     /// Whether the person with exactly this address is one of them.
     fn includes(&self, email: &str) -> bool;
     /// Those whose address contains `query`, ignoring case, in order: at most `MAX_PEOPLE`, without `asking`.
     fn find(&self, query: &str, asking: &str) -> FoundPeople;
+    /// Whether the person with exactly this address was named and has no account yet (task T497). Nobody can make them the
+    /// owner of a room.
+    fn is_expected(&self, _email: &str) -> bool {
+        false
+    }
+    /// All of those.
+    fn expected(&self) -> Vec<&str> {
+        Vec::new()
+    }
     /// Whether the person with exactly this address is a moderator of the server (task T486).
     fn moderates(&self, _email: &str) -> bool {
         false
@@ -51,7 +61,7 @@ impl People for Nobody {
     }
 }
 
-/// Everyone with an account, but for those whose every device was revoked and, on a server with an external authorizer,
+/// Everyone who was named before their first sign-in, and everyone with an account but for those whose every device was revoked and, on a server with an external authorizer,
 /// those it denied or gave no use. A refusal stays stored when the authorizer is taken away, but then keeps nobody out.
 pub struct Accounts<'a, L: AppendLog> {
     pub store: &'a AccountStore<L>,
@@ -60,12 +70,13 @@ pub struct Accounts<'a, L: AppendLog> {
 
 impl<L: AppendLog> People for Accounts<'_, L> {
     fn includes(&self, email: &str) -> bool {
-        self.store.can_take_part(email, self.authorizer)
+        self.store.can_take_part(email, self.authorizer) || self.is_expected(email)
     }
 
     fn find(&self, query: &str, asking: &str) -> FoundPeople {
         let query = query.trim().to_lowercase();
-        let mut matching = self.store.emails().filter(|email| *email != asking && email.contains(&query) && self.includes(email));
+        let everyone: BTreeSet<&str> = self.store.emails().chain(self.store.expected()).collect();
+        let mut matching = everyone.into_iter().filter(|email| *email != asking && email.contains(&query) && self.includes(email));
         let mut people: Vec<String> = matching.by_ref().take(MAX_PEOPLE).map(str::to_owned).collect();
         let more = matching.next().is_some();
         // Someone's whole address finds them, however many longer ones contain it. Not among the first, it comes after
@@ -75,6 +86,14 @@ impl<L: AppendLog> People for Accounts<'_, L> {
             people.push(query);
         }
         FoundPeople { people, more }
+    }
+
+    fn is_expected(&self, email: &str) -> bool {
+        self.store.expects(email)
+    }
+
+    fn expected(&self) -> Vec<&str> {
+        self.store.expected().collect()
     }
 
     fn moderates(&self, email: &str) -> bool {

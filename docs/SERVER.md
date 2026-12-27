@@ -105,7 +105,18 @@ For another device of someone who has an account (a phone, a new computer), run 
 enroll with the password and the authenticator they already have, or through your organization's sign-in as before, and
 their earlier devices go on working. A person can have ten devices.
 
-They work while the server runs; there is no need to stop it. A running server listens on a control socket in its data
+Someone who starts next week can be added now, before they sign in for the first time:
+
+```sh
+sudo -u crewcraft crewcraft-server person-add /var/lib/crewcraft person@example.org
+```
+
+From then on others find them, write to them and put them in rooms, and the app shows them as "Not signed in yet". They still
+need an invitation, before or after that, and find everything when they come. `person-reset` takes an address back that was
+added by mistake; its rooms keep it as a member until somebody takes it out. A server from before this command cannot open
+data in which someone was added.
+
+These commands work while the server runs; there is no need to stop it. A running server listens on a control socket in its data
 folder (`control.sock`), which only the server's own account can use, and the commands hand it their request: the
 person can enroll at once, and a new member sees the room the next time their app lists rooms. With the server stopped,
 the commands open the data folder themselves, as before. Run them as any other account and they are refused.
