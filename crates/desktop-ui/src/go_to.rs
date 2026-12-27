@@ -9,7 +9,7 @@ use crewcraft_proto::activity::ActivityFilter;
 use crewcraft_ui_model::Command;
 
 use super::room_list::{Group, Listed, Show};
-use super::{Action, PHONE_MAX_WIDTH, PhonePane, Return, Window, app_bar_button, live_label, room_label};
+use super::{Action, PHONE_MAX_WIDTH, PhonePane, Return, Window, app_bar_button, format_bar, live_label, room_label};
 
 /// The most rooms the box lists; what is typed narrows them down.
 const MOST_ROOMS: usize = 8;
@@ -32,6 +32,7 @@ enum Do {
     NextUnread,
     RoomsOrMessage,
     Attach,
+    Format,
     Members,
     Read,
     Unread,
@@ -110,6 +111,7 @@ impl Do {
             Self::NextUnread => "Go to the next unread room",
             Self::RoomsOrMessage => "Switch between the rooms and the message box",
             Self::Attach => "Attach a file",
+            Self::Format => "Show or hide the buttons that format a message",
             Self::Members => "Show or hide the members of this room",
             Self::Read => "Mark this room as read",
             Self::Unread => "Mark this room as unread",
@@ -201,7 +203,7 @@ fn fit(label: &str, typed: &str) -> Option<u8> {
 
 /// Whether exactly these keys were pressed. They are taken, so that no box acts on them as well. Exactly: on many
 /// keyboards AltGr, which is Ctrl with Alt, writes letters with the keys used here.
-fn take(input: &mut InputState, modifiers: Modifiers, wanted: Key) -> bool {
+pub(crate) fn take(input: &mut InputState, modifiers: Modifiers, wanted: Key) -> bool {
     let before = input.events.len();
     input
         .events
@@ -241,6 +243,9 @@ impl Window {
             can.push(Do::RoomsOrMessage);
             if !archive && self.editing.is_none() && !self.phone_files.offered {
                 can.push(Do::Attach);
+            }
+            if !archive {
+                can.push(Do::Format);
             }
             if self.members.offered {
                 can.push(Do::Members);
@@ -339,6 +344,10 @@ impl Window {
             Do::Attach => {
                 self.attach_path.get_or_insert_default();
                 self.attach_focus = Some(true);
+            }
+            Do::Format => {
+                self.format_bar.open = !self.format_bar.open;
+                return false;
             }
             Do::Members => {
                 if let Some(room) = shown {
@@ -637,9 +646,10 @@ impl Window {
             let step = |key: Key, by: f32| ui.input(|input| input.num_presses(key)) as f32 * by;
             ui.scroll_with_delta(vec2(0.0, step(Key::ArrowUp, 60.0) + step(Key::ArrowDown, -60.0)));
             Grid::new("crewcraft-shortcuts").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
-                let commands = KEYS.map(|(.., what)| (what.keys(ui.ctx()), what.label()));
-                let others = OTHER_KEYS.map(|(keys, label)| (keys.to_owned(), label));
-                for (keys, label) in commands.into_iter().chain(others) {
+                let commands = KEYS.map(|(.., what)| (what.keys(ui.ctx()), what.label().to_owned()));
+                let others = OTHER_KEYS.map(|(keys, label)| (keys.to_owned(), label.to_owned()));
+                let formatting = format_bar::keys(ui.ctx());
+                for (keys, label) in commands.into_iter().chain(formatting).chain(others) {
                     ui.strong(keys);
                     ui.label(label);
                     ui.end_row();

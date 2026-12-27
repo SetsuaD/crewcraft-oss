@@ -4,7 +4,7 @@
 //! Owns: `PhoneFiles`, the window's state for them. Called by: the composer in `lib.rs`. Calls: nothing.
 
 use crewcraft_proto::push::MAX_ATTACHMENTS;
-use egui::{RichText, Ui};
+use egui::{RichText, ScrollArea, Ui};
 
 use crate::{Action, live_label};
 
@@ -56,13 +56,20 @@ impl PhoneFiles {
             more(ui);
             return None;
         }
-        ui.horizontal(|ui| {
-            for (name, photos) in [("Attach photo", true), ("Attach file", false)] {
-                if ui.button(name).clicked() {
-                    asked = Some(Action::PickFiles { room: room.to_owned(), photos, most });
+        // One row, moved with a finger where the phone is too narrow for it: a second one would take a message's room.
+        ScrollArea::horizontal().id_salt("crewcraft-beside-message").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (name, photos) in [("Attach photo", true), ("Attach file", false)] {
+                    let button = ui.button(name);
+                    if button.clicked() {
+                        asked = Some(Action::PickFiles { room: room.to_owned(), photos, most });
+                    }
+                    if button.gained_focus() {
+                        button.scroll_to_me(None);
+                    }
                 }
-            }
-            more(ui);
+                more(ui);
+            });
         });
         asked
     }

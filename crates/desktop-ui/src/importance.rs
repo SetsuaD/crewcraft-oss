@@ -39,6 +39,9 @@ impl Marks {
             self.open = Some(room.to_owned());
             self.focus_first = true;
         }
+        if button.gained_focus() {
+            button.scroll_to_me(None);
+        }
     }
 
     pub(crate) fn forget(&mut self, room: &str) {

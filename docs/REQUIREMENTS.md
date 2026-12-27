@@ -36,6 +36,7 @@ organization plug in its own identity provider and authorization service instead
   italic, code and links on the server with an escape-everything renderer and keeps that HTML in the room log. The apps
   turn it back into what was typed and read the whole subset from that; keeping the plain text itself is planned.)* Every short preview (room list, notifications, quote snippets, activity items) is
   produced by the same parser as the full message, so a preview and its message always agree on what is formatting.
+  Buttons and shortcuts by the message box write the marks around the selected words, and take them off again.
 - **Quote replies.** When someone replies with a quote, the server builds the quote from the stored message it points
   to, which must be in the same room and not redacted. If the quoted message is later deleted, the quote stops showing
   its text.

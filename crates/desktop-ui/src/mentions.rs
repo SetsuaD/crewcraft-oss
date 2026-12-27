@@ -133,7 +133,7 @@ pub(crate) fn named(words: &crate::text::Formatted, me: &str) -> Vec<std::ops::R
 }
 
 impl Window {
-    fn mention_text(&mut self, field: Field) -> &mut String {
+    pub(crate) fn mention_text(&mut self, field: Field) -> &mut String {
         match field {
             Field::Composer => &mut self.draft,
             Field::Thread => &mut self.thread_draft,

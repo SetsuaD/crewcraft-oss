@@ -147,10 +147,10 @@ fn lines_as_typed(out: &mut Formatted, lines: &[&str]) {
     }
 }
 
-const FENCE: &str = "```";
+pub(crate) const FENCE: &str = "```";
 
 /// Whether a block of code starts after this line: three backticks, and at most the name of a language.
-fn is_fence(line: &str) -> bool {
+pub(crate) fn is_fence(line: &str) -> bool {
     line.trim().strip_prefix(FENCE).is_some_and(|language| !language.contains(['`', ' ']))
 }
 
@@ -160,17 +160,20 @@ fn quoted(line: &str) -> Option<&str> {
 
 /// The steps in, the mark and the words of a line that is an item of a list.
 fn item(line: &str) -> Option<(usize, String, &str)> {
-    let from = line.trim_start_matches(' ');
-    let steps = ((line.len() - from.len()) / 2).min(4);
-    let (mark, words) = from.split_once(' ')?;
-    if words.trim().is_empty() {
-        return None;
-    }
-    if matches!(mark, "-" | "*") {
-        return Some((steps, "\u{2022} ".to_owned(), words));
-    }
-    let number = mark.strip_suffix(['.', ')'])?;
-    ((1..=3).contains(&number.len()) && number.bytes().all(|digit| digit.is_ascii_digit())).then(|| (steps, format!("{mark} "), words))
+    let mark = list_mark(line)?;
+    let (steps, words) = ((mark.start / 2).min(4), &line[mark.end..]);
+    let mark = &line[mark];
+    let shown = if mark.starts_with(['-', '*']) { "\u{2022} " } else { mark };
+    (!words.trim().is_empty()).then(|| (steps, shown.to_owned(), words))
+}
+
+/// Where the mark of an item stands in `line`, with the space after it.
+pub(crate) fn list_mark(line: &str) -> Option<Range<usize>> {
+    let start = line.len() - line.trim_start_matches(' ').len();
+    let (mark, _) = line[start..].split_once(' ')?;
+    let number = |mark: &str| (1..=3).contains(&mark.len()) && mark.bytes().all(|digit| digit.is_ascii_digit());
+    let is_mark = matches!(mark, "-" | "*") || mark.strip_suffix(['.', ')']).is_some_and(number);
+    is_mark.then(|| start..start + mark.len() + 1)
 }
 
 /// Add `typed`, whose marks are read, in `format`.
@@ -187,7 +190,7 @@ fn inline(out: &mut Formatted, typed: &str, format: Format) {
                 out.push(&rest[1..=end], Format { code: true, ..format });
                 end + 2
             }),
-            '*' if rest.starts_with("**") => {
+            '*' if rest.starts_with("**") && !italic_around_bold(rest) => {
                 let bold = Format { bold: true, ..format };
                 (bold != format).then(|| marked(rest, "**")).flatten().map(|end| {
                     out.push(&typed[plain..at], format);
@@ -239,6 +242,12 @@ fn inline(out: &mut Formatted, typed: &str, format: Format) {
     out.push(&typed[plain..], format);
 }
 
+/// Whether the first of three stars is for italic words that begin with bold ones, as in `***a** b*`.
+fn italic_around_bold(rest: &str) -> bool {
+    let bold = rest.starts_with("***").then(|| marked(rest, "**")).flatten();
+    bold.is_some_and(|end| marked(&rest[2..end], "*").is_none()) && marked(rest, "*").is_some()
+}
+
 /// Where the words that `rest` marks with `mark` end: the mark, words that neither start nor end with a space, and the
 /// mark again, on one line.
 fn marked(rest: &str, mark: &str) -> Option<usize> {
@@ -252,8 +261,11 @@ fn marked(rest: &str, mark: &str) -> Option<usize> {
         let (inside, after) = (&line[..end], &line[end + mark.len()..]);
         let ends = !inside.is_empty() && !inside.ends_with(char::is_whitespace);
         let alone = match mark {
-            // One star is not half of two.
-            "*" => !inside.ends_with('*') && !after.starts_with('*'),
+            // One star is not half of two, but it can be the last of three: `*italic **and bold***` closes both.
+            "*" => {
+                let bold_ends = inside.ends_with("**") && !inside.ends_with("***") && inside.matches("**").count() % 2 == 0;
+                !after.starts_with('*') && (!inside.ends_with('*') || bold_ends)
+            }
             "_" => !after.starts_with(char::is_alphanumeric),
             // The last two of three, so that `**bold *and italic***` closes both.
             _ => !after.starts_with(mark.chars().next().unwrap_or('*')),

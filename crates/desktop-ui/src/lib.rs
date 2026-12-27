@@ -21,6 +21,7 @@ mod call_stage;
 mod clock;
 mod colors;
 mod direct;
+pub mod format_bar;
 mod forward;
 mod given_back;
 mod go_to;
@@ -853,6 +854,8 @@ pub struct Window {
     quotes: quote::Quotes,
     /// Important and urgent messages (T441).
     marks: importance::Marks,
+    /// The buttons that format the message being written (T475).
+    format_bar: format_bar::FormatBar,
     /// The Forward form, and where each room's forwarded messages come from, by cursor (T440).
     forward: forward::ForwardForm,
     origins: HashMap<String, std::collections::BTreeMap<u64, crewcraft_client_core::room_view::Origin>>,
@@ -3426,6 +3429,7 @@ impl Window {
         }
         let label = ui.label("Reply in thread");
         let id = ui.make_persistent_id("crewcraft-thread-reply");
+        self.format_keys(ui, mentions::Field::Thread, id);
         self.mention_ui(ui, room, mentions::Field::Thread, id, phone);
         let edit = TextEdit::multiline(&mut self.thread_draft).id(id).desired_rows(2).desired_width(f32::INFINITY);
         let reply = ui.add(edit).labelled_by(label.id);
@@ -3577,6 +3581,7 @@ impl Window {
                     self.editing = None;
                     self.back_to_draft(room);
                 }
+                self.format_bar.button_ui(ui);
             });
         }
         let editing = self.editing.as_ref().filter(|(edited_room, _)| edited_room == room).map(|(_, cursor)| *cursor);
@@ -3599,8 +3604,11 @@ impl Window {
             });
         }
         if editing.is_none() && self.phone_files.offered {
-            let (marks, focus_to) = (&mut self.marks, &mut self.focus_to);
-            let asked = self.phone_files.ui(ui, room, pending.len(), |ui| marks.button_ui(ui, room, focus_to));
+            let (marks, focus_to, format_bar) = (&mut self.marks, &mut self.focus_to, &mut self.format_bar);
+            let asked = self.phone_files.ui(ui, room, pending.len(), |ui| {
+                marks.button_ui(ui, room, focus_to);
+                format_bar.button_ui(ui);
+            });
             self.actions.extend(asked);
         } else if editing.is_none() {
             self.phone_files.adding_ui(ui, room);
@@ -3608,6 +3616,8 @@ impl Window {
         }
         let id = ui.make_persistent_id("crewcraft-composer");
         self.take_pasted_pictures(ui, room, id, editing.is_none());
+        self.format_ui(ui, id, phone);
+        self.format_keys(ui, mentions::Field::Composer, id);
         self.mention_ui(ui, room, mentions::Field::Composer, id, phone);
         // Files on their way belong to the message being written, so it waits for them (T429).
         let ready = editing.is_some() || self.phone_files.adding_to(room) == 0;
@@ -3635,6 +3645,7 @@ impl Window {
                 }
             }
             self.focus_composer(&composer);
+            self.keep_selection(ui.ctx(), id);
             // The text of an edited message is not the room's draft, which waits until the edit is over (T434).
             if editing.is_none() {
                 self.composer.set(room, &self.draft);
@@ -3707,6 +3718,7 @@ impl Window {
                     self.attach_focus = Some(true);
                 }
                 self.marks.button_ui(ui, room, &mut self.focus_to);
+                self.format_bar.button_ui(ui);
                 if hint {
                     ui.add(egui::Label::new(RichText::new("Drop a file onto the window, or paste a picture, to attach it.").weak()).truncate());
                 }
