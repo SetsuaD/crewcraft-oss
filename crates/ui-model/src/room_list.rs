@@ -207,6 +207,11 @@ impl RoomList {
             .fold(0u32, |sum, (_, unread)| sum.saturating_add(*unread))
     }
 
+    /// Whether the room is listed, also when the person hid it.
+    pub fn has(&self, name: &str) -> bool {
+        self.position(name).is_some()
+    }
+
     fn position(&self, name: &str) -> Option<usize> {
         self.rooms.iter().position(|(listed, _)| listed == name)
     }

@@ -15,6 +15,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crewcraft::service_cli::{self, ServiceError};
+use crewcraft_enroll::place_link::PlaceLink;
 use crewcraft_proto::frame;
 use crewcraft_proto::handshake::{Hello, ServerSide, encode_hello};
 use crewcraft_proto::linked_room::LinkedRoom;
@@ -162,6 +163,11 @@ fn a_record_has_one_room_with_everyone_named_who_can_be_in_it() {
     let made = ask(RECORD, "  Ticket 118:  no heat ", &[CY, ANA, ANA]).unwrap();
     assert_eq!((made.found, &made.absent), (false, &named(&[CY])));
     assert_eq!(service_cli::room_lines(&made), format!("{} made\nabsent {CY}\n", made.room));
+    // A program points at the room, or at a message in it (T498).
+    let place = |message| PlaceLink::parse(&service_cli::link(&store, &made.room, message).unwrap()).unwrap();
+    assert_eq!((place(None).room(), place(Some(3)).message()), (made.room.as_str(), Some(3)));
+    assert!(place(None).is_on(service_cli::read_invitation(&mut File::open(&invitation).unwrap()).unwrap().server().as_str()));
+    assert!(service_cli::link(&store, "", None).is_err());
     let found = |absent: &[&str]| Ok(LinkedRoom { room: made.room.clone(), found: true, absent: named(absent) });
     // Bo is named later, with another name for the room.
     assert_eq!(ask(RECORD, "Another name", &[BO, CY]), found(&[CY]));

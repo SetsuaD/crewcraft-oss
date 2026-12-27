@@ -97,7 +97,13 @@ impl Window {
             close = done.clicked();
         });
         if let Some(address) = opened {
-            self.actions.push(Action::OpenLink { address });
+            // A place in CrewCraft (T498) opens behind the dialog, which goes and gives the keyboard to nobody.
+            let place = address.starts_with(crewcraft_enroll::place_link::PREFIX);
+            self.follow_link(address);
+            if place {
+                self.versions = Versions { offered: self.versions.offered, ..Versions::default() };
+                return;
+            }
         }
         if close || dialog.should_close() || ui.input(|input| input.key_pressed(Key::Escape)) {
             let opener = self.versions.opener.take();

@@ -5,11 +5,14 @@
 //! - `**bold**`, `*italic*`, `_italic_`, `~~struck~~`: the marks stand next to the words, on one line; `_` only around
 //!   whole words, so that `a_file_name` stays one.
 //! - A backtick to the next one on the same line is code: nothing in it means anything else.
-//! - `[words](https://example.org)`, and an `http` or `https` address by itself, is a link.
+//! - `[words](https://example.org)`, and an `http` or `https` address by itself, is a link; so is a link to a room or a
+//!   message of CrewCraft (T498).
 //! - A line that starts with `- `, `* `, `1. ` or `1) ` is an item of a list, further in with two spaces for each
 //!   step; lines that start with `> ` are a quote; lines between two lines of three backticks are a block of code.
 
 use std::ops::Range;
+
+use crewcraft_enroll::place_link::PlaceLink;
 
 /// How some words of a message are formatted.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -24,7 +27,7 @@ pub struct Format {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Link {
     pub range: Range<usize>,
-    /// An `http` or `https` address, in printable ASCII without spaces or quotes.
+    /// An `http` or `https` address, in printable ASCII without spaces or quotes, or a `crewcraft_enroll::place_link`.
     pub address: String,
 }
 
@@ -220,7 +223,7 @@ fn inline(out: &mut Formatted, typed: &str, format: Format) {
                 named_link(out, words, address, format);
                 end
             }),
-            'h' | 'H' if !before.is_some_and(char::is_alphanumeric) => address_at(rest).map(|(written, address)| {
+            'h' | 'H' | 'c' if !before.is_some_and(char::is_alphanumeric) => address_at(rest).map(|(written, address)| {
                 out.push(&typed[plain..at], format);
                 let start = out.text.len();
                 out.push(written, format);
@@ -283,7 +286,7 @@ fn link(rest: &str) -> Option<(&str, String, usize)> {
     let bracket = rest.find(']')?;
     let to = rest[bracket + 1..].strip_prefix('(')?;
     let end = to.find(')')?;
-    Some((&rest[1..bracket], web_address(&to[..end])?, bracket + 2 + end + 1))
+    Some((&rest[1..bracket], address_of(&to[..end])?, bracket + 2 + end + 1))
 }
 
 /// Add a link. Words that name one site and lead to another are followed by the address, so that nobody is sent
@@ -306,7 +309,12 @@ fn named_link(out: &mut Formatted, words: &str, address: String, format: Format)
 fn address_at(rest: &str) -> Option<(&str, String)> {
     let end = rest.find(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '"' | '`')).unwrap_or(rest.len());
     let written = without_punctuation(&rest[..end]);
-    web_address(written).map(|address| (written, address))
+    address_of(written).map(|address| (written, address))
+}
+
+/// `written` as an address a link may lead to: a place in CrewCraft (T498), or a page.
+fn address_of(written: &str) -> Option<String> {
+    PlaceLink::parse(written.trim()).ok().map(|place| place.to_string()).or_else(|| web_address(written))
 }
 
 /// An address without the marks that belong to the sentence it stands in: `(see https://example.org/a).`

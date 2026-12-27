@@ -41,6 +41,7 @@ mod notifications;
 mod own_devices;
 pub mod pasted;
 mod phone_files;
+mod place_link;
 pub mod polls;
 pub mod quiet;
 mod quote;
@@ -926,6 +927,8 @@ pub struct Window {
     /// When this device's access runs out, if that is soon (T242d).
     access: Option<AccessEnds>,
     server: String,
+    /// Where a link leads that was opened before anybody signed in (T498).
+    place: Option<crewcraft_enroll::place_link::PlaceLink>,
     email: String,
     otpauth_uri: String,
     link: Zeroizing<String>,
@@ -1301,6 +1304,8 @@ struct Bubbles<'a> {
     moderates: bool,
     /// Whether the server tells what a message said before it was edited (T479).
     versions: bool,
+    /// Whether there are links to messages here (T498).
+    can_link: bool,
     /// Who reacted to each message with what (T341b).
     reactions: &'a std::collections::BTreeMap<u64, crewcraft_ui_model::MessageReactions>,
     pinned: Option<u64>,
@@ -1327,6 +1332,8 @@ enum MessageAction {
     Select(u64),
     /// Open the page a link of a message leads to (T473).
     OpenLink(String),
+    /// Copy a link to the message at this cursor (T498).
+    CopyLink(egui::Context, u64),
     /// Save a message's file (T330e).
     Save(FileChip),
     /// Load more messages of this range, from its oldest end or its newest (T353); the control, if it had focus.
@@ -1524,6 +1531,7 @@ impl Window {
                 if let Some(first) = first {
                     self.open_room(&first, false);
                 }
+                self.open_waiting_place();
             }
             Update::Snapshot { room, shown } => {
                 self.feeds.insert(room.clone(), feed_rows(&shown));
@@ -2459,6 +2467,7 @@ impl Window {
             can_forward: self.forward.offered,
             moderates: self.moderates.contains(&room),
             versions: self.versions.offered,
+            can_link: !self.server.is_empty(),
             reactions: &reactions,
             pinned: self.pins.get(&room).map(|pin| pin.target),
             saved: &saved,
@@ -2726,6 +2735,7 @@ impl Window {
                     can_forward: self.forward.offered,
                     moderates: self.moderates.contains(&room),
                     versions: self.versions.offered,
+                    can_link: !self.server.is_empty(),
                     reactions: &reactions,
                     pinned: self.pins.get(&room).map(|pin| pin.target),
                     saved: &saved,
@@ -3497,6 +3507,9 @@ impl Window {
             if ui.button("Mark as read").clicked() {
                 self.actions.push(Action::Room(Command::Read { room: room.to_owned() }));
             }
+            if !self.server.is_empty() && ui.button("Copy link to room").clicked() {
+                self.copy_place(ui.ctx(), room, None);
+            }
         });
     }
 
@@ -3801,6 +3814,7 @@ impl Window {
             can_forward: self.forward.offered,
             moderates: self.moderates.contains(room),
             versions: self.versions.offered,
+            can_link: !self.server.is_empty(),
             reactions: &reactions,
             pinned: self.pins.get(room).map(|pin| pin.target),
             saved: &saved,
@@ -3883,7 +3897,8 @@ impl Window {
             }
             Some(MessageAction::Report(cursor, button)) => self.open_report(room, cursor, button),
             Some(MessageAction::Versions(cursor, button)) => self.open_versions(room, cursor, button),
-            Some(MessageAction::OpenLink(address)) => self.actions.push(Action::OpenLink { address }),
+            Some(MessageAction::OpenLink(address)) => self.follow_link(address),
+            Some(MessageAction::CopyLink(ctx, cursor)) => self.copy_place(&ctx, room, Some(cursor)),
             Some(MessageAction::Edit(cursor, text)) => {
                 self.quotes.writing.remove(room);
                 self.editing = Some((room.to_owned(), cursor));
@@ -4602,6 +4617,9 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
                 }
                 // Its author may read what it said before, and whoever may delete it (T479).
                 let edited = matches!(row, FeedRow::Message { edited: true, .. });
+                if look.can_link && ui.button("Copy link").clicked() {
+                    action = Some(MessageAction::CopyLink(ui.ctx().clone(), cursor));
+                }
                 if look.versions && edited && (mine || look.moderates) {
                     let button = ui.add(small(ui, "Earlier versions"));
                     if button.clicked() {

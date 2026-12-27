@@ -122,6 +122,10 @@ fn run(args: &[OsString]) -> io::Result<()> {
             let (person, room_name, key) = (text_arg(person)?, text_arg(room_name)?, text_arg(key)?);
             service_post(|text| crewcraft::service_cli::notify_keeping(Path::new(store), person, room_name, key, text, SERVICE_ENROLL_TIMEOUT))?
         }
+        [service, link, store, room, message @ ..] if service == "service" && link == "link" && message.len() <= 1 => {
+            let message = message.first().map(|number| position(text_arg(number)?)).transpose()?;
+            println!("{}", crewcraft::service_cli::link(Path::new(store), text_arg(room)?, message).map_err(io::Error::other)?);
+        }
         [service, room, store, record, name, people @ ..] if service == "service" && room == "room" => {
             service_room(Path::new(store), text_arg(record)?, text_arg(name)?, people)?
         }
@@ -154,6 +158,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
             eprintln!("    Post the text on standard input for one person, in a room of their own with that name, once for the");
             eprintln!("    key. The server makes the room the first time. Prints what service post prints.");
             eprintln!("crewcraft service room <store-folder> <record> <room-name> <email>...");
+            eprintln!("crewcraft service link <store-folder> <room> [<message>]");
             eprintln!("    Make sure there is a room for a record in another system, such as a ticket, and that these people are in");
             eprintln!("    it. The record is your own name for it, 1 to 64 printable characters with no space. Prints the room's");
             eprintln!("    short name and \"made\" or \"found\", then \"absent\" and the address of each person who is not in it.");

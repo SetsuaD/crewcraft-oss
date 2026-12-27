@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crewcraft_enroll::InvitationLink;
+use crewcraft_enroll::place_link::PlaceLink;
 use crewcraft_proto::linked_room::LinkedRoom;
 use crewcraft_proto::service_read::ReadPage;
 use x509_parser::prelude::{FromDer, X509Certificate};
@@ -73,6 +74,8 @@ pub enum ServiceError {
     Read(io::ErrorKind),
     /// The invitation has no `crewcraft://` line, or more than `MAX_INVITATION_BYTES`.
     NoLink,
+    /// There is no link to a room of that name (`link`).
+    NoPlace,
     /// The `crewcraft://` line is not an invitation link.
     BadLink,
     /// The store folder exists already. Nothing was sent.
@@ -115,6 +118,7 @@ impl fmt::Display for ServiceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Read(kind) => write!(f, "the invitation could not be read ({kind})"),
+            Self::NoPlace => f.write_str("that is no room's short name or no message's number"),
             Self::NoLink => f.write_str("the invitation has no crewcraft:// link in it"),
             Self::BadLink => f.write_str("the crewcraft:// link in the invitation is not an invitation link"),
             Self::StoreExists => f.write_str("the store folder exists already; name a new folder (nothing was sent to the server)"),
@@ -487,6 +491,13 @@ fn posted_keeping<S: Read + Write>(
 }
 
 /// The record in `store_dir`. A folder that is not there is not made.
+/// `service link` (task T498): a link to `room`, or to the message at the cursor `message` in it, on the server of
+/// `store_dir`. Nothing is asked of the server: whoever opens the link finds out whether the place is there for them.
+pub fn link(store_dir: &Path, room: &str, message: Option<u64>) -> Result<String, ServiceError> {
+    let device = load(store_dir)?;
+    PlaceLink::new(device.endpoint().address(), room, message).map(|link| link.to_string()).map_err(|_| ServiceError::NoPlace)
+}
+
 fn load(store_dir: &Path) -> Result<StoredDevice, ServiceError> {
     if !store_dir.is_dir() {
         return Err(ServiceError::NoStore);
