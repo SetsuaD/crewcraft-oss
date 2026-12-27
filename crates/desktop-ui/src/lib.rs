@@ -4112,7 +4112,6 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
     });
     // What stands under the bubble is on its side too. Buttons that do not fit go on in the next line: a row wider than
     // the pane would push all that follows out of view.
-    let under = layout.with_main_wrap(true);
     // When the message was sent (T439); an imported one, first sent (T350d2).
     if let FeedRow::Message { cursor, .. } = row
         && let Some(&sent_ms) = look.times.get(cursor)
@@ -4136,7 +4135,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
                 ui.weak(format!("{} (not archived)", chip.name));
                 return;
             }
-            if ui.small_button(format!("Save {}", chip.name)).clicked() {
+            if ui.add(small(ui, format!("Save {}", chip.name))).clicked() {
                 action = Some(MessageAction::Save(chip.clone()));
             }
             ui.label(chip.label());
@@ -4147,11 +4146,12 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
     if let FeedRow::Message { cursor, .. } = row
         && let Some(by_code) = look.reactions.get(cursor)
     {
-        ui.with_layout(under, |ui| {
+        under(ui, layout, |ui| {
             for (code, people) in by_code {
                 let Some(name) = crewcraft_proto::push::reaction_name(*code) else { continue };
                 let yours = people.iter().any(|person| person == me);
-                let chip = ui.add(egui::Button::selectable(yours, format!("{name} {}", people.len())).small());
+                let chip = small(ui, format!("{name} {}", people.len())).selected(yours).frame_when_inactive(yours);
+                let chip = ui.add(chip);
                 if chip.on_hover_text(people.join(", ")).clicked() && !look.read_only {
                     action = Some(MessageAction::React(*cursor, *code, !yours));
                 }
@@ -4166,10 +4166,10 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
                 .and_then(|by_code| by_code.iter().find(|(c, _)| *c == code))
                 .is_some_and(|(_, people)| people.iter().any(|p| p == me))
         };
-        ui.with_layout(under, |ui| {
+        under(ui, layout, |ui| {
             for (index, name) in crewcraft_proto::push::REACTIONS.iter().enumerate() {
                 let code = index as u8 + 1;
-                if ui.small_button(*name).clicked() {
+                if ui.add(small(ui, *name)).clicked() {
                     action = Some(MessageAction::React(cursor, code, !yours(code)));
                 }
             }
@@ -4177,9 +4177,9 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
     }
     if let Some(cursor) = selectable.filter(|cursor| Some(*cursor) == selected) {
         let saved = look.saved.contains(&cursor);
-        ui.with_layout(under, |ui| {
+        under(ui, layout, |ui| {
             ui.horizontal_wrapped(|ui| {
-                if ui.small_button(if saved { "Remove from saved" } else { "Save message" }).clicked() {
+                if ui.add(small(ui, if saved { "Remove from saved" } else { "Save message" })).clicked() {
                     action = Some(MessageAction::SaveMessage(cursor, !saved));
                 }
                 if ui.button("Mark unread from here").clicked() {
@@ -4191,7 +4191,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
                 }
                 if !look.read_only {
                     let pinned = look.pinned == Some(cursor);
-                    if ui.small_button(if pinned { "Unpin message" } else { "Pin message" }).clicked() {
+                    if ui.add(small(ui, if pinned { "Unpin message" } else { "Pin message" })).clicked() {
                         action = Some(MessageAction::Pin(cursor, !pinned));
                     }
                 }
@@ -4202,9 +4202,9 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
     if let Some(cursor) = message_cursor
         && let Some(&count) = look.replies.get(&cursor)
     {
-        ui.with_layout(under, |ui| {
+        under(ui, layout, |ui| {
             let text = if count == 1 { "1 reply".to_owned() } else { format!("{count} replies") };
-            let replies = ui.small_button(text);
+            let replies = ui.add(small(ui, text));
             if look.actions {
                 focus_if(focus_to, Return::Replies(cursor), &replies);
             }
@@ -4220,7 +4220,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
         && !look.read_only
     {
         // Reply goes away with the selection, so focus comes back to the message itself when the thread closes.
-        ui.with_layout(under, |ui| {
+        under(ui, layout, |ui| {
             if confirming && look.moderates {
                 confirm_delete_ui(ui, cursor, "Delete this message for everyone?", focus_to, &mut action);
                 return;
@@ -4242,7 +4242,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
         });
     }
     if let Some((cursor, text)) = own_message.filter(|(cursor, _)| Some(*cursor) == selected && look.actions && !look.read_only) {
-        ui.with_layout(under, |ui| {
+        under(ui, layout, |ui| {
             if confirming {
                 confirm_delete_ui(ui, cursor, "Delete this message?", focus_to, &mut action);
             } else {
@@ -4266,6 +4266,19 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
     }
     ui.add_space(2.0);
     action
+}
+
+/// A row of buttons under a message, on the side of `layout`: side by side in line, whatever their heights are.
+fn under<R>(ui: &mut Ui, layout: Layout, add: impl FnOnce(&mut Ui) -> R) -> R {
+    // As high as one button to begin with, or the row would be centered in all the room there is below.
+    let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(size, layout.with_cross_align(Align::Center).with_main_wrap(true), add).inner
+}
+
+/// A button under a message: a small one, and on a phone one that a finger can hit.
+fn small<'a>(ui: &Ui, text: impl Into<egui::WidgetText>) -> egui::Button<'a> {
+    let button = egui::Button::new(text.into());
+    if ui.spacing().interact_size.y < TOUCH_TARGET { button.small() } else { button }
 }
 
 /// The question before the message at `cursor` is deleted (T316), with focus on its safe answer (T407).
