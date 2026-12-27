@@ -1053,6 +1053,8 @@ pub struct DesktopApp {
     autostart: Option<crewcraft_autostart::Autostart>,
     /// The data folder, where the quiet hours are kept (T444); `None` on a phone, which shows no notifications yet.
     quiet_dir: Option<PathBuf>,
+    /// The data folder, where the colors the person chose are kept (T470).
+    colors_dir: Option<PathBuf>,
 }
 
 /// The tray, started on the first frame (its event loop must already run on Windows and macOS).
@@ -1092,9 +1094,9 @@ impl DesktopApp {
 
     /// The app with its enrollment in `dir`: on Android, a folder in the app's private storage (T401).
     pub fn with_data_dir(context: &eframe::egui::Context, join: Join, dir: Option<PathBuf>) -> Self {
-        let look = load_appearance(dir.as_deref());
+        let folder = dir.clone();
         let quiet_dir = dir.clone().filter(|_| cfg!(not(any(target_os = "android", target_os = "ios"))));
-        let mut app = Self::with_controller(context, look, |wake| Controller::start(dir, join, wake, WorkerConfig::default()));
+        let mut app = Self::with_controller(context, folder, |wake| Controller::start(dir, join, wake, WorkerConfig::default()));
         if let Some(dir) = quiet_dir {
             if let Err(problem) = crate::quiet_file::start(&mut app.window, &dir) {
                 app.apply(Update::Failed(problem));
@@ -1119,17 +1121,19 @@ impl DesktopApp {
     /// The app on a phone, with its enrollment in `dir` and its device key in the phone's hardware key store (the
     /// Android Keystore, T403).
     pub fn with_phone(context: &eframe::egui::Context, join: Join, dir: Option<PathBuf>, phone: Phone) -> Self {
-        let look = load_appearance(dir.as_deref());
-        Self::with_controller(context, look, |wake| Controller::start_phone(dir, phone, join, wake, WorkerConfig::default()))
+        let folder = dir.clone();
+        Self::with_controller(context, folder, |wake| Controller::start_phone(dir, phone, join, wake, WorkerConfig::default()))
     }
 
-    fn with_controller(
-        context: &eframe::egui::Context,
-        (appearance, problems): (Appearance, Vec<String>),
-        start: impl FnOnce(Wake) -> (Controller, Vec<Update>),
-    ) -> Self {
+    fn with_controller(context: &eframe::egui::Context, dir: Option<PathBuf>, start: impl FnOnce(Wake) -> (Controller, Vec<Update>)) -> Self {
         context.set_fonts(crewcraft_desktop_ui::fonts());
-        appearance.install(context);
+        let (appearance, mut problems) = load_appearance(dir.as_deref());
+        let choice = dir.as_deref().map(crate::colors_file::load).transpose().unwrap_or_else(|problem| {
+            problems.push(problem);
+            None
+        });
+        let choice = choice.unwrap_or_default();
+        appearance.chosen(&choice).install(context);
         let repaint = context.clone();
         let wake: Wake = Arc::new(move || repaint.request_repaint());
         let (controller, updates) = start(wake);
@@ -1144,6 +1148,7 @@ impl DesktopApp {
             wake: tray_wake,
             autostart: None,
             quiet_dir: None,
+            colors_dir: dir,
         };
         app.window.set_title(appearance.title());
         let (stage, has_camera) = app.controller.call_stage();
@@ -1155,9 +1160,7 @@ impl DesktopApp {
             app.window.set_sound_choice(choice);
         }
         app.window.set_clock(crate::local_clock::clock());
-        if let Some(colors) = appearance.bubble_colors() {
-            app.window.set_bubble_colors(colors);
-        }
+        app.window.offer_colors(appearance, choice);
         for update in updates {
             app.apply(update);
         }
@@ -1268,6 +1271,11 @@ impl eframe::App for DesktopApp {
         }
         if let Some(dir) = &self.quiet_dir
             && let Err(problem) = crate::quiet_file::keep(&mut self.window, dir)
+        {
+            self.apply(Update::Failed(problem));
+        }
+        if let Some(dir) = &self.colors_dir
+            && let Err(problem) = crate::colors_file::keep(&mut self.window, dir)
         {
             self.apply(Update::Failed(problem));
         }

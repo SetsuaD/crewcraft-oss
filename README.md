@@ -89,6 +89,9 @@ under `tasks/`.
 - Quiet hours on a computer, every day or as a pause for an hour or until tomorrow: no notifications and no flashing
   taskbar. They are kept in `quiet.toml` in the app's data folder, which can also be written by hand while the app is
   closed.
+- Choose light or dark colors, or let them follow the device, and the high-contrast theme. The choice shows at once and is
+  kept on that device in `my-colors.toml` in the app's data folder; an organization's `appearance.toml` says what holds
+  until someone chooses.
 - Mark a message important or urgent. An urgent one tells people again every two minutes until they read it, for twenty
   minutes at most, and a person can send five an hour. In the command-line chat: `important <message>`, `urgent <message>`.
 - Narrow the room list to what is unread, to direct messages or to rooms.

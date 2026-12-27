@@ -7,6 +7,7 @@ pub mod call_crypto;
 pub mod call_pictures;
 pub mod call_sound;
 pub mod chat_session;
+pub mod colors_file;
 mod connect;
 pub mod device;
 pub mod device_commands;

@@ -53,6 +53,7 @@ enum Do {
     Pause,
     EndPause,
     Quiet,
+    Colors,
     OwnDevices,
     SignOut,
 }
@@ -137,6 +138,7 @@ impl Do {
             Self::Pause => "Pause notifications for 1 hour",
             Self::EndPause => "End the pause of notifications",
             Self::Quiet => "Change the quiet hours",
+            Self::Colors => "Choose light or dark colors, or a theme",
             Self::OwnDevices => "Show your devices, to sign one out or remove it",
             Self::SignOut => "Sign out",
         }
@@ -271,6 +273,7 @@ impl Window {
             can.push(if self.quiet_paused() { Do::EndPause } else { Do::Pause });
             can.push(Do::Quiet);
         }
+        can.extend(self.colors_offered().then_some(Do::Colors));
         can.extend(self.own_devices.offered.then_some(Do::OwnDevices));
         can.extend([Do::Keys, Do::SignOut]);
         can
@@ -393,6 +396,10 @@ impl Window {
             Do::Sections => {
                 let opener = self.go_to.before.take();
                 self.open_sections(opener);
+            }
+            Do::Colors => {
+                let opener = self.go_to.before.take();
+                self.open_colors(opener);
             }
             Do::OwnDevices => {
                 let opener = self.go_to.before.take();

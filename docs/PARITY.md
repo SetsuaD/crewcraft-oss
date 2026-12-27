@@ -53,7 +53,7 @@ REQUIREMENTS section is fully met.
 | Admin | Directory provisioning (SCIM), single sign-on (OpenID Connect) | 2.12, 7 | M4 | partial (sign-in and enrollment through an OpenID Connect provider; no SCIM) |
 | Apps | Bots, slash commands, message actions, tabs, webhooks | 2.18 | M11 | planned |
 | Apps | Approve, install and manage apps per organization and team | 2.18 | M11 | planned |
-| Look | Themes (light, dark, high contrast), density, organization accent and logo | 2.19 | M3, M11 | partial (theme files with contrast checks, organization theme and name) |
+| Look | Themes (light, dark, high contrast), density, organization accent and logo | 2.19 | M3, M11 | partial (theme files with contrast checks, organization theme and name, each person's choice in the app) |
 | Clients | Desktop (Windows, macOS, Linux), web, Android, iOS with notifications | 2.9, 2.10 | M3 to M6 | partial (the desktop app on all three systems; early Android and iOS builds; no web client) |
 | Phone system | Calling ordinary phone numbers, dial-in | n/a | n/a | non-goal (needs a telephone carrier) |
 | AI assistant | Built-in AI summaries and drafting | 2.18 | n/a | non-goal in the core; a plugin may add one |

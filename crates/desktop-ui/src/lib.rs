@@ -18,6 +18,7 @@ mod calendar;
 mod call_bar;
 mod call_stage;
 mod clock;
+mod colors;
 mod direct;
 mod forward;
 mod given_back;
@@ -803,6 +804,7 @@ pub struct Window {
     sections: sections::Sections,
     /// The person's own devices (T469).
     own_devices: own_devices::OwnDevices,
+    colors: colors::Colors,
     /// Asking "Delete this message?" for this selected message (T316).
     confirm_delete: bool,
     /// The composer is replacing the text of this message, `(room, cursor)` (T316).
@@ -1593,6 +1595,7 @@ impl Window {
                 self.show_rooms = Show::All;
                 self.sections = sections::Sections::default();
                 self.own_devices = own_devices::OwnDevices::default();
+                self.colors.open = false;
                 self.phone_pane = PhonePane::Chats;
                 self.selected_message = None;
                 self.focus_room = None;
@@ -1704,6 +1707,7 @@ impl Window {
             // After it: the focus these give back goes to its control in the next frame, without the dialog over that.
             self.sections_ui(ui);
             self.own_devices_ui(ui);
+            self.colors_ui(ui);
             self.sound_ui(ui);
             self.share_ui(ui);
             // A load that ended behind another pane moves no focus later.
@@ -2005,6 +2009,7 @@ impl Window {
                     self.open_saved();
                 }
                 self.quiet_button(ui, false);
+                self.colors_button(ui, false);
                 self.go_to_button(ui);
             })
         });
@@ -2431,6 +2436,7 @@ impl Window {
                     }
                     ui.add_space(12.0);
                     self.quiet_button(ui, true);
+                    self.colors_button(ui, true);
                     self.own_devices_button(ui, true);
                     if ui.add_sized([ui.available_width(), TOUCH_TARGET], egui::Button::new("Sign out")).clicked() {
                         self.actions.push(Action::SignOut);
@@ -2541,7 +2547,7 @@ impl Window {
 
     /// Whether a dialog that takes its own Esc is open over the chat. The go-to box is not one of these.
     pub(crate) fn dialog_open(&self) -> bool {
-        self.quiet.open || self.sound.open || self.share.open || self.sections.open || self.own_devices.open
+        self.quiet.open || self.sound.open || self.share.open || self.sections.open || self.own_devices.open || self.colors.open
     }
 
     /// Android's back button (T411): close the innermost thing open, as Esc does; else, in the phone layout, go back to
