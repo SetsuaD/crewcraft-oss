@@ -125,6 +125,10 @@ pub struct Connection {
     app: Option<PendingApp>,
     /// A `ListDevices` or `EndDevice` waiting for the caller, which holds the accounts (task T469).
     devices: Option<PendingDevices>,
+    /// A `Feedback` waiting for the caller, which knows where to send it (task T506).
+    feedback: Option<PendingFeedback>,
+    /// Whether the caller has somewhere to send feedback: only then is the feature granted (task T506).
+    takes_feedback: bool,
     /// A service account's connection (task T620e): only the requests on its allow-list are answered.
     service: bool,
     /// The codes of the refusals a service's connection was answered and the caller has not taken yet (task T620j).
@@ -153,6 +157,13 @@ pub struct PendingApp {
 pub struct PendingDevices {
     pub id: u32,
     pub ask: DevicesAsk,
+}
+
+/// What a person says about the app (task T506); the caller passes it on and answers request `id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingFeedback {
+    pub id: u32,
+    pub feedback: crewcraft_proto::feedback::Feedback,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,6 +201,8 @@ impl Connection {
             renewal: None,
             app: None,
             devices: None,
+            feedback: None,
+            takes_feedback: false,
             service: false,
             refusals: Vec::new(),
         }
@@ -233,6 +246,17 @@ impl Connection {
     /// `take_renewal`'s is.
     pub fn take_devices(&mut self) -> Option<PendingDevices> {
         self.devices.take()
+    }
+
+    /// The `Feedback` the last `receive_durable` stopped at, if any (task T506), to answer as `take_renewal`'s is.
+    pub fn take_feedback(&mut self) -> Option<PendingFeedback> {
+        self.feedback.take()
+    }
+
+    /// The same connection, on a server that has somewhere to send feedback, if `takes` (task T506).
+    pub fn with_feedback(mut self, takes: bool) -> Self {
+        self.takes_feedback = takes;
+        self
     }
 
     /// The same connection, for the signed-in `device` (task T360b2): with `FEATURE_MEDIA` and a media server set, a
@@ -412,6 +436,13 @@ impl Connection {
                 self.devices = Some(PendingDevices { id, ask });
                 break;
             }
+            // And what they say about the app (task T506).
+            if self.more & crewcraft_proto::more::FEEDBACK != 0
+                && let Request::Feedback(feedback) = &request
+            {
+                self.feedback = Some(PendingFeedback { id, feedback: feedback.clone() });
+                break;
+            }
             let quotes_on = self.features & crewcraft_proto::request::FEATURE_QUOTES != 0;
             let forwards_on = self.features & crewcraft_proto::request::FEATURE_FORWARD != 0;
             let marks_on = self.features & crewcraft_proto::request::FEATURE_IMPORTANCE != 0;
@@ -450,10 +481,13 @@ impl Connection {
                 || (is_guest_meeting(&request) && !guests_on)
                 || (matches!(request, Request::ListActivity { .. } | Request::MarkActivitySeen { .. }) && !activity)
                 || matches!(request, Request::RenewCertificate { .. } | Request::AppUpdate { .. } | Request::ListDevices | Request::EndDevice { .. })
+                || matches!(request, Request::Feedback(_))
             {
                 (refusal_of(crate::dispatch::E_NOT_ALLOWED), None)
             } else if let Request::MoreFeatures { features } = &request {
-                self.more = features & crewcraft_proto::more::ALL;
+                let known =
+                    if self.takes_feedback { crewcraft_proto::more::ALL } else { crewcraft_proto::more::ALL & !crewcraft_proto::more::FEEDBACK };
+                self.more = features & known;
                 (Response::Ok { cursor: self.more }, None)
             } else {
                 dispatch(server, &self.user, id, &request, now_ms)?

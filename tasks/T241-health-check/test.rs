@@ -130,7 +130,7 @@ fn a_working_server_is_healthy_and_checking_it_changes_nothing() {
         for name in ["accounts", "rooms", "disk", "listener"] {
             assert_eq!(checks[name]["state"], "ok", "{name}: {checks}");
         }
-        for name in ["identity_provider", "authorizer", "media_server"] {
+        for name in ["identity_provider", "authorizer", "media_server", "feedback"] {
             assert_eq!(checks[name]["state"], "not configured", "{name}: {checks}");
         }
     }
@@ -199,6 +199,20 @@ fn a_media_server_out_of_reach_is_named() {
     let _serving = Serving::start(&data);
     let checks = health(&data).1;
     assert_eq!(failing(&checks), ["media_server"], "{checks}");
+}
+
+#[test]
+fn a_service_for_feedback_out_of_reach_is_named() {
+    let scratch = Scratch::new("fb");
+    let (data, _) = install(&scratch.0, "d");
+    // Taken, so that nothing else can answer there, and closed to whoever connects.
+    let nobody = TcpListener::bind("127.0.0.1:0").unwrap();
+    let service = nobody.local_addr().unwrap();
+    thread::spawn(move || nobody.incoming().for_each(drop));
+    fs::write(data.join("feedback.toml"), format!("[feedback]\nurl = \"https://{service}/submit\"\n")).unwrap();
+    let _serving = Serving::start(&data);
+    let checks = health(&data).1;
+    assert_eq!(failing(&checks), ["feedback"], "{checks}");
 }
 
 /// The real journal, whose disk can refuse a write.

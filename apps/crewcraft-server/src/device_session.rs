@@ -104,6 +104,17 @@ pub trait DeviceAuth {
         None
     }
 
+    /// Whether there is somewhere to send what people say about the app (task T506). The default has nowhere.
+    fn takes_feedback(&self) -> bool {
+        false
+    }
+
+    /// Pass on what `user` says about the app (task T506), with no lock held.
+    fn pass_on(&self, user: &str, feedback: &crewcraft_proto::feedback::Feedback, now_ms: u64) -> crewcraft_proto::feedback::Answer {
+        let _ = (user, feedback, now_ms);
+        crewcraft_proto::feedback::Answer::Unreachable
+    }
+
     /// List the person's own devices, or end some of them (task T469). `Ok(None)` when the session is no longer live, as
     /// `with_live_session`. The default knows of none and ends none.
     fn own_devices(&self, session: &Self::Session, ask: DevicesAsk, now_ms: u64) -> Result<Option<DevicesAnswer>, AuthError> {
@@ -205,6 +216,8 @@ pub enum DeviceSessionError {
     InvalidAppReply,
     /// The answer about the person's devices could not be encoded (task T469).
     InvalidDevicesReply,
+    /// The answer to feedback could not be encoded (task T506).
+    InvalidFeedbackReply,
     /// What a moderator read cannot be written to the audit log, so they get nothing (task T495).
     AuditUnavailable,
 }
@@ -288,6 +301,16 @@ fn answer_app(app: &PendingApp, offer: Option<&crewcraft_proto::app_update::Offe
     if let Some(offer) = offer {
         out.extend(frame(crewcraft_proto::app_update::encode_offer(app.id, offer))?);
     }
+    Ok(out)
+}
+
+/// The frames answering `Feedback` request `id` (task T506).
+fn answer_feedback(id: u32, answer: &crewcraft_proto::feedback::Answer) -> Result<Vec<u8>, DeviceSessionError> {
+    let frame = |payload: Result<Vec<u8>, crewcraft_proto::message::CodecError>| -> Result<Vec<u8>, DeviceSessionError> {
+        frame::encode(&payload.map_err(|_| DeviceSessionError::InvalidFeedbackReply)?).map_err(|_| DeviceSessionError::InvalidFeedbackReply)
+    };
+    let mut out = frame(encode_response(id, &Response::Ok { cursor: 0 }))?;
+    out.extend(frame(crewcraft_proto::feedback::encode_answer(id, answer))?);
     Ok(out)
 }
 
@@ -401,7 +424,7 @@ pub fn serve_with_media<S: Read + Write, A: DeviceAuth>(
         };
         (user, session)
     };
-    let mut session = Session::new(&user, server_side).with_device(auth.device());
+    let mut session = Session::new(&user, server_side).with_device(auth.device()).with_feedback(auth.takes_feedback());
     loop {
         reset_deadline(stream)?;
         let Some(request) = frame::read_frame(stream, MAX_FRAME)? else {
@@ -471,6 +494,13 @@ pub fn serve_with_media<S: Read + Write, A: DeviceAuth>(
                 return Err(DeviceSessionError::SessionEnded);
             };
             let answer = answer_devices(devices, &answer)?;
+            reset_deadline(stream)?;
+            stream.write_all(&answer)?;
+            stream.flush()?;
+        }
+        // And what they say about the app (task T506), which another service has to answer first.
+        if let Some(asked) = session.take_feedback() {
+            let answer = answer_feedback(asked.id, &auth.pass_on(&user, &asked.feedback, now_ms()))?;
             reset_deadline(stream)?;
             stream.write_all(&answer)?;
             stream.flush()?;

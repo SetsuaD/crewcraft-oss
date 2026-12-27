@@ -60,6 +60,7 @@ enum Do {
     Quiet,
     Colors,
     About,
+    Feedback,
     OwnDevices,
     Reports,
     LookInto,
@@ -156,6 +157,7 @@ impl Do {
             Self::EndPause => "End the pause of notifications",
             Self::Quiet => "Change the quiet hours",
             Self::Colors => "Choose light or dark colors, or a theme",
+            Self::Feedback => "Send feedback about CrewCraft",
             Self::About => "Show the version and the open-source licenses",
             Self::OwnDevices => "Show your devices, to sign one out or remove it",
             Self::Status => "Set your status",
@@ -313,6 +315,7 @@ impl Window {
         can.extend(self.looks_into().then_some(Do::LookInto));
         can.extend(self.sends_later().then_some(Do::Waiting));
         can.extend((self.polls.offered && self.rooms.selected().is_some_and(|room| !self.archived.contains(room))).then_some(Do::Poll));
+        can.extend(self.feedback.offered.then_some(Do::Feedback));
         can.extend(self.about_offered().then_some(Do::About));
         can.extend([Do::Keys, Do::SignOut]);
         can
@@ -461,6 +464,10 @@ impl Window {
             Do::About => {
                 let opener = self.go_to.before.take();
                 self.open_about(opener);
+            }
+            Do::Feedback => {
+                let opener = self.go_to.before.take();
+                self.open_feedback(opener);
             }
             Do::OwnDevices => {
                 let opener = self.go_to.before.take();

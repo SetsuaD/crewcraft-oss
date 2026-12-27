@@ -219,7 +219,7 @@ pub fn device_name() -> String {
 }
 
 /// The release version `cargo xtask` stamps into this build.
-const OWN_VERSION: Option<&str> = option_env!("CREWCRAFT_VERSION");
+pub(crate) const OWN_VERSION: Option<&str> = option_env!("CREWCRAFT_VERSION");
 
 /// The version in words, for the About dialog.
 fn about_version() -> String {
@@ -596,6 +596,13 @@ impl Controller {
                 Some((worker, _)) if worker.attach_picture(room, name, picture) => Vec::new(),
                 _ => vec![Update::SignedOut],
             },
+            Action::SendFeedback { mut feedback, picture } => {
+                feedback.version = self.version.clone().unwrap_or_default();
+                match &self.worker {
+                    Some((worker, _)) if worker.send_feedback(feedback, picture) => Vec::new(),
+                    _ => vec![Update::SignedOut],
+                }
+            }
             Action::PickFiles { room, photos, most } => {
                 let step = self.files.as_mut().and_then(|files| files.pick(room, photos, most));
                 self.take_file_steps(step)
@@ -926,6 +933,8 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::KeptForLater(answer) => vec![Update::KeptForLater(answer)],
         Event::Waiting(waiting) => vec![Update::Waiting(waiting)],
         Event::WaitingFailed(why) => vec![Update::WaitingFailed(why)],
+        Event::FeedbackOffered(offered) => vec![Update::FeedbackOffered(offered)],
+        Event::FeedbackAnswered(answer) => vec![Update::FeedbackAnswered(answer)],
         Event::ReportsOffered(offered) => vec![Update::ReportsOffered(offered)],
         Event::Reported(answer) => vec![Update::Reported(answer)],
         Event::Reports(reports) => vec![Update::Reports(reports)],

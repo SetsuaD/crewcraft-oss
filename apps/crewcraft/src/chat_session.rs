@@ -1322,6 +1322,35 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         }
     }
 
+    /// Whether the server passes on what people say about the app (`more::FEEDBACK`, task T506).
+    pub fn feedback_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::FEEDBACK != 0
+    }
+
+    /// Send what the person says about the app, and hear what became of it (task T506).
+    pub fn send_feedback(
+        &mut self,
+        feedback: &crewcraft_proto::feedback::Feedback,
+        deadline: Instant,
+    ) -> Result<crewcraft_proto::feedback::Answer, ChatError> {
+        if !self.feedback_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = match self.exchange(Request::Feedback(feedback.clone()), 0, 0, deadline)? {
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Feedback { id: answered, answer } = event
+                    && answered == id
+                {
+                    return Ok(answer);
+                }
+            }
+        }
+    }
+
     /// Whether the server says who has read how far (`more::RECEIPTS`, task T485).
     pub fn receipts_offered(&self) -> bool {
         self.more & crewcraft_proto::more::RECEIPTS != 0

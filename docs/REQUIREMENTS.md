@@ -277,6 +277,9 @@ organization plug in its own identity provider and authorization service instead
 - **Service integrations.** Signed service-to-service routes, used by service accounts and bots, can: make sure a room
   exists for a record in another system, post a notice into a person's own room, and read a room that a person has
   shared with a service.
+- **Feedback.** Anyone signed in can say from inside the app what does not work or what would be better. It goes to the
+  service the server's operator names, never to one built in. It names no room; a picture of the window goes with it only
+  if the person chooses that after seeing it. They learn whether it arrived.
 - **Export.** People and administrators can export conversation data.
 
 ### 2.12 User management

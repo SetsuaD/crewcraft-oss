@@ -52,6 +52,9 @@ pub const LOOK_INTO: u64 = 8192;
 /// The presence frame says who has not signed in yet: `presence::State::NotYet` (task T497).
 pub const NOT_YET: u64 = 16384;
 
+/// Feedback about the app: `feedback` (task T506). A server grants it only when it has somewhere to send feedback.
+pub const FEEDBACK: u64 = 32768;
+
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
     | SECTIONS
@@ -67,4 +70,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | FIND
     | FILE_PAGES
     | LOOK_INTO
-    | NOT_YET;
+    | NOT_YET
+    | FEEDBACK;

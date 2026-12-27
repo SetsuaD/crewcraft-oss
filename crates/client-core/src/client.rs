@@ -64,6 +64,8 @@ pub enum ClientEvent {
     Writing { id: u32, people: Vec<String> },
     /// The rooms or messages `LookInto` request `id` asked for, and whether there are more (T495).
     Looked { id: u32, more: bool, page: crewcraft_proto::look_into::Page },
+    /// What became of the feedback of `Feedback` request `id` (T506).
+    Feedback { id: u32, answer: crewcraft_proto::feedback::Answer },
     /// The files `FindFiles` request `id` asked for, and whether there are more (T493).
     FilePage { id: u32, more: bool, files: Vec<crewcraft_proto::file_pages::PagedFile> },
     /// What `Find` request `id` found, and whether there is more (T492).
@@ -294,6 +296,9 @@ impl Client {
             } else if first == crewcraft_proto::presence::PRESENCE_TAG {
                 let (id, presence) = crewcraft_proto::presence::decode_presence(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Presence { id, presence });
+            } else if first == crewcraft_proto::feedback::FEEDBACK_TAG {
+                let (id, answer) = crewcraft_proto::feedback::decode_answer(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Feedback { id, answer });
             } else if first == crewcraft_proto::look_into::LOOK_TAG {
                 let (id, more, page) = crewcraft_proto::look_into::decode_page(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Looked { id, more, page });

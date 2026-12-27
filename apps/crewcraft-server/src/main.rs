@@ -981,6 +981,8 @@ fn serve(data: &Path) -> io::Result<()> {
     let guest_lab = guest_lab::load(data)?;
     // apps.toml, if present, tells the apps that sign in which version they should have (task T413a). The same holds.
     let apps = AppReleases::open(data)?;
+    // feedback.toml, if present, says where what people say about the app goes (task T506). The same holds.
+    let feedback = crewcraft_server::feedback::load(data)?;
     let mut options = config.serve_options();
     if media.is_some() {
         options.protocol.features |= crewcraft_proto::request::FEATURE_MEDIA;
@@ -994,6 +996,13 @@ fn serve(data: &Path) -> io::Result<()> {
         Some(external) => {
             println!("External sign-in configured ({})", identity_config::IDENTITY_FILE);
             runtime.with_external(external)
+        }
+        None => runtime,
+    };
+    let runtime = match feedback {
+        Some(feedback) => {
+            println!("Feedback is passed on ({})", crewcraft_server::feedback::FEEDBACK_FILE);
+            runtime.with_feedback(feedback)
         }
         None => runtime,
     };

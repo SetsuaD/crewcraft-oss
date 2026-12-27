@@ -22,6 +22,7 @@ mod calls_page;
 mod clock;
 mod colors;
 mod direct;
+mod feedback;
 mod files_page;
 mod find;
 pub mod format_bar;
@@ -133,6 +134,12 @@ pub enum Action {
         name: String,
         picture: std::sync::Arc<egui::ColorImage>,
     },
+    /// Send what the person says about the app, with this picture of the window if they want that (T506). The app adds its
+    /// version and system; `Update::FeedbackAnswered` answers.
+    SendFeedback {
+        feedback: crewcraft_client_core::feedback::Feedback,
+        picture: Option<std::sync::Arc<egui::ColorImage>>,
+    },
     /// Show the phone's own picker for photos and videos, or for any file, for at most `most` files to add to the next
     /// message in `room` (task T429).
     PickFiles {
@@ -176,6 +183,9 @@ impl fmt::Debug for Action {
             Self::SignInExternal { email } => f.debug_struct("SignInExternal").field("email", email).finish(),
             Self::AttachPicture { room, name, picture } => {
                 f.debug_struct("AttachPicture").field("room", room).field("name", name).field("size", &picture.resolution()).finish()
+            }
+            Self::SendFeedback { feedback, picture } => {
+                f.debug_struct("SendFeedback").field("feedback", feedback).field("picture", &picture.is_some()).finish()
             }
             Self::PickFiles { room, photos, most } => {
                 f.debug_struct("PickFiles").field("room", room).field("photos", photos).field("most", most).finish()
@@ -375,6 +385,10 @@ pub enum Update {
     Waiting(Vec<crewcraft_client_core::later::Waiting>),
     /// Why a waiting message could not be changed.
     WaitingFailed(String),
+    /// Whether the server passes on what people say about the app (T506).
+    FeedbackOffered(bool),
+    /// The number the person's feedback was given where it arrived, which may be empty, or why it did not arrive.
+    FeedbackAnswered(Result<String, String>),
     /// Whether messages can be reported to the server's moderators (T486).
     ReportsOffered(bool),
     /// The message is reported, or why not.
@@ -753,6 +767,8 @@ impl fmt::Debug for Update {
             Self::KeptForLater(answer) => f.debug_tuple("KeptForLater").field(answer).finish(),
             Self::Waiting(waiting) => f.debug_tuple("Waiting").field(waiting).finish(),
             Self::WaitingFailed(why) => f.debug_tuple("WaitingFailed").field(why).finish(),
+            Self::FeedbackOffered(offered) => f.debug_tuple("FeedbackOffered").field(offered).finish(),
+            Self::FeedbackAnswered(answer) => f.debug_tuple("FeedbackAnswered").field(answer).finish(),
             Self::ReportsOffered(offered) => f.debug_tuple("ReportsOffered").field(offered).finish(),
             Self::Reported(answer) => f.debug_tuple("Reported").field(answer).finish(),
             Self::Reports(reports) => f.debug_tuple("Reports").field(reports).finish(),
@@ -982,6 +998,7 @@ pub struct Window {
     writing: writing::Writing,
     receipts: receipts::Receipts,
     reports: reports::Reports,
+    feedback: feedback::Feedback,
     look_into: look_into::LookInto,
     later: later::Later,
     polls: polls::Polls,
@@ -1665,6 +1682,8 @@ impl Window {
             Update::KeptForLater(answer) => self.kept_for_later(answer),
             Update::Waiting(waiting) => self.waiting_told(waiting),
             Update::WaitingFailed(why) => self.later.failed(why),
+            Update::FeedbackOffered(offered) => self.feedback.offered = offered,
+            Update::FeedbackAnswered(answer) => self.feedback_answered(answer),
             Update::ReportsOffered(offered) => self.reports.offered = offered,
             Update::Reported(answer) => self.reported(answer),
             Update::Reports(reports) => self.reports_told(reports),
@@ -1886,6 +1905,7 @@ impl Window {
                 self.writing = writing::Writing::default();
                 self.receipts = receipts::Receipts::default();
                 self.reports = reports::Reports::default();
+                self.feedback = feedback::Feedback::default();
                 self.look_into = look_into::LookInto::default();
                 self.later = later::Later::default();
                 self.polls = polls::Polls::default();
@@ -2013,6 +2033,7 @@ impl Window {
             self.status_ui(ui);
             self.versions_ui(ui);
             self.reports_ui(ui);
+            self.feedback_ui(ui);
             self.look_into_ui(ui);
             self.later_ui(ui);
             self.polls_ui(ui);
@@ -2341,6 +2362,7 @@ impl Window {
                 self.quiet_button(ui, false);
                 self.colors_button(ui, false);
                 self.go_to_button(ui);
+                self.feedback_button(ui, false);
                 self.about_button(ui, false);
             })
         });
@@ -2817,6 +2839,7 @@ impl Window {
                     self.quiet_button(ui, true);
                     self.colors_button(ui, true);
                     self.own_devices_button(ui, true);
+                    self.feedback_button(ui, true);
                     self.about_button(ui, true);
                     if ui.add_sized([ui.available_width(), TOUCH_TARGET], egui::Button::new("Sign out")).clicked() {
                         self.actions.push(Action::SignOut);
@@ -2957,6 +2980,7 @@ impl Window {
             || self.about.open
             || self.versions.open
             || self.reports.dialog_open()
+            || self.feedback.open
             || self.look_into.open
             || self.later.dialog_open()
             || self.polls.dialog_open()

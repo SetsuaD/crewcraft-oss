@@ -423,6 +423,43 @@ file said before and writes the reason to its log. Without the file no app is to
 stays open. This keeps old versions out of use by their own screen. It does not make the server refuse an app that hides
 its version.
 
+### Where people's feedback goes
+
+With a file `feedback.toml` in the data folder the apps have a Feedback button, and what people write there goes to the
+service it names, such as a help desk. Without it there is no button.
+
+```toml
+[feedback]
+url = "https://feedback.example.org/submit"   # https only
+project = "crewcraft"                         # optional: what the service calls this app; this is the default
+bearer-token-file = "feedback.token"          # optional: sent as "Authorization: Bearer ..."
+ca-bundle = "feedback-ca.pem"                 # optional: trust only these authorities, not the public ones
+client-certificate = "feedback-client.pem"    # optional, with client-key: this server's own certificate
+client-key = "feedback-client.key"
+```
+
+The files it names are in the data folder too; the token and the key must be readable only by the server's account. A
+server does not start with a file that does not check out. Restart it after a change.
+
+For each report the server sends one `POST` with a form (`multipart/form-data`). The header `X-Feedback-User` has the
+address of the person, who is signed in to this server.
+
+| Field | What it is |
+|---|---|
+| `project` | The name in `feedback.toml`. |
+| `kind` | `bug` or `feature`. |
+| `severity` | `low`, `medium`, `high` or `critical`: a little, annoying, I cannot do my work, nobody can use it. An idea is `low`. |
+| `title`, `description` | What the person wrote, at most 200 and 4,000 characters in the app. |
+| `app_route` | The part of the app they were in, such as `Files`; never a room or a person. |
+| `agent_version`, `os` | The version of the app and the system it runs on. |
+| `screenshot` | Only if they chose to send it: a picture of the CrewCraft window, a PNG file of at most 900 KiB. |
+
+A status of 200 to 299 means that it arrived; if the answer is JSON with a `report_id`, the person sees that number. 429
+means too many, and 400, 413 or 422 that it is refused, with the reason as text, which the person sees. With any other
+answer, or none within a few seconds, they are told that it did not arrive and can send it again, and the server's log
+says what was wrong with the service, not what the report was about. The server keeps nothing of a report. One person
+can send 10 an hour.
+
 ## 5. Watch its health
 
 ```sh
@@ -433,7 +470,7 @@ It prints one line of JSON and exits non-zero when anything failed, so a timer o
 raise the alarm:
 
 ```json
-{"checks":{"accounts":{"state":"ok"},"audit":{"state":"ok"},"authorizer":{"state":"not configured"},"disk":{"state":"ok"},"identity_provider":{"state":"not configured"},"listener":{"state":"ok"},"media_server":{"state":"not configured"},"rooms":{"state":"ok"}},"status":"ok"}
+{"checks":{"accounts":{"state":"ok"},"audit":{"state":"ok"},"authorizer":{"state":"not configured"},"disk":{"state":"ok"},"feedback":{"state":"not configured"},"identity_provider":{"state":"not configured"},"listener":{"state":"ok"},"media_server":{"state":"not configured"},"rooms":{"state":"ok"}},"status":"ok"}
 ```
 
 | Check | What it shows |
@@ -445,12 +482,14 @@ raise the alarm:
 | `identity_provider` | With `identity.toml`: the provider's discovery document and signing keys, fetched now rather than from a cache. |
 | `authorizer` | With an `[authorizer]`: it answers a question with a decision ([AUTHORIZER.md](AUTHORIZER.md)). |
 | `media_server` | With a `media.toml` ([CALLS.md](CALLS.md)): people can join calls. The media server is asked what it is asked for everyone who joins, and takes this server's credentials. Nobody is added to a call. It also fails when a certificate between the two servers ends within 7 days (or within the last quarter of a shorter life), while calls still work; the detail says so. That people reach the media server's UDP port needs a check from outside. |
+| `feedback` | With a `feedback.toml` (section 4): the service can be reached. It is asked for the address with `GET`, without a report, so an answer such as 405 will do. It fails for 401, 403 and 500 or above, and from a report that the service refused with 401 or 403 until it takes one or the server starts again. |
 | `server` | Appears only when no running server gave a report: none is running, it is an older version, it is too busy to answer, or it could not open its control socket (section 4). |
 
 A failing check has a `detail`. One that hangs is reported as failing, with the results of the others. When several hang
 the command can take about 20 seconds, so give a monitoring job a time limit of 30. The command asks over the control
 socket, so it works only as the server's own account, and nobody on the network can ask. It is not available on
-Windows. Every few minutes is often enough: each run asks the provider, the authorizer and the media server.
+Windows. Every few minutes is often enough: each run asks the provider, the authorizer, the media server and
+the service for feedback.
 
 When a running server answered, the report also has `service_refusals`: how many requests of each service account
 (section 4) it refused since it started, by reason. A service is a program, and a program that is refused does not

@@ -18,6 +18,7 @@ use crewcraft_client_core::room_view::{GuestLobbyState, Importance, Shown, Unloa
 use crewcraft_client_core::sections::{self, Edit, Section};
 use crewcraft_proto::call_history::PastCall;
 use crewcraft_proto::devices::{EndDevice, OwnDevice};
+use crewcraft_proto::feedback::{self, Feedback};
 use crewcraft_proto::find::{Ask, Found};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
 use crewcraft_proto::handshake::Hello;
@@ -46,6 +47,8 @@ use crate::lab_client::LabError;
 
 const FRAME_TIMEOUT: Duration = Duration::from_secs(3);
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
+/// Feedback is answered once another service has taken it, for which the server waits longer.
+const FEEDBACK_TIMEOUT: Duration = Duration::from_secs(40);
 /// The server has a newer version of what was to be changed (`crewcraft_server_core::dispatch::E_CONFLICT`).
 pub(crate) const E_CONFLICT: u16 = 13;
 /// The person has no such device, or may not end this one (`crewcraft_server_core::dispatch`, task T469).
@@ -590,6 +593,16 @@ impl SignedInSession {
     /// The open reports, for a moderator, after doing `handle` with the one of that number (task T486).
     pub fn reports(&mut self, handle: Option<(Handle, u64)>) -> Result<Reports, LabError> {
         self.chat.reports(handle, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server passes on what people say about the app (task T506).
+    pub fn feedback_offered(&self) -> bool {
+        self.chat.feedback_offered()
+    }
+
+    /// Send what the person says about the app, and hear what became of it (task T506).
+    pub fn send_feedback(&mut self, feedback: &Feedback) -> Result<feedback::Answer, LabError> {
+        self.chat.send_feedback(feedback, Instant::now() + FEEDBACK_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether the server says who has read how far (task T485).

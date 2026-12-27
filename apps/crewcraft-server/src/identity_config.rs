@@ -41,7 +41,7 @@ use crate::external_signin::{Authorizer, ExternalSignIn, HttpsAuthorizer, HttpsP
 
 /// The settings file's name in the data directory.
 pub const IDENTITY_FILE: &str = "identity.toml";
-const MAX_FILE_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_FILE_BYTES: usize = 16 * 1024;
 const MAX_PEM_BYTES: u64 = 1024 * 1024;
 const MAX_TOKEN_BYTES: usize = 4096;
 
@@ -65,11 +65,11 @@ pub struct AuthorizerConfig {
     pub bearer_token_file: Option<String>,
 }
 
-fn bad(line: usize, key: &str, reason: &'static str) -> toml::Error {
+pub(crate) fn bad(line: usize, key: &str, reason: &'static str) -> toml::Error {
     toml::Error::BadValue { line, key: key.to_owned(), reason }
 }
 
-fn https_url(section: &toml::Section, name: &str, key: &str) -> Result<String, toml::Error> {
+pub(crate) fn https_url(section: &toml::Section, name: &str, key: &str) -> Result<String, toml::Error> {
     let (url, line) = section.req_str(name, key)?;
     if !url.starts_with("https://") || url.len() <= 8 || url.len() > 2048 || !url.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(bad(line, key, "an https URL"));
@@ -78,7 +78,7 @@ fn https_url(section: &toml::Section, name: &str, key: &str) -> Result<String, t
 }
 
 /// A file named in the settings: a plain name (no directories, not hidden), so it can only be in the data directory.
-fn file_name(section: &toml::Section, key: &str) -> Result<Option<String>, toml::Error> {
+pub(crate) fn file_name(section: &toml::Section, key: &str) -> Result<Option<String>, toml::Error> {
     match section.opt_str(key)? {
         None => Ok(None),
         Some((name, line)) => {
@@ -88,6 +88,15 @@ fn file_name(section: &toml::Section, key: &str) -> Result<Option<String>, toml:
                 && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
             if plain { Ok(Some(name.to_owned())) } else { Err(bad(line, key, "a plain file name in the data directory")) }
         }
+    }
+}
+
+/// The `client-certificate` and `client-key` of `section`: both or neither.
+pub(crate) fn client_files(section: &toml::Section) -> Result<Option<(String, String)>, toml::Error> {
+    match (file_name(section, "client-certificate")?, file_name(section, "client-key")?) {
+        (Some(cert), Some(key)) => Ok(Some((cert, key))),
+        (None, None) => Ok(None),
+        _ => Err(bad(section.line, "client-certificate", "client-certificate and client-key go together")),
     }
 }
 
@@ -118,11 +127,7 @@ pub fn parse(text: &str) -> Result<IdentityConfig, toml::Error> {
             section.check_keys("authorizer", &["url", "ca-bundle", "client-certificate", "client-key", "bearer-token-file"])?;
             let url = https_url(section, "authorizer", "url")?;
             let ca_bundle = file_name(section, "ca-bundle")?;
-            let client_certificate = match (file_name(section, "client-certificate")?, file_name(section, "client-key")?) {
-                (Some(cert), Some(key)) => Some((cert, key)),
-                (None, None) => None,
-                _ => return Err(bad(section.line, "client-certificate", "client-certificate and client-key go together")),
-            };
+            let client_certificate = client_files(section)?;
             let bearer_token_file = file_name(section, "bearer-token-file")?;
             Some(AuthorizerConfig { url, ca_bundle, client_certificate, bearer_token_file })
         }
@@ -130,86 +135,94 @@ pub fn parse(text: &str) -> Result<IdentityConfig, toml::Error> {
     Ok(IdentityConfig { issuer, client_id: client_id.to_owned(), require_mfa, provider_ca, authorizer })
 }
 
-fn invalid(message: String) -> io::Error {
+pub(crate) fn invalid(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn read_file(dir: &Path, name: &str, private: bool) -> io::Result<Vec<u8>> {
+/// The file `name` that the settings file `settings` names.
+fn read_file(dir: &Path, settings: &str, name: &str, private: bool) -> io::Result<Vec<u8>> {
     let path = dir.join(name);
-    let meta = std::fs::symlink_metadata(&path).map_err(|e| invalid(format!("{IDENTITY_FILE}: {name}: {e}")))?;
+    let meta = std::fs::symlink_metadata(&path).map_err(|e| invalid(format!("{settings}: {name}: {e}")))?;
     if !meta.is_file() || meta.len() > MAX_PEM_BYTES {
-        return Err(invalid(format!("{IDENTITY_FILE}: {name} is not a regular file of at most 1 MiB")));
+        return Err(invalid(format!("{settings}: {name} is not a regular file of at most 1 MiB")));
     }
     #[cfg(unix)]
     if private {
         use std::os::unix::fs::PermissionsExt;
         if meta.permissions().mode() & 0o077 != 0 {
-            return Err(invalid(format!("{IDENTITY_FILE}: {name} can be read by others; make it owner-only (chmod 600)")));
+            return Err(invalid(format!("{settings}: {name} can be read by others; make it owner-only (chmod 600)")));
         }
     }
     #[cfg(not(unix))]
     let _ = private;
-    std::fs::read(&path).map_err(|e| invalid(format!("{IDENTITY_FILE}: {name}: {e}")))
+    std::fs::read(&path).map_err(|e| invalid(format!("{settings}: {name}: {e}")))
 }
 
-fn roots(dir: &Path, bundle: &Option<String>) -> io::Result<Roots> {
+fn roots(dir: &Path, settings: &str, bundle: &Option<String>) -> io::Result<Roots> {
     Ok(match bundle {
-        Some(name) => Roots::Pem(read_file(dir, name, false)?),
+        Some(name) => Roots::Pem(read_file(dir, settings, name, false)?),
         None => Roots::Public,
     })
 }
 
 /// The bearer token in the owner-only file `name`: one line in RFC 6750's token characters. An error names the file and
 /// never shows what is in it.
-fn read_token(dir: &Path, name: &str) -> io::Result<Zeroizing<String>> {
-    let bytes = Zeroizing::new(read_file(dir, name, true)?);
+pub(crate) fn read_token(dir: &Path, settings: &str, name: &str) -> io::Result<Zeroizing<String>> {
+    let bytes = Zeroizing::new(read_file(dir, settings, name, true)?);
     let line = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
     let line = line.strip_suffix(b"\r").unwrap_or(line);
     let unpadded = line.iter().rposition(|b| *b != b'=').map_or(0, |last| last + 1);
     let characters = line[..unpadded].iter().all(|b| b.is_ascii_alphanumeric() || b"-._~+/".contains(b));
     if unpadded == 0 || line.len() > MAX_TOKEN_BYTES || !characters {
-        return Err(invalid(format!("{IDENTITY_FILE}: {name} does not hold one bearer token (one line, at most {MAX_TOKEN_BYTES} characters)")));
+        return Err(invalid(format!("{settings}: {name} does not hold one bearer token (one line, at most {MAX_TOKEN_BYTES} characters)")));
     }
     // Only ASCII is left, so nothing is replaced here.
     Ok(Zeroizing::new(String::from_utf8_lossy(line).into_owned()))
 }
 
+/// A client for calls to a service that the settings file `settings` names: the CAs it trusts, and its certificate and key.
+pub(crate) fn https_client(dir: &Path, settings: &str, ca_bundle: &Option<String>, certificate: &Option<(String, String)>) -> io::Result<Client> {
+    let identity: Option<Identity> = match certificate {
+        None => None,
+        Some((cert, key)) => {
+            let chain = CertificateDer::pem_slice_iter(&read_file(dir, settings, cert, false)?)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| invalid(format!("{settings}: {cert}: {e}")))?;
+            if chain.is_empty() {
+                return Err(invalid(format!("{settings}: {cert} holds no certificate")));
+            }
+            let key = PrivateKeyDer::from_pem_slice(&read_file(dir, settings, key, true)?).map_err(|e| invalid(format!("{settings}: {key}: {e}")))?;
+            Some((chain, key))
+        }
+    };
+    Client::new(&roots(dir, settings, ca_bundle)?, identity).map_err(|e| invalid(format!("{settings}: {e}")))
+}
+
+/// The settings file `name` in the data directory `dir`, or `None` when there is none.
+pub(crate) fn read_settings(dir: &Path, name: &str) -> io::Result<Option<String>> {
+    let path = dir.join(name);
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+        Ok(meta) if !meta.is_file() || meta.len() > MAX_FILE_BYTES as u64 => Err(invalid(format!("{name} is not a regular file of at most 16 KiB"))),
+        Ok(_) => std::fs::read_to_string(&path).map(Some).map_err(|e| invalid(format!("{name}: {e}"))),
+    }
+}
+
 /// The external sign-in the data directory `dir` configures, or `None` without `identity.toml`.
 pub fn load(dir: &Path) -> io::Result<Option<Arc<ExternalSignIn>>> {
-    let path = dir.join(IDENTITY_FILE);
-    let text = match std::fs::symlink_metadata(&path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-        Ok(meta) if !meta.is_file() || meta.len() > MAX_FILE_BYTES as u64 => {
-            return Err(invalid(format!("{IDENTITY_FILE} is not a regular file of at most 16 KiB")));
-        }
-        Ok(_) => std::fs::read_to_string(&path).map_err(|e| invalid(format!("{IDENTITY_FILE}: {e}")))?,
-    };
+    let Some(text) = read_settings(dir, IDENTITY_FILE)? else { return Ok(None) };
     let config = parse(&text).map_err(|e| invalid(format!("{IDENTITY_FILE}: {e}")))?;
-    let provider_client = Client::new(&roots(dir, &config.provider_ca)?, None).map_err(|e| invalid(format!("{IDENTITY_FILE}: {e}")))?;
+    let provider_client = https_client(dir, IDENTITY_FILE, &config.provider_ca, &None)?;
     let provider = Arc::new(HttpsProvider::new(provider_client, &config.issuer, &config.client_id));
     let authorizer: Option<Arc<dyn Authorizer>> = match &config.authorizer {
         None => None,
         Some(a) => {
-            let identity: Option<Identity> = match &a.client_certificate {
-                None => None,
-                Some((cert, key)) => {
-                    let chain = CertificateDer::pem_slice_iter(&read_file(dir, cert, false)?)
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(|e| invalid(format!("{IDENTITY_FILE}: {cert}: {e}")))?;
-                    if chain.is_empty() {
-                        return Err(invalid(format!("{IDENTITY_FILE}: {cert} holds no certificate")));
-                    }
-                    let key =
-                        PrivateKeyDer::from_pem_slice(&read_file(dir, key, true)?).map_err(|e| invalid(format!("{IDENTITY_FILE}: {key}: {e}")))?;
-                    Some((chain, key))
-                }
-            };
-            let client = Client::new(&roots(dir, &a.ca_bundle)?, identity).map_err(|e| invalid(format!("{IDENTITY_FILE}: {e}")))?;
+            let client = https_client(dir, IDENTITY_FILE, &a.ca_bundle, &a.client_certificate)?;
             let authorizer = HttpsAuthorizer::new(client, &a.url);
             Some(Arc::new(match &a.bearer_token_file {
                 None => authorizer,
-                Some(name) => authorizer.with_bearer_token(&read_token(dir, name)?),
+                Some(name) => authorizer.with_bearer_token(&read_token(dir, IDENTITY_FILE, name)?),
             }))
         }
     };

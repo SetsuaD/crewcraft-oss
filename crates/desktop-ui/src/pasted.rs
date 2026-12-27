@@ -56,6 +56,27 @@ fn name(clock: Option<Clock>) -> String {
     format!("picture-{minute}{:02}.png", here / 1000 % 60)
 }
 
+/// `picture` as a PNG file of at most `most` bytes, made smaller until it is. `None` for one with no pixels.
+pub fn png_within(picture: &ColorImage, most: usize) -> Option<Vec<u8>> {
+    let mut file = png(picture)?;
+    let [width, height] = picture.resolution();
+    let whole: Vec<u8> = picture.pixels().iter().flat_map(|pixel| pixel.to_srgba_unmultiplied()).collect();
+    let whole = image::RgbaImage::from_raw(u32::try_from(width).ok()?, u32::try_from(height).ok()?, whole)?;
+    let mut scale = 1.0;
+    while file.len() > most {
+        // The file shrinks about as the number of pixels does; a little more, so that one step is mostly enough.
+        scale *= (most as f64 / file.len() as f64).sqrt() * 0.9;
+        let side = |side: u32| ((f64::from(side) * scale) as u32).max(1);
+        let (width, height) = (side(whole.width()), side(whole.height()));
+        let smaller = image::imageops::resize(&whole, width, height, image::imageops::FilterType::Triangle);
+        file = png(&ColorImage::from_rgba_unmultiplied([width as usize, height as usize], smaller.as_raw()))?;
+        if width == 1 && height == 1 {
+            break;
+        }
+    }
+    (file.len() <= most).then_some(file)
+}
+
 /// `picture` as a PNG file, without a layer for transparency when it has none. `None` for one with no pixels.
 pub fn png(picture: &ColorImage) -> Option<Vec<u8>> {
     let [width, height] = picture.resolution();

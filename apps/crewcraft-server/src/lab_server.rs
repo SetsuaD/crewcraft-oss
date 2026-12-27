@@ -328,6 +328,15 @@ impl<A: DeviceAuth> DeviceAuth for BeforeSignIn<A> {
         self.inner.app_offer(platform, version)
     }
 
+    // The defaults would have nowhere to send feedback (task T506).
+    fn takes_feedback(&self) -> bool {
+        self.inner.takes_feedback()
+    }
+
+    fn pass_on(&self, user: &str, feedback: &crewcraft_proto::feedback::Feedback, now_ms: u64) -> crewcraft_proto::feedback::Answer {
+        self.inner.pass_on(user, feedback, now_ms)
+    }
+
     // The default would know of no devices (task T469).
     fn own_devices(
         &self,

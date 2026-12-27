@@ -50,6 +50,7 @@ use crewcraft_client_core::timeline::Line;
 use crewcraft_client_core::versions::EarlierVersion;
 use crewcraft_desktop_ui::pasted::ColorImage;
 use crewcraft_proto::activity::{ActivityFilter, ActivitySnapshot};
+use crewcraft_proto::feedback::{Answer, Feedback, MAX_PICTURE};
 use crewcraft_proto::find::Ask;
 use crewcraft_proto::later::{Act, Draft, MAX_WAITING, Waiting};
 use crewcraft_proto::members::{Changes, MemberChange, MemberRole, Members};
@@ -324,6 +325,10 @@ pub enum Event {
     WaitingFailed(String),
     /// Whether messages can be reported to the server's moderators, before every `SignedIn` (task T486).
     ReportsOffered(bool),
+    /// Whether the server passes on what people say about the app (task T506), on every connection.
+    FeedbackOffered(bool),
+    /// The number the feedback was given where it arrived, or why it did not arrive.
+    FeedbackAnswered(Result<String, String>),
     /// The message is reported, or why not. After `Report`.
     Reported(Result<(), String>),
     /// The open reports, whenever they changed and after `HandleReport`; `None` when the person is no moderator any more.
@@ -884,6 +889,22 @@ impl Problem {
     }
 }
 
+/// The system this app runs on, as feedback says it (T506).
+pub(crate) fn platform() -> String {
+    format!("{} {}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// The number the feedback was given where it arrived, or in words why it did not arrive (T506).
+pub(crate) fn feedback_words(answer: Answer) -> Result<String, String> {
+    match answer {
+        Answer::Taken { number } => Ok(number),
+        Answer::TooMany => Err("You have sent a lot of feedback in the last hour. Try again later.".to_owned()),
+        Answer::Refused { why } if why.is_empty() => Err("It was not accepted.".to_owned()),
+        Answer::Refused { why } => Err(format!("It was not accepted: {why}")),
+        Answer::Unreachable => Err("The server could not pass it on. Try again later, or tell whoever runs the server.".to_owned()),
+    }
+}
+
 const NOT_CONNECTED: &str = "The app is not connected to the server right now. Try again once it is.";
 /// No such room, or the person is not in it.
 const E_NO_SUCH_ROOM: u16 = 1;
@@ -1028,6 +1049,11 @@ enum Input {
         room: String,
         name: String,
         picture: Arc<ColorImage>,
+    },
+    /// What the person says about the app, and a picture of the window (task T506).
+    Feedback {
+        feedback: Feedback,
+        picture: Option<Arc<ColorImage>>,
     },
     SignOut,
     /// From the sound of a call (task T451), with the number of the call it was started for.
@@ -1322,6 +1348,12 @@ impl Worker {
     /// (task T429). False if the worker has stopped.
     pub fn attach_copy(&self, room: String, path: std::path::PathBuf) -> bool {
         self.input(Input::AttachCopy { room, path })
+    }
+
+    /// Send `feedback`, with `picture` made a file (task T506). `Event::FeedbackAnswered` answers. False if the worker has
+    /// ended.
+    pub fn send_feedback(&self, feedback: Feedback, picture: Option<Arc<ColorImage>>) -> bool {
+        self.input(Input::Feedback { feedback, picture })
     }
 
     /// Upload `picture` to `room` as a PNG file called `name`, to attach to a post there (task T472). False if the worker has
@@ -1647,6 +1679,7 @@ impl Run {
                     crate::phone_files::remove_copy(&path);
                 }
                 Some(Input::AttachPicture { room, name, picture }) => self.attach_picture(room, &name, &picture),
+                Some(Input::Feedback { feedback, picture }) => self.send_feedback(feedback, picture.as_deref()),
                 Some(Input::Command(Command::Reply { room, parent, text })) => self.reply(room, parent, text),
                 Some(Input::Command(Command::Quote { room, quoted, text, files })) => self.quote(room, quoted, text, files),
                 Some(Input::Command(Command::Forward { from, cursor, to })) => self.forward(from, cursor, to),
@@ -1912,6 +1945,7 @@ impl Run {
         let receipts_offered = session.receipts_offered();
         self.receipts_sent = None;
         let (reports_offered, later_offered) = (session.reports_offered(), session.later_offered());
+        let feedback_offered = session.feedback_offered();
         let polls_offered = session.polls_offered();
         let finds = session.finds();
         let looks_into = session.looks_into();
@@ -1965,6 +1999,7 @@ impl Run {
         self.emit(Event::WritingOffered(writing_offered));
         self.emit(Event::ReceiptsOffered(receipts_offered));
         self.emit(Event::ReportsOffered(reports_offered));
+        self.emit(Event::FeedbackOffered(feedback_offered));
         self.emit(Event::LaterOffered(later_offered));
         self.emit(Event::PollsOffered(polls_offered));
         self.emit(Event::FindOffered(finds));
@@ -3113,6 +3148,24 @@ impl Run {
             Some(Err(error)) => self.request_failed(error).to_string(),
         };
         self.emit(Event::WaitingFailed(why));
+    }
+
+    /// Send what the person says about the app (T506).
+    fn send_feedback(&mut self, mut feedback: Feedback, picture: Option<&ColorImage>) {
+        feedback.platform = platform();
+        let mut send = || {
+            let Some(session) = self.session.as_mut() else { return Err(NOT_CONNECTED.to_owned()) };
+            if let Some(picture) = picture {
+                let file = crewcraft_desktop_ui::pasted::png_within(picture, MAX_PICTURE);
+                feedback.picture = file.ok_or("The picture could not be made ready. Send it without the picture.")?;
+            }
+            match session.send_feedback(&feedback) {
+                Ok(answer) => feedback_words(answer),
+                Err(error) => Err(self.request_failed(error).to_string()),
+            }
+        };
+        let answer = send();
+        self.emit(Event::FeedbackAnswered(answer));
     }
 
     /// Report a message to the moderators (T486).

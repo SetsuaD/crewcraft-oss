@@ -3,7 +3,8 @@
 //! Owns: the checks, what each one reports, and the JSON report. The running server makes the checks only it can make
 //! (`HealthProbe::run`, asked over the control socket): its two stores, a real write and read in the data directory,
 //! the audit log (task T620k), and, when they are configured, the identity provider and the external authorizer
-//! (`identity.toml`) and the media server (`media.toml`, task T491). The command makes the one that has to come from outside the server (`listener`): its own listen address, tried from this machine, completes a
+//! (`identity.toml`), the media server (`media.toml`, task T491) and the service feedback is passed on to
+//! (`feedback.toml`, task T506). The command makes the one that has to come from outside the server (`listener`): its own listen address, tried from this machine, completes a
 //! TLS handshake with a certificate clients accept. DNS, port forwarding and firewalls are not covered.
 //! Does not own: the control socket's format (`control`), how the provider and the authorizer are asked
 //! (`external_signin`), what the media server is asked (`media_check`).
@@ -42,6 +43,7 @@ use serde_json::{Map, Value, json};
 
 use crate::audit_file::Audit;
 use crate::external_signin::ExternalSignIn;
+use crate::feedback::FeedbackDesk;
 use crate::lab_installation::{ACCOUNTS, ROOMS};
 use crate::media_check::MediaCheck;
 use crate::server_install::{self, ServerConfig};
@@ -177,19 +179,40 @@ pub struct HealthProbe {
     provider: Background,
     authorizer: Background,
     media_server: Background,
+    feedback_service: Background,
+    /// Where what people say about the app goes (task T506).
+    feedback: Option<Arc<FeedbackDesk>>,
     refusals: Option<Arc<ServiceRefusals>>,
     audit: Option<Arc<Audit>>,
 }
 
 impl HealthProbe {
     pub fn new(data: &Path, external: Option<Arc<ExternalSignIn>>) -> Self {
-        let (disk, provider, authorizer, media_server) = Default::default();
-        Self { data: data.to_path_buf(), external, media: None, disk, provider, authorizer, media_server, refusals: None, audit: None }
+        let (disk, provider, authorizer, media_server, feedback_service) = Default::default();
+        Self {
+            data: data.to_path_buf(),
+            external,
+            media: None,
+            disk,
+            provider,
+            authorizer,
+            media_server,
+            feedback_service,
+            feedback: None,
+            refusals: None,
+            audit: None,
+        }
     }
 
     /// Also report the refused requests of service accounts counted in `refusals` (task T620j).
     pub fn with_service_refusals(mut self, refusals: Arc<ServiceRefusals>) -> Self {
         self.refusals = Some(refusals);
+        self
+    }
+
+    /// Also check that what people say about the app can be passed on to `feedback` (task T506).
+    pub fn with_feedback(mut self, feedback: Option<Arc<FeedbackDesk>>) -> Self {
+        self.feedback = feedback;
         self
     }
 
@@ -221,6 +244,9 @@ impl HealthProbe {
         if let Some(asked) = self.media.clone() {
             self.media_server.start(move || asked.run(now_ms));
         }
+        if let Some(asked) = self.feedback.clone() {
+            self.feedback_service.start(move || asked.check());
+        }
         let mut report = Report::default();
         let look = |store: &AccountStore| (store.writable(), store.journal_size(), store.journal_metadata());
         report.add("accounts", check_store(accounts, &self.data.join(ACCOUNTS), deadline, look));
@@ -234,6 +260,7 @@ impl HealthProbe {
         report.add("identity_provider", if external.is_some() { self.provider.wait(deadline).into() } else { State::NotConfigured });
         report.add("authorizer", if deciding.is_some() { self.authorizer.wait(deadline).into() } else { State::NotConfigured });
         report.add("media_server", if self.media.is_some() { self.media_server.wait(deadline).into() } else { State::NotConfigured });
+        report.add("feedback", if self.feedback.is_some() { self.feedback_service.wait(deadline).into() } else { State::NotConfigured });
         if let Some(refusals) = &self.refusals {
             report.set_service_refusals(refusals.shown(REFUSALS_BYTES));
         }

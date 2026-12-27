@@ -5,6 +5,7 @@
 //! prints the answer; here each command runs on a signed-in session, so a test can drive it.
 
 use crewcraft_client_core::sections::Edit;
+use crewcraft_proto::feedback::{Feedback, Kind, MAX_DETAILS, MAX_TITLE, Severity};
 use crewcraft_proto::find::{Ask, Scope};
 use crewcraft_proto::later::{Act, Draft, Waiting};
 use crewcraft_proto::polls::{MAX_CHOICES, NewPoll, Polls};
@@ -16,7 +17,7 @@ use crate::lab_client::LabError;
 use crate::signed_in::SignedInSession;
 
 /// The commands, for the chat's help.
-pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], search [--active|--archive|--here] [--every] <words>, files [--images|--documents] [--here] [--every] [<words>], every-room [<words>], look <room> [<cursor>], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], writing, seen, receipts [on|off], report <cursor> [<why>], reports [close|delete <number>], later <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>], poll [--several] [--named] <question> | <choice> | <choice>..., polls [<cursor>], vote <cursor> <number>...|none, poll-close <cursor>";
+pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], search [--active|--archive|--here] [--every] <words>, files [--images|--documents] [--here] [--every] [<words>], every-room [<words>], look <room> [<cursor>], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], writing, seen, receipts [on|off], report <cursor> [<why>], reports [close|delete <number>], feedback idea|problem [--little|--stops-me|--stops-all] <title> | <details>, later <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>], poll [--several] [--named] <question> | <choice> | <choice>..., polls [<cursor>], vote <cursor> <number>...|none, poll-close <cursor>";
 
 const NO_POLLS: &str = "This server has no polls.";
 const NO_LATER: &str = "This server does not send messages later.";
@@ -49,6 +50,7 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
         "waiting" => waiting(session, rest),
         "report" => report(session, room, rest),
         "reports" => reports(session, rest),
+        "feedback" => feedback(session, rest),
         "search" => search(session, room, rest),
         "files" => files(session, room, rest),
         "every-room" => every_room(session, rest),
@@ -236,6 +238,49 @@ fn report(session: &mut SignedInSession, room: &str, rest: &str) -> Result<Strin
     }
     session.report(room, target, reason.trim()).map_err(failed("Reporting it"))?;
     Ok("It is reported to the moderators.".into())
+}
+
+/// `feedback idea|problem [--little|--stops-me|--stops-all] <title> | <details>`: tell whoever looks after the app.
+fn feedback(session: &mut SignedInSession, rest: &str) -> Result<String, String> {
+    const USAGE: &str = "Use feedback idea <title> | <details>, or feedback problem [--little|--stops-me|--stops-all] <title> | <details>.";
+    let (what, mut said) = rest.split_once(' ').ok_or(USAGE)?;
+    let mut severity = Severity::Annoying;
+    if let Some((option, others)) = said.trim_start().split_once(' ').filter(|(option, _)| option.starts_with("--")) {
+        severity = match (what, option) {
+            ("problem", "--little") => Severity::Little,
+            ("problem", "--stops-me") => Severity::StopsMe,
+            ("problem", "--stops-all") => Severity::StopsAll,
+            _ => return Err(USAGE.into()),
+        };
+        said = others;
+    }
+    let kind = match what {
+        "idea" => Kind::Idea,
+        "problem" => Kind::Problem(severity),
+        _ => return Err(USAGE.into()),
+    };
+    let (title, details) = said.split_once('|').map(|(title, details)| (title.trim(), details.trim())).ok_or(USAGE)?;
+    if title.is_empty() || details.is_empty() {
+        return Err(USAGE.into());
+    }
+    if title.len() > MAX_TITLE || details.len() > MAX_DETAILS {
+        return Err("The title or the details are too long.".into());
+    }
+    if !session.feedback_offered() {
+        return Err("This server does not pass on feedback.".into());
+    }
+    let feedback = Feedback {
+        kind,
+        title: title.into(),
+        details: details.into(),
+        place: "Command line".into(),
+        version: crate::app::OWN_VERSION.unwrap_or_default().into(),
+        platform: crate::worker::platform(),
+        picture: Vec::new(),
+    };
+    let answer = session.send_feedback(&feedback).map_err(failed("Sending it"))?;
+    let number = crate::worker::feedback_words(answer)?;
+    Ok(if number.is_empty() { "It is sent.".into() } else { format!("It is sent. Its number is {}.", printable(&number)) })
 }
 
 /// `reports [close|delete <number>]`: what people reported, for a moderator, who can close a report or delete the message.

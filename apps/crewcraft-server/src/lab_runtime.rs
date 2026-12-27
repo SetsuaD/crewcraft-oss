@@ -24,6 +24,7 @@ use crate::audit_file::Audit;
 #[cfg(unix)]
 use crate::control::ControlSocket;
 use crate::external_signin::ExternalSignIn;
+use crate::feedback::FeedbackDesk;
 use crate::guest_lab::GuestLab;
 #[cfg(unix)]
 use crate::health::HealthProbe;
@@ -54,6 +55,8 @@ pub struct LabRuntime {
     refusals: Arc<ServiceRefusals>,
     /// The versions of the app this server's people should have, from `apps.toml` (task T413a).
     apps: Option<Arc<AppReleases>>,
+    /// Where what people say about the app goes, from `feedback.toml` (task T506).
+    feedback: Option<Arc<FeedbackDesk>>,
     /// The audit log, written by the control socket's commands and by enrollment, and checked by `health` (task T620k).
     audit: Arc<Audit>,
     /// Wrong passwords and codes per person, at sign-in and when an existing person enrolls another device.
@@ -77,6 +80,12 @@ impl LabRuntime {
     /// Tell the apps that sign in about a newer version in `apps` (task T413a).
     pub fn with_apps(mut self, apps: AppReleases) -> Self {
         self.apps = Some(Arc::new(apps));
+        self
+    }
+
+    /// Pass what people say about the app on to `feedback` (task T506).
+    pub fn with_feedback(mut self, feedback: FeedbackDesk) -> Self {
+        self.feedback = Some(Arc::new(feedback));
         self
     }
 
@@ -140,6 +149,7 @@ impl LabRuntime {
             guest_lab: None,
             refusals: Arc::default(),
             apps: None,
+            feedback: None,
             audit,
             throttle: Arc::default(),
         })
@@ -168,6 +178,7 @@ impl LabRuntime {
         let health = HealthProbe::new(self.ownership.path(), self.external.clone())
             .with_media(self.media.as_ref().and_then(MediaLink::check))
             .with_service_refusals(self.refusals.clone())
+            .with_feedback(self.feedback.clone())
             .with_audit(self.audit.clone());
         let audit = self.audit.clone();
         let beside = move |stopped: &dyn Fn() -> bool, accounts: &Mutex<AccountStore>, rooms: &Mutex<DurableServer>, now_ms: &dyn Fn() -> u64| {
@@ -199,7 +210,7 @@ impl LabRuntime {
         B: Fn([u8; 32], &mut BootstrapStream) + Send + Sync + 'static,
         S: FnOnce(&dyn Fn() -> bool, &Mutex<AccountStore>, &Mutex<DurableServer>, &dyn Fn() -> u64) + Send,
     {
-        let Self { server, accounts, issuer, now_ms, ownership, external, media, guest_lab, refusals, apps, audit, throttle } = self;
+        let Self { server, accounts, issuer, now_ms, ownership, external, media, guest_lab, refusals, apps, feedback, audit, throttle } = self;
         // Device sessions renew certificates with the same key enrollment issues them with (task T242).
         let renewals = issuer.device_issuer();
         let bootstrap = make_bootstrap(accounts.clone(), issuer)?;
@@ -266,6 +277,7 @@ impl LabRuntime {
                         .with_renewals(renewals.clone())
                         .with_service_refusals(refusals.clone())
                         .with_apps(apps.clone())
+                        .with_feedback(feedback.clone())
                         .with_audit(audit.clone());
                     Ok(match &external {
                         Some(external) => auth.with_external(external.clone()),

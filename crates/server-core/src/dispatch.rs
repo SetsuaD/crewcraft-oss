@@ -277,6 +277,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::Find(_)
         | Request::FindFiles(_)
         | Request::LookInto(_)
+        | Request::Feedback(_)
         | Request::Here { .. }
         | Request::SetStatus { .. }
         | Request::Writing { .. }

@@ -45,6 +45,7 @@ use crate::app_releases::AppReleases;
 use crate::audit_file::Audit;
 use crate::device_session::{AuthError, CommittedSignIn, DeviceAuth, DevicesAnswer, Renewal};
 use crate::external_signin::{ExternalSignIn, Redirect, Start};
+use crate::feedback::FeedbackDesk;
 use crate::service_refusals::ServiceRefusals;
 
 /// An opaque, server-side handle to the committed session. The client token is never retained here.
@@ -69,6 +70,8 @@ pub struct StoredDeviceAuth {
     refusals: Option<Arc<ServiceRefusals>>,
     /// The versions of the app this server's people should have (task T413a); `None` tells an app nothing.
     apps: Option<Arc<AppReleases>>,
+    /// Where what people say about the app goes (task T506); `None` takes none.
+    feedback: Option<Arc<FeedbackDesk>>,
     /// Where deleting someone else's message is recorded (task T477); `None` records nothing.
     audit: Option<Arc<Audit>>,
 }
@@ -104,6 +107,12 @@ impl StoredDeviceAuth {
         self
     }
 
+    /// Pass what people say about the app on to `feedback` (task T506).
+    pub fn with_feedback(mut self, feedback: Option<Arc<FeedbackDesk>>) -> Self {
+        self.feedback = feedback;
+        self
+    }
+
     /// Bind the exact certificate whose chain and proof of possession the TLS admission layer verified.
     pub fn bind(store: Arc<Mutex<AccountStore>>, throttle: Arc<Mutex<Throttle>>, verified_peer_der: &[u8], now_ms: u64) -> Result<Self, AuthError> {
         let (remaining, certificate) = parse_x509_certificate(verified_peer_der).map_err(|_| AuthError::UnauthorizedDevice)?;
@@ -132,6 +141,7 @@ impl StoredDeviceAuth {
             renewals: None,
             refusals: None,
             apps: None,
+            feedback: None,
             audit: None,
         })
     }
@@ -316,6 +326,14 @@ impl DeviceAuth for StoredDeviceAuth {
 
     fn app_offer(&self, platform: &str, version: &str) -> Option<crewcraft_proto::app_update::Offer> {
         self.apps.as_ref()?.offer(platform, version)
+    }
+
+    fn takes_feedback(&self) -> bool {
+        self.feedback.is_some()
+    }
+
+    fn pass_on(&self, user: &str, feedback: &crewcraft_proto::feedback::Feedback, now_ms: u64) -> crewcraft_proto::feedback::Answer {
+        self.feedback.as_ref().map_or(crewcraft_proto::feedback::Answer::Unreachable, |desk| desk.pass_on(user, feedback, now_ms))
     }
 
     fn own_devices(&self, session: &Self::Session, ask: DevicesAsk, now_ms: u64) -> Result<Option<DevicesAnswer>, AuthError> {
