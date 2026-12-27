@@ -206,6 +206,14 @@ pub(crate) fn exchange(control: &mut Control, message: &ControlMessage) -> io::R
     decode_control(frame.payload()).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
 }
 
+/// Whether an idle connection has ended: the media server stopped, or restarted. Between two exchanges it has nothing to
+/// say, so whatever waits to be read means that the connection is of no more use.
+fn ended(control: &Control) -> bool {
+    let waiting = control.sock.set_nonblocking(true).and_then(|()| control.sock.peek(&mut [0]));
+    let idle = waiting.is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock);
+    control.sock.set_nonblocking(false).is_err() || !idle
+}
+
 /// The control connection to the media server.
 pub struct MediaLink {
     endpoint: Endpoint,
@@ -433,6 +441,10 @@ impl MediaLink {
             let join = next_join.take().or_else(|| deferred_guests.pop_front());
             let staff_offer = join.as_ref().is_some_and(|join| matches!(&join.admission, JoinAdmission::Staff { .. }));
             let needs_ordered_link = !pending.waiting.is_empty() || (join.is_some() && !staff_offer);
+            // A join is sent once only, so it must not be spent on a connection that ended since the last one.
+            if (needs_ordered_link || staff_offer) && control.as_ref().is_some_and(ended) {
+                control = None;
+            }
             if control.is_none() && needs_ordered_link && Instant::now() >= retry_at {
                 match self.endpoint.connect() {
                     Ok(connected) => control = Some(connected),
