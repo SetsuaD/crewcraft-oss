@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use crewcraft::call_pictures::CallCamera;
 use crewcraft::call_sound::{CallDesk, CallDevices, CallMicrophone, CallSound, CallSpeaker, Order, Report};
-use crewcraft::phone_sound::{PhoneDevices, PhoneSound, Questions};
+use crewcraft::phone_sound::{PhoneDevices, PhoneSound, Questions, Wanted};
 use crewcraft_ui_model::{CallPicture, CallPicturesState, DeviceChoice, DeviceTrouble, SoundDevice, SoundDevices};
 use crewcraft_video::Frame;
 
@@ -46,6 +46,11 @@ impl PhoneSound for Phone {
         let mut now = self.0.lock().unwrap();
         now.asked.push(ask);
         now.allowed
+    }
+
+    /// The person takes their time until they said yes.
+    fn unanswered(&self, what: Wanted) -> bool {
+        what == Wanted::Camera && !self.0.lock().unwrap().allowed
     }
 }
 
@@ -133,7 +138,7 @@ fn the_person_is_asked_once_in_a_call() {
     devices.in_call(true);
     // The call tries again every few seconds.
     for _ in 0..2 {
-        assert_eq!(devices.camera(None).err(), Some(DeviceTrouble::Denied));
+        assert_eq!(devices.camera(None).err(), Some(DeviceTrouble::Asking));
     }
     phone.0.lock().unwrap().allowed = true;
     assert!(devices.camera(None).is_ok());
@@ -150,13 +155,21 @@ fn two_questions_come_one_after_the_other() {
     let at = |seconds| start + Duration::from_secs(seconds);
     let mut questions = Questions::default();
     assert!(!questions.now("microphone", false, true, at(0)), "nobody wanted to know");
+    assert!(!questions.unanswered("microphone", true, at(0)));
     assert!(questions.now("microphone", true, true, at(0)));
+    // Not on the screen yet: asked all the same.
+    assert!(questions.unanswered("microphone", true, at(1)));
     // The first one is not on the screen yet, and then it is; the devices are tried again meanwhile.
     assert!(!questions.now("camera", true, true, at(0)));
     assert!(!questions.now("camera", false, false, at(3)));
+    // The person looks at one question, the other waits for its turn.
+    assert!(questions.unanswered("microphone", false, at(5)) && questions.unanswered("camera", false, at(5)));
+    // The first is answered.
+    assert!(!questions.unanswered("microphone", true, at(6)) && questions.unanswered("camera", true, at(6)));
     assert!(!questions.now("microphone", false, true, at(6)), "asked twice");
     assert!(questions.now("camera", false, true, at(6)));
     assert!(!questions.now("camera", false, true, at(9)), "asked twice");
+    assert!(!questions.unanswered("camera", true, at(9)));
 
     // One that waited when the call ended is not asked after it.
     assert!(!questions.now("camera", true, false, at(12)));

@@ -117,7 +117,7 @@ What both phones share is in [CALLS.md](CALLS.md). Nothing is asked of the perso
 | Camera (T461) | Asked for when it is first turned on. iOS turns the picture and stops the camera behind other apps | The same question. The app tells the camera how the phone is held and whether the app is in front (`apps/crewcraft-android/src/shell.rs`) |
 | Permissions | The microphone, asked in the first call, and the camera | The microphone and, from Android 13 on, notifications, asked together in the first call, and the camera. Without notifications the call goes on as well, and Android lists the app among those that are active. `WAKE_LOCK`, `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_MICROPHONE`, never asked |
 
-- A yes counts within 3 seconds, in the same call. After a no the call goes on without a microphone. Android and iOS then stop
+- While the question is open, the call bar says that the system asks. A yes counts within 3 seconds, in the same call. After a no the call goes on without a microphone. Android and iOS then stop
   asking, and only the phone's settings can allow it.
 - Seen with real servers: on the Android 14 emulator, the question, the partner's voice played, the microphone open, and the
   audio focus taken; on the iPhone simulator (27.3), the question and the partner speaking. The computer under the

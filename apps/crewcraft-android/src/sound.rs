@@ -17,7 +17,7 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use crewcraft::phone_sound::{PhoneSound, Questions};
+use crewcraft::phone_sound::{PhoneSound, Questions, Wanted};
 use jni::errors::Result as JniResult;
 use jni::objects::{Global, JObject, JValue};
 use jni::{Env, jni_sig, jni_str};
@@ -97,8 +97,7 @@ impl SystemSound {
     fn may(&self, step: &str, permission: &'static str, second: Option<&str>, ask: bool) -> bool {
         let allowed = with_activity(&self.app, step, |env, activity| {
             let allowed = permitted(env, activity, permission)?;
-            // The window has no focus while Android's question is on the screen.
-            let free = env.call_method(activity, jni_str!("hasWindowFocus"), jni_sig!("()Z"), &[])?.z()?;
+            let free = in_focus(env, activity)?;
             if !allowed && self.held().questions.now(permission, ask, free, Instant::now()) {
                 request(env, activity, permission, second)?;
             }
@@ -167,6 +166,20 @@ impl PhoneSound for SystemSound {
     fn may_see(&self, ask: bool) -> bool {
         self.may("ask for the camera", CAMERA, None, ask)
     }
+
+    fn unanswered(&self, what: Wanted) -> bool {
+        let permission = match what {
+            Wanted::Microphone => RECORD_AUDIO,
+            Wanted::Camera => CAMERA,
+        };
+        let free = with_activity(&self.app, "see whether a question is open", |env, activity| in_focus(env, activity).map(Some));
+        self.held().questions.unanswered(permission, free.unwrap_or(true), Instant::now())
+    }
+}
+
+/// Whether the app's window has the focus, which it has not while Android's question is on the screen.
+fn in_focus(env: &mut Env<'_>, activity: &JObject<'_>) -> JniResult<bool> {
+    env.call_method(activity, jni_str!("hasWindowFocus"), jni_sig!("()Z"), &[])?.z()
 }
 
 fn permitted(env: &mut Env<'_>, activity: &JObject<'_>, permission: &str) -> JniResult<bool> {

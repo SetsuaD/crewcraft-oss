@@ -242,6 +242,18 @@ pub fn may_listen(ask: bool) -> bool {
     }
 }
 
+/// Whether the person has not said yet if the app may use the microphone. From any thread. False elsewhere than on iOS.
+pub fn listening_unanswered() -> bool {
+    #[cfg(target_os = "ios")]
+    {
+        ios::sound::listening_unanswered()
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        false
+    }
+}
+
 /// What `install` did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Installed {

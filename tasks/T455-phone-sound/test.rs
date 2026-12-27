@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crewcraft::call_sound::{CallDesk, CallDevices, CallMicrophone, CallSound, CallSpeaker};
-use crewcraft::phone_sound::{PhoneDevices, PhoneSound};
+use crewcraft::phone_sound::{PhoneDevices, PhoneSound, Wanted};
 use crewcraft_ui_model::{DeviceChoice, DeviceTrouble, SoundDevices};
 
 /// What happened, in order.
@@ -17,6 +17,7 @@ type Log = Arc<Mutex<Vec<&'static str>>>;
 struct Phone {
     log: Log,
     allowed: Arc<AtomicBool>,
+    asking: Arc<AtomicBool>,
 }
 
 impl Phone {
@@ -48,6 +49,10 @@ impl PhoneSound for Phone {
             self.say("ask");
         }
         allowed
+    }
+
+    fn unanswered(&self, what: Wanted) -> bool {
+        what == Wanted::Microphone && self.asking.load(Ordering::SeqCst)
     }
 }
 
@@ -130,6 +135,11 @@ fn the_person_is_asked_once_in_a_call() {
         assert_eq!(devices.microphone(None).err(), Some(DeviceTrouble::Denied));
     }
     assert_eq!(phone.said(), ["call", "ask"], "asked again and again, or listened to without a yes");
+    // Until they answered, nobody says that they refused.
+    phone.asking.store(true, Ordering::SeqCst);
+    assert_eq!(devices.microphone(None).err(), Some(DeviceTrouble::Asking));
+    phone.asking.store(false, Ordering::SeqCst);
+    assert_eq!(devices.microphone(None).err(), Some(DeviceTrouble::Denied));
     // They hear the others meanwhile.
     assert!(devices.speaker(None).is_ok());
 

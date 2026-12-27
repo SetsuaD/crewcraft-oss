@@ -42,6 +42,8 @@ pub enum DeviceTrouble {
     Missing,
     /// The system does not let this app use it.
     Denied,
+    /// The system is asking the person whether this app may use it.
+    Asking,
     /// The chosen one, of this name, cannot be used, so the system's is (task T452).
     Instead(String),
     Other(String),

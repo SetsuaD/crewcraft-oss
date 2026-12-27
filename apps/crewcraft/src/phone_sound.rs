@@ -27,7 +27,7 @@ const SHOWS: Duration = Duration::from_secs(2);
 #[derive(Debug, Default)]
 pub struct Questions<Q> {
     waiting: Vec<Q>,
-    asked: Option<Instant>,
+    asked: Option<(Q, Instant)>,
 }
 
 impl<Q: Copy + PartialEq> Questions<Q> {
@@ -39,19 +39,33 @@ impl<Q: Copy + PartialEq> Questions<Q> {
         } else if !self.waiting.contains(&what) {
             return false;
         }
-        let shows = self.asked.is_some_and(|asked| now.saturating_duration_since(asked) < SHOWS);
+        let shows = self.asked.is_some_and(|(_, asked)| now.saturating_duration_since(asked) < SHOWS);
         if shows || !free {
             return false;
         }
         self.waiting.retain(|waiting| *waiting != what);
-        self.asked = Some(now);
+        self.asked = Some((what, now));
         true
+    }
+
+    /// Whether the person still has to answer `what`: the question waits, was asked just now, or was the last one and is
+    /// on the screen, which is not `free` then.
+    pub fn unanswered(&self, what: Q, free: bool, now: Instant) -> bool {
+        let shown = self.asked.is_some_and(|(last, asked)| last == what && (!free || now.saturating_duration_since(asked) < SHOWS));
+        shown || self.waiting.contains(&what)
     }
 
     /// Nobody wants to know any more.
     pub fn clear(&mut self) {
         self.waiting.clear();
     }
+}
+
+/// What a phone asks the person about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wanted {
+    Microphone,
+    Camera,
 }
 
 /// The phone's side of a call's sound. Called from the threads of a call, never from the window's.
@@ -64,6 +78,10 @@ pub trait PhoneSound: Send + Sync {
     /// The same for the camera. A phone whose camera asks by itself when it is opened says yes.
     fn may_see(&self, _ask: bool) -> bool {
         true
+    }
+    /// Whether the person still has to answer the phone's question for `_what`, which the app may not use yet.
+    fn unanswered(&self, _what: Wanted) -> bool {
+        false
     }
 }
 
@@ -90,6 +108,10 @@ impl PhoneDevices {
     fn now(&self) -> MutexGuard<'_, Now> {
         self.now.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    fn not_allowed(&self, what: Wanted) -> DeviceTrouble {
+        if self.phone.unanswered(what) { DeviceTrouble::Asking } else { DeviceTrouble::Denied }
+    }
 }
 
 impl CallDevices for PhoneDevices {
@@ -99,7 +121,7 @@ impl CallDevices for PhoneDevices {
 
     fn microphone(&self, id: Option<&str>) -> Result<Box<dyn CallMicrophone>, DeviceTrouble> {
         let ask = !std::mem::replace(&mut self.now().asked, true);
-        if self.phone.may_listen(ask) { self.devices.microphone(id) } else { Err(DeviceTrouble::Denied) }
+        if self.phone.may_listen(ask) { self.devices.microphone(id) } else { Err(self.not_allowed(Wanted::Microphone)) }
     }
 
     fn speaker(&self, id: Option<&str>) -> Result<Box<dyn CallSpeaker>, DeviceTrouble> {
@@ -108,7 +130,7 @@ impl CallDevices for PhoneDevices {
 
     fn camera(&self, id: Option<&str>) -> Result<Box<dyn CallCamera>, DeviceTrouble> {
         let ask = !std::mem::replace(&mut self.now().asked_to_see, true);
-        if self.phone.may_see(ask) { self.devices.camera(id) } else { Err(DeviceTrouble::Denied) }
+        if self.phone.may_see(ask) { self.devices.camera(id) } else { Err(self.not_allowed(Wanted::Camera)) }
     }
 
     fn other_camera(&self, away: bool) -> Option<SoundDevice> {

@@ -32,6 +32,8 @@ pub enum Error {
     NoCamera,
     /// The system does not let this app use it.
     Denied,
+    /// The system is asking the person whether this app may use it.
+    Asking,
     /// Another app has it.
     Busy,
     Other(String),
@@ -223,7 +225,7 @@ impl Cameras {
     }
 
     /// Open the camera with this id, or the system's own choice, which on a phone is the one that faces the person. A
-    /// system that asks the person first asks now, and the answer is [`Error::Denied`] until they allowed it. On Android
+    /// system that asks the person first asks now, and the answer is [`Error::Asking`] until they gave theirs. On Android
     /// the app has to ask.
     pub fn open(&self, id: Option<&str>, size: Size) -> Result<Camera, Error> {
         let backend = self.backend()?;
@@ -233,7 +235,7 @@ impl Cameras {
             Permission::NotDetermined if cfg!(target_os = "android") => {}
             Permission::NotDetermined => {
                 backend.request_camera_permission(Box::new(|_| {}));
-                return Err(Error::Denied);
+                return Err(Error::Asking);
             }
             _ => {}
         }

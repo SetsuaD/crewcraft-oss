@@ -32,6 +32,11 @@ pub(crate) fn in_call(on: bool) -> bool {
         && unsafe { session.setActive_error(true) }.is_ok()
 }
 
+pub(crate) fn listening_unanswered() -> bool {
+    // SAFETY: the shared object of the app, and its declared property (iOS 17).
+    unsafe { AVAudioApplication::sharedInstance().recordPermission() == AVAudioApplicationRecordPermission::Undetermined }
+}
+
 pub(crate) fn may_listen(ask: bool) -> bool {
     // SAFETY: the shared object of the app, and its declared property (iOS 17).
     let permission = unsafe { AVAudioApplication::sharedInstance().recordPermission() };

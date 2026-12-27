@@ -577,6 +577,10 @@ impl crate::phone_sound::PhoneSound for SystemSound {
     fn may_listen(&self, ask: bool) -> bool {
         crewcraft_ios_links::may_listen(ask)
     }
+
+    fn unanswered(&self, what: crate::phone_sound::Wanted) -> bool {
+        what == crate::phone_sound::Wanted::Microphone && crewcraft_ios_links::listening_unanswered()
+    }
 }
 
 #[cfg(target_os = "ios")]

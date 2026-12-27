@@ -463,6 +463,7 @@ fn trouble(error: crewcraft_video::Error) -> DeviceTrouble {
     match error {
         crewcraft_video::Error::NoCamera => DeviceTrouble::Missing,
         crewcraft_video::Error::Denied => DeviceTrouble::Denied,
+        crewcraft_video::Error::Asking => DeviceTrouble::Asking,
         crewcraft_video::Error::Busy => DeviceTrouble::Other("another app is using it".into()),
         crewcraft_video::Error::Other(why) => DeviceTrouble::Other(why),
     }

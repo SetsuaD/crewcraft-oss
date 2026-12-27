@@ -41,7 +41,7 @@ fn trouble(trouble: &DeviceTrouble) -> String {
             "The system does not let this app see your screen, so nothing is shared. Its privacy settings can allow it.".to_owned()
         }
         DeviceTrouble::Other(why) => format!("Your screen cannot be shared ({why})."),
-        DeviceTrouble::NoSoundSystem | DeviceTrouble::Instead(_) => "Your screen cannot be shared.".to_owned(),
+        DeviceTrouble::NoSoundSystem | DeviceTrouble::Asking | DeviceTrouble::Instead(_) => "Your screen cannot be shared.".to_owned(),
     }
 }
 

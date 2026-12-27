@@ -122,7 +122,7 @@ fn a_camera_gives_pictures_and_says_why_there_is_none() {
     let mut asks = FakeConfig::default();
     asks.camera_permission = FakePermission::Prompt { answer: kessel_video::Permission::Granted, after: Duration::from_millis(50) };
     let cameras = Cameras::of(FakeBackend::new(asks));
-    assert_eq!(cameras.open(None, SIZE).err(), Some(Error::Denied));
+    assert_eq!(cameras.open(None, SIZE).err(), Some(Error::Asking));
     let end = Instant::now() + Duration::from_secs(5);
     while cameras.open(None, SIZE).is_err() {
         assert!(Instant::now() < end, "the answer does not count");

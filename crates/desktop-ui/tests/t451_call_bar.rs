@@ -119,6 +119,9 @@ fn it_says_what_is_wrong() {
     sounds(&mut h, |sound| (sound.microphone, sound.speaker) = (Some(DeviceTrouble::Denied), Some(DeviceTrouble::Missing)));
     assert!(says(&h, "does not let this app use the microphone, so the others cannot hear you"));
     assert!(says(&h, "There is no speaker, so you cannot hear the others."));
+    sounds(&mut h, |sound| sound.microphone = Some(DeviceTrouble::Asking));
+    assert!(says(&h, "asks you whether this app may use the microphone. Until you allow it, the others cannot hear you."));
+    assert!(!says(&h, "does not let"), "nobody refused yet");
     for link in [SoundLink::NotOffered, SoundLink::NotHere] {
         sounds(&mut h, |sound| sound.link = link);
         assert!(says(&h, "have no sound") && h.query_by_label("Mute microphone").is_none(), "nothing to mute");

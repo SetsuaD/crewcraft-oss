@@ -65,7 +65,7 @@ fn told(trouble: DeviceTrouble) -> String {
     match trouble {
         DeviceTrouble::NoSoundSystem => "the sound of this computer cannot be reached".into(),
         DeviceTrouble::Missing | DeviceTrouble::Instead(_) => "there are no devices".into(),
-        DeviceTrouble::Denied => "the system does not let this program see its devices".into(),
+        DeviceTrouble::Denied | DeviceTrouble::Asking => "the system does not let this program see its devices".into(),
         DeviceTrouble::Other(why) => why,
     }
 }

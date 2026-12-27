@@ -44,11 +44,15 @@ pub fn no_room_problem(pictures: &CallPicturesState) -> Option<String> {
     Some(format!("Your connection is too slow for {list}. {comes} back when there is room."))
 }
 
+/// What a phone, or a Mac about its camera, does before this app may use a device.
+const PHONE_ASKS: &str = "The system asks you whether this app may use the";
+
 fn device_problem(device: &str, trouble: &DeviceTrouble, so: &str) -> String {
     match trouble {
         DeviceTrouble::NoSoundSystem => format!("The sound of this computer cannot be reached, so {so}."),
         DeviceTrouble::Missing => format!("There is no {device}, so {so}."),
         DeviceTrouble::Denied => format!("The system does not let this app use the {device}, so {so}. Its privacy settings can allow it."),
+        DeviceTrouble::Asking => format!("{PHONE_ASKS} {device}. Until you allow it, {so}."),
         DeviceTrouble::Instead(name) => format!("{name} cannot be used now, so the system's {device} is used instead."),
         DeviceTrouble::Other(why) => format!("The {device} does not work ({why}), so {so}."),
     }
