@@ -438,7 +438,7 @@ impl Window {
     /// Act on the keys pressed, before anything is drawn that would take them.
     pub(crate) fn command_keys(&mut self, ui: &mut Ui) {
         self.go_to.narrow = ui.available_width() < PHONE_MAX_WIDTH;
-        if self.go_to_open() || self.quiet.open || self.sound.open || self.share.open || self.sections.open || self.own_devices.open {
+        if self.go_to_open() || self.dialog_open() {
             return;
         }
         let can = self.can_do();

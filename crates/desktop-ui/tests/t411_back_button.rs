@@ -4,7 +4,8 @@
 
 use crewcraft_client_core::room_view::Shown;
 use crewcraft_client_core::timeline::Line;
-use crewcraft_desktop_ui::{NewerApp, PhonePane, Update, Window, fonts};
+use crewcraft_desktop_ui::quiet::QuietTimes;
+use crewcraft_desktop_ui::{Clock, NewerApp, PhonePane, Update, Window, fonts};
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers};
 use egui_kittest::Harness;
@@ -86,6 +87,37 @@ fn back_closes_what_is_open_first() {
         assert_eq!(h.state().phone_pane(), PhonePane::Chats);
     }
     assert!(back(&mut h));
+}
+
+#[test]
+fn back_closes_a_dialog_and_what_is_behind_it_stays() {
+    let mut h = harness(PHONE);
+    h.state_mut().set_clock(Clock { now_ms: || 1_800_014_400_000, offset_seconds: |_| 0 });
+    h.state_mut().set_quiet_times(QuietTimes::default());
+    h.state_mut().apply(Update::OwnDevicesOffered(true));
+    h.state_mut().apply(Update::Sections { offered: true, sections: Vec::new() });
+    h.state_mut().apply(Update::SignedIn { email: "ana@example.org".to_owned(), rooms: vec!["general".to_owned()] });
+    h.run();
+    let closes = |h: &mut Harness<'_, Window>, open: &str, pane| {
+        h.get_by_role_and_label(Role::Button, open).click();
+        h.run();
+        assert!(h.query_by_role_and_label(Role::Button, "Done").is_some(), "{open} is open");
+        assert!(!back(h), "{open} closes, and the app stays");
+        h.run();
+        assert!(h.query_by_role_and_label(Role::Button, "Done").is_none(), "{open} is closed");
+        assert_eq!(h.state().phone_pane(), pane, "{open} was over this");
+        assert!(h.get_by_role_and_label(Role::Button, open).is_focused(), "{open} has the focus again");
+    };
+    h.get_by_label("Account").click();
+    h.run();
+    closes(&mut h, "Quiet hours", PhonePane::Account);
+    closes(&mut h, "Your devices", PhonePane::Account);
+    h.get_by_label("Chats").click();
+    h.run();
+    open_general(&mut h);
+    h.get_by_role_and_label(Role::Button, "Options").click();
+    h.run();
+    closes(&mut h, "Put in a section", PhonePane::Conversation);
 }
 
 #[test]

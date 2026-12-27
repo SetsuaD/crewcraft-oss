@@ -2299,7 +2299,9 @@ impl Window {
                     self.pin_bar(ui, &room);
                     self.gap_ui(ui, &room);
                 });
-                let escape = ui.input(|input| input.key_pressed(Key::Escape)) && !egui::Popup::is_any_open(ui.ctx());
+                // Esc over a dialog is that dialog's, which is drawn later.
+                let over = self.dialog_open() || self.go_to_open() || egui::Popup::is_any_open(ui.ctx());
+                let escape = !over && ui.input(|input| input.key_pressed(Key::Escape));
                 // On a phone who is in the room takes the conversation's place, without the composer (T319b).
                 if escape && self.close_mentions(ui.ctx()) {
                     // Esc puts the people offered for a mention away first (T442).
@@ -2526,15 +2528,7 @@ impl Window {
     /// else the composer's quote (T342b), else the thread pane. The Calendar and the attach path entry handle their
     /// own Esc, and an open drop-down list takes its own.
     fn chat_escape(&mut self, ui: &Ui) {
-        if self.quiet.open
-            || self.sound.open
-            || self.share.open
-            || self.sections.open
-            || self.own_devices.open
-            || self.go_to_open()
-            || self.calendar.open
-            || (self.attach_path.is_some() && self.attach_focused)
-        {
+        if self.dialog_open() || self.go_to_open() || self.calendar.open || (self.attach_path.is_some() && self.attach_focused) {
             return;
         }
         if !ui.input(|input| input.key_pressed(Key::Escape)) || egui::Popup::is_any_open(ui.ctx()) {
@@ -2543,6 +2537,11 @@ impl Window {
         if !self.close_mentions(ui.ctx()) {
             self.close_innermost();
         }
+    }
+
+    /// Whether a dialog that takes its own Esc is open over the chat. The go-to box is not one of these.
+    pub(crate) fn dialog_open(&self) -> bool {
+        self.quiet.open || self.sound.open || self.share.open || self.sections.open || self.own_devices.open
     }
 
     /// Android's back button (T411): close the innermost thing open, as Esc does; else, in the phone layout, go back to
@@ -2563,8 +2562,8 @@ impl Window {
         if self.close_mentions(ui.ctx()) {
             return true;
         }
-        if self.calendar.open {
-            // The Calendar takes Esc itself, later in this frame.
+        if self.calendar.open || self.dialog_open() {
+            // The Calendar and the dialogs take Esc themselves, later in this frame.
             let (key, modifiers) = (Key::Escape, egui::Modifiers::NONE);
             ui.input_mut(|input| input.events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }));
             return true;
