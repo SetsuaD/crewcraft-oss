@@ -304,6 +304,7 @@ sudo -u crewcraft crewcraft-server audit /var/lib/crewcraft
 
 When an admin or an owner of a room deletes a message someone else wrote, the log says who did it, in which room, which
 message (its number in the room) and who wrote it, never what it said. Deleting your own message is not in the log.
+Reading what someone else's message said before it was edited is recorded the same way, as `message.versions`.
 
 A post is not in the log (the message is the record), and neither is a request the server refused (section 5 counts
 those). Invitations for people, and rooms and members you add with `room` and `add-member`, are not recorded yet.

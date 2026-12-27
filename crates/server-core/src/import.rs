@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
-use crate::durable::{CurrentMessage, DurableError, DurableServer, index_event};
+use crate::durable::{CurrentMessage, DurableError, DurableServer, index_event, replaced_at};
 use crate::import_details::{BundleReaction, Quoted, apply, check, texts};
 use crate::import_media::{ImportedFile, merge_files};
 use crate::op::Op;
@@ -448,7 +448,7 @@ impl DurableServer {
                 let mut changed = false;
                 if !existing.deleted && (message.deleted || existing.text != text) {
                     if !dry_run {
-                        self.update_imported(&external, &existing, message, text)?;
+                        self.update_imported(&external, &existing, message.deleted, text, message.edited_ms)?;
                     }
                     changed = true;
                 }
@@ -539,8 +539,11 @@ impl DurableServer {
             files: Vec::new(),
         };
         self.imports.insert_message(external.to_owned(), imported.clone());
-        for edit in texts {
-            self.update_imported(external, &imported, message, &edit)?;
+        // The bundle says when the last edit was made, not when those before it were.
+        let mut texts = texts.peekable();
+        while let Some(edit) = texts.next() {
+            let edited_ms = if texts.peek().is_none() { message.edited_ms } else { None };
+            self.update_imported(external, &imported, message.deleted, &edit, edited_ms)?;
         }
         Ok(cursor)
     }
@@ -618,8 +621,15 @@ impl DurableServer {
         Some(&imported.files)
     }
 
-    fn update_imported(&mut self, external: &str, existing: &Imported, message: &BundleMessage, text: &str) -> Result<(), DurableError> {
-        let (slug, deleted) = (existing.slug.clone(), message.deleted);
+    fn update_imported(
+        &mut self,
+        external: &str,
+        existing: &Imported,
+        deleted: bool,
+        text: &str,
+        edited_ms: Option<u64>,
+    ) -> Result<(), DurableError> {
+        let slug = existing.slug.clone();
         let author = author_of(&self.previews, &slug, existing.cursor).map_err(DurableError::Server)?;
         let cursor = if deleted {
             let cursor = self.server.import_delete(&slug, existing.cursor).map_err(DurableError::Server)?;
@@ -627,15 +637,11 @@ impl DurableServer {
             cursor
         } else {
             let cursor = self.server.import_edit(&slug, existing.cursor, &author, text).map_err(DurableError::Server)?;
-            self.record(&Op::ImportEdit {
-                slug: slug.clone(),
-                key: external.to_owned(),
-                text: text.to_owned(),
-                edited_ms: message.edited_ms.unwrap_or(0),
-            })?;
+            self.record(&Op::ImportEdit { slug: slug.clone(), key: external.to_owned(), text: text.to_owned(), edited_ms: edited_ms.unwrap_or(0) })?;
             cursor
         };
-        index_event(&self.server, &mut self.search, &mut self.previews, &slug, ARCHIVE_OWNER, cursor);
+        let replaced = index_event(&self.server, &mut self.search, &mut self.previews, &slug, ARCHIVE_OWNER, cursor);
+        replaced_at(replaced, edited_ms.unwrap_or(0));
         if let Some(imported) = self.imports.messages.get_mut(external) {
             imported.deleted = deleted;
             imported.text = if deleted { String::new() } else { text.to_owned() };

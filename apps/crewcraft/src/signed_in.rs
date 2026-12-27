@@ -29,6 +29,7 @@ use crewcraft_proto::request::{
     WindowFrom,
 };
 use crewcraft_proto::signin::{CODE_LEN, MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES, SignIn, TOKEN_LEN};
+use crewcraft_proto::versions::EarlierVersion;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -427,6 +428,20 @@ impl SignedInSession {
     /// Whether a room can notify only of what mentions the person (task T443).
     pub fn mentions_only_offered(&self) -> bool {
         self.chat.mentions_only()
+    }
+
+    /// Whether the server tells what a message said before it was edited (task T479).
+    pub fn versions_offered(&self) -> bool {
+        self.chat.versions_offered()
+    }
+
+    /// What the message at `target` said before each edit, newest first, and whether there are older ones that were not read
+    /// (task T479). Its author may ask, and an admin or an owner of the room.
+    pub fn earlier_versions(&mut self, room: &str, target: u64) -> Result<(Vec<EarlierVersion>, bool), LabError> {
+        if !valid_room(room) || target == 0 {
+            return Err(LabError::Usage);
+        }
+        self.chat.earlier_versions(room, target, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether the server lists the person's own devices and ends them (task T469).

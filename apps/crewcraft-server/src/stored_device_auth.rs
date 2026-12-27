@@ -33,7 +33,7 @@ use crewcraft_proto::signin::SignIn;
 use crewcraft_server_core::account_store::{AccountStore, StoreError};
 use crewcraft_server_core::connection::DevicesAsk;
 use crewcraft_server_core::devices::Device;
-use crewcraft_server_core::durable::Moderated;
+use crewcraft_server_core::durable::{Moderated, Moderation};
 use crewcraft_server_core::new_room::{Accounts, People};
 use crewcraft_server_core::service;
 use crewcraft_totp::Totp;
@@ -274,9 +274,13 @@ impl DeviceAuth for StoredDeviceAuth {
     }
 
     // An audit log that cannot be written does not bring the message back: `health` says what it could not record.
-    fn moderated(&self, deleted: &Moderated, now_ms: u64) {
+    fn moderated(&self, done: &Moderated, now_ms: u64) {
         if let Some(audit) = &self.audit {
-            let _ = audit.record(&self.user, &["message.delete", &deleted.room, &deleted.target.to_string(), "by", &deleted.author], now_ms);
+            let what = match done.what {
+                Moderation::Deleted => "message.delete",
+                Moderation::ReadVersions => "message.versions",
+            };
+            let _ = audit.record(&self.user, &[what, &done.room, &done.target.to_string(), "by", &done.author], now_ms);
         }
     }
 

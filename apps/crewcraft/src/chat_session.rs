@@ -25,8 +25,11 @@ use crewcraft_proto::request::{
 };
 use crewcraft_proto::sections::Section;
 use crewcraft_proto::signin::{self, Opening, SignIn};
+use crewcraft_proto::versions::EarlierVersion;
 use zeroize::Zeroizing;
 
+/// The most earlier versions of one message the app reads (task T479).
+const MAX_VERSIONS: usize = 96;
 const SIGN_IN_REPLY_LIMIT: usize = 1 + signin::TOKEN_LEN;
 /// The largest `ExternalStart` reply (task T611g): issuer, client id, authorization endpoint and nonce, each with a
 /// `u16` length.
@@ -1000,6 +1003,46 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     && answered == id
                 {
                     return Ok(devices);
+                }
+            }
+        }
+    }
+
+    /// Whether the server tells what a message said before it was edited (`more::VERSIONS`, task T479).
+    pub fn versions_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::VERSIONS != 0
+    }
+
+    /// What the message at `target` said before each edit, newest first, and whether there are older ones than these: at
+    /// most `MAX_VERSIONS` are read (task T479).
+    pub fn earlier_versions(&mut self, room: &str, target: u64, deadline: Instant) -> Result<(Vec<EarlierVersion>, bool), ChatError> {
+        if !self.versions_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let (mut read, mut before) = (Vec::new(), 0);
+        loop {
+            let id = match self.exchange(Request::ListVersions { room: room.to_owned(), target, before }, 0, 0, deadline)? {
+                (id, Response::Ok { .. }) => id,
+                (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+            };
+            let (first, page) = self.versions_page(id, deadline)?;
+            // The frame's own check: there are never more in it than `first`.
+            let older = first.saturating_sub(u32::try_from(page.len()).unwrap_or(u32::MAX));
+            read.extend(page);
+            if older == 0 || read.len() >= MAX_VERSIONS {
+                return Ok((read, older != 0));
+            }
+            before = older + 1;
+        }
+    }
+
+    fn versions_page(&mut self, id: u32, deadline: Instant) -> Result<(u32, Vec<EarlierVersion>), ChatError> {
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Versions { id: answered, first, versions } = event
+                    && answered == id
+                {
+                    return Ok((first, versions));
                 }
             }
         }

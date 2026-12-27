@@ -17,6 +17,8 @@ use crewcraft_proto::sections::Section;
 
 use rand_core::{OsRng, RngCore};
 
+use crewcraft_proto::versions::EarlierVersion;
+
 use crate::activity::{Activity, ActivityView};
 use crate::cursor_log::Since;
 use crate::file_store::{FileStore, FinishError};
@@ -100,17 +102,26 @@ pub struct DurableServer {
     pub(crate) notice_rooms: crate::service_notice::NoticeRooms,
     /// Which rooms each service account may read, and what was written there since (task T622a).
     pub(crate) service_reads: crate::service_reads::ServiceReads,
-    /// Other people's messages that were deleted and `take_moderated` has not returned yet (task T477).
-    moderated: Vec<Moderated>,
+    /// What was done to other people's messages and `take_moderated` has not returned yet (tasks T477, T479).
+    pub(crate) moderated: Vec<Moderated>,
 }
 
-/// An admin or an owner deleted a message someone else wrote (task T477): what the audit log says of it. The words are
-/// gone from the room and are not here either.
+/// An admin or an owner did something to a message someone else wrote: what the audit log says of it. What the message
+/// said is not here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Moderated {
+    pub what: Moderation,
     pub room: String,
     pub target: u64,
     pub author: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Moderation {
+    /// Deleted it (task T477).
+    Deleted,
+    /// Read what it said before it was edited (task T479).
+    ReadVersions,
 }
 
 #[derive(Debug, Clone)]
@@ -119,6 +130,8 @@ pub(crate) struct CurrentMessage {
     pub(crate) html: String,
     pub(crate) edited: bool,
     pub(crate) mention_tokens: Vec<String>,
+    /// What it said before each edit, oldest first (task T479).
+    pub(crate) earlier: Vec<EarlierVersion>,
 }
 
 /// An upload in progress (task T330b).
@@ -298,11 +311,16 @@ impl DurableServer {
                 let _ = activity.mark_seen(user, through);
                 continue;
             }
+            let edited_ms = match &op {
+                Op::Edit { now_ms: ms, .. } | Op::ImportEdit { edited_ms: ms, .. } => *ms,
+                _ => 0,
+            };
             // An import record (task T350a) changes the import's own bookkeeping as well as a room.
             let op = match crate::import::replay(&mut server, &mut imports, &mut parents, &mut quotes, &previews, op) {
                 Ok(crate::import::Replayed::Done { slug, cursor }) => {
                     if cursor != 0 {
-                        index_event(&server, &mut search, &mut previews, &slug, crate::import::ARCHIVE_OWNER, cursor);
+                        let replaced = index_event(&server, &mut search, &mut previews, &slug, crate::import::ARCHIVE_OWNER, cursor);
+                        replaced_at(replaced, edited_ms);
                     }
                     continue;
                 }
@@ -463,7 +481,7 @@ impl DurableServer {
                 was_reacting,
             );
             if let Some((slug, actor)) = indexed {
-                index_event_with_source(
+                let replaced = index_event_with_source(
                     &server,
                     &mut search,
                     &mut previews,
@@ -472,6 +490,7 @@ impl DurableServer {
                     cursor,
                     activity_op.as_ref().and_then(crate::activity::message_source),
                 );
+                replaced_at(replaced, edited_ms);
             }
         }
         Ok(Self {
@@ -927,7 +946,8 @@ impl DurableServer {
         let author = self.previews.get(slug).and_then(|room| room.get(&target)).map(|message| message.author.clone());
         let cursor = self.server.edit_validated(slug, actor, target, author.as_deref(), text, now_ms).map_err(DurableError::Server)?;
         self.record(&Op::Edit { slug: slug.to_string(), actor: actor.to_string(), target, text: text.to_string(), now_ms })?;
-        index_event_with_source(&self.server, &mut self.search, &mut self.previews, slug, actor, cursor, Some(text));
+        let replaced = index_event_with_source(&self.server, &mut self.search, &mut self.previews, slug, actor, cursor, Some(text));
+        replaced_at(replaced, now_ms);
         Ok(cursor)
     }
 
@@ -956,7 +976,7 @@ impl DurableServer {
         self.detach(slug, target);
         index_event(&self.server, &mut self.search, &mut self.previews, slug, actor, cursor);
         if author != actor {
-            self.moderated.push(Moderated { room: slug.to_owned(), target, author });
+            self.moderated.push(Moderated { what: Moderation::Deleted, room: slug.to_owned(), target, author });
         }
         Ok(cursor)
     }
@@ -1317,30 +1337,38 @@ fn searchable(op: &Op) -> Option<(String, String)> {
 }
 
 /// Index the event the change by `actor` just made at `cursor` in room `slug`, read back from the room's log (the
-/// actor is a member: the change was accepted), and keep the message's preview: its author and current text.
-pub(crate) fn index_event(
+/// actor is a member: the change was accepted), and keep the message's preview: its author and current text. After an edit
+/// this is the version it replaced, whose time the caller fills in (`replaced_at`).
+pub(crate) fn index_event<'a>(
     server: &Server,
     search: &mut RoomSearch,
-    previews: &mut HashMap<String, BTreeMap<u64, CurrentMessage>>,
+    previews: &'a mut HashMap<String, BTreeMap<u64, CurrentMessage>>,
     slug: &str,
     actor: &str,
     cursor: u64,
-) {
-    index_event_with_source(server, search, previews, slug, actor, cursor, None);
+) -> Option<&'a mut EarlierVersion> {
+    index_event_with_source(server, search, previews, slug, actor, cursor, None)
 }
 
-pub(crate) fn index_event_with_source(
+/// Keep when an edit replaced a version (task T479); 0 when that is not known.
+pub(crate) fn replaced_at(version: Option<&mut EarlierVersion>, ms: u64) {
+    if let Some(version) = version {
+        version.until_ms = Some(ms).filter(|ms| *ms != 0);
+    }
+}
+
+pub(crate) fn index_event_with_source<'a>(
     server: &Server,
     search: &mut RoomSearch,
-    previews: &mut HashMap<String, BTreeMap<u64, CurrentMessage>>,
+    previews: &'a mut HashMap<String, BTreeMap<u64, CurrentMessage>>,
     slug: &str,
     actor: &str,
     cursor: u64,
     source: Option<&str>,
-) {
-    let Ok(room) = server.room(slug) else { return };
-    let Ok(Since::Events(events)) = room.sync(actor, cursor.saturating_sub(1)) else { return };
-    let Some((at, event)) = events.iter().find(|(at, _)| *at == cursor) else { return };
+) -> Option<&'a mut EarlierVersion> {
+    let room = server.room(slug).ok()?;
+    let Ok(Since::Events(events)) = room.sync(actor, cursor.saturating_sub(1)) else { return None };
+    let (at, event) = events.iter().find(|(at, _)| *at == cursor)?;
     search.index(slug, *at, event);
     let messages = previews.entry(slug.to_owned()).or_default();
     match &event.kind {
@@ -1353,15 +1381,21 @@ pub(crate) fn index_event_with_source(
                         html: event.html.clone(),
                         edited: false,
                         mention_tokens: source.map_or_else(Vec::new, crate::mentions::mentions),
+                        earlier: Vec::new(),
                     },
                 );
             }
         }
         EventKind::Edited { target } => {
             if let Some(message) = messages.get_mut(target) {
-                message.html = event.html.clone();
+                let html = std::mem::replace(&mut message.html, event.html.clone());
                 message.edited = true;
                 message.mention_tokens = source.map_or_else(Vec::new, crate::mentions::mentions);
+                // An edit that changed nothing, as an import makes of one whose earlier words it does not know, replaced none.
+                if html != message.html {
+                    message.earlier.push(EarlierVersion { until_ms: None, html });
+                    return message.earlier.last_mut();
+                }
             }
         }
         EventKind::Deleted { target } => {
@@ -1374,9 +1408,10 @@ pub(crate) fn index_event_with_source(
         // Nor is the line for a change to who is in the room (task T319a).
         EventKind::RoomLine => {}
     }
+    None
 }
 
-fn live_message<'a>(
+pub(crate) fn live_message<'a>(
     server: &Server,
     messages: &'a HashMap<String, BTreeMap<u64, CurrentMessage>>,
     slug: &str,
@@ -1667,7 +1702,10 @@ mod pins_saved_tests {
         server.add_member(&room, crate::import::ARCHIVE_OWNER, "reader", Role::Guest).unwrap();
         let messages = HashMap::from([(
             room.clone(),
-            BTreeMap::from([(1, CurrentMessage { author: "author".into(), html: String::new(), edited: false, mention_tokens: Vec::new() })]),
+            BTreeMap::from([(
+                1,
+                CurrentMessage { author: "author".into(), html: String::new(), edited: false, mention_tokens: Vec::new(), earlier: Vec::new() },
+            )]),
         )]);
         let mut saved = HashMap::new();
         assert_eq!(change_saved(&server, &messages, &mut saved, &room, "reader", 1, true), Ok(true));

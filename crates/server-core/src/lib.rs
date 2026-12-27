@@ -61,3 +61,4 @@ pub mod service_reads;
 pub mod session;
 pub mod unread;
 pub mod upload;
+pub mod versions;

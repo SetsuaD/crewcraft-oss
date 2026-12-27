@@ -276,7 +276,13 @@ mod tests {
             room.clone(),
             BTreeMap::from([(
                 message,
-                CurrentMessage { author: "owner".into(), html: "x".repeat(MAX_HTML + 1), edited: false, mention_tokens: Vec::new() },
+                CurrentMessage {
+                    author: "owner".into(),
+                    html: "x".repeat(MAX_HTML + 1),
+                    edited: false,
+                    mention_tokens: Vec::new(),
+                    earlier: Vec::new(),
+                },
             )]),
         );
         assert_eq!(server.current(&room, "stranger", 1), Err(CurrentError::NoSuchRoom));

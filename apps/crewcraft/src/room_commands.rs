@@ -1,5 +1,6 @@
 //! The commands of the command-line chat about one person's own view of a room: read and unread, at the top of their
-//! list or out of it, what it notifies of, and their sections (tasks T443, T447, T448). `main.rs` reads the line and
+//! list or out of it, what it notifies of, and their sections (tasks T443, T447, T448); and what a message said before it
+//! was edited (task T479). `main.rs` reads the line and
 //! prints the answer; here each command runs on a signed-in session, so a test can drive it.
 
 use crewcraft_client_core::sections::Edit;
@@ -9,7 +10,7 @@ use crate::lab_client::LabError;
 use crate::signed_in::SignedInSession;
 
 /// The commands, for the chat's help.
-pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>";
+pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>";
 
 const NO_SETTINGS: &str = "This server keeps no personal room settings.";
 
@@ -24,6 +25,7 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
         "notify" => notify(session, room, rest),
         "sections" if rest.is_empty() => sections(session),
         "section" => section(session, room, rest),
+        "versions" => versions(session, room, rest),
         _ => return None,
     })
 }
@@ -58,6 +60,28 @@ fn read(session: &mut SignedInSession, room: &str, read: bool, cursor: &str) -> 
     }
     session.sync(room).map_err(&failed)?;
     Ok(session.read_state(room).map_or("Done.".into(), |state| format!("{} unread.", state.unread)))
+}
+
+/// `versions <cursor>`: what the message there said before each edit, newest first.
+fn versions(session: &mut SignedInSession, room: &str, cursor: &str) -> Result<String, String> {
+    let target = cursor.parse::<u64>().ok().filter(|cursor| *cursor != 0).ok_or("Use versions <cursor>.")?;
+    if !session.versions_offered() {
+        return Err("This server does not tell what a message said before it was edited.".into());
+    }
+    let (versions, older) = session.earlier_versions(room, target).map_err(failed("Reading the versions"))?;
+    if versions.is_empty() {
+        return Ok("It was not edited.".into());
+    }
+    let clock = Some(crate::local_clock::clock());
+    let mut lines: Vec<String> = versions
+        .iter()
+        .map(|version| {
+            let until = version.until_ms.map_or("Earlier".into(), |ms| format!("Until {}", crewcraft_desktop_ui::shown_time(clock, ms)));
+            format!("{until}: {}", printable(&crewcraft_desktop_ui::text::source(&version.html).replace('\n', " ")))
+        })
+        .collect();
+    lines.extend(older.then(|| "There are older ones.".to_owned()));
+    Ok(lines.join("\n"))
 }
 
 fn set(session: &mut SignedInSession, room: &str, setting: RoomSetting, on: bool) -> Result<String, String> {

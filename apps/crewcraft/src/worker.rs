@@ -45,6 +45,7 @@ use crewcraft_client_core::guest::GuestReply;
 use crewcraft_client_core::room_view::{GapNotice, GuestLobbyState, Importance, Origin, PinnedMessage, QuoteLine, ReadState, Shown, Unloaded};
 use crewcraft_client_core::sections::Section;
 use crewcraft_client_core::timeline::Line;
+use crewcraft_client_core::versions::EarlierVersion;
 use crewcraft_desktop_ui::pasted::ColorImage;
 use crewcraft_proto::activity::{ActivityFilter, ActivitySnapshot};
 use crewcraft_proto::members::{Changes, MemberChange, MemberRole, Members};
@@ -254,6 +255,15 @@ pub enum Event {
     },
     /// Whether the person can see and end their own devices, before every `SignedIn` (task T469).
     OwnDevicesOffered(bool),
+    /// Whether the server tells what a message said before it was edited, before every `SignedIn` (task T479).
+    VersionsOffered(bool),
+    /// What the message at `target` said before each edit, newest first, and whether there are older ones than these; or why
+    /// that cannot be read. After `ListVersions`.
+    Versions {
+        room: String,
+        target: u64,
+        answer: Result<(Vec<EarlierVersion>, bool), String>,
+    },
     /// The person's own devices, after `ListDevices` and after a change.
     OwnDevices(Vec<OwnDevice>),
     /// They could not be listed, or the change was not made: why. The list follows it when it can be read.
@@ -1425,6 +1435,7 @@ impl Run {
                 Some(Input::Command(Command::EditSections { edit })) => self.edit_sections(&edit),
                 Some(Input::Command(Command::ListDevices)) => self.list_devices(""),
                 Some(Input::Command(Command::EndDevice { end })) => self.end_device(end),
+                Some(Input::Command(Command::ListVersions { room, target })) => self.list_versions(room, target),
                 Some(Input::Command(Command::Post { room, text })) => self.post(room, text),
                 Some(Input::Command(Command::Edit { room, target, text })) => self.edit(room, target, text),
                 Some(Input::Command(Command::Delete { room, target })) => self.change(room, |session, room| session.delete(room, target)),
@@ -1712,6 +1723,7 @@ impl Run {
         let mentions_offered = session.mentions_offered();
         let mentions_only_offered = session.mentions_only_offered();
         let own_devices_offered = session.own_devices_offered();
+        let versions_offered = session.versions_offered();
         self.polls = 0;
         self.session = Some(session);
         // Whether this version may still be used comes before SignedIn, so the chat never shows first (task T413b).
@@ -1752,6 +1764,7 @@ impl Run {
         self.emit(Event::MentionsOffered(mentions_offered));
         self.emit(Event::MentionsOnlyOffered(mentions_only_offered));
         self.emit(Event::OwnDevicesOffered(own_devices_offered));
+        self.emit(Event::VersionsOffered(versions_offered));
         self.emit(Event::Sections { offered: sections_offered, sections: self.sections.1.clone() });
         self.publish_directs();
         self.publish_details();
@@ -2708,6 +2721,18 @@ impl Run {
                 self.request_failed(error);
             }
         }
+    }
+
+    /// Read what a message said before it was edited (T479).
+    fn list_versions(&mut self, room: String, target: u64) {
+        let answer = match self.session.as_mut().map(|session| session.earlier_versions(&room, target)) {
+            None => Err(NOT_CONNECTED.to_owned()),
+            Some(Ok(read)) => Ok(read),
+            Some(Err(LabError::Chat(ChatError::Rejected(E_NO_SUCH_MESSAGE)))) => Err("This message has been deleted.".to_owned()),
+            Some(Err(LabError::Chat(ChatError::Rejected(E_NOT_ALLOWED)))) => Err("You may not read its earlier versions any more.".to_owned()),
+            Some(Err(error)) => Err(self.request_failed(error).to_string()),
+        };
+        self.emit(Event::Versions { room, target, answer });
     }
 
     /// Read the person's own devices (T469). Should that fail, `before` comes before the reason.

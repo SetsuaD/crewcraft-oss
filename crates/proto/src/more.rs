@@ -17,5 +17,8 @@ pub const SECTIONS: u64 = 2;
 /// A person's own devices: `devices` (task T469).
 pub const DEVICES: u64 = 4;
 
+/// The earlier versions of an edited message: `versions` (task T479).
+pub const VERSIONS: u64 = 8;
+
 /// Every feature of the second set this build knows.
-pub const ALL: u64 = MENTIONS_ONLY | SECTIONS | DEVICES;
+pub const ALL: u64 = MENTIONS_ONLY | SECTIONS | DEVICES | VERSIONS;

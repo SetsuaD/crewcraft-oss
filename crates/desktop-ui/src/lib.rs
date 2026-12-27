@@ -47,6 +47,7 @@ mod sections;
 mod share;
 mod sound;
 pub mod text;
+mod versions;
 
 pub use access::AccessEnds;
 pub use app_update::NewerApp;
@@ -295,6 +296,15 @@ pub enum Update {
     MentionsOffered(bool),
     /// Whether a room can notify only of what mentions the person (task T443).
     MentionsOnlyOffered(bool),
+    /// Whether the server tells what a message said before it was edited (T479).
+    VersionsOffered(bool),
+    /// What the message at `target` said before each edit, newest first, and whether there are older ones than these; or why
+    /// that cannot be read.
+    Versions {
+        room: String,
+        target: u64,
+        answer: Result<(Vec<crewcraft_client_core::versions::EarlierVersion>, bool), String>,
+    },
     /// Whether the person can see and end their own devices (T469).
     OwnDevicesOffered(bool),
     /// The person's own devices, after they were asked for and after a change (T469).
@@ -624,6 +634,8 @@ impl fmt::Debug for Update {
             Self::QuotesOffered(offered) => f.debug_tuple("QuotesOffered").field(offered).finish(),
             Self::MentionsOffered(offered) => f.debug_tuple("MentionsOffered").field(offered).finish(),
             Self::MentionsOnlyOffered(offered) => f.debug_tuple("MentionsOnlyOffered").field(offered).finish(),
+            Self::VersionsOffered(offered) => f.debug_tuple("VersionsOffered").field(offered).finish(),
+            Self::Versions { room, target, .. } => f.debug_struct("Versions").field("room", room).field("target", target).finish_non_exhaustive(),
             Self::OwnDevicesOffered(offered) => f.debug_tuple("OwnDevicesOffered").field(offered).finish(),
             Self::OwnDevices(devices) => f.debug_tuple("OwnDevices").field(&devices.len()).finish(),
             Self::OwnDevicesFailed(reason) => f.debug_tuple("OwnDevicesFailed").field(reason).finish(),
@@ -838,6 +850,8 @@ pub struct Window {
     sections: sections::Sections,
     /// The person's own devices (T469).
     own_devices: own_devices::OwnDevices,
+    /// What a message said before it was edited (T479).
+    versions: versions::Versions,
     colors: colors::Colors,
     about: about::About,
     /// Asking "Delete this message?" for this selected message (T316).
@@ -1130,6 +1144,8 @@ struct Bubbles<'a> {
     can_forward: bool,
     /// Whether the person may delete what others wrote here (T477).
     moderates: bool,
+    /// Whether the server tells what a message said before it was edited (T479).
+    versions: bool,
     /// Who reacted to each message with what (T341b).
     reactions: &'a std::collections::BTreeMap<u64, crewcraft_ui_model::MessageReactions>,
     pinned: Option<u64>,
@@ -1159,6 +1175,8 @@ enum MessageAction {
     /// Open the thread of the message at this cursor (T340b), from this control, which focus returns to when it
     /// closes (T407).
     OpenThread(u64, Return),
+    /// Show what the message at this cursor said before it was edited (T479); the button that was pressed.
+    Versions(u64, egui::Id),
     /// Quote the message at this cursor in the next message (T342b).
     Quote(u64),
     /// Show the quoted message at this cursor (T342b).
@@ -1435,6 +1453,8 @@ impl Window {
             Update::MentionsOffered(offered) => self.mentions.offered = offered,
             Update::MentionsOnlyOffered(offered) => self.mentions_only_offered = offered,
             Update::Sections { offered, sections } => self.sections.told(offered, sections),
+            Update::VersionsOffered(offered) => self.versions.offered = offered,
+            Update::Versions { room, target, answer } => self.versions.told(room, target, answer),
             Update::OwnDevicesOffered(offered) => self.own_devices.offered = offered,
             Update::OwnDevices(devices) => self.own_devices.told(devices),
             Update::OwnDevicesFailed(reason) => self.own_devices.failed(reason),
@@ -1642,6 +1662,7 @@ impl Window {
                 self.show_rooms = Show::All;
                 self.sections = sections::Sections::default();
                 self.own_devices = own_devices::OwnDevices::default();
+                self.versions = versions::Versions::default();
                 self.colors.open = false;
                 self.phone_pane = PhonePane::Chats;
                 self.selected_message = None;
@@ -1756,6 +1777,7 @@ impl Window {
             // After it: the focus these give back goes to its control in the next frame, without the dialog over that.
             self.sections_ui(ui);
             self.own_devices_ui(ui);
+            self.versions_ui(ui);
             self.colors_ui(ui);
             self.about_ui(ui);
             self.sound_ui(ui);
@@ -2174,6 +2196,7 @@ impl Window {
             origins: &origins,
             can_forward: self.forward.offered,
             moderates: self.moderates.contains(&room),
+            versions: self.versions.offered,
             reactions: &reactions,
             pinned: self.pins.get(&room).map(|pin| pin.target),
             saved: &saved,
@@ -2419,6 +2442,7 @@ impl Window {
                     origins: &origins,
                     can_forward: self.forward.offered,
                     moderates: self.moderates.contains(&room),
+                    versions: self.versions.offered,
                     reactions: &reactions,
                     pinned: self.pins.get(&room).map(|pin| pin.target),
                     saved: &saved,
@@ -2606,7 +2630,14 @@ impl Window {
 
     /// Whether a dialog that takes its own Esc is open over the chat. The go-to box is not one of these.
     pub(crate) fn dialog_open(&self) -> bool {
-        self.quiet.open || self.sound.open || self.share.open || self.sections.open || self.own_devices.open || self.colors.open || self.about.open
+        self.quiet.open
+            || self.sound.open
+            || self.share.open
+            || self.sections.open
+            || self.own_devices.open
+            || self.colors.open
+            || self.about.open
+            || self.versions.open
     }
 
     /// Android's back button (T411): close the innermost thing open, as Esc does; else, in the phone layout, go back to
@@ -3429,6 +3460,7 @@ impl Window {
             origins: &origins,
             can_forward: self.forward.offered,
             moderates: self.moderates.contains(room),
+            versions: self.versions.offered,
             reactions: &reactions,
             pinned: self.pins.get(room).map(|pin| pin.target),
             saved: &saved,
@@ -3507,6 +3539,7 @@ impl Window {
                 self.selected_message = (self.selected_message != Some(cursor)).then_some(cursor);
                 self.confirm_delete = false;
             }
+            Some(MessageAction::Versions(cursor, button)) => self.open_versions(room, cursor, button),
             Some(MessageAction::OpenLink(address)) => self.actions.push(Action::OpenLink { address }),
             Some(MessageAction::Edit(cursor, text)) => {
                 self.quotes.writing.remove(room);
@@ -4188,6 +4221,14 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
                 // From an archive too: it is the room it goes to that must take messages (T440).
                 if look.can_forward && ui.button("Forward").clicked() {
                     action = Some(MessageAction::Forward(cursor));
+                }
+                // Its author may read what it said before, and whoever may delete it (T479).
+                let edited = matches!(row, FeedRow::Message { edited: true, .. });
+                if look.versions && edited && (mine || look.moderates) {
+                    let button = ui.add(small(ui, "Earlier versions"));
+                    if button.clicked() {
+                        action = Some(MessageAction::Versions(cursor, button.id));
+                    }
                 }
                 if !look.read_only {
                     let pinned = look.pinned == Some(cursor);

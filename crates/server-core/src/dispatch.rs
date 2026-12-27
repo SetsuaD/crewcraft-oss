@@ -266,6 +266,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::CreateRoom { .. }
         | Request::OpenDirect { .. }
         | Request::ListMembers { .. }
+        | Request::ListVersions { .. }
         | Request::ChangeMember { .. }
         | Request::DescribeRoom { .. }
         | Request::ServicePost { .. }

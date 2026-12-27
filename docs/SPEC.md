@@ -65,7 +65,9 @@ already-enrolled device (approved with a TOTP code).
 
 CrewCraft implements REQUIREMENTS.md sections 2.1 to 2.7 and 2.9 to 2.21 as written, with these decisions:
 
-> **Implementation status (early development).** Deletion clears the post and its revisions in the room log.
+> **Implementation status (early development).** Deletion clears the post and its revisions in the room log. A message's
+> earlier versions are for its author and for an admin or an owner of its room, whose reading is in the audit log; in a
+> direct message for its author only (task T479).
 > Sync preserves the cursor order and sends the deletion event without the redacted bodies or mentions, including after
 > reopening the journal. The append-only journal still retains the recorded operations. Storage redaction remains open
 > for ROADMAP M2.
