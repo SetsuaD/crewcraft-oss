@@ -291,7 +291,7 @@ fn a_poll_is_asked_answered_and_closed() {
     assert!(voter.send(Command::Vote { room: room.clone(), cursor, choices: 0b10 }));
     let mine = polls(&votes, "his own choice", |told| told.polls[0].people == 1);
     assert!(mine.polls[0].mine == 0b10 && mine.names.is_empty());
-    let told = polls(&asks, "the choice, with the name", |told| told.polls.first().is_some_and(|poll| poll.people == 1));
+    let told = polls(&asks, "the choice, with the name", |told| !told.names.is_empty());
     assert_eq!((told.polls[0].choices[1].1, told.names), (1, vec![(1, BOB.to_owned())]));
 
     let failed = |event| if let Event::PollFailed(why) = event { Some(why) } else { None };
