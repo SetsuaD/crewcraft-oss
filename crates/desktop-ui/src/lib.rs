@@ -770,6 +770,8 @@ pub struct Window {
     phone_pane: PhonePane,
     /// Whether the open room's options show under its name on a phone (T427).
     room_options: bool,
+    /// How high a phone's message box and its buttons were in the last frame.
+    composer_height: f32,
     /// The title-bar name: the organization's, or empty for "CrewCraft" (T314).
     title: String,
     /// The room search box's text: the list pane shows only rooms whose name contains it (T315).
@@ -1128,6 +1130,8 @@ pub enum PhonePane {
 pub const PHONE_MAX_WIDTH: f32 = 600.0;
 /// The smallest height of anything tapped in the phone layout, in points.
 pub const TOUCH_TARGET: f32 = 44.0;
+/// What the edges of a phone's conversation take between the room's options and the message box, with no message in view.
+const MARGINS: f32 = 30.0;
 
 impl Window {
     /// The enrollment screen until the app says otherwise.
@@ -2249,6 +2253,7 @@ impl Window {
                     }
                     self.cancel_forward();
                 }
+                let height = ui.available_height();
                 egui::Panel::top("crewcraft-conversation-bar").show(ui, |ui| {
                     ui.horizontal(|ui| {
                         if ui.add_sized([96.0, TOUCH_TARGET], egui::Button::new("< Chats")).clicked() {
@@ -2264,8 +2269,14 @@ impl Window {
                         ui.horizontal(|ui| self.call_controls(ui, &room));
                     }
                     if self.room_options {
-                        self.read_controls(ui, &room);
-                        self.room_settings_controls(ui, &room);
+                        // They scroll where they would push the message box out of the window (T466).
+                        let most = (height - ui.min_rect().height() - self.composer_height - MARGINS).max(TOUCH_TARGET);
+                        // The bar shows that there are more.
+                        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+                        ScrollArea::vertical().id_salt("crewcraft-room-options").max_height(most).min_scrolled_height(most).show(ui, |ui| {
+                            self.read_controls(ui, &room);
+                            self.room_settings_controls(ui, &room);
+                        });
                     }
                     self.pin_bar(ui, &room);
                     self.gap_ui(ui, &room);
@@ -2288,7 +2299,8 @@ impl Window {
                     // Esc puts the options away once nothing else on the screen takes it.
                     self.close_options();
                 }
-                egui::Panel::bottom("crewcraft-composer").show(ui, |ui| self.composer_ui(ui, &room, true));
+                let composer = egui::Panel::bottom("crewcraft-composer").show(ui, |ui| self.composer_ui(ui, &room, true));
+                self.composer_height = composer.response.rect.height();
                 // On a phone an open thread takes the conversation's place (T340b).
                 if let Some(parent) = self.open_thread.as_ref().filter(|(thread_room, _)| *thread_room == room).map(|(_, parent)| *parent) {
                     egui::CentralPanel::default_margins().show(ui, |ui| self.thread_ui(ui, &room, parent, true));
@@ -3230,6 +3242,7 @@ impl Window {
         if self.archived.contains(room) {
             return;
         }
+        let mut begins = false;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| match self.open_calls.get(room) {
             Some(open) if self.in_call.as_ref().is_some_and(|(r, c)| r == room && *c == open.call) => {
                 if ui.button("Leave call").clicked() {
@@ -3246,6 +3259,7 @@ impl Window {
             Some(open) => {
                 if ui.button("Join call").clicked() {
                     self.actions.push(Action::Room(Command::CallJoin { room: room.to_owned(), call: open.call }));
+                    begins = true;
                 }
                 ui.label(format!("Call in progress ({})", open.participants.len()));
             }
@@ -3253,12 +3267,18 @@ impl Window {
                 if ui.button("Video call").clicked() {
                     self.video_call_started(room);
                     self.actions.push(Action::Room(Command::CallStart { room: room.to_owned(), video: true }));
+                    begins = true;
                 }
                 if ui.button("Call").clicked() {
                     self.actions.push(Action::Room(Command::CallStart { room: room.to_owned(), video: false }));
+                    begins = true;
                 }
             }
         });
+        // A phone needs the space that the room's options take (T466).
+        if begins && self.room_options {
+            self.close_options();
+        }
     }
 
     /// The thread shown beside the conversation, `(room, parent)` (T340b).

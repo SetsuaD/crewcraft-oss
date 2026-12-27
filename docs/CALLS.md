@@ -381,7 +381,8 @@ bar and the pane that is open, whichever that is (`crates/desktop-ui/src/call_st
 - All have one size, as large as fits. Pressing one makes it large with the others beside it, below it on a phone, and
   pressing it again puts it back. A screen share is large from the start.
 - The pictures take up to a third of the window, or three quarters with "Larger pictures", and can be hidden. The others
-  still see the person's camera then.
+  still see the person's camera then. On a phone they leave space for the message box, unless they are made larger
+  (T466).
 - One's own camera is shown as a mirror, except a phone's back camera. The others see it as it is.
 - The call has the window drawn when a picture arrives; nothing is drawn for the call otherwise.
 

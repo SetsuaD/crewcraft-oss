@@ -20,6 +20,10 @@ use crate::{Action, PHONE_MAX_WIDTH, TOUCH_TARGET, Window};
 const GAP: f32 = 6.0;
 /// What is left of the window's height for the pane below, at least.
 const PANE: f32 = 220.0;
+/// The same on a phone, where the room's name, its call and the message box are to stay in view (T466).
+const PHONE_PANE: f32 = 330.0;
+/// Pictures lower than this show nothing: they come back when there is space.
+const LEAST: f32 = 60.0;
 /// The part of the window the pictures take, and the part when the person wants them larger.
 const PART: f32 = 0.38;
 const LARGE_PART: f32 = 0.75;
@@ -185,7 +189,9 @@ impl Window {
         let focus = self.pictures.chosen.clone().unwrap_or(screen).filter(|of| tiles.contains(of));
         let height = ui.available_height();
         let part = if self.pictures.larger { LARGE_PART } else { PART };
-        let height = (height * part).min(height - PANE).max(120.0);
+        // Whoever wants them larger on a phone sees less of what is below.
+        let (pane, least) = if phone && !self.pictures.larger { (PHONE_PANE, 0.0) } else { (PANE, 120.0) };
+        let height = (height * part).min(height - pane).max(least);
 
         let scope = UiBuilder::new().scope_id(egui::Id::unique("crewcraft-call-stage-tiles"));
         egui::Panel::top("crewcraft-call-stage").show(ui, |ui| {
@@ -202,7 +208,7 @@ impl Window {
                         }
                     }
                 });
-                if self.pictures.hidden {
+                if self.pictures.hidden || height < LEAST {
                     return;
                 }
                 // Pictures of one size that fill the width leave some of the height to the pane below.
