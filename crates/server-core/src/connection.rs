@@ -309,6 +309,7 @@ impl Connection {
                 .or_else(|| past_calls(s, user, request))
                 .or_else(|| presence(s, user, request, now))
                 .or_else(|| writing(s, user, request, now))
+                .or_else(|| receipts(s, user, request, now))
                 .or_else(|| meetings(s, user, request, now, media_device, guests_on))
                 .or_else(|| guest_meetings(s, user, request, now))
             {
@@ -361,6 +362,7 @@ impl Connection {
             let versions_on = self.more & crewcraft_proto::more::VERSIONS != 0;
             let presence_on = self.more & crewcraft_proto::more::PRESENCE != 0;
             let writing_on = self.more & crewcraft_proto::more::WRITING != 0;
+            let receipts_on = self.more & crewcraft_proto::more::RECEIPTS != 0;
             let call_history_on = self.more & crewcraft_proto::more::CALL_HISTORY != 0;
             let room_stamps = self.features & crewcraft_proto::request::FEATURE_ROOM_STAMPS != 0;
             let meetings_on = self.features & crewcraft_proto::request::FEATURE_MEETINGS != 0;
@@ -409,6 +411,7 @@ impl Connection {
                 || (matches!(request, Request::ListCalls { .. }) && !call_history_on)
                 || (matches!(request, Request::Here { .. } | Request::SetStatus { .. }) && !presence_on)
                 || (matches!(request, Request::Writing { .. }) && !writing_on)
+                || (matches!(request, Request::Receipts { .. }) && !receipts_on)
                 || (matches!(post, Request::Quote { .. }) && !quotes_on)
                 || (matches!(request, Request::Marked { .. }) && !marks_on)
                 || (matches!(request, Request::Forward { .. }) && !forwards_on)
@@ -497,6 +500,10 @@ impl Connection {
                 }
                 Some(Follow::Presence(presence)) => {
                     let frame = crewcraft_proto::presence::encode_presence(id, &presence).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::Receipts(receipts)) => {
+                    let frame = crewcraft_proto::receipts::encode_receipts(id, &receipts).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Writing(people)) => {
@@ -1104,6 +1111,16 @@ fn writing(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) ->
     }))
 }
 
+/// Answer `Receipts` (task T485): `None` for any other request. A storage failure is fatal.
+fn receipts(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+    let Request::Receipts { room, set } = request else { return None };
+    Some(match s.receipts(room, user, *set, now_ms) {
+        Ok(receipts) => Ok((Response::Ok { cursor: 0 }, Some(Follow::Receipts(receipts)))),
+        Err(DurableError::Server(error)) => Ok((refusal_of(crate::dispatch::error_code(error)), None)),
+        Err(error) => Err(DurableConnError::Storage(error)),
+    })
+}
+
 /// Answer `Here` and `SetStatus` (task T481): `None` for any other request. A storage failure is fatal.
 fn presence(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
     Some(match request {
@@ -1442,6 +1459,8 @@ enum Follow {
     Versions(crate::versions::VersionsPage),
     /// The presence frame answering `Here` (task T481).
     Presence(crewcraft_proto::presence::Presence),
+    /// The frame answering `Receipts` (task T485).
+    Receipts(crewcraft_proto::receipts::Receipts),
     /// The frame answering `Writing` (task T483).
     Writing(Vec<String>),
     /// The calls frame answering `ListCalls` (task T480).

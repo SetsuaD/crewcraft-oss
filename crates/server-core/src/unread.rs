@@ -11,6 +11,8 @@ pub struct ReadMarkers {
 struct ReadPosition {
     cursor: u64,
     revision: u64,
+    /// The newest event there was when the marker moved, or the marker if that is older; it never moves back (T485).
+    seen: u64,
 }
 
 impl ReadMarkers {
@@ -40,6 +42,19 @@ impl ReadMarkers {
         marker.cursor = cursor;
         marker.revision = marker.revision.saturating_add(1);
         true
+    }
+
+    /// The user's marker just moved, in a room whose newest event is `head`: what is up to there they have seen, also when
+    /// they mark it unread afterwards (task T485).
+    pub fn has_seen(&mut self, user: &str, room: &str, head: u64) {
+        if let Some(marker) = self.markers.get_mut(&(user.to_owned(), room.to_owned())) {
+            marker.seen = marker.seen.max(marker.cursor.min(head));
+        }
+    }
+
+    /// How far the user has ever read in the room; 0 if never.
+    pub fn seen(&self, user: &str, room: &str) -> u64 {
+        self.markers.get(&(user.to_owned(), room.to_owned())).map_or(0, |marker| marker.seen)
     }
 
     /// The user's marker in the room; 0 if never set.

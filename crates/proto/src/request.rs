@@ -71,6 +71,8 @@
 //!   See `presence` for their fields and the presence frame (160).
 //! - tag 81 `Writing` (task T483), announced by `more::WRITING`: who is writing a message in a room. See `writing` for its
 //!   fields and the frame that answers (161).
+//! - tag 82 `Receipts` (task T485), announced by `more::RECEIPTS`: who has read how far in a room, and whether the person
+//!   shows it. See `receipts` for its fields and the frame that answers (162).
 //! - tag 57 `OpenDirect` (task T318), announced by `FEATURE_DIRECT`: find or make the direct message with one person.
 //!   See `direct` for its field, its answer and the frame that then follows every room list.
 //! - tags 58 `ListMembers` and 59 `ChangeMember` (task T319a), announced by `FEATURE_MEMBERS`: who is in a room, and
@@ -354,6 +356,8 @@ pub const HERE: u8 = 79;
 pub const SET_STATUS: u8 = 80;
 /// `Writing` (task T483).
 pub const WRITING: u8 = 81;
+/// `Receipts` (task T485).
+pub const RECEIPTS: u8 = 82;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -454,6 +458,12 @@ pub enum Request {
     Writing {
         room: String,
         writing: bool,
+    },
+    /// How far the others in `room` have read, or, with an empty one, only the person's own choice; `set` changes that first:
+    /// whether they show others what they read and see what others did (task T485; `receipts`).
+    Receipts {
+        room: String,
+        set: Option<bool>,
     },
     /// For every room `ListRooms` lists, its head and the asking person's change stamp (task T354).
     RoomStamps,
@@ -1032,6 +1042,16 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             write_str(&mut out, room, 1, MAX_NAME)?;
             out.push(u8::from(*writing));
         }
+        Request::Receipts { room, set } => {
+            out.push(RECEIPTS);
+            out.extend_from_slice(&id.to_be_bytes());
+            write_str(&mut out, room, 0, MAX_NAME)?;
+            out.push(match set {
+                None => 0,
+                Some(true) => 1,
+                Some(false) => 2,
+            });
+        }
         Request::SetStatus { choice, text, minutes } => {
             out.push(SET_STATUS);
             out.extend_from_slice(&id.to_be_bytes());
@@ -1369,6 +1389,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != HERE
         && tag != SET_STATUS
         && tag != WRITING
+        && tag != RECEIPTS
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -1502,6 +1523,16 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             Request::SetStatus { choice, text, minutes: read_u32(bytes, &mut pos)? }
         }
         WRITING => Request::Writing { room: read_string(bytes, &mut pos, 1, MAX_NAME)?, writing: read_bool(bytes, &mut pos)? },
+        RECEIPTS => {
+            let room = read_string(bytes, &mut pos, 0, MAX_NAME)?;
+            let set = match read_array::<1>(bytes, &mut pos)? {
+                [0] => None,
+                [1] => Some(true),
+                [2] => Some(false),
+                [other] => return Err(CodecError::BadKind(other)),
+            };
+            Request::Receipts { room, set }
+        }
         LIST_CALLS => Request::ListCalls { missed: read_bool(bytes, &mut pos)?, before: read_u64(bytes, &mut pos)? },
         6 => Request::Ping,
         LIST_ROOMS => Request::ListRooms,
@@ -2381,7 +2412,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 82, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 83, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

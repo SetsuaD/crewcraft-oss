@@ -632,7 +632,16 @@ impl RoomService {
         if self.room.role(user).is_none() {
             return Err(ServiceError::Room(RoomError::NotMember));
         }
-        Ok(self.markers.mark_read(user, ROOM_ID, cursor))
+        let moved = self.markers.mark_read(user, ROOM_ID, cursor);
+        if moved {
+            self.markers.has_seen(user, ROOM_ID, self.log.head());
+        }
+        Ok(moved)
+    }
+
+    /// How far `user` has ever read here (task T485).
+    pub(crate) fn seen(&self, user: &str) -> u64 {
+        self.markers.seen(user, ROOM_ID)
     }
 
     /// The asking member's read position and personal revision (task T344).

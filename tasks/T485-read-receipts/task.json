@@ -1,0 +1,48 @@
+{
+  "id": "T485-read-receipts",
+  "title": "Who has read your messages",
+  "crate": "crewcraft-server",
+  "files": [
+    "README.md",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/room_commands.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/client-core/src/lib.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/receipts.rs",
+    "crates/desktop-ui/src/status.rs",
+    "crates/desktop-ui/tests/t485_receipts_window.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/receipts.rs",
+    "crates/proto/src/request.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/src/receipts.rs",
+    "crates/server-core/src/room_service.rs",
+    "crates/server-core/src/server.rs",
+    "crates/server-core/src/unread.rs",
+    "crates/server-core/tests/t485_receipts.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/PARITY.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t485_receipts.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t485_receipts",
+  "depends_on": [
+    "T481-presence",
+    "T484-read-along"
+  ],
+  "spec": "REQUIREMENTS 2.3 \"Read receipts\". Request `Receipts` (tag 82, announced by `more::RECEIPTS`) asks how far the others in a room have read, and can first turn the asking person's receipts on or off; it is answered with their choice and, by name, the cursor each of the others has read up to (frame 162). Nobody is named while the asking person's are off, nobody whose own are off is, and nobody in a room of more than 20 people or one that is read-only. On until somebody turns them off; a change is journaled as `Op::Receipts` (tag 57), which an older server cannot open. How far somebody has read never goes back, also not when they mark a message unread, and never past the newest event there was then. The app asks with each poll about the open room, unless nobody used it for a minute, and shows under each of the person's own messages in the conversation that is the last one somebody has read who that is: in a direct message only \"Seen\". The switch is in the dialog of the person's status. On the command line: `seen` and `receipts [on|off]`.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SPEC.md"
+  ]
+}

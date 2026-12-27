@@ -125,6 +125,8 @@ pub enum Command {
     Looking { at: Option<(String, u64)> },
     /// The person writes a message in the room, sent every few seconds while they do, so that others see it (task T483).
     Writing { room: String },
+    /// Show others what the person reads, and them what others did, or neither (task T485).
+    SetReceipts { on: bool },
     /// Show others this from now on, for `minutes` or, with 0, until it is changed (task T481).
     SetStatus { choice: crewcraft_client_core::presence::Choice, text: String, minutes: u32 },
     /// List the calls the person had or missed, or only the missed ones, that started before call `before` (0: the newest;

@@ -1213,6 +1213,10 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
             server.status_again(&user, choice, text, until_ms);
             Ok(0)
         }
+        Op::Receipts { user, on } => {
+            server.set_receipts(&user, on);
+            Ok(0)
+        }
         Op::MarkUnread { slug, user, target } => {
             if target == 0 {
                 return Err(ServerError::Service(ServiceError::NoSuchMessage));

@@ -20,6 +20,7 @@ use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::{CodecError, MAX_NAME};
 use crewcraft_proto::new_room::FoundPeople;
 use crewcraft_proto::presence::{Choice, MAX_STATUS_MINUTES, Presence, valid_text};
+use crewcraft_proto::receipts::Receipts;
 use crewcraft_proto::request::{
     FEATURE_ACTIVITY, FEATURE_CALLS, FEATURE_CONTINUE, FEATURE_FILE_LIST, FEATURE_FILES, FEATURE_GAP_REPLAY, FEATURE_LIST_ROOMS,
     FEATURE_OLDER_MESSAGES, FEATURE_PINS_SAVED, FEATURE_REACTIONS, FEATURE_READ_STATE, FEATURE_SEARCH, FEATURE_THREADS, MAX_SAVED_PAGE, Request,
@@ -1108,6 +1109,32 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             return Err(ChatError::Unsupported);
         }
         self.request(Request::SetStatus { choice, text: text.to_owned(), minutes }, 0, 0, deadline).map(|_| ())
+    }
+
+    /// Whether the server says who has read how far (`more::RECEIPTS`, task T485).
+    pub fn receipts_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::RECEIPTS != 0
+    }
+
+    /// How far the others in `room` have read, or, with an empty one, only the person's own choice, which `set` changes first
+    /// (task T485).
+    pub fn receipts(&mut self, room: &str, set: Option<bool>, deadline: Instant) -> Result<Receipts, ChatError> {
+        if !self.receipts_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = match self.exchange(Request::Receipts { room: room.to_owned(), set }, 0, 0, deadline)? {
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Receipts { id: answered, receipts } = event
+                    && answered == id
+                {
+                    return Ok(receipts);
+                }
+            }
+        }
     }
 
     /// Whether the server lists the calls the person had or missed (`more::CALL_HISTORY`, task T480).

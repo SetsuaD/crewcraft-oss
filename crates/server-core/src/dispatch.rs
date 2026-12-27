@@ -271,6 +271,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::Here { .. }
         | Request::SetStatus { .. }
         | Request::Writing { .. }
+        | Request::Receipts { .. }
         | Request::ChangeMember { .. }
         | Request::DescribeRoom { .. }
         | Request::ServicePost { .. }

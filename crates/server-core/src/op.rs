@@ -46,6 +46,7 @@
 //!   sections of their room list as they are from here on
 //! - tag 56 `Status` (T481): `str user | u8 choice | str text | u64 until_ms`, what a person chose to show (0: until they
 //!   change it)
+//! - tag 57 `Receipts` (T485): `str user | u8 on (0 or 1)`, whether a person shows others what they read
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -351,6 +352,11 @@ pub enum Op {
         text: String,
         until_ms: u64,
     },
+    /// Whether a person shows others what they read, and sees what others did, from here on (task T485).
+    Receipts {
+        user: String,
+        on: bool,
+    },
     /// A `Post`, `PostFiles`, `Reply` or `Quote` whose message is important or urgent (task T441).
     Marked {
         importance: crewcraft_proto::importance::Importance,
@@ -459,6 +465,11 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             encode_str(&mut out, user)?;
             crewcraft_proto::presence::write_choice(&mut out, *choice, text)?;
             out.extend_from_slice(&until_ms.to_be_bytes());
+        }
+        Op::Receipts { user, on } => {
+            out.push(RECEIPTS);
+            encode_str(&mut out, user)?;
+            out.push(u8::from(*on));
         }
         Op::MarkUnread { slug, user, target } => {
             out.push(MARK_UNREAD);
@@ -835,6 +846,17 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
                 return Err(CodecError::TrailingBytes);
             }
             Ok(Op::Status { user, choice, text, until_ms })
+        }
+        RECEIPTS => {
+            let user = decode_str(bytes, &mut pos)?;
+            let on = match bytes.get(pos..) {
+                Some([0]) => false,
+                Some([1]) => true,
+                Some([]) | None => return Err(CodecError::Truncated),
+                Some([other]) => return Err(CodecError::BadKind(*other)),
+                Some(_) => return Err(CodecError::TrailingBytes),
+            };
+            Ok(Op::Receipts { user, on })
         }
         MARK_ACTIVITY_SEEN => {
             let user = decode_str(bytes, &mut pos)?;
@@ -1281,6 +1303,8 @@ const FORWARD: u8 = 53;
 const SECTIONS: u8 = 55;
 /// The tag of `Op::Status` (task T481).
 const STATUS: u8 = 56;
+/// The tag of `Op::Receipts` (task T485).
+const RECEIPTS: u8 = 57;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 

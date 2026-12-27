@@ -43,6 +43,7 @@ pub mod op;
 pub mod presence;
 pub mod quote;
 pub mod rate_limit;
+pub mod receipts;
 pub mod render;
 pub mod retention;
 pub mod room;

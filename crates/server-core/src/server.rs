@@ -61,6 +61,8 @@ pub struct Server {
     pub(crate) statuses: crate::status::Statuses,
     /// Who writes a message now, and where (task T483, `writing`).
     pub(crate) writers: crate::writing::Writers,
+    /// Who shows nobody what they read (task T485, `receipts`).
+    pub(crate) receipts_off: std::collections::BTreeSet<String>,
 }
 
 impl Default for Server {
@@ -84,6 +86,7 @@ impl Server {
             sections: HashMap::new(),
             statuses: Default::default(),
             writers: Default::default(),
+            receipts_off: Default::default(),
         }
     }
 

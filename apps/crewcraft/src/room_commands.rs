@@ -12,7 +12,9 @@ use crate::lab_client::LabError;
 use crate::signed_in::SignedInSession;
 
 /// The commands, for the chat's help.
-pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], writing";
+pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], writing, seen, receipts [on|off]";
+
+const NO_RECEIPTS: &str = "This server does not say who has read a message.";
 
 const NO_SETTINGS: &str = "This server keeps no personal room settings.";
 
@@ -30,6 +32,8 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
         "versions" => versions(session, room, rest),
         "status" => status(session, rest),
         "writing" if rest.is_empty() => writing(session, room),
+        "seen" if rest.is_empty() => seen(session, room),
+        "receipts" => receipts(session, rest),
         "calls" if matches!(rest, "" | "missed") => calls(session, rest == "missed"),
         _ => return None,
     })
@@ -87,6 +91,43 @@ fn versions(session: &mut SignedInSession, room: &str, cursor: &str) -> Result<S
         .collect();
     lines.extend(older.then(|| "There are older ones.".to_owned()));
     Ok(lines.join("\n"))
+}
+
+/// `seen`: how far each other person has read in the room.
+fn seen(session: &mut SignedInSession, room: &str) -> Result<String, String> {
+    if !session.receipts_offered() {
+        return Err(NO_RECEIPTS.into());
+    }
+    let receipts = session.receipts(room, None).map_err(failed("Asking who has read this"))?;
+    if !receipts.on {
+        return Err("Your read receipts are off, so you do not see those of others either: receipts on.".into());
+    }
+    let line = |(person, cursor): &(String, u64)| match cursor {
+        0 => format!("{} has read nothing yet", printable(person)),
+        cursor => format!("{} has read up to {cursor}", printable(person)),
+    };
+    let lines: Vec<_> = receipts.people.iter().map(line).collect();
+    Ok(if lines.is_empty() { "Nobody here shows it, or the room has too many people.".into() } else { lines.join("\n") })
+}
+
+/// `receipts [on|off]`: whether the person shows others what they read, and sees what others did.
+fn receipts(session: &mut SignedInSession, rest: &str) -> Result<String, String> {
+    let set = match rest {
+        "" => None,
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => return Err("receipts, receipts on or receipts off".into()),
+    };
+    if !session.receipts_offered() {
+        return Err(NO_RECEIPTS.into());
+    }
+    let on = session.receipts("", set).map_err(failed("Your read receipts"))?.on;
+    Ok(if on {
+        "Read receipts are on: others see what you read, and you see what they did."
+    } else {
+        "Read receipts are off, for you and for others."
+    }
+    .into())
 }
 
 /// `writing`: who writes a message in the room now.

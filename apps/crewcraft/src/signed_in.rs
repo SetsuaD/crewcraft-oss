@@ -25,6 +25,7 @@ use crewcraft_proto::message::MAX_NAME;
 use crewcraft_proto::new_room::{FoundPeople, MAX_ROOM_NAME, MAX_ROOM_PEOPLE};
 use crewcraft_proto::presence::{Choice, Presence};
 use crewcraft_proto::push::AttachedFile;
+use crewcraft_proto::receipts::Receipts;
 use crewcraft_proto::request::{
     FEATURE_ACTIVITY, FEATURE_ARCHIVE, FEATURE_CALLS, FEATURE_CONTINUE, FEATURE_FILE_LIST, FEATURE_FILES, FEATURE_GAP_REPLAY, FEATURE_LIST_ROOMS,
     FEATURE_PINS_SAVED, FEATURE_REACTIONS, FEATURE_READ_STATE, FEATURE_SEARCH, FEATURE_THREADS, MAX_CHUNK, Request, SavedMessage, SearchHit,
@@ -475,6 +476,17 @@ impl SignedInSession {
     /// Choose what others see of the person, for `minutes` or, with 0, until they change it (task T481).
     pub fn set_status(&mut self, choice: Choice, text: &str, minutes: u32) -> Result<(), LabError> {
         self.chat.set_status(choice, text, minutes, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server says who has read how far (task T485).
+    pub fn receipts_offered(&self) -> bool {
+        self.chat.receipts_offered()
+    }
+
+    /// How far the others in `room` have read, or, with an empty one, only the person's own choice, which `set` changes first
+    /// (task T485).
+    pub fn receipts(&mut self, room: &str, set: Option<bool>) -> Result<Receipts, LabError> {
+        self.chat.receipts(room, set, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether the server lists the calls the person had or missed (task T480).

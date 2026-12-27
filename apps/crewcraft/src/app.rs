@@ -912,6 +912,8 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::Versions { room, target, answer } => vec![Update::Versions { room, target, answer }],
         Event::PresenceOffered(offered) => vec![Update::PresenceOffered(offered)],
         Event::Presence(presence) => vec![Update::Presence(presence)],
+        Event::ReceiptsOffered(offered) => vec![Update::ReceiptsOffered(offered)],
+        Event::Receipts { room, receipts } => vec![Update::Receipts { room, receipts }],
         Event::WritingOffered(offered) => vec![Update::WritingOffered(offered)],
         Event::Writing { room, people } => vec![Update::Writing { room, people }],
         Event::StatusSet(answer) => vec![Update::StatusSet(answer)],

@@ -39,6 +39,7 @@ pub mod pasted;
 mod phone_files;
 pub mod quiet;
 mod quote;
+mod receipts;
 mod rich_text;
 mod ring;
 mod room_details;
@@ -327,6 +328,13 @@ pub enum Update {
     Presence(Option<crewcraft_client_core::presence::Presence>),
     /// Whether the server says who writes a message (T483).
     WritingOffered(bool),
+    /// Whether the server says who has read how far (T485).
+    ReceiptsOffered(bool),
+    /// How far the others in `room` have read, and whether the person shows and sees that.
+    Receipts {
+        room: String,
+        receipts: crewcraft_client_core::receipts::Receipts,
+    },
     /// Who else writes a message in the room now.
     Writing {
         room: String,
@@ -669,6 +677,8 @@ impl fmt::Debug for Update {
             Self::Versions { room, target, .. } => f.debug_struct("Versions").field("room", room).field("target", target).finish_non_exhaustive(),
             Self::PresenceOffered(offered) => f.debug_tuple("PresenceOffered").field(offered).finish(),
             Self::Presence(presence) => f.debug_tuple("Presence").field(&presence.as_ref().map(|presence| presence.people.len())).finish(),
+            Self::ReceiptsOffered(offered) => f.debug_tuple("ReceiptsOffered").field(offered).finish(),
+            Self::Receipts { receipts, .. } => f.debug_tuple("Receipts").field(&receipts.people.len()).finish(),
             Self::WritingOffered(offered) => f.debug_tuple("WritingOffered").field(offered).finish(),
             Self::Writing { people, .. } => f.debug_tuple("Writing").field(&people.len()).finish(),
             Self::StatusSet(answer) => f.debug_tuple("StatusSet").field(answer).finish(),
@@ -888,6 +898,7 @@ pub struct Window {
     own_devices: own_devices::OwnDevices,
     status: status::Status,
     writing: writing::Writing,
+    receipts: receipts::Receipts,
     /// What a message said before it was edited (T479).
     versions: versions::Versions,
     /// The Calls page (T480).
@@ -1204,6 +1215,8 @@ struct Bubbles<'a> {
     clock: Option<Clock>,
     /// When each message was sent, by cursor (T439); an imported one, first sent (T350d2).
     times: &'a std::collections::BTreeMap<u64, u64>,
+    /// Who has read the person's own messages, in words by cursor (T485).
+    seen: &'a std::collections::BTreeMap<u64, String>,
     /// The message to highlight (a search result), and whether to scroll to it (T321).
     focus: Option<u64>,
     scroll: bool,
@@ -1509,6 +1522,8 @@ impl Window {
             Update::Versions { room, target, answer } => self.versions.told(room, target, answer),
             Update::PresenceOffered(offered) => self.status.offered = offered,
             Update::Presence(presence) => self.status.told(presence),
+            Update::ReceiptsOffered(offered) => self.receipts.offered = offered,
+            Update::Receipts { room, receipts } => (self.receipts.room, self.receipts.read) = (room, Some(receipts)),
             Update::WritingOffered(offered) => self.writing.offered = offered,
             Update::Writing { room, people } => self.writing.told(room, people),
             Update::StatusSet(answer) => self.status_set(answer),
@@ -1722,6 +1737,7 @@ impl Window {
                 self.own_devices = own_devices::OwnDevices::default();
                 self.status = self.status.signed_out();
                 self.writing = writing::Writing::default();
+                self.receipts = receipts::Receipts::default();
                 self.looking = None;
                 self.versions = versions::Versions::default();
                 self.calls_page = calls_page::CallsPage::default();
@@ -2255,6 +2271,7 @@ impl Window {
         let reactions = self.reactions.get(&room).cloned().unwrap_or_default();
         let saved = self.saved_in(&room);
         let times = self.sent_times.get(&room).cloned().unwrap_or_default();
+        let seen = self.seen_words(&room);
         let focus = self.focus.as_ref().filter(|(r, _)| *r == room).map(|(_, cursor)| *cursor);
         let mut focus_found = false;
         let read_only = self.archived.contains(&room);
@@ -2282,6 +2299,7 @@ impl Window {
             read_only,
             clock: self.clock,
             times: &times,
+            seen: &seen,
             actions: true,
             focus,
             scroll: !self.focus_scrolled,
@@ -2506,6 +2524,7 @@ impl Window {
                 let reactions = self.reactions.get(&room).cloned().unwrap_or_default();
                 let saved = self.saved_in(&room);
                 let times = self.sent_times.get(&room).cloned().unwrap_or_default();
+                let seen = self.seen_words(&room);
                 let focus = self.focus.as_ref().filter(|(r, _)| *r == room).map(|(_, cursor)| *cursor);
                 let mut focus_found = false;
                 let read_only = self.archived.contains(&room);
@@ -2533,6 +2552,7 @@ impl Window {
                     read_only,
                     clock: self.clock,
                     times: &times,
+                    seen: &seen,
                     actions: true,
                     focus,
                     scroll: !self.focus_scrolled,
@@ -3550,6 +3570,7 @@ impl Window {
         let reactions = self.reactions.get(room).cloned().unwrap_or_default();
         let saved = self.saved_in(room);
         let times = self.sent_times.get(room).cloned().unwrap_or_default();
+        let seen = Default::default();
         let read_only = self.archived.contains(room);
         let look = Bubbles {
             me: &me,
@@ -3572,6 +3593,7 @@ impl Window {
             read_only,
             clock: self.clock,
             times: &times,
+            seen: &seen,
             actions: false,
             focus: None,
             scroll: false,
@@ -4256,10 +4278,14 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
     // What stands under the bubble is on its side too. Buttons that do not fit go on in the next line: a row wider than
     // the pane would push all that follows out of view.
     // When the message was sent (T439); an imported one, first sent (T350d2).
-    if let FeedRow::Message { cursor, .. } = row
-        && let Some(&sent_ms) = look.times.get(cursor)
-    {
-        ui.with_layout(layout, |ui| ui.weak(shown_time(look.clock, sent_ms)));
+    // Beside it, who has read up to there (T485).
+    if let FeedRow::Message { cursor, .. } = row {
+        let sent = look.times.get(cursor).map(|&sent_ms| shown_time(look.clock, sent_ms));
+        let below: Vec<String> = sent.into_iter().chain(look.seen.get(cursor).cloned()).collect();
+        if !below.is_empty() {
+            let lines = Layout::top_down(if mine { Align::Max } else { Align::Min });
+            ui.with_layout(lines, |ui| ui.weak(below.join("  ")));
+        }
     }
     // The message's files, each with Save (T330e); an image above its chip (T333), named by its file name so a screen
     // reader meets "photo.png, image" rather than an unnamed image.

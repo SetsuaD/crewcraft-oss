@@ -28,6 +28,7 @@ pub mod new_room;
 pub mod presence;
 pub mod push;
 pub mod quote;
+pub mod receipts;
 pub mod renewal;
 pub mod request;
 pub mod room_details;

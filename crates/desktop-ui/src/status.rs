@@ -115,6 +115,8 @@ pub(crate) struct Status {
     choice: Choice,
     text: String,
     ends: Ends,
+    /// Whether the person shows and sees read receipts, where the server has them (T485).
+    receipts: Option<bool>,
     /// It was sent, and is not answered yet.
     sent: bool,
     says: String,
@@ -253,6 +255,7 @@ impl Window {
         let form = &mut self.status;
         (form.open, form.opener, form.focus, form.sent) = (true, opener, true, false);
         (form.choice, form.text, form.ends) = (choice, text, ends);
+        form.receipts = self.receipts.read.as_ref().filter(|_| self.receipts.offered).map(|read| read.on);
         form.says.clear();
     }
 
@@ -340,6 +343,14 @@ impl Window {
                         }
                     }
                 });
+                if let Some(on) = &mut form.receipts {
+                    ui.add_space(8.0);
+                    let text = "Read receipts: others see which messages I have read, and I see which of mine they have";
+                    let choice = ui.checkbox(on, text);
+                    if choice.gained_focus() {
+                        choice.scroll_to_me(None);
+                    }
+                }
             });
             live_label(ui, "crewcraft-status-says", RichText::new(&form.says).color(ui.visuals().warn_fg_color));
             ui.horizontal(|ui| {
@@ -354,6 +365,10 @@ impl Window {
             form.sent = true;
             form.says.clear();
             let minutes = form.ends.minutes(clock);
+            let had = self.receipts.read.as_ref().map(|read| read.on);
+            if let Some(on) = form.receipts.filter(|on| Some(*on) != had) {
+                self.actions.push(Action::Room(Command::SetReceipts { on }));
+            }
             self.actions.push(Action::Room(Command::SetStatus { choice: form.choice, text: cleaned(&form.text), minutes }));
         }
     }
