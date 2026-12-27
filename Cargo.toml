@@ -80,8 +80,23 @@ unreachable = "warn"
 [profile.dev]
 debug = "line-tables-only"
 
+# Every test is a program of its own, some 500 of them. Without their line tables they take a third of the space; a
+# panic still says its file and line, and a backtrace the names of the functions.
+[profile.test]
+strip = "debuginfo"
+
+# Optimised a little: every test is a program with all of these in it, and unoptimised the 500 of them take 26 GB.
 [profile.dev.package."*"]
+opt-level = 1
 debug = false
+
+# Not these two: many tests enroll three people in a row, and the server takes five enrollment steps at once from one
+# address and then one a second. The time the password hash takes unoptimised is what keeps those tests within that.
+[profile.dev.package.argon2]
+opt-level = 0
+
+[profile.dev.package.blake2]
+opt-level = 0
 
 # A call's sound has 20 ms for every 20 ms. Unoptimised, the codec and the echo canceller take 16 of them on a fast
 # computer, and a call in a test or a development build drops out.
