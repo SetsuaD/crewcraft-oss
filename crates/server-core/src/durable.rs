@@ -64,7 +64,7 @@ pub struct DurableServer {
     /// Personal bookmarks hold references only; every list resolves current state and current membership.
     saved: HashMap<String, BTreeSet<(String, u64)>>,
     /// Every finished upload's record, by file id (docs/FILES.md, task T330a).
-    files: HashMap<[u8; 16], StoredFile>,
+    pub(crate) files: HashMap<[u8; 16], StoredFile>,
     /// Where uploaded bytes are kept; `None` until `with_files` (task T330b).
     store: Option<FileStore>,
     /// Uploads in progress, by upload id (task T330b).
@@ -72,7 +72,7 @@ pub struct DurableServer {
     /// The storage each person's files may take (task T332a).
     quota: u64,
     /// The files each message carries, by room and message cursor (task T330c).
-    attachments: HashMap<(String, u64), Vec<[u8; 16]>>,
+    pub(crate) attachments: HashMap<(String, u64), Vec<[u8; 16]>>,
     /// Which message each attached file is on.
     attached: HashMap<[u8; 16], (String, u64)>,
     /// Files whose message was deleted: they are not found (task T330c).
@@ -106,7 +106,7 @@ pub struct DurableServer {
     pub(crate) moderated: Vec<Moderated>,
 }
 
-/// An admin or an owner did something to a message someone else wrote: what the audit log says of it. What the message
+/// An admin, an owner or a moderator did something to a message someone else wrote: what the audit log says of it. What the message
 /// said is not here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Moderated {
@@ -122,6 +122,8 @@ pub enum Moderation {
     Deleted,
     /// Read what it said before it was edited (task T479).
     ReadVersions,
+    /// Closed the reports of it, and left it (task T486).
+    ClosedReport,
 }
 
 #[derive(Debug, Clone)]
@@ -458,7 +460,7 @@ impl DurableServer {
                 parents.insert((slug, cursor), parent);
                 continue;
             }
-            if let Op::Delete { slug, target, .. } = &op
+            if let Op::Delete { slug, target, .. } | Op::DeleteReported { slug, target, .. } = &op
                 && let Some(files) = attachments.remove(&(slug.clone(), *target))
             {
                 for file in files {
@@ -471,7 +473,11 @@ impl DurableServer {
                 continue;
             }
             let indexed = searchable(&op);
+            let reported = if let Op::DeleteReported { slug, target, .. } = &op { Some((slug.clone(), *target)) } else { None };
             let cursor = replay(&mut server, op, &previews).map_err(|_| DurableError::Corrupt { index })?;
+            if let Some((slug, target)) = reported {
+                crate::reports::forget(&server, &mut search, &mut previews, &slug, target, cursor);
+            }
             if let Some(keyed) = service_key {
                 service_posts.keep(keyed, cursor);
             }
@@ -820,7 +826,7 @@ impl DurableServer {
         self.files.get(file).and_then(|record| record.image)
     }
 
-    fn detach(&mut self, slug: &str, target: u64) {
+    pub(crate) fn detach(&mut self, slug: &str, target: u64) {
         if let Some(files) = self.attachments.remove(&(slug.to_owned(), target)) {
             for file in files {
                 self.attached.remove(&file);
@@ -1216,6 +1222,18 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         Op::Receipts { user, on } => {
             server.set_receipts(&user, on);
             Ok(0)
+        }
+        Op::Report(report) => {
+            server.reports.add(report);
+            Ok(0)
+        }
+        Op::CloseReports { slug, target, .. } => {
+            server.reports.close(&slug, target);
+            Ok(0)
+        }
+        Op::DeleteReported { slug, actor, target } => {
+            server.reports.close(&slug, target);
+            server.delete_reported(&slug, &actor, target)
         }
         Op::MarkUnread { slug, user, target } => {
             if target == 0 {

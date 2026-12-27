@@ -310,6 +310,7 @@ impl Connection {
                 .or_else(|| presence(s, user, request, now))
                 .or_else(|| writing(s, user, request, now))
                 .or_else(|| receipts(s, user, request, now))
+                .or_else(|| reports(s, people, user, request, now))
                 .or_else(|| meetings(s, user, request, now, media_device, guests_on))
                 .or_else(|| guest_meetings(s, user, request, now))
             {
@@ -363,6 +364,7 @@ impl Connection {
             let presence_on = self.more & crewcraft_proto::more::PRESENCE != 0;
             let writing_on = self.more & crewcraft_proto::more::WRITING != 0;
             let receipts_on = self.more & crewcraft_proto::more::RECEIPTS != 0;
+            let reports_on = self.more & crewcraft_proto::more::REPORTS != 0;
             let call_history_on = self.more & crewcraft_proto::more::CALL_HISTORY != 0;
             let room_stamps = self.features & crewcraft_proto::request::FEATURE_ROOM_STAMPS != 0;
             let meetings_on = self.features & crewcraft_proto::request::FEATURE_MEETINGS != 0;
@@ -412,6 +414,7 @@ impl Connection {
                 || (matches!(request, Request::Here { .. } | Request::SetStatus { .. }) && !presence_on)
                 || (matches!(request, Request::Writing { .. }) && !writing_on)
                 || (matches!(request, Request::Receipts { .. }) && !receipts_on)
+                || (matches!(request, Request::Report { .. } | Request::Reports { .. }) && !reports_on)
                 || (matches!(post, Request::Quote { .. }) && !quotes_on)
                 || (matches!(request, Request::Marked { .. }) && !marks_on)
                 || (matches!(request, Request::Forward { .. }) && !forwards_on)
@@ -500,6 +503,10 @@ impl Connection {
                 }
                 Some(Follow::Presence(presence)) => {
                     let frame = crewcraft_proto::presence::encode_presence(id, &presence).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::Reports(reports)) => {
+                    let frame = crewcraft_proto::reports::encode_reports(id, &reports).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Receipts(receipts)) => {
@@ -1111,6 +1118,23 @@ fn writing(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) ->
     }))
 }
 
+/// Answer `Report` and `Reports` (task T486): `None` for any other request. Nobody reports to a server without moderators,
+/// where nobody would read it, and only a moderator reads what was. A storage failure is fatal.
+fn reports(s: &mut DurableServer, people: &dyn People, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+    let done = match request {
+        Request::Report { .. } if !people.anyone_moderates() => return Some(Ok((refusal_of(crate::dispatch::E_NO_SUCH_PERSON), None))),
+        Request::Report { room, target, reason } => s.report(room, user, *target, reason, now_ms).map(|()| None),
+        Request::Reports { .. } if !people.moderates(user) => return Some(Ok((refusal_of(crate::dispatch::E_NOT_ALLOWED), None))),
+        Request::Reports { handle } => s.handle_reports(user, *handle).map(|reports| Some(Follow::Reports(reports))),
+        _ => return None,
+    };
+    Some(match done {
+        Ok(follow) => Ok((Response::Ok { cursor: 0 }, follow)),
+        Err(DurableError::Server(error)) => Ok((refusal_of(crate::dispatch::error_code(error)), None)),
+        Err(error) => Err(DurableConnError::Storage(error)),
+    })
+}
+
 /// Answer `Receipts` (task T485): `None` for any other request. A storage failure is fatal.
 fn receipts(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
     let Request::Receipts { room, set } = request else { return None };
@@ -1459,6 +1483,8 @@ enum Follow {
     Versions(crate::versions::VersionsPage),
     /// The presence frame answering `Here` (task T481).
     Presence(crewcraft_proto::presence::Presence),
+    /// The frame answering `Reports` (task T486).
+    Reports(crewcraft_proto::reports::Reports),
     /// The frame answering `Receipts` (task T485).
     Receipts(crewcraft_proto::receipts::Receipts),
     /// The frame answering `Writing` (task T483).

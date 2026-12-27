@@ -347,6 +347,20 @@ impl RoomService {
         Ok(self.redact(actor, target))
     }
 
+    /// The server decided that `moderator`, who may not be in the room, deletes the message at `target` (task T486).
+    pub(crate) fn delete_reported(&mut self, moderator: &str, target: u64) -> Result<u64, ServiceError> {
+        if self.read_only {
+            return Err(ServiceError::NotAllowed);
+        }
+        Ok(self.redact(moderator, target))
+    }
+
+    /// What happened at `cursor`, if the room still holds it.
+    pub(crate) fn event_at(&self, cursor: u64) -> Option<Event> {
+        let Since::Events(events) = self.log.since(cursor.saturating_sub(1)) else { return None };
+        events.into_iter().next().filter(|(at, _)| *at == cursor).map(|(_, event)| event)
+    }
+
     /// Clear the target and every held revision in place, forget its reactions, and append `Deleted { target }`.
     fn redact(&mut self, actor: &str, target: u64) -> u64 {
         for (cursor, event) in self.log.events_mut() {

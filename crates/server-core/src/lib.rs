@@ -45,6 +45,7 @@ pub mod quote;
 pub mod rate_limit;
 pub mod receipts;
 pub mod render;
+pub mod reports;
 pub mod retention;
 pub mod room;
 pub mod room_details;

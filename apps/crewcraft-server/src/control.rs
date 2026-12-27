@@ -42,7 +42,8 @@
 //!
 //! - `[VERSION, "person-devices", email]` is answered as `service-devices` is, and `[VERSION, "person-revoke", email,
 //!   number]` as `service-revoke`; `[VERSION, "person-reset", email]` is answered `["ok", devices]`, the number of
-//!   devices that stopped working (task T468).
+//!   devices that stopped working (task T468). `[VERSION, "person-moderator", email, "on" or "off"]` is answered
+//!   `["ok", "changed"]` or `["ok", "already so"]` (task T486).
 //!
 //! Any request the server cannot carry out is answered `["error", text]`, with the text the offline command prints.
 //!
@@ -230,6 +231,10 @@ fn answer(
                 .map(|revoked| vec!["ok".to_owned(), if revoked { "revoked" } else { "already revoked" }.to_owned()]),
             Err(_) => Err("a device number is a whole number".to_owned()),
         },
+        [VERSION, "person-moderator", email, on @ ("on" | "off")] => {
+            accounts_change(accounts, |accounts| person_admin::moderator(accounts, record, &canonical(email)?, *on == "on"))
+                .map(|changed| vec!["ok".to_owned(), if changed { "changed" } else { "already so" }.to_owned()])
+        }
         [VERSION, "person-reset", email] => accounts_change(accounts, |accounts| person_admin::reset(accounts, record, &canonical(email)?))
             .map(|devices| vec!["ok".to_owned(), devices.to_string()]),
         [VERSION, "room", owner, name] => {
@@ -437,6 +442,16 @@ impl ControlClient {
     /// Revoke device `device` of the person `email`; `false` when it was revoked already (task T468).
     pub fn person_revoke(self, email: &str, device: u64) -> io::Result<bool> {
         self.revoke_of("person-revoke", email, device)
+    }
+
+    /// Make the person `email` a moderator, or no longer (task T486); `false` when they were that already.
+    pub fn person_moderator(mut self, email: &str, on: bool) -> io::Result<bool> {
+        write_message(&mut self.0, &[VERSION, "person-moderator", email, if on { "on" } else { "off" }])?;
+        let reply = read_message(&mut self.0)?;
+        match reply.as_slice() {
+            [ok, changed] if ok == "ok" => Ok(changed == "changed"),
+            other => Err(refused(other)),
+        }
     }
 
     /// Let the person `email` start over (task T468). Returns how many of their devices stopped working.

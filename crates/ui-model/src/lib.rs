@@ -125,6 +125,10 @@ pub enum Command {
     Looking { at: Option<(String, u64)> },
     /// The person writes a message in the room, sent every few seconds while they do, so that others see it (task T483).
     Writing { room: String },
+    /// Report the message at `target` to the moderators, with what the person writes about it (task T486).
+    Report { room: String, target: u64, reason: String },
+    /// Close the report of this number, or delete the message it is of (task T486). For a moderator.
+    HandleReport { handle: crewcraft_client_core::reports::Handle, number: u64 },
     /// Show others what the person reads, and them what others did, or neither (task T485).
     SetReceipts { on: bool },
     /// Show others this from now on, for `minutes` or, with 0, until it is changed (task T481).

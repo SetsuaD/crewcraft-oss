@@ -30,6 +30,7 @@ pub mod push;
 pub mod quote;
 pub mod receipts;
 pub mod renewal;
+pub mod reports;
 pub mod request;
 pub mod room_details;
 pub mod room_settings;

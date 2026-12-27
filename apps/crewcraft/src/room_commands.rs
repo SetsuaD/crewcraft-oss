@@ -6,14 +6,16 @@
 
 use crewcraft_client_core::sections::Edit;
 use crewcraft_proto::presence::{Choice, MAX_STATUS_CHARS, MAX_STATUS_MINUTES, NOT_HERE, Shown, valid_text};
+use crewcraft_proto::reports::{Handle, Report};
 use crewcraft_proto::room_settings::RoomSetting;
 
 use crate::lab_client::LabError;
 use crate::signed_in::SignedInSession;
 
 /// The commands, for the chat's help.
-pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], writing, seen, receipts [on|off]";
+pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], writing, seen, receipts [on|off], report <cursor> [<why>], reports [close|delete <number>]";
 
+const NO_REPORTS: &str = "This server does not take reports.";
 const NO_RECEIPTS: &str = "This server does not say who has read a message.";
 
 const NO_SETTINGS: &str = "This server keeps no personal room settings.";
@@ -34,6 +36,8 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
         "writing" if rest.is_empty() => writing(session, room),
         "seen" if rest.is_empty() => seen(session, room),
         "receipts" => receipts(session, rest),
+        "report" => report(session, room, rest),
+        "reports" => reports(session, rest),
         "calls" if matches!(rest, "" | "missed") => calls(session, rest == "missed"),
         _ => return None,
     })
@@ -90,6 +94,45 @@ fn versions(session: &mut SignedInSession, room: &str, cursor: &str) -> Result<S
         })
         .collect();
     lines.extend(older.then(|| "There are older ones.".to_owned()));
+    Ok(lines.join("\n"))
+}
+
+/// `report <cursor> [<why>]`: tell the moderators about the message there.
+fn report(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String, String> {
+    let (cursor, reason) = rest.split_once(' ').unwrap_or((rest, ""));
+    let target = cursor.parse::<u64>().ok().filter(|cursor| *cursor != 0).ok_or("Use report <cursor>, and why.")?;
+    if !session.reports_offered() {
+        return Err(NO_REPORTS.into());
+    }
+    session.report(room, target, reason.trim()).map_err(failed("Reporting it"))?;
+    Ok("It is reported to the moderators.".into())
+}
+
+/// `reports [close|delete <number>]`: what people reported, for a moderator, who can close a report or delete the message.
+fn reports(session: &mut SignedInSession, rest: &str) -> Result<String, String> {
+    let handle = match rest.split_once(' ') {
+        None if rest.is_empty() => None,
+        Some((what @ ("close" | "delete"), number)) => {
+            let number = number.trim().parse::<u64>().map_err(|_| "The number of a report is a whole number.")?;
+            Some((if what == "close" { Handle::Close } else { Handle::Delete }, number))
+        }
+        _ => return Err("reports, reports close <number> or reports delete <number>".into()),
+    };
+    if !session.reports_offered() {
+        return Err(NO_REPORTS.into());
+    }
+    let reports = session.reports(handle).map_err(failed("The reports"))?;
+    let clock = Some(crate::local_clock::clock());
+    let line = |report: &Report| {
+        let place = if report.room.is_empty() { "a direct message".to_owned() } else { printable(&report.room) };
+        let text = [&report.author, &report.reporter, &report.reason, &report.text].map(|text| printable(&text.replace('\n', " ")));
+        let [author, reporter, reason, said] = text;
+        let gone = if report.deletable { "" } else { " (deleted, or in an archive)" };
+        let at = crewcraft_desktop_ui::shown_time(clock, report.reported_ms);
+        format!("{} {author} in {place}{gone}: {said}\n  {at} {reporter}: {reason}", report.number)
+    };
+    let mut lines: Vec<String> = reports.listed.iter().map(line).collect();
+    lines.push(format!("Open reports: {}", reports.open));
     Ok(lines.join("\n"))
 }
 

@@ -53,6 +53,7 @@ use crewcraft_proto::activity::{ActivityFilter, ActivitySnapshot};
 use crewcraft_proto::members::{Changes, MemberChange, MemberRole, Members};
 use crewcraft_proto::new_room::FoundPeople;
 use crewcraft_proto::receipts::Receipts;
+use crewcraft_proto::reports::{Handle, Reports};
 use crewcraft_proto::room_details::Detail;
 use crewcraft_ui_model::guest::{GuestCommand, GuestMeetingChange, GuestUpdate};
 use crewcraft_ui_model::{CallPicturesState, CallSoundState, Command, DeviceTrouble, ScreensOffered, SoundLink};
@@ -278,6 +279,14 @@ pub enum Event {
     Presence(Option<Presence>),
     /// Whether the server says who writes a message, before every `SignedIn` (task T483).
     WritingOffered(bool),
+    /// Whether messages can be reported to the server's moderators, before every `SignedIn` (task T486).
+    ReportsOffered(bool),
+    /// The message is reported, or why not. After `Report`.
+    Reported(Result<(), String>),
+    /// The open reports, whenever they changed and after `HandleReport`; `None` when the person is no moderator any more.
+    Reports(Option<Reports>),
+    /// Why `HandleReport` did nothing.
+    ReportsFailed(String),
     /// Whether the server says who has read how far, before every `SignedIn` (task T485).
     ReceiptsOffered(bool),
     /// How far the others in `room`, the open one, have read, and whether the person shows and sees that, whenever it changed.
@@ -1169,6 +1178,7 @@ impl Worker {
             presence_known: 0,
             writing_sent: Default::default(),
             receipts_sent: None,
+            reports_sent: None,
             looking: None,
             waited: false,
             caught_up: BTreeMap::new(),
@@ -1403,6 +1413,8 @@ struct Run {
     last_used: Instant,
     next_here: Instant,
     presence_known: u64,
+    /// The last `Event::Reports` (T486).
+    reports_sent: Option<Reports>,
     /// The last `Event::Receipts` (T485).
     receipts_sent: Option<(String, Receipts)>,
     /// The last `Event::Writing` (T483).
@@ -1529,6 +1541,8 @@ impl Run {
                         self.ask_writing(true);
                     }
                 }
+                Some(Input::Command(Command::Report { room, target, reason })) => self.report(&room, target, &reason),
+                Some(Input::Command(Command::HandleReport { handle, number })) => self.handle_report(handle, number),
                 Some(Input::Command(Command::SetReceipts { on })) => self.ask_receipts(Some(on)),
                 Some(Input::Command(Command::SetStatus { choice, text, minutes })) => self.set_status(choice, &text, minutes),
                 Some(Input::Command(Command::Post { room, text })) => self.post(room, text),
@@ -1827,6 +1841,8 @@ impl Run {
         let writing_offered = session.writing_offered();
         let receipts_offered = session.receipts_offered();
         self.receipts_sent = None;
+        let reports_offered = session.reports_offered();
+        self.reports_sent = None;
         self.polls = 0;
         self.session = Some(session);
         // Whether this version may still be used comes before SignedIn, so the chat never shows first (task T413b).
@@ -1872,6 +1888,7 @@ impl Run {
         self.emit(Event::PresenceOffered(presence_offered));
         self.emit(Event::WritingOffered(writing_offered));
         self.emit(Event::ReceiptsOffered(receipts_offered));
+        self.emit(Event::ReportsOffered(reports_offered));
         self.presence_known = 0;
         self.next_here = Instant::now();
         self.emit(Event::Sections { offered: sections_offered, sections: self.sections.1.clone() });
@@ -2876,6 +2893,50 @@ impl Run {
         }
     }
 
+    /// Report a message to the moderators (T486).
+    fn report(&mut self, room: &str, target: u64, reason: &str) {
+        let answer = match self.session.as_mut().map(|session| session.report(room, target, reason)) {
+            None => Err(NOT_CONNECTED.to_owned()),
+            Some(Ok(())) => Ok(()),
+            Some(Err(LabError::Chat(ChatError::Rejected(E_NO_SUCH_PERSON)))) => {
+                Err("This server has no moderators yet, so nobody would read it. Tell whoever runs the server.".to_owned())
+            }
+            Some(Err(error)) => Err(self.request_failed(error).to_string()),
+        };
+        self.emit(Event::Reported(answer));
+    }
+
+    /// Look what people reported (T486). The server refuses that to whoever is no moderator, now or since the last time.
+    fn refresh_reports(&mut self) {
+        let Some(session) = self.session.as_mut().filter(|session| session.reports_offered()) else { return };
+        let reports = match session.reports(None) {
+            Ok(reports) => Some(reports),
+            Err(LabError::Chat(ChatError::Rejected(E_NOT_ALLOWED))) => None,
+            Err(error) => {
+                self.request_failed(error);
+                return;
+            }
+        };
+        if self.reports_sent != reports {
+            self.reports_sent.clone_from(&reports);
+            self.emit(Event::Reports(reports));
+        }
+    }
+
+    /// Close a report, or delete the message it is of (T486).
+    fn handle_report(&mut self, handle: Handle, number: u64) {
+        let why = match self.session.as_mut().map(|session| session.reports(Some((handle, number)))) {
+            None => NOT_CONNECTED.to_owned(),
+            Some(Ok(reports)) => {
+                self.reports_sent = Some(reports.clone());
+                return self.emit(Event::Reports(Some(reports)));
+            }
+            Some(Err(LabError::Chat(ChatError::Rejected(E_NOT_ALLOWED)))) => "The server did not allow that.".to_owned(),
+            Some(Err(error)) => self.request_failed(error).to_string(),
+        };
+        self.emit(Event::ReportsFailed(why));
+    }
+
     /// Ask how far the others in the open room have read, and with `set` change whether the person shows and sees that (T485).
     fn ask_receipts(&mut self, set: Option<bool>) {
         if set.is_none() && self.last_used.elapsed() >= WATCHED_FOR {
@@ -3763,6 +3824,7 @@ impl Run {
             // Not every change to who is in a room writes a line there (the operator's tool, a continued archive).
             self.list_members(false);
             self.refresh_sections();
+            self.refresh_reports();
         }
         if self.followed.is_empty() && self.open_guest_lobby.is_none() {
             if let Some(session) = self.session.as_mut()

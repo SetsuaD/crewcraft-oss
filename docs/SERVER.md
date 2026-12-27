@@ -134,6 +134,21 @@ direct messages. Check that the request really comes from the person before you 
 invitation is that person from then on. Both changes are in the audit log (`crewcraft-server audit`). A server from before
 these commands cannot open data in which someone was reset.
 
+### Moderators
+
+Anybody in a room can report a message to the moderators of the server, once there is one:
+
+```sh
+sudo -u crewcraft crewcraft-server person-moderator /var/lib/crewcraft person@example.org on       # or off
+```
+
+A moderator reads what the reported message said, who wrote it, where, who reported it and why, and closes the report or
+deletes the message for everyone. They do that also for rooms and direct messages they are not in, but read nothing there
+that nobody reported. Making a moderator, deleting and closing are in the audit log. Someone who starts over
+(`person-reset`) is no moderator afterwards. For people whose access an external authorizer decides, its capability
+`moderate` decides this too, and this command does not ([AUTHORIZER.md](AUTHORIZER.md)). A server from before this command
+cannot open data in which someone was made a moderator or a message was reported.
+
 ### Service accounts
 
 A service account is the identity of another program, such as a billing system, that will post into chat under its own

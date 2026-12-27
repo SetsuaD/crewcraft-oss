@@ -226,6 +226,8 @@ pub struct AccountStore<L: AppendLog = AccountJournal> {
     previous: BTreeMap<u64, Vec<u8>>,
     /// Every service account ever made, by name; a removed one stays, so its name is never used again (task T620a).
     services: BTreeMap<String, ServiceAccount>,
+    /// The people `set_moderator` made moderators.
+    moderators: std::collections::BTreeSet<String>,
     sessions: Sessions,
     /// The person each external `(issuer, subject)` signs in as, and the reverse (T611b).
     external: BTreeMap<(String, String), String>,
@@ -294,6 +296,7 @@ impl<L: AppendLog> AccountStore<L> {
             certificates: BTreeMap::new(),
             previous: BTreeMap::new(),
             services: BTreeMap::new(),
+            moderators: std::collections::BTreeSet::new(),
             sessions: Sessions::new(),
             external: BTreeMap::new(),
             bound: BTreeMap::new(),
@@ -449,6 +452,10 @@ impl<L: AppendLog> AccountStore<L> {
                 if self.services.contains_key(name) { Err(StoreError::ServiceExists) } else { Ok(()) }
             }
             AccountOp::ServiceRemoved { name } => self.live_service(name),
+            AccountOp::Moderator { email, .. } => {
+                canonical(email)?;
+                if self.people.contains_key(email) { Ok(()) } else { Err(StoreError::NoSuchPerson) }
+            }
             AccountOp::PersonReset { email } => {
                 canonical(email)?;
                 if self.people.contains_key(email) || self.invites.holds_for(email) { Ok(()) } else { Err(StoreError::NoSuchPerson) }
@@ -607,8 +614,17 @@ impl<L: AppendLog> AccountStore<L> {
                 self.invites.revoke_for(&address);
                 Ok(())
             }
+            AccountOp::Moderator { email, on } => {
+                if *on {
+                    self.moderators.insert(email.clone())
+                } else {
+                    self.moderators.remove(email)
+                };
+                Ok(())
+            }
             AccountOp::PersonReset { email } => {
                 self.people.remove(email);
+                self.moderators.remove(email);
                 if let Some(identity) = self.bound.remove(email) {
                     self.external.remove(&identity);
                 }
@@ -855,6 +871,28 @@ impl<L: AppendLog> AccountStore<L> {
             self.commit(AccountOp::SessionRevoked { token_sha256 })?;
         }
         Ok(signed_in)
+    }
+
+    /// Make a person a moderator of the server, or no longer (task T486). `Ok(false)` when they were that already.
+    pub fn set_moderator(&mut self, email: &str, on: bool) -> Result<bool, StoreError> {
+        let changes = on != self.moderators.contains(email);
+        if changes || !self.people.contains_key(email) {
+            self.commit(AccountOp::Moderator { email: email.to_string(), on })?;
+        }
+        Ok(changes)
+    }
+
+    /// Whether the person is a moderator (task T486). For somebody whose access an `authorizer` decides, it decides this too,
+    /// with the capability "moderate"; for everybody else `set_moderator` does.
+    pub fn moderates(&self, email: &str, authorizer: bool) -> bool {
+        if !self.can_take_part(email, authorizer) {
+            return false;
+        }
+        if authorizer && self.bound.contains_key(email) {
+            let grant = self.authorization.get(email).and_then(|record| record.grant.as_ref());
+            return grant.is_some_and(|grant| grant.capabilities.has(crewcraft_authz::Capability::Moderate));
+        }
+        self.moderators.contains(email)
     }
 
     /// Let a person start over (task T468), in one record: their password, authenticator and binding to an external

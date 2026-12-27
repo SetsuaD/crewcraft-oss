@@ -28,6 +28,14 @@ pub trait People {
     fn includes(&self, email: &str) -> bool;
     /// Those whose address contains `query`, ignoring case, in order: at most `MAX_PEOPLE`, without `asking`.
     fn find(&self, query: &str, asking: &str) -> FoundPeople;
+    /// Whether the person with exactly this address is a moderator of the server (task T486).
+    fn moderates(&self, _email: &str) -> bool {
+        false
+    }
+    /// Whether anybody is.
+    fn anyone_moderates(&self) -> bool {
+        false
+    }
 }
 
 /// Nobody, for a server run without accounts.
@@ -67,6 +75,14 @@ impl<L: AppendLog> People for Accounts<'_, L> {
             people.push(query);
         }
         FoundPeople { people, more }
+    }
+
+    fn moderates(&self, email: &str) -> bool {
+        self.store.moderates(email, self.authorizer)
+    }
+
+    fn anyone_moderates(&self) -> bool {
+        self.store.emails().any(|email| self.moderates(email))
     }
 }
 

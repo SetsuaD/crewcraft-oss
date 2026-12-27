@@ -70,6 +70,10 @@ crewcraft-server person-devices <data-directory> <email>
     List a person's devices: number, live or revoked, and name.
 crewcraft-server person-revoke <data-directory> <email> <device-number>
     Stop one device of a person, for example a lost phone. Their other devices go on working.
+crewcraft-server person-moderator <data-directory> <email> on|off
+    Make a person a moderator of this server, or no longer. Moderators read the messages that people report, and can
+    delete those, also in rooms they are not in; the audit log says what they did. For people whose access an external
+    authorizer decides, it decides this too (its capability moderate), not this command.
 crewcraft-server person-reset <data-directory> <email>
     Let a person start over, for example after they lost their authenticator, forgot their password or left: every
     device of theirs stops working, their sign-ins end, their unused invitation is withdrawn, and their password and
@@ -154,6 +158,9 @@ fn run(args: &[OsString]) -> io::Result<()> {
         }
         [command, data, email] if command == "person-devices" => person_devices(Path::new(data), &lab_email(email)?)?,
         [command, data, email, device] if command == "person-revoke" => person_revoke(Path::new(data), &lab_email(email)?, text_arg(device)?)?,
+        [command, data, email, on] if command == "person-moderator" && (on == "on" || on == "off") => {
+            person_moderator(Path::new(data), &lab_email(email)?, on == "on")?
+        }
         [command, data, email] if command == "person-reset" => person_reset(Path::new(data), &lab_email(email)?)?,
         [command, data, name] if command == "service" => make_service(Path::new(data), text_arg(name)?, None)?,
         [command, data, name, flag, path] if command == "service" && flag == "--invitation-file" => {
@@ -543,6 +550,17 @@ fn person_revoke(data: &Path, email: &str, device: &str) -> io::Result<()> {
         person_admin::revoke(&mut installation.accounts, now_in(&Audit::open(data)), email, device).map_err(io::Error::other)?
     });
     println!("Device {device} of {email} {} revoked.", if revoked { "is" } else { "was already" });
+    Ok(())
+}
+
+/// `person-moderator`: whether the person reads what people report (task T486).
+fn person_moderator(data: &Path, email: &str, on: bool) -> io::Result<()> {
+    let changed = ask_or_open!(data, running => running.person_moderator(email, on)?, {
+        let (mut installation, _) = open_offline(data)?;
+        person_admin::moderator(&mut installation.accounts, now_in(&Audit::open(data)), email, on).map_err(io::Error::other)?
+    });
+    let was = if changed { "is now" } else { "was already" };
+    println!("{email} {was} {}moderator.", if on { "a " } else { "not a " });
     Ok(())
 }
 

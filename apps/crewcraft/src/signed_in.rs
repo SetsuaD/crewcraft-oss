@@ -26,6 +26,7 @@ use crewcraft_proto::new_room::{FoundPeople, MAX_ROOM_NAME, MAX_ROOM_PEOPLE};
 use crewcraft_proto::presence::{Choice, Presence};
 use crewcraft_proto::push::AttachedFile;
 use crewcraft_proto::receipts::Receipts;
+use crewcraft_proto::reports::{Handle, MAX_REASON, Reports};
 use crewcraft_proto::request::{
     FEATURE_ACTIVITY, FEATURE_ARCHIVE, FEATURE_CALLS, FEATURE_CONTINUE, FEATURE_FILE_LIST, FEATURE_FILES, FEATURE_GAP_REPLAY, FEATURE_LIST_ROOMS,
     FEATURE_PINS_SAVED, FEATURE_REACTIONS, FEATURE_READ_STATE, FEATURE_SEARCH, FEATURE_THREADS, MAX_CHUNK, Request, SavedMessage, SearchHit,
@@ -476,6 +477,24 @@ impl SignedInSession {
     /// Choose what others see of the person, for `minutes` or, with 0, until they change it (task T481).
     pub fn set_status(&mut self, choice: Choice, text: &str, minutes: u32) -> Result<(), LabError> {
         self.chat.set_status(choice, text, minutes, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether messages can be reported to the server's moderators (task T486).
+    pub fn reports_offered(&self) -> bool {
+        self.chat.reports_offered()
+    }
+
+    /// Report the message at `target`, which somebody else wrote, to the moderators (task T486).
+    pub fn report(&mut self, room: &str, target: u64, reason: &str) -> Result<(), LabError> {
+        if !valid_room(room) || target == 0 || reason.len() > MAX_REASON {
+            return Err(LabError::Usage);
+        }
+        self.chat.report(room, target, reason, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// The open reports, for a moderator, after doing `handle` with the one of that number (task T486).
+    pub fn reports(&mut self, handle: Option<(Handle, u64)>) -> Result<Reports, LabError> {
+        self.chat.reports(handle, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether the server says who has read how far (task T485).

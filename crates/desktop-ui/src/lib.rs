@@ -40,6 +40,7 @@ mod phone_files;
 pub mod quiet;
 mod quote;
 mod receipts;
+mod reports;
 mod rich_text;
 mod ring;
 mod room_details;
@@ -328,6 +329,14 @@ pub enum Update {
     Presence(Option<crewcraft_client_core::presence::Presence>),
     /// Whether the server says who writes a message (T483).
     WritingOffered(bool),
+    /// Whether messages can be reported to the server's moderators (T486).
+    ReportsOffered(bool),
+    /// The message is reported, or why not.
+    Reported(Result<(), String>),
+    /// What people reported, whenever it changed; `None` when the person is no moderator.
+    Reports(Option<crewcraft_client_core::reports::Reports>),
+    /// Why a report could not be closed.
+    ReportsFailed(String),
     /// Whether the server says who has read how far (T485).
     ReceiptsOffered(bool),
     /// How far the others in `room` have read, and whether the person shows and sees that.
@@ -677,6 +686,10 @@ impl fmt::Debug for Update {
             Self::Versions { room, target, .. } => f.debug_struct("Versions").field("room", room).field("target", target).finish_non_exhaustive(),
             Self::PresenceOffered(offered) => f.debug_tuple("PresenceOffered").field(offered).finish(),
             Self::Presence(presence) => f.debug_tuple("Presence").field(&presence.as_ref().map(|presence| presence.people.len())).finish(),
+            Self::ReportsOffered(offered) => f.debug_tuple("ReportsOffered").field(offered).finish(),
+            Self::Reported(answer) => f.debug_tuple("Reported").field(answer).finish(),
+            Self::Reports(reports) => f.debug_tuple("Reports").field(reports).finish(),
+            Self::ReportsFailed(why) => f.debug_tuple("ReportsFailed").field(why).finish(),
             Self::ReceiptsOffered(offered) => f.debug_tuple("ReceiptsOffered").field(offered).finish(),
             Self::Receipts { receipts, .. } => f.debug_tuple("Receipts").field(&receipts.people.len()).finish(),
             Self::WritingOffered(offered) => f.debug_tuple("WritingOffered").field(offered).finish(),
@@ -899,6 +912,7 @@ pub struct Window {
     status: status::Status,
     writing: writing::Writing,
     receipts: receipts::Receipts,
+    reports: reports::Reports,
     /// What a message said before it was edited (T479).
     versions: versions::Versions,
     /// The Calls page (T480).
@@ -1195,6 +1209,8 @@ struct Bubbles<'a> {
     /// What the room's quote replies quote (T342b), and whether a message can be quoted.
     quotes: &'a std::collections::BTreeMap<u64, quote::Block>,
     can_quote: bool,
+    /// Whether messages can be reported to the moderators (T486).
+    can_report: bool,
     /// The room's important and urgent messages (T441).
     marks: &'a std::collections::BTreeMap<u64, crewcraft_client_core::room_view::Importance>,
     /// Where the room's forwarded messages come from (T440), and whether a message can be forwarded.
@@ -1237,6 +1253,8 @@ enum MessageAction {
     OpenThread(u64, Return),
     /// Show what the message at this cursor said before it was edited (T479); the button that was pressed.
     Versions(u64, egui::Id),
+    /// Report the message at this cursor to the moderators (T486); the button that was pressed.
+    Report(u64, egui::Id),
     /// Quote the message at this cursor in the next message (T342b).
     Quote(u64),
     /// Show the quoted message at this cursor (T342b).
@@ -1522,6 +1540,10 @@ impl Window {
             Update::Versions { room, target, answer } => self.versions.told(room, target, answer),
             Update::PresenceOffered(offered) => self.status.offered = offered,
             Update::Presence(presence) => self.status.told(presence),
+            Update::ReportsOffered(offered) => self.reports.offered = offered,
+            Update::Reported(answer) => self.reported(answer),
+            Update::Reports(reports) => self.reports_told(reports),
+            Update::ReportsFailed(why) => self.reports.failed(why),
             Update::ReceiptsOffered(offered) => self.receipts.offered = offered,
             Update::Receipts { room, receipts } => (self.receipts.room, self.receipts.read) = (room, Some(receipts)),
             Update::WritingOffered(offered) => self.writing.offered = offered,
@@ -1738,6 +1760,7 @@ impl Window {
                 self.status = self.status.signed_out();
                 self.writing = writing::Writing::default();
                 self.receipts = receipts::Receipts::default();
+                self.reports = reports::Reports::default();
                 self.looking = None;
                 self.versions = versions::Versions::default();
                 self.calls_page = calls_page::CallsPage::default();
@@ -1859,6 +1882,7 @@ impl Window {
             self.own_devices_ui(ui);
             self.status_ui(ui);
             self.versions_ui(ui);
+            self.reports_ui(ui);
             self.colors_ui(ui);
             self.about_ui(ui);
             self.sound_ui(ui);
@@ -2175,6 +2199,7 @@ impl Window {
                 if saved.clicked() && !self.saved_view {
                     self.open_saved();
                 }
+                self.reports_button(ui, false);
                 self.quiet_button(ui, false);
                 self.colors_button(ui, false);
                 self.go_to_button(ui);
@@ -2288,6 +2313,7 @@ impl Window {
             replies: &replies,
             quotes: &quotes,
             can_quote: self.quotes.offered,
+            can_report: self.reports.offered,
             marks: &marks,
             origins: &origins,
             can_forward: self.forward.offered,
@@ -2541,6 +2567,7 @@ impl Window {
                     replies: &replies,
                     quotes: &quotes,
                     can_quote: self.quotes.offered,
+                    can_report: self.reports.offered,
                     marks: &marks,
                     origins: &origins,
                     can_forward: self.forward.offered,
@@ -2622,6 +2649,7 @@ impl Window {
                     }
                     ui.add_space(12.0);
                     self.status_button(ui, true);
+                    self.reports_button(ui, true);
                     self.quiet_button(ui, true);
                     self.colors_button(ui, true);
                     self.own_devices_button(ui, true);
@@ -2755,6 +2783,7 @@ impl Window {
             || self.colors.open
             || self.about.open
             || self.versions.open
+            || self.reports.dialog_open()
     }
 
     /// Android's back button (T411): close the innermost thing open, as Esc does; else, in the phone layout, go back to
@@ -3582,6 +3611,7 @@ impl Window {
             replies: &replies,
             quotes: &quotes,
             can_quote: self.quotes.offered,
+            can_report: self.reports.offered,
             marks: &marks,
             origins: &origins,
             can_forward: self.forward.offered,
@@ -3666,6 +3696,7 @@ impl Window {
                 self.selected_message = (self.selected_message != Some(cursor)).then_some(cursor);
                 self.confirm_delete = false;
             }
+            Some(MessageAction::Report(cursor, button)) => self.open_report(room, cursor, button),
             Some(MessageAction::Versions(cursor, button)) => self.open_versions(room, cursor, button),
             Some(MessageAction::OpenLink(address)) => self.actions.push(Action::OpenLink { address }),
             Some(MessageAction::Edit(cursor, text)) => {
@@ -4407,6 +4438,12 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
             }
             if look.can_quote && ui.button("Quote").clicked() {
                 action = Some(MessageAction::Quote(cursor));
+            }
+            if look.can_report {
+                let report = ui.button("Report");
+                if report.clicked() {
+                    action = Some(MessageAction::Report(cursor, report.id));
+                }
             }
             // An admin or an owner may delete what others wrote (T477); only its author changes it.
             if look.moderates {

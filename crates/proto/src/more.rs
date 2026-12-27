@@ -32,5 +32,8 @@ pub const WRITING: u64 = 64;
 /// Who has read how far in a room: `receipts` (task T485).
 pub const RECEIPTS: u64 = 128;
 
+/// Messages reported to the moderators: `reports` (task T486).
+pub const REPORTS: u64 = 256;
+
 /// Every feature of the second set this build knows.
-pub const ALL: u64 = MENTIONS_ONLY | SECTIONS | DEVICES | VERSIONS | CALL_HISTORY | PRESENCE | WRITING | RECEIPTS;
+pub const ALL: u64 = MENTIONS_ONLY | SECTIONS | DEVICES | VERSIONS | CALL_HISTORY | PRESENCE | WRITING | RECEIPTS | REPORTS;

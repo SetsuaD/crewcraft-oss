@@ -47,6 +47,10 @@
 //! - tag 56 `Status` (T481): `str user | u8 choice | str text | u64 until_ms`, what a person chose to show (0: until they
 //!   change it)
 //! - tag 57 `Receipts` (T485): `str user | u8 on (0 or 1)`, whether a person shows others what they read
+//! - tag 58 `Report` (T486): `str slug | u64 target | str reporter | str author | str text | str reason | u64 at_ms`, a message
+//!   reported to the moderators, as it was then
+//! - tag 59 `CloseReports` and tag 60 `DeleteReported` (T486): `str slug | str actor | u64 target`: a moderator closes the
+//!   reports of a message, and deletes it or not
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -352,6 +356,20 @@ pub enum Op {
         text: String,
         until_ms: u64,
     },
+    /// A message is reported to the moderators (task T486).
+    Report(crate::reports::Reported),
+    /// The moderator `actor` closes the reports of a message.
+    CloseReports {
+        slug: String,
+        actor: String,
+        target: u64,
+    },
+    /// The moderator `actor` deletes a reported message, which closes its reports. They need not be in the room.
+    DeleteReported {
+        slug: String,
+        actor: String,
+        target: u64,
+    },
     /// Whether a person shows others what they read, and sees what others did, from here on (task T485).
     Receipts {
         user: String,
@@ -465,6 +483,21 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             encode_str(&mut out, user)?;
             crewcraft_proto::presence::write_choice(&mut out, *choice, text)?;
             out.extend_from_slice(&until_ms.to_be_bytes());
+        }
+        Op::Report(report) => {
+            out.push(REPORT);
+            encode_str(&mut out, &report.slug)?;
+            out.extend_from_slice(&report.target.to_be_bytes());
+            for text in [&report.reporter, &report.author, &report.text, &report.reason] {
+                encode_str(&mut out, text)?;
+            }
+            out.extend_from_slice(&report.at_ms.to_be_bytes());
+        }
+        Op::CloseReports { slug, actor, target } | Op::DeleteReported { slug, actor, target } => {
+            out.push(if matches!(op, Op::DeleteReported { .. }) { DELETE_REPORTED } else { CLOSE_REPORTS });
+            encode_str(&mut out, slug)?;
+            encode_str(&mut out, actor)?;
+            out.extend_from_slice(&target.to_be_bytes());
         }
         Op::Receipts { user, on } => {
             out.push(RECEIPTS);
@@ -846,6 +879,26 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
                 return Err(CodecError::TrailingBytes);
             }
             Ok(Op::Status { user, choice, text, until_ms })
+        }
+        REPORT => {
+            let slug = decode_str(bytes, &mut pos)?;
+            let target = decode_u64(bytes, &mut pos)?;
+            let mut text = || decode_str(bytes, &mut pos);
+            let (reporter, author, text, reason) = (text()?, text()?, text()?, text()?);
+            let at_ms = decode_u64(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Report(crate::reports::Reported { slug, target, reporter, author, text, reason, at_ms }))
+        }
+        CLOSE_REPORTS | DELETE_REPORTED => {
+            let slug = decode_str(bytes, &mut pos)?;
+            let actor = decode_str(bytes, &mut pos)?;
+            let target = decode_u64(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(if tag == DELETE_REPORTED { Op::DeleteReported { slug, actor, target } } else { Op::CloseReports { slug, actor, target } })
         }
         RECEIPTS => {
             let user = decode_str(bytes, &mut pos)?;
@@ -1305,6 +1358,10 @@ const SECTIONS: u8 = 55;
 const STATUS: u8 = 56;
 /// The tag of `Op::Receipts` (task T485).
 const RECEIPTS: u8 = 57;
+/// The tags of `Op::Report`, `Op::CloseReports` and `Op::DeleteReported` (task T486).
+const REPORT: u8 = 58;
+const CLOSE_REPORTS: u8 = 59;
+const DELETE_REPORTED: u8 = 60;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 

@@ -279,6 +279,7 @@ impl DeviceAuth for StoredDeviceAuth {
             let what = match done.what {
                 Moderation::Deleted => "message.delete",
                 Moderation::ReadVersions => "message.versions",
+                Moderation::ClosedReport => "report.close",
             };
             let _ = audit.record(&self.user, &[what, &done.room, &done.target.to_string(), "by", &done.author], now_ms);
         }

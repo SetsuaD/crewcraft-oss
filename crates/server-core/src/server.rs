@@ -63,6 +63,8 @@ pub struct Server {
     pub(crate) writers: crate::writing::Writers,
     /// Who shows nobody what they read (task T485, `receipts`).
     pub(crate) receipts_off: std::collections::BTreeSet<String>,
+    /// The messages reported to the moderators (task T486).
+    pub(crate) reports: crate::reports::Open,
 }
 
 impl Default for Server {
@@ -87,6 +89,7 @@ impl Server {
             statuses: Default::default(),
             writers: Default::default(),
             receipts_off: Default::default(),
+            reports: Default::default(),
         }
     }
 
@@ -392,6 +395,11 @@ impl Server {
     pub(crate) fn delete_validated(&mut self, slug: &str, actor: &str, target: u64, author: &str) -> Result<u64, ServerError> {
         self.require_member(slug, actor)?;
         self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?.delete_validated(actor, target, author).map_err(ServerError::Service)
+    }
+
+    /// A moderator deletes a message somebody reported (task T486). They need not be in the room.
+    pub(crate) fn delete_reported(&mut self, slug: &str, moderator: &str, target: u64) -> Result<u64, ServerError> {
+        self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?.delete_reported(moderator, target).map_err(ServerError::Service)
     }
 
     /// Change the room's pin, with the same membership and rate limit as an edit (task T343).

@@ -21,6 +21,7 @@ use crewcraft_proto::message::{CodecError, MAX_NAME};
 use crewcraft_proto::new_room::FoundPeople;
 use crewcraft_proto::presence::{Choice, MAX_STATUS_MINUTES, Presence, valid_text};
 use crewcraft_proto::receipts::Receipts;
+use crewcraft_proto::reports::{Handle, Reports};
 use crewcraft_proto::request::{
     FEATURE_ACTIVITY, FEATURE_CALLS, FEATURE_CONTINUE, FEATURE_FILE_LIST, FEATURE_FILES, FEATURE_GAP_REPLAY, FEATURE_LIST_ROOMS,
     FEATURE_OLDER_MESSAGES, FEATURE_PINS_SAVED, FEATURE_REACTIONS, FEATURE_READ_STATE, FEATURE_SEARCH, FEATURE_THREADS, MAX_SAVED_PAGE, Request,
@@ -1109,6 +1110,42 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             return Err(ChatError::Unsupported);
         }
         self.request(Request::SetStatus { choice, text: text.to_owned(), minutes }, 0, 0, deadline).map(|_| ())
+    }
+
+    /// Whether messages can be reported to the server's moderators (`more::REPORTS`, task T486).
+    pub fn reports_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::REPORTS != 0
+    }
+
+    /// Report the message at `target` to the moderators (task T486).
+    pub fn report(&mut self, room: &str, target: u64, reason: &str, deadline: Instant) -> Result<(), ChatError> {
+        if !self.reports_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        match self.exchange(Request::Report { room: room.to_owned(), target, reason: reason.to_owned() }, 0, 0, deadline)?.1 {
+            Response::Ok { .. } => Ok(()),
+            Response::Error { code, .. } => Err(ChatError::Rejected(code)),
+        }
+    }
+
+    /// The open reports, for a moderator, after doing `handle` with the one of that number (task T486).
+    pub fn reports(&mut self, handle: Option<(Handle, u64)>, deadline: Instant) -> Result<Reports, ChatError> {
+        if !self.reports_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = match self.exchange(Request::Reports { handle }, 0, 0, deadline)? {
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Reports { id: answered, reports } = event
+                    && answered == id
+                {
+                    return Ok(reports);
+                }
+            }
+        }
     }
 
     /// Whether the server says who has read how far (`more::RECEIPTS`, task T485).

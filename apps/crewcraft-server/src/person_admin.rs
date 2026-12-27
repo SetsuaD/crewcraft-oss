@@ -10,6 +10,7 @@
 //! Each change leaves one line in the audit log, a refusal or a change that was made before none:
 //! - `device.revoke <email> <number>`
 //! - `person.reset <email>`
+//! - `person.moderator <email> <on or off>` (task T486)
 
 use crewcraft_server_core::account_store::{AccountStore, AppendLog, StoreError};
 use crewcraft_server_core::devices::DeviceError;
@@ -52,6 +53,17 @@ pub fn revoke<L: AppendLog>(accounts: &mut AccountStore<L>, record: Record<'_>, 
         record.operator(&format!("device {device} of {email} is revoked"), &["device.revoke", email, &device.to_string()])?;
     }
     Ok(revoked)
+}
+
+/// Make the person a moderator of the server, or no longer (task T486). `Ok(false)` when they were that already.
+pub fn moderator<L: AppendLog>(accounts: &mut AccountStore<L>, record: Record<'_>, email: &str, on: bool) -> Result<bool, String> {
+    person(email)?;
+    let changed = accounts.set_moderator(email, on).map_err(|error| explain(email, &error))?;
+    if changed {
+        let now = if on { "is a moderator" } else { "is no longer a moderator" };
+        record.operator(&format!("{email} {now}"), &["person.moderator", email, if on { "on" } else { "off" }])?;
+    }
+    Ok(changed)
 }
 
 /// Let the person start over (`AccountStore::reset_person`). Returns how many of their devices stopped working.

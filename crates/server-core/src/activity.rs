@@ -119,7 +119,7 @@ impl Activity {
                     person.items.retain(|item| &item.room != slug);
                 }
             }
-            Op::Delete { slug, target, .. } => {
+            Op::Delete { slug, target, .. } | Op::DeleteReported { slug, target, .. } => {
                 if let Ok(room) = view.server.room(slug) {
                     for (member, _) in room.members() {
                         if let Some(person) = self.people.get_mut(&member) {
@@ -383,6 +383,7 @@ pub(crate) fn observed_op(op: &Op) -> Option<Op> {
         | Op::React { .. }
         | Op::RemoveMember { .. }
         | Op::Delete { .. }
+        | Op::DeleteReported { .. }
         | Op::CallEnd { .. }
         | Op::Member { change: MemberChange::Remove, .. }
         | Op::MarkActivitySeen { .. } => Some(op.clone()),

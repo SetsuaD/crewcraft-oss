@@ -45,6 +45,7 @@
 //! - tag 19 `PersonReset` (task T468): `str email`. The person's password, authenticator and binding to an external
 //!   provider are forgotten, every device of theirs is revoked, every session of theirs ends and their invitation is
 //!   withdrawn. The next invitation for that address enrolls them as it did the first time.
+//! - tag 20 `Moderator` (task T486): `str email | u8 on (0 or 1)`: whether the person is a moderator of the server.
 //!
 //! A raw session token is never in a record: only its SHA-256.
 //!
@@ -179,6 +180,10 @@ pub enum AccountOp {
         name: String,
     },
     /// The person starts over: only a new invitation lets them in again (task T468).
+    Moderator {
+        email: String,
+        on: bool,
+    },
     PersonReset {
         email: String,
     },
@@ -250,6 +255,7 @@ impl fmt::Debug for AccountOp {
             AccountOp::ServiceCreated { name, .. } => write!(f, "ServiceCreated {{ name: {name:?}, .. }}"),
             AccountOp::ServiceEnrolled { device_id, .. } => write!(f, "ServiceEnrolled {{ device_id: {device_id}, .. }}"),
             AccountOp::ServiceRemoved { name } => write!(f, "ServiceRemoved {{ name: {name:?} }}"),
+            AccountOp::Moderator { email, on } => write!(f, "Moderator {{ email: {email:?}, on: {on} }}"),
             AccountOp::PersonReset { email } => write!(f, "PersonReset {{ email: {email:?} }}"),
             AccountOp::SessionRevoked { .. } => f.write_str("SessionRevoked { .. }"),
             AccountOp::SignedIn { email, device_id, counter, .. } => {
@@ -368,6 +374,11 @@ pub fn encode_account_op(op: &AccountOp) -> Result<Vec<u8>, CodecError> {
         AccountOp::ServiceRemoved { name } => {
             out.push(18);
             put_str(&mut out, name)?;
+        }
+        AccountOp::Moderator { email, on } => {
+            out.push(20);
+            put_str(&mut out, email)?;
+            out.push(u8::from(*on));
         }
         AccountOp::PersonReset { email } => {
             out.push(19);
@@ -565,6 +576,15 @@ pub fn decode_account_op(bytes: &[u8]) -> Result<AccountOp, CodecError> {
         },
         18 => AccountOp::ServiceRemoved { name: r.str()? },
         19 => AccountOp::PersonReset { email: r.str()? },
+        20 => {
+            let email = r.str()?;
+            let on = match r.u8()? {
+                0 => false,
+                1 => true,
+                other => return Err(CodecError::BadKind(other)),
+            };
+            AccountOp::Moderator { email, on }
+        }
         8 => AccountOp::SessionCreated { token_sha256: r.array()?, email: r.str()?, device_id: r.u64()?, created_ms: r.u64()? },
         9 => AccountOp::SessionRevoked { token_sha256: r.array()? },
         10 => AccountOp::SignedIn { email: r.str()?, device_id: r.u64()?, counter: r.u64()?, token_sha256: r.array()?, created_ms: r.u64()? },

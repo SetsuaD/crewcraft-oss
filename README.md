@@ -122,6 +122,7 @@ under `tasks/`.
 - What arrives in the room you are reading is read at once, on all your devices.
 - See who has read your messages, in direct messages and in rooms of up to 20 people. Who turns this off shows nothing
   and sees nothing.
+- Report a message to the people who moderate the server. They see what it said, and can delete it or close the report.
 - A system notification for a new message in a room you are not looking at, on Linux and Windows; choosing it opens
   that room in the app that is already running. The Windows part is built but has not been tried on a Windows desktop
   yet, and a Wayland desktop that does not say which window has the keyboard may notify for the room you are reading.
