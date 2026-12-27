@@ -308,6 +308,7 @@ impl Connection {
                 .or_else(|| versions(s, user, request))
                 .or_else(|| past_calls(s, user, request))
                 .or_else(|| find(s, user, request))
+                .or_else(|| find_files(s, user, request))
                 .or_else(|| presence(s, user, request, now))
                 .or_else(|| writing(s, user, request, now))
                 .or_else(|| receipts(s, user, request, now))
@@ -369,6 +370,7 @@ impl Connection {
             let receipts_on = self.more & crewcraft_proto::more::RECEIPTS != 0;
             let polls_on = self.more & crewcraft_proto::more::POLLS != 0;
             let find_on = self.more & crewcraft_proto::more::FIND != 0;
+            let file_pages_on = self.more & crewcraft_proto::more::FILE_PAGES != 0;
             let later_on = self.more & crewcraft_proto::more::LATER != 0;
             let reports_on = self.more & crewcraft_proto::more::REPORTS != 0;
             let call_history_on = self.more & crewcraft_proto::more::CALL_HISTORY != 0;
@@ -418,6 +420,7 @@ impl Connection {
                 || (matches!(request, Request::ListVersions { .. }) && !versions_on)
                 || (matches!(request, Request::ListCalls { .. }) && !call_history_on)
                 || (matches!(request, Request::Find(_)) && !find_on)
+                || (matches!(request, Request::FindFiles(_)) && !file_pages_on)
                 || (matches!(request, Request::Here { .. } | Request::SetStatus { .. }) && !presence_on)
                 || (matches!(request, Request::Writing { .. }) && !writing_on)
                 || (matches!(request, Request::Receipts { .. }) && !receipts_on)
@@ -513,6 +516,10 @@ impl Connection {
                 }
                 Some(Follow::Presence(presence)) => {
                     let frame = crewcraft_proto::presence::encode_presence(id, &presence).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::FilePage { files, more }) => {
+                    let frame = crewcraft_proto::file_pages::encode_page(id, more, &files).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Found { found, more }) => {
@@ -1243,6 +1250,13 @@ fn find(s: &DurableServer, user: &str, request: &Request) -> Option<Result<Answe
     Some(Ok((Response::Ok { cursor: found.len() as u64 }, Some(Follow::Found { found, more }))))
 }
 
+/// Answer `FindFiles` (task T493): `None` for any other request.
+fn find_files(s: &DurableServer, user: &str, request: &Request) -> Option<Result<Answered, DurableConnError>> {
+    let Request::FindFiles(ask) = request else { return None };
+    let (files, more) = s.find_files(user, ask);
+    Some(Ok((Response::Ok { cursor: files.len() as u64 }, Some(Follow::FilePage { files, more }))))
+}
+
 /// Answer `ListMembers` and `ChangeMember` (task T319a) over a durable server: `None` for any other request. A storage
 /// failure is fatal.
 fn members(s: &mut DurableServer, people: &dyn People, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
@@ -1566,6 +1580,11 @@ enum Follow {
     Receipts(crewcraft_proto::receipts::Receipts),
     /// The frame answering `Writing` (task T483).
     Writing(Vec<String>),
+    /// The page frame answering `FindFiles` (task T493).
+    FilePage {
+        files: Vec<crewcraft_proto::file_pages::PagedFile>,
+        more: bool,
+    },
     /// The found frame answering `Find` (task T492).
     Found {
         found: Vec<crewcraft_proto::find::Found>,

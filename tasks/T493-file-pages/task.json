@@ -1,0 +1,43 @@
+{
+  "id": "T493-file-pages",
+  "title": "The Files area over all files, by kind, room and words, on phones too",
+  "crate": "crewcraft-server",
+  "files": [
+    "README.md",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/room_commands.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/client-core/src/lib.rs",
+    "crates/desktop-ui/src/files_page.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/tests/t493_files_window.rs",
+    "crates/proto/src/file_pages.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/request.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/file_pages.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/tests/t493_file_pages.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t493_file_pages.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t493_file_pages",
+  "depends_on": [
+    "T331b-files-app",
+    "T492-find-messages"
+  ],
+  "spec": "Request `FindFiles` (tag 92, announced by `more::FILE_PAGES`) returns one page of the stored files on the messages in the rooms the person is in now, 50 a frame (167), those of the newest message first by when it was sent: every file, only pictures or only the others, of all rooms or one, and only those whose name, room or sender has the words, ignoring case. A direct message is called by its other person. The next page is asked for with the place of the last file of the page before (time, room, cursor, which file of the message), and who may read is checked again for every page. In the app the Files area offers those choices, says how many files it shows, and has Save and Show message for each; a phone gets a Files button over its rooms. With a server that does not know the request the area shows the older list. On the command line: `files [--images|--documents] [--here] [--every] [<words>]`.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SPEC.md"
+  ]
+}

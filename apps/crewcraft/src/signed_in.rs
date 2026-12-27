@@ -482,6 +482,19 @@ impl SignedInSession {
         self.chat.set_status(choice, text, minutes, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
+    /// Whether the server lists files page after page (task T493).
+    pub fn pages_files(&self) -> bool {
+        self.chat.pages_files()
+    }
+
+    /// One page of the files `ask` is about, those of the newest message first, and whether there are more (task T493).
+    pub fn find_files(&mut self, ask: crewcraft_proto::file_pages::Ask) -> Result<(Vec<crewcraft_proto::file_pages::PagedFile>, bool), LabError> {
+        if ask.text.len() > crewcraft_proto::request::MAX_QUERY || ask.room.as_deref().is_some_and(|room| !valid_room(room)) {
+            return Err(LabError::Usage);
+        }
+        self.chat.find_files(ask, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
     /// Whether the server searches page after page (task T492).
     pub fn finds(&self) -> bool {
         self.chat.finds()

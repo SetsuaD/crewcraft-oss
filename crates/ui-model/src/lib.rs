@@ -149,6 +149,8 @@ pub enum Command {
     SetStatus { choice: crewcraft_client_core::presence::Choice, text: String, minutes: u32 },
     /// One page of a search over all messages (task T492).
     Find(crewcraft_client_core::find::Ask),
+    /// One page of the files in all rooms (task T493).
+    FindFiles(crewcraft_client_core::file_pages::Ask),
     /// List the calls the person had or missed, or only the missed ones, that started before call `before` (0: the newest;
     /// task T480).
     ListCalls { missed: bool, before: u64 },

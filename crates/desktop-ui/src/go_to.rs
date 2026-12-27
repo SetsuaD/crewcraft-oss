@@ -244,6 +244,7 @@ impl Window {
             can.extend([Do::Files, Do::Saved, Do::Search]);
         } else {
             can.push(Do::Saved);
+            can.extend(self.files_page.offered.then_some(Do::Files));
             can.extend(self.find.offered.then_some(Do::Search));
         }
         can.extend(self.calls_page.offered.then_some(Do::Calls));

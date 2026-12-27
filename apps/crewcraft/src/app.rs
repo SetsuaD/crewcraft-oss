@@ -912,6 +912,8 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::Versions { room, target, answer } => vec![Update::Versions { room, target, answer }],
         Event::PresenceOffered(offered) => vec![Update::PresenceOffered(offered)],
         Event::Presence(presence) => vec![Update::Presence(presence)],
+        Event::FilePagesOffered(offered) => vec![Update::FilePagesOffered(offered)],
+        Event::FilePage { ask, answer } => vec![Update::FilePage { ask, answer }],
         Event::FindOffered(offered) => vec![Update::FindOffered(offered)],
         Event::Found { ask, answer } => vec![Update::Found { ask, answer }],
         Event::PollsOffered(offered) => vec![Update::PollsOffered(offered)],

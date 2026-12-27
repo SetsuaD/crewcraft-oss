@@ -1115,6 +1115,35 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.request(Request::SetStatus { choice, text: text.to_owned(), minutes }, 0, 0, deadline).map(|_| ())
     }
 
+    /// Whether the server keeps files and lists them page after page (`more::FILE_PAGES`, task T493).
+    pub fn pages_files(&self) -> bool {
+        self.files() && self.more & crewcraft_proto::more::FILE_PAGES != 0
+    }
+
+    /// One page of the files `ask` is about, those of the newest message first, and whether there are more (task T493).
+    pub fn find_files(
+        &mut self,
+        ask: crewcraft_proto::file_pages::Ask,
+        deadline: Instant,
+    ) -> Result<(Vec<crewcraft_proto::file_pages::PagedFile>, bool), ChatError> {
+        if !self.pages_files() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = match self.exchange(Request::FindFiles(ask), 0, 0, deadline)? {
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::FilePage { id: answered, more, files } = event
+                    && answered == id
+                {
+                    return Ok((files, more));
+                }
+            }
+        }
+    }
+
     /// Whether the server searches page after page (`more::FIND`, task T492).
     pub fn finds(&self) -> bool {
         self.more & crewcraft_proto::more::FIND != 0

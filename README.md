@@ -113,7 +113,7 @@ under `tasks/`.
 - Scroll back to a room's first message, and search all messages, or only the active rooms, the archive or one room. A
   hit opens its room on the message, however old it is.
 - Files: attach them (also from the keyboard), paste a screenshot into a message, download them, image previews, a Files area for every file in your
-  rooms, and per-person storage quotas.
+  rooms, by kind, room and words, and per-person storage quotas.
 - Personal room settings shared across your devices: pin a room to the top, mute it, hide it.
 - An activity feed of mentions, replies, reactions and missed calls.
 - See who is there, busy, away or in a call, and say it of yourself with a line of your own, until a time you choose.

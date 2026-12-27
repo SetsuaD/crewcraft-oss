@@ -43,6 +43,9 @@ pub const POLLS: u64 = 1024;
 
 /// Search page after page: `find` (task T492).
 pub const FIND: u64 = 2048;
+/// The files of all rooms page after page: `file_pages` (task T493).
+pub const FILE_PAGES: u64 = 4096;
 
 /// Every feature of the second set this build knows.
-pub const ALL: u64 = MENTIONS_ONLY | SECTIONS | DEVICES | VERSIONS | CALL_HISTORY | PRESENCE | WRITING | RECEIPTS | REPORTS | LATER | POLLS | FIND;
+pub const ALL: u64 =
+    MENTIONS_ONLY | SECTIONS | DEVICES | VERSIONS | CALL_HISTORY | PRESENCE | WRITING | RECEIPTS | REPORTS | LATER | POLLS | FIND | FILE_PAGES;

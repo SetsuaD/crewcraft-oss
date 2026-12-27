@@ -1,7 +1,7 @@
 //! The commands of the command-line chat about one person's own view of a room: read and unread, at the top of their
 //! list or out of it, what it notifies of, and their sections (tasks T443, T447, T448); what a message said before it
 //! was edited (task T479); the calls the person had or missed (task
-//! T480); a search over all their messages (task T492); and who is there, with what the person shows themself (task T481). `main.rs` reads the line and
+//! T480); a search over all their messages (task T492) and files (T493); and who is there, with what the person shows themself (task T481). `main.rs` reads the line and
 //! prints the answer; here each command runs on a signed-in session, so a test can drive it.
 
 use crewcraft_client_core::sections::Edit;
@@ -16,7 +16,7 @@ use crate::lab_client::LabError;
 use crate::signed_in::SignedInSession;
 
 /// The commands, for the chat's help.
-pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], search [--active|--archive|--here] [--every] <words>, status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], writing, seen, receipts [on|off], report <cursor> [<why>], reports [close|delete <number>], later <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>], poll [--several] [--named] <question> | <choice> | <choice>..., polls [<cursor>], vote <cursor> <number>...|none, poll-close <cursor>";
+pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], search [--active|--archive|--here] [--every] <words>, files [--images|--documents] [--here] [--every] [<words>], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], writing, seen, receipts [on|off], report <cursor> [<why>], reports [close|delete <number>], later <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>], poll [--several] [--named] <question> | <choice> | <choice>..., polls [<cursor>], vote <cursor> <number>...|none, poll-close <cursor>";
 
 const NO_POLLS: &str = "This server has no polls.";
 const NO_LATER: &str = "This server does not send messages later.";
@@ -50,6 +50,7 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
         "report" => report(session, room, rest),
         "reports" => reports(session, rest),
         "search" => search(session, room, rest),
+        "files" => files(session, room, rest),
         "calls" if matches!(rest, "" | "missed") => calls(session, rest == "missed"),
         _ => return None,
     })
@@ -418,6 +419,45 @@ fn search(session: &mut SignedInSession, room: &str, rest: &str) -> Result<Strin
         if !(more && every && ask.after.is_some()) {
             lines.extend(more.then(|| "There are older ones.".to_owned()));
             return Ok(if lines.is_empty() { "No messages match.".into() } else { lines.join("\n") });
+        }
+    }
+}
+
+/// `files [<words>]`: the newest files in all the person's rooms, or those whose name, room or sender has the words;
+/// `--images`, `--documents` or `--here` for some of them, and `--every` not only the newest.
+fn files(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String, String> {
+    use crewcraft_proto::file_pages::{Ask, Kind};
+    if !session.pages_files() {
+        return Err("This server does not list files page after page.".into());
+    }
+    let (mut ask, mut every, mut words) = (Ask::default(), false, rest);
+    while let Some((option, after)) = words.starts_with("--").then(|| words.split_once(' ').unwrap_or((words, ""))) {
+        match option {
+            "--images" => ask.kind = Kind::Images,
+            "--documents" => ask.kind = Kind::Documents,
+            "--here" => ask.room = Some(room.to_owned()),
+            "--every" => every = true,
+            _ => return Err("Use files [--images|--documents] [--here] [--every] [<words>].".into()),
+        }
+        words = after.trim_start();
+    }
+    ask.text = words.to_owned();
+    // The room list says what the rooms are called.
+    session.list_rooms().map_err(failed("Listing the rooms"))?;
+    let clock = Some(crate::local_clock::clock());
+    let mut lines = Vec::new();
+    loop {
+        let (files, more) = session.find_files(ask.clone()).map_err(failed("Listing the files"))?;
+        ask.after = files.last().map(|file| file.place.clone());
+        lines.extend(files.iter().map(|file| {
+            let message = &file.place.message;
+            let when = if message.sent_ms == 0 { String::new() } else { format!(", {}", crewcraft_desktop_ui::shown_time(clock, message.sent_ms)) };
+            let (label, sender, name) = (label(session, &message.room), printable(&file.sender), printable(&file.name));
+            format!("{label} [{}] {sender}{when}: {name} ({})", message.cursor, crewcraft_desktop_ui::short_size(file.size))
+        }));
+        if !(more && every && ask.after.is_some()) {
+            lines.extend(more.then(|| "There are older ones.".to_owned()));
+            return Ok(if lines.is_empty() { "No files.".into() } else { lines.join("\n") });
         }
     }
 }

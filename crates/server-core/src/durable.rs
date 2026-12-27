@@ -76,7 +76,7 @@ pub struct DurableServer {
     /// Which message each attached file is on.
     pub(crate) attached: HashMap<[u8; 16], (String, u64)>,
     /// Files whose message was deleted: they are not found (task T330c).
-    detached: HashSet<[u8; 16]>,
+    pub(crate) detached: HashSet<[u8; 16]>,
     /// Each reply's parent, by room and the reply's cursor (task T340a).
     pub(crate) parents: HashMap<(String, u64), u64>,
     /// The message each quote reply quotes (task T342a).

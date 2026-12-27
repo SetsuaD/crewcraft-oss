@@ -22,6 +22,7 @@ mod calls_page;
 mod clock;
 mod colors;
 mod direct;
+mod files_page;
 mod find;
 pub mod format_bar;
 mod forward;
@@ -306,6 +307,13 @@ pub enum Update {
     MentionsOffered(bool),
     /// Whether a room can notify only of what mentions the person (task T443).
     MentionsOnlyOffered(bool),
+    /// Whether the server lists files page after page (T493). Without it `Files` answers the Files area.
+    FilePagesOffered(bool),
+    /// The page `Command::FindFiles` asked for and whether there are more; or why there is none.
+    FilePage {
+        ask: crewcraft_client_core::file_pages::Ask,
+        answer: Result<(Vec<crewcraft_client_core::file_pages::PagedFile>, bool), String>,
+    },
     /// Whether the server searches page after page (T492). Without it `SearchResults` answers a search.
     FindOffered(bool),
     /// The page `Command::Find` asked for and whether there are more; or why there is none.
@@ -707,6 +715,11 @@ impl fmt::Debug for Update {
             Self::QuotesOffered(offered) => f.debug_tuple("QuotesOffered").field(offered).finish(),
             Self::MentionsOffered(offered) => f.debug_tuple("MentionsOffered").field(offered).finish(),
             Self::MentionsOnlyOffered(offered) => f.debug_tuple("MentionsOnlyOffered").field(offered).finish(),
+            Self::FilePagesOffered(offered) => f.debug_tuple("FilePagesOffered").field(offered).finish(),
+            Self::FilePage { ask, answer } => {
+                let files = answer.as_ref().map(|(files, more)| (files.len(), more));
+                f.debug_struct("FilePage").field("ask", ask).field("files", &files).finish()
+            }
             Self::FindOffered(offered) => f.debug_tuple("FindOffered").field(offered).finish(),
             Self::Found { ask, answer } => {
                 let found = answer.as_ref().map(|(found, more)| (found.len(), more));
@@ -961,6 +974,8 @@ pub struct Window {
     versions: versions::Versions,
     /// The Calls page (T480).
     calls_page: calls_page::CallsPage,
+    /// The Files area's pages (T493).
+    files_page: files_page::FilesPage,
     /// What a search found (T492).
     find: find::Find,
     colors: colors::Colors,
@@ -1599,6 +1614,14 @@ impl Window {
             Update::MentionsOnlyOffered(offered) => self.mentions_only_offered = offered,
             Update::Sections { offered, sections } => self.sections.told(offered, sections),
             Update::VersionsOffered(offered) => self.versions.offered = offered,
+            Update::FilePagesOffered(offered) => {
+                // The area as another server showed it is of no use.
+                if self.files_page.offered != offered {
+                    self.files_view = None;
+                }
+                self.files_page.offered = offered;
+            }
+            Update::FilePage { ask, answer } => self.paged_files(&ask, answer),
             Update::FindOffered(offered) => {
                 self.find.offered = offered;
                 self.find.open &= offered;
@@ -1847,6 +1870,7 @@ impl Window {
                 self.versions = versions::Versions::default();
                 self.calls_page = calls_page::CallsPage::default();
                 self.find = find::Find::default();
+                self.files_page = files_page::FilesPage::default();
                 self.colors.open = false;
                 self.phone_pane = PhonePane::Chats;
                 self.selected_message = None;
@@ -2308,6 +2332,10 @@ impl Window {
             self.saved_ui(ui);
             return;
         }
+        if self.files_view.is_some() && self.files_page.offered {
+            self.files_page_ui(ui, false);
+            return;
+        }
         if self.files_view.is_some() {
             self.files_ui(ui);
             return;
@@ -2509,7 +2537,9 @@ impl Window {
     fn phone_chat_ui(&mut self, ui: &mut Ui) {
         ui.spacing_mut().interact_size.y = TOUCH_TARGET;
         // The phone layout has no app bar or title-bar search to give focus back to.
-        if matches!(self.focus_to, Some(Return::Activity | Return::Files | Return::Saved | Return::SearchBox | Return::SearchButton)) {
+        if matches!(self.focus_to, Some(Return::Activity | Return::Saved | Return::SearchBox | Return::SearchButton))
+            || (self.focus_to == Some(Return::Files) && !self.files_page.offered)
+        {
             self.focus_to = None;
         }
         self.search_opener = None;
@@ -2562,6 +2592,10 @@ impl Window {
         }
         if self.calls_page.open {
             self.calls_page_ui(ui);
+            return;
+        }
+        if self.files_shown_on_phone() {
+            self.files_page_ui(ui, true);
             return;
         }
         if self.find.open {
@@ -2767,37 +2801,36 @@ impl Window {
                 self.phone_pane = PhonePane::Chats;
                 egui::CentralPanel::default_margins().show(ui, |ui| {
                     ui.heading("Your rooms");
-                    // Side by side, so that they leave the rooms their place.
-                    ui.columns(2 + usize::from(self.calls_page.offered) + usize::from(self.find.offered), |columns| {
-                        let size = [columns[0].available_width(), TOUCH_TARGET];
-                        if columns[0].add_sized(size, egui::Button::new("Saved")).clicked() {
-                            self.open_saved();
-                        }
-                        let calendar = columns[1].add_sized(size, egui::Button::new("Calendar"));
-                        if std::mem::take(&mut self.calendar.focus_button) {
-                            calendar.request_focus();
-                        }
-                        if calendar.clicked() {
-                            self.open_calendar();
-                        }
-                        let mut others = columns.iter_mut().skip(2);
-                        if self.calls_page.offered
-                            && let Some(column) = others.next()
-                        {
-                            let calls = column.add_sized(size, egui::Button::new("Calls"));
-                            focus_if(&mut self.focus_to, Return::Calls, &calls);
-                            if calls.clicked() {
-                                self.open_calls_page();
+                    // Side by side, so that they leave the rooms their place; five would not fit beside one another.
+                    let mut areas = vec![("Saved", Some(Return::Saved)), ("Calendar", None)];
+                    areas.extend(self.calls_page.offered.then_some(("Calls", Some(Return::Calls))));
+                    areas.extend(self.files_page.offered.then_some(("Files", Some(Return::Files))));
+                    areas.extend(self.find.offered.then_some(("Search", Some(Return::Find))));
+                    let in_a_row = if areas.len() > 4 { 3 } else { areas.len() };
+                    let mut pressed = None;
+                    for row in areas.chunks(in_a_row) {
+                        ui.columns(in_a_row, |columns| {
+                            for (column, (area, back)) in columns.iter_mut().zip(row) {
+                                let button = column.add_sized([column.available_width(), TOUCH_TARGET], egui::Button::new(*area));
+                                if let Some(back) = back {
+                                    focus_if(&mut self.focus_to, *back, &button);
+                                } else if std::mem::take(&mut self.calendar.focus_button) {
+                                    button.request_focus();
+                                }
+                                if button.clicked() {
+                                    pressed = Some(*area);
+                                }
                             }
-                        }
-                        if let Some(column) = others.next() {
-                            let find = column.add_sized(size, egui::Button::new("Search"));
-                            focus_if(&mut self.focus_to, Return::Find, &find);
-                            if find.clicked() {
-                                self.open_find();
-                            }
-                        }
-                    });
+                        });
+                    }
+                    match pressed {
+                        Some("Saved") => self.open_saved(),
+                        Some("Calendar") => self.open_calendar(),
+                        Some("Calls") => self.open_calls_page(),
+                        Some("Files") => self.open_files(),
+                        Some("Search") => self.open_find(),
+                        _ => {}
+                    }
                     self.new_room_button(ui, TOUCH_TARGET);
                     self.direct_button(ui, TOUCH_TARGET);
                     if let Some(room) = self.room_list_ui(ui, TOUCH_TARGET, true) {
@@ -2933,7 +2966,7 @@ impl Window {
             self.attach_focus = Some(false);
             return true;
         }
-        if !phone || self.activity_filter.is_some() || self.saved_view || self.calls_page.open || self.find.open {
+        if !phone || self.activity_filter.is_some() || self.saved_view || self.calls_page.open || self.find.open || self.files_shown_on_phone() {
             return self.close_innermost();
         }
         let form = self.new_room.open || self.direct.open;
@@ -3212,7 +3245,17 @@ impl Window {
         self.files_view = Some(None);
         self.saved_view = false;
         self.close_calendar();
-        self.actions.push(Action::Room(Command::ListFiles));
+        if self.files_page.offered {
+            self.phone_pane = PhonePane::Chats;
+            self.open_files_page();
+        } else {
+            self.actions.push(Action::Room(Command::ListFiles));
+        }
+    }
+
+    /// The phone layout has the Files area only page after page: with an older server it stays as a wide window left it.
+    fn files_shown_on_phone(&self) -> bool {
+        self.files_view.is_some() && self.files_page.offered
     }
 
     fn open_saved(&mut self) {
@@ -3240,10 +3283,11 @@ impl Window {
         self.actions.push(Action::Room(Command::ListActivity { filter }));
     }
 
-    /// Close the Activity pane, the Calls page and what a search found.
+    /// Close the Activity pane, the Calls page, the Files area and what a search found.
     fn close_activity(&mut self) {
         self.calls_page.open = false;
         self.find.open = false;
+        self.files_view = None;
         if self.activity_filter.take().is_some() {
             self.activity_snapshot = None;
             self.activity_failed = false;
