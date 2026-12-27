@@ -1,6 +1,6 @@
 //! A service account's commands: `crewcraft service enroll` (task T620d), `crewcraft service check` (task T620e),
 //! `crewcraft service post` (task T620f), `crewcraft service notify` (task T621), and `crewcraft service read` and
-//! `crewcraft service reply` (task T622b). All but `enroll` also get the device's next certificate when the one it has is
+//! `crewcraft service reply` (task T622b), and `crewcraft service room` (task T494). All but `enroll` also get the device's next certificate when the one it has is
 //! in the last third of its life (task T620h, `keep_certificate`).
 //! A service is another program's identity on a CrewCraft server; the server's owner makes it and hands over a
 //! one-time invitation (`crewcraft-server service`).
@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crewcraft_enroll::InvitationLink;
+use crewcraft_proto::linked_room::LinkedRoom;
 use crewcraft_proto::service_read::ReadPage;
 use x509_parser::prelude::{FromDer, X509Certificate};
 
@@ -63,6 +64,8 @@ const E_BAD_KEY: u16 = 26;
 const E_NO_SUCH_PERSON: u16 = 20;
 const E_BAD_NAME: u16 = 21;
 const E_TOO_MANY_ROOMS: u16 = 22;
+/// And a record's room: it has no space for the people named.
+const E_ROOM_FULL: u16 = 25;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceError {
@@ -98,6 +101,10 @@ pub enum ServiceError {
     TextTooLong,
     /// The server refused to show the room, with its code.
     NotRead(u16),
+    /// The server refused a record's room, with its code. Nothing changed.
+    NoRoom(u16),
+    /// The answer to a record's room was lost, so it may or may not be made: ask again.
+    RoomUnknown(LinkError),
     /// The server refused the post, with its code. Nothing was posted.
     NotPosted(u16),
     /// The post's answer was lost, so it may or may not be in the room: post again with the same key and text.
@@ -153,7 +160,7 @@ impl fmt::Display for ServiceError {
             Self::Link(LinkError::Version) => f.write_str("the server speaks another version of the protocol; update this program"),
             Self::Link(LinkError::Refused(code)) => write!(f, "the server refused the request (code {code})"),
             Self::Link(LinkError::Unsendable) => {
-                f.write_str("the person, the room name, the key or the text is empty or longer than the protocol allows; nothing was sent")
+                f.write_str("a person, the room name, the key or the text is empty or longer than the protocol allows; nothing was sent")
             }
             Self::ReadText(kind) => write!(f, "the text to post could not be read ({kind}); nothing was sent"),
             Self::TextTooLong => f.write_str("the text is too long for one message; nothing was sent"),
@@ -169,6 +176,19 @@ impl fmt::Display for ServiceError {
                  read from 0 and compare with what you have",
             ),
             Self::NotRead(code) => write!(f, "the server refused to show the room (code {code})"),
+            Self::NoRoom(E_RATE_LIMITED) => f.write_str("nothing changed: the service asked for too much in a short time; try again in a moment"),
+            Self::NoRoom(E_NOT_ALLOWED) => f.write_str("nothing changed: the people in that record's room took the service out of it"),
+            Self::NoRoom(E_NO_SUCH_PERSON) => {
+                f.write_str("no room was made: nobody named has an account they can use on this server, so it would have no owner")
+            }
+            Self::NoRoom(E_BAD_NAME) => f.write_str("no room was made: a room cannot have that name"),
+            Self::NoRoom(E_TOO_MANY_ROOMS) => f.write_str("no room was made: the service made as many in the last day as it may"),
+            Self::NoRoom(E_ROOM_FULL) => f.write_str("nothing changed: the room has no space for everyone named"),
+            Self::NoRoom(E_BAD_KEY) => f.write_str("nothing changed: a record is 1 to 64 printable characters, with no space"),
+            Self::NoRoom(code) => write!(f, "nothing changed: the server refused (code {code})"),
+            Self::RoomUnknown(error) => {
+                write!(f, "the server's answer was lost ({error:?}), so the room may or may not be made: run the same command again")
+            }
             Self::NotPosted(E_NO_SUCH_MESSAGE) => {
                 f.write_str("nothing was posted: the message to reply to is deleted, or is not one the service may read")
             }
@@ -403,6 +423,34 @@ pub fn reply_keeping(
     timeout: Duration,
 ) -> Result<(Posted, Certificate), ServiceError> {
     posted_keeping(store_dir, connect(store_dir, timeout)?, |link| link.reply(room, quoted, key, text))
+}
+
+/// The room of `record`, a record in another system, for the service whose record is in `store_dir`: made with `name`
+/// when there is none, and `people` put in it (task T494). Then `keep_certificate`, as `post_keeping`.
+pub fn room_keeping(
+    store_dir: &Path,
+    record: &str,
+    name: &str,
+    people: &[String],
+    timeout: Duration,
+) -> Result<(LinkedRoom, Certificate), ServiceError> {
+    let mut link = connect(store_dir, timeout)?;
+    let linked = link.room(record, name, people).map_err(|error| match error {
+        LinkError::Refused(code) => ServiceError::NoRoom(code),
+        LinkError::Unsendable => ServiceError::Link(LinkError::Unsendable),
+        other => ServiceError::RoomUnknown(other),
+    })?;
+    Ok((linked, keep_certificate(store_dir, &mut link, unix_now())))
+}
+
+/// What `crewcraft service room` prints: the room's short name and whether it was made or found, then those named who
+/// are not in it, one a line.
+pub fn room_lines(linked: &LinkedRoom) -> String {
+    let mut lines = format!("{} {}\n", linked.room, if linked.found { "found" } else { "made" });
+    for person in &linked.absent {
+        lines.push_str(&format!("absent {person}\n"));
+    }
+    lines
 }
 
 /// What a service read of a room.

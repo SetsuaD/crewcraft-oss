@@ -172,8 +172,8 @@ A service has one unused invitation at a time, so a new one replaces the last. A
 service can never be mistaken for the old one. These commands, too, work while the server runs.
 
 `service-join` puts a service in a room as a member and `service-leave` takes it out, in the name of one of the room's
-owners, as `add-member` does. They are the only way a service gets into a room: nobody can add one from an app, and
-`add-member` takes only people. A direct message is refused, because a third member would make it an ordinary room.
+owners, as `add-member` does. Nobody can add a service from an app, and `add-member` takes only people; a service is
+otherwise only in the rooms made for it by `service notify` and `service room` (below). A direct message is refused, because a third member would make it an ordinary room.
 `service-remove` also takes the service out of every room it is in, and says how many that was; each room shows that
 the service left. If it stops with a room left over (it says which), run it again: it finishes the rooms of a service
 that is already removed.
@@ -239,6 +239,30 @@ was invited and has not enrolled a device yet has none), when the person took th
 reason `service post` is refused.
 
 ```sh
+crewcraft service room /var/lib/tickets/crewcraft ticket-118 "Ticket 118: no heat" ana@example.org bo@example.org
+```
+
+`service room` makes sure that there is a room for a record in another system, such as a ticket, and that the people
+named are in it. The record is your own name for it, 1 to 64 printable characters with no space; the server only
+compares it. The first time, the server makes the room with the name given, owned by the first person named who has an
+account they can use. After that it finds the same room, whatever its name is by now, and puts in anyone newly named.
+So a program can run the same command each time a ticket is opened, and it needs to keep nothing. It prints:
+
+```
+records.ticket-118-no-heat.5ad1c0f27e33b816 made
+absent cy@example.org
+```
+
+The first line has the room's short name, for `service post`, and `made` or `found`. Then comes one `absent` line for
+each person named who is not in the room: someone with no account they can use, or someone who left or was taken out.
+The service does not put a person back whom it has put in before, or whom someone took out.
+
+The service is an admin of the room, which lets it put people in; it can still post there and nothing more, and reading
+takes `service-read` as in any room. An owner can make it a member, after which it puts nobody in, or take it out, after
+which the command is refused. A record belongs to one service: two services that use one name for it have two rooms. A
+service can make 200 rooms in a day.
+
+```sh
 crewcraft service read /var/lib/billing/crewcraft invoices 0
 echo "Billed: 2 h" | crewcraft service reply /var/lib/billing/crewcraft invoices 118 bill-118
 ```
@@ -277,27 +301,28 @@ and the message must not be deleted; asking again for a reply that was made find
 When the server refuses to show a room, `service read` prints `{"refused":code}`, with a code from the table below, and
 exits with an error.
 
-When the server refuses a post, a notice or a reply, the command also prints `refused` and a code on standard output,
+When the server refuses a post, a notice, a room or a reply, the command also prints `refused` and a code on standard output,
 for the program that runs it:
 
 | Code | Why |
 |---|---|
 | 1 | There is no such room, or the service is not in it. |
 | 2 | Too many posts in a short time. Try again in a moment. |
-| 3 | The room takes no posts from the service. For a notice: the person took the service out of the room. For `service read` and `service reply`: the service may not read the room. |
+| 3 | The room takes no posts from the service. For a notice or a record's room: the service was taken out of the room. For `service read` and `service reply`: the service may not read the room. |
 | 4 | The text is empty or too long. |
 | 5 | For a reply: the message is deleted, or not one the service may read. |
 | 13 | The key was used for another text, or for a reply to another message. |
 | 17 | For `service read`: the position is past the room's last change. It is from another room, or the server was restored from an older copy. Read from 0 and compare. |
-| 20 | Nobody with that address has an account they can use. |
+| 20 | Nobody with that address, or for `service room` none of those named, has an account they can use. |
 | 21 | A room cannot have that name. |
-| 22 | The service has as many rooms for that person as it may make. |
-| 26 | The key is not 1 to 64 printable characters. |
+| 22 | The service has as many rooms for that person as it may make. For `service room`: it made 200 in the last day. |
+| 25 | For `service room`: the room has no space for everyone named. |
+| 26 | The key, or the record's name, is not 1 to 64 printable characters. |
 
 Any other failure prints nothing on standard output: the message may or may not have been posted, so run the command
 again with the same key and text.
 
-A service may post, and read a room it was allowed to read, and nothing else: every other request is refused. It cannot
+A service may post, make sure a record has its room, and read a room it was allowed to read, and nothing else: every other request is refused. It cannot
 edit or delete what it posted, or attach or download a file.
 
 A host's certificate lasts 90 days. From day 60, every service command but `service enroll` asks the server for the next

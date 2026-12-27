@@ -121,7 +121,7 @@ pub(crate) fn replay(server: &mut Server, op: Op) -> Result<Option<Op>, ()> {
 
 /// Make the change one `Member` record describes, on a live request and on replay alike, and return the cursor of its
 /// line.
-fn apply(server: &mut Server, slug: &str, actor: &str, person: &str, change: MemberChange) -> Result<u64, ServerError> {
+pub(crate) fn apply(server: &mut Server, slug: &str, actor: &str, person: &str, change: MemberChange) -> Result<u64, ServerError> {
     let cursor = server.change_member(slug, actor, person, change, &line(actor, person, change))?;
     match change {
         MemberChange::Add => put_back(&mut server.taken_out, slug, person),

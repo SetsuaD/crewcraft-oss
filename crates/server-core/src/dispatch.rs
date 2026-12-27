@@ -52,7 +52,8 @@ pub const E_NO_SUCH_PERSON: u16 = 20;
 /// (task T319c).
 pub const E_BAD_NAME: u16 = 21;
 /// The person made as many rooms in the last day as one person may (`new_room::MAX_ROOMS_A_DAY`, task T317), or the
-/// service has as many for this person as it may (`service_notice::MAX_NOTICE_ROOMS`, task T621).
+/// service has as many for this person as it may (`service_notice::MAX_NOTICE_ROOMS`, task T621), or
+/// made as many rooms for records in the last day as one may (`linked_room::MAX_LINKED_ROOMS_A_DAY`, task T494).
 pub const E_TOO_MANY_ROOMS: u16 = 22;
 /// The room's people cannot be changed that way: a direct message, someone's notes or an archive (task T319a). Such
 /// a room's name and topic cannot be changed either (task T319c).
@@ -293,6 +294,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::ServiceNotify { .. }
         | Request::ServiceRead { .. }
         | Request::ServiceReply { .. }
+        | Request::ServiceRoom { .. }
         | Request::Quote { .. }
         | Request::Forward { .. }
         | Request::Marked { .. }

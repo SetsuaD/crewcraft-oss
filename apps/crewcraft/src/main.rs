@@ -122,6 +122,9 @@ fn run(args: &[OsString]) -> io::Result<()> {
             let (person, room_name, key) = (text_arg(person)?, text_arg(room_name)?, text_arg(key)?);
             service_post(|text| crewcraft::service_cli::notify_keeping(Path::new(store), person, room_name, key, text, SERVICE_ENROLL_TIMEOUT))?
         }
+        [service, room, store, record, name, people @ ..] if service == "service" && room == "room" => {
+            service_room(Path::new(store), text_arg(record)?, text_arg(name)?, people)?
+        }
         [service, read, store, room, after] if service == "service" && read == "read" => {
             service_read(Path::new(store), text_arg(room)?, position(text_arg(after)?)?)?
         }
@@ -150,6 +153,10 @@ fn run(args: &[OsString]) -> io::Result<()> {
             eprintln!("crewcraft service notify <store-folder> <email> <room-name> <key>");
             eprintln!("    Post the text on standard input for one person, in a room of their own with that name, once for the");
             eprintln!("    key. The server makes the room the first time. Prints what service post prints.");
+            eprintln!("crewcraft service room <store-folder> <record> <room-name> <email>...");
+            eprintln!("    Make sure there is a room for a record in another system, such as a ticket, and that these people are in");
+            eprintln!("    it. The record is your own name for it, 1 to 64 printable characters with no space. Prints the room's");
+            eprintln!("    short name and \"made\" or \"found\", then \"absent\" and the address of each person who is not in it.");
             eprintln!("crewcraft service read <store-folder> <room> <position>");
             eprintln!("    Print the messages of a room the service may read that were posted, edited or deleted after the");
             eprintln!("    position, 0 the first time: one JSON object a line, and a last one with \"next\", the position for the");
@@ -204,6 +211,21 @@ fn service_post(
         io::Error::other(error)
     })?;
     println!("{} {}", posted.cursor, if posted.found { "found" } else { "posted" });
+    certificate_note(certificate);
+    Ok(())
+}
+
+/// `service room` (task T494): the room of a record, for a program. A refusal prints its code, as `service_post`.
+fn service_room(store: &Path, record: &str, name: &str, people: &[std::ffi::OsString]) -> io::Result<()> {
+    use crewcraft::service_cli::{ServiceError, room_keeping};
+    let people = people.iter().map(|person| text_arg(person).map(str::to_owned)).collect::<io::Result<Vec<_>>>()?;
+    let (linked, certificate) = room_keeping(store, record, name, &people, SERVICE_ENROLL_TIMEOUT).map_err(|error| {
+        if let ServiceError::NoRoom(code) = error {
+            println!("refused {code}");
+        }
+        io::Error::other(error)
+    })?;
+    print!("{}", crewcraft::service_cli::room_lines(&linked));
     certificate_note(certificate);
     Ok(())
 }

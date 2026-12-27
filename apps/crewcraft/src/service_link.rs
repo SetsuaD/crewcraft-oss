@@ -2,7 +2,7 @@
 //! transport presented is its credential, so the first frame is the `Hello`, and requests follow.
 //!
 //! Owns: the greeting, one request with its answer, a post with the frame that follows its answer (task T620f), a page of
-//! a room with its answer (task T622b), and a certificate request with the certificate that follows its answer (task
+//! a room with its answer (task T622b), a record's room (task T494), and a certificate request with the certificate that follows its answer (task
 //! T620h), over a stream that has already authenticated both ends.
 //! Called by `service_cli`. The server decides what a service may ask (`Connection::for_service` in the server's
 //! core); nothing here is a gate.
@@ -12,6 +12,7 @@ use std::io::{self, Read, Write};
 
 use crewcraft_proto::frame;
 use crewcraft_proto::handshake::{Hello, Reply, decode_reply, encode_hello};
+use crewcraft_proto::linked_room::{self, LinkedRoom, decode_linked};
 use crewcraft_proto::renewal::{Renewed, decode_renewed};
 use crewcraft_proto::request::{FEATURE_RENEWAL, Request, Response, decode_response, encode_request};
 use crewcraft_proto::service_post::decode_posted;
@@ -98,6 +99,17 @@ impl<S: Read + Write> ServiceLink<S> {
         let (id, next) = self.answered(&Request::ServiceRead { room: room.to_owned(), after })?;
         match decode_page(&receive(&mut self.stream, MAX_PAGE)?).map_err(|_| LinkError::Protocol)? {
             (answered, page) if answered == id => Ok((next, page)),
+            _ => Err(LinkError::Protocol),
+        }
+    }
+
+    /// The room of `record`, a record in another system, made with `name` when there is none, and `people` put in it (task
+    /// T494). Asking again is safe.
+    pub fn room(&mut self, record: &str, name: &str, people: &[String]) -> Result<LinkedRoom, LinkError> {
+        let request = Request::ServiceRoom { record: record.to_owned(), name: name.to_owned(), people: people.to_vec() };
+        let (id, _) = self.answered(&request)?;
+        match decode_linked(&receive(&mut self.stream, linked_room::MAX_FRAME)?).map_err(|_| LinkError::Protocol)? {
+            (answered, linked) if answered == id => Ok(linked),
             _ => Err(LinkError::Protocol),
         }
     }

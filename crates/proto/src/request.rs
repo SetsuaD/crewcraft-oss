@@ -81,6 +81,8 @@
 //!   See `polls` for the fields and the frame (165).
 //! - tag 91 `Find` (task T492), announced by `more::FIND`: a search page after page. See `find` for its fields and the found
 //!   frame (166).
+//! - tag 93 `ServiceRoom` (task T494): a service account's room for a record in another system. See `linked_room` for its
+//!   fields and the linked room frame (168).
 //! - tag 92 `FindFiles` (task T493), announced by `more::FILE_PAGES`: the files of all rooms page after page. See `file_pages`
 //!   for its fields and the page frame (167).
 //! - tag 57 `OpenDirect` (task T318), announced by `FEATURE_DIRECT`: find or make the direct message with one person.
@@ -383,6 +385,8 @@ pub const CLOSE_POLL: u8 = 90;
 pub const FIND: u8 = 91;
 /// `FindFiles` (task T493).
 pub const FIND_FILES: u8 = 92;
+/// `ServiceRoom` (task T494).
+pub const SERVICE_ROOM: u8 = 93;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -734,6 +738,13 @@ pub enum Request {
         key: String,
         text: String,
     },
+    /// The room of `record`, a record in another system, for this connection's service account: made with `name` when
+    /// there is none, and `people` put in it (task T494).
+    ServiceRoom {
+        record: String,
+        name: String,
+        people: Vec<String>,
+    },
     /// Continue the archive room `archive` as an active conversation (task T352).
     Continue {
         archive: String,
@@ -1044,6 +1055,16 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             write_str(&mut out, room_name, 1, MAX_NAME)?;
             write_str(&mut out, key, 1, crate::service_post::MAX_KEY)?;
             write_str(&mut out, text, 0, MAX_BODY)?;
+        }
+        Request::ServiceRoom { record, name, people } => {
+            out.push(SERVICE_ROOM);
+            out.extend_from_slice(&id.to_be_bytes());
+            write_str(&mut out, record, 1, crate::service_post::MAX_KEY)?;
+            write_str(&mut out, name, 1, crate::new_room::MAX_ROOM_NAME)?;
+            if people.len() > crate::new_room::MAX_ROOM_PEOPLE {
+                return Err(CodecError::FieldLength);
+            }
+            crate::new_room::write_people(&mut out, people)?;
         }
         Request::Continue { archive } => {
             out.push(CONTINUE);
@@ -1538,6 +1559,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && !(POST_POLL..=CLOSE_POLL).contains(&tag)
         && tag != FIND
         && tag != FIND_FILES
+        && tag != SERVICE_ROOM
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -1641,6 +1663,12 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             let room_name = read_string(bytes, &mut pos, 1, MAX_NAME)?;
             let key = read_string(bytes, &mut pos, 1, crate::service_post::MAX_KEY)?;
             Request::ServiceNotify { person, room_name, key, text: read_string(bytes, &mut pos, 0, MAX_BODY)? }
+        }
+        SERVICE_ROOM => {
+            let record = read_string(bytes, &mut pos, 1, crate::service_post::MAX_KEY)?;
+            let name = read_string(bytes, &mut pos, 1, crate::new_room::MAX_ROOM_NAME)?;
+            let people = crate::new_room::read_people(bytes, &mut pos, crate::new_room::MAX_ROOM_PEOPLE)?;
+            Request::ServiceRoom { record, name, people }
         }
         CONTINUE => Request::Continue { archive: read_string(bytes, &mut pos, 1, MAX_NAME)? },
         SET_ROOM_SETTING => {
@@ -2602,7 +2630,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 93, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 94, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

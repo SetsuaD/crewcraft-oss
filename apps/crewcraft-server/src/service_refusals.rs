@@ -16,7 +16,7 @@ use std::sync::Mutex;
 
 use crewcraft_server_core::dispatch::{
     E_ACTIVITY_POSITION, E_BAD_KEY, E_BAD_NAME, E_BAD_TEXT, E_CONFLICT, E_NO_STORAGE, E_NO_SUCH_MESSAGE, E_NO_SUCH_PERSON, E_NO_SUCH_ROOM,
-    E_NOT_ALLOWED, E_RATE_LIMITED, E_TOO_MANY_ROOMS,
+    E_NOT_ALLOWED, E_RATE_LIMITED, E_ROOM_FULL, E_TOO_MANY_ROOMS,
 };
 use serde_json::{Map, Value};
 
@@ -100,6 +100,7 @@ pub fn reason(code: u16) -> String {
         E_NO_SUCH_PERSON => "no_such_person".to_owned(),
         E_BAD_NAME => "bad_name".to_owned(),
         E_TOO_MANY_ROOMS => "too_many_rooms".to_owned(),
+        E_ROOM_FULL => "room_full".to_owned(),
         other => format!("code_{other}"),
     }
 }

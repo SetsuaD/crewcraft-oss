@@ -21,6 +21,7 @@ pub mod guest;
 pub mod handshake;
 pub mod importance;
 pub mod later;
+pub mod linked_room;
 pub mod media_control;
 pub mod meeting;
 pub mod members;

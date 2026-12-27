@@ -100,6 +100,8 @@ pub struct DurableServer {
     pub(crate) service_posts: crate::service_post::ServicePosts,
     /// Which room each service account's notices to each person go in (task T621).
     pub(crate) notice_rooms: crate::service_notice::NoticeRooms,
+    /// Which room each service account has for each record of another system (task T494).
+    pub(crate) linked_rooms: crate::linked_room::LinkedRooms,
     /// Which rooms each service account may read, and what was written there since (task T622a).
     pub(crate) service_reads: crate::service_reads::ServiceReads,
     /// What was done to other people's messages and `take_moderated` has not returned yet (tasks T477, T479).
@@ -285,6 +287,7 @@ impl DurableServer {
         let mut activity = Activity::default();
         let mut service_posts = crate::service_post::ServicePosts::default();
         let mut notice_rooms = crate::service_notice::NoticeRooms::default();
+        let mut linked_rooms = crate::linked_room::LinkedRooms::default();
         let mut service_reads = crate::service_reads::ServiceReads::default();
         for (index, record) in records.iter().enumerate() {
             let op = decode_op(record).map_err(|_| DurableError::Corrupt { index })?;
@@ -398,6 +401,12 @@ impl DurableServer {
             };
             // And a person's room for a service's notices (task T621).
             let op = match crate::service_notice::replay(&mut server, &mut notice_rooms, op) {
+                Ok(None) => continue,
+                Ok(Some(op)) => op,
+                Err(()) => return Err(DurableError::Corrupt { index }),
+            };
+            // And a service's room for a record of another system (task T494).
+            let op = match crate::linked_room::replay(&mut server, &mut linked_rooms, op) {
                 Ok(None) => continue,
                 Ok(Some(op)) => op,
                 Err(()) => return Err(DurableError::Corrupt { index }),
@@ -543,6 +552,7 @@ impl DurableServer {
             guests,
             service_posts,
             notice_rooms,
+            linked_rooms,
             service_reads,
             moderated: Vec::new(),
         })
@@ -1324,6 +1334,8 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         Op::ServicePost { .. } => Ok(0),
         // Handled by `service_notice::replay` (task T621).
         Op::NoticeRoom { .. } => Ok(0),
+        // Handled by `linked_room::replay` (task T494).
+        Op::LinkedRoom { .. } => Ok(0),
         // Handled by `service_reads::replay` (task T622a).
         Op::ServiceReads { .. } => Ok(0),
         // `service_post::unwrap` has made it the `Quote` it replays as (task T622a).

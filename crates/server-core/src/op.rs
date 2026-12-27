@@ -59,6 +59,9 @@
 //!   poll
 //! - tag 65 `Vote` (T488): `str slug | str user | u64 cursor | u16 choices`: what this person chose there from here on
 //! - tag 66 `ClosePoll` (T488): `str slug | str user | u64 cursor`
+//! - tag 67 `LinkedRoom` (T494): `u64 now_ms | str service | str record | str name | u32 count | count x str person`: these
+//!   people are put in the room the service account `service` has for the record, made with this record, named `name` and
+//!   owned by the first of them, if there was none
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -163,6 +166,15 @@ pub enum Op {
         service: String,
         person: String,
         name: String,
+    },
+    /// `people` are put in the room `service` has for `record`, which is made with this record if there was none (task
+    /// T494).
+    LinkedRoom {
+        service: String,
+        record: String,
+        name: String,
+        people: Vec<String>,
+        now_ms: u64,
     },
     MarkActivitySeen {
         user: String,
@@ -828,6 +840,17 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
                 encode_str(&mut out, field)?;
             }
         }
+        Op::LinkedRoom { service, record, name, people, now_ms } => {
+            out.push(LINKED_ROOM);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            for field in [service, record, name] {
+                encode_str(&mut out, field)?;
+            }
+            out.extend_from_slice(&u32::try_from(people.len()).map_err(|_| CodecError::FieldLength)?.to_be_bytes());
+            for person in people {
+                encode_str(&mut out, person)?;
+            }
+        }
         Op::ArchiveDirect { slug } => {
             out.extend_from_slice(&[CONTINUATION, ARCHIVE_DIRECT]);
             encode_str(&mut out, slug)?;
@@ -1425,6 +1448,21 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(Op::NoticeRoom { service, person, name })
         }
+        LINKED_ROOM => {
+            let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            let service = decode_str(bytes, &mut pos)?;
+            let record = decode_str(bytes, &mut pos)?;
+            let name = decode_str(bytes, &mut pos)?;
+            let count = u32::from_be_bytes(decode_array::<4>(bytes, &mut pos)?);
+            let mut people = Vec::new();
+            for _ in 0..count {
+                people.push(decode_str(bytes, &mut pos)?);
+            }
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::LinkedRoom { service, record, name, people, now_ms })
+        }
         CONTINUATION => {
             let op = match decode_array::<1>(bytes, &mut pos)? {
                 [ARCHIVE_DIRECT] => Op::ArchiveDirect { slug: decode_str(bytes, &mut pos)? },
@@ -1524,6 +1562,8 @@ const POST: u8 = 4;
 const POLL: u8 = 64;
 const VOTE: u8 = 65;
 const CLOSE_POLL: u8 = 66;
+/// The tag of `Op::LinkedRoom` (task T494).
+const LINKED_ROOM: u8 = 67;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 
@@ -1989,7 +2029,14 @@ mod new_room_tests {
             text: "Billed".into(),
             now_ms: 9,
         };
-        for op in [group, direct, service_post, notice_room, quote, service_reads, service_reply] {
+        let linked_room = Op::LinkedRoom {
+            service: "service:tickets".into(),
+            record: "ticket-118".into(),
+            name: "Ticket 118".into(),
+            people: vec!["ana@example.org".into(), "bo@example.org".into()],
+            now_ms: 9,
+        };
+        for op in [group, direct, service_post, notice_room, linked_room, quote, service_reads, service_reply] {
             let mut bytes = encode_op(&op)?;
             assert_eq!(decode_op(&bytes)?, op);
             assert!((0..bytes.len()).all(|end| decode_op(&bytes[..end]).is_err()));

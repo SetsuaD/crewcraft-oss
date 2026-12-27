@@ -302,6 +302,7 @@ impl Connection {
                 .or_else(|| continuation(s, user, request, now))
                 .or_else(|| service_post(s, people, user, request, now))
                 .or_else(|| service_reads(s, user, request, now))
+                .or_else(|| service_room(s, people, user, request, now))
                 .or_else(|| new_room(s, people, user, request, now))
                 .or_else(|| members(s, people, user, request, now))
                 .or_else(|| describe(s, user, request, now))
@@ -340,7 +341,11 @@ impl Connection {
             // as one (task T620f).
             let service_post = matches!(
                 request,
-                Request::ServicePost { .. } | Request::ServiceNotify { .. } | Request::ServiceRead { .. } | Request::ServiceReply { .. }
+                Request::ServicePost { .. }
+                    | Request::ServiceNotify { .. }
+                    | Request::ServiceRead { .. }
+                    | Request::ServiceReply { .. }
+                    | Request::ServiceRoom { .. }
             );
             let allowed =
                 if self.service { service_post || matches!(request, Request::Ping | Request::RenewCertificate { .. }) } else { !service_post };
@@ -488,6 +493,10 @@ impl Connection {
                 }
                 Some(Follow::ServicePosted(found)) => {
                     out.extend_from_slice(&encode(&crewcraft_proto::service_post::encode_posted(id, found)).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::Linked(linked)) => {
+                    let frame = crewcraft_proto::linked_room::encode_linked(id, &linked).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Read(page)) => {
                     let frame = crewcraft_proto::service_read::encode_page(id, &page).map_err(ConnError::Request)?;
@@ -1106,6 +1115,32 @@ fn service_reads(server: &mut DurableServer, user: &str, request: &Request, now_
     Some(Ok((refusal_of(code), None)))
 }
 
+/// Answer a service account's `ServiceRoom` (task T494), as `service_post` does.
+fn service_room(
+    server: &mut DurableServer,
+    people: &dyn People,
+    user: &str,
+    request: &Request,
+    now_ms: u64,
+) -> Option<Result<Answered, DurableConnError>> {
+    use crate::dispatch::{E_BAD_KEY, E_BAD_NAME, E_NO_SUCH_PERSON, E_NOT_ALLOWED, E_RATE_LIMITED, E_ROOM_FULL, E_TOO_MANY_ROOMS, error_code};
+    use crate::linked_room::{LinkedError, Wanted};
+    let Request::ServiceRoom { record, name, people: named } = request else { return None };
+    let code = match server.service_room(user, Wanted { record, name, people: named }, people, now_ms) {
+        Ok(linked) => return Some(Ok((Response::Ok { cursor: 0 }, Some(Follow::Linked(linked))))),
+        Err(LinkedError::BadRecord) => E_BAD_KEY,
+        Err(LinkedError::BadName(_)) => E_BAD_NAME,
+        Err(LinkedError::NobodyToOwn) => E_NO_SUCH_PERSON,
+        Err(LinkedError::TooMany) => E_TOO_MANY_ROOMS,
+        Err(LinkedError::TakenOut) => E_NOT_ALLOWED,
+        Err(LinkedError::Full) => E_ROOM_FULL,
+        Err(LinkedError::RateLimited) => E_RATE_LIMITED,
+        Err(LinkedError::Durable(DurableError::Server(error))) => error_code(error),
+        Err(LinkedError::Durable(error)) => return Some(Err(DurableConnError::Storage(error))),
+    };
+    Some(Ok((refusal_of(code), None)))
+}
+
 /// Answer `FindPeople` and `CreateRoom` (task T317) and `OpenDirect` (task T318) over a durable server: `None` for any
 /// other request. A storage failure is fatal.
 fn new_room(s: &mut DurableServer, people: &dyn People, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
@@ -1559,6 +1594,8 @@ enum Follow {
     Continued(String),
     /// The posted frame: whether a service's message was there already (task T620f).
     ServicePosted(bool),
+    /// The linked room frame answering `ServiceRoom` (task T494).
+    Linked(crewcraft_proto::linked_room::LinkedRoom),
     /// The read page answering `ServiceRead` (task T622a).
     Read(crewcraft_proto::service_read::ReadPage),
     /// The people frame answering `FindPeople` and the room frame answering `CreateRoom` (task T317).
