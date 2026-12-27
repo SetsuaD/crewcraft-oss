@@ -31,6 +31,13 @@ pub fn data_dir(internal: Option<&Path>) -> Option<PathBuf> {
     internal.map(|dir| dir.join("crewcraft"))
 }
 
+/// Whether the app opens `link`, which its activity was started with. When a person goes back to the app from the list of
+/// recent apps, Android starts it with what it was started with before, so `again` is true: an invitation still fills the
+/// form then, but nobody asked for the message they went to that other time. Task T500.
+pub fn opens(link: &str, again: bool) -> bool {
+    !again || !link.trim_start().starts_with(crewcraft_enroll::place_link::PREFIX)
+}
+
 /// A path for `name` in `folder` that no file has yet: a number goes in front of the extension if it is taken, because
 /// two picked files may have the same name. Task T431.
 pub fn free_path(folder: &Path, name: &str) -> PathBuf {

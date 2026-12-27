@@ -149,7 +149,7 @@ pub fn library_path(abi: Abi) -> String {
 }
 
 /// `AndroidManifest.xml` (as text; `aapt2` compiles it). One activity ([`dex::ACTIVITY`]) that loads the app's library and is
-/// the launcher entry, and opens `crewcraft://enroll` invitation links (T405); the INTERNET permission, the microphone and the camera for calls (T455, T461; the person is asked when a call first wants one, and a device without can have the app too), the service that lets a call go on behind other apps ([`dex::CALL_SERVICE`], T456: only the app itself starts it, and it ends with the app) with its notification, and nothing else; no backups of the app's data (it
+/// the launcher entry, and opens `crewcraft://` links: invitations (T405), rooms and messages (T500); the INTERNET permission, the microphone and the camera for calls (T455, T461; the person is asked when a call first wants one, and a device without can have the app too), the service that lets a call go on behind other apps ([`dex::CALL_SERVICE`], T456: only the app itself starts it, and it ends with the app) with its notification, and nothing else; no backups of the app's data (it
 /// will hold the device's enrollment); the window resizes for the soft keyboard. The activity is not restarted when the
 /// phone's settings change ([`CONFIG_CHANGES`]). `enableOnBackInvokedCallback` is off, so Android 16 still sends the back
 /// button to the app as a key, as every older Android does; without it a NativeActivity is not told of it at all.
@@ -201,6 +201,7 @@ pub fn manifest_with_code(version: &Version, code: u32) -> String {
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="crewcraft" android:host="enroll" />
+                <data android:scheme="crewcraft" android:host="open" />
             </intent-filter>
         </activity>
         <service

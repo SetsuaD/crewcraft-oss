@@ -25,7 +25,7 @@ and a new layout.
 | T402 | Phone layout in `crewcraft-desktop-ui`: one pane at a time with back navigation, a bottom tab bar, larger touch targets, the composer above the keyboard | headless tests (egui_kittest) at phone sizes |
 | T403 | Device key in Android Keystore: a P-256 key generated inside the Keystore (hardware-backed where the phone has it), used for the enrollment request and for every TLS client signature through a custom rustls signer, so the private key never leaves the Keystore | **Done.** The emulator self-test enrolls against a real server and signs in, then signs in again after a restart; the Keystore's `KeyInfo` says where the key lives (below) |
 | T404 | App storage and lifecycle: the device record and last email in the app's private storage; reconnect after the app returns to the foreground | **Storage and restart done:** the T403 self-test reopens the app from its saved record. **Reconnect done by T240:** a lost connection or a reopened app resumes the session without a new code for 12 hours from the sign-in (docs/SECURITY-DESIGN.md section 5). The self-test checks it on the emulator: the connection drops, the session resumes with no code over a connection signed by the Keystore key, and after signing out the server refuses the ticket. Still to check on a real phone with T407: a long stay in the background |
-| T405 | Invitation links open the app: an intent filter for `crewcraft://enroll` | **Done** for a link that starts the app: on the emulator, a link from a real server opened the enrollment screen with the link filled in, and enrolling went on to the server's authenticator setup. A link tapped while the app is already running brings it forward without filling the form (below) |
+| T405 | Invitation links open the app: an intent filter for `crewcraft://enroll` | **Done** for a link that starts the app: on the emulator, a link from a real server opened the enrollment screen with the link filled in, and enrolling went on to the server's authenticator setup. T500 added links to rooms and messages, and links tapped while the app runs (below) |
 | T406 | Release packaging: a signed APK beside the desktop assets in the release, with `SHA256SUMS.txt`; a Play Store bundle (AAB) when the store listing exists | the APK installs on a real phone from the release page |
 | T407 | Acceptance on a real phone (Android 10+): the two-person flow with a desktop on the other side | recorded in the release notes |
 
@@ -172,16 +172,21 @@ Android 10 to 12, a file from the network.
   `crewcraft-server` on the Android 14 emulator, see the T403 pull request for the log. The emulator's Keystore
   is software, so the hardware level is checked on a real phone with T407.
 
-### Invitation links (T405)
+### Links (T405, T500)
 
-- The manifest lets the activity open `crewcraft://enroll` links (`VIEW`, `DEFAULT`, `BROWSABLE`). At start the
+- The manifest lets the activity open `crewcraft://enroll` (an invitation) and `crewcraft://open` links (a room or a
+  message) (`VIEW`, `DEFAULT`, `BROWSABLE`). At start the
   app reads the launching intent's data over JNI (`jvm::launch_link`, through `AndroidApp::activity_as_ptr`; the
   `ndk-context` context is the Application, not the activity), and `crewcraft::app::opened_with_link` takes it only
   if it parses as an invitation link. The window then fills the enrollment form's link field
   (`Update::InvitationLink`), only while the enrollment screen shows. The link is never logged.
-- Known limit: the activity is `singleTask`, and `NativeActivity` gives native code no new-intent callback, so a
-  link tapped while the app is already running brings it forward without filling the form; the person pastes it,
-  or closes the app and taps the link again. Lifting this needs a Java `onNewIntent`, which the app does not have.
+- `crewcraft://open` links go to `Window::open_place` (T498), once signed in when nobody is. Going back to the app from
+  the list of recent apps starts it with the link it was started with before; such a link opens no room again
+  (`crewcraft_android::opens`). The activity's class keeps what `onCreate` was given in its field `restored`, which tells
+  an activity that Android brings back from a new one.
+- The activity is `singleTask`, so a link tapped while the app runs brings it forward. Android tells only
+  `Activity.onNewIntent`, which the app's own class (`xtask/src/dex.rs`) keeps in its field `opened`; the event loop takes
+  it from there (`jvm::link_opened`).
 
 ## iOS (due 2027-03-31)
 
@@ -266,7 +271,8 @@ on-screen keyboard shows, and tap a field.
 - Each link goes to the crate's inbox (only the newest, at most 4096 bytes, only the `crewcraft` scheme, wiped from
   memory when dropped), which asks the window for a frame. `PhoneApp` hands it to the app before that frame
   (`DesktopApp::open_link`, the same path as Android's T405), which fills the enrollment form when it is an
-  invitation link. Only whether a link arrived and whether it was an invitation is logged, never the link.
+  invitation link and goes to the room or the message of a `crewcraft://open` link (T499). Only whether a link arrived
+  and whether the app could read it is logged, never the link.
 - Unlike Android, a link opened while the app is running fills the form too.
 - `crates/ios-links` is the one place on iOS with `unsafe` code (declaring the Objective-C class and using the window's
   handle): the crate sets `unsafe_code = "deny"` and allows it in its iOS module only. Its plain-Rust half (the

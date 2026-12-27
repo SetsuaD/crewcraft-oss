@@ -1,7 +1,8 @@
-//! The Java classes of the Android app, written here as Android's bytecode. Tasks T431 and T456.
+//! The Java classes of the Android app, written here as Android's bytecode. Tasks T431, T456 and T500.
 //!
 //! Android tells some things only to a class of the app's own: what a person picked in a picker goes to
-//! `Activity.onActivityResult`, which `android.app.NativeActivity` drops, and an app that goes on listening behind other
+//! `Activity.onActivityResult` and a link opened while the app runs to `Activity.onNewIntent`, which
+//! `android.app.NativeActivity` drops, and an app that goes on listening behind other
 //! apps must have a running `Service`. And what the icons in its bars look like may only be set on its main thread, which
 //! the Rust code does not run on. So there are two classes, which remember what the Rust code asks for and set the bars as
 //! it says (`apps/crewcraft-android/src/files.rs`, `sound.rs` and `jvm.rs`). In Java they would be:
@@ -11,13 +12,20 @@
 //!     public static volatile android.app.Service call;
 //!     public volatile android.content.Intent answer;
 //!     public volatile int bars;
+//!     public volatile android.content.Intent opened;
 //!     public volatile int request;
+//!     public volatile android.os.Bundle restored;
 //!     public volatile int result;
 //!     protected void onActivityResult(int request, int result, android.content.Intent answer) {
 //!         this.answer = answer;
 //!         this.result = result;
 //!         this.request = request;
 //!     }
+//!     protected void onCreate(android.os.Bundle restored) {
+//!         this.restored = restored;
+//!         super.onCreate(restored);
+//!     }
+//!     protected void onNewIntent(android.content.Intent opened) { this.opened = opened; }
 //!     public void run() { getWindow().getDecorView().setSystemUiVisibility(bars); }
 //! }
 //!
@@ -31,7 +39,8 @@
 //! ```
 //!
 //! There is no Java source and no Java compiler: this module writes the finished `classes.dex`
-//! (<https://source.android.com/docs/core/runtime/dex-format>). `request` is written last, so whoever sees it sees the
+//! (<https://source.android.com/docs/core/runtime/dex-format>). `restored` is written before `super.onCreate`, which starts
+//! the Rust code. `request` is written last, so whoever sees it sees the
 //! rest too.
 //!
 //! Called by: [`crate::android`], [`crate::aab`]. Calls: nothing of this crate.
@@ -47,6 +56,7 @@ const NATIVE_ACTIVITY: &str = "Landroid/app/NativeActivity;";
 const SERVICE: &str = "Landroid/app/Service;";
 const INTENT: &str = "Landroid/content/Intent;";
 const BINDER: &str = "Landroid/os/IBinder;";
+const BUNDLE: &str = "Landroid/os/Bundle;";
 const RUNNABLE: &str = "Ljava/lang/Runnable;";
 const WINDOW: &str = "Landroid/view/Window;";
 const VIEW: &str = "Landroid/view/View;";
@@ -142,6 +152,7 @@ fn constructor<'a>(class: &'a str, parent: &'a str) -> Code<'a> {
 fn app<'a>(activity: &'a str, service: &'a str) -> [Class<'a>; 2] {
     let field = |name, kind| Field { class: activity, name, kind };
     let (answer, bars) = (field("answer", INTENT), field("bars", INT));
+    let (opened, restored) = (field("opened", INTENT), field("restored", BUNDLE));
     let (request, result) = (field("request", INT), field("result", INT));
     let call = field("call", SERVICE);
     let method = |class, name, returns, takes| Method { class, name, shape: Shape { returns, takes } };
@@ -155,6 +166,17 @@ fn app<'a>(activity: &'a str, service: &'a str) -> [Class<'a>; 2] {
         Part::Field(request),
         Part::Is(0x000e), // return-void
     ];
+    // v0 is the activity, v1 what Android kept of it.
+    let created = vec![
+        Part::Is(0x015b), // iput-object v1, v0
+        Part::Field(restored),
+        Part::Is(0x206f), // invoke-super {v0, v1}
+        Part::Method(method(NATIVE_ACTIVITY, "onCreate", VOID, &[BUNDLE])),
+        Part::Is(0x0010),
+        Part::Is(0x000e), // return-void
+    ];
+    // v0 is the activity, v1 the intent: iput-object v1, v0; return-void
+    let opened_again = vec![Part::Is(0x015b), Part::Field(opened), Part::Is(0x000e)];
     // v0 is a register of its own, v1 the activity.
     let set_bars = vec![
         Part::Is(0x106e), // invoke-virtual {v1}
@@ -182,7 +204,7 @@ fn app<'a>(activity: &'a str, service: &'a str) -> [Class<'a>; 2] {
             parent: NATIVE_ACTIVITY,
             interfaces: vec![RUNNABLE],
             statics: vec![call],
-            fields: vec![answer, bars, request, result],
+            fields: vec![answer, bars, opened, request, restored, result],
             constructor: constructor(activity, NATIVE_ACTIVITY),
             methods: vec![
                 Code {
@@ -192,6 +214,15 @@ fn app<'a>(activity: &'a str, service: &'a str) -> [Class<'a>; 2] {
                     locals: 0,
                     passes: 0,
                     parts: answered,
+                },
+                Code { method: method(activity, "onCreate", VOID, &[BUNDLE]), access: PROTECTED, registers: 2, locals: 0, passes: 2, parts: created },
+                Code {
+                    method: method(activity, "onNewIntent", VOID, &[INTENT]),
+                    access: PROTECTED,
+                    registers: 2,
+                    locals: 0,
+                    passes: 0,
+                    parts: opened_again,
                 },
                 Code { method: method(activity, "run", VOID, &[]), access: PUBLIC, registers: 2, locals: 1, passes: 2, parts: set_bars },
             ],

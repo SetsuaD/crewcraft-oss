@@ -19,6 +19,8 @@ selftest = ["crewcraft/selftest"]
 
 [dependencies]
 crewcraft-client-core.workspace = true
+# Only the start of a link to a room or a message.
+crewcraft-enroll.workspace = true
 # Only to read the frame's output (does a text field want the keyboard?); the same egui eframe uses.
 egui = { version = "0.38", default-features = false }
 

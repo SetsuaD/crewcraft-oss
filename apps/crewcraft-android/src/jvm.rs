@@ -212,8 +212,37 @@ pub fn end_process(vm: &JavaVM) -> ! {
     std::process::exit(0)
 }
 
-/// The data of the intent that started the activity (`getIntent().getDataString()`): the link when the app was
-/// opened from a `crewcraft://` link, otherwise `None`.
+/// The link that was opened while the app ran, once: `onNewIntent` leaves the intent in the activity's own field
+/// (xtask/src/dex.rs). `None` when there is no new one, or it has no link.
+#[cfg(not(feature = "selftest"))]
+pub fn link_opened(app: &AndroidApp) -> Option<String> {
+    with_activity(app, "read the link it was opened with", |env, activity| {
+        let intent = env.get_field(activity, jni_str!("opened"), jni_sig!("Landroid/content/Intent;"))?.l()?;
+        if intent.is_null() {
+            return Ok(None);
+        }
+        env.set_field(activity, jni_str!("opened"), jni_sig!("Landroid/content/Intent;"), (&JObject::null()).into())?;
+        data(env, &intent)
+    })
+}
+
+/// The link an intent has.
+#[cfg(not(feature = "selftest"))]
+fn data(env: &mut Env<'_>, intent: &JObject<'_>) -> jni::errors::Result<Option<String>> {
+    let data = env.call_method(intent, jni_str!("getDataString"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+    if data.is_null() {
+        return Ok(None);
+    }
+    let data = env.cast_local::<JString>(data)?;
+    data.try_to_string(env).map(Some)
+}
+
+/// `Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`.
+#[cfg(not(feature = "selftest"))]
+const FROM_HISTORY: i32 = 0x0010_0000;
+
+/// The link the activity was started with (`getIntent().getDataString()`), when the app opens it ([`crate::opens`]);
+/// otherwise `None`.
 #[cfg(not(feature = "selftest"))]
 pub fn launch_link(vm: &JavaVM, activity_ptr: *mut c_void) -> Option<String> {
     let read = vm.attach_current_thread(|env| -> jni::errors::Result<Option<String>> {
@@ -225,12 +254,11 @@ pub fn launch_link(vm: &JavaVM, activity_ptr: *mut c_void) -> Option<String> {
         if intent.is_null() {
             return Ok(None);
         }
-        let data = env.call_method(&intent, jni_str!("getDataString"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
-        if data.is_null() {
-            return Ok(None);
-        }
-        let data = env.cast_local::<JString>(data)?;
-        data.try_to_string(env).map(Some)
+        // Android starts a task anew, or brings back an activity whose process it had ended.
+        let from_history = env.call_method(&intent, jni_str!("getFlags"), jni_sig!("()I"), &[])?.i()? & FROM_HISTORY != 0;
+        let restored = env.get_field(&activity, jni_str!("restored"), jni_sig!("Landroid/os/Bundle;"))?.l()?;
+        let again = from_history || !restored.is_null();
+        Ok(data(env, &intent)?.filter(|link| crate::opens(link, again)))
     });
     // The error names a JNI failure or a Java exception class, never the link.
     read.unwrap_or_else(|error| {

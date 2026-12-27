@@ -66,6 +66,20 @@ static APP: OnceLock<AndroidApp> = OnceLock::new();
 #[cfg(not(feature = "selftest"))]
 static WINDOW: OnceLock<egui::Context> = OnceLock::new();
 
+/// The link that was opened while the app runs, until the next frame opens it (T500).
+#[cfg(not(feature = "selftest"))]
+static LINK: Mutex<Option<String>> = Mutex::new(None);
+
+/// Opens a `crewcraft://` link in the window. The log says what became of it, never the link: an invitation is a secret.
+#[cfg(not(feature = "selftest"))]
+fn open_link(app: &mut DesktopApp, link: &str) {
+    if app.open_link(link) {
+        log::info!("CrewCraft opened from a link");
+    } else {
+        log::info!("CrewCraft opened from a link it cannot read ({} characters)", link.len());
+    }
+}
+
 /// How far the keyboard reaches, for `screen` too.
 #[cfg(not(feature = "selftest"))]
 static KEYBOARD_REACH: Mutex<crate::KeyboardReach> = Mutex::new(crate::KeyboardReach::new());
@@ -140,13 +154,8 @@ fn window(app: AndroidApp, dir: Option<std::path::PathBuf>) {
                 let mut file = assets.asset_manager().open(&path)?;
                 Some(String::from_utf8_lossy(file.buffer().ok()?).into_owned())
             }));
-            // Opened from a crewcraft://enroll link (T405): the link fills the enrollment form. Never logged.
             if let Some(link) = launch_link {
-                if inner.open_link(&link) {
-                    log::info!("CrewCraft opened from an invitation link");
-                } else {
-                    log::info!("CrewCraft opened from a link that is not an invitation link ({} characters)", link.len());
-                }
+                open_link(&mut inner, &link);
             }
             Ok(Box::new(PhoneApp {
                 inner: ios::PhoneApp::with_reader(inner, false, screen).with_bars(bars),
@@ -169,7 +178,7 @@ fn window(app: AndroidApp, dir: Option<std::path::PathBuf>) {
 }
 
 /// The window's event handler, which also has the window drawn again when the phone's light or dark setting changes (winit
-/// keeps that to itself), and ends the app when Android destroys the activity. Android's main thread waits
+/// keeps that to itself) and when a link is opened while the app runs, and ends the app when Android destroys the activity. Android's main thread waits
 /// in `onDestroy` until `android_main` returns, and winit 0.30 only logs that event: without this the app would hang
 /// there for good, and so would the activity Android starts in its place. The process ends here rather than through
 /// `ActiveEventLoop::exit`, on which eframe 0.37 panics once Android has taken the window. The app opens again when
@@ -214,6 +223,12 @@ impl<H: ApplicationHandler<eframe::UserEvent>> ApplicationHandler<eframe::UserEv
         let night = crate::jvm::night(&self.app);
         if night != self.night {
             self.night = night;
+            if let Some(window) = WINDOW.get() {
+                window.request_repaint();
+            }
+        }
+        if let Some(link) = crate::jvm::link_opened(&self.app) {
+            *LINK.lock().unwrap_or_else(PoisonError::into_inner) = Some(link);
             if let Some(window) = WINDOW.get() {
                 window.request_repaint();
             }
@@ -271,6 +286,9 @@ impl eframe::App for PhoneApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if let Some(link) = LINK.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            open_link(self.inner.inner_mut(), &link);
+        }
         eframe::App::ui(&mut self.inner, ui, frame);
         // While the camera is on there is a frame for each of its pictures, so a turn is seen at once.
         if self.inner.inner_mut().camera_on()
