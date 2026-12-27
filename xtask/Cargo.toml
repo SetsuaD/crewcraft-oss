@@ -47,5 +47,10 @@ x509-parser.workspace = true
 # A release key's seed is wiped from memory after use (T501).
 zeroize.workspace = true
 
+# The app reads back the license files these packages carry (T471).
+[dev-dependencies]
+crewcraft = { path = "../apps/crewcraft" }
+crewcraft-desktop-ui = { path = "../crates/desktop-ui" }
+
 [lints]
 workspace = true

@@ -219,6 +219,11 @@ pub fn device_name() -> String {
 /// The release version `cargo xtask` stamps into this build.
 const OWN_VERSION: Option<&str> = option_env!("CREWCRAFT_VERSION");
 
+/// The version in words, for the About dialog.
+fn about_version() -> String {
+    OWN_VERSION.map_or_else(|| "Built from source, without a version".to_owned(), |version| format!("Version {version}"))
+}
+
 /// The app without its window: it takes the window's actions and gives back window updates.
 pub struct Controller {
     store: Option<DeviceStore>,
@@ -1125,6 +1130,11 @@ impl DesktopApp {
         Self::with_controller(context, folder, |wake| Controller::start_phone(dir, phone, join, wake, WorkerConfig::default()))
     }
 
+    /// Where the About dialog gets the package's license files from (T471): beside the program, unless a phone says otherwise.
+    pub fn read_package_with(&mut self, read: crewcraft_desktop_ui::licenses::ReadFile) {
+        self.window.offer_about(about_version(), read);
+    }
+
     fn with_controller(context: &eframe::egui::Context, dir: Option<PathBuf>, start: impl FnOnce(Wake) -> (Controller, Vec<Update>)) -> Self {
         context.set_fonts(crewcraft_desktop_ui::fonts());
         let (appearance, mut problems) = load_appearance(dir.as_deref());
@@ -1161,6 +1171,7 @@ impl DesktopApp {
         }
         app.window.set_clock(crate::local_clock::clock());
         app.window.offer_colors(appearance, choice);
+        app.read_package_with(Box::new(crate::license_files::read));
         for update in updates {
             app.apply(update);
         }

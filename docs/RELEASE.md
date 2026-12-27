@@ -105,6 +105,9 @@ Every package carries `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`, the font's `OFL
   build, so nobody has to keep it.
 - `RUST-LIBRARY-LICENSES.html`: the same for Rust's standard library, as the toolchain ships it.
 
+The app shows them under About, and `crewcraft licenses` prints them (T471): `apps/crewcraft/src/license_files.rs` knows
+where each package keeps them, so a package that puts them elsewhere must be added there.
+
 Some crates come without a license text. They get the one of a crate from the same source under the same license, or
 else the usual text of Apache-2.0 or MIT, and the file says so. For any other license the build stops: a package must
 not leave without it. A notice that stands only in a source file's comment is not found; such code gets its notice in

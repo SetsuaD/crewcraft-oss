@@ -133,6 +133,13 @@ fn window(app: AndroidApp, dir: Option<std::path::PathBuf>) {
                 ),
                 None => DesktopApp::with_data_dir(&creation.egui_ctx, join, dir),
             };
+            // The license files are inside the package.
+            let assets = app.clone();
+            inner.read_package_with(Box::new(move |name| {
+                let path = std::ffi::CString::new(format!("licenses/{name}")).ok()?;
+                let mut file = assets.asset_manager().open(&path)?;
+                Some(String::from_utf8_lossy(file.buffer().ok()?).into_owned())
+            }));
             // Opened from a crewcraft://enroll link (T405): the link fills the enrollment form. Never logged.
             if let Some(link) = launch_link {
                 if inner.open_link(&link) {

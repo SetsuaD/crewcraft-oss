@@ -11,6 +11,7 @@
 //! Secrets typed into the window (password, invitation link, authenticator code) live in `Zeroizing` buffers, are
 //! moved into the `Action` that needs them, and are cleared from the form when it is submitted.
 
+mod about;
 mod access;
 mod app_update;
 pub mod appearance;
@@ -25,6 +26,7 @@ mod given_back;
 mod go_to;
 mod guest_lobby;
 mod importance;
+pub mod licenses;
 mod members;
 mod mentions;
 mod new_room;
@@ -805,6 +807,7 @@ pub struct Window {
     /// The person's own devices (T469).
     own_devices: own_devices::OwnDevices,
     colors: colors::Colors,
+    about: about::About,
     /// Asking "Delete this message?" for this selected message (T316).
     confirm_delete: bool,
     /// The composer is replacing the text of this message, `(room, cursor)` (T316).
@@ -1708,6 +1711,7 @@ impl Window {
             self.sections_ui(ui);
             self.own_devices_ui(ui);
             self.colors_ui(ui);
+            self.about_ui(ui);
             self.sound_ui(ui);
             self.share_ui(ui);
             // A load that ended behind another pane moves no focus later.
@@ -1748,12 +1752,17 @@ impl Window {
                             }
                         });
                     });
+                    self.about_link(ui);
                 });
                 if std::mem::replace(&mut self.form_view, view) != view {
                     keep_focus_in_view(ui);
                 }
             });
         });
+        if !self.about.open {
+            self.hand_focus_back(ui);
+        }
+        self.about_ui(ui);
     }
 
     /// Say `text` through the status line's live region (rule 4 of the Craft accessibility standard).
@@ -2011,6 +2020,7 @@ impl Window {
                 self.quiet_button(ui, false);
                 self.colors_button(ui, false);
                 self.go_to_button(ui);
+                self.about_button(ui, false);
             })
         });
         if self.activity_filter.is_some() {
@@ -2438,6 +2448,7 @@ impl Window {
                     self.quiet_button(ui, true);
                     self.colors_button(ui, true);
                     self.own_devices_button(ui, true);
+                    self.about_button(ui, true);
                     if ui.add_sized([ui.available_width(), TOUCH_TARGET], egui::Button::new("Sign out")).clicked() {
                         self.actions.push(Action::SignOut);
                     }
@@ -2547,14 +2558,14 @@ impl Window {
 
     /// Whether a dialog that takes its own Esc is open over the chat. The go-to box is not one of these.
     pub(crate) fn dialog_open(&self) -> bool {
-        self.quiet.open || self.sound.open || self.share.open || self.sections.open || self.own_devices.open || self.colors.open
+        self.quiet.open || self.sound.open || self.share.open || self.sections.open || self.own_devices.open || self.colors.open || self.about.open
     }
 
     /// Android's back button (T411): close the innermost thing open, as Esc does; else, in the phone layout, go back to
     /// the room list. False if there is nothing to go back from.
     fn go_back(&mut self, ui: &Ui) -> bool {
-        // Neither a form nor the notice that the app must be updated (T413b) has anything to go back to.
-        if self.screen() != Screen::Chat || self.must_update() {
+        // Neither a form nor the notice that the app must be updated (T413b) has anything to go back to but this dialog.
+        if !self.about.open && (self.screen() != Screen::Chat || self.must_update()) {
             return false;
         }
         if egui::Popup::is_any_open(ui.ctx()) {

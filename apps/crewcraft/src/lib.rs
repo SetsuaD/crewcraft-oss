@@ -22,6 +22,7 @@ pub mod ios_keys;
 pub mod key_vault;
 pub mod lab_client;
 pub mod lab_device;
+pub mod license_files;
 pub mod local_clock;
 pub mod loopback;
 mod notices;

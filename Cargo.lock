@@ -6674,6 +6674,8 @@ version = "0.0.0"
 dependencies = [
  "cab",
  "chrono",
+ "crewcraft",
+ "crewcraft-desktop-ui",
  "crewcraft-update",
  "ed25519-dalek",
  "flate2",

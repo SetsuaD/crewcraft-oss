@@ -65,6 +65,8 @@ fn run(args: &[OsString]) -> io::Result<()> {
             crewcraft::ios::run(true)?;
         }
         [flag] if flag == "--version" => version(),
+        [word] if word == "licenses" => licenses(None)?,
+        [word, name] if word == "licenses" => licenses(Some(text_arg(name)?))?,
         [word] if word == "start-with-system" => start_with_system(None)?,
         [word, choice] if word == "start-with-system" && (choice == "on" || choice == "off") => start_with_system(Some(choice == "on"))?,
         [word] if word == "sound" => sound(None)?,
@@ -128,6 +130,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
             service_post(|text| crewcraft::service_cli::reply_keeping(Path::new(store), room, message, key, text, SERVICE_ENROLL_TIMEOUT))?
         }
         _ => {
+            eprintln!("crewcraft licenses [name]");
             eprintln!("crewcraft start-with-system [on|off]");
             eprintln!("crewcraft sound [microphone|speaker|camera <number>|system]");
             eprintln!("    List the microphones and speakers for calls, the chosen ones marked *, or choose one by its number.");
@@ -290,6 +293,24 @@ fn version() {
     let (major, minor) = crewcraft_client_core::PROTOCOL_VERSION;
     // The release version `cargo xtask` stamps the build with, or the workspace's 0.0.0 for an unstamped build.
     println!("crewcraft {} (protocol {major}.{minor})", option_env!("CREWCRAFT_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")));
+}
+
+/// Name the software in this program with its license, or print the license texts of `name`, as the About dialog does (T471).
+fn licenses(name: Option<&str>) -> io::Result<()> {
+    let list = crewcraft_desktop_ui::licenses::licenses(&crewcraft::license_files::read);
+    if list.is_empty() {
+        return Err(io::Error::other("this copy came without its license files; every package of CrewCraft has them"));
+    }
+    let mut out = io::stdout().lock();
+    let Some(name) = name else {
+        return list.iter().try_for_each(|license| writeln!(out, "{}: {}", license.name, license.license));
+    };
+    // Named with or without its version.
+    let mut wanted = list.iter().filter(|license| license.name == name || license.name.split(' ').next() == Some(name)).peekable();
+    if wanted.peek().is_none() {
+        return Err(io::Error::other(format!("nothing in CrewCraft is called {name:?}; `crewcraft licenses` lists all names")));
+    }
+    wanted.try_for_each(|license| writeln!(out, "{}: {}\n\n{}\n", license.name, license.license, license.text))
 }
 
 /// Say whether CrewCraft starts when its person signs in to this computer, after turning that on or off when

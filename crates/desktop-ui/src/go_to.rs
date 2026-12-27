@@ -54,6 +54,7 @@ enum Do {
     EndPause,
     Quiet,
     Colors,
+    About,
     OwnDevices,
     SignOut,
 }
@@ -139,6 +140,7 @@ impl Do {
             Self::EndPause => "End the pause of notifications",
             Self::Quiet => "Change the quiet hours",
             Self::Colors => "Choose light or dark colors, or a theme",
+            Self::About => "Show the version and the open-source licenses",
             Self::OwnDevices => "Show your devices, to sign one out or remove it",
             Self::SignOut => "Sign out",
         }
@@ -275,6 +277,7 @@ impl Window {
         }
         can.extend(self.colors_offered().then_some(Do::Colors));
         can.extend(self.own_devices.offered.then_some(Do::OwnDevices));
+        can.extend(self.about_offered().then_some(Do::About));
         can.extend([Do::Keys, Do::SignOut]);
         can
     }
@@ -401,6 +404,10 @@ impl Window {
                 let opener = self.go_to.before.take();
                 self.open_colors(opener);
             }
+            Do::About => {
+                let opener = self.go_to.before.take();
+                self.open_about(opener);
+            }
             Do::OwnDevices => {
                 let opener = self.go_to.before.take();
                 self.open_own_devices(opener);
@@ -476,6 +483,14 @@ impl Window {
         self.go_to.give_back = control;
     }
 
+    /// Hand it over once the window is drawn without the dialog: under it, a control cannot take the focus.
+    pub(crate) fn hand_focus_back(&mut self, ui: &Ui) {
+        if let Some(control) = self.go_to.give_back.take() {
+            ui.memory_mut(|memory| memory.request_focus(control));
+            ui.ctx().request_repaint();
+        }
+    }
+
     /// Put the dialog away, with focus back where it was.
     pub(crate) fn close_go_to(&mut self) {
         self.go_to.open = None;
@@ -485,11 +500,7 @@ impl Window {
     /// The dialog that is open, over whatever the window shows. Esc closes it.
     pub(crate) fn go_to_ui(&mut self, ui: &mut Ui) {
         let Some(dialog) = self.go_to.open else {
-            // Once the window is drawn without the dialog: under it, a control cannot take the focus.
-            if let Some(control) = self.go_to.give_back.take() {
-                ui.memory_mut(|memory| memory.request_focus(control));
-                ui.ctx().request_repaint();
-            }
+            self.hand_focus_back(ui);
             return;
         };
         let mut chosen = None;
