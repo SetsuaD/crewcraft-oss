@@ -1,22 +1,30 @@
-//! Draws a message's words with their formatting, and its links (task T473). What they are comes from `text::formatted`;
+//! Draws a message's words with their formatting, and its links (tasks T473, T474). What they are comes from `text::formatted`;
 //! which words name the reader, from `mentions::named`. Called by the feed's bubbles in `lib.rs`; opens nothing itself.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use crewcraft_theme::{Color, contrast_ratio};
+use egui::cache::{ComputerMut, FrameCache};
 use egui::epaint::text::VariationCoords;
+use egui::text::LayoutJob;
 use egui::text_selection::LabelSelectionState;
 use egui::{
-    Color32, CursorIcon, Galley, Label, Margin, Popup, PopupKind, Pos2, Rect, Response, Role, Sense, Stroke, StrokeKind, TextFormat, TextStyle, Ui,
-    WidgetInfo,
+    Align2, Color32, CursorIcon, Galley, Label, Margin, Popup, PopupKind, Pos2, Rect, Response, Role, Sense, Stroke, StrokeKind, TextFormat,
+    TextStyle, Ui, Vec2, WidgetInfo,
 };
 
-use crate::text::Formatted;
+use crate::text::{Block, Formatted, Kind, formatted};
 
 /// The least contrast of text against what is behind it (WCAG 2.2 AA).
 const READABLE: f64 = 4.5;
 /// How bold bold is, on the font's own scale (400 is the normal weight).
 const BOLD: f32 = 700.0;
+/// How far in an item of a list is for each step, and the space between its mark and its words.
+const ITEM_INDENT: f32 = 24.0;
+const MARK_GAP: f32 = 6.0;
+const QUOTE_INDENT: f32 = 12.0;
+const CODE_MARGIN: f32 = 6.0;
 
 /// What a person did to a message's words.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,9 +33,24 @@ pub(crate) enum Did {
     Opened(String),
 }
 
-/// Whether `words` need more than one plain format.
+/// Whether `words` are one piece of text without any format.
 pub(crate) fn is_plain(words: &Formatted, named: &[Range<usize>]) -> bool {
-    words.formats.is_empty() && words.links.is_empty() && named.is_empty()
+    matches!(words.blocks[..], [Block { kind: Kind::Lines, .. }]) && words.formats.is_empty() && words.links.is_empty() && named.is_empty()
+}
+
+/// Reads messages, keeping what it read for as long as they are on the screen.
+#[derive(Default)]
+struct Reader;
+
+impl ComputerMut<&str, Arc<Formatted>> for Reader {
+    fn compute(&mut self, html: &str) -> Arc<Formatted> {
+        Arc::new(formatted(html))
+    }
+}
+
+/// The words of a message that is drawn in every frame.
+pub(crate) fn words_of(ui: &Ui, html: &str) -> Arc<Formatted> {
+    ui.memory_mut(|memory| memory.caches.cache::<FrameCache<Arc<Formatted>, Reader>>().get(html).clone())
 }
 
 fn solid(color: Color32) -> Color {
@@ -36,24 +59,95 @@ fn solid(color: Color32) -> Color {
 
 /// Draw `words` in a bubble filled with `fill`: a label that can be clicked, and in it each link as a control of its own.
 pub(crate) fn words_ui(ui: &mut Ui, words: &Formatted, named: &[Range<usize>], fill: Color32) -> (Response, Option<Did>) {
-    let label = Label::new(job(ui, words, named, fill)).wrap().sense(Sense::click());
-    let (at, galley, response) = label.layout_in_ui(ui);
-    response.widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), galley.text()));
-    let color = ui.visuals().text_color();
-    let underline = if response.has_focus() { Stroke::new(1.0, color) } else { Stroke::NONE };
-    LabelSelectionState::label_text_selection(ui, &response, at, galley.clone(), color, underline);
+    match &words.blocks[..] {
+        [only] if only.kind == Kind::Lines => {
+            let label = Label::new(job(ui, words, named, &only.range, fill)).wrap().sense(Sense::click());
+            let (at, galley, response) = label.layout_in_ui(ui);
+            response.widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), &words.text));
+            let did = galley_ui(ui, words, &only.range, &galley, at, &response, response.has_focus());
+            (response, did)
+        }
+        blocks => blocks_ui(ui, words, blocks, named, fill),
+    }
+}
+
+/// One block, laid out: what is drawn, how far in, and how far down.
+struct Placed<'a> {
+    block: &'a Block,
+    galley: Arc<Galley>,
+    indent: f32,
+    top: f32,
+}
+
+/// Lines, lists, quotes and code under one another. To the keyboard and a screen reader they are one message.
+fn blocks_ui(ui: &mut Ui, words: &Formatted, blocks: &[Block], named: &[Range<usize>], fill: Color32) -> (Response, Option<Did>) {
+    let code = code_color(ui, fill);
+    let (mut placed, mut size): (Vec<Placed<'_>>, _) = (Vec::new(), Vec2::ZERO);
+    for block in blocks {
+        let (indent, around) = match block.kind {
+            Kind::Lines => (0.0, 0.0),
+            Kind::Quote => (QUOTE_INDENT, 0.0),
+            Kind::Code => (CODE_MARGIN, CODE_MARGIN),
+            Kind::Item(steps) => (ITEM_INDENT * (steps as f32 + 1.0), 0.0),
+        };
+        let behind = if block.kind == Kind::Code { code } else { fill };
+        let mut job = job(ui, words, named, &block.range, behind);
+        job.wrap.max_width = (ui.available_width() - indent - around).max(1.0);
+        let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+        let items = matches!(block.kind, Kind::Item(_)) && placed.last().is_some_and(|last| matches!(last.block.kind, Kind::Item(_)));
+        let top = if placed.is_empty() { 0.0 } else { size.y + if items { 2.0 } else { 6.0 } };
+        size = Vec2::new(size.x.max(indent + galley.size().x + around), top + galley.size().y + 2.0 * around);
+        placed.push(Placed { block, galley, indent, top: top + around });
+    }
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), &words.text));
+    let visuals = ui.visuals();
     let mut did = (response.clicked() || response.secondary_clicked()).then_some(Did::Clicked);
-    for (index, link) in words.links.iter().enumerate() {
-        did = link_ui(
-            ui,
-            response.id.with(("link", index)),
-            &places(&galley, at, &words.text, &link.range),
-            &words.text[link.range.clone()],
-            &link.address,
-        )
-        .or(did);
+    for Placed { block, galley, indent, top } in &placed {
+        let at = rect.min + Vec2::new(*indent, *top);
+        let place = Rect::from_min_size(at, galley.size());
+        match block.kind {
+            Kind::Lines => {}
+            Kind::Quote => {
+                let bar = Rect::from_min_max(egui::pos2(rect.left(), place.top()), egui::pos2(rect.left() + 3.0, place.bottom()));
+                ui.painter().rect_filled(bar, 1.5, visuals.weak_text_color());
+            }
+            Kind::Code => {
+                let all = Rect::from_x_y_ranges(rect.x_range(), place.y_range()).expand2(Vec2::new(0.0, CODE_MARGIN));
+                ui.painter().rect_filled(all, 4.0, code);
+            }
+            Kind::Item(_) => {
+                let mark = words.text[block.mark.clone()].trim_end();
+                let font = TextStyle::Body.resolve(ui.style());
+                ui.painter().text(place.left_top() - Vec2::new(MARK_GAP, 0.0), Align2::RIGHT_TOP, mark, font, visuals.text_color());
+            }
+        }
+        // Selecting text needs a place of its own for each piece.
+        let sense = if ui.input(|input| input.has_touch_screen()) { Sense::CLICK } else { Sense::CLICK | Sense::DRAG };
+        let piece = ui.interact(place, response.id.with(("block", block.range.start)), sense);
+        did = galley_ui(ui, words, &block.range, galley, at, &piece, response.has_focus()).or(did);
     }
     (response, did)
+}
+
+/// Draw the text of the bytes `range`, which `response` is for, with its links.
+fn galley_ui(ui: &Ui, words: &Formatted, range: &Range<usize>, galley: &Arc<Galley>, at: Pos2, response: &Response, focused: bool) -> Option<Did> {
+    let color = ui.visuals().text_color();
+    let underline = if focused { Stroke::new(1.0, color) } else { Stroke::NONE };
+    LabelSelectionState::label_text_selection(ui, response, at, galley.clone(), color, underline);
+    let mut did = (response.clicked() || response.secondary_clicked()).then_some(Did::Clicked);
+    for (index, link) in words.links.iter().enumerate().filter(|(_, link)| range.contains(&link.range.start)) {
+        let inside = link.range.start - range.start..link.range.end - range.start;
+        let places = places(galley, at, &words.text[range.clone()], &inside);
+        did = link_ui(ui, response.id.with(("link", index)), &places, &words.text[link.range.clone()], &link.address).or(did);
+    }
+    did
+}
+
+/// What is behind code on `fill`.
+fn code_color(ui: &Ui, fill: Color32) -> Color32 {
+    let visuals = ui.visuals();
+    [visuals.extreme_bg_color, visuals.faint_bg_color].into_iter().find(|color| *color != fill).unwrap_or(fill)
 }
 
 /// One link: a control over each line it is on, of which the first is the one the keyboard and a screen reader meet.
@@ -100,19 +194,19 @@ fn places(galley: &Galley, at: Pos2, text: &str, range: &Range<usize>) -> Vec<Re
     places
 }
 
-/// The words in their formats. Colours come from the theme; one that could not be read on `fill` gives way to the
-/// text's own, and a link is underlined in any case.
-fn job(ui: &Ui, words: &Formatted, named: &[Range<usize>], fill: Color32) -> egui::text::LayoutJob {
+/// The bytes `range` of the words in their formats. Colours come from the theme; one that could not be read on `fill`
+/// gives way to the text's own, and a link is underlined in any case.
+fn job(ui: &Ui, words: &Formatted, named: &[Range<usize>], range: &Range<usize>, fill: Color32) -> LayoutJob {
     let visuals = ui.visuals();
     let plain = TextFormat::simple(TextStyle::Body.resolve(ui.style()), visuals.text_color());
     let readable = |color: Color32, on: Color32| if contrast_ratio(solid(color), solid(on)) >= READABLE { color } else { plain.color };
-    let code = [visuals.extreme_bg_color, visuals.faint_bg_color].into_iter().find(|color| *color != fill).unwrap_or(fill);
-    let mut cuts: Vec<usize> = [0, words.text.len()].into();
+    let code = code_color(ui, fill);
     let ranges = words.formats.iter().map(|(range, _)| range).chain(words.links.iter().map(|link| &link.range)).chain(named);
-    cuts.extend(ranges.flat_map(|range| [range.start, range.end]));
+    let mut cuts: Vec<usize> = ranges.flat_map(|range| [range.start, range.end]).filter(|cut| range.contains(cut)).collect();
+    cuts.extend([range.start, range.end]);
     cuts.sort_unstable();
     cuts.dedup();
-    let mut job = egui::text::LayoutJob::default();
+    let mut job = LayoutJob::default();
     for cut in cuts.windows(2) {
         let &[start, end] = cut else { continue };
         let format = words.formats.iter().find(|(range, _)| range.contains(&start)).map(|(_, format)| *format).unwrap_or_default();

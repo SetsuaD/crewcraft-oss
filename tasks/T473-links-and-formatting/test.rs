@@ -40,8 +40,8 @@ fn a_message_is_read_with_its_formats() {
         formats,
         [("bold", Format { bold: true, ..none }), ("slanted", Format { italic: true, ..none }), ("a * b", Format { code: true, ..none })]
     );
-    // Formats inside one another, and a tag nobody closed.
-    let read = formatted("<b>a<i>b</i></b><s>c");
+    // Formats inside one another.
+    let read = formatted(&render("**a*b*** ~~c~~"));
     let formats: Vec<_> = read.formats.iter().map(|(range, format)| (&read.text[range.clone()], *format)).collect();
     let bold = Format { bold: true, ..none };
     assert_eq!(formats, [("a", bold), ("b", Format { italic: true, ..bold }), ("c", Format { struck: true, ..none })]);

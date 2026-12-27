@@ -1,0 +1,28 @@
+{
+  "id": "T474-lists-quotes-code",
+  "title": "Lists, quotes, blocks of code and struck words in messages",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/markup.rs",
+    "crates/desktop-ui/src/mentions.rs",
+    "crates/desktop-ui/src/rich_text.rs",
+    "crates/desktop-ui/src/text.rs",
+    "crates/desktop-ui/tests/t473_links_and_formatting.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/CRAFT-LIBS.md",
+    "docs/REQUIREMENTS.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t474_lists_quotes_code.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t474_lists_quotes_code",
+  "depends_on": [
+    "T473-links-and-formatting"
+  ],
+  "spec": "The window reads the formatting of a message from what was typed for it, which it takes back from the server's HTML, so older messages show it and no server has to change. Besides bold, italic, code words and links it reads: ~~struck~~ words; _italic_ around whole words only, so a_file_name stays; marks within marks; lines starting with '- ', '* ', '1. ' or '1) ' as items of a list, one step further in for each two spaces; lines starting with '> ' as a quote; lines between two lines of three backticks as code, in which nothing else is read. Marks that are not closed, or on a line of their own kind that does not fit, stay as typed. Items stand in from the words before them and go on under their own words; a quote has a bar at its side; code has a background of its own. To the keyboard and a screen reader a message stays one text, its links after it. Previews, notifications and quotes take their words from the same parser.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/ACCESSIBILITY.md"
+  ]
+}

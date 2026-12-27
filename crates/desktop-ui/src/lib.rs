@@ -27,6 +27,7 @@ mod go_to;
 mod guest_lobby;
 mod importance;
 pub mod licenses;
+mod markup;
 mod members;
 mod mentions;
 mod new_room;
@@ -3966,18 +3967,18 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
     };
     let (words, pending, failed) = match row {
         FeedRow::Message { html, edited, .. } => {
-            let mut words = text::formatted(html);
+            let mut words = std::sync::Arc::unwrap_or_clone(rich_text::words_of(ui, html));
             if words.text.is_empty() {
-                words.text = message_text(html);
+                words = text::Formatted::plain(message_text(html));
             }
             if *edited {
-                words.text.push_str("  (edited)");
+                words.remark("(edited)");
             }
             (words, false, false)
         }
         FeedRow::Pending { body, failed, .. } => {
             let text = format!("{body}  ({})", if *failed { "Not sent" } else { "Sending" });
-            (text::Formatted { text, ..text::Formatted::default() }, true, *failed)
+            (text::Formatted::plain(text), true, *failed)
         }
     };
     let layout = if mine { Layout::right_to_left(Align::Min) } else { Layout::left_to_right(Align::Min) };

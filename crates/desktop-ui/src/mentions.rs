@@ -129,8 +129,7 @@ fn caret(ctx: &Context, id: Id, text: &str) -> Option<usize> {
 pub(crate) fn named(words: &crate::text::Formatted, me: &str) -> Vec<std::ops::Range<usize>> {
     let local = me.split('@').next().unwrap_or_default();
     let mine = |name: &str| name == EVERYONE || name.eq_ignore_ascii_case(me) || name.eq_ignore_ascii_case(local);
-    let code = |at: usize| words.formats.iter().any(|(range, format)| format.code && range.contains(&at));
-    mention::mentions(&words.text).into_iter().filter(|(range, name)| mine(name) && !code(range.start)).map(|(range, _)| range).collect()
+    mention::mentions(&words.text).into_iter().filter(|(range, name)| mine(name) && !words.is_code(range.start)).map(|(range, _)| range).collect()
 }
 
 impl Window {
