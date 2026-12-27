@@ -130,7 +130,7 @@ fn a_working_server_is_healthy_and_checking_it_changes_nothing() {
         for name in ["accounts", "rooms", "disk", "listener"] {
             assert_eq!(checks[name]["state"], "ok", "{name}: {checks}");
         }
-        for name in ["identity_provider", "authorizer"] {
+        for name in ["identity_provider", "authorizer", "media_server"] {
             assert_eq!(checks[name]["state"], "not configured", "{name}: {checks}");
         }
     }
@@ -176,6 +176,29 @@ fn a_store_or_disk_that_fails_is_named() {
     // Settings that cannot be read are a failure in the report too.
     fs::remove_file(data.join("server.conf")).unwrap();
     assert_eq!(failing(&health(&data).1), ["accounts", "listener", "rooms"]);
+}
+
+/// The media server of `media.toml` is asked too (task T491; what it is asked is tested beside the media server).
+#[test]
+fn a_media_server_out_of_reach_is_named() {
+    let scratch = Scratch::new("med");
+    let (data, _) = install(&scratch.0, "d");
+    let out = scratch.0.join("m");
+    assert!(command(&["media-link-cert", data.to_str().unwrap(), "media.example.org", out.to_str().unwrap()]).output().unwrap().status.success());
+    // Taken, so that nothing else can answer there, and closed to whoever connects.
+    let nobody = TcpListener::bind("127.0.0.1:0").unwrap();
+    let control = nobody.local_addr().unwrap();
+    thread::spawn(move || nobody.incoming().for_each(drop));
+    fs::write(
+        data.join("media.toml"),
+        format!(
+            "[media]\nserver-name = \"media.example.org\"\naddress = \"127.0.0.1:3478\"\ncontrol = \"{control}\"\nkey = \"media.key\"\nca-bundle = \"media-ca.pem\"\nclient-certificate = \"media-client.pem\"\nclient-key = \"media-client-key.pem\"\n"
+        ),
+    )
+    .unwrap();
+    let _serving = Serving::start(&data);
+    let checks = health(&data).1;
+    assert_eq!(failing(&checks), ["media_server"], "{checks}");
 }
 
 /// The real journal, whose disk can refuse a write.

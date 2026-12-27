@@ -166,6 +166,7 @@ impl LabRuntime {
     #[cfg(unix)]
     pub fn serve_enrolled_with_control(self, shutdown: &AtomicBool, control: ControlSocket) -> io::Result<()> {
         let health = HealthProbe::new(self.ownership.path(), self.external.clone())
+            .with_media(self.media.as_ref().and_then(MediaLink::check))
             .with_service_refusals(self.refusals.clone())
             .with_audit(self.audit.clone());
         let audit = self.audit.clone();

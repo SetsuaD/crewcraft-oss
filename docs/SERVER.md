@@ -364,7 +364,7 @@ It prints one line of JSON and exits non-zero when anything failed, so a timer o
 raise the alarm:
 
 ```json
-{"checks":{"accounts":{"state":"ok"},"audit":{"state":"ok"},"authorizer":{"state":"not configured"},"disk":{"state":"ok"},"identity_provider":{"state":"not configured"},"listener":{"state":"ok"},"rooms":{"state":"ok"}},"status":"ok"}
+{"checks":{"accounts":{"state":"ok"},"audit":{"state":"ok"},"authorizer":{"state":"not configured"},"disk":{"state":"ok"},"identity_provider":{"state":"not configured"},"listener":{"state":"ok"},"media_server":{"state":"not configured"},"rooms":{"state":"ok"}},"status":"ok"}
 ```
 
 | Check | What it shows |
@@ -375,13 +375,13 @@ raise the alarm:
 | `listener` | The address the server listens on, tried from this machine, answers with a certificate clients accept: signed by this server's root, for its name, not expired. DNS, port forwarding and firewalls need a check from outside. |
 | `identity_provider` | With `identity.toml`: the provider's discovery document and signing keys, fetched now rather than from a cache. |
 | `authorizer` | With an `[authorizer]`: it answers a question with a decision ([AUTHORIZER.md](AUTHORIZER.md)). |
+| `media_server` | With a `media.toml` ([CALLS.md](CALLS.md)): people can join calls. The media server is asked what it is asked for everyone who joins, and takes this server's credentials. Nobody is added to a call. It also fails when a certificate between the two servers ends within 7 days (or within the last quarter of a shorter life), while calls still work; the detail says so. That people reach the media server's UDP port needs a check from outside. |
 | `server` | Appears only when no running server gave a report: none is running, it is an older version, it is too busy to answer, or it could not open its control socket (section 4). |
 
 A failing check has a `detail`. One that hangs is reported as failing, with the results of the others. When several hang
 the command can take about 20 seconds, so give a monitoring job a time limit of 30. The command asks over the control
-socket, so it works only as the server's own account, and nobody on the network can ask. It does not cover the media
-server yet, and it is not available on Windows.
-Every few minutes is often enough: each run asks the provider and the authorizer.
+socket, so it works only as the server's own account, and nobody on the network can ask. It is not available on
+Windows. Every few minutes is often enough: each run asks the provider, the authorizer and the media server.
 
 When a running server answered, the report also has `service_refusals`: how many requests of each service account
 (section 4) it refused since it started, by reason. A service is a program, and a program that is refused does not

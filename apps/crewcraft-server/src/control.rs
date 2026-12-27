@@ -696,7 +696,7 @@ mod tests {
     #[test]
     fn a_health_answer_with_everything_failing_fits_one_message() {
         let mut report = Report::default();
-        for name in ["accounts", "rooms", "disk", "identity_provider", "authorizer"] {
+        for name in ["accounts", "rooms", "disk", "identity_provider", "authorizer", "media_server"] {
             report.add(name, Err("\"".repeat(1000)));
         }
         report.add("audit", Err("\"".repeat(MAX_AUDIT_DETAIL)));

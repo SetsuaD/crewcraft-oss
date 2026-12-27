@@ -151,7 +151,8 @@ certificate, each good for 30 days, written owner-only under the names both `med
 server's device CA, because every enrolled device holds a client certificate from it and must not reach the control
 port. To rotate, run it again (it replaces the files), copy the media server's three files across and restart both;
 until both have the new files the link refuses to connect and the chat server keeps its events waiting.
-Operator-supplied PEM files still work.
+Operator-supplied PEM files still work. `crewcraft-server health` says so when either certificate ends within 7 days
+(task T491, [SERVER.md](SERVER.md) section 5).
 
 **Built (T360b6).** The join path. A participant sends `CallOffer` (request 31, with `FEATURE_MEDIA`): the room, the call,
 the credential from `CallStart` or `CallJoin` and its WebRTC offer, over its existing device connection. The chat server

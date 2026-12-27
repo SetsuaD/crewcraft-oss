@@ -23,6 +23,7 @@ pub mod lab_server;
 pub mod lab_state;
 mod later;
 pub mod listener;
+pub mod media_check;
 pub mod media_link;
 pub mod person_admin;
 pub mod server_install;

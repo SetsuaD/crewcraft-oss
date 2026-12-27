@@ -61,8 +61,8 @@ crewcraft-server first-run <new-data-directory> --name <server-name> --admin <em
 crewcraft-server serve <data-directory>
     Serve with the recorded name and listen address until interrupted.
 crewcraft-server health <data-directory>
-    Check the running server: its stores, a write and read on its disk, its listener's certificate, and the identity
-    provider and external authorizer when identity.toml names them. Prints one line of JSON within about 20 seconds,
+    Check the running server: its stores, a write and read on its disk, its listener's certificate, the identity
+    provider and external authorizer when identity.toml names them, and the media server when media.toml does. Prints one line of JSON within about 20 seconds,
     and exits non-zero when a check fails or no server is running. Run it as the server's own account; it is not available on Windows yet.
 crewcraft-server backup <data-directory> <new-directory>
     Copy everything the server keeps into a new directory, and check that the copy opens and holds every uploaded

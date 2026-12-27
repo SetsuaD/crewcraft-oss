@@ -2,11 +2,11 @@
 //!
 //! Owns: the checks, what each one reports, and the JSON report. The running server makes the checks only it can make
 //! (`HealthProbe::run`, asked over the control socket): its two stores, a real write and read in the data directory,
-//! the audit log (task T620k), and, when `identity.toml` configures them, the identity provider and the external authorizer. The command makes the
-//! one that has to come from outside the server (`listener`): its own listen address, tried from this machine, completes a
+//! the audit log (task T620k), and, when they are configured, the identity provider and the external authorizer
+//! (`identity.toml`) and the media server (`media.toml`, task T491). The command makes the one that has to come from outside the server (`listener`): its own listen address, tried from this machine, completes a
 //! TLS handshake with a certificate clients accept. DNS, port forwarding and firewalls are not covered.
 //! Does not own: the control socket's format (`control`), how the provider and the authorizer are asked
-//! (`external_signin`).
+//! (`external_signin`), what the media server is asked (`media_check`).
 //! Called by: `control` (the server's side) and `main` (the command).
 //!
 //! Nothing here is reachable from the network: the checks write to disk and call other systems, so only the server's
@@ -43,6 +43,7 @@ use serde_json::{Map, Value, json};
 use crate::audit_file::Audit;
 use crate::external_signin::ExternalSignIn;
 use crate::lab_installation::{ACCOUNTS, ROOMS};
+use crate::media_check::MediaCheck;
 use crate::server_install::{self, ServerConfig};
 use crate::service_refusals::{ServiceRefusals, Shown};
 
@@ -56,7 +57,7 @@ const LOCK_RETRY: Duration = Duration::from_millis(5);
 /// How long the command waits for the listener's handshake.
 pub const LISTENER_WAIT: Duration = Duration::from_secs(5);
 /// The longest detail in a report, in characters. It keeps the server's report inside one control message.
-const MAX_DETAIL: usize = 300;
+const MAX_DETAIL: usize = 240;
 /// The longest detail of the audit log's check. Shorter, so that the whole report still fits one control message.
 pub(crate) const MAX_AUDIT_DETAIL: usize = 100;
 /// The most bytes of the report that service accounts' refusals take, so that it still fits one control message with
@@ -171,17 +172,19 @@ impl fmt::Display for Report {
 pub struct HealthProbe {
     data: PathBuf,
     external: Option<Arc<ExternalSignIn>>,
+    media: Option<Arc<MediaCheck>>,
     disk: Background,
     provider: Background,
     authorizer: Background,
+    media_server: Background,
     refusals: Option<Arc<ServiceRefusals>>,
     audit: Option<Arc<Audit>>,
 }
 
 impl HealthProbe {
     pub fn new(data: &Path, external: Option<Arc<ExternalSignIn>>) -> Self {
-        let (disk, provider, authorizer) = Default::default();
-        Self { data: data.to_path_buf(), external, disk, provider, authorizer, refusals: None, audit: None }
+        let (disk, provider, authorizer, media_server) = Default::default();
+        Self { data: data.to_path_buf(), external, media: None, disk, provider, authorizer, media_server, refusals: None, audit: None }
     }
 
     /// Also report the refused requests of service accounts counted in `refusals` (task T620j).
@@ -193,6 +196,12 @@ impl HealthProbe {
     /// Also check that administrative actions can be, and were, recorded in `audit` (task T620k).
     pub fn with_audit(mut self, audit: Arc<Audit>) -> Self {
         self.audit = Some(audit);
+        self
+    }
+
+    /// Also ask the media server whether people can join calls (task T491).
+    pub fn with_media(mut self, media: Option<Arc<MediaCheck>>) -> Self {
+        self.media = media;
         self
     }
 
@@ -209,6 +218,9 @@ impl HealthProbe {
         if let Some(asked) = deciding.cloned() {
             self.authorizer.start(move || asked.check_authorizer());
         }
+        if let Some(asked) = self.media.clone() {
+            self.media_server.start(move || asked.run(now_ms));
+        }
         let mut report = Report::default();
         let look = |store: &AccountStore| (store.writable(), store.journal_size(), store.journal_metadata());
         report.add("accounts", check_store(accounts, &self.data.join(ACCOUNTS), deadline, look));
@@ -221,6 +233,7 @@ impl HealthProbe {
         }
         report.add("identity_provider", if external.is_some() { self.provider.wait(deadline).into() } else { State::NotConfigured });
         report.add("authorizer", if deciding.is_some() { self.authorizer.wait(deadline).into() } else { State::NotConfigured });
+        report.add("media_server", if self.media.is_some() { self.media_server.wait(deadline).into() } else { State::NotConfigured });
         if let Some(refusals) = &self.refusals {
             report.set_service_refusals(refusals.shown(REFUSALS_BYTES));
         }

@@ -213,8 +213,8 @@ directory (Linux and macOS; task T238). It is a local channel for the server's o
   a failed display does offline. Nothing logs a request or a code.
 - Messages are small and strict: a 4-byte length up to 4096, at most 8 length-prefixed UTF-8 fields, one exchange per
   connection within 10 seconds, answered one at a time.
-- `health` (task T241) uses the same channel. Its checks write to disk and call the identity provider and the
-  authorizer, so no network peer, not even an enrolled device, can ask for them. The report names checks and errors,
+- `health` (task T241) uses the same channel. Its checks write to disk and call the identity provider, the
+  authorizer and the media server, so no network peer, not even an enrolled device, can ask for them. The report names checks and errors,
   never a person, a key or a token.
 - A socket left behind by a crash is replaced only once connecting to it is refused; anything else at that path is
   left alone. The socket is removed when the server stops.
