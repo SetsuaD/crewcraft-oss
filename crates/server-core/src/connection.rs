@@ -311,6 +311,7 @@ impl Connection {
                 .or_else(|| writing(s, user, request, now))
                 .or_else(|| receipts(s, user, request, now))
                 .or_else(|| reports(s, people, user, request, now))
+                .or_else(|| later(s, user, request, now))
                 .or_else(|| meetings(s, user, request, now, media_device, guests_on))
                 .or_else(|| guest_meetings(s, user, request, now))
             {
@@ -364,6 +365,7 @@ impl Connection {
             let presence_on = self.more & crewcraft_proto::more::PRESENCE != 0;
             let writing_on = self.more & crewcraft_proto::more::WRITING != 0;
             let receipts_on = self.more & crewcraft_proto::more::RECEIPTS != 0;
+            let later_on = self.more & crewcraft_proto::more::LATER != 0;
             let reports_on = self.more & crewcraft_proto::more::REPORTS != 0;
             let call_history_on = self.more & crewcraft_proto::more::CALL_HISTORY != 0;
             let room_stamps = self.features & crewcraft_proto::request::FEATURE_ROOM_STAMPS != 0;
@@ -414,6 +416,7 @@ impl Connection {
                 || (matches!(request, Request::Here { .. } | Request::SetStatus { .. }) && !presence_on)
                 || (matches!(request, Request::Writing { .. }) && !writing_on)
                 || (matches!(request, Request::Receipts { .. }) && !receipts_on)
+                || (matches!(request, Request::Later { .. } | Request::Waiting { .. }) && !later_on)
                 || (matches!(request, Request::Report { .. } | Request::Reports { .. }) && !reports_on)
                 || (matches!(post, Request::Quote { .. }) && !quotes_on)
                 || (matches!(request, Request::Marked { .. }) && !marks_on)
@@ -503,6 +506,10 @@ impl Connection {
                 }
                 Some(Follow::Presence(presence)) => {
                     let frame = crewcraft_proto::presence::encode_presence(id, &presence).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::Waiting(waiting)) => {
+                    let frame = crewcraft_proto::later::encode_waiting(id, &waiting).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Reports(reports)) => {
@@ -1118,6 +1125,27 @@ fn writing(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) ->
     }))
 }
 
+/// Answer `Later` and `Waiting` (task T487): `None` for any other request. A storage failure is fatal.
+fn later(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+    use crate::dispatch::{E_BAD_ATTACHMENT, E_NO_SUCH_MESSAGE, E_TOO_MANY_WAITING};
+    use crate::later::LaterError;
+    use crate::quote::QuoteError;
+    let done = match request {
+        Request::Later { draft } => s.send_later(user, draft, now_ms).map(|number| (Response::Ok { cursor: number }, None)),
+        Request::Waiting { act } => s.waiting(user, act.as_ref(), now_ms).map(|waiting| (Response::Ok { cursor: 0 }, Some(Follow::Waiting(waiting)))),
+        _ => return None,
+    };
+    let refused = |code| Ok((refusal_of(code), None));
+    Some(match done {
+        Ok(answer) => Ok(answer),
+        Err(LaterError::TooMany) => refused(E_TOO_MANY_WAITING),
+        Err(LaterError::NotWaiting | LaterError::Post(QuoteError::NoSuchMessage)) => refused(E_NO_SUCH_MESSAGE),
+        Err(LaterError::Post(QuoteError::BadAttachment)) => refused(E_BAD_ATTACHMENT),
+        Err(LaterError::Post(QuoteError::Durable(DurableError::Server(error)))) => refused(crate::dispatch::error_code(error)),
+        Err(LaterError::Post(QuoteError::Durable(error))) => Err(DurableConnError::Storage(error)),
+    })
+}
+
 /// Answer `Report` and `Reports` (task T486): `None` for any other request. Nobody reports to a server without moderators,
 /// where nobody would read it, and only a moderator reads what was. A storage failure is fatal.
 fn reports(s: &mut DurableServer, people: &dyn People, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
@@ -1483,6 +1511,8 @@ enum Follow {
     Versions(crate::versions::VersionsPage),
     /// The presence frame answering `Here` (task T481).
     Presence(crewcraft_proto::presence::Presence),
+    /// The frame answering `Waiting` (task T487).
+    Waiting(Vec<crewcraft_proto::later::Waiting>),
     /// The frame answering `Reports` (task T486).
     Reports(crewcraft_proto::reports::Reports),
     /// The frame answering `Receipts` (task T485).

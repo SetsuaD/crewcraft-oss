@@ -44,6 +44,11 @@ impl Marks {
         }
     }
 
+    /// What the message being written in `room` is marked with.
+    pub(crate) fn of(&self, room: &str) -> Option<Importance> {
+        self.chosen.get(room).copied()
+    }
+
     pub(crate) fn forget(&mut self, room: &str) {
         self.chosen.remove(room);
         self.messages.remove(room);
@@ -66,7 +71,13 @@ pub(crate) fn mark_ui(ui: &mut Ui, importance: Importance) {
 impl Window {
     /// What the message being written in `room` is marked with.
     pub fn importance(&self, room: &str) -> Option<Importance> {
-        self.marks.chosen.get(room).copied()
+        self.marks.of(room)
+    }
+
+    /// The message being written in `room` is on its way, with its mark: the next one has none.
+    pub(crate) fn forget_mark(&mut self, room: &str) {
+        self.marks.open.take_if(|open| open == room);
+        self.marks.chosen.remove(room);
     }
 
     /// Above the composer: the open choices, or what was chosen and the way back.

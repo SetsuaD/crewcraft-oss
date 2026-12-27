@@ -172,25 +172,26 @@ impl RoomService {
     /// Post a message. Checks, in order: a non-member is `Room(NotMember)`; a member who cannot post (a Guest) is
     /// `NotAllowed`; the trimmed text is `EmptyText` or `TooLong`. Returns the new event's cursor.
     pub fn post(&mut self, author: &str, text: &str) -> Result<u64, ServiceError> {
+        self.may_post(author)?;
+        let trimmed = Self::check_text(text)?;
+        Ok(self.append_post(author, &trimmed))
+    }
+
+    /// Whether `author` can write here now.
+    pub(crate) fn may_post(&self, author: &str) -> Result<(), ServiceError> {
         if self.room.role(author).is_none() {
             return Err(ServiceError::Room(RoomError::NotMember));
         }
         if !self.room.can_post(author) || self.read_only {
             return Err(ServiceError::NotAllowed);
         }
-        let trimmed = Self::check_text(text)?;
-        Ok(self.append_post(author, &trimmed))
+        Ok(())
     }
 
     /// Post a copy of a message from another room (task T440), under the rules of `post`. `html` is what the server
     /// rendered for the message, not a person's text. Nobody is mentioned.
     pub(crate) fn forward(&mut self, author: &str, html: &str) -> Result<u64, ServiceError> {
-        if self.room.role(author).is_none() {
-            return Err(ServiceError::Room(RoomError::NotMember));
-        }
-        if !self.room.can_post(author) || self.read_only {
-            return Err(ServiceError::NotAllowed);
-        }
+        self.may_post(author)?;
         let event =
             Event { cursor: self.log.head() + 1, actor: author.to_string(), kind: EventKind::Posted, html: html.to_owned(), mentions: Vec::new() };
         Ok(self.log.append(event))

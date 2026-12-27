@@ -51,6 +51,10 @@
 //!   reported to the moderators, as it was then
 //! - tag 59 `CloseReports` and tag 60 `DeleteReported` (T486): `str slug | str actor | u64 target`: a moderator closes the
 //!   reports of a message, and deletes it or not
+//! - tag 61 `Later` (T487): `u64 number | str author | str slug | u64 at_ms | u8 importance (0 none) | u64 quoted (0 none) |
+//!   str text | u8 n | n x 16 file | u8 stopped (0 not)`: a message to send later; written again when it changes
+//! - tag 62 `LaterEnded` (T487): `u64 number`: it is not sent
+//! - tag 63 `SentLater` (T487): `u64 number | a whole Post, PostFiles, Quote or Marked record`: it is sent now
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -356,6 +360,20 @@ pub enum Op {
         text: String,
         until_ms: u64,
     },
+    /// A message waits to be sent, as `kept` from here on (task T487).
+    Later {
+        number: u64,
+        kept: crate::later::Kept,
+    },
+    /// A waiting message is not sent.
+    LaterEnded {
+        number: u64,
+    },
+    /// The waiting message `number` is sent, by `post`.
+    SentLater {
+        number: u64,
+        post: Box<Op>,
+    },
     /// A message is reported to the moderators (task T486).
     Report(crate::reports::Reported),
     /// The moderator `actor` closes the reports of a message.
@@ -483,6 +501,31 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             encode_str(&mut out, user)?;
             crewcraft_proto::presence::write_choice(&mut out, *choice, text)?;
             out.extend_from_slice(&until_ms.to_be_bytes());
+        }
+        Op::Later { number, kept: crate::later::Kept { author, draft, stopped } } => {
+            let count = u8::try_from(draft.files.len()).map_err(|_| CodecError::FieldLength)?;
+            out.push(LATER);
+            out.extend_from_slice(&number.to_be_bytes());
+            encode_str(&mut out, author)?;
+            encode_str(&mut out, &draft.room)?;
+            out.extend_from_slice(&draft.at_ms.to_be_bytes());
+            out.push(crewcraft_proto::later::importance_code(draft.importance));
+            out.extend_from_slice(&draft.quoted.unwrap_or(0).to_be_bytes());
+            encode_str(&mut out, &draft.text)?;
+            out.push(count);
+            out.extend(draft.files.iter().flatten());
+            out.push(stopped.map_or(0, crewcraft_proto::later::Stopped::code));
+        }
+        Op::LaterEnded { number } => {
+            out.push(LATER_ENDED);
+            out.extend_from_slice(&number.to_be_bytes());
+        }
+        Op::SentLater { number, post } => {
+            let post = encode_op(post)?;
+            can_be_late(&post)?;
+            out.push(SENT_LATER);
+            out.extend_from_slice(&number.to_be_bytes());
+            out.extend_from_slice(&post);
         }
         Op::Report(report) => {
             out.push(REPORT);
@@ -879,6 +922,38 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
                 return Err(CodecError::TrailingBytes);
             }
             Ok(Op::Status { user, choice, text, until_ms })
+        }
+        LATER => {
+            let number = decode_u64(bytes, &mut pos)?;
+            let author = decode_str(bytes, &mut pos)?;
+            let room = decode_str(bytes, &mut pos)?;
+            let at_ms = decode_u64(bytes, &mut pos)?;
+            let [importance] = decode_array::<1>(bytes, &mut pos)?;
+            let importance = crewcraft_proto::later::importance_from(importance)?;
+            let quoted = Some(decode_u64(bytes, &mut pos)?).filter(|quoted| *quoted != 0);
+            let text = decode_str(bytes, &mut pos)?;
+            let [count] = decode_array::<1>(bytes, &mut pos)?;
+            let files = (0..count).map(|_| decode_array::<16>(bytes, &mut pos)).collect::<Result<_, _>>()?;
+            let [stopped] = decode_array::<1>(bytes, &mut pos)?;
+            let stopped = if stopped == 0 { None } else { Some(crewcraft_proto::later::Stopped::from_code(stopped)?) };
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            let draft = crewcraft_proto::later::Draft { room, at_ms, importance, quoted, text, files };
+            Ok(Op::Later { number, kept: crate::later::Kept { author, draft, stopped } })
+        }
+        LATER_ENDED => {
+            let number = decode_u64(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::LaterEnded { number })
+        }
+        SENT_LATER => {
+            let number = decode_u64(bytes, &mut pos)?;
+            let post = &bytes[pos..];
+            can_be_late(post)?;
+            Ok(Op::SentLater { number, post: Box::new(decode_op(post)?) })
         }
         REPORT => {
             let slug = decode_str(bytes, &mut pos)?;
@@ -1362,8 +1437,18 @@ const RECEIPTS: u8 = 57;
 const REPORT: u8 = 58;
 const CLOSE_REPORTS: u8 = 59;
 const DELETE_REPORTED: u8 = 60;
+/// The tags of `Op::Later`, `Op::LaterEnded` and `Op::SentLater` (task T487).
+const LATER: u8 = 61;
+const LATER_ENDED: u8 = 62;
+const SENT_LATER: u8 = 63;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
+
+/// Whether the record that starts with these bytes is one a message sent later has: a post, or one with a mark, in which no
+/// other can stand.
+fn can_be_late(post: &[u8]) -> Result<(), CodecError> {
+    if post.first() == Some(&MARKED) { Ok(()) } else { can_be_marked(post) }
+}
 
 /// Whether the record that starts with these bytes posts a message, which a mark can go on. Asked before it is decoded, so
 /// a record cannot nest.

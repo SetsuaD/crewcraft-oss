@@ -125,6 +125,10 @@ pub enum Command {
     Looking { at: Option<(String, u64)> },
     /// The person writes a message in the room, sent every few seconds while they do, so that others see it (task T483).
     Writing { room: String },
+    /// Hand `draft` to the server, which sends it at its time (task T487).
+    SendLater { draft: crewcraft_client_core::later::Draft },
+    /// Do this with a message that waits to be sent (task T487).
+    Waiting { act: crewcraft_client_core::later::Act },
     /// Report the message at `target` to the moderators, with what the person writes about it (task T486).
     Report { room: String, target: u64, reason: String },
     /// Close the report of this number, or delete the message it is of (task T486). For a moderator.

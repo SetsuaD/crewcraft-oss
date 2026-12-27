@@ -68,6 +68,8 @@ pub const E_BAD_KEY: u16 = 26;
 pub const E_TOO_MANY_URGENT: u16 = 27;
 /// The person has no such device, or it was removed (task T469).
 pub const E_NO_SUCH_DEVICE: u16 = 28;
+/// As many messages of the person wait to be sent as can (task T487).
+pub const E_TOO_MANY_WAITING: u16 = 29;
 /// Anything else (`AlreadyMember`, `LastOwner`, `BadName`).
 pub const E_OTHER: u16 = 99;
 
@@ -273,6 +275,8 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::Writing { .. }
         | Request::Receipts { .. }
         | Request::Report { .. }
+        | Request::Later { .. }
+        | Request::Waiting { .. }
         | Request::Reports { .. }
         | Request::ChangeMember { .. }
         | Request::DescribeRoom { .. }

@@ -20,6 +20,7 @@ use crewcraft_proto::call_history::PastCall;
 use crewcraft_proto::devices::{EndDevice, OwnDevice};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
 use crewcraft_proto::handshake::Hello;
+use crewcraft_proto::later::{Act, Draft, Waiting};
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::MAX_NAME;
 use crewcraft_proto::new_room::{FoundPeople, MAX_ROOM_NAME, MAX_ROOM_PEOPLE};
@@ -477,6 +478,25 @@ impl SignedInSession {
     /// Choose what others see of the person, for `minutes` or, with 0, until they change it (task T481).
     pub fn set_status(&mut self, choice: Choice, text: &str, minutes: u32) -> Result<(), LabError> {
         self.chat.set_status(choice, text, minutes, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server sends messages later (task T487).
+    pub fn later_offered(&self) -> bool {
+        self.chat.later_offered()
+    }
+
+    /// Hand `draft` to the server, which sends it at its time, whether or not the app runs then (task T487); the number it
+    /// waits under.
+    pub fn send_later(&mut self, draft: Draft) -> Result<u64, LabError> {
+        if !valid_room(&draft.room) {
+            return Err(LabError::Usage);
+        }
+        self.chat.send_later(draft, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// The person's messages that wait to be sent, after doing `act` with one of them (task T487).
+    pub fn waiting(&mut self, act: Option<Act>) -> Result<Vec<Waiting>, LabError> {
+        self.chat.waiting(act, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether messages can be reported to the server's moderators (task T486).

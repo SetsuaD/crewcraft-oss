@@ -28,6 +28,7 @@ mod given_back;
 mod go_to;
 mod guest_lobby;
 mod importance;
+pub mod later;
 pub mod licenses;
 mod markup;
 mod members;
@@ -329,6 +330,14 @@ pub enum Update {
     Presence(Option<crewcraft_client_core::presence::Presence>),
     /// Whether the server says who writes a message (T483).
     WritingOffered(bool),
+    /// Whether the server sends messages later (T487).
+    LaterOffered(bool),
+    /// The server keeps the message until its time, or why not.
+    KeptForLater(Result<(), String>),
+    /// The person's messages that wait to be sent, whenever they changed.
+    Waiting(Vec<crewcraft_client_core::later::Waiting>),
+    /// Why a waiting message could not be changed.
+    WaitingFailed(String),
     /// Whether messages can be reported to the server's moderators (T486).
     ReportsOffered(bool),
     /// The message is reported, or why not.
@@ -686,6 +695,10 @@ impl fmt::Debug for Update {
             Self::Versions { room, target, .. } => f.debug_struct("Versions").field("room", room).field("target", target).finish_non_exhaustive(),
             Self::PresenceOffered(offered) => f.debug_tuple("PresenceOffered").field(offered).finish(),
             Self::Presence(presence) => f.debug_tuple("Presence").field(&presence.as_ref().map(|presence| presence.people.len())).finish(),
+            Self::LaterOffered(offered) => f.debug_tuple("LaterOffered").field(offered).finish(),
+            Self::KeptForLater(answer) => f.debug_tuple("KeptForLater").field(answer).finish(),
+            Self::Waiting(waiting) => f.debug_tuple("Waiting").field(waiting).finish(),
+            Self::WaitingFailed(why) => f.debug_tuple("WaitingFailed").field(why).finish(),
             Self::ReportsOffered(offered) => f.debug_tuple("ReportsOffered").field(offered).finish(),
             Self::Reported(answer) => f.debug_tuple("Reported").field(answer).finish(),
             Self::Reports(reports) => f.debug_tuple("Reports").field(reports).finish(),
@@ -913,6 +926,7 @@ pub struct Window {
     writing: writing::Writing,
     receipts: receipts::Receipts,
     reports: reports::Reports,
+    later: later::Later,
     /// What a message said before it was edited (T479).
     versions: versions::Versions,
     /// The Calls page (T480).
@@ -1092,6 +1106,8 @@ enum Return {
     /// The composer (T342b), and the Importance button by it (T441).
     Composer,
     Importance,
+    /// The Send later button by it (T487).
+    SendLater,
     /// The box for a reply in a thread (T442).
     ThreadReply,
     /// The Options button over a conversation on a phone (T427).
@@ -1540,6 +1556,10 @@ impl Window {
             Update::Versions { room, target, answer } => self.versions.told(room, target, answer),
             Update::PresenceOffered(offered) => self.status.offered = offered,
             Update::Presence(presence) => self.status.told(presence),
+            Update::LaterOffered(offered) => self.later.offered = offered,
+            Update::KeptForLater(answer) => self.kept_for_later(answer),
+            Update::Waiting(waiting) => self.waiting_told(waiting),
+            Update::WaitingFailed(why) => self.later.failed(why),
             Update::ReportsOffered(offered) => self.reports.offered = offered,
             Update::Reported(answer) => self.reported(answer),
             Update::Reports(reports) => self.reports_told(reports),
@@ -1761,6 +1781,7 @@ impl Window {
                 self.writing = writing::Writing::default();
                 self.receipts = receipts::Receipts::default();
                 self.reports = reports::Reports::default();
+                self.later = later::Later::default();
                 self.looking = None;
                 self.versions = versions::Versions::default();
                 self.calls_page = calls_page::CallsPage::default();
@@ -1883,6 +1904,7 @@ impl Window {
             self.status_ui(ui);
             self.versions_ui(ui);
             self.reports_ui(ui);
+            self.later_ui(ui);
             self.colors_ui(ui);
             self.about_ui(ui);
             self.sound_ui(ui);
@@ -2784,6 +2806,7 @@ impl Window {
             || self.about.open
             || self.versions.open
             || self.reports.dialog_open()
+            || self.later.dialog_open()
     }
 
     /// Android's back button (T411): close the innermost thing open, as Esc does; else, in the phone layout, go back to
@@ -3800,6 +3823,7 @@ impl Window {
             return;
         }
         self.writing_ui(ui, room);
+        self.waiting_ui(ui);
         // A room that continues an archive links back to it (T352).
         let archives: std::collections::BTreeSet<String> =
             self.continued.get(room).map(|lines| lines.values().map(|(archive, _)| archive.clone()).collect()).unwrap_or_default();
@@ -3839,16 +3863,20 @@ impl Window {
                 }
             });
         }
+        let something = !self.draft.trim().is_empty() || !pending.is_empty();
+        let can_wait = self.sends_later() && something && self.phone_files.adding_to(room) == 0;
         if editing.is_none() && self.phone_files.offered {
             let (marks, focus_to, format_bar) = (&mut self.marks, &mut self.focus_to, &mut self.format_bar);
+            let later = &mut self.later;
             let asked = self.phone_files.ui(ui, room, pending.len(), |ui| {
                 marks.button_ui(ui, room, focus_to);
                 format_bar.button_ui(ui);
+                later.button_ui(ui, can_wait, focus_to);
             });
             self.actions.extend(asked);
         } else if editing.is_none() {
             self.phone_files.adding_ui(ui, room);
-            self.attach_ui(ui, room, pending.is_empty() && !phone);
+            self.attach_ui(ui, room, pending.is_empty() && !phone, can_wait);
         }
         let id = ui.make_persistent_id("crewcraft-composer");
         self.take_pasted_pictures(ui, room, id, editing.is_none());
@@ -3945,7 +3973,7 @@ impl Window {
     /// Attach a file without dragging: the Attach file button opens a path entry in the composer, and Enter or Attach
     /// uploads the file through the same command a dropped file uses. Esc or Cancel closes it. Focus moves into the
     /// entry when it opens and back to the button when it closes, so the whole path works from the keyboard.
-    fn attach_ui(&mut self, ui: &mut Ui, room: &str, hint: bool) {
+    fn attach_ui(&mut self, ui: &mut Ui, room: &str, hint: bool, can_wait: bool) {
         let Some(mut typed) = self.attach_path.take() else {
             ui.horizontal(|ui| {
                 let button = ui.button("Attach file");
@@ -3959,6 +3987,7 @@ impl Window {
                 }
                 self.marks.button_ui(ui, room, &mut self.focus_to);
                 self.format_bar.button_ui(ui);
+                self.later.button_ui(ui, can_wait, &mut self.focus_to);
                 if hint {
                     ui.add(egui::Label::new(RichText::new("Drop a file onto the window, or paste a picture, to attach it.").weak()).truncate());
                 }

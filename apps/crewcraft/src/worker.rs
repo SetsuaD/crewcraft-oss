@@ -50,6 +50,7 @@ use crewcraft_client_core::timeline::Line;
 use crewcraft_client_core::versions::EarlierVersion;
 use crewcraft_desktop_ui::pasted::ColorImage;
 use crewcraft_proto::activity::{ActivityFilter, ActivitySnapshot};
+use crewcraft_proto::later::{Act, Draft, MAX_WAITING, Waiting};
 use crewcraft_proto::members::{Changes, MemberChange, MemberRole, Members};
 use crewcraft_proto::new_room::FoundPeople;
 use crewcraft_proto::receipts::Receipts;
@@ -279,6 +280,14 @@ pub enum Event {
     Presence(Option<Presence>),
     /// Whether the server says who writes a message, before every `SignedIn` (task T483).
     WritingOffered(bool),
+    /// Whether the server sends messages later, before every `SignedIn` (task T487).
+    LaterOffered(bool),
+    /// The server keeps the message until its time, or why not. After `SendLater`.
+    KeptForLater(Result<(), String>),
+    /// The person's messages that wait to be sent, whenever they changed and after `Waiting`.
+    Waiting(Vec<Waiting>),
+    /// Why `Waiting` did nothing.
+    WaitingFailed(String),
     /// Whether messages can be reported to the server's moderators, before every `SignedIn` (task T486).
     ReportsOffered(bool),
     /// The message is reported, or why not. After `Report`.
@@ -851,6 +860,7 @@ const E_OVER_QUOTA: u16 = 12;
 const E_NO_SUCH_MESSAGE: u16 = 5;
 /// Why a room was not made (task T317).
 const E_NO_SUCH_PERSON: u16 = 20;
+const E_TOO_MANY_WAITING: u16 = 29;
 const E_BAD_NAME: u16 = 21;
 const E_TOO_MANY_ROOMS: u16 = 22;
 const E_FIXED_ROOM: u16 = 23;
@@ -1179,6 +1189,7 @@ impl Worker {
             writing_sent: Default::default(),
             receipts_sent: None,
             reports_sent: None,
+            waiting_sent: Vec::new(),
             looking: None,
             waited: false,
             caught_up: BTreeMap::new(),
@@ -1413,6 +1424,8 @@ struct Run {
     last_used: Instant,
     next_here: Instant,
     presence_known: u64,
+    /// The last `Event::Waiting` (T487).
+    waiting_sent: Vec<Waiting>,
     /// The last `Event::Reports` (T486).
     reports_sent: Option<Reports>,
     /// The last `Event::Receipts` (T485).
@@ -1541,6 +1554,8 @@ impl Run {
                         self.ask_writing(true);
                     }
                 }
+                Some(Input::Command(Command::SendLater { draft })) => self.send_later(draft),
+                Some(Input::Command(Command::Waiting { act })) => self.waiting(act),
                 Some(Input::Command(Command::Report { room, target, reason })) => self.report(&room, target, &reason),
                 Some(Input::Command(Command::HandleReport { handle, number })) => self.handle_report(handle, number),
                 Some(Input::Command(Command::SetReceipts { on })) => self.ask_receipts(Some(on)),
@@ -1841,7 +1856,8 @@ impl Run {
         let writing_offered = session.writing_offered();
         let receipts_offered = session.receipts_offered();
         self.receipts_sent = None;
-        let reports_offered = session.reports_offered();
+        let (reports_offered, later_offered) = (session.reports_offered(), session.later_offered());
+        self.waiting_sent.clear();
         self.reports_sent = None;
         self.polls = 0;
         self.session = Some(session);
@@ -1889,6 +1905,7 @@ impl Run {
         self.emit(Event::WritingOffered(writing_offered));
         self.emit(Event::ReceiptsOffered(receipts_offered));
         self.emit(Event::ReportsOffered(reports_offered));
+        self.emit(Event::LaterOffered(later_offered));
         self.presence_known = 0;
         self.next_here = Instant::now();
         self.emit(Event::Sections { offered: sections_offered, sections: self.sections.1.clone() });
@@ -2893,6 +2910,54 @@ impl Run {
         }
     }
 
+    /// Hand a message to the server to send later (T487).
+    fn send_later(&mut self, draft: Draft) {
+        let answer = match self.session.as_mut().map(|session| session.send_later(draft)) {
+            None => Err(NOT_CONNECTED.to_owned()),
+            Some(Ok(_)) => Ok(()),
+            Some(Err(LabError::Chat(ChatError::Rejected(E_TOO_MANY_WAITING)))) => {
+                Err(format!("{MAX_WAITING} of your messages wait already, which is as many as can."))
+            }
+            Some(Err(error)) => Err(self.request_failed(error).to_string()),
+        };
+        self.emit(Event::KeptForLater(answer));
+        self.refresh_waiting();
+    }
+
+    /// Look which messages wait to be sent (T487).
+    fn refresh_waiting(&mut self) {
+        let Some(session) = self.session.as_mut().filter(|session| session.later_offered()) else { return };
+        match session.waiting(None) {
+            Ok(waiting) => {
+                if self.waiting_sent != waiting {
+                    self.waiting_sent.clone_from(&waiting);
+                    self.emit(Event::Waiting(waiting));
+                }
+            }
+            Err(error) => {
+                self.request_failed(error);
+            }
+        }
+    }
+
+    /// Change a message that waits, or take it back (T487).
+    fn waiting(&mut self, act: Act) {
+        let why = match self.session.as_mut().map(|session| session.waiting(Some(act))) {
+            None => NOT_CONNECTED.to_owned(),
+            Some(Ok(waiting)) => {
+                self.waiting_sent.clone_from(&waiting);
+                return self.emit(Event::Waiting(waiting));
+            }
+            Some(Err(LabError::Chat(ChatError::Rejected(E_NO_SUCH_MESSAGE)))) => {
+                // It was sent in the meantime, or taken back on another device.
+                self.refresh_waiting();
+                "That message does not wait any more.".to_owned()
+            }
+            Some(Err(error)) => self.request_failed(error).to_string(),
+        };
+        self.emit(Event::WaitingFailed(why));
+    }
+
     /// Report a message to the moderators (T486).
     fn report(&mut self, room: &str, target: u64, reason: &str) {
         let answer = match self.session.as_mut().map(|session| session.report(room, target, reason)) {
@@ -3825,6 +3890,7 @@ impl Run {
             self.list_members(false);
             self.refresh_sections();
             self.refresh_reports();
+            self.refresh_waiting();
         }
         if self.followed.is_empty() && self.open_guest_lobby.is_none() {
             if let Some(session) = self.session.as_mut()

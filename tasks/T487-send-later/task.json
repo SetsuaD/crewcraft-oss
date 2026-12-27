@@ -1,0 +1,53 @@
+{
+  "id": "T487-send-later",
+  "title": "Send a message later",
+  "crate": "crewcraft-server",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/src/lab_runtime.rs",
+    "apps/crewcraft-server/src/later.rs",
+    "apps/crewcraft-server/src/lib.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/room_commands.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/client-core/src/lib.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/importance.rs",
+    "crates/desktop-ui/src/later.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/quiet.rs",
+    "crates/desktop-ui/tests/t487_later_window.rs",
+    "crates/proto/src/later.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/request.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/later.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/src/room_service.rs",
+    "crates/server-core/src/server.rs",
+    "crates/server-core/tests/t487_later.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/PARITY.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t487_send_later.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t487_send_later",
+  "depends_on": [
+    "T342a-quotes",
+    "T441-importance",
+    "T486-report-message"
+  ],
+  "spec": "A person hands the server a message to send later (request `Later`, tag 85, announced by `more::LATER`): what a post, a post with files, a quote reply or a marked one says, and a time at most a year ahead. The server checks it as if it were sent now, keeps it, and sends it at that time under the same rules and limits, whether or not any app runs; one whose time came while the server was down is sent when it runs again. A quoted message that was deleted in between is left out. One that cannot be sent (its author cannot write in the room any more, a file is gone, or its author cannot use the server) stays, with the reason; one that only meets a rate limit is tried again. Request `Waiting` (tag 86): the person's own waiting messages, the first to be sent first (frame 164), after taking one back or changing its time and text; a time that has passed sends it now. At most 50 wait for each person. Journaled as room records 61 to 63, of which the last both sends the message and ends the waiting, so that it is never sent twice; an older server cannot open data with any of these. In the window: Send later beside Attach file, a dialog with the time in the person's own time zone, a line over the message box that says that messages wait, and a list where each can be changed, sent now or deleted. On the command line: `later <YYYY-MM-DD HH:MM> <text>` and `waiting [now|delete <number>]`.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SPEC.md"
+  ]
+}

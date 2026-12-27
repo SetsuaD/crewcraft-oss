@@ -242,6 +242,20 @@ impl LabRuntime {
                 }
                 None => None,
             };
+            // The messages people wrote to be sent later, on a thread of their own (task T487).
+            let later_side = {
+                let authorizer = external.as_ref().is_some_and(|external| external.authorizer().is_some());
+                let (accounts, rooms, now_ms, finished) = (&accounts, &rooms, &now_ms, &finished);
+                let stopped = move || shutdown.load(Ordering::Acquire) || finished.load(Ordering::Acquire);
+                let run = move || crate::later::run(&stopped, accounts, rooms, authorizer, &**now_ms);
+                match thread::Builder::new().name("later".into()).spawn_scoped(scope, run) {
+                    Ok(thread) => thread,
+                    Err(error) => {
+                        finished.store(true, Ordering::Release);
+                        return Err(error);
+                    }
+                }
+            };
             let (device_accounts, clock) = (accounts.clone(), now_ms.clone());
             let result = server.serve(
                 shutdown,
@@ -260,6 +274,7 @@ impl LabRuntime {
                 bootstrap,
             );
             finished.store(true, Ordering::Release);
+            let _ = later_side.join();
             if let Some(side) = side {
                 let _ = side.join();
             }

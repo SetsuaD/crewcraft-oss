@@ -15,6 +15,7 @@ use crewcraft_proto::devices::{EndDevice, OwnDevice};
 use crewcraft_proto::frame::{self, ReceivedFrame};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
 use crewcraft_proto::handshake::Hello;
+use crewcraft_proto::later::{Act, Draft, Waiting};
 use crewcraft_proto::meeting::{Meeting, MeetingPage};
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::{CodecError, MAX_NAME};
@@ -1110,6 +1111,42 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             return Err(ChatError::Unsupported);
         }
         self.request(Request::SetStatus { choice, text: text.to_owned(), minutes }, 0, 0, deadline).map(|_| ())
+    }
+
+    /// Whether the server sends messages later (`more::LATER`, task T487).
+    pub fn later_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::LATER != 0
+    }
+
+    /// Hand `draft` to the server, which sends it at its time (task T487); the number it waits under.
+    pub fn send_later(&mut self, draft: Draft, deadline: Instant) -> Result<u64, ChatError> {
+        if !self.later_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        match self.exchange(Request::Later { draft }, 0, 0, deadline)?.1 {
+            Response::Ok { cursor } => Ok(cursor),
+            Response::Error { code, .. } => Err(ChatError::Rejected(code)),
+        }
+    }
+
+    /// The person's messages that wait to be sent, after doing `act` with one of them (task T487).
+    pub fn waiting(&mut self, act: Option<Act>, deadline: Instant) -> Result<Vec<Waiting>, ChatError> {
+        if !self.later_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = match self.exchange(Request::Waiting { act }, 0, 0, deadline)? {
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Waiting { id: answered, waiting } = event
+                    && answered == id
+                {
+                    return Ok(waiting);
+                }
+            }
+        }
     }
 
     /// Whether messages can be reported to the server's moderators (`more::REPORTS`, task T486).

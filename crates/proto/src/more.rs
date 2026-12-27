@@ -35,5 +35,8 @@ pub const RECEIPTS: u64 = 128;
 /// Messages reported to the moderators: `reports` (task T486).
 pub const REPORTS: u64 = 256;
 
+/// Messages the server sends later: `later` (task T487).
+pub const LATER: u64 = 512;
+
 /// Every feature of the second set this build knows.
-pub const ALL: u64 = MENTIONS_ONLY | SECTIONS | DEVICES | VERSIONS | CALL_HISTORY | PRESENCE | WRITING | RECEIPTS | REPORTS;
+pub const ALL: u64 = MENTIONS_ONLY | SECTIONS | DEVICES | VERSIONS | CALL_HISTORY | PRESENCE | WRITING | RECEIPTS | REPORTS | LATER;

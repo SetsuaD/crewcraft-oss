@@ -74,7 +74,7 @@ pub struct DurableServer {
     /// The files each message carries, by room and message cursor (task T330c).
     pub(crate) attachments: HashMap<(String, u64), Vec<[u8; 16]>>,
     /// Which message each attached file is on.
-    attached: HashMap<[u8; 16], (String, u64)>,
+    pub(crate) attached: HashMap<[u8; 16], (String, u64)>,
     /// Files whose message was deleted: they are not found (task T330c).
     detached: HashSet<[u8; 16]>,
     /// Each reply's parent, by room and the reply's cursor (task T340a).
@@ -288,6 +288,13 @@ impl DurableServer {
         let mut service_reads = crate::service_reads::ServiceReads::default();
         for (index, record) in records.iter().enumerate() {
             let op = decode_op(record).map_err(|_| DurableError::Corrupt { index })?;
+            // A message that waited for its time is a post from here on, and waits no more (task T487).
+            let op = if let Op::SentLater { number, post } = op {
+                server.later.end(number);
+                *post
+            } else {
+                op
+            };
             // A marked post is a post from here on; its mark is kept for the cursor it gets (task T441).
             let op = if let Op::Marked { importance, post } = op {
                 if let Op::Post { slug, .. } | Op::PostFiles { slug, .. } | Op::Reply { slug, .. } | Op::Quote { slug, .. } = &*post {
@@ -1163,7 +1170,9 @@ impl DurableServer {
 
     fn record_seen_as(&mut self, written: &Op, op: &Op, was_reacting: bool) -> Result<(), DurableError> {
         let marked = self.marks.written(written);
-        let result = match encode_op(marked.as_ref().map_or(written, |(_, op)| op)) {
+        let plain = marked.as_ref().map_or(written, |(_, op)| op);
+        let late = self.server.later.written(plain);
+        let result = match encode_op(late.as_ref().unwrap_or(plain)) {
             Ok(bytes) => self.journal.append(&bytes),
             Err(_) => Err(JournalError::TooLarge),
         };
@@ -1223,6 +1232,14 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
             server.set_receipts(&user, on);
             Ok(0)
         }
+        Op::Later { number, kept } => {
+            server.later.keep(number, kept);
+            Ok(0)
+        }
+        Op::LaterEnded { number } => {
+            server.later.end(number);
+            Ok(0)
+        }
         Op::Report(report) => {
             server.reports.add(report);
             Ok(0)
@@ -1247,7 +1264,13 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
             server.react_validated(&slug, &actor, target, reaction, on, now_ms)
         }
         // Handled before `replay` is called: a file record changes no room, and a post with files needs the records.
-        Op::FileStored { .. } | Op::PostFiles { .. } | Op::Reply { .. } | Op::Quote { .. } | Op::Forward { .. } | Op::Marked { .. } => Ok(0),
+        Op::FileStored { .. }
+        | Op::PostFiles { .. }
+        | Op::Reply { .. }
+        | Op::Quote { .. }
+        | Op::Forward { .. }
+        | Op::Marked { .. }
+        | Op::SentLater { .. } => Ok(0),
         // Handled by `import::replay` (task T350a).
         Op::ImportRoom { .. }
         | Op::ImportMessage { .. }
@@ -1327,7 +1350,7 @@ fn check_attachments(
 }
 
 /// The body of a post with files, once they are checked. A quote reply (task T342a) may have none.
-fn post_body(
+pub(crate) fn post_body(
     files: &HashMap<[u8; 16], StoredFile>,
     attached: &HashMap<[u8; 16], (String, u64)>,
     slug: &str,

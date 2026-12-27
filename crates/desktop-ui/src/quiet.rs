@@ -43,13 +43,13 @@ impl Default for QuietTimes {
 }
 
 /// `ms` as the clock's time zone shows it, for its hour and its day.
-fn local(clock: Clock, ms: u64) -> Option<DateTime<chrono::Utc>> {
+pub(crate) fn local(clock: Clock, ms: u64) -> Option<DateTime<chrono::Utc>> {
     let shifted = ms.saturating_add_signed(i64::from((clock.offset_seconds)(ms)) * 1000);
     DateTime::from_timestamp_millis(i64::try_from(shifted).ok()?)
 }
 
 /// The time in Unix milliseconds at which the clock's time zone shows `shown`.
-fn at_local(clock: Clock, shown: DateTime<chrono::Utc>) -> Option<u64> {
+pub(crate) fn at_local(clock: Clock, shown: DateTime<chrono::Utc>) -> Option<u64> {
     let ms = u64::try_from(shown.timestamp_millis()).ok()?;
     // The zone's offset near then: a change of the clocks in between is counted.
     let near = ms.saturating_add_signed(-i64::from((clock.offset_seconds)(ms)) * 1000);

@@ -5,6 +5,7 @@
 //! prints the answer; here each command runs on a signed-in session, so a test can drive it.
 
 use crewcraft_client_core::sections::Edit;
+use crewcraft_proto::later::{Act, Draft, Waiting};
 use crewcraft_proto::presence::{Choice, MAX_STATUS_CHARS, MAX_STATUS_MINUTES, NOT_HERE, Shown, valid_text};
 use crewcraft_proto::reports::{Handle, Report};
 use crewcraft_proto::room_settings::RoomSetting;
@@ -13,8 +14,9 @@ use crate::lab_client::LabError;
 use crate::signed_in::SignedInSession;
 
 /// The commands, for the chat's help.
-pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], writing, seen, receipts [on|off], report <cursor> [<why>], reports [close|delete <number>]";
+pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], writing, seen, receipts [on|off], report <cursor> [<why>], reports [close|delete <number>], later <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>]";
 
+const NO_LATER: &str = "This server does not send messages later.";
 const NO_REPORTS: &str = "This server does not take reports.";
 const NO_RECEIPTS: &str = "This server does not say who has read a message.";
 
@@ -36,6 +38,8 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
         "writing" if rest.is_empty() => writing(session, room),
         "seen" if rest.is_empty() => seen(session, room),
         "receipts" => receipts(session, rest),
+        "later" => later(session, room, rest),
+        "waiting" => waiting(session, rest),
         "report" => report(session, room, rest),
         "reports" => reports(session, rest),
         "calls" if matches!(rest, "" | "missed") => calls(session, rest == "missed"),
@@ -95,6 +99,51 @@ fn versions(session: &mut SignedInSession, room: &str, cursor: &str) -> Result<S
         .collect();
     lines.extend(older.then(|| "There are older ones.".to_owned()));
     Ok(lines.join("\n"))
+}
+
+/// `later <YYYY-MM-DD HH:MM> <text>`: the server sends the text at that time, in the time zone of this computer.
+fn later(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String, String> {
+    let clock = crate::local_clock::clock();
+    // The date, the time, and everything after them.
+    let split = rest.match_indices(' ').nth(1).map_or((rest, ""), |(at, _)| rest.split_at(at));
+    let at_ms = crewcraft_desktop_ui::later::read_time(clock, split.0)?;
+    let text = split.1.trim().to_owned();
+    if text.is_empty() {
+        return Err("Use later <YYYY-MM-DD HH:MM> <text>.".into());
+    }
+    if !session.later_offered() {
+        return Err(NO_LATER.into());
+    }
+    let draft = Draft { room: room.to_owned(), at_ms, importance: None, quoted: None, text, files: Vec::new() };
+    let number = session.send_later(draft).map_err(failed("Sending it later"))?;
+    Ok(format!("It is sent {}. It waits as number {number}.", crewcraft_desktop_ui::shown_time(Some(clock), at_ms)))
+}
+
+/// `waiting [now|delete <number>]`: the person's messages that wait to be sent, in every room.
+fn waiting(session: &mut SignedInSession, rest: &str) -> Result<String, String> {
+    if !session.later_offered() {
+        return Err(NO_LATER.into());
+    }
+    let mut waiting = session.waiting(None).map_err(failed("What waits"))?;
+    if let Some((what @ ("now" | "delete"), number)) = rest.split_once(' ') {
+        let number = number.trim().parse::<u64>().map_err(|_| "The number of a message is a whole number.")?;
+        let one = waiting.iter().find(|one| one.number == number).ok_or("No message waits under that number.")?;
+        let act = if what == "now" { Act::Change { number, at_ms: 0, text: one.text.clone() } } else { Act::Remove(number) };
+        waiting = session.waiting(Some(act)).map_err(failed("Changing it"))?;
+    } else if !rest.is_empty() {
+        return Err("waiting, waiting now <number> or waiting delete <number>".into());
+    }
+    if waiting.is_empty() {
+        return Ok("No message waits to be sent.".into());
+    }
+    let clock = Some(crate::local_clock::clock());
+    let line = |one: &Waiting| {
+        let at = if one.at_ms == 0 { "now".to_owned() } else { crewcraft_desktop_ui::shown_time(clock, one.at_ms) };
+        let stopped = one.stopped.map(|why| format!(" ({})", crewcraft_desktop_ui::later::stopped_words(why))).unwrap_or_default();
+        let files = if one.files == 0 { String::new() } else { format!(" [files: {}]", one.files) };
+        format!("{} {at} {}{stopped}: {}{files}", one.number, printable(&one.room), printable(&one.text.replace('\n', " ")))
+    };
+    Ok(waiting.iter().map(line).collect::<Vec<_>>().join("\n"))
 }
 
 /// `report <cursor> [<why>]`: tell the moderators about the message there.

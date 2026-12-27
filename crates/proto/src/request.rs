@@ -75,6 +75,8 @@
 //!   shows it. See `receipts` for its fields and the frame that answers (162).
 //! - tag 83 `Report` and tag 84 `Reports` (task T486), announced by `more::REPORTS`: a person reports a message to the
 //!   moderators, and a moderator reads what was reported and closes it. See `reports` for the fields and the frame (163).
+//! - tag 85 `Later` and tag 86 `Waiting` (task T487), announced by `more::LATER`: a message the server sends later, and
+//!   the person's messages that wait for that. See `later` for the fields and the frame (164).
 //! - tag 57 `OpenDirect` (task T318), announced by `FEATURE_DIRECT`: find or make the direct message with one person.
 //!   See `direct` for its field, its answer and the frame that then follows every room list.
 //! - tags 58 `ListMembers` and 59 `ChangeMember` (task T319a), announced by `FEATURE_MEMBERS`: who is in a room, and
@@ -363,6 +365,9 @@ pub const RECEIPTS: u8 = 82;
 /// `Report` and `Reports` (task T486).
 pub const REPORT: u8 = 83;
 pub const REPORTS: u8 = 84;
+/// `Later` and `Waiting` (task T487).
+pub const LATER: u8 = 85;
+pub const WAITING: u8 = 86;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -479,6 +484,14 @@ pub enum Request {
     /// The open reports, for a moderator, who can first do something with the one of a number (task T486; `reports`).
     Reports {
         handle: Option<(crate::reports::Handle, u64)>,
+    },
+    /// Send a message at a time to come (task T487; `later`).
+    Later {
+        draft: crate::later::Draft,
+    },
+    /// The person's messages that wait to be sent, after doing `act` with one of them (task T487; `later`).
+    Waiting {
+        act: Option<crate::later::Act>,
     },
     /// For every room `ListRooms` lists, its head and the asking person's change stamp (task T354).
     RoomStamps,
@@ -1074,6 +1087,24 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.extend_from_slice(&target.to_be_bytes());
             write_str(&mut out, reason, 0, crate::reports::MAX_REASON)?;
         }
+        Request::Later { draft } => {
+            out.push(LATER);
+            out.extend_from_slice(&id.to_be_bytes());
+            crate::later::write_draft(&mut out, draft)?;
+        }
+        Request::Waiting { act } => {
+            out.push(WAITING);
+            out.extend_from_slice(&id.to_be_bytes());
+            let (what, number, at_ms, text) = match act {
+                None => (0, 0, 0, ""),
+                Some(crate::later::Act::Remove(number)) => (1, *number, 0, ""),
+                Some(crate::later::Act::Change { number, at_ms, text }) => (2, *number, *at_ms, text.as_str()),
+            };
+            out.push(what);
+            out.extend_from_slice(&number.to_be_bytes());
+            out.extend_from_slice(&at_ms.to_be_bytes());
+            write_str(&mut out, text, 0, MAX_BODY)?;
+        }
         Request::Reports { handle } => {
             out.push(REPORTS);
             out.extend_from_slice(&id.to_be_bytes());
@@ -1425,6 +1456,8 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != RECEIPTS
         && tag != REPORT
         && tag != REPORTS
+        && tag != LATER
+        && tag != WAITING
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -1573,6 +1606,20 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             target: read_u64(bytes, &mut pos)?,
             reason: read_string(bytes, &mut pos, 0, crate::reports::MAX_REASON)?,
         },
+        LATER => Request::Later { draft: crate::later::read_draft(bytes, &mut pos)? },
+        WAITING => {
+            let [what] = read_array::<1>(bytes, &mut pos)?;
+            let number = read_u64(bytes, &mut pos)?;
+            let at_ms = read_u64(bytes, &mut pos)?;
+            let text = read_string(bytes, &mut pos, 0, MAX_BODY)?;
+            let act = match what {
+                0 => None,
+                1 => Some(crate::later::Act::Remove(number)),
+                2 => Some(crate::later::Act::Change { number, at_ms, text }),
+                other => return Err(CodecError::BadKind(other)),
+            };
+            Request::Waiting { act }
+        }
         REPORTS => {
             let [what] = read_array::<1>(bytes, &mut pos)?;
             let number = read_u64(bytes, &mut pos)?;
@@ -2463,7 +2510,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 85, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 87, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));
