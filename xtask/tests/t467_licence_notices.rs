@@ -58,6 +58,25 @@ fn every_linked_crate_is_named_with_a_text() {
     }
 }
 
+/// A crate that only Windows or a phone links may come without a text too, which would stop the release (T467).
+#[test]
+fn every_package_finds_all_its_texts() {
+    let root = workspace_root().unwrap();
+    let packages: [(&str, &[&str]); 6] = [
+        ("crewcraft", &["x86_64-pc-windows-gnu"]),
+        ("crewcraft-server", &["x86_64-pc-windows-gnu"]),
+        ("crewcraft", &["aarch64-apple-darwin", "x86_64-apple-darwin"]),
+        ("crewcraft-server", &["aarch64-apple-darwin", "x86_64-apple-darwin"]),
+        ("crewcraft", &["aarch64-apple-ios"]),
+        ("crewcraft-android", &["aarch64-linux-android"]),
+    ];
+    for (package, targets) in packages {
+        if let Err(error) = license_files(&root, package, targets, false) {
+            panic!("{package} for {targets:?}: {error}");
+        }
+    }
+}
+
 fn krate(base: &Path, name: &str, license: &str, repository: &str, files: &[(&str, &str)]) -> Linked {
     let dir = base.join(name);
     fs::create_dir_all(&dir).unwrap();
