@@ -29,6 +29,7 @@ use crewcraft_proto::request::{
 };
 use crewcraft_server::app_releases::AppReleases;
 use crewcraft_server::audit_file::{Audit, operator_name};
+use crewcraft_server::backup;
 #[cfg(unix)]
 use crewcraft_server::control::{self, ControlClient, ControlSocket};
 use crewcraft_server::guest_lab;
@@ -63,6 +64,13 @@ crewcraft-server health <data-directory>
     Check the running server: its stores, a write and read on its disk, its listener's certificate, and the identity
     provider and external authorizer when identity.toml names them. Prints one line of JSON within about 20 seconds,
     and exits non-zero when a check fails or no server is running. Run it as the server's own account; it is not available on Windows yet.
+crewcraft-server backup <data-directory> <new-directory>
+    Copy everything the server keeps into a new directory, and check that the copy opens and holds every uploaded
+    file. The server can go on running. The new directory appears only when the copy is checked; an existing one is
+    never changed. It holds the server's keys, so keep it as private as the data directory. Exits non-zero when
+    there is no backup, and also when there is one but an uploaded file was already damaged or missing.
+crewcraft-server restore <backup-directory> <new-data-directory>
+    Copy a backup into a new data directory, with the same check, to serve from it. The backup stays as it is.
 crewcraft-server invite <data-directory> <email> [--invitation-file <new-file>]
     Invite a person; shows the code and link in a private interactive terminal, or writes them to a new owner-only
     file.
@@ -151,6 +159,8 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [flag] if flag == "--help" || flag == "help" => print!("{USAGE}"),
         [command, data, rest @ ..] if command == "first-run" => first_run(Path::new(data), rest)?,
         [command, data] if command == "serve" => serve(Path::new(data))?,
+        [command, data, new] if command == "backup" => copy_data("Backup", Path::new(data), Path::new(new))?,
+        [command, backup, new] if command == "restore" => copy_data("Restored", Path::new(backup), Path::new(new))?,
         [command, data] if command == "health" => check_health(Path::new(data))?,
         [command, data, email] if command == "invite" => invite(Path::new(data), text_arg(email)?, None)?,
         [command, data, email, flag, path] if command == "invite" && flag == "--invitation-file" => {
@@ -393,6 +403,23 @@ fn warn_if_control_socket_too_long(data: &Path) {
             socket.display()
         );
     }
+}
+
+/// `backup` and `restore` (task T489): a checked copy of a data directory, whose server may be running.
+fn copy_data(what: &str, from: &Path, to: &Path) -> io::Result<()> {
+    let copied = backup::copy(from, to, now_ms())?;
+    let backup::Copied { rooms, files, bytes, unfinished, damaged } = copied;
+    println!("{what} to {}: {rooms} rooms, {files} uploaded files, {bytes} bytes. The copy opens.", to.display());
+    for (name, bytes) in &unfinished {
+        println!("  left out: the last {bytes} bytes of {name}, a record that was not written to its end");
+    }
+    if damaged.is_empty() {
+        return Ok(());
+    }
+    for name in &damaged {
+        println!("  damaged or missing: {name}");
+    }
+    Err(io::Error::other(format!("{} uploaded files are damaged or missing in {} too; everything else was copied", damaged.len(), from.display())))
 }
 
 /// `health` (task T241): print what the running server and its listener report, and fail when any check does.

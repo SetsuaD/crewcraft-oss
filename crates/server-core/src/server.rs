@@ -205,6 +205,10 @@ impl Server {
     }
 
     /// The room with this slug, for reads (`sync`, `unread`, `head`); `NoSuchRoom` if none.
+    pub fn room_count(&self) -> usize {
+        self.rooms.len()
+    }
+
     pub fn room(&self, slug: &str) -> Result<&RoomService, ServerError> {
         self.rooms.get(slug).ok_or(ServerError::NoSuchRoom)
     }

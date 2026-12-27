@@ -548,6 +548,11 @@ impl DurableServer {
         })
     }
 
+    /// How many rooms there are, direct messages and archives among them (task T489).
+    pub fn room_count(&self) -> usize {
+        self.server.room_count()
+    }
+
     /// Keep uploaded bytes in `store` (task T330b). Bytes no record refers to are removed now (`FileStore::sweep`).
     pub fn with_files(mut self, store: FileStore) -> std::io::Result<Self> {
         store.sweep(&self.referenced_hashes())?;

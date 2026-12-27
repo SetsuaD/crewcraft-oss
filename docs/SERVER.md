@@ -1,8 +1,8 @@
 # Running a CrewCraft server
 
 The server is one program, `crewcraft-server`, and one data folder that holds everything: its certificate authority,
-accounts, rooms, journals, the settings `first-run` records and the public root certificate. Back up that folder; keep
-it readable by the server's account only.
+accounts, rooms, journals, uploaded files, the settings `first-run` records and the public root certificate. Back it up
+(section 6) and keep it readable by the server's account only.
 
 Only devices the server has enrolled get past the TLS handshake. Anything else, including a browser or a scanner, gets a
 closed connection and no data.
@@ -410,7 +410,54 @@ memory only and start at zero when the server starts. The services with the most
 there are too many to fit the answer, `service_refusals_not_shown` says how many were left out. A report with no
 `service_refusals` at all means no running server answered, not that nothing was refused.
 
-## 6. Check that it is dark
+## 6. Back up and restore
+
+```sh
+sudo -u crewcraft crewcraft-server backup /var/lib/crewcraft /srv/crewcraft-backups/2026-12-27
+```
+
+This copies everything in the data folder into a new folder and then checks the copy: it opens it as a server would, and
+reads every uploaded file. The server can go on running and people notice nothing. The new folder appears under its name
+only when the copy opened, and an existing one is never changed, so give each backup a name of its own, such as the
+date. The folder it goes into must exist and be writable by the server's account. While it works, the copy is called
+`<name>.part`; one of those that stays behind is from a run that was cut off, and can be removed.
+
+- **Run it every day** (cron or a systemd timer) and look at the exit status: zero only when all is well. When an
+  uploaded file was already damaged or missing, the backup is made, the command names the file, and it fails. When a
+  journal is damaged, there is no backup, and the command says where the damage starts. Do not restart the server then:
+  it would cut the journal off at that place. Copy the data folder by hand first. A last record that was not written to
+  its end is no damage: the server had not confirmed it to anyone, and the command says that it left it out.
+- **Keep a copy on another machine.** A backup is an ordinary folder. Whoever has it has every message and the server's
+  keys, and can pose as your server, so encrypt it and keep it as private as the data folder. Each backup is a full
+  copy, and old ones are yours to remove.
+- What `identity.toml` or another setting names outside the data folder is not in the backup.
+
+To put a backup back, stop the server, move the data folder away, and restore under its name:
+
+```sh
+sudo systemctl stop crewcraft-server
+sudo mv /var/lib/crewcraft /var/lib/crewcraft-before
+sudo install -d -o crewcraft -g crewcraft -m 0700 /var/lib/crewcraft-restore
+sudo -u crewcraft crewcraft-server restore /srv/crewcraft-backups/2026-12-27 /var/lib/crewcraft-restore/data
+sudo mv /var/lib/crewcraft-restore/data /var/lib/crewcraft
+# first repeat what was taken away from people since the backup, see below
+sudo systemctl start crewcraft-server
+```
+
+`restore` makes the same checks, so restoring into a spare folder is also how to find out whether an old backup is still
+good. Do that now and then.
+
+A restored server is where it was at the time of the backup. Messages and files from after it are gone. So are changes to
+people:
+
+- **Someone you removed, or a device you revoked, after the backup has access again.** Repeat those commands before you
+  start the server; the old folder's audit log lists them (`crewcraft-server audit /var/lib/crewcraft-before`). What people
+  removed themselves under "Your devices" is not in that list.
+- People and devices that joined after the backup have to be invited again.
+- Apps that were open go on with the restored rooms by themselves. A service that reads a room may get code 17 (section
+  4).
+
+## 7. Check that it is dark
 
 From another machine, a client without an enrolled certificate gets nothing:
 
