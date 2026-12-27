@@ -141,6 +141,8 @@ pub enum Command {
     CallMute { on: bool },
     /// Turn the camera on or off in the call this app is in (task T458). It is off when a call begins.
     CallCamera { on: bool },
+    /// Change to the camera on the other side of the phone (task T461). A computer's is chosen in its settings.
+    CallOtherCamera,
     /// Share this screen or window with the call this app is in, or stop (task T460).
     CallScreen { share: Option<ScreenChoice> },
     /// Add (`on`) or take back the reaction with code `reaction` (see `crewcraft_proto::push::REACTIONS`) on the message

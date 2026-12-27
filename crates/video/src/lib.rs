@@ -1,4 +1,4 @@
-//! Cameras, screens and the codec for the pictures of a call (docs/CALLS.md, tasks T458 and T460). Whatever a camera does, the app sees
+//! Cameras, screens and the codec for the pictures of a call (docs/CALLS.md, tasks T458, T460 and T461). Whatever a camera does, the app sees
 //! [`Frame`]s no larger than it asked for; an [`Encoder`] makes VP8 of them, which `crewcraft-call-media` carries, and a
 //! [`Decoder`] makes an [`Image`] for the window of what came from somebody else.
 //!
@@ -7,14 +7,18 @@
 //! Nothing here starts a thread of its own, and only [`Cameras::open_screen`] waits, for the person: encoding and decoding take milliseconds, so callers do them beside
 //! whatever must not be held up.
 //!
-//! A camera can go away at any time. Nothing here reopens it: [`Camera::lost`] says so.
+//! A camera can go away at any time. Nothing here reopens it: [`Camera::lost`] says so. One that only waits, as on a phone
+//! while another app is in front, goes on by itself: [`Camera::waits`].
+//!
+//! Android tells an app, and not a library, that it is behind another one and which way the phone is turned: the app says
+//! it here ([`app_behind`], [`phone_turned`]). The other systems are asked by the library.
 
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, LazyLock, mpsc};
 use std::time::Duration;
 
 use kessel_video::{
-    CaptureConstraints, EndReason, FrameSource, Permission, PickOptions, PixelFormat, Planes, ScreenKind, ScreenSelection, SourceEvent, SystemConfig,
-    VideoBackend, VideoError, VideoFrame,
+    AndroidContext, CameraInfo, CaptureConstraints, EndReason, Facing, FrameSource, Interruption, Permission, PickOptions, PixelFormat, Planes,
+    ScreenKind, ScreenSelection, SourceEvent, SystemConfig, VideoBackend, VideoError, VideoFrame,
 };
 
 /// The largest picture that is decoded, in pixels. What arrives is made by somebody else's app: this bounds the memory
@@ -39,9 +43,14 @@ impl From<VideoError> for Error {
             VideoError::NotFound | VideoError::DeviceLost => Self::NoCamera,
             VideoError::NoPermission => Self::Denied,
             VideoError::DeviceBusy => Self::Busy,
+            VideoError::ShutDown => behind(),
             other => Self::Other(other.to_string()),
         }
     }
+}
+
+fn behind() -> Error {
+    Error::Other("another app is in front".into())
 }
 
 /// One picture: planes of brightness and colour (I420), in one piece without gaps.
@@ -105,6 +114,17 @@ pub struct Size {
     pub fps: u32,
 }
 
+impl Size {
+    /// How large a picture becomes that may be this large. One that stands upright, as a phone's does, may be as large as
+    /// one that lies.
+    pub fn fitted(self, width: u32, height: u32) -> (u32, u32) {
+        let (long, short) = (self.width.max(self.height), self.width.min(self.height));
+        let (across, down) = if width < height { (short, long) } else { (long, short) };
+        let (width, height) = kessel_video::fit_within(width, height, across, down);
+        (width & !1, height & !1)
+    }
+}
+
 /// A screen or a window that can be shown to others.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
@@ -124,40 +144,94 @@ pub enum Offer {
 }
 
 /// The cameras and screens of this device. Asking for them may take seconds.
-pub struct Cameras(Result<Arc<dyn VideoBackend>, Error>);
+pub struct Cameras {
+    backend: Result<Arc<dyn VideoBackend>, Error>,
+    phone: bool,
+}
+
+/// What Android told the app. There is one app in a process.
+static PHONE: LazyLock<AndroidContext> = LazyLock::new(AndroidContext::default);
+
+/// Android: another app is in front from now on, or this one again. A camera that is open waits meanwhile
+/// ([`Camera::waits`]), and none opens.
+pub fn app_behind(behind: bool) {
+    PHONE.set_background(behind);
+}
+
+/// Android: how far the phone is turned, clockwise and in degrees. The pictures are turned upright for it.
+pub fn phone_turned(degrees: u32) {
+    PHONE.set_device_orientation(degrees);
+}
 
 impl Cameras {
     pub fn system() -> Self {
-        Self(kessel_video::system(SystemConfig::default()).map_err(Error::from))
+        let mut config = SystemConfig::default();
+        config.android = Some(PHONE.clone());
+        let phone = cfg!(any(target_os = "android", target_os = "ios"));
+        Self { backend: kessel_video::system(config).map_err(Error::from), phone }
     }
 
     /// The cameras of `backend`, for tests.
     pub fn of(backend: Arc<dyn VideoBackend>) -> Self {
-        Self(Ok(backend))
+        Self { backend: Ok(backend), phone: false }
+    }
+
+    /// The cameras of `backend` as those of a phone, for tests.
+    pub fn of_a_phone(backend: Arc<dyn VideoBackend>) -> Self {
+        Self { backend: Ok(backend), phone: true }
     }
 
     fn backend(&self) -> Result<&Arc<dyn VideoBackend>, Error> {
-        self.0.as_ref().map_err(Clone::clone)
+        self.backend.as_ref().map_err(Clone::clone)
+    }
+
+    /// The cameras to choose from. A phone has several on a side, for near and far: the first of each side is offered, and
+    /// before the others the one that faces the person.
+    fn offered(&self) -> Result<Vec<CameraInfo>, Error> {
+        let all = self.backend()?.cameras();
+        let sides = [(Facing::Front, "Front camera"), (Facing::Back, "Back camera")];
+        let sides: Vec<_> = sides
+            .into_iter()
+            .filter(|_| self.phone)
+            .filter_map(|(side, name)| {
+                let mut camera = all.iter().find(|camera| camera.facing == side)?.clone();
+                camera.name = name.to_owned();
+                Some(camera)
+            })
+            .collect();
+        Ok(if sides.is_empty() { all } else { sides })
     }
 
     pub fn list(&self) -> Result<Vec<Device>, Error> {
-        Ok(self.backend()?.cameras().into_iter().map(|camera| Device { id: camera.id, name: camera.name }).collect())
+        Ok(self.offered()?.into_iter().map(device).collect())
     }
 
-    /// Open the camera with this id, or the system's own choice. A system that asks the person first asks now, and the
-    /// answer is [`Error::Denied`] until they allowed it.
+    /// On a phone, the camera on the other side than the one that looks `away` from the person, or towards them.
+    pub fn other(&self, away: bool) -> Option<Device> {
+        let mut offered = self.offered().ok().filter(|_| self.phone)?.into_iter();
+        offered.find(|camera| looks_away(camera) != away).map(device)
+    }
+
+    /// Open the camera with this id, or the system's own choice, which on a phone is the one that faces the person. A
+    /// system that asks the person first asks now, and the answer is [`Error::Denied`] until they allowed it. On Android
+    /// the app has to ask.
     pub fn open(&self, id: Option<&str>, size: Size) -> Result<Camera, Error> {
         let backend = self.backend()?;
         match backend.camera_permission() {
             Permission::Denied | Permission::Restricted => return Err(Error::Denied),
+            // The library cannot see it there; opening says when it is not allowed.
+            Permission::NotDetermined if cfg!(target_os = "android") => {}
             Permission::NotDetermined => {
                 backend.request_camera_permission(Box::new(|_| {}));
                 return Err(Error::Denied);
             }
             _ => {}
         }
+        let mut offered = if self.phone { self.offered()? } else { Vec::new() }.into_iter();
+        let camera = offered.find(|camera| id.is_none_or(|id| camera.id == id));
+        let id = camera.as_ref().map(|camera| camera.id.as_str()).or(id);
         let source = backend.open_camera(id, CaptureConstraints::new(size.width, size.height, size.fps), kessel_video::no_wake())?;
-        Ok(Camera(Pictures { source, backend: backend.clone(), most: (size.width, size.height), ended: None }))
+        Ok(Camera { pictures: Pictures::new(source, backend, size), away: camera.is_some_and(|camera| looks_away(&camera)) })
     }
 
     /// What can be shown to others. A system with a dialog of its own is left to it: what the person chooses there needs
@@ -223,8 +297,16 @@ impl Cameras {
         let mut wanted = CaptureConstraints::new(size.width, size.height, size.fps);
         wanted.cursor = true;
         let source = backend.open_screen(&chosen, wanted, kessel_video::no_wake())?;
-        Ok(Some(Screen(Pictures { source, backend: backend.clone(), most: (size.width, size.height), ended: None })))
+        Ok(Some(Screen(Pictures::new(source, backend, size))))
     }
+}
+
+fn device(camera: CameraInfo) -> Device {
+    Device { id: camera.id, name: camera.name }
+}
+
+fn looks_away(camera: &CameraInfo) -> bool {
+    camera.facing == Facing::Back
 }
 
 /// Pictures that come from the system.
@@ -232,16 +314,24 @@ struct Pictures {
     source: Box<dyn FrameSource>,
     backend: Arc<dyn VideoBackend>,
     /// The largest picture that was asked for, which not every system keeps to.
-    most: (u32, u32),
+    most: Size,
     ended: Option<EndReason>,
+    paused: Option<Interruption>,
 }
 
 impl Pictures {
+    fn new(source: Box<dyn FrameSource>, backend: &Arc<dyn VideoBackend>, most: Size) -> Self {
+        Self { source, backend: backend.clone(), most, ended: None, paused: None }
+    }
+
     /// The newest since the last call; older ones nobody took are dropped.
     fn frame(&mut self) -> Option<Frame> {
         while let Some(event) = self.source.try_event() {
-            if let SourceEvent::Ended(why) = event {
-                self.ended = Some(why);
+            match event {
+                SourceEvent::Ended(why) => self.ended = Some(why),
+                SourceEvent::Interrupted(why) => self.paused = Some(why),
+                SourceEvent::Resumed => self.paused = None,
+                _ => {}
             }
         }
         let mut newest = None;
@@ -249,25 +339,42 @@ impl Pictures {
             newest = Some(frame);
         }
         let newest = newest?;
-        let (width, height) = kessel_video::fit_within(newest.width, newest.height, self.most.0, self.most.1);
-        let (width, height) = (width & !1, height & !1);
+        let (width, height) = self.most.fitted(newest.width, newest.height);
         let plain = self.backend.convert(&newest, width, height, PixelFormat::I420).ok()?;
         Frame::new(width, height, tight(&plain)?)
     }
 }
 
 /// An open camera. Dropping it closes it.
-pub struct Camera(Pictures);
+pub struct Camera {
+    pictures: Pictures,
+    away: bool,
+}
 
 impl Camera {
     /// The newest picture since the last call.
     pub fn frame(&mut self) -> Option<Frame> {
-        self.0.frame()
+        self.pictures.frame()
     }
 
     /// Whether it went away. It gives no more pictures then.
     pub fn lost(&self) -> bool {
-        self.0.ended.is_some()
+        self.pictures.ended.is_some()
+    }
+
+    /// Why there are no pictures for now. They come again by themselves.
+    pub fn waits(&self) -> Option<Error> {
+        self.pictures.paused.map(|why| match why {
+            Interruption::Background => behind(),
+            Interruption::InUseByAnother => Error::Busy,
+            Interruption::Thermal => Error::Other("the device is too hot".into()),
+            _ => Error::Other("the system stopped it for now".into()),
+        })
+    }
+
+    /// Whether it looks away from the person, as the one on the back of a phone does.
+    pub fn away(&self) -> bool {
+        self.away
     }
 }
 

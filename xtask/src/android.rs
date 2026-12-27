@@ -59,16 +59,18 @@ pub const ENTRY_SYMBOL: &str = "ANativeActivity_onCreate";
 pub const MAIN_SYMBOL: &str = "android_main";
 /// The libraries the app may link: the NDK's stable system libraries, which every Android 10 phone has. Anything
 /// else (such as `libc++_shared.so`) would have to ship in the APK, so the build fails on it.
-pub const SYSTEM_LIBRARIES: [&str; 10] = [
+pub const SYSTEM_LIBRARIES: [&str; 12] = [
     "libaaudio.so",
     "libandroid.so",
     "libc.so",
+    "libcamera2ndk.so",
     "libdl.so",
     "libEGL.so",
     "libGLESv2.so",
     "libGLESv3.so",
     "liblog.so",
     "libm.so",
+    "libmediandk.so",
     "libnativewindow.so",
 ];
 
@@ -147,7 +149,7 @@ pub fn library_path(abi: Abi) -> String {
 }
 
 /// `AndroidManifest.xml` (as text; `aapt2` compiles it). One activity ([`dex::ACTIVITY`]) that loads the app's library and is
-/// the launcher entry, and opens `crewcraft://enroll` invitation links (T405); the INTERNET permission, the microphone for calls (T455; the person is asked when a call first wants it, and a device without one can have the app too), the service that lets a call go on behind other apps ([`dex::CALL_SERVICE`], T456: only the app itself starts it, and it ends with the app) with its notification, and nothing else; no backups of the app's data (it
+/// the launcher entry, and opens `crewcraft://enroll` invitation links (T405); the INTERNET permission, the microphone and the camera for calls (T455, T461; the person is asked when a call first wants one, and a device without can have the app too), the service that lets a call go on behind other apps ([`dex::CALL_SERVICE`], T456: only the app itself starts it, and it ends with the app) with its notification, and nothing else; no backups of the app's data (it
 /// will hold the device's enrollment); the window resizes for the soft keyboard. The activity is not restarted when the
 /// phone's settings change ([`CONFIG_CHANGES`]). `enableOnBackInvokedCallback` is off, so Android 16 still sends the back
 /// button to the app as a key, as every older Android does; without it a NativeActivity is not told of it at all.
@@ -166,11 +168,14 @@ pub fn manifest_with_code(version: &Version, code: u32) -> String {
     <uses-sdk android:minSdkVersion="{MIN_SDK}" android:targetSdkVersion="{TARGET_SDK}" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <application
         android:label="CrewCraft"
         android:icon="@mipmap/{ICON}"

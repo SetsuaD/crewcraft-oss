@@ -39,7 +39,7 @@ use crewcraft::loopback::phone_browser;
 #[cfg(not(feature = "selftest"))]
 use crewcraft::phone_files::PhoneFiles;
 #[cfg(not(feature = "selftest"))]
-use crewcraft::phone_sound::PhoneSound;
+use crewcraft::phone_sound::{PhoneSound, app_behind, phone_turned};
 
 /// The app's entry point, called by `android-activity` on its own thread once the activity is created; returning
 /// ends the app.
@@ -171,6 +171,7 @@ impl<H: ApplicationHandler<eframe::UserEvent>> ApplicationHandler<eframe::UserEv
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         self.hidden = false;
+        app_behind(false);
         self.inner.resumed(event_loop);
     }
 
@@ -200,6 +201,8 @@ impl<H: ApplicationHandler<eframe::UserEvent>> ApplicationHandler<eframe::UserEv
 
     fn suspended(&mut self, event_loop: &ActiveEventLoop) {
         self.hidden = true;
+        // Android takes the camera from an app that is not in front.
+        app_behind(true);
         self.inner.suspended(event_loop);
     }
 
@@ -240,6 +243,12 @@ impl eframe::App for PhoneApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         eframe::App::ui(&mut self.inner, ui, frame);
+        // While the camera is on there is a frame for each of its pictures, so a turn is seen at once.
+        if self.inner.inner_mut().camera_on()
+            && let Some(degrees) = crate::jvm::turned(&self.app)
+        {
+            phone_turned(degrees);
+        }
         match self.keyboard.after_drawing(ui.ctx()) {
             Some(true) => self.app.show_soft_input(false),
             Some(false) => self.app.hide_soft_input(false),

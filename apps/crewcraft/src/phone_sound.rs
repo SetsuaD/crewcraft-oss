@@ -1,18 +1,58 @@
-//! Calls on a phone (task T455). A phone asks the person before an app may listen, and wants to know when an app is in a
-//! call: only then does an iPhone open the microphone and keep the app running behind others.
+//! Calls on a phone (tasks T455 and T461). A phone asks the person before an app may listen, and wants to know when an
+//! app is in a call: only then does an iPhone open the microphone and keep the app running behind others.
 //!
 //! Owns: what the app asks of a phone ([`PhoneSound`]) and when ([`PhoneDevices`]): the phone is told before the first
-//! device of a call opens and after the last one closed, and the person is asked at most once in a call. The devices
-//! themselves are the ones `call_sound` opens everywhere.
+//! device of a call opens and after the last one closed, and the person is asked at most once in a call, for the
+//! microphone and for the camera. The devices themselves are the ones `call_sound` opens everywhere.
 //!
 //! Called by: `app::Controller` (which makes the devices) and `call_sound` (which uses them). Implemented by: `ios`
 //! (iPhone) and `crewcraft-android`.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
-use crewcraft_ui_model::{DeviceTrouble, SoundDevices};
+use crewcraft_ui_model::{DeviceTrouble, SoundDevice, SoundDevices};
 
+use crate::call_pictures::CallCamera;
 use crate::call_sound::{CallDevices, CallMicrophone, CallSpeaker};
+
+/// For the Android app, which alone knows these things.
+pub use crewcraft_video::{app_behind, phone_turned};
+
+/// How long a phone needs at most to show a question after it was told to.
+const SHOWS: Duration = Duration::from_secs(2);
+
+/// The questions the person still has to be asked, for a phone that shows two at once on top of each other, or drops
+/// the second. A device that was not allowed is tried again every few seconds, and the question comes with one of these.
+#[derive(Debug, Default)]
+pub struct Questions<Q> {
+    waiting: Vec<Q>,
+    asked: Option<Instant>,
+}
+
+impl<Q: Copy + PartialEq> Questions<Q> {
+    /// Whether to ask `what` now: it was not allowed yet, and is to be asked since a call with `ask`. `free`: no question
+    /// is on the screen, as far as the phone can tell.
+    pub fn now(&mut self, what: Q, ask: bool, free: bool, now: Instant) -> bool {
+        if ask && !self.waiting.contains(&what) {
+            self.waiting.push(what);
+        } else if !self.waiting.contains(&what) {
+            return false;
+        }
+        let shows = self.asked.is_some_and(|asked| now.saturating_duration_since(asked) < SHOWS);
+        if shows || !free {
+            return false;
+        }
+        self.waiting.retain(|waiting| *waiting != what);
+        self.asked = Some(now);
+        true
+    }
+
+    /// Nobody wants to know any more.
+    pub fn clear(&mut self) {
+        self.waiting.clear();
+    }
+}
 
 /// The phone's side of a call's sound. Called from the threads of a call, never from the window's.
 pub trait PhoneSound: Send + Sync {
@@ -21,6 +61,10 @@ pub trait PhoneSound: Send + Sync {
     /// Whether the person lets the app use the microphone. When they were never asked and `ask` is set, the phone asks
     /// them now; the answer is seen by a later call.
     fn may_listen(&self, ask: bool) -> bool;
+    /// The same for the camera. A phone whose camera asks by itself when it is opened says yes.
+    fn may_see(&self, _ask: bool) -> bool {
+        true
+    }
 }
 
 #[derive(Default)]
@@ -28,9 +72,10 @@ struct Now {
     /// Calls that have sound: for a moment two, when one is left for another.
     calls: usize,
     asked: bool,
+    asked_to_see: bool,
 }
 
-/// The phone's microphone and speaker.
+/// The phone's microphone, speaker and cameras.
 pub struct PhoneDevices {
     phone: Arc<dyn PhoneSound>,
     devices: Arc<dyn CallDevices>,
@@ -61,12 +106,25 @@ impl CallDevices for PhoneDevices {
         self.devices.speaker(id)
     }
 
+    fn camera(&self, id: Option<&str>) -> Result<Box<dyn CallCamera>, DeviceTrouble> {
+        let ask = !std::mem::replace(&mut self.now().asked_to_see, true);
+        if self.phone.may_see(ask) { self.devices.camera(id) } else { Err(DeviceTrouble::Denied) }
+    }
+
+    fn other_camera(&self, away: bool) -> Option<SoundDevice> {
+        self.devices.other_camera(away)
+    }
+
+    fn has_camera(&self) -> bool {
+        self.devices.has_camera()
+    }
+
     /// The phone is told while the count is held, so that it hears of the changes in their order.
     fn in_call(&self, on: bool) {
         let mut now = self.now();
         if on {
             now.calls += 1;
-            now.asked = false;
+            (now.asked, now.asked_to_see) = (false, false);
         } else {
             now.calls = now.calls.saturating_sub(1);
         }

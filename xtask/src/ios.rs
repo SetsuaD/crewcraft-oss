@@ -420,10 +420,11 @@ fn bundle_plist(mut strings: Vec<(&'static str, String)>, platform: Platform, ic
 /// unexplained (T425: found on a real iPhone, where the connection waits until the person answers).
 pub const LOCAL_NETWORK_USAGE: &str = "CrewCraft connects to your organization's chat server, which may be on this network.";
 
-/// The string keys every build has: the bundle's identity, its versions, the oldest iOS, and why it asks for the local network and the microphone.
+/// The string keys every build has: the bundle's identity, its versions, the oldest iOS, and why it asks for the local network, the microphone and the camera.
 fn common_strings(short: String, bundle_version: String) -> Vec<(&'static str, String)> {
     vec![
         ("NSLocalNetworkUsageDescription", LOCAL_NETWORK_USAGE.to_string()),
+        ("NSCameraUsageDescription", macos::CAMERA_USAGE.to_string()),
         ("NSMicrophoneUsageDescription", macos::MICROPHONE_USAGE.to_string()),
         ("CFBundleDevelopmentRegion", "en".to_string()),
         ("CFBundleDisplayName", "CrewCraft".to_string()),

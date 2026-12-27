@@ -99,7 +99,7 @@ and a new layout.
 - Back puts the options away before it leaves the conversation.
 - This is the phone layout on every system: a window narrower than `PHONE_MAX_WIDTH` has it too.
 
-### Calls on a phone (T455, T456)
+### Calls on a phone (T455, T456, T461)
 
 What both phones share is in [CALLS.md](CALLS.md). Nothing is asked of the person before their first call.
 
@@ -108,7 +108,8 @@ What both phones share is in [CALLS.md](CALLS.md). Nothing is asked of the perso
 | In a call | The app's audio session is one for calls: the loudspeaker, or the headset or Bluetooth device that is connected. Music in another app stops, and may go on afterwards | The app holds the audio focus, so music in another app stops. Android takes the connected headset, otherwise the loudspeaker |
 | Another app in front | The call goes on (`UIBackgroundModes` audio) | The call goes on, by a foreground service of type microphone with a notification, **You are in a call**, that leads back to the app (T456). Taking the app out of the list of recent apps ends the call |
 | The screen | May go off | May go off; a wake lock keeps the phone working. It stays on only while the app may not use the microphone, because Android allows the service only then |
-| Permissions | The microphone, asked in the first call | The microphone and, from Android 13 on, notifications, asked together in the first call. Without notifications the call goes on as well, and Android lists the app among those that are active. `WAKE_LOCK`, `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_MICROPHONE`, never asked |
+| Camera (T461) | Asked for when it is first turned on. iOS turns the picture and stops the camera behind other apps | The same question. The app tells the camera how the phone is held and whether the app is in front (`apps/crewcraft-android/src/shell.rs`) |
+| Permissions | The microphone, asked in the first call, and the camera | The microphone and, from Android 13 on, notifications, asked together in the first call, and the camera. Without notifications the call goes on as well, and Android lists the app among those that are active. `WAKE_LOCK`, `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_MICROPHONE`, never asked |
 
 - A yes counts within 3 seconds, in the same call. After a no the call goes on without a microphone. Android and iOS then stop
   asking, and only the phone's settings can allow it.
@@ -118,7 +119,12 @@ What both phones share is in [CALLS.md](CALLS.md). Nothing is asked of the perso
 - Android with another app in front, on the same emulator: after 70 seconds, and after 40 more with the screen off, the
   microphone was still not silenced and the call was up. Leaving the call, or swiping the app away, ended the service,
   its notification and the wake lock.
-- Not tried: a real phone, whose maker may end apps in the background more eagerly; Android 15 and 16; a headset, Bluetooth, a phone call that comes in meanwhile.
+- The camera on the same emulator, which has a drawn one on each side: both questions one after the other, the picture with
+  the other person at 480 by 640 and at 640 by 480 with the phone on its side, always upright; the change to the back
+  camera; no picture 9 seconds after another app came to the front, and the picture again on return; and a refused camera,
+  which the app says. On the iPhone simulator, the question and the other person's picture. It has no camera, and the app
+  said so.
+- Not tried: a real phone's camera; a real phone, whose maker may end apps in the background more eagerly; Android 15 and 16; a headset, Bluetooth, a phone call that comes in meanwhile.
 
 ### Photos and files on Android (T431)
 

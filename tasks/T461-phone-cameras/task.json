@@ -1,0 +1,51 @@
+{
+  "id": "T461-phone-cameras",
+  "title": "The camera of a phone in a call",
+  "crate": "crewcraft",
+  "files": [
+    "README.md",
+    "apps/crewcraft-android/src/jvm.rs",
+    "apps/crewcraft-android/src/shell.rs",
+    "apps/crewcraft-android/src/sound.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/call_pictures.rs",
+    "apps/crewcraft/src/call_sound.rs",
+    "apps/crewcraft/src/phone_sound.rs",
+    "apps/crewcraft/src/worker.rs",
+    "apps/crewcraft/tests/t461_phone_camera.rs",
+    "crates/desktop-ui/src/call_bar.rs",
+    "crates/desktop-ui/src/call_stage.rs",
+    "crates/desktop-ui/tests/t461_other_camera.rs",
+    "crates/ui-model/src/lib.rs",
+    "crates/ui-model/src/pictures.rs",
+    "crates/video/src/lib.rs",
+    "crates/video/tests/t461_phone_cameras.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/CALLS.md",
+    "docs/MOBILE.md",
+    "docs/PARITY.md",
+    "docs/RELEASE.md",
+    "tasks/T400-android-apk/test.rs",
+    "xtask/src/android.rs",
+    "xtask/src/ios.rs",
+    "xtask/tests/t400_android_apk.rs",
+    "xtask/tests/t461_phone_camera.rs"
+  ],
+  "test_path": "apps/crewcraft/tests/t461_phone_camera.rs",
+  "test_cmd": "cargo test -p crewcraft --test t461_phone_camera",
+  "depends_on": [
+    "T400-android-apk",
+    "T455-phone-sound",
+    "T456-android-call-service",
+    "T462-choose-camera"
+  ],
+  "spec": "In the iPhone and Android apps a person turns on their camera in a call. The phone asks them first, once in a call; Android gets one question at a time, so the microphone's and the camera's do not lie on top of each other. A phone offers its first camera of each side. A call begins with the front one, and a button in the call bar changes to the other. One's own picture is a mirror only with the front camera. Pictures are upright however the phone is held, and an upright one may be as large as a lying one. Behind another app the camera stops, the others see no picture, and it comes back with the app. The Android package asks for CAMERA, without needing a phone that has one, and may link the system's camera and media libraries; the iPhone's says what the camera is for. Sharing a phone's screen is not offered.",
+  "status": "done",
+  "context": [
+    "AGENTS.md",
+    "docs/CALLS.md",
+    "docs/MOBILE.md",
+    "apps/crewcraft/src/phone_sound.rs",
+    "crates/video/src/lib.rs"
+  ]
+}

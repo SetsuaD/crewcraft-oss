@@ -1065,6 +1065,11 @@ impl DesktopApp {
         self.window.take_leaving()
     }
 
+    /// Whether the camera is on in the call this app is in.
+    pub fn camera_on(&self) -> bool {
+        self.window.camera_on() == Some(true)
+    }
+
     /// Fill the enrollment form with the invitation link the app was opened with (`opened_with_link`). False if the
     /// text is not an invitation link.
     pub fn open_link(&mut self, text: &str) -> bool {

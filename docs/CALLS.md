@@ -359,8 +359,20 @@ pictures and 500 kilobits a second). In the app, `call_pictures` runs beside the
 - The camera is off when a call begins, and closes when it is turned off or the call is over. One that is missing or
   unplugged is tried again every three seconds.
 
-`crewcraft lab call` takes `camera on` and `camera off`, and says who shows a camera. Phones do not offer a camera yet,
-because they have to ask the person first.
+`crewcraft lab call` takes `camera on` and `camera off`, and says who shows a camera.
+
+**Cameras of a phone, built (T461).** The same thread opens them; what differs is in `apps/crewcraft/src/phone_sound.rs` and
+`Cameras` of `crates/video`:
+
+- A phone offers one front and one back camera, however many it has. Each call begins with the front one, and "Use back
+  camera" and "Use front camera" in the call bar change between them.
+- The person is asked when they first turn a camera on, once in a call. Android shows a second question on top of the
+  first, so there the microphone and the camera are asked for one after the other (`Questions`).
+- The picture is upright however the phone is held, so it can be higher than wide. It may then be as large as a wide one,
+  480 by 640.
+- The front camera is shown to the person as a mirror, the back one is not.
+- With another app in front the phone takes the camera away. The others see no picture then, the voices go on, and the
+  picture comes back with the app.
 
 **The pictures in the window, built (T459).** "Turn camera on" is in the call bar, on Ctrl+Shift+D and in the Ctrl+K box; a
 video call starts with the camera on for the person who starts it, and for nobody else. The pictures are between the call
@@ -370,7 +382,7 @@ bar and the pane that is open, whichever that is (`crates/desktop-ui/src/call_st
   pressing it again puts it back. A screen share is large from the start.
 - The pictures take up to a third of the window, or three quarters with "Larger pictures", and can be hidden. The others
   still see the person's camera then.
-- One's own camera is shown as a mirror. The others see it as it is.
+- One's own camera is shown as a mirror, except a phone's back camera. The others see it as it is.
 - The call has the window drawn when a picture arrives; nothing is drawn for the call otherwise.
 
 **Sharing a screen, built (T460).** "Share screen" is in the call bar and in the Ctrl+K box of a computer.

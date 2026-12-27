@@ -93,6 +93,13 @@ impl Window {
         (self.pictures.has_camera && self.call_muted().is_some()).then_some(self.pictures.state.camera_on)
     }
 
+    /// Where the camera that is on looks away from the person (`true`) or towards them, and there is another on the other
+    /// side of the phone.
+    pub fn camera_looks_away(&self) -> Option<bool> {
+        let there = self.camera_on() == Some(true) && self.pictures.state.other_camera;
+        there.then_some(self.pictures.state.camera_away)
+    }
+
     pub(crate) fn toggle_camera(&mut self) {
         if let Some(on) = self.camera_on() {
             self.actions.push(Action::Room(Command::CallCamera { on: !on }));
@@ -244,8 +251,8 @@ impl Window {
         let painter = ui.painter_at(place.expand(2.0));
         painter.rect_filled(place, 4.0, visuals.extreme_bg_color);
         let picture = fitted(place, texture.resolution_vec2());
-        // One's own camera is a mirror.
-        let uv = if *of == (None, CallPicture::Camera) {
+        // One's own camera is a mirror, unless it looks at something else.
+        let uv = if *of == (None, CallPicture::Camera) && !self.pictures.state.camera_away {
             Rect::from_min_max(pos2(1.0, 0.0), pos2(0.0, 1.0))
         } else {
             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))

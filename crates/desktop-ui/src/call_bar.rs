@@ -114,6 +114,12 @@ impl Window {
                             self.toggle_camera();
                         }
                     }
+                    if let Some(away) = self.camera_looks_away() {
+                        let text = if away { "Use front camera" } else { "Use back camera" };
+                        if ui.add(Button::new(text).min_size(vec2(0.0, height))).clicked() {
+                            self.actions.push(Action::Room(Command::CallOtherCamera));
+                        }
+                    }
                     if let Some(on) = self.screen_on() {
                         let share = ui.add(Button::new(if on { "Stop sharing" } else { "Share screen" }).min_size(vec2(0.0, height)));
                         if share.clicked() {

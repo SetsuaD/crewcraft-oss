@@ -1437,6 +1437,11 @@ impl Run {
                         sound.order(Order::Camera(on));
                     }
                 }
+                Some(Input::Command(Command::CallOtherCamera)) => {
+                    if let Some(sound) = &self.sound {
+                        sound.order(Order::OtherCamera);
+                    }
+                }
                 Some(Input::Command(Command::CallScreen { share })) => {
                     if let Some(sound) = &self.sound {
                         sound.order(Order::Screen(share));

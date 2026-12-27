@@ -1,4 +1,4 @@
-//! A call's sound on an Android phone (Android only). Tasks T455 and T456.
+//! A call's sound on an Android phone, and asking for its camera (Android only). Tasks T455, T456 and T461.
 //!
 //! Owns: Android's answer to `crewcraft::phone_sound::PhoneSound`. The microphone is a permission the person gives while
 //! the app runs, the first time a call wants it. During a call the app holds the audio focus, so that music in another
@@ -8,13 +8,16 @@
 //! notification (T456). The service starts once the app may listen, which is always while it is in front, and ends with
 //! the call. Until then the screen is kept on, because the call would end soon after it goes off.
 //!
+//! The camera is asked for when the person first turns it on in a call. If the microphone is wanted at the same time, one
+//! question waits for the answer to the other.
+//!
 //! Called by: the threads of a call, through `crewcraft::phone_sound`. Calls: Android through `jni` (`jvm` for the
 //! activity) and the app's own classes (`xtask/src/dex.rs`).
 
-use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
-use crewcraft::phone_sound::PhoneSound;
+use crewcraft::phone_sound::{PhoneSound, Questions};
 use jni::errors::Result as JniResult;
 use jni::objects::{Global, JObject, JValue};
 use jni::{Env, jni_sig, jni_str};
@@ -23,6 +26,7 @@ use winit::platform::android::activity::AndroidApp;
 use crate::jvm::with_activity;
 
 const RECORD_AUDIO: &str = "android.permission.RECORD_AUDIO";
+const CAMERA: &str = "android.permission.CAMERA";
 const POST_NOTIFICATIONS: &str = "android.permission.POST_NOTIFICATIONS";
 /// The first Android that asks the person whether an app may show notifications.
 const ASKS_FOR_NOTIFICATIONS_SDK: i32 = 33;
@@ -63,6 +67,8 @@ struct Held {
     /// Not `AndroidApp::set_window_flags`: that waits for a lock the app's main loop holds while it runs, and stops the
     /// app for good when it is called from another thread.
     awake: Option<Global<JObject<'static>>>,
+    /// The permissions to ask for.
+    questions: Questions<&'static str>,
 }
 
 pub struct SystemSound {
@@ -81,6 +87,24 @@ impl SystemSound {
         if let Some(old) = std::mem::replace(&mut held.awake, new) {
             with_activity(&self.app, "let the phone sleep", |env, _| env.call_method(&old, jni_str!("release"), jni_sig!("()V"), &[])?.v().map(Some));
         }
+    }
+
+    fn held(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the app has `permission`. If not, the person is asked for it, and for a second one with it, when it is time.
+    fn may(&self, step: &str, permission: &'static str, second: Option<&str>, ask: bool) -> bool {
+        let allowed = with_activity(&self.app, step, |env, activity| {
+            let allowed = permitted(env, activity, permission)?;
+            // The window has no focus while Android's question is on the screen.
+            let free = env.call_method(activity, jni_str!("hasWindowFocus"), jni_sig!("()Z"), &[])?.z()?;
+            if !allowed && self.held().questions.now(permission, ask, free, Instant::now()) {
+                request(env, activity, permission, second)?;
+            }
+            Ok(Some(allowed))
+        });
+        allowed.unwrap_or(false)
     }
 
     /// Let the call go on when the app is not in front any more. Android allows it only to an app that is in front and
@@ -115,8 +139,11 @@ impl SystemSound {
 impl PhoneSound for SystemSound {
     fn in_call(&self, on: bool) {
         with_activity(&self.app, "take or give back the audio focus", |env, activity| focus(env, activity, on).map(Some));
-        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.held();
         held.in_call = on;
+        if !on {
+            held.questions.clear();
+        }
         self.keep(&mut held, on.then_some(SCREEN_ON));
         if !on && std::mem::take(&mut held.service) {
             with_activity(&self.app, "end the service of a call", |env, activity| {
@@ -127,31 +154,38 @@ impl PhoneSound for SystemSound {
     }
 
     fn may_listen(&self, ask: bool) -> bool {
-        let allowed = with_activity(&self.app, "ask for the microphone", |env, activity| {
-            let permission = env.new_string(RECORD_AUDIO)?;
-            let answer =
-                env.call_method(activity, jni_str!("checkSelfPermission"), jni_sig!("(Ljava/lang/String;)I"), &[(&permission).into()])?.i()?;
-            if ask && answer != GRANTED {
-                // The notification says that the app listens, and leads back to the call.
-                let notices = AndroidApp::sdk_version() >= ASKS_FOR_NOTIFICATIONS_SDK;
-                let strings = env.find_class(jni_str!("java/lang/String"))?;
-                let wanted = env.new_object_array(1 + i32::from(notices), strings, &permission)?;
-                if notices {
-                    let permission = env.new_string(POST_NOTIFICATIONS)?;
-                    wanted.set_element(env, 1, &permission)?;
-                }
-                let signature = jni_sig!("([Ljava/lang/String;I)V");
-                env.call_method(activity, jni_str!("requestPermissions"), signature, &[(&wanted).into(), QUESTION.into()])?.v()?;
-            }
-            Ok(Some(answer == GRANTED))
-        })
-        .unwrap_or(false);
-        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        // The notification says that the app listens, and leads back to the call.
+        let notices = (AndroidApp::sdk_version() >= ASKS_FOR_NOTIFICATIONS_SDK).then_some(POST_NOTIFICATIONS);
+        let allowed = self.may("ask for the microphone", RECORD_AUDIO, notices, ask);
+        let mut held = self.held();
         if allowed && held.in_call && !held.service {
             self.go_on_behind(&mut held);
         }
         allowed
     }
+
+    fn may_see(&self, ask: bool) -> bool {
+        self.may("ask for the camera", CAMERA, None, ask)
+    }
+}
+
+fn permitted(env: &mut Env<'_>, activity: &JObject<'_>, permission: &str) -> JniResult<bool> {
+    let permission = env.new_string(permission)?;
+    let signature = jni_sig!("(Ljava/lang/String;)I");
+    Ok(env.call_method(activity, jni_str!("checkSelfPermission"), signature, &[(&permission).into()])?.i()? == GRANTED)
+}
+
+/// Ask the person for one permission, or two at once. A later look at them has the answer.
+fn request(env: &mut Env<'_>, activity: &JObject<'_>, permission: &str, second: Option<&str>) -> JniResult<()> {
+    let permission = env.new_string(permission)?;
+    let strings = env.find_class(jni_str!("java/lang/String"))?;
+    let wanted = env.new_object_array(1 + i32::from(second.is_some()), strings, &permission)?;
+    if let Some(second) = second {
+        let second = env.new_string(second)?;
+        wanted.set_element(env, 1, &second)?;
+    }
+    let signature = jni_sig!("([Ljava/lang/String;I)V");
+    env.call_method(activity, jni_str!("requestPermissions"), signature, &[(&wanted).into(), QUESTION.into()])?.v()
 }
 
 /// Keep the phone on until what this gives is released, or the process ends.

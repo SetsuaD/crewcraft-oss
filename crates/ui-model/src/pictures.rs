@@ -23,6 +23,9 @@ pub struct CallPicturesState {
     /// Whether this person turned their camera on, and why the others still cannot see them.
     pub camera_on: bool,
     pub camera: Option<DeviceTrouble>,
+    /// On a phone: whether the camera that is on looks away from the person, and whether there is one on the other side (T461).
+    pub camera_away: bool,
+    pub other_camera: bool,
     /// Whether this person shares a screen, and why the last share ended when it was not them who ended it (T460).
     pub screen_on: bool,
     pub screen: Option<DeviceTrouble>,

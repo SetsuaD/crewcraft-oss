@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use crewcraft_call_media::{CallMedia, Picture, Seen};
 use crewcraft_ui_model::{
-    CallPicture, CallPicturesState, DeviceTrouble, PictureImage, ScreenChoice, ScreenSource, ScreensOffered, SoundDevice, StageOfCall,
+    CallPicture, CallPicturesState, DeviceChoice, DeviceTrouble, PictureImage, ScreenChoice, ScreenSource, ScreensOffered, SoundDevice, StageOfCall,
 };
 use crewcraft_video::{Cameras, Decoder, Encoder, End, Frame, Image, Offer, Screen, Size};
 
@@ -45,6 +45,14 @@ pub trait CallCamera: Send {
     /// The newest picture, when there is a new one.
     fn frame(&mut self) -> Option<Frame>;
     fn lost(&self) -> bool;
+    /// Why it gives no pictures for now; they come again by themselves.
+    fn waits(&self) -> Option<DeviceTrouble> {
+        None
+    }
+    /// Whether it looks away from the person.
+    fn away(&self) -> bool {
+        false
+    }
 }
 
 /// An open screen or window. Dropping it closes it.
@@ -71,6 +79,8 @@ enum Made {
     /// What the person sees of themselves, and what is sent: whether it is a keyframe, and the frame.
     Picture(Option<PictureImage>, Option<(bool, Vec<u8>)>),
     Trouble(Option<DeviceTrouble>),
+    /// Whether the camera that is open looks away from the person, and the one to change to.
+    Looks(bool, Option<SoundDevice>),
     /// Nothing more comes, and if the person did not end it, why.
     Over(Option<DeviceTrouble>),
 }
@@ -115,13 +125,19 @@ impl Maker {
 
     fn camera(mut self, desk: &CallDesk) {
         let mut camera: Device<dyn CallCamera> = Device::new(Instant::now());
-        let mut told = None;
+        let (mut told, mut looks) = (None, None);
         while !self.stopped() {
             let devices = desk.devices();
             camera.turn(Instant::now(), desk.choice().camera, |camera| camera.lost(), move |id| devices.camera(id));
-            if camera.trouble != told {
-                told.clone_from(&camera.trouble);
-                self.tell(Made::Trouble(told.clone()));
+            let trouble = camera.open.as_ref().and_then(|camera| camera.waits()).or_else(|| camera.trouble.clone());
+            if trouble != told {
+                told.clone_from(&trouble);
+                self.tell(Made::Trouble(trouble));
+            }
+            let away = camera.open.as_ref().map(|camera| camera.away());
+            if away.is_some() && away != looks {
+                looks = away;
+                self.tell(Made::Looks(away == Some(true), desk.devices().other_camera(away == Some(true))));
             }
             if let Some(frame) = camera.open.as_mut().and_then(|camera| camera.frame()) {
                 self.encode(&frame, frame.image().map(plain));
@@ -239,13 +255,20 @@ pub struct Pictures {
     sharing: Option<Showing>,
     watching: Option<Watching>,
     state: CallPicturesState,
+    /// The camera to change to.
+    other_camera: Option<SoundDevice>,
     shown: BTreeSet<(String, CallPicture)>,
 }
 
 impl Pictures {
     pub fn new(desk: Arc<CallDesk>) -> Self {
         let stage = Arc::new(desk.stage().begin());
-        Self { desk, stage, showing: None, sharing: None, watching: None, state: CallPicturesState::default(), shown: BTreeSet::new() }
+        if !desk.devices().chosen_here() {
+            // A phone's calls begin with the camera that faces the person.
+            desk.choose(DeviceChoice { camera: None, ..desk.choice() });
+        }
+        let state = CallPicturesState::default();
+        Self { desk, stage, showing: None, sharing: None, watching: None, state, other_camera: None, shown: BTreeSet::new() }
     }
 
     /// Turn the camera on or off.
@@ -254,6 +277,7 @@ impl Pictures {
             return;
         }
         (self.state.camera_on, self.state.camera) = (on, None);
+        (self.state.camera_away, self.state.other_camera, self.other_camera) = (false, false, None);
         if on {
             let desk = self.desk.clone();
             match Showing::start("crewcraft-camera", Encoder::new(CAMERA_SIZE.fps, CAMERA_BITS), move |maker| maker.camera(&desk)) {
@@ -264,6 +288,13 @@ impl Pictures {
             self.showing = None;
             let _ = media.hide(now, Picture::Camera);
             self.stage.remove(&(None, CallPicture::Camera));
+        }
+    }
+
+    /// Change to the camera on the other side of the phone: the thread of the camera follows the choice.
+    pub fn change_camera(&mut self) {
+        if let Some(other) = &self.other_camera {
+            self.desk.choose(DeviceChoice { camera: Some(other.clone()), ..self.desk.choice() });
         }
     }
 
@@ -298,6 +329,9 @@ impl Pictures {
                         self.stage.remove(&(None, CallPicture::Camera));
                     }
                     self.state.camera = trouble;
+                }
+                Made::Looks(away, other) => {
+                    (self.state.camera_away, self.state.other_camera, self.other_camera) = (away, other.is_some(), other);
                 }
                 Made::Picture(Some(image), _) => self.stage.put((None, CallPicture::Camera), image),
                 Made::Picture(None, _) => {}
@@ -371,6 +405,10 @@ impl SystemCameras {
         Ok(Box::new(self.found().open(id, CAMERA_SIZE).map_err(trouble)?))
     }
 
+    pub fn other(&self, away: bool) -> Option<SoundDevice> {
+        self.found().other(away).map(|crewcraft_video::Device { id, name }| SoundDevice { id, name })
+    }
+
     pub fn screens(&self, window: bool) -> Result<ScreensOffered, DeviceTrouble> {
         Ok(match self.found().screens(window).map_err(trouble)? {
             Offer::SystemPicks => ScreensOffered::SystemPicks,
@@ -420,5 +458,13 @@ impl CallCamera for crewcraft_video::Camera {
 
     fn lost(&self) -> bool {
         crewcraft_video::Camera::lost(self)
+    }
+
+    fn waits(&self) -> Option<DeviceTrouble> {
+        crewcraft_video::Camera::waits(self).map(trouble)
+    }
+
+    fn away(&self) -> bool {
+        crewcraft_video::Camera::away(self)
     }
 }

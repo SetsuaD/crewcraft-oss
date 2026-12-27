@@ -83,6 +83,18 @@ pub fn covered(vm: &JavaVM, activity_ptr: *mut c_void) -> Option<crate::Covered>
     read.unwrap_or(None)
 }
 
+/// How far the phone is turned, clockwise and in degrees, as far as its screen turns with it: `Display.getRotation()`
+/// counts quarter turns of the picture, which go the other way.
+#[cfg(not(feature = "selftest"))]
+pub fn turned(app: &AndroidApp) -> Option<u32> {
+    let quarters = with_activity(app, "see how the phone is turned", |env, activity| {
+        let windows = env.call_method(activity, jni_str!("getWindowManager"), jni_sig!("()Landroid/view/WindowManager;"), &[])?.l()?;
+        let display = env.call_method(&windows, jni_str!("getDefaultDisplay"), jni_sig!("()Landroid/view/Display;"), &[])?.l()?;
+        env.call_method(&display, jni_str!("getRotation"), jni_sig!("()I"), &[])?.i().map(Some)
+    })?;
+    Some(360 - 90 * u32::try_from(quarters.rem_euclid(4)).ok()?)
+}
+
 /// Put the app behind whatever was used before it, as Android does for the back button on an app's first screen
 /// (`Activity.moveTaskToBack`). It keeps running.
 #[cfg(not(feature = "selftest"))]

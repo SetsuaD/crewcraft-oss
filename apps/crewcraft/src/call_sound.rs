@@ -66,6 +66,10 @@ pub trait CallDevices: Send + Sync {
     fn camera(&self, _id: Option<&str>) -> Result<Box<dyn CallCamera>, DeviceTrouble> {
         Err(DeviceTrouble::Missing)
     }
+    /// On a phone, the camera to change to from one that looks `away` from the person, or towards them.
+    fn other_camera(&self, _away: bool) -> Option<SoundDevice> {
+        None
+    }
     /// Whether the app can use a camera on this system, be there one or not.
     fn has_camera(&self) -> bool {
         false
@@ -169,6 +173,10 @@ mod system {
             self.1.open(id)
         }
 
+        fn other_camera(&self, away: bool) -> Option<SoundDevice> {
+            self.1.other(away)
+        }
+
         fn has_camera(&self) -> bool {
             true
         }
@@ -226,6 +234,8 @@ pub enum Order {
     Mute(bool),
     /// Turn the camera on or off.
     Camera(bool),
+    /// Change to the camera on the other side of the phone.
+    OtherCamera,
     /// Share this screen or window, or stop.
     Screen(Option<ScreenChoice>),
 }
@@ -455,6 +465,7 @@ impl Run {
             }
             Order::Mute(muted) => self.muted = muted,
             Order::Camera(on) => self.pictures.camera(Instant::now(), &mut self.media, on),
+            Order::OtherCamera => self.pictures.change_camera(),
             Order::Screen(share) => self.pictures.screen(Instant::now(), &mut self.media, share),
         }
     }
