@@ -400,7 +400,16 @@ bar and the pane that is open, whichever that is (`crates/desktop-ui/src/call_st
 A page of small writing is one frame of 200 to 400 kilobytes, some 300 packets. Sent at once
 it does not fit in the buffers on its way and never arrives. So the packets of pictures leave at a steady rate
 (`crates/media-pace`: 10 megabits a second from an app, 16 from the media server to each participant), while the voice goes
-past them. The rate is fixed. The library's own measurement of the network was tried
+past them.
+
+**Lost packets, built (T464).** Whoever receives a picture asks for a lost packet again, and WebRTC gives it up when a
+hundred newer ones are here. So a packet that is sent again goes before all that wait, and for a minute after one the
+others leave at 7 megabits a second at most, which leaves time to ask. A page after one that stayed on the screen for a
+second starts anew: as fine as the old one had become it takes two or three times as many packets. With one packet in
+fifty lost on each part of the way, 3 of 150 pages did not arrive (13 before), and with one in twenty 25 of 150 (66
+before).
+
+The library's own measurement of the network was tried
 and not taken, because it sends 50 kilobits a second at all times, also while everybody is muted. Pictures do not adapt to
 a slow network yet.
 

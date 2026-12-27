@@ -37,7 +37,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crewcraft_media_auth::Verifier;
-use crewcraft_media_pace::{Pace, is_picture};
+use crewcraft_media_pace::{Pace, is_again, is_picture};
 use str0m::change::SdpOffer;
 use str0m::format::Codec;
 use str0m::media::{KeyframeRequestKind, MediaAdded, MediaData, MediaKind, Mid};
@@ -191,8 +191,10 @@ impl Participant {
     /// wants to be woken, and whether its media sections changed.
     fn drain(&mut self, id: ParticipantId, now: Instant, out: &mut Vec<Datagram>, media: &mut Vec<(ParticipantId, MediaData)>) -> (Instant, bool) {
         let mut changed = false;
-        // The number the participant's own offer gives the voice.
+        // The numbers the participant's own offer gives the voice, and pictures that are sent again.
         let voice = self.rtc.codec_config().iter().find(|params| params.spec().codec == Codec::Opus).map(|params| *params.pt());
+        let again = self.rtc.codec_config().iter().find(|params| params.spec().codec == Codec::Vp8).and_then(|params| params.resend());
+        let again = again.map(|pt| *pt);
         for input in &mut self.inputs {
             changed |= input.last.take_if(|last| now >= *last + QUIET).is_some();
         }
@@ -204,10 +206,12 @@ impl Participant {
                 Ok(Output::Timeout(at)) => return (self.pace.take(now, out).map_or(at, |next| next.min(at)), changed),
                 Ok(Output::Transmit(sent)) => {
                     let datagram = Datagram { to: sent.destination, bytes: sent.contents.to_vec() };
-                    if is_picture(&datagram.bytes, voice) {
-                        self.pace.push(datagram.bytes.len(), datagram);
-                    } else {
+                    if !is_picture(&datagram.bytes, voice) {
                         out.push(datagram);
+                    } else if is_again(&datagram.bytes, again) {
+                        self.pace.push_again(datagram.bytes.len(), datagram);
+                    } else {
+                        self.pace.push(datagram.bytes.len(), datagram);
                     }
                 }
                 Ok(Output::Event(Event::MediaAdded(added))) => {

@@ -14,7 +14,7 @@
 //! it here ([`app_behind`], [`phone_turned`]). The other systems are asked by the library.
 
 use std::sync::{Arc, LazyLock, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kessel_video::{
     AndroidContext, CameraInfo, CaptureConstraints, EndReason, Facing, FrameSource, Interruption, Permission, PickOptions, PixelFormat, Planes,
@@ -71,6 +71,16 @@ impl Frame {
 
     pub fn size(&self) -> (u32, u32) {
         (self.width, self.height)
+    }
+
+    /// The brightness of every fourth pixel both ways, a square of 16 by 16 pixels after the other.
+    fn glance(&self) -> Vec<[u8; 16]> {
+        let (width, height) = (self.width as usize, self.height as usize);
+        let rows: Vec<&[u8]> = self.i420.chunks_exact(width).take(height).collect();
+        let square = |down: usize, right: usize| {
+            std::array::from_fn(|n| rows.get(down * 16 + n / 4 * 4).and_then(|row| row.get(right * 16 + n % 4 * 4)).copied().unwrap_or_default())
+        };
+        (0..height / 16).flat_map(|down| (0..width / 16).map(move |right| (down, right))).map(|(down, right)| square(down, right)).collect()
     }
 
     /// The same picture for a window.
@@ -412,6 +422,34 @@ pub struct Encoder {
     fps: u32,
     bits_per_second: u32,
     encoder: Option<vp8_encoder::Encoder>,
+    page: Option<Page>,
+}
+
+/// How a screen looked, and since when it is about the same.
+struct Page {
+    glance: Vec<[u8; 16]>,
+    since: Instant,
+}
+
+/// A pixel is another one when its brightness differs by more than this.
+const ANOTHER: u8 = 24;
+/// A screen that stayed about the same for so long is at its finest.
+const FINE: Duration = Duration::from_secs(1);
+
+impl Page {
+    /// Take in how the screen looks now. Returns whether it is a new page after one that stayed: more than half of it is
+    /// another.
+    fn turned(&mut self, glance: Vec<[u8; 16]>, now: Instant) -> bool {
+        let another = |(one, other): (&[u8; 16], &[u8; 16])| one.iter().zip(other).any(|(one, other)| one.abs_diff(*other) > ANOTHER);
+        let changed = self.glance.iter().zip(&glance).filter(|squares| another(*squares)).count();
+        let new = changed * 2 > glance.len();
+        let fine = now.saturating_duration_since(self.since) >= FINE;
+        self.glance = glance;
+        if new {
+            self.since = now;
+        }
+        new && fine
+    }
 }
 
 /// One encoded picture.
@@ -424,13 +462,20 @@ pub struct Encoded {
 
 impl Encoder {
     pub fn new(fps: u32, bits_per_second: u32) -> Self {
-        Self { fps, bits_per_second, encoder: None }
+        Self { fps, bits_per_second, encoder: None, page: None }
+    }
+
+    /// One for a screen. What stays on it gets finer and finer, and a whole new page made as fine as the last one was
+    /// takes several times as much as one that starts anew (T464). So such a page is a keyframe.
+    pub fn of_a_screen(fps: u32, bits_per_second: u32) -> Self {
+        Self { page: Some(Page { glance: Vec::new(), since: Instant::now() }), ..Self::new(fps, bits_per_second) }
     }
 
     /// `frame` encoded, as a keyframe if `keyframe` is set, it is the first or its size is new. `None` when it was left
     /// out to keep to the bits there are, or cannot be encoded.
     pub fn encode(&mut self, frame: &Frame, keyframe: bool) -> Option<Encoded> {
         let (width, height) = frame.size();
+        let keyframe = self.page.as_mut().is_some_and(|page| page.turned(frame.glance(), Instant::now())) || keyframe;
         if self.encoder.as_ref().is_none_or(|encoder| (encoder.config().width, encoder.config().height) != (width, height)) {
             let config = vp8_encoder::EncoderConfig::new(width, height, self.fps, self.bits_per_second);
             self.encoder = vp8_encoder::Encoder::new(config).ok();

@@ -1,0 +1,29 @@
+{
+  "id": "T464-sent-again",
+  "title": "Lost packets of a picture are here again in time",
+  "crate": "crewcraft-call-media",
+  "files": [
+    "crates/media-pace/src/lib.rs",
+    "crates/media-pace/tests/t464_again.rs",
+    "crates/call-media/src/lib.rs",
+    "crates/call-media/tests/t464_sent_again.rs",
+    "apps/crewcraft-media/src/lib.rs",
+    "crates/video/src/lib.rs",
+    "crates/video/tests/t464_new_page.rs",
+    "apps/crewcraft/src/call_pictures.rs",
+    "docs/CALLS.md"
+  ],
+  "test_path": "crates/call-media/tests/t464_sent_again.rs",
+  "test_cmd": "cargo test -p crewcraft-call-media --test t464_sent_again",
+  "depends_on": [
+    "T461-phone-cameras"
+  ],
+  "spec": "A page of small writing on a shared screen is one frame of some 200 to 300 packets and is worth nothing without all of them. WebRTC (str0m 0.26) gives a lost packet up when 100 newer ones have arrived, so many pages never arrive over a network that loses one packet in fifty. (1) crewcraft-media-pace: `Pace::push_again` for a packet that is sent again (`is_again`: its payload type is the one the session gives retransmissions, RFC 4588); it leaves before all that were not sent yet, at the same pace; for 60 seconds after one, everything leaves at 900 kB/s at most, never faster than the rate of the pace. Without losses nothing is slower. (2) Both users of it, the app's session and the media server, tell the two kinds apart. (3) crewcraft-video: `Encoder::of_a_screen` makes a keyframe of a whole new page (more than half of the 16 by 16 squares changed) after one that stayed for a second; writing, a film or scrolling on is no new page. The app uses it for the screen share. The test runs the real media server over a network in memory with a delay of 25 ms that loses one packet in twenty on each part of the way: at least 21 of 30 pages arrive.",
+  "status": "done",
+  "context": [
+    "docs/CALLS.md",
+    "crates/media-pace/src/lib.rs",
+    "crates/call-media/src/lib.rs",
+    "apps/crewcraft-media/src/lib.rs"
+  ]
+}

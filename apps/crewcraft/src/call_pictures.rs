@@ -304,7 +304,7 @@ impl Pictures {
         self.state.screen = None;
         let Some(choice) = share else { return };
         let desk = self.desk.clone();
-        match Showing::start("crewcraft-screen", Encoder::new(SCREEN_SIZE.fps, SCREEN_BITS), move |maker| maker.screen(&desk, &choice)) {
+        match Showing::start("crewcraft-screen", Encoder::of_a_screen(SCREEN_SIZE.fps, SCREEN_BITS), move |maker| maker.screen(&desk, &choice)) {
             Ok(sharing) => {
                 self.sharing = Some(sharing);
             }

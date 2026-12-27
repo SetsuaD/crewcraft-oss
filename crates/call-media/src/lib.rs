@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crewcraft_audio::{EncoderSettings, FRAME_SAMPLES, SAMPLE_RATE, VoiceEncoder};
-use crewcraft_media_pace::{Pace, is_picture};
+use crewcraft_media_pace::{Pace, is_again, is_picture};
 use crewcraft_sframe::{CipherSuite, Key, Sender};
 use str0m::change::{SdpAnswer, SdpPendingOffer};
 use str0m::format::Codec;
@@ -250,6 +250,8 @@ impl CallMedia {
             }
         }
         let voice = link.rtc.codec_config().iter().find(|params| params.spec().codec == Codec::Opus).map(|params| *params.pt());
+        let again = link.rtc.codec_config().iter().find(|params| params.spec().codec == Codec::Vp8).and_then(|params| params.resend());
+        let again = again.map(|pt| *pt);
         let mut next = now;
         for _ in 0..MAX_OUTPUTS {
             if !link.alive {
@@ -262,10 +264,12 @@ impl CallMedia {
                 }
                 Ok(Output::Transmit(sent)) => {
                     let datagram = Datagram { to: sent.destination, bytes: sent.contents.to_vec() };
-                    if is_picture(&datagram.bytes, voice) {
-                        link.pace.push(datagram.bytes.len(), datagram);
-                    } else {
+                    if !is_picture(&datagram.bytes, voice) {
                         out.push(datagram);
+                    } else if is_again(&datagram.bytes, again) {
+                        link.pace.push_again(datagram.bytes.len(), datagram);
+                    } else {
+                        link.pace.push(datagram.bytes.len(), datagram);
                     }
                 }
                 Ok(Output::Event(Event::MediaData(data))) => {
