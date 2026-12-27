@@ -2,6 +2,8 @@
 //! `first-run` would print; the app parses it, fetches the root certificate against its fingerprint and enrolls.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod port;
+
 use std::collections::VecDeque;
 use std::fs;
 use std::io;
@@ -153,7 +155,7 @@ fn a_real_link_reaches_the_authenticator_step_and_bad_links_are_explained() {
     assert!(matches!(seen.last(), Some(Update::Failed(text)) if text.contains("not a CrewCraft invitation link")), "{seen:?}");
 
     // Nothing listens here: reported as unreachable, within the timeout.
-    let closed = format!("localhost:{}", { std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port() });
+    let closed = format!("localhost:{}", port::free_port());
     let gone = InvitationLink::new(&closed, invitation, RootFingerprint::from_bytes(server.root_sha256)).unwrap().to_string();
     let (_controller, seen) = enroll_from(&gone, scratch.0.join("gone"));
     assert!(matches!(seen.last(), Some(Update::Failed(text)) if text.contains("could not be reached")), "{seen:?}");

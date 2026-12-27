@@ -6,10 +6,11 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 #![cfg(unix)]
 
+mod port;
+
 use std::cell::RefCell;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
-use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -70,8 +71,8 @@ fn succeeded(output: &Output) -> String {
 
 fn install(dir: &Path) -> PathBuf {
     let data = dir.join("data");
-    // A port that was free a moment ago: the recorded listen address cannot be port zero.
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    // The recorded listen address cannot be port zero.
+    let port = port::free_port();
     let config = ServerConfig { name: ServerName::parse("127.0.0.1").unwrap(), listen: format!("127.0.0.1:{port}").parse().unwrap() };
     drop(server_install::create(&data, &config, wall_ms()).unwrap());
     data

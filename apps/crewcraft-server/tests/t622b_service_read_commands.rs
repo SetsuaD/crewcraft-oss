@@ -5,9 +5,10 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 #![cfg(unix)]
 
+mod port;
+
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -97,8 +98,8 @@ fn printed(read: &RoomChanges) -> Vec<Value> {
 fn a_service_follows_a_room_it_was_let_into_and_answers_in_it_once() {
     let scratch = Scratch::new();
     let data = scratch.0.join("data");
-    // A port that was free a moment ago: the recorded listen address cannot be port zero.
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    // The recorded listen address cannot be port zero.
+    let port = port::free_port();
     let config = ServerConfig { name: ServerName::parse("127.0.0.1").unwrap(), listen: format!("127.0.0.1:{port}").parse().unwrap() };
     drop(server_install::create(&data, &config, wall_ms()).unwrap());
     let (invitation, store) = (scratch.0.join("invitation"), scratch.0.join("store"));

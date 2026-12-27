@@ -5,6 +5,8 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 #![cfg(unix)]
 
+mod port;
+
 use std::cell::Cell;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -59,8 +61,8 @@ impl Drop for Scratch {
 
 fn install(dir: &Path, name: &str) -> (PathBuf, ServerConfig) {
     let data = dir.join(name);
-    // A port that was free a moment ago: the recorded listen address cannot be port zero.
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    // The recorded listen address cannot be port zero.
+    let port = port::free_port();
     let config = ServerConfig { name: ServerName::parse("chat.example.org").unwrap(), listen: format!("0.0.0.0:{port}").parse().unwrap() };
     drop(server_install::create(&data, &config, wall_ms()).unwrap());
     (data, config)
