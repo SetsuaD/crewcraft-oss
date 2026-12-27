@@ -49,6 +49,10 @@ impl DirectForm {
         Self { offered, people: people.cleared(), cancelled, ..Self::default() }
     }
 
+    pub(crate) fn offered(&self) -> bool {
+        self.offered
+    }
+
     fn answers_cancelled(&mut self) -> bool {
         let answers = self.cancelled > 0;
         self.cancelled = self.cancelled.saturating_sub(1);
@@ -78,10 +82,11 @@ impl Window {
         self.room_labels = labels;
     }
 
-    /// Put both forms away. What was typed stays.
+    /// Put the forms away. What was typed in New room and Direct message stays.
     pub(crate) fn put_forms_away(&mut self) {
         self.new_room.open = false;
         self.direct.open = false;
+        self.put_forward_away();
     }
 
     /// The button that opens the form, `height` high, when the server opens direct messages.
@@ -92,12 +97,20 @@ impl Window {
         let button = ui.add_sized([ui.available_width(), height], Button::selectable(self.direct.open, "Direct message"));
         focus_if(&mut self.direct.focus_to, Return::Open, &button);
         if button.clicked() && !self.direct.open {
-            self.put_forms_away();
-            self.direct.open = true;
-            self.direct.error = None;
-            self.direct.people.ask_again();
-            self.direct.focus_to = Some(Return::Find);
+            self.open_direct(None);
         }
+    }
+
+    /// Open the form, looking for `find` when that is given.
+    pub(crate) fn open_direct(&mut self, find: Option<String>) {
+        self.put_forms_away();
+        self.direct.open = true;
+        self.direct.error = None;
+        if let Some(find) = find {
+            self.direct.people.text = find;
+        }
+        self.direct.people.ask_again();
+        self.direct.focus_to = Some(Return::Find);
     }
 
     /// Put the form away and forget what was typed, with focus back on the button that opened it. A direct message
@@ -131,7 +144,7 @@ impl Window {
         if !here {
             return self.announce(format!("{label} is in your room list."));
         }
-        self.room_filter.clear();
+        self.list_all_rooms();
         self.results = None;
         self.open_room(room, true);
         self.phone_pane = PhonePane::Conversation;
@@ -168,7 +181,7 @@ impl Window {
         let mut cancel = false;
         let mut picked = None;
         egui::CentralPanel::default_margins().show(ui, |ui| {
-            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ScrollArea::vertical().id_salt("direct").auto_shrink(false).show(ui, |ui| {
                 ui.heading("Direct message");
                 if ui.add_enabled(!form.opening, Button::new("Notes (only you)")).clicked() {
                     picked = Some(String::new());

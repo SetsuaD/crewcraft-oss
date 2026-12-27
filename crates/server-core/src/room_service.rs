@@ -8,6 +8,8 @@ use crate::mentions::mentions;
 use crate::render::render;
 use crate::room::{Role, Room, RoomError};
 use crate::unread::ReadMarkers;
+use crewcraft_proto::members::MemberChange;
+use crewcraft_proto::mention::{EVERYONE, resolve};
 use crewcraft_proto::room_settings::{RoomSetting, RoomSettings};
 
 /// Longest message, in chars after trimming.
@@ -57,6 +59,9 @@ pub enum EventKind {
         change: crewcraft_proto::meeting::MeetingChange,
         version: u64,
     },
+    /// The line for a change to who is in the room, made by the event's actor (task T319a). The text is in the event's
+    /// `html`.
+    RoomLine,
 }
 
 /// Who reacted to one message: by reaction code, the people, sorted (task T341a).
@@ -72,7 +77,8 @@ pub struct Event {
     /// `render::render` of the trimmed text for live `Posted` and `Edited` events.
     /// Empty after redaction or for other kinds.
     pub html: String,
-    /// Mentions in live `Posted` and `Edited` events, in the order returned by `mentions::mentions`.
+    /// Whom a live `Posted` or `Edited` event mentions: members, in the order they are named, after `mention::EVERYONE` when
+    /// that is everyone in the room (T442).
     /// Includes only room members other than the actor at the time of the event.
     /// Empty after redaction or for other kinds.
     pub mentions: Vec<String>,
@@ -103,6 +109,8 @@ pub struct RoomService {
     log: EventLog<Event>,
     markers: ReadMarkers,
     deleted: HashSet<u64>,
+    /// When each message posted here was sent, by its cursor (Unix milliseconds, task T439).
+    sent: HashMap<u64, u64>,
     /// Who reacted to each message, by its cursor (task T341a).
     reactions: HashMap<u64, Reactions>,
     pinned: Option<u64>,
@@ -123,6 +131,7 @@ impl RoomService {
             log: EventLog::new(capacity),
             markers: ReadMarkers::new(),
             deleted: HashSet::new(),
+            sent: HashMap::new(),
             reactions: HashMap::new(),
             pinned: None,
             pin_body: None,
@@ -163,20 +172,58 @@ impl RoomService {
     /// Post a message. Checks, in order: a non-member is `Room(NotMember)`; a member who cannot post (a Guest) is
     /// `NotAllowed`; the trimmed text is `EmptyText` or `TooLong`. Returns the new event's cursor.
     pub fn post(&mut self, author: &str, text: &str) -> Result<u64, ServiceError> {
+        self.may_post(author)?;
+        let trimmed = Self::check_text(text)?;
+        Ok(self.append_post(author, &trimmed))
+    }
+
+    /// Whether `author` can write here now.
+    pub(crate) fn may_post(&self, author: &str) -> Result<(), ServiceError> {
         if self.room.role(author).is_none() {
             return Err(ServiceError::Room(RoomError::NotMember));
         }
         if !self.room.can_post(author) || self.read_only {
             return Err(ServiceError::NotAllowed);
         }
-        let trimmed = Self::check_text(text)?;
-        Ok(self.append_post(author, &trimmed))
+        Ok(())
+    }
+
+    /// Post a copy of a message from another room (task T440), under the rules of `post`. `html` is what the server
+    /// rendered for the message, not a person's text. Nobody is mentioned.
+    pub(crate) fn forward(&mut self, author: &str, html: &str) -> Result<u64, ServiceError> {
+        self.may_post(author)?;
+        let event =
+            Event { cursor: self.log.head() + 1, actor: author.to_string(), kind: EventKind::Posted, html: html.to_owned(), mentions: Vec::new() };
+        Ok(self.log.append(event))
+    }
+
+    /// Keep that the message at `cursor` was sent at `now_ms` (task T439).
+    pub(crate) fn keep_sent(&mut self, cursor: u64, now_ms: u64) {
+        self.sent.insert(cursor, now_ms);
+    }
+
+    /// When the live message at `cursor` was sent (task T439). `None` for an imported message, whose original time the
+    /// import keeps, and for anything that is not a message.
+    pub fn sent_ms(&self, cursor: u64) -> Option<u64> {
+        self.sent.get(&cursor).copied()
+    }
+
+    /// Whom `text` by `author` mentions (`Event::mentions`).
+    fn mentioned(&self, text: &str, author: &str) -> Vec<String> {
+        let mut names = mentions(text);
+        if names.is_empty() {
+            return names;
+        }
+        let everyone = self.room.role(EVERYONE).is_none() && names.iter().any(|name| name == EVERYONE);
+        names.retain(|name| !everyone || name != EVERYONE);
+        let members: Vec<String> = self.room.members().into_iter().map(|(member, _)| member).collect();
+        let named = resolve(names, &members).into_iter().filter(|member| *member != author);
+        everyone.then_some(EVERYONE).into_iter().chain(named).map(str::to_owned).collect()
     }
 
     fn append_post(&mut self, author: &str, trimmed: &str) -> u64 {
         let html = render(trimmed);
-        let mention_list = mentions(trimmed);
-        let mentions: Vec<String> = mention_list.into_iter().filter(|m| self.room.role(m).is_some()).filter(|m| m != author).collect();
+        let mentions = self.mentioned(trimmed, author);
         let event = Event { cursor: self.log.head() + 1, actor: author.to_string(), kind: EventKind::Posted, html, mentions };
         self.log.append(event)
     }
@@ -210,28 +257,42 @@ impl RoomService {
         Ok(self.append_post(author, &trimmed))
     }
 
-    /// Replace an imported message's text with what the source now says (task T350a), as its author. Only in an
-    /// archive room; the target must be a live `Posted` event (`NoSuchMessage`).
-    pub fn import_edit(&mut self, target: u64, text: &str) -> Result<u64, ServiceError> {
+    /// Replace the text of the imported message at `target`, by `author`, with what the source now says (task T350a).
+    /// Only in an archive room. The caller found the live message among the room's current ones, which reach further
+    /// back than the log does (task T350f).
+    pub(crate) fn import_edit(&mut self, target: u64, author: &str, text: &str) -> Result<u64, ServiceError> {
         if !self.read_only {
             return Err(ServiceError::NotAllowed);
         }
-        let event = self.find_posted(target).ok_or(ServiceError::NoSuchMessage)?;
         let trimmed = Self::check_text(text)?;
         let html = render(&trimmed);
-        let mentions: Vec<String> = mentions(&trimmed).into_iter().filter(|m| self.room.role(m).is_some()).filter(|m| *m != event.actor).collect();
-        let new_event = Event { cursor: self.log.head() + 1, actor: event.actor, kind: EventKind::Edited { target }, html, mentions };
+        let mentions = self.mentioned(&trimmed, author);
+        let new_event = Event { cursor: self.log.head() + 1, actor: author.to_owned(), kind: EventKind::Edited { target }, html, mentions };
         Ok(self.log.append(new_event))
     }
 
     /// Redact an imported message the source has since deleted (task T350a), by `actor`. Only in an archive room; the
-    /// target must be a live `Posted` event (`NoSuchMessage`).
-    pub fn import_delete(&mut self, actor: &str, target: u64) -> Result<u64, ServiceError> {
+    /// caller found the live message, as for `import_edit`.
+    pub(crate) fn import_delete(&mut self, actor: &str, target: u64) -> Result<u64, ServiceError> {
         if !self.read_only {
             return Err(ServiceError::NotAllowed);
         }
-        self.find_posted(target).ok_or(ServiceError::NoSuchMessage)?;
         Ok(self.redact(actor, target))
+    }
+
+    /// Add or take back `person`'s reaction to the imported message at `target` (task T350g); the person need not be a
+    /// member. Only in an archive room, whose people cannot react themselves; the message must not be a deleted one.
+    pub(crate) fn import_react(&mut self, person: &str, target: u64, reaction: u8, on: bool) -> Result<u64, ServiceError> {
+        if !self.read_only {
+            return Err(ServiceError::NotAllowed);
+        }
+        if crewcraft_proto::push::reaction_name(reaction).is_none() {
+            return Err(ServiceError::BadReaction);
+        }
+        if self.is_deleted(target) {
+            return Err(ServiceError::NoSuchMessage);
+        }
+        Ok(self.append_reaction(person, target, reaction, on))
     }
 
     /// Replace the text of the message posted at `target`. Checks, in order: a non-member is `Room(NotMember)`; the
@@ -255,8 +316,7 @@ impl RoomService {
         }
         let trimmed = Self::check_text(text)?;
         let html = render(&trimmed);
-        let mention_list = mentions(&trimmed);
-        let mentions: Vec<String> = mention_list.into_iter().filter(|m| self.room.role(m).is_some()).filter(|m| m != actor).collect();
+        let mentions = self.mentioned(&trimmed, actor);
         let new_event = Event { cursor: self.log.head() + 1, actor: actor.to_string(), kind: EventKind::Edited { target }, html, mentions };
         if self.pinned == Some(target) {
             self.pin_body = Some((actor.to_owned(), new_event.html.clone(), true));
@@ -288,6 +348,20 @@ impl RoomService {
         Ok(self.redact(actor, target))
     }
 
+    /// The server decided that `moderator`, who may not be in the room, deletes the message at `target` (task T486).
+    pub(crate) fn delete_reported(&mut self, moderator: &str, target: u64) -> Result<u64, ServiceError> {
+        if self.read_only {
+            return Err(ServiceError::NotAllowed);
+        }
+        Ok(self.redact(moderator, target))
+    }
+
+    /// What happened at `cursor`, if the room still holds it.
+    pub(crate) fn event_at(&self, cursor: u64) -> Option<Event> {
+        let Since::Events(events) = self.log.since(cursor.saturating_sub(1)) else { return None };
+        events.into_iter().next().filter(|(at, _)| *at == cursor).map(|(_, event)| event)
+    }
+
     /// Clear the target and every held revision in place, forget its reactions, and append `Deleted { target }`.
     fn redact(&mut self, actor: &str, target: u64) -> u64 {
         for (cursor, event) in self.log.events_mut() {
@@ -302,6 +376,7 @@ impl RoomService {
             }
         }
         self.deleted.insert(target);
+        self.sent.remove(&target);
         self.reactions.remove(&target);
         if self.pinned == Some(target) {
             self.pinned = None;
@@ -397,6 +472,19 @@ impl RoomService {
         self.log.append(event)
     }
 
+    /// Append a line by `actor` that says what changed about the room itself (task T319c): `text`, which the caller
+    /// builds, as plain words. Like the line for a change to who is in the room, it never counts as unread.
+    pub(crate) fn room_line(&mut self, actor: &str, text: &str) -> u64 {
+        let event = Event {
+            cursor: self.log.head() + 1,
+            actor: actor.to_owned(),
+            kind: EventKind::RoomLine,
+            html: crate::render::escape_html(text),
+            mentions: Vec::new(),
+        };
+        self.log.append(event)
+    }
+
     /// Append a meeting's system line by `actor` (task T370a), rendered from `text`, which the caller builds from the
     /// meeting record. Like a call line it never counts as unread.
     pub fn meeting_line(&mut self, actor: &str, meeting: u64, change: crewcraft_proto::meeting::MeetingChange, version: u64, text: &str) -> u64 {
@@ -408,6 +496,52 @@ impl RoomService {
             mentions: Vec::new(),
         };
         self.log.append(event)
+    }
+
+    /// Whether `actor` may make `change` to `person` by the roles' rules (`room::Room`), changing nothing (task T319a).
+    pub(crate) fn may_change_member(&self, actor: &str, person: &str, change: MemberChange) -> Result<(), RoomError> {
+        match change {
+            MemberChange::Add => self.room.may_add(actor, person, Role::Member),
+            MemberChange::Remove => self.room.may_remove(actor, person),
+            MemberChange::MakeMember => self.room.may_set_role(actor, person, Role::Member),
+            MemberChange::MakeAdmin => self.room.may_set_role(actor, person, Role::Admin),
+            MemberChange::MakeOwner => self.room.may_set_role(actor, person, Role::Owner),
+        }
+    }
+
+    /// Make `change` to `person` as `actor`, by the roles' rules, and append the one line that says so, whose words are
+    /// `text` (task T319a). Unlike `add_member` and `remove_member` this makes no `Joined` or `Left` event: the line is
+    /// the change's only event, so the room's cursor moves by one. Someone added is shown the room again if they had
+    /// hidden it. A line never counts as unread.
+    pub(crate) fn change_member(&mut self, actor: &str, person: &str, change: MemberChange, text: &str) -> Result<u64, ServiceError> {
+        self.may_change_member(actor, person, change).map_err(ServiceError::Room)?;
+        let done = match change {
+            MemberChange::Add => self.room.add(actor, person, Role::Member),
+            MemberChange::Remove => self.room.remove(actor, person),
+            MemberChange::MakeMember => self.room.set_role(actor, person, Role::Member),
+            MemberChange::MakeAdmin => self.room.set_role(actor, person, Role::Admin),
+            MemberChange::MakeOwner => self.room.set_role(actor, person, Role::Owner),
+        };
+        done.map_err(ServiceError::Room)?;
+        let event = Event {
+            cursor: self.log.head() + 1,
+            actor: actor.to_owned(),
+            kind: EventKind::RoomLine,
+            html: crate::render::escape_html(text),
+            mentions: Vec::new(),
+        };
+        let cursor = self.log.append(event);
+        match change {
+            MemberChange::Add => {
+                self.joined.insert(person.to_owned(), cursor);
+                self.set_room_setting(person, RoomSetting::Hidden, false)?;
+            }
+            MemberChange::Remove => {
+                self.joined.remove(person);
+            }
+            MemberChange::MakeMember | MemberChange::MakeAdmin | MemberChange::MakeOwner => {}
+        }
+        Ok(cursor)
     }
 
     /// Who reacted to the message at `target` (task T341a); empty when no one has.
@@ -513,7 +647,16 @@ impl RoomService {
         if self.room.role(user).is_none() {
             return Err(ServiceError::Room(RoomError::NotMember));
         }
-        Ok(self.markers.mark_read(user, ROOM_ID, cursor))
+        let moved = self.markers.mark_read(user, ROOM_ID, cursor);
+        if moved {
+            self.markers.has_seen(user, ROOM_ID, self.log.head());
+        }
+        Ok(moved)
+    }
+
+    /// How far `user` has ever read here (task T485).
+    pub(crate) fn seen(&self, user: &str) -> u64 {
+        self.markers.seen(user, ROOM_ID)
     }
 
     /// The asking member's read position and personal revision (task T344).
@@ -563,10 +706,11 @@ impl RoomService {
     /// on a change. Personal settings change no room event and are accepted in archive rooms too.
     pub fn set_room_setting(&mut self, user: &str, setting: RoomSetting, on: bool) -> Result<bool, ServiceError> {
         let (settings, revision) = self.room_settings(user)?;
-        if settings.get(setting) == on {
+        let chosen = settings.with(setting, on);
+        if chosen == settings {
             return Ok(false);
         }
-        self.settings.insert(user.to_owned(), (settings.with(setting, on), revision.saturating_add(1)));
+        self.settings.insert(user.to_owned(), (chosen, revision.saturating_add(1)));
         Ok(true)
     }
 
@@ -611,7 +755,8 @@ impl RoomService {
         self.joined.get(user).copied()
     }
 
-    fn check_text(text: &str) -> Result<String, ServiceError> {
+    /// `text` as a message stores it, or why no message may have it.
+    pub(crate) fn check_text(text: &str) -> Result<String, ServiceError> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return Err(ServiceError::EmptyText);

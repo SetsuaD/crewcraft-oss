@@ -1,0 +1,24 @@
+{
+  "id": "T410-android-16",
+  "title": "The Android app targets Android 16 (API 36)",
+  "crate": "xtask",
+  "files": [
+    "xtask/src/android.rs",
+    "docs/MOBILE.md",
+    "docs/RELEASE.md",
+    "docs/NON-RUST-DEPENDENCIES.md"
+  ],
+  "test_path": "xtask/tests/t410_android_16.rs",
+  "test_cmd": "cargo test -p xtask --test t410_android_16",
+  "depends_on": [
+    "T400-android-apk",
+    "T408-android-safe-area",
+    "T409-android-activity-end"
+  ],
+  "spec": "docs/MOBILE.md, \"How the Android app is built\". Google Play takes a new app only if it targets API 36. The APK is linked against platforms;android-36 and targets it. enableOnBackInvokedCallback is false, so Android 16 sends the back button to the app as a key, as older versions do. configChanges also names assetsPaths and resourcesUnused, which that platform makes public, so a change of theme colours does not restart the activity.",
+  "status": "done",
+  "context": [
+    "docs/MOBILE.md",
+    "xtask/src/android.rs"
+  ]
+}

@@ -1,0 +1,37 @@
+{
+  "id": "T465-no-room",
+  "title": "Say which pictures a connection is too slow for",
+  "crate": "crewcraft-call-media",
+  "files": [
+    "apps/crewcraft-media-server/tests/t465_no_room.rs",
+    "apps/crewcraft-media/src/lib.rs",
+    "apps/crewcraft/src/call_command.rs",
+    "apps/crewcraft/src/call_pictures.rs",
+    "crates/call-media/src/lib.rs",
+    "crates/call-media/src/video.rs",
+    "crates/call-media/tests/net/mod.rs",
+    "crates/call-media/tests/t457_call_pictures.rs",
+    "crates/call-media/tests/t463_narrow_way.rs",
+    "crates/call-media/tests/t465_no_room.rs",
+    "crates/desktop-ui/src/call_bar.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/tests/t465_no_room.rs",
+    "crates/ui-model/src/pictures.rs",
+    "docs/CALLS.md",
+    "tasks/T457-call-pictures/test.rs",
+    "tasks/T463-slow-network/test.rs"
+  ],
+  "test_path": "crates/call-media/tests/t465_no_room.rs",
+  "test_cmd": "cargo test -p crewcraft-call-media --test t465_no_room",
+  "depends_on": [
+    "T463-slow-network"
+  ],
+  "spec": "Somebody whose connection has no room for a picture (T463) sees nothing of it and must be told why. (1) crewcraft-call-media sends a mark beside a shown picture once a second: a frame of one byte, sealed as every other, so nobody but that person's app can make one for their picture. (2) crewcraft-media passes frames of at most 64 bytes on also to somebody without room for the picture; no change of the protocol between app and server. (3) When nothing but marks comes of a picture for 3 seconds, `Seen::NoRoom` says whose and which; `Seen::Frame` or `Seen::Gone` ends it. (4) `CallPicturesState::no_room`; the call bar says `Your connection is too slow for the screen of X. It comes back when there is room.` in its live region, and `crewcraft lab call` prints the same. (5) A picture that begins on a connection that does not carry everything waits until it is known whether there is room. The test: with 250 kbit/s the participant is told of the screen, the third is not, the voice stays whole, it ends with the share and when there is room, and random loss never causes it.",
+  "status": "done",
+  "context": [
+    "docs/CALLS.md",
+    "apps/crewcraft-media/src/lib.rs",
+    "crates/call-media/src/video.rs",
+    "crates/desktop-ui/src/call_bar.rs"
+  ]
+}

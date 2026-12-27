@@ -17,6 +17,8 @@ use crate::timeline::Apply;
 
 /// The Activity selection shared with the I/O-free UI command model (T347).
 pub use crewcraft_proto::activity::ActivityFilter;
+pub use crewcraft_proto::members::{Changes, MemberChange, MemberRole, Members};
+pub use crewcraft_proto::room_details::Detail;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientEvent {
@@ -30,6 +32,12 @@ pub enum ClientEvent {
     Rooms { id: u32, rooms: Vec<String> },
     /// Which rooms of the list answering `ListRooms` request `id` are direct messages, right after `Rooms` (task T318).
     Directs { id: u32, directs: Vec<crewcraft_proto::direct::Direct> },
+    /// The name and topic of each room of the list answering `ListRooms` request `id`, after `Rooms` (task T319c).
+    RoomDetails { id: u32, rooms: Vec<crewcraft_proto::room_details::RoomDetail> },
+    /// This device's new certificate, answering `RenewCertificate` request `id` (task T242).
+    Renewed { id: u32, renewed: crewcraft_proto::renewal::Renewed },
+    /// A newer version of the app, answering `AppUpdate` request `id` (task T413a).
+    AppOffer { id: u32, offer: crewcraft_proto::app_update::Offer },
     /// The hits that follow the `Ok` answering `Search` request `id` (task T320c).
     Hits { id: u32, hits: Vec<SearchHit> },
     /// The files frame answering `ListFiles` request `id` (task T331a).
@@ -42,6 +50,36 @@ pub enum ClientEvent {
     Current { id: u32, page: crewcraft_proto::current::CurrentPage, framed_bytes: usize },
     /// The person's own settings for their rooms, answering `ListRoomSettings` request `id` (T346).
     RoomSettings { id: u32, rows: Vec<crewcraft_proto::room_settings::ListedRoomSettings> },
+    /// Every room's head and the person's change stamp for it, answering `RoomStamps` request `id` (T354).
+    RoomStamps { id: u32, rows: Vec<crewcraft_proto::room_stamps::RoomStamp> },
+    /// The person's own sections of their room list, answering `ListSections` request `id` (T447).
+    Sections { id: u32, revision: u64, sections: Vec<crewcraft_proto::sections::Section> },
+    /// The person's own devices, answering `ListDevices` request `id` (T469).
+    Devices { id: u32, devices: Vec<crewcraft_proto::devices::OwnDevice> },
+    /// Earlier versions of a message, answering `ListVersions` request `id`: newest first, and the number of the first (T479).
+    Versions { id: u32, first: u32, versions: Vec<crewcraft_proto::versions::EarlierVersion> },
+    /// Who is there, answering `Here` request `id` (T481).
+    Presence { id: u32, presence: crewcraft_proto::presence::Presence },
+    /// Who else writes in the room that `Writing` request `id` asked about (T483).
+    Writing { id: u32, people: Vec<String> },
+    /// The rooms or messages `LookInto` request `id` asked for, and whether there are more (T495).
+    Looked { id: u32, more: bool, page: crewcraft_proto::look_into::Page },
+    /// What became of the feedback of `Feedback` request `id` (T506).
+    Feedback { id: u32, answer: crewcraft_proto::feedback::Answer },
+    /// The files `FindFiles` request `id` asked for, and whether there are more (T493).
+    FilePage { id: u32, more: bool, files: Vec<crewcraft_proto::file_pages::PagedFile> },
+    /// What `Find` request `id` found, and whether there is more (T492).
+    Found { id: u32, more: bool, found: Vec<crewcraft_proto::find::Found> },
+    /// The polls of a room, which `Polls` request `id` asked for (T488).
+    Polls { id: u32, answer: crewcraft_proto::polls::Answer },
+    /// The person's messages that wait to be sent, which `Waiting` request `id` asked for (T487).
+    Waiting { id: u32, waiting: Vec<crewcraft_proto::later::Waiting> },
+    /// The messages people reported, which `Reports` request `id` asked for (T486).
+    Reports { id: u32, reports: crewcraft_proto::reports::Reports },
+    /// Who has read how far in the room that `Receipts` request `id` asked about (T485).
+    Receipts { id: u32, receipts: crewcraft_proto::receipts::Receipts },
+    /// Calls the person had or missed, answering `ListCalls` request `id`: newest first, and whether there are older ones (T480).
+    PastCalls { id: u32, more: bool, calls: Vec<crewcraft_proto::call_history::PastCall> },
     /// Explicit missing event history, sent after this Sync's other metadata (T345).
     Gap { room: String, head: u64, after: u64, oldest: u64 },
     /// The upload or file id that follows the `Ok` answering an upload request `id` (task T330e).
@@ -57,6 +95,8 @@ pub enum ClientEvent {
     Continued { id: u32, room: String },
     /// The people `FindPeople` request `id` found, after its `Ok` (task T317).
     People { id: u32, found: crewcraft_proto::new_room::FoundPeople },
+    /// The people of a room, after the `Ok` answering `ListMembers` request `id` (task T319a).
+    Members { id: u32, members: crewcraft_proto::members::Members },
     /// The room `CreateRoom` request `id` made (task T317) or `OpenDirect` request `id` opened (task T318), after its `Ok`.
     RoomMade { id: u32, room: String },
     /// The meetings frame answering `MeetingSave` or `MeetingList` request `id` (task T370a).
@@ -145,6 +185,9 @@ impl Client {
             } else if (64..=67).contains(&first)
                 || first == crewcraft_proto::push::ATTACHED
                 || first == crewcraft_proto::push::THREADED
+                || first == crewcraft_proto::push::QUOTED
+                || first == crewcraft_proto::push::FORWARDED
+                || first == crewcraft_proto::push::MARKED
                 || first == crewcraft_proto::push::REACTED
                 || first == crewcraft_proto::push::ARCHIVED
                 || first == crewcraft_proto::push::SENT
@@ -159,6 +202,7 @@ impl Client {
                 || first == crewcraft_proto::push::ROOM_SETTINGS
                 || first == crewcraft_proto::push::MEETING_LINE
                 || first == crewcraft_proto::push::GUEST_LOBBY_STATE
+                || first == crewcraft_proto::push::ROOM_LINE
             {
                 let push = decode_push(&payload).map_err(ClientError::Malformed)?;
                 if let Push::Gap { room, cursor, after, oldest } = push {
@@ -171,7 +215,12 @@ impl Client {
                     Push::Edited { room, .. } => room.clone(),
                     Push::Deleted { room, .. } => room.clone(),
                     Push::Other { room, .. } => room.clone(),
-                    Push::Attached { room, .. } | Push::Threaded { room, .. } | Push::Reacted { room, .. } => room.clone(),
+                    Push::Attached { room, .. }
+                    | Push::Threaded { room, .. }
+                    | Push::Quoted { room, .. }
+                    | Push::Forwarded { room, .. }
+                    | Push::Marked { room, .. }
+                    | Push::Reacted { room, .. } => room.clone(),
                     Push::Archived { room, .. } | Push::Sent { room, .. } => room.clone(),
                     Push::CallLine { room, .. } | Push::CallState { room, .. } => room.clone(),
                     Push::CallKeys { room, .. } | Push::CallSealed { room, .. } => room.clone(),
@@ -182,6 +231,7 @@ impl Client {
                     Push::RoomSettings { room, .. } => room.clone(),
                     Push::MeetingLine { room, .. } => room.clone(),
                     Push::GuestLobbyState { room, .. } => room.clone(),
+                    Push::RoomLine { room, .. } => room.clone(),
                 };
                 let line = match &push {
                     Push::MeetingLine { room, cursor, meeting, change, version, author, text } => Some(ClientEvent::MeetingLine {
@@ -210,6 +260,15 @@ impl Client {
             } else if first == crewcraft_proto::direct::DIRECTS_TAG {
                 let (id, directs) = crewcraft_proto::direct::decode_directs(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Directs { id, directs });
+            } else if first == crewcraft_proto::room_details::DETAILS_TAG {
+                let (id, rooms) = crewcraft_proto::room_details::decode_details(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::RoomDetails { id, rooms });
+            } else if first == crewcraft_proto::renewal::RENEWED_TAG {
+                let (id, renewed) = crewcraft_proto::renewal::decode_renewed(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Renewed { id, renewed });
+            } else if first == crewcraft_proto::app_update::OFFER_TAG {
+                let (id, offer) = crewcraft_proto::app_update::decode_offer(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::AppOffer { id, offer });
             } else if first == FILES_TAG {
                 let (id, files) = decode_files(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Files { id, files });
@@ -222,6 +281,51 @@ impl Client {
             } else if first == crewcraft_proto::room_settings::ROOM_SETTINGS_TAG {
                 let (id, rows) = crewcraft_proto::room_settings::decode_list(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::RoomSettings { id, rows });
+            } else if first == crewcraft_proto::room_stamps::ROOM_STAMPS_TAG {
+                let (id, rows) = crewcraft_proto::room_stamps::decode_stamps(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::RoomStamps { id, rows });
+            } else if first == crewcraft_proto::sections::SECTIONS_TAG {
+                let (id, revision, sections) = crewcraft_proto::sections::decode_sections(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Sections { id, revision, sections });
+            } else if first == crewcraft_proto::devices::DEVICES_TAG {
+                let (id, devices) = crewcraft_proto::devices::decode_devices(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Devices { id, devices });
+            } else if first == crewcraft_proto::versions::VERSIONS_TAG {
+                let (id, first, versions) = crewcraft_proto::versions::decode_versions(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Versions { id, first, versions });
+            } else if first == crewcraft_proto::presence::PRESENCE_TAG {
+                let (id, presence) = crewcraft_proto::presence::decode_presence(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Presence { id, presence });
+            } else if first == crewcraft_proto::feedback::FEEDBACK_TAG {
+                let (id, answer) = crewcraft_proto::feedback::decode_answer(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Feedback { id, answer });
+            } else if first == crewcraft_proto::look_into::LOOK_TAG {
+                let (id, more, page) = crewcraft_proto::look_into::decode_page(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Looked { id, more, page });
+            } else if first == crewcraft_proto::file_pages::PAGE_TAG {
+                let (id, more, files) = crewcraft_proto::file_pages::decode_page(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::FilePage { id, more, files });
+            } else if first == crewcraft_proto::find::FOUND_TAG {
+                let (id, more, found) = crewcraft_proto::find::decode_found(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Found { id, more, found });
+            } else if first == crewcraft_proto::polls::POLLS_TAG {
+                let (id, answer) = crewcraft_proto::polls::decode_polls(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Polls { id, answer });
+            } else if first == crewcraft_proto::later::WAITING_TAG {
+                let (id, waiting) = crewcraft_proto::later::decode_waiting(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Waiting { id, waiting });
+            } else if first == crewcraft_proto::reports::REPORTS_TAG {
+                let (id, reports) = crewcraft_proto::reports::decode_reports(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Reports { id, reports });
+            } else if first == crewcraft_proto::receipts::RECEIPTS_TAG {
+                let (id, receipts) = crewcraft_proto::receipts::decode_receipts(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Receipts { id, receipts });
+            } else if first == crewcraft_proto::writing::WRITING_TAG {
+                let (id, people) = crewcraft_proto::writing::decode_writing(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Writing { id, people });
+            } else if first == crewcraft_proto::call_history::CALLS_TAG {
+                let (id, more, calls) = crewcraft_proto::call_history::decode_calls(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::PastCalls { id, more, calls });
             } else if first == crewcraft_proto::current::CURRENT_TAG {
                 let (id, page) = crewcraft_proto::current::decode_page(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Current { id, page, framed_bytes: payload.len() + 4 });
@@ -243,6 +347,9 @@ impl Client {
             } else if first == crewcraft_proto::new_room::PEOPLE_TAG {
                 let (id, found) = crewcraft_proto::new_room::decode_people(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::People { id, found });
+            } else if first == crewcraft_proto::members::MEMBERS_TAG {
+                let (id, members) = crewcraft_proto::members::decode_members(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Members { id, members });
             } else if first == crewcraft_proto::new_room::ROOM_TAG {
                 let (id, room) = crewcraft_proto::new_room::decode_room(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::RoomMade { id, room });

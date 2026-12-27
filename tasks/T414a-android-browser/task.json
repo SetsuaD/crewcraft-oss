@@ -1,0 +1,27 @@
+{
+  "id": "T414a-android-browser",
+  "title": "Android opens an organization's sign-in page",
+  "crate": "crewcraft",
+  "files": [
+    "apps/crewcraft-android/src/jvm.rs",
+    "apps/crewcraft-android/src/shell.rs",
+    "apps/crewcraft-server/tests/t414a_phone_sign_in.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/ios.rs",
+    "apps/crewcraft/src/loopback.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "docs/MOBILE.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t414a_phone_sign_in.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t414a_phone_sign_in",
+  "depends_on": [
+    "T611i-app",
+    "T411-android-back"
+  ],
+  "spec": "On a phone, enrollment and sign-in through an organization's identity provider (T611) failed with 'The browser could not be opened for the sign-in': loopback::open_browser starts a program that only Windows, macOS and Linux have. A phone now gives the app its own call. crewcraft::app::Phone holds the hardware key store and the browser; Controller::start_phone and DesktopApp::with_phone take it, because the connection of a saved device starts inside the controller's start, before set_browser could be called. loopback::phone_browser wraps the phone's call so that only an https address without spaces reaches it, the check open_browser already makes. On Android the call is an ACTION_VIEW intent started from the activity over JNI (jvm::open_page), from whichever thread asks, with no new unsafe code; a phone without a browser gets the existing message, and the address is never logged by the app. While the app waits, the window also says to come back to CrewCraft, because Android may freeze the app behind the browser and the sign-in then finishes when the person returns. The page the browser ends on is readable on a phone (a viewport). iOS keeps its present behaviour until T414b: Safari would suspend the app, so the page has to open over it.",
+  "status": "done",
+  "context": [
+    "docs/MOBILE.md",
+    "docs/SECURITY-DESIGN.md"
+  ]
+}

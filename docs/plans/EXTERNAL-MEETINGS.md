@@ -26,12 +26,13 @@ call keys (T360c, T360d1 to T360d3) and Opus audio (T360e2). [MEETINGS.md](../ME
 |---|---|---|
 | Guest meeting record, link code, lobby, admit, decline, remove, close | done (T370c, T370d) | nothing |
 | Guest entrance over HTTPS: lookup, knock, status, leave | done, loopback lab only (T370f) | a public mode that stays dark (section 3), media signalling, an event stream |
-| Media server: admission by credential, forwarding, drops | done, audio only (T363a) | video, screen share, keyframe requests, TCP for networks that block UDP |
+| Media server: admission by credential, forwarding, drops | done: audio (T363a), camera and screen share (T363c) | TCP for networks that block UDP |
+| Gate tokens for guest links | made and checked (T370g) | the key kept on disk and the listener that asks for a gate (T370p) |
 | Guest media credential and offer relay check | done (T370e) | an HTTP route to it |
 | SFrame and sealed sender keys | done for enrolled devices (T360c, T360d) | a guest key, and SFrame inside the browser |
 | A guest page that does anything | static status page only | the whole browser client (Rust compiled to WebAssembly) |
 | The staff side of a call in the desktop app | call records and buttons; audio not yet connected to speakers and microphone; no video | either the browser stage for staff (decision D1) or the native stage (the rest of M7) |
-| Invitations | none | iCalendar file, email message, a way to send it |
+| Invitations | the join link, the iCalendar file and the email message (T370j, T370h, T370i) | the app's Invite guests, which makes and saves them (T370r) |
 
 ## 2. Architecture
 
@@ -198,8 +199,8 @@ would give media in one meeting and nothing else.
 4. Guests' replies (Accept, Decline) go to the organizer's mailbox as ordinary calendar replies. Reading them back into
    CrewCraft is M9.
 
-The iCalendar writer is a small, reusable codec. It starts in `crewcraft-client-core` because only this app needs it;
-when a second Craft app needs one, it moves to `storytold/craft-libs` in a move-only pull request (AGENTS.md rule 9).
+The iCalendar writer is a small, reusable codec. It starts in `crewcraft-client-core`; `storytold/craft-libs` has had one
+of its own since this plan was written, and taking that one is a pull request of its own (docs/CRAFT-LIBS.md).
 
 ## 5. The meeting helper for Windows and macOS
 

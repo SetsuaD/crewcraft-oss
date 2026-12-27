@@ -1,0 +1,51 @@
+{
+  "id": "T441-importance",
+  "title": "Mark a message important or urgent",
+  "crate": "crewcraft-server",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/server_install.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/client-core/src/inbox.rs",
+    "crates/client-core/src/room_view.rs",
+    "crates/desktop-ui/src/importance.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/notifications.rs",
+    "crates/desktop-ui/src/phone_files.rs",
+    "crates/desktop-ui/src/room_gone.rs",
+    "crates/desktop-ui/tests/t441_importance_window.rs",
+    "crates/proto/src/current.rs",
+    "crates/proto/src/importance.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/push.rs",
+    "crates/proto/src/request.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/current.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/importance.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/tests/t441_importance.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/GAP-REPLAY.md",
+    "docs/PARITY.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t441_importance.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t441_importance",
+  "depends_on": [
+    "T440-forward"
+  ],
+  "spec": "FEATURE_IMPORTANCE (536,870,912). Request 71 Marked: u8 importance (1 important, 2 urgent) | a whole Post, PostFiles, Quote or Reply request with the same id, answered as that request; any other request inside is refused before it is decoded, so requests cannot nest. The mark goes on when the message is posted, in one journal record (54: u8 importance | the whole Post, PostFiles, Reply or Quote record), so a message is never kept without its mark. It stays when the message is edited, goes with a deleted one, and a forwarded copy has none. A person sends at most 5 urgent messages in any hour (E_TOO_MANY_URGENT, 27), also over a restart; a refused post does not count. To a client that agreed, push 91 Marked (str room | u64 cursor | u8 importance) follows the message's Posted, and current pages carry the mark as record kind 5. Any other client sees an ordinary message. In the app, Importance by the composer offers Important and Urgent for the one message being written; what was chosen stands above the composer with a way back, and comes back with a message that was not sent. A thread's reply box does not offer it. A marked message says so above its words. An urgent message from someone else that the person has not read, new since they signed in or sent in the last 20 minutes, asks for a notification at once and again every 2 minutes, at most 10 times more, until they look at the room, answer, read it on another device, mute the room or sign out. A muted room stays quiet. Nothing rings while the app is closed. The command-line chat has important <message> and urgent <message>, and its sync shows the marks.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md"
+  ]
+}

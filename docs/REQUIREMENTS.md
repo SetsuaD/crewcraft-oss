@@ -32,10 +32,11 @@ organization plug in its own identity provider and authorization service instead
   a conversation with yourself opens your private notes room.
 - **Formatting without HTML.** The server stores bodies as plain text. Clients render a small markdown subset (bold,
   italic, strikethrough, inline code, code blocks, quotes, bulleted and numbered lists, links) into safe elements; HTML
-  is never stored and never rendered. *(Implementation status, early development: `server-core` currently renders the
-  markdown subset on the server with an escape-everything renderer and keeps that HTML in the room log; moving rendering
-  to the clients is planned.)* Every short preview (room list, notifications, quote snippets, activity items) is
+  is never stored and never rendered. *(Implementation status, early development: `server-core` still renders bold,
+  italic, code and links on the server with an escape-everything renderer and keeps that HTML in the room log. The apps
+  turn it back into what was typed and read the whole subset from that; keeping the plain text itself is planned.)* Every short preview (room list, notifications, quote snippets, activity items) is
   produced by the same parser as the full message, so a preview and its message always agree on what is formatting.
+  Buttons and shortcuts by the message box write the marks around the selected words, and take them off again.
 - **Quote replies.** When someone replies with a quote, the server builds the quote from the stored message it points
   to, which must be in the same room and not redacted. If the quoted message is later deleted, the quote stops showing
   its text.
@@ -276,6 +277,9 @@ organization plug in its own identity provider and authorization service instead
 - **Service integrations.** Signed service-to-service routes, used by service accounts and bots, can: make sure a room
   exists for a record in another system, post a notice into a person's own room, and read a room that a person has
   shared with a service.
+- **Feedback.** Anyone signed in can say from inside the app what does not work or what would be better. It goes to the
+  service the server's operator names, never to one built in. It names no room; a picture of the window goes with it only
+  if the person chooses that after seeing it. They learn whether it arrived.
 - **Export.** People and administrators can export conversation data.
 
 ### 2.12 User management

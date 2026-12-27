@@ -319,7 +319,7 @@ fn a_file_shows_in_the_other_persons_files() {
     let saved = scratch.0.join("saved.bin");
     let save = Command::Save { file: listed[0].file, size: listed[0].size, name: listed[0].name.clone(), to: Some(saved.clone()) };
     assert!(bob.act(Action::Room(save)).is_empty());
-    poll_until(&mut bob, "the save", |update| matches!(update, Update::Failed(text) if text.starts_with("Saved to")));
+    poll_until(&mut bob, "the save", |update| matches!(update, Update::Done(text) if text.starts_with("Saved to")));
     assert_eq!(fs::read(&saved).unwrap(), bytes, "byte for byte");
     drop(alice);
     drop(bob);

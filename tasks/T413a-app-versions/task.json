@@ -1,0 +1,39 @@
+{
+  "id": "T413a-app-versions",
+  "title": "The server tells a signed-in app which version it should be",
+  "crate": "crewcraft-server",
+  "files": [
+    "Cargo.lock",
+    "apps/crewcraft-server/Cargo.toml",
+    "apps/crewcraft-server/src/app_releases.rs",
+    "apps/crewcraft-server/src/device_session.rs",
+    "apps/crewcraft-server/src/lab_runtime.rs",
+    "apps/crewcraft-server/src/lab_server.rs",
+    "apps/crewcraft-server/src/lib.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/server_install.rs",
+    "apps/crewcraft-server/src/stored_device_auth.rs",
+    "apps/crewcraft-server/tests/t413a_app_update.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "crates/client-core/src/client.rs",
+    "crates/proto/src/app_update.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/request.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/session.rs",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t413a_app_update.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t413a_app_update",
+  "depends_on": [
+    "T242a-certificate-renewal"
+  ],
+  "spec": "A client older than the server's oldest accepted version may sign in only to update (docs/REQUIREMENTS.md 2.21). Nothing told an app that a newer version exists. This task is the protocol, the server and the client call that asks; the app's own screen is T413b. Protocol: FEATURE_APP_UPDATE (67108864) announces request AppUpdate (tag 69: u16 length + platform, 1 to 16 bytes; u16 length + version, 1 to 64 bytes), answered Ok { cursor: 0 } when there is nothing newer, or Ok { cursor: 1 } and one offer frame (tag 155: u8 tag, u32 request id, u8 required 0 or 1, u16 length + newest version, 1 to 64 bytes, u16 length + link, 0 to 1024 bytes, nothing after). A connection that did not agree to the feature, and a service's connection, are refused E_NOT_ALLOWED. Server: apps.toml in the data directory (strict TOML, at most 16 KiB) has a section per platform (windows, macos, linux, android, ios, which is std::env::consts::OS there) with newest, an optional required no newer than newest, and an optional get, an https link of printable characters without spaces. Versions are crewcraft_update::Version, compared by number. An app older than newest is offered it, and required is true when the app is older than required. An unknown platform, a version that cannot be read, or an app as new as newest or newer is offered nothing. The file is read again for each question, with no room or account lock held, so a change counts at once; a server does not start with a file that does not check out, and while it runs a damaged file changes nothing and is reported to standard error once. No file means no app is told anything. Client: ChatSession::app_update and SignedInSession::app_update ask and return the offer; the latter returns None on a server without the feature. Not in this task: the app asking by itself and showing the result (T413b); the server refusing an old app, because an app says its own version.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SERVER.md"
+  ]
+}

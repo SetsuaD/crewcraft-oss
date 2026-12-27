@@ -1,0 +1,33 @@
+{
+  "id": "T491-health-calls",
+  "title": "The health check covers calls",
+  "crate": "crewcraft-media-server",
+  "files": [
+    "apps/crewcraft-server/src/control.rs",
+    "apps/crewcraft-server/src/health.rs",
+    "apps/crewcraft-server/src/lab_runtime.rs",
+    "apps/crewcraft-server/src/lib.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/media_check.rs",
+    "apps/crewcraft-server/src/media_link.rs",
+    "apps/crewcraft-server/tests/t241_health.rs",
+    "docs/CALLS.md",
+    "docs/SECURITY-DESIGN.md",
+    "docs/SERVER.md",
+    "tasks/T241-health-check/test.rs"
+  ],
+  "test_path": "apps/crewcraft-media-server/tests/t491_health_calls.rs",
+  "test_cmd": "cargo test -p crewcraft-media-server --test t491_health_calls",
+  "depends_on": [
+    "T241-health-check",
+    "T360b5-media-link-certificates",
+    "T360b6-call-offer"
+  ],
+  "spec": "`crewcraft-server health` gains the check `media_server`: not configured without a `media.toml`, else the running server asks the media server, on a control connection of its own over mutual TLS, a `Join` that can admit nobody: a fresh credential for call 0 with a request for call 2^64-1 and an offer without media. The answer 'for another call' means that the media server's serving loop runs, takes this server's media key, goes by the name in `media.toml` and has the right time; it is the only one that passes. A media server out of reach, one that closes the connection and one that refuses the credentials each have a detail of their own. When all that works, the check still fails while either certificate of the connection is within 7 days of its end, or within the last quarter of a shorter life, and says that calls work. The media server needs no change. The check runs on a thread of its own inside the shared 7 s deadline. Details are at most 240 characters, so that the whole report still fits one control message.",
+  "status": "done",
+  "context": [
+    "docs/SERVER.md",
+    "docs/CALLS.md",
+    "apps/crewcraft-server/src/health.rs"
+  ]
+}

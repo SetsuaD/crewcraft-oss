@@ -1,0 +1,31 @@
+{
+  "id": "T459-call-stage",
+  "title": "The pictures of a call in the window",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/call_sound.rs",
+    "apps/crewcraft/tests/t459_stage_wakes.rs",
+    "crates/desktop-ui/src/call_bar.rs",
+    "crates/desktop-ui/src/call_stage.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/CALLS.md",
+    "docs/PARITY.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t459_call_stage.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t459_call_stage",
+  "depends_on": [
+    "T451-call-runs",
+    "T458-call-camera"
+  ],
+  "spec": "The pictures of a call in the window. Window::set_call_stage gives the window the CallStage and says whether this device has a camera; Update::CallPictures says what there is. While the app is in a call, the call bar has Turn camera on/off (also Ctrl+Shift+D and in the Ctrl+K box); a video call turns the camera on for the person who starts it once they are in it. Between the call bar and the open pane every picture has a tile, a button with a name of its own: all of one size, or one large with the others beside it (below it on a phone) after it is pressed; a screen share is large at once. The person's own camera is mirrored. The pictures can be larger, and hidden, and the pane below keeps its room. Who turns a camera on or shares a screen is announced, who speaks is marked in the tile and its name, and a camera that cannot be used is explained in the call bar. A new picture has the window drawn. After the call nothing of it is left, and the next one starts with the camera off.",
+  "status": "done",
+  "context": [
+    "AGENTS.md",
+    "docs/CALLS.md",
+    "crates/ui-model/src/pictures.rs"
+  ]
+}

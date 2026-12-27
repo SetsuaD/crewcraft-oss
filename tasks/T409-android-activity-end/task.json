@@ -1,0 +1,24 @@
+{
+  "id": "T409-android-activity-end",
+  "title": "The Android app does not hang when its activity ends",
+  "crate": "crewcraft-android",
+  "files": [
+    "apps/crewcraft-android/src/jvm.rs",
+    "apps/crewcraft-android/src/shell.rs",
+    "xtask/src/android.rs",
+    "docs/MOBILE.md"
+  ],
+  "test_path": "xtask/tests/t409_android_activity_end.rs",
+  "test_cmd": "cargo test -p xtask --test t409_android_activity_end",
+  "depends_on": [
+    "T400-android-apk",
+    "T401-android-window",
+    "T408-android-safe-area"
+  ],
+  "spec": "docs/MOBILE.md, \"How the Android app is built\". When Android destroys the activity it waits in onDestroy until android_main returns; winit 0.30 only logs that event, so the app hung for good, for example when the phone's text size changed. The manifest's configChanges names every change of the target platform, so the running activity is told instead of restarted. When the activity is destroyed all the same (Activity.isDestroyed, looked at only while it has no window), the app ends its process, after opening itself again if the activity was only being replaced (isChangingConfigurations). No new unsafe code.",
+  "status": "done",
+  "context": [
+    "docs/MOBILE.md",
+    "apps/crewcraft-android/src/shell.rs"
+  ]
+}

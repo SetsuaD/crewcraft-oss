@@ -55,13 +55,7 @@ pub fn parse_settings(text: &str) -> Result<Settings, toml::Error> {
     let Some(section) = doc.sections.get("appearance") else { return Ok(Settings::default()) };
     section.check_keys("appearance", &["theme", "mode", "organization"])?;
     let bad = |line, key: &str, reason| toml::Error::BadValue { line, key: key.to_owned(), reason };
-    let theme = section.opt_str("theme")?.map(|(id, _)| id.to_owned());
-    let mode = match section.opt_str("mode")? {
-        None | Some(("system", _)) => Mode::System,
-        Some(("light", _)) => Mode::Light,
-        Some(("dark", _)) => Mode::Dark,
-        Some((_, line)) => return Err(bad(line, "mode", "\"system\", \"light\" or \"dark\"")),
-    };
+    let Choice { mode, theme } = parse_choice(section)?;
     let organization = match section.opt_str("organization")? {
         None => None,
         Some((name, line)) => {
@@ -72,7 +66,56 @@ pub fn parse_settings(text: &str) -> Result<Settings, toml::Error> {
             Some(name.to_owned())
         }
     };
-    Ok(Settings { theme, mode, organization })
+    Ok(Settings { theme, mode: mode.unwrap_or_default(), organization })
+}
+
+/// What a person chose in the app (T470). What they did not choose stays as `appearance.toml` says.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Choice {
+    pub mode: Option<Mode>,
+    /// A theme's id.
+    pub theme: Option<String>,
+}
+
+fn parse_choice(section: &toml::Section) -> Result<Choice, toml::Error> {
+    let mode = match section.opt_str("mode")? {
+        None => None,
+        Some(("system", _)) => Some(Mode::System),
+        Some(("light", _)) => Some(Mode::Light),
+        Some(("dark", _)) => Some(Mode::Dark),
+        Some((_, line)) => {
+            return Err(toml::Error::BadValue { line, key: "mode".to_owned(), reason: "\"system\", \"light\" or \"dark\"" });
+        }
+    };
+    Ok(Choice { mode, theme: section.opt_str("theme")?.map(|(id, _)| id.to_owned()) })
+}
+
+impl Choice {
+    /// The file a choice is kept in: the `theme` and `mode` of `appearance.toml`.
+    pub fn to_file(&self) -> String {
+        let mode = self.mode.map(|mode| match mode {
+            Mode::System => "mode = \"system\"\n",
+            Mode::Light => "mode = \"light\"\n",
+            Mode::Dark => "mode = \"dark\"\n",
+        });
+        // What is no theme's id by the theme format is not written, so nothing here needs an escape.
+        let id = |id: &&String| id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        let theme = self.theme.as_ref().filter(id).map(|id| format!("theme = \"{id}\"\n"));
+        format!(
+            "# The colors you chose in CrewCraft on this device: mode is \"system\", \"light\" or \"dark\".\n[appearance]\n{}{}",
+            mode.unwrap_or_default(),
+            theme.unwrap_or_default()
+        )
+    }
+
+    /// Read that file. Anything unknown is refused with its line.
+    pub fn from_file(text: &str) -> Result<Self, toml::Error> {
+        let doc = toml::parse(text, MAX_SETTINGS_BYTES)?;
+        doc.check_sections(&["appearance"], &[])?;
+        let Some(section) = doc.sections.get("appearance") else { return Ok(Self::default()) };
+        section.check_keys("appearance", &["theme", "mode"])?;
+        parse_choice(section)
+    }
 }
 
 /// The window's appearance: a theme, the mode, and the title-bar name.
@@ -83,11 +126,13 @@ pub struct Appearance {
     pub theme: Option<Theme>,
     pub mode: Mode,
     pub organization: Option<String>,
+    /// The themes a person may choose from: the built-in ones, and the addon.
+    pub themes: Vec<Theme>,
 }
 
 impl Default for Appearance {
     fn default() -> Self {
-        Self { theme: default_theme(), mode: Mode::System, organization: None }
+        Self { theme: default_theme(), mode: Mode::System, organization: None, themes: crewcraft_theme::builtin_themes() }
     }
 }
 
@@ -127,7 +172,14 @@ impl Appearance {
             }
         };
         let theme = theme.or_else(default_theme);
-        (Self { theme, mode: settings.mode, organization: settings.organization }, problems)
+        (Self { theme, mode: settings.mode, organization: settings.organization, themes }, problems)
+    }
+
+    /// This appearance with what a person chose. A theme that is not there any more changes nothing.
+    #[must_use]
+    pub fn chosen(&self, choice: &Choice) -> Self {
+        let theme = choice.theme.as_ref().and_then(|id| self.themes.iter().find(|theme| &theme.id == id));
+        Self { theme: theme.or(self.theme.as_ref()).cloned(), mode: choice.mode.unwrap_or(self.mode), ..self.clone() }
     }
 
     /// The title-bar name: the organization's, or "CrewCraft".
@@ -187,7 +239,7 @@ impl Appearance {
     }
 }
 
-fn color(theme: &Theme, variant: Variant, token: &str) -> Color32 {
+pub(crate) fn color(theme: &Theme, variant: Variant, token: &str) -> Color32 {
     // Every token in COLOR_TOKENS is present in a parsed palette, so the fallback is never drawn.
     theme.palette(variant).get(token).map_or(Color32::MAGENTA, |c| Color32::from_rgb(c.r, c.g, c.b))
 }
@@ -210,7 +262,8 @@ pub fn style(theme: &Theme, variant: Variant) -> Style {
     visuals.extreme_bg_color = c("bg-canvas");
     visuals.text_edit_bg_color = Some(c("bg-canvas"));
     visuals.faint_bg_color = c("surface-hover");
-    visuals.code_bg_color = c("bg-app");
+    visuals.code.bg_color = c("bg-app");
+    visuals.code.stroke = Stroke::NONE;
     visuals.warn_fg_color = c("warning");
     visuals.error_fg_color = c("danger");
     visuals.selection.bg_fill = c("accent-soft");
@@ -232,10 +285,13 @@ pub fn style(theme: &Theme, variant: Variant) -> Style {
     widgets.hovered.weak_bg_fill = c("surface-hover");
     widgets.hovered.bg_stroke = Stroke::new(1.0, c("accent-hover"));
     widgets.hovered.fg_stroke = Stroke::new(1.5, c("text"));
-    widgets.active.bg_fill = c("accent-pressed");
-    widgets.active.weak_bg_fill = c("accent-pressed");
+    // egui draws a pressed control with `text` too (the override above), and draws `strong` text anywhere in this
+    // state's foreground colour. So that colour must read on every surface, and the fill must let `text` be read
+    // (T415): `accent-pressed` with `on-accent` does neither.
+    widgets.active.bg_fill = c("accent-soft");
+    widgets.active.weak_bg_fill = c("accent-soft");
     widgets.active.bg_stroke = Stroke::new(1.0, c("focus-ring"));
-    widgets.active.fg_stroke = Stroke::new(2.0, c("on-accent"));
+    widgets.active.fg_stroke = Stroke::new(2.0, c("text"));
     widgets.open.bg_fill = c("accent-soft");
     widgets.open.weak_bg_fill = c("accent-soft");
     widgets.open.bg_stroke = Stroke::new(1.0, c("accent"));

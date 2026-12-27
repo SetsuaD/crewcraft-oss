@@ -1,0 +1,24 @@
+{
+  "id": "T408-android-safe-area",
+  "title": "The Android window keeps clear of the system bars and the keyboard",
+  "crate": "crewcraft-android",
+  "files": [
+    "apps/crewcraft-android/src/lib.rs",
+    "apps/crewcraft-android/src/jvm.rs",
+    "apps/crewcraft-android/src/shell.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "docs/MOBILE.md"
+  ],
+  "test_path": "apps/crewcraft-android/tests/t408_safe_area.rs",
+  "test_cmd": "cargo test -p crewcraft-android --test t408_safe_area",
+  "depends_on": [
+    "T401-android-window",
+    "T421-ios-window"
+  ],
+  "spec": "docs/MOBILE.md, \"How the Android app is built\". Android draws its status and navigation bars, a camera cutout and the soft keyboard over the app's window. Before every frame the app reads how much they cover at each edge (the root window insets of the activity's view, through JNI, no new unsafe code) and lays the window out inside that, with the wrapper the iPhone app uses. Pixels become points by the rule winit takes its scale factor from; nonsense never becomes a negative or endless inset. Android sends no event for the insets, so the app draws again until it has a first answer and for a moment after the window's size changes, then rests. The enrollment and sign-in forms scroll where they do not fit, and the focused field is brought into view in the same frame in which the room for the form changes, because egui asks for the keyboard only while that field is visible. A keyboard that Android reports as covering more than three quarters of the window (it does so sideways) is taken to cover what it did while it slid in.",
+  "status": "done",
+  "context": [
+    "docs/MOBILE.md",
+    "apps/crewcraft/src/ios.rs"
+  ]
+}

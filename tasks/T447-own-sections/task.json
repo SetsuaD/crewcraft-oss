@@ -1,0 +1,46 @@
+{
+  "id": "T447-own-sections",
+  "title": "Your own sections of the room list, on all your devices",
+  "crate": "crewcraft-server",
+  "files": [
+    "README.md",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/client-core/src/lib.rs",
+    "crates/client-core/src/sections.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/room_list.rs",
+    "crates/desktop-ui/src/sections.rs",
+    "crates/desktop-ui/tests/t447_sections_window.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/request.rs",
+    "crates/proto/src/sections.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/src/sections.rs",
+    "crates/server-core/src/server.rs",
+    "crates/server-core/tests/t447_sections.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t447_sections.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t447_sections",
+  "depends_on": [
+    "T443-mentions-only",
+    "T446-room-filters"
+  ],
+  "spec": "A person puts their rooms under headings of their own, which the server keeps for all their devices. crewcraft_proto::sections: at most 50 sections in the person's order, each with a name (1 to 64 bytes, trimmed, no control character, no two alike but for case) and its rooms in order, a room in one section at most and at most request::MAX_ROOMS in all. more::SECTIONS (bit 2 of the second set) announces it; without it both requests are refused. Request 73 SetSections { u64 base, sections } replaces all of them if base is the current revision, answered with the new one, else E_CONFLICT; rooms the asker is not in are left out, without a word about whether they exist; a change takes one token from the person's bucket and one journal record (55, Sections) with all of them; no change writes nothing. Request 74 ListSections { u64 known } answers the revision and, when that is not known, sections frame 156. The client makes one Edit at a time (client_core::sections): make, rename, remove or move a section, put a room in one or in none, move a room. On E_CONFLICT it reads the sections and makes the same edit once more on them, so two devices changing different things lose nothing; an edit that cannot be made says why. The app reads them at sign-in and looks every fifth poll whether they changed. The room list shows pinned rooms, then each section under its heading, then Other rooms, then the archive; archive rooms can be in a section. A heading folds its rooms away in this window, says how many are unread meanwhile, and unfolds for a room that is opened; Alt+Up and Alt+Down pass over folded rooms, the next unread is found in them. While the list is narrowed or searched nothing is folded and empty headings are left out. The dialog opens from the room's options and from the command box, in both layouts. An older server offers none of it. The command-line chat has sections and section put|none|up|down|make|remove|raise|lower|rename.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md"
+  ]
+}

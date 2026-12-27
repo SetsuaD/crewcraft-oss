@@ -1,0 +1,37 @@
+{
+  "id": "T620e-service-connection",
+  "title": "A service account's own connection, and the operator's service-join and service-leave",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft-server/src/control.rs",
+    "apps/crewcraft-server/src/device_session.rs",
+    "apps/crewcraft-server/src/lab_server.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/service_admin.rs",
+    "apps/crewcraft-server/src/stored_device_auth.rs",
+    "apps/crewcraft-server/tests/t620d_service_enroll.rs",
+    "apps/crewcraft-server/tests/t620e_service_connection.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/service_cli.rs",
+    "apps/crewcraft/src/service_link.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/direct.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/session.rs",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t620e_service_connection.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t620e_service_connection",
+  "depends_on": [
+    "T620d-service-enroll"
+  ],
+  "spec": "T620d lets a host enroll as a device of a service account. This task gives that device a connection of its own and lets the server's owner put the service in a room. The connection (REQUIREMENTS 2.11): a service does not sign in; its device certificate is its credential. stored_device_auth.rs: bind learns from the account store that the device is a service's (DeviceAuth::service), and with_live_service admits the device again (AccountStore::admit, and the certificate's validity) and holds the account store while one frame is handled. device_session.rs: serve_with_media hands a service's device to serve_service, which reads no sign-in frame: the first frame is the Hello, so a sign-in, resume or external sign-in frame closes the connection unanswered; each frame is handled only while the device is still admitted, so a revoked device or a removed service stops at its next request, also on a connection that was already open. lab_server.rs: the wrapper passes both on, and a service's connection gets the between-frames deadline from the start. The allow-list: Session::for_service and Connection::for_service (crates/server-core). A service's connection answers Ping; every other request, present or future, is answered E_NOT_ALLOWED before anything else looks at it, and leaves nothing pending for the caller. The list does not depend on the features of the handshake, which the client chooses. Posting joins the list in a later task. Rooms: crewcraft-server service-join <data> <service> <room> <owner> and service-leave, with the server stopped or serving (control requests service-join and service-leave; service_admin::join and leave). The service must exist and not be removed to be put in a room; a removed one can still be taken out. The change is made in the name of one of the room's owners, as add-member does. A direct message (DurableServer::is_direct: someone's notes, or two people's room with only the two in it) is refused, because a third member would make it an ordinary room. No other way of adding a member accepts a service's address: add-member normalizes an email address, and the people the apps can add come from the account store's people. service-remove does not take a service out of its rooms. The caller's side: service_link.rs (ServiceLink: the Hello with no features, then one request and its answer; an answer to another request is a protocol error; a dropped connection is Closed) and service_cli::connect and check; crewcraft service check <store-folder> connects as the service and waits for the answer to a ping, and never makes a folder that is not there. T620d's test asked a sign-in question to see whether a device was admitted; a service's connection no longer answers those, so that probe now uses service check. Not in this task: posting as the service, renewing a service's certificate, counting refused requests in health, audit lines.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SERVER.md",
+    "tasks/T620d-service-enroll/task.json",
+    "tasks/T620c-service-commands/task.json"
+  ]
+}

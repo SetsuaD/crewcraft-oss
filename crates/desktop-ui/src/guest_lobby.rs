@@ -430,6 +430,7 @@ impl Window {
 
     pub(crate) fn lobby_attention(&mut self, ui: &Ui) {
         if self.guest_lobby.attention.take().is_some()
+            && self.held_back().is_none()
             && cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux"))
             && ui.input(|input| !input.focused)
         {

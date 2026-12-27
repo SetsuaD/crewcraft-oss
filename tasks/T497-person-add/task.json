@@ -1,0 +1,35 @@
+{
+  "id": "T497-person-add",
+  "title": "Add a person before their first sign-in",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft-server/src/control.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/person_admin.rs",
+    "crates/desktop-ui/src/status.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/presence.rs",
+    "crates/server-core/src/account_op.rs",
+    "crates/server-core/src/account_store.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/members.rs",
+    "crates/server-core/src/new_room.rs",
+    "crates/server-core/src/status.rs",
+    "crates/server-core/tests/t497_expected_person.rs",
+    "docs/IMPORT.md",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t497_person_add.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t497_person_add",
+  "depends_on": [
+    "T468-person-reset",
+    "T481-presence",
+    "T496-person-archives"
+  ],
+  "spec": "`crewcraft-server person-add <data> <email>`, with the server running or stopped, names somebody who has no account yet (account journal record 21 `PersonExpected`). From then on they are one of the server's people: others find them, write to them and put them in rooms, an import and `person-archives` seat them, a service writes to them; nobody can make them the owner of a room. Whoever shares a room with them is told that they have not signed in yet (`presence::State::NotYet`, only with `more::NOT_YET`). They still need an invitation; their first enrollment makes them an ordinary person, with everything there. `person-reset` takes the address back. The audit log gets `person.add <email>`.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SERVER.md"
+  ]
+}

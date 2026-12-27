@@ -58,7 +58,7 @@ fn a_dropped_file_asks_to_be_uploaded_to_the_open_room() {
 #[test]
 fn uploaded_files_wait_on_the_composer_and_send_without_text() {
     let mut h = chat();
-    h.get_by_label("Drop a file onto the window to attach it.");
+    h.get_by_label("Drop a file onto the window, or paste a picture, to attach it.");
     h.state_mut().apply(Update::Uploaded { room: ROOM.into(), file: chip(1, "a.txt", 12) });
     h.state_mut().apply(Update::Uploaded { room: ROOM.into(), file: chip(2, "b.png", 2048) });
     h.run();

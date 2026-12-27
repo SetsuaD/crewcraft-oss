@@ -1,0 +1,31 @@
+{
+  "id": "T500-phone-links",
+  "title": "Links to rooms and messages open the phone app, also while it runs",
+  "crate": "xtask",
+  "files": [
+    "README.md",
+    "apps/crewcraft-android/Cargo.toml",
+    "apps/crewcraft-android/src/jvm.rs",
+    "apps/crewcraft-android/src/lib.rs",
+    "apps/crewcraft-android/src/shell.rs",
+    "apps/crewcraft-android/tests/t500_links_again.rs",
+    "docs/MOBILE.md",
+    "docs/SERVER.md",
+    "xtask/src/android.rs",
+    "xtask/src/dex.rs",
+    "Cargo.lock"
+  ],
+  "test_path": "xtask/tests/t500_android_links.rs",
+  "test_cmd": "cargo test -p xtask --test t500_android_links",
+  "depends_on": [
+    "T405-invitation-links",
+    "T431-android-files",
+    "T499-second-start"
+  ],
+  "spec": "The Android manifest offers the app for `crewcraft://open` as well as `crewcraft://enroll`. A link opened while the app runs reaches it: the app's activity class overrides `onNewIntent` and keeps the intent in its field `opened`, which the event loop takes from there and the window opens in its next frame. An activity that Android brings back (the list of recent apps, a process that Android ended) has its first link again; the class keeps what `onCreate` was given in its field `restored`, and such a start fills an invitation in but goes to no room (`crewcraft_android::opens`). The iPhone app hands every `crewcraft://` link to the same `DesktopApp::open_link`.",
+  "status": "done",
+  "context": [
+    "docs/MOBILE.md",
+    "docs/REQUIREMENTS.md"
+  ]
+}

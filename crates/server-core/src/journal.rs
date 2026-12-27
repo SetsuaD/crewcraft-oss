@@ -21,6 +21,45 @@ pub enum JournalError {
     TooLarge,
 }
 
+/// What starts at one place of a journal's bytes.
+enum Found {
+    /// A whole record: its bytes, and where the next one starts.
+    Record(std::ops::Range<usize>, usize),
+    /// The bytes end before the record does.
+    Unfinished,
+    /// Longer than `MAX_RECORD`, or not what its hash says.
+    Damaged,
+}
+
+fn record_at(buf: &[u8], offset: usize) -> Found {
+    // Need at least 4 bytes for the length field.
+    let Some(&[a, b, c, d]) = buf.get(offset..offset + 4) else { return Found::Unfinished };
+    let len = u32::from_be_bytes([a, b, c, d]) as usize;
+    if len > MAX_RECORD {
+        return Found::Damaged;
+    }
+    let data = offset + 4..offset + 4 + len;
+    let end = data.end + 32;
+    // The entire frame must be present in the buffer.
+    let (Some(bytes), Some(hash)) = (buf.get(data.clone()), buf.get(data.end..end)) else { return Found::Unfinished };
+    if Sha256::digest(bytes).as_slice() == hash { Found::Record(data, end) } else { Found::Damaged }
+}
+
+/// How many of a journal's bytes are whole records, when only the last record is unfinished: one that was being
+/// written when the bytes were read. `Err` is the place of a record that is damaged, which `Journal::open` would cut off
+/// together with everything after it. Task T489.
+pub fn whole_records(buf: &[u8]) -> Result<usize, usize> {
+    let mut offset = 0;
+    while offset < buf.len() {
+        match record_at(buf, offset) {
+            Found::Record(_, end) => offset = end,
+            Found::Unfinished => break,
+            Found::Damaged => return Err(offset),
+        }
+    }
+    Ok(offset)
+}
+
 pub struct Journal {
     file: File,
     len: usize,
@@ -46,38 +85,9 @@ impl Journal {
         let mut records: Vec<Vec<u8>> = Vec::new();
         let mut offset: usize = 0;
 
-        while offset < buf.len() {
-            // Need at least 4 bytes for the length field.
-            if offset + 4 > buf.len() {
-                break;
-            }
-            let len = u32::from_be_bytes([buf[offset], buf[offset + 1], buf[offset + 2], buf[offset + 3]]) as usize;
-
-            // Reject records longer than MAX_RECORD.
-            if len > MAX_RECORD {
-                break;
-            }
-
-            // Compute the end of the full frame (len + data + hash).
-            let record_end = offset + 4 + len + 32;
-
-            // The entire frame must be present in the buffer.
-            if record_end > buf.len() {
-                break;
-            }
-
-            let data = &buf[offset + 4..offset + 4 + len];
-            let hash = &buf[offset + 4 + len..offset + 4 + len + 32];
-
-            // Verify the SHA-256 hash.
-            let mut hasher = Sha256::new();
-            hasher.update(data);
-            if hasher.finalize().as_slice() != hash {
-                break;
-            }
-
-            records.push(data.to_vec());
-            offset = record_end;
+        while let Found::Record(data, end) = record_at(&buf, offset) {
+            records.push(buf[data].to_vec());
+            offset = end;
         }
 
         // Truncate the file to the end of the last valid record.

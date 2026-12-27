@@ -8,23 +8,36 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crewcraft_client_core::camera_notes::WithoutNotes;
 use crewcraft_client_core::notify::Settings;
-use crewcraft_client_core::room_view::{GuestLobbyState, Shown, Unloaded};
+use crewcraft_client_core::room_view::{GuestLobbyState, Importance, Shown, Unloaded};
+use crewcraft_client_core::sections::{self, Edit, Section};
+use crewcraft_proto::call_history::PastCall;
+use crewcraft_proto::devices::{EndDevice, OwnDevice};
+use crewcraft_proto::feedback::{self, Feedback};
+use crewcraft_proto::find::{Ask, Found};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
 use crewcraft_proto::handshake::Hello;
+use crewcraft_proto::later::{Act, Draft, Waiting};
+use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::MAX_NAME;
 use crewcraft_proto::new_room::{FoundPeople, MAX_ROOM_NAME, MAX_ROOM_PEOPLE};
+use crewcraft_proto::polls::{Answer, NewPoll};
+use crewcraft_proto::presence::{Choice, Presence};
 use crewcraft_proto::push::AttachedFile;
+use crewcraft_proto::receipts::Receipts;
+use crewcraft_proto::reports::{Handle, MAX_REASON, Reports};
 use crewcraft_proto::request::{
     FEATURE_ACTIVITY, FEATURE_ARCHIVE, FEATURE_CALLS, FEATURE_CONTINUE, FEATURE_FILE_LIST, FEATURE_FILES, FEATURE_GAP_REPLAY, FEATURE_LIST_ROOMS,
     FEATURE_PINS_SAVED, FEATURE_REACTIONS, FEATURE_READ_STATE, FEATURE_SEARCH, FEATURE_THREADS, MAX_CHUNK, Request, SavedMessage, SearchHit,
     WindowFrom,
 };
 use crewcraft_proto::signin::{CODE_LEN, MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES, SignIn, TOKEN_LEN};
+use crewcraft_proto::versions::EarlierVersion;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -34,6 +47,13 @@ use crate::lab_client::LabError;
 
 const FRAME_TIMEOUT: Duration = Duration::from_secs(3);
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
+/// Feedback is answered once another service has taken it, for which the server waits longer.
+const FEEDBACK_TIMEOUT: Duration = Duration::from_secs(40);
+/// The server has a newer version of what was to be changed (`crewcraft_server_core::dispatch::E_CONFLICT`).
+pub(crate) const E_CONFLICT: u16 = 13;
+/// The person has no such device, or may not end this one (`crewcraft_server_core::dispatch`, task T469).
+pub(crate) const E_NO_SUCH_DEVICE: u16 = 28;
+pub(crate) const E_NOT_ALLOWED: u16 = 3;
 
 type SetDeadline = fn(&mut Transport, Instant);
 
@@ -143,33 +163,43 @@ pub struct MeetingSave {
     pub agenda: String,
 }
 
+/// What this app asks for in every handshake.
+const FEATURES: u32 = FEATURE_LIST_ROOMS
+    | FEATURE_SEARCH
+    | FEATURE_FILES
+    | FEATURE_THREADS
+    | FEATURE_REACTIONS
+    | FEATURE_ARCHIVE
+    | FEATURE_CALLS
+    | crewcraft_proto::request::FEATURE_MEDIA
+    | FEATURE_FILE_LIST
+    | FEATURE_PINS_SAVED
+    | FEATURE_READ_STATE
+    | FEATURE_GAP_REPLAY
+    | FEATURE_CONTINUE
+    | crewcraft_proto::request::FEATURE_ROOM_SETTINGS
+    | FEATURE_ACTIVITY
+    | crewcraft_proto::request::FEATURE_MEETINGS
+    | crewcraft_proto::request::FEATURE_GUEST_MEETINGS
+    | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
+    | crewcraft_proto::request::FEATURE_CREATE_ROOMS
+    | crewcraft_proto::request::FEATURE_DIRECT
+    | crewcraft_proto::request::FEATURE_MEMBERS
+    | crewcraft_proto::request::FEATURE_ROOM_DETAILS
+    | crewcraft_proto::request::FEATURE_ROOM_STAMPS
+    | crewcraft_proto::request::FEATURE_RENEWAL
+    | crewcraft_proto::request::FEATURE_QUOTES
+    | crewcraft_proto::request::FEATURE_APP_UPDATE
+    | crewcraft_proto::request::FEATURE_MESSAGE_TIMES
+    | crewcraft_proto::request::FEATURE_FORWARD
+    | crewcraft_proto::request::FEATURE_IMPORTANCE
+    | crewcraft_proto::request::FEATURE_MENTIONS
+    | crewcraft_proto::request::FEATURE_MORE;
+
 /// Sign in over a verified device connection and negotiate the chat protocol, all within one operation deadline. The
 /// client offers `FEATURE_LIST_ROOMS`; a server that does not agree to it is still used, without the room list.
 pub(crate) fn sign_in(stream: Transport, credentials: &SignIn<'_>, client: &str) -> Result<SignedInSession, LabError> {
-    let hello = Hello {
-        min_version: 1,
-        max_version: 1,
-        features: FEATURE_LIST_ROOMS
-            | FEATURE_SEARCH
-            | FEATURE_FILES
-            | FEATURE_THREADS
-            | FEATURE_REACTIONS
-            | FEATURE_ARCHIVE
-            | FEATURE_CALLS
-            | FEATURE_FILE_LIST
-            | FEATURE_PINS_SAVED
-            | FEATURE_READ_STATE
-            | FEATURE_GAP_REPLAY
-            | FEATURE_CONTINUE
-            | crewcraft_proto::request::FEATURE_ROOM_SETTINGS
-            | FEATURE_ACTIVITY
-            | crewcraft_proto::request::FEATURE_MEETINGS
-            | crewcraft_proto::request::FEATURE_GUEST_MEETINGS
-            | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
-            | crewcraft_proto::request::FEATURE_CREATE_ROOMS
-            | crewcraft_proto::request::FEATURE_DIRECT,
-        client: client.into(),
-    };
+    let hello = Hello { min_version: 1, max_version: 1, features: FEATURES, client: client.into() };
     let settings = Settings::new(credentials.email);
     let set_deadline: SetDeadline = |stream, deadline| stream.get_mut().set_deadline(deadline);
     let deadline = Instant::now() + OPERATION_TIMEOUT;
@@ -180,30 +210,7 @@ pub(crate) fn sign_in(stream: Transport, credentials: &SignIn<'_>, client: &str)
 /// As `sign_in`, reopening the session `ticket` names instead (task T240). A ticket the server no longer accepts is
 /// `LabError::Chat(ChatError::SignInRefused)`.
 pub(crate) fn resume(stream: Transport, ticket: &ResumeTicket, client: &str) -> Result<SignedInSession, LabError> {
-    let hello = Hello {
-        min_version: 1,
-        max_version: 1,
-        features: FEATURE_LIST_ROOMS
-            | FEATURE_SEARCH
-            | FEATURE_FILES
-            | FEATURE_THREADS
-            | FEATURE_REACTIONS
-            | FEATURE_ARCHIVE
-            | FEATURE_CALLS
-            | FEATURE_FILE_LIST
-            | FEATURE_PINS_SAVED
-            | FEATURE_READ_STATE
-            | FEATURE_GAP_REPLAY
-            | FEATURE_CONTINUE
-            | crewcraft_proto::request::FEATURE_ROOM_SETTINGS
-            | FEATURE_ACTIVITY
-            | crewcraft_proto::request::FEATURE_MEETINGS
-            | crewcraft_proto::request::FEATURE_GUEST_MEETINGS
-            | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
-            | crewcraft_proto::request::FEATURE_CREATE_ROOMS
-            | crewcraft_proto::request::FEATURE_DIRECT,
-        client: client.into(),
-    };
+    let hello = Hello { min_version: 1, max_version: 1, features: FEATURES, client: client.into() };
     let settings = Settings::new(ticket.email());
     let set_deadline: SetDeadline = |stream, deadline| stream.get_mut().set_deadline(deadline);
     let deadline = Instant::now() + OPERATION_TIMEOUT;
@@ -229,30 +236,7 @@ pub(crate) fn finish_external(
     redirect_uri: &str,
     client: &str,
 ) -> Result<SignedInSession, LabError> {
-    let hello = Hello {
-        min_version: 1,
-        max_version: 1,
-        features: FEATURE_LIST_ROOMS
-            | FEATURE_SEARCH
-            | FEATURE_FILES
-            | FEATURE_THREADS
-            | FEATURE_REACTIONS
-            | FEATURE_ARCHIVE
-            | FEATURE_CALLS
-            | FEATURE_FILE_LIST
-            | FEATURE_PINS_SAVED
-            | FEATURE_READ_STATE
-            | FEATURE_GAP_REPLAY
-            | FEATURE_CONTINUE
-            | crewcraft_proto::request::FEATURE_ROOM_SETTINGS
-            | FEATURE_ACTIVITY
-            | crewcraft_proto::request::FEATURE_MEETINGS
-            | crewcraft_proto::request::FEATURE_GUEST_MEETINGS
-            | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
-            | crewcraft_proto::request::FEATURE_CREATE_ROOMS
-            | crewcraft_proto::request::FEATURE_DIRECT,
-        client: client.into(),
-    };
+    let hello = Hello { min_version: 1, max_version: 1, features: FEATURES, client: client.into() };
     let settings = Settings::new(email);
     let set_deadline: SetDeadline = |stream, deadline| stream.get_mut().set_deadline(deadline);
     let deadline = Instant::now() + OPERATION_TIMEOUT;
@@ -300,16 +284,37 @@ impl SignedInSession {
     }
 
     /// Upload the file at `path` to `room` under its own name (task T330e): hash it, then send it in `MAX_CHUNK`
-    /// chunks, calling `progress(sent, size)` after each. Returns the uploaded file.
+    /// chunks, calling `progress(sent, size)` after each. A photo or video goes without what the camera wrote about it
+    /// (task T432). Returns the uploaded file.
     pub fn upload(&mut self, room: &str, path: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<Uploaded, FileOpError> {
         if !valid_room(room) {
             return Err(FileOpError::Lab(LabError::Usage));
         }
         let name = path.file_name().and_then(|name| name.to_str()).map(str::to_owned).ok_or(FileOpError::Local(io::ErrorKind::InvalidInput))?;
         let local = |error: io::Error| FileOpError::Local(error.kind());
-        let size = std::fs::metadata(path).map_err(local)?.len();
+        let file = File::open(path).and_then(WithoutNotes::new).map_err(local)?;
+        self.upload_from(room, name, file, progress)
+    }
+
+    /// Upload `file`, held in memory only, to `room` as `name` (task T472).
+    pub fn upload_bytes(&mut self, room: &str, name: &str, file: &[u8]) -> Result<Uploaded, FileOpError> {
+        if !valid_room(room) {
+            return Err(FileOpError::Lab(LabError::Usage));
+        }
+        let file = WithoutNotes::new(io::Cursor::new(file)).map_err(|error| FileOpError::Local(error.kind()))?;
+        self.upload_from(room, name.to_owned(), file, &mut |_, _| {})
+    }
+
+    fn upload_from(
+        &mut self,
+        room: &str,
+        name: String,
+        mut file: WithoutNotes<impl Read + Seek>,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<Uploaded, FileOpError> {
+        let local = |error: io::Error| FileOpError::Local(error.kind());
+        let size = file.size();
         let mut hasher = Sha256::new();
-        let mut file = File::open(path).map_err(local)?;
         let mut buffer = vec![0u8; MAX_CHUNK];
         loop {
             let n = file.read(&mut buffer).map_err(local)?;
@@ -321,7 +326,7 @@ impl SignedInSession {
         let sha256: [u8; 32] = hasher.finalize().into();
         let lab = |error: ChatError| FileOpError::Lab(LabError::Chat(error));
         let upload = self.chat.upload_begin(room, &name, size, sha256, 0, Instant::now() + OPERATION_TIMEOUT).map_err(lab)?;
-        let mut file = File::open(path).map_err(local)?;
+        file.rewind();
         let mut offset = 0u64;
         loop {
             let n = file.read(&mut buffer).map_err(local)?;
@@ -399,6 +404,309 @@ impl SignedInSession {
         self.chat.reply(room, parent, text, 0, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
+    /// Whether the server takes quote replies (task T342b).
+    pub fn quotes_offered(&self) -> bool {
+        self.chat.quotes()
+    }
+
+    /// Post `text` with `files` in `room`, quoting the message at `quoted` there (task T342b).
+    pub fn quote(&mut self, room: &str, quoted: u64, text: &str, files: Vec<[u8; 16]>) -> Result<u64, LabError> {
+        if !valid_room(room) || quoted == 0 {
+            return Err(LabError::Usage);
+        }
+        self.chat.quote(room, quoted, text, files, 0, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server forwards messages (task T440).
+    pub fn forwards_offered(&self) -> bool {
+        self.chat.forwards()
+    }
+
+    /// Forward the message at `cursor` in `from`, with its files, to `to` (task T440).
+    pub fn forward(&mut self, from: &str, cursor: u64, to: &str) -> Result<u64, LabError> {
+        if !valid_room(from) || !valid_room(to) || cursor == 0 {
+            return Err(LabError::Usage);
+        }
+        self.chat.forward(from, cursor, to, 0, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the app can offer people to mention (task T442).
+    pub fn mentions_offered(&self) -> bool {
+        self.chat.offers_mentions()
+    }
+
+    /// Whether a room can notify only of what mentions the person (task T443).
+    pub fn mentions_only_offered(&self) -> bool {
+        self.chat.mentions_only()
+    }
+
+    /// Whether the server tells what a message said before it was edited (task T479).
+    pub fn versions_offered(&self) -> bool {
+        self.chat.versions_offered()
+    }
+
+    /// What the message at `target` said before each edit, newest first, and whether there are older ones that were not read
+    /// (task T479). Its author may ask, and an admin or an owner of the room.
+    pub fn earlier_versions(&mut self, room: &str, target: u64) -> Result<(Vec<EarlierVersion>, bool), LabError> {
+        if !valid_room(room) || target == 0 {
+            return Err(LabError::Usage);
+        }
+        self.chat.earlier_versions(room, target, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// The address the person signed in with.
+    pub fn email(&self) -> &str {
+        &self.email
+    }
+
+    /// Whether the server says who is there (task T481).
+    pub fn presence_offered(&self) -> bool {
+        self.chat.presence()
+    }
+
+    /// Say that the person last used this device `idle_s` seconds ago (`presence::NOT_HERE`: only ask). Returns who is there
+    /// with the cursor to ask with next, or `None` when `known` is still that (task T481).
+    pub fn here(&mut self, idle_s: u32, known: u64) -> Result<Option<(u64, Presence)>, LabError> {
+        self.chat.here(idle_s, known, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server says who writes a message (task T483).
+    pub fn writing_offered(&self) -> bool {
+        self.chat.writing_offered()
+    }
+
+    /// Who else writes a message in `room` now; with `writing`, the person does (task T483).
+    pub fn writing(&mut self, room: &str, writing: bool) -> Result<Vec<String>, LabError> {
+        self.chat.writing(room, writing, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Choose what others see of the person, for `minutes` or, with 0, until they change it (task T481).
+    pub fn set_status(&mut self, choice: Choice, text: &str, minutes: u32) -> Result<(), LabError> {
+        self.chat.set_status(choice, text, minutes, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server lets moderators look into rooms they are not in (task T495).
+    pub fn looks_into(&self) -> bool {
+        self.chat.looks_into()
+    }
+
+    /// One page of the server's rooms, or of what is written in one, and whether there are more (task T495). For a moderator.
+    pub fn look_into(&mut self, ask: crewcraft_proto::look_into::Ask) -> Result<(crewcraft_proto::look_into::Page, bool), LabError> {
+        use crewcraft_proto::look_into::Ask;
+        let fits = match &ask {
+            Ask::Rooms { words, .. } => words.len() <= crewcraft_proto::request::MAX_QUERY,
+            Ask::Messages { room, .. } => valid_room(room),
+        };
+        if !fits {
+            return Err(LabError::Usage);
+        }
+        self.chat.look_into(ask, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server lists files page after page (task T493).
+    pub fn pages_files(&self) -> bool {
+        self.chat.pages_files()
+    }
+
+    /// One page of the files `ask` is about, those of the newest message first, and whether there are more (task T493).
+    pub fn find_files(&mut self, ask: crewcraft_proto::file_pages::Ask) -> Result<(Vec<crewcraft_proto::file_pages::PagedFile>, bool), LabError> {
+        if ask.text.len() > crewcraft_proto::request::MAX_QUERY || ask.room.as_deref().is_some_and(|room| !valid_room(room)) {
+            return Err(LabError::Usage);
+        }
+        self.chat.find_files(ask, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server searches page after page (task T492).
+    pub fn finds(&self) -> bool {
+        self.chat.finds()
+    }
+
+    /// One page of the messages `ask` is about, newest first, and whether there are more (task T492).
+    pub fn find(&mut self, ask: Ask) -> Result<(Vec<Found>, bool), LabError> {
+        if ask.query.len() > crewcraft_proto::request::MAX_QUERY || ask.room.as_deref().is_some_and(|room| !valid_room(room)) {
+            return Err(LabError::Usage);
+        }
+        self.chat.find(ask, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether rooms can have polls (task T488).
+    pub fn polls_offered(&self) -> bool {
+        self.chat.polls_offered()
+    }
+
+    /// Ask `poll` in `room` (task T488); the cursor of its message.
+    pub fn post_poll(&mut self, room: &str, poll: NewPoll) -> Result<u64, LabError> {
+        if !valid_room(room) {
+            return Err(LabError::Usage);
+        }
+        self.chat.post_poll(room, poll, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Choose `choices` in the poll at `cursor`, and none of the others; none at all takes a choice back (task T488).
+    pub fn vote(&mut self, room: &str, cursor: u64, choices: u16) -> Result<(), LabError> {
+        self.chat.vote(room, cursor, choices, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// End the poll at `cursor` (task T488).
+    pub fn close_poll(&mut self, room: &str, cursor: u64) -> Result<(), LabError> {
+        self.chat.close_poll(room, cursor, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// The polls of `room`, unless nothing changed since `version` (0: whatever they are), and who chose what in the one at
+    /// `names` (0: in none) (task T488).
+    pub fn polls(&mut self, room: &str, version: u64, names: u64) -> Result<Answer, LabError> {
+        self.chat.polls(room, version, names, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server sends messages later (task T487).
+    pub fn later_offered(&self) -> bool {
+        self.chat.later_offered()
+    }
+
+    /// Hand `draft` to the server, which sends it at its time, whether or not the app runs then (task T487); the number it
+    /// waits under.
+    pub fn send_later(&mut self, draft: Draft) -> Result<u64, LabError> {
+        if !valid_room(&draft.room) {
+            return Err(LabError::Usage);
+        }
+        self.chat.send_later(draft, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// The person's messages that wait to be sent, after doing `act` with one of them (task T487).
+    pub fn waiting(&mut self, act: Option<Act>) -> Result<Vec<Waiting>, LabError> {
+        self.chat.waiting(act, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether messages can be reported to the server's moderators (task T486).
+    pub fn reports_offered(&self) -> bool {
+        self.chat.reports_offered()
+    }
+
+    /// Report the message at `target`, which somebody else wrote, to the moderators (task T486).
+    pub fn report(&mut self, room: &str, target: u64, reason: &str) -> Result<(), LabError> {
+        if !valid_room(room) || target == 0 || reason.len() > MAX_REASON {
+            return Err(LabError::Usage);
+        }
+        self.chat.report(room, target, reason, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// The open reports, for a moderator, after doing `handle` with the one of that number (task T486).
+    pub fn reports(&mut self, handle: Option<(Handle, u64)>) -> Result<Reports, LabError> {
+        self.chat.reports(handle, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server passes on what people say about the app (task T506).
+    pub fn feedback_offered(&self) -> bool {
+        self.chat.feedback_offered()
+    }
+
+    /// Send what the person says about the app, and hear what became of it (task T506).
+    pub fn send_feedback(&mut self, feedback: &Feedback) -> Result<feedback::Answer, LabError> {
+        self.chat.send_feedback(feedback, Instant::now() + FEEDBACK_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server says who has read how far (task T485).
+    pub fn receipts_offered(&self) -> bool {
+        self.chat.receipts_offered()
+    }
+
+    /// How far the others in `room` have read, or, with an empty one, only the person's own choice, which `set` changes first
+    /// (task T485).
+    pub fn receipts(&mut self, room: &str, set: Option<bool>) -> Result<Receipts, LabError> {
+        self.chat.receipts(room, set, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server lists the calls the person had or missed (task T480).
+    pub fn call_history_offered(&self) -> bool {
+        self.chat.call_history()
+    }
+
+    /// The calls the person had or missed, or only the missed ones, that started before call `before` (0: the newest), newest
+    /// first, and whether there are older ones (task T480).
+    pub fn past_calls(&mut self, missed: bool, before: u64) -> Result<(Vec<PastCall>, bool), LabError> {
+        self.chat.past_calls(missed, before, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server lists the person's own devices and ends them (task T469).
+    pub fn own_devices_offered(&self) -> bool {
+        self.chat.own_devices()
+    }
+
+    /// The person's devices that can still connect (task T469).
+    pub fn list_devices(&mut self) -> Result<Vec<OwnDevice>, LabError> {
+        self.chat.list_devices(0, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Sign out or remove devices of the person; returns how many that changed (task T469).
+    pub fn end_device(&mut self, end: EndDevice) -> Result<u64, LabError> {
+        self.chat.end_device(end, 0, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server keeps the person's own sections of their room list (task T447).
+    pub fn sections_offered(&self) -> bool {
+        self.chat.sections()
+    }
+
+    /// The person's own sections with their revision; `None` when `known` is still that (task T447).
+    pub fn list_sections(&mut self, known: u64) -> Result<Option<(u64, Vec<Section>)>, LabError> {
+        self.chat.list_sections(known, 0, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Make one change to the person's sections, which `now` holds as last read, with their revision. If they changed
+    /// meanwhile on another device, the change is made to what they are by then. `now` holds what the server has
+    /// afterwards, also when the change could not be made: the inner error says why (task T447).
+    pub fn edit_sections(&mut self, now: &mut (u64, Vec<Section>), edit: &Edit) -> Result<Result<(), sections::Refused>, LabError> {
+        let mut again = true;
+        loop {
+            let wanted = match sections::edited(&now.1, edit) {
+                Ok(wanted) => wanted,
+                Err(refused) => return Ok(Err(refused)),
+            };
+            if wanted == now.1 {
+                return Ok(Ok(()));
+            }
+            let set = self.chat.set_sections(now.0, wanted, 0, Instant::now() + OPERATION_TIMEOUT);
+            let changed = matches!(set, Err(ChatError::Rejected(E_CONFLICT)));
+            if set.is_ok() || changed {
+                // Read back: a room the person is not in any more was left out.
+                if let Some(read) = self.list_sections(now.0)? {
+                    *now = read;
+                }
+            }
+            if !(changed && std::mem::take(&mut again)) {
+                return set.map(|_| Ok(())).map_err(LabError::Chat);
+            }
+        }
+    }
+
+    /// The newest message of a followed room that the server said mentions the person (task T443).
+    pub fn last_mention(&mut self, room: &str) -> Option<u64> {
+        self.chat.view(room)?.last_mention()
+    }
+
+    /// Whether a message can be marked important or urgent (task T441).
+    pub fn marks_offered(&self) -> bool {
+        self.chat.marks()
+    }
+
+    /// Mark what `post` sends (task T441).
+    pub fn marked<T>(&mut self, importance: Importance, post: impl FnOnce(&mut Self) -> T) -> T {
+        self.chat.mark_next(Some(importance));
+        let sent = post(self);
+        self.chat.mark_next(None);
+        sent
+    }
+
+    /// The important and urgent messages in `room`, by cursor (task T441).
+    pub fn marks_in(&mut self, room: &str) -> Vec<(u64, Importance)> {
+        self.chat.view(room).map(|view| view.marks().iter().map(|(cursor, importance)| (*cursor, *importance)).collect()).unwrap_or_default()
+    }
+
+    /// Where each forwarded message in `room` comes from, by its cursor (task T440).
+    pub fn origins(&mut self, room: &str) -> Vec<(u64, crewcraft_client_core::room_view::Origin)> {
+        self.chat.view(room).map(|view| view.origins().iter().map(|(cursor, origin)| (*cursor, origin.clone())).collect()).unwrap_or_default()
+    }
+
     /// Add (`on`) or take back `reaction` on the message at `target` in `room` (task T341b).
     pub fn react(&mut self, room: &str, target: u64, reaction: u8, on: bool) -> Result<u64, LabError> {
         if !valid_room(room) || target == 0 || crewcraft_proto::push::reaction_name(reaction).is_none() {
@@ -459,6 +767,41 @@ impl SignedInSession {
         if view.awaiting_read_state() { None } else { view.read_state().cloned() }
     }
 
+    /// Whether a room needs to be read again only when the server says it changed (T354): the server can say which
+    /// rooms changed, and a read of a room is whole when it returns. Without the second, the next read of the same
+    /// room is what picks up the end of the last one, so every room is read in every poll.
+    pub fn room_stamps_offered(&self) -> bool {
+        self.chat.room_stamps() && self.chat.syncs_whole()
+    }
+
+    /// Whether the server renews device certificates (T242).
+    pub fn renewal_offered(&self) -> bool {
+        self.chat.renewal()
+    }
+
+    /// A new certificate for this device's key from the request `csr`, and its end in Unix seconds (T242); `None`
+    /// when the server renews none.
+    pub fn renew_certificate(&mut self, csr: &[u8]) -> Result<Option<(crewcraft_proto::renewal::Renewed, u64)>, LabError> {
+        if !self.chat.renewal() {
+            return Ok(None);
+        }
+        self.chat.renew_certificate(csr, 0, Instant::now() + OPERATION_TIMEOUT).map(Some).map_err(LabError::Chat)
+    }
+
+    /// Whether the server can say which version of the app people should have (T413a).
+    pub fn app_update_offered(&self) -> bool {
+        self.chat.app_updates()
+    }
+
+    /// The newer version of the app the server has for one of `version` on `platform` (T413a); `None` when there is none
+    /// or the server does not know.
+    pub fn app_update(&mut self, platform: &str, version: &str) -> Result<Option<crewcraft_proto::app_update::Offer>, LabError> {
+        match self.chat.app_update(platform, version, 0, Instant::now() + OPERATION_TIMEOUT) {
+            Err(ChatError::Unsupported) => Ok(None),
+            answer => answer.map_err(LabError::Chat),
+        }
+    }
+
     /// Whether the server keeps personal room settings (T346).
     pub fn room_settings_offered(&self) -> bool {
         self.chat.room_settings()
@@ -473,6 +816,15 @@ impl SignedInSession {
     }
 
     /// The person's own settings for every room they are in (T346); `None` when the server does not keep them.
+    /// Every room the person is in, with its head and their change stamp for it (T354): which rooms a sync would
+    /// bring something new for. `None` when the stamps cannot be relied on (`room_stamps_offered`).
+    pub fn room_stamps(&mut self) -> Result<Option<Vec<crewcraft_proto::room_stamps::RoomStamp>>, LabError> {
+        if !self.room_stamps_offered() {
+            return Ok(None);
+        }
+        self.chat.list_room_stamps(0, Instant::now() + OPERATION_TIMEOUT).map(Some).map_err(LabError::Chat)
+    }
+
     pub fn list_room_settings(&mut self) -> Result<Option<Vec<crewcraft_proto::room_settings::ListedRoomSettings>>, LabError> {
         if !self.chat.room_settings() {
             return Ok(None);
@@ -585,6 +937,22 @@ impl SignedInSession {
         self.chat.call_request(request, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
+    /// Whether the server's calls have sound (task T451).
+    pub fn call_media_offered(&self) -> bool {
+        self.chat.call_media_offered()
+    }
+
+    /// Where the media server of `call` is, and this device's credential for it (task T451); `None` when the server has
+    /// none to give now.
+    pub fn call_media(&mut self, room: &str, call: u64) -> Result<Option<(String, Vec<u8>)>, LabError> {
+        self.chat.call_media(room, call, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// The media server's answer to this device's `offer` (task T451).
+    pub fn call_offer(&mut self, room: &str, call: u64, credential: Vec<u8>, offer: String) -> Result<Option<String>, LabError> {
+        self.chat.call_offer(room, call, credential, offer, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
     /// What the server last said about `call`'s keys (task T360d3): every participant's call key, and the sender keys
     /// sealed to this person by (sender, kid).
     pub fn call_inputs(&mut self, room: &str, call: u64) -> (CallKeys, SealedSenderKeys) {
@@ -593,12 +961,15 @@ impl SignedInSession {
     }
 
     /// The room's open call and its call history lines by cursor, as the server pushed them (task T360a2).
-    /// Meeting lines (task T370b2) are among the history lines, in cursor order.
+    /// Meeting lines (task T370b2), the lines for changes to who is in the room (task T319a) and one in the place of each
+    /// deleted message (task T478) are among the history lines, in cursor order.
     pub fn calls(&mut self, room: &str) -> (Option<crewcraft_client_core::room_view::OpenCall>, Vec<(u64, String)>) {
         let meetings = self.chat.meeting_lines(room);
         let Some(view) = self.chat.view(room) else { return (None, Vec::new()) };
         let mut lines: Vec<(u64, String)> = view.call_lines().iter().map(|(cursor, line)| (*cursor, line.text.clone())).collect();
         lines.extend(meetings);
+        lines.extend(view.room_lines().iter().map(|(cursor, text)| (*cursor, text.clone())));
+        lines.extend(view.deleted().map(|cursor| (cursor, "This message has been deleted.".to_owned())));
         lines.sort_by_key(|(cursor, _)| *cursor);
         (view.call().cloned(), lines)
     }
@@ -730,6 +1101,53 @@ impl SignedInSession {
         self.chat.open_direct(person, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
+    /// Whether the server lists and changes who is in a room (task T319a).
+    pub fn manages_members(&self) -> bool {
+        self.chat.manages_members()
+    }
+
+    /// The people in `room` and their roles (task T319a).
+    pub fn list_members(&mut self, room: &str) -> Result<Members, LabError> {
+        if !valid_room(room) {
+            return Err(LabError::Usage);
+        }
+        self.chat.list_members(room, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Make one `change` to `person` in `room`, who had the role `seen` when last listed (task T319a): add them, remove
+    /// them (one's own address: leave), or give them another role. Returns the cursor of the line the change wrote.
+    pub fn change_member(&mut self, room: &str, person: &str, change: MemberChange, seen: MemberRole) -> Result<u64, LabError> {
+        if !valid_room(room) || person.is_empty() || person.len() > crewcraft_proto::request::MAX_AUTHOR {
+            return Err(LabError::Usage);
+        }
+        self.chat.change_member(room, person, change, seen, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Stop following `room`, which the person is no longer in, and drop what was kept of it (task T319a).
+    pub fn forget_room(&mut self, room: &str) {
+        self.chat.forget_room(room);
+    }
+
+    /// Whether the server names rooms and takes a new name or topic for one (task T319c).
+    pub fn describes_rooms(&self) -> bool {
+        self.chat.describes_rooms()
+    }
+
+    /// The name and the topic (empty: none) of each room of the last room list (task T319c).
+    pub fn room_details(&self) -> &std::collections::BTreeMap<String, (String, String)> {
+        self.chat.room_details()
+    }
+
+    /// Give `room` the name or the topic `text`; an empty topic removes it (task T319c). Returns the cursor of the line
+    /// the change wrote.
+    pub fn describe_room(&mut self, room: &str, what: crewcraft_proto::room_details::Detail, text: &str) -> Result<u64, LabError> {
+        let (least, most) = what.bounds();
+        if !valid_room(room) || !(least..=most).contains(&text.len()) {
+            return Err(LabError::Usage);
+        }
+        self.chat.describe_room(room, what, text, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
     /// The lines in `room` that link back to the archives it continues, by cursor: `(cursor, archive, text)`, as the
     /// server pushed them (task T352).
     pub fn continued_lines(&mut self, room: &str) -> Vec<(u64, String, String)> {
@@ -743,9 +1161,20 @@ impl SignedInSession {
         view.archived().then(|| view.sent_times().iter().map(|(cursor, ms)| (*cursor, *ms)).collect())
     }
 
+    /// When each loaded message of `room` was sent, by cursor (Unix milliseconds, task T439). Empty from a server that
+    /// does not say.
+    pub fn sent_times(&mut self, room: &str) -> Vec<(u64, u64)> {
+        self.chat.view(room).map(|view| view.sent_times().iter().map(|(cursor, ms)| (*cursor, *ms)).collect()).unwrap_or_default()
+    }
+
     /// Each reply's parent in `room`, by the reply's cursor, as the server pushed them (task T340b).
     pub fn parents(&mut self, room: &str) -> BTreeMap<u64, u64> {
         self.chat.view(room).map(|view| view.parents().clone()).unwrap_or_default()
+    }
+
+    /// What each quote reply in `room` quotes, by the reply's cursor (task T342b).
+    pub fn quotes(&mut self, room: &str) -> Vec<(u64, crewcraft_client_core::room_view::QuoteLine)> {
+        self.chat.view(room).map(|view| view.quotes().iter().map(|(cursor, quote)| (*cursor, quote.clone())).collect()).unwrap_or_default()
     }
 
     /// The files each message in `room` carries, as the server pushed them (task T330e).

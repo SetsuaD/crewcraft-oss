@@ -1,0 +1,25 @@
+{
+  "id": "T620i-service-remove-rooms",
+  "title": "Removing a service account takes it out of its rooms",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft-server/src/control.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/service_admin.rs",
+    "apps/crewcraft-server/tests/t620e_service_connection.rs",
+    "apps/crewcraft-server/tests/t620i_service_remove_rooms.rs",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t620i_service_remove_rooms.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t620i_service_remove_rooms",
+  "depends_on": [
+    "T620f-service-post"
+  ],
+  "spec": "`service-remove` (T620c) removed the account and left the service listed in every room it was in, until someone ran `service-leave` for each. This task makes the removal complete. `service_admin::remove(accounts, rooms, name) -> Result<usize, String>`: the account is removed first (devices revoked, invitation withdrawn, name stays taken), so nothing connects as the service while its rooms are worked through; then, in each room `Server::rooms_of` lists for its address, the service leaves in its own name (`DurableServer::remove_member(room, address, address)`: any member may leave, and a service is only ever a member, never a room's last owner), which records an ordinary `Left` event there. It returns the number of rooms. A name that never was a service is refused as before. A service that is already removed is refused only when it is in no room: if it is still listed somewhere (a stop between the two steps), running the command again takes it out. If a room cannot be changed, the answer says the service is removed, names the rooms left, and says to run it again. `control.rs`: the running server's `service-remove` holds both stores (accounts first, then rooms, the order device sessions use) and answers `[\"ok\", rooms]`; `ControlClient::service_remove` returns `Option<usize>`, `None` for the bare `[\"ok\"]` of a running server older than this task. `main.rs` prints how many rooms the service was taken out of, that it was in none, or that an older running server left it listed. `docs/SERVER.md` says so. One earlier test changes: T620e's tests expected a removed service to stay listed in its room; they now expect it gone and the room's log one event longer.",
+  "status": "done",
+  "context": [
+    "docs/SERVER.md",
+    "tasks/T620c-service-commands/task.json",
+    "tasks/T620e-service-connection/task.json"
+  ]
+}

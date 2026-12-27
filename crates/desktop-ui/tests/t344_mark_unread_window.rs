@@ -86,6 +86,8 @@ fn a_remote_rewind_stays_visible_in_the_selected_room_until_read_back_as_read() 
 #[test]
 fn phone_confirmation_returns_to_the_badged_room_and_tapping_reads_it() {
     let mut h = chat([390.0, 844.0]);
+    h.get_by_label("Options").click();
+    h.run();
     h.get_by_label("Mark as unread").click();
     h.run();
     assert_eq!(h.state().phone_pane(), PhonePane::Conversation);

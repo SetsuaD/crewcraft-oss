@@ -1,0 +1,28 @@
+{
+  "id": "T242d-access-warning",
+  "title": "The app says beforehand that this device's access runs out",
+  "crate": "crewcraft",
+  "files": [
+    "apps/crewcraft-server/tests/t242d_access_ends.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/device.rs",
+    "apps/crewcraft/src/renewal.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/desktop-ui/src/access.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/tests/t242d_access_window.rs",
+    "docs/SECURITY-DESIGN.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t242d_access_ends.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t242d_access_ends",
+  "depends_on": [
+    "T242b-app-renewal",
+    "T417-enroll-again"
+  ],
+  "spec": "A device certificate lasts 90 days and the signed-in app renews it from day 60 (T242b). A device whose person did not sign in during the last 30 days ran out with no word beforehand, and afterwards the app only said that it could not connect. Worker: when it starts, and whenever it changes, it reports Event::CertificateEnds { runs_out, renewable }; renewable turns false when the server renews no certificates, refuses, or sends one the device cannot keep, and true again with a new certificate. A renewal that failed because the connection did says nothing. Controller: renewal::access_ends turns that into Update::Access at every poll, sent when it changes: nothing until the last 14 days, then In { days, renewable } with whole days left, then Over. Window: at the sign-in screen it says in how many days access runs out and that signing in renews it, or that renewing did not work, or that access ran out and a new invitation link is needed (the button of T417). In the chat it shows a line only when renewing did not work or access ran out. Both are polite live regions, and a message that comes while the person types moves no focus.",
+  "status": "done",
+  "context": [
+    "docs/SECURITY-DESIGN.md",
+    "tasks/T242b-app-renewal/task.json"
+  ]
+}

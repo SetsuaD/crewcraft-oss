@@ -11,11 +11,90 @@
 pub mod composer;
 pub mod feed;
 pub mod guest;
+pub mod pictures;
 pub mod room_list;
+
+pub use pictures::{
+    CallPicture, CallPicturesState, CallStage, PictureImage, PictureOf, ScreenChoice, ScreenSource, ScreensOffered, StageOfCall, StagePicture,
+};
 
 /// Longest message the composer submits, in characters (`char`s) after trimming. It matches the server's limit
 /// (`crewcraft_server_core::room_service::MAX_TEXT_CHARS`), so a draft the composer accepts is never refused for length.
 pub const MAX_DRAFT_CHARS: usize = 4000;
+
+/// Whether the call this app is in has sound (task T451).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SoundLink {
+    /// On the way to the media server, for the first time or again.
+    Connecting,
+    Connected,
+    /// The server has no media server: its calls carry no sound.
+    NotOffered,
+    /// This app cannot use the device's microphone and speaker.
+    NotHere,
+}
+
+/// Why a microphone, a speaker or a camera cannot be used (task T451).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeviceTrouble {
+    NoSoundSystem,
+    /// There is none, or it went away.
+    Missing,
+    /// The system does not let this app use it.
+    Denied,
+    /// The system is asking the person whether this app may use it.
+    Asking,
+    /// The chosen one, of this name, cannot be used, so the system's is (task T452).
+    Instead(String),
+    Other(String),
+}
+
+/// A microphone, speaker or camera (task T462), as the system knows it and as it is called for people (task T452).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SoundDevice {
+    pub id: String,
+    pub name: String,
+}
+
+/// The microphones, speakers and cameras there are (tasks T452 and T462).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SoundDevices {
+    pub microphones: Vec<SoundDevice>,
+    pub speakers: Vec<SoundDevice>,
+    pub cameras: Vec<SoundDevice>,
+}
+
+/// The microphone, speaker and camera a person chose for calls on this computer; `None` is the system's own (tasks T452
+/// and T462). And whether a call may ring there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeviceChoice {
+    pub microphone: Option<SoundDevice>,
+    pub speaker: Option<SoundDevice>,
+    pub camera: Option<SoundDevice>,
+    /// A call that rings makes no sound here (task T476).
+    pub no_tone: bool,
+    /// Neither a call that rings nor a notification makes a sound here (task T490). A call the person is in is heard.
+    pub silent: bool,
+}
+
+/// How the call this app is in sounds (task T451).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallSoundState {
+    pub link: SoundLink,
+    pub muted: bool,
+    /// Why nobody can hear this person, and why this person can hear nobody.
+    pub microphone: Option<DeviceTrouble>,
+    pub speaker: Option<DeviceTrouble>,
+    /// Who of the others is speaking.
+    pub speaking: Vec<String>,
+}
+
+impl CallSoundState {
+    /// A call that only has `link` to say.
+    pub fn only(link: SoundLink) -> Self {
+        Self { link, muted: false, microphone: None, speaker: None, speaking: Vec::new() }
+    }
+}
 
 /// Something the UI asks the connection worker to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +112,50 @@ pub enum Command {
     MarkUnread { room: String, target: u64 },
     /// Turn one of the person's own settings for a room (pin to top, mute, hide) on or off (T346).
     SetRoomSetting { room: String, setting: crewcraft_client_core::room_view::RoomSetting, on: bool },
+    /// Change the person's own sections of their room list (task T447).
+    EditSections { edit: crewcraft_client_core::sections::Edit },
+    /// List the person's own devices (task T469).
+    ListDevices,
+    /// Sign out or remove devices of the person (task T469).
+    EndDevice { end: crewcraft_client_core::devices::EndDevice },
+    /// Read what a message said before it was edited, `target` being its cursor (task T479).
+    ListVersions { room: String, target: u64 },
+    /// The person uses the app: sent now and then while they do, so that others see them there (task T481).
+    InUse,
+    /// The end of this room's conversation is in front of the person, up to the message with this cursor; or of no room. What
+    /// arrives there is read (task T484).
+    Looking { at: Option<(String, u64)> },
+    /// The person writes a message in the room, sent every few seconds while they do, so that others see it (task T483).
+    Writing { room: String },
+    /// Ask `poll` in `room` (task T488).
+    PostPoll { room: String, poll: crewcraft_client_core::polls::NewPoll },
+    /// Choose `choices` in the poll at `cursor`, and none of the others (task T488).
+    Vote { room: String, cursor: u64, choices: u16 },
+    /// End the poll at `cursor` (task T488).
+    ClosePoll { room: String, cursor: u64 },
+    /// Say with the polls of `room` who chose what in the one at `cursor`; `None`: in none (task T488).
+    PollNames { room: String, cursor: Option<u64> },
+    /// Hand `draft` to the server, which sends it at its time (task T487).
+    SendLater { draft: crewcraft_client_core::later::Draft },
+    /// Do this with a message that waits to be sent (task T487).
+    Waiting { act: crewcraft_client_core::later::Act },
+    /// Report the message at `target` to the moderators, with what the person writes about it (task T486).
+    Report { room: String, target: u64, reason: String },
+    /// Close the report of this number, or delete the message it is of (task T486). For a moderator.
+    HandleReport { handle: crewcraft_client_core::reports::Handle, number: u64 },
+    /// Show others what the person reads, and them what others did, or neither (task T485).
+    SetReceipts { on: bool },
+    /// Show others this from now on, for `minutes` or, with 0, until it is changed (task T481).
+    SetStatus { choice: crewcraft_client_core::presence::Choice, text: String, minutes: u32 },
+    /// One page of a search over all messages (task T492).
+    Find(crewcraft_client_core::find::Ask),
+    /// One page of the files in all rooms (task T493).
+    FindFiles(crewcraft_client_core::file_pages::Ask),
+    /// The server's rooms, or what is written in one, for a moderator (task T495).
+    LookInto(crewcraft_client_core::look_into::Ask),
+    /// List the calls the person had or missed, or only the missed ones, that started before call `before` (0: the newest;
+    /// task T480).
+    ListCalls { missed: bool, before: u64 },
     /// Post `text` to `room`. `text` is already trimmed and within `MAX_DRAFT_CHARS`.
     Post { room: String, text: String },
     /// Replace the text of one of the person's own messages, `target` being its cursor (task T316). `text` is trimmed
@@ -45,6 +168,13 @@ pub enum Command {
     /// Reply to the message at `parent` in `room`, in its thread (task T340b). `text` is trimmed and within
     /// `MAX_DRAFT_CHARS`.
     Reply { room: String, parent: u64, text: String },
+    /// Post `text` (may be empty with files) and `files` in `room`, quoting the message at `quoted` there (task T342b).
+    /// `text` is trimmed and within `MAX_DRAFT_CHARS`.
+    Quote { room: String, quoted: u64, text: String, files: Vec<[u8; 16]> },
+    /// Do what `post` says (a `Post`, `PostFiles` or `Quote`), with the message marked important or urgent (task T441).
+    Marked { importance: crewcraft_client_core::room_view::Importance, post: Box<Command> },
+    /// Forward the message at `cursor` in the room `from` to the room `to`, with its files (task T440).
+    Forward { from: String, cursor: u64, to: String },
     /// List the files in the person's rooms (task T331b).
     ListFiles,
     /// Fetch an image file's bytes to show it under its message (task T333); at most `MAX_PREVIEW_BYTES`.
@@ -55,6 +185,14 @@ pub enum Command {
     CallJoin { room: String, call: u64 },
     /// Leave call `call` of `room` (task T360a2).
     CallLeave { room: String, call: u64 },
+    /// Mute the microphone in the call this app is in, or unmute it (task T451).
+    CallMute { on: bool },
+    /// Turn the camera on or off in the call this app is in (task T458). It is off when a call begins.
+    CallCamera { on: bool },
+    /// Change to the camera on the other side of the phone (task T461). A computer's is chosen in its settings.
+    CallOtherCamera,
+    /// Share this screen or window with the call this app is in, or stop (task T460).
+    CallScreen { share: Option<ScreenChoice> },
     /// Add (`on`) or take back the reaction with code `reaction` (see `crewcraft_proto::push::REACTIONS`) on the message
     /// at `target` in `room` (task T341b).
     React { room: String, target: u64, reaction: u8, on: bool },
@@ -81,6 +219,21 @@ pub enum Command {
     CreateRoom { name: String, people: Vec<String> },
     /// Open the direct message with `person`, or, when it is empty, the person's own notes (task T318).
     OpenDirect { person: String },
+    /// Say who is in `room`, and again whenever that changes, until another room or `None` is named: the Members pane
+    /// shows that room, or is closed (task T319b).
+    ShowMembers { room: Option<String> },
+    /// Say once who is in `room`, to offer them while the person writes a mention (task T442).
+    ListMentionable { room: String },
+    /// Make one `change` to `person` in `room`, who had the role `seen` when the person chose it (task T319b). One's
+    /// own address with `Remove` leaves the room.
+    ChangeMember {
+        room: String,
+        person: String,
+        change: crewcraft_client_core::client::MemberChange,
+        seen: crewcraft_client_core::client::MemberRole,
+    },
+    /// Give `room` the name or the topic `text`; an empty topic removes it (task T319c).
+    DescribeRoom { room: String, what: crewcraft_client_core::client::Detail, text: String },
     /// Show the calendar's work week `weeks` after this one (negative: before it), and keep it current after each
     /// change (task T370b).
     ListMeetings { weeks: i64 },

@@ -1,0 +1,44 @@
+{
+  "id": "T492-find-messages",
+  "title": "Search all messages page after page, in the rooms the person chooses",
+  "crate": "crewcraft-server",
+  "files": [
+    "README.md",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/room_commands.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/client-core/src/lib.rs",
+    "crates/desktop-ui/src/find.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/new_room.rs",
+    "crates/desktop-ui/tests/t492_find_window.rs",
+    "crates/proto/src/find.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/request.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/find.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/room_search.rs",
+    "crates/server-core/tests/t492_find.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t492_find.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t492_find",
+  "depends_on": [
+    "T320c-search-app",
+    "T488-polls"
+  ],
+  "spec": "Request `Find` (tag 91, announced by `more::FIND`) returns one page of the messages that match a query, 50 a frame (166), the newest first by when each was sent, over all rooms the person is in now, only the active ones, only the archive, or one room. The next page is asked for with the place of the last message of the page before (time, room, cursor), so new messages neither repeat nor hide a result, and who may read is checked again for every page. In the app the results page offers those choices, says how many messages it shows, and Show older messages goes on; a phone gets a Search button over its rooms with a page of its own. With a server that does not know the request the app searches as before. On the command line: `search [--active|--archive|--here] [--every] <words>`.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SPEC.md"
+  ]
+}

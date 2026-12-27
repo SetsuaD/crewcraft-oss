@@ -1,0 +1,41 @@
+{
+  "id": "T429-iphone-files",
+  "title": "Photos and files on an iPhone",
+  "crate": "crewcraft-server",
+  "files": [
+    "Cargo.lock",
+    "apps/crewcraft-android/src/shell.rs",
+    "apps/crewcraft-server/tests/t414a_phone_sign_in.rs",
+    "apps/crewcraft-server/tests/t429_phone_files.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/ios.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/phone_files.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/phone_files.rs",
+    "crates/desktop-ui/tests/t429_phone_file_buttons.rs",
+    "crates/ios-links/Cargo.toml",
+    "crates/ios-links/src/ios.rs",
+    "crates/ios-links/src/ios/files.rs",
+    "crates/ios-links/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/MOBILE.md",
+    "docs/NON-RUST-DEPENDENCIES.md",
+    "xtask/src/ios.rs",
+    "xtask/tests/t420_ios_app.rs"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t429_phone_files.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t429_phone_files",
+  "depends_on": [
+    "T330e-files-app",
+    "T414b-iphone-sign-in-page",
+    "T427-phone-chat"
+  ],
+  "spec": "On a phone, Attach file asked for a file path, which nobody can type there, and Save wrote into a Downloads folder no other app can see. PhoneFiles (apps/crewcraft/src/phone_files.rs) is what the app asks of a phone: a folder for copies, pick (photos and videos, or any file, at most as many as the message still takes), keep (hand a file to the person), and news, which says later how it went. FileDesk keeps the order: the room a pick was for, one picker or sheet at a time, a folder of its own for each copy, and the removal of copies once they were sent, at the next use, or at the next start. The controller sends picked copies through Worker::attach_copy, saves a received file to the desk's folder and hands it over, and drops the 'Saved to' notice for it. The window shows Attach photo and Attach file when told PicksFiles, says how many files are being added, and holds Send until each came or failed. On an iPhone crewcraft-ios-links shows PHPickerViewController, UIDocumentPickerViewController and UIActivityViewController; it asks for no access to the photo library, and Info.plist says why the sheet may add to it. A phone without the trait keeps the path entry (Android until its own task).",
+  "status": "done",
+  "context": [
+    "docs/MOBILE.md",
+    "docs/ACCESSIBILITY.md"
+  ]
+}

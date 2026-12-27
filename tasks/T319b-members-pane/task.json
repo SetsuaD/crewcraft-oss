@@ -1,0 +1,33 @@
+{
+  "id": "T319b-members-pane",
+  "title": "The Members pane: see and change who is in a room, in the window",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/tests/t319b_members_pane.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/members.rs",
+    "crates/desktop-ui/src/new_room.rs",
+    "crates/desktop-ui/src/room_gone.rs",
+    "crates/desktop-ui/tests/t319b_members_window.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "tasks/T319b-members-pane/task.json",
+    "tasks/T319b-members-pane/test.rs"
+  ],
+  "test_path": "crates/desktop-ui/tests/t319b_members_window.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t319b_members_window",
+  "depends_on": [
+    "T319a-members"
+  ],
+  "spec": "The window shows and changes who is in a room (REQUIREMENTS 2.2 'Group rooms'); T319a gave the server, the app's session and the command line. No new wire numbers. ui-model: Command::ShowMembers { room: Option<String> } names the room whose Members pane is open, or none; Command::ChangeMember { room, person, change, seen } asks for one change (one's own address with Remove leaves). client-core re-exports the protocol's Members, MemberRole, MemberChange and Changes. Worker (apps/crewcraft/src/worker.rs): Event::MembersOffered(bool) comes before every SignedIn. While a pane is open the worker reads the list on opening, after its own change or a refusal, when the room's lines change, after a reconnection, and every LIST_EVERY polls, and emits Event::Members only when the list differs from the last one it sent; Event::MembersFailed { room, reason } answers an opening that could not be read. Every ChangeMember is answered by exactly one of Event::MemberChanged or Event::MemberNotChanged { reason }, the reason in words about that change (not in the room, too many changes, not allowed, another role now, cannot use this server, no longer in this room, fixed conversation, a room needs an owner, room full); a change whose answer was lost with the connection says it may have been made and is not sent again. After the person's own leaving MemberChanged is followed by RoomGone. A room the person turns out not to be in is dropped as in T319a, and the pane's room is forgotten with it, on sign-out and for another person. A server without FEATURE_MEMBERS is not asked: the pane is not offered and both commands are answered as not done. Window (crates/desktop-ui/src/members.rs): a Members toggle button with the room's own controls, only when offered. The pane goes where a thread goes (beside the conversation on a wide window, in its place without the composer on a phone); opening one closes the other, another room or the room going closes the pane. It shows a heading, Close members, a live count line (or why the list could not be read, with Try again), a live result line, for admins and owners of a room that takes new people the people search (results only once something is typed, each either an Add button or the text that they are already in the room; Enter adds nobody), one line per person with address, '(you)' and role, and a Change button only where the server's rules allow a change: an owner gives any other role and removes anyone, and steps down only when another owner exists; an admin removes members and guests and makes a guest a member; nobody else changes anyone; a room that takes nobody new offers removal only; a fixed one offers nothing and says why. Remove, Make owner, stepping down and Leave room ask first, with focus on the safe answer. The only owner is told why they cannot leave. Nothing in the list changes until the server's list has it; while a change waits its buttons are disabled. Keyboard: focus goes to Close members on opening, to the first choice, to the safe answer, and back to the control that opened what closed; Esc closes the question, then the choices, then the pane with focus on the Members button; an answer moves focus (that person's Change button, or the search or Close members after a removal) only when nothing else has focus; a list that removes the control holding focus puts focus on Close members. After an own leave the status line says 'You left {room}.' instead of 'You are no longer in'. Not in this task: renaming a room and its topic (T319c); a screen-reader pass by a person.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SPEC.md",
+    "docs/ACCESSIBILITY.md"
+  ]
+}

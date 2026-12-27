@@ -80,6 +80,15 @@ fn only_people_in_the_call_take_part_and_leaving_forgets() {
     let kids: Vec<u64> = ds.open_call(&room).unwrap().sealed.keys().map(|(_, _, kid)| *kid).collect();
     assert_eq!(kids, (4..=(MAX_KIDS_PER_PAIR as u64 + 3)).collect::<Vec<_>>(), "the newest {MAX_KIDS_PER_PAIR} rotations are kept");
 
+    // Bo goes on with another device, whose key ids start again: what was sealed to or from the first is of no more use,
+    // and would push the new keys out. The same key again changes nothing.
+    ds.call_seal(&room, BO, call, SealedKey { to: ANA, kid: 9, sealed: vec![9] }, T0).unwrap();
+    ds.call_key(&room, BO, call, [2; 32], T0).unwrap();
+    assert_eq!(ds.open_call(&room).unwrap().sealed.len(), MAX_KIDS_PER_PAIR + 1);
+    ds.call_key(&room, BO, call, [4; 32], T0).unwrap();
+    assert!(ds.open_call(&room).unwrap().sealed.is_empty());
+    ds.call_seal(&room, ANA, call, SealedKey { to: BO, kid: 12, sealed: vec![12] }, T0).unwrap();
+
     ds.call_leave(&room, BO, call, T0 + 1).unwrap();
     let open = ds.open_call(&room).unwrap();
     assert!(!open.keys.contains_key(BO) && open.sealed.is_empty(), "Bo's key and the keys sealed to Bo are gone");

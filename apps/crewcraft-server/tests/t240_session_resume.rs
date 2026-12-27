@@ -280,10 +280,15 @@ fn a_device_resumes_its_session_without_a_new_code_for_twelve_hours() {
     assert!(matches!(endpoint().resume(bob_device.identity().unwrap(), &ticket), Err(LabError::Chat(ChatError::SignInRefused))));
     assert!(endpoint().resume(alice_device.identity().unwrap(), &ticket).is_ok());
 
-    // 4. Signing out ends the session on the server and forgets the ticket.
+    // 4. Signing out ends the session on the server and forgets the ticket. The app forgets the ticket first and
+    // tells the server after that, so the file being gone does not yet say the server knows: ask until it refuses.
     assert_eq!(alice_app.act(Action::SignOut), vec![Update::SignedOut]);
     wait_for_file(&ticket_path, false);
-    assert!(matches!(endpoint().resume(alice_device.identity().unwrap(), &ticket), Err(LabError::Chat(ChatError::SignInRefused))));
+    let deadline = Instant::now() + WAIT;
+    while !matches!(endpoint().resume(alice_device.identity().unwrap(), &ticket), Err(LabError::Chat(ChatError::SignInRefused))) {
+        assert!(Instant::now() < deadline, "the server still resumes a session the app signed out of");
+        thread::sleep(Duration::from_millis(20));
+    }
 
     // 5. Past 12 hours from the sign-in the ticket no longer works: the app says so, asks for a code, and forgets it.
     clock.fetch_add(STEP_MS, Ordering::SeqCst);

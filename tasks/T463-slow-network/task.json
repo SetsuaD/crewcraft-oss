@@ -1,0 +1,37 @@
+{
+  "id": "T463-slow-network",
+  "title": "Pictures take what a connection carries",
+  "crate": "crewcraft-call-media",
+  "files": [
+    "crates/media-pace/src/flow.rs",
+    "crates/media-pace/src/lib.rs",
+    "crates/media-pace/tests/t463_flow.rs",
+    "crates/call-media/src/lib.rs",
+    "crates/call-media/src/video.rs",
+    "crates/call-media/tests/t463_narrow_way.rs",
+    "apps/crewcraft-media/src/lib.rs",
+    "apps/crewcraft-media/src/share.rs",
+    "crates/video/src/lib.rs",
+    "crates/video/tests/t463_fewer_bits.rs",
+    "crates/video/tests/t458_video.rs",
+    "apps/crewcraft/src/call_pictures.rs",
+    "apps/crewcraft-media-server/Cargo.toml",
+    "apps/crewcraft-media-server/tests/t463_slow_network.rs",
+    "Cargo.lock",
+    "docs/CALLS.md"
+  ],
+  "test_path": "crates/call-media/tests/t463_narrow_way.rs",
+  "test_cmd": "cargo test -p crewcraft-call-media --test t463_narrow_way",
+  "depends_on": [
+    "T464-sent-again"
+  ],
+  "spec": "On a connection that carries less than the pictures of a call, packets wait on the way and are lost, and the voice with them. (1) crewcraft-media-pace: `Flow` tells from round-trip time and loss, once a second, how many bits a second of pictures one way carries. It falls to what got through when an answer takes 100 ms longer than the quickest twice running, 350 ms once, or more than a tenth is lost; it rises by a sixteenth a second, slowly near what was too much; while next to nothing is sent it tries again after 15 s, then after twice as long each time, up to 300 s. The pace follows it, slower than the pictures for 4 s after a fall. (2) crewcraft-call-media: `CallMedia::bits(picture)`, the least of the own way, its share beside the other picture and what the server says the others can take; 0 while 400 ms of pictures wait. (3) crewcraft-media: shares each participant's way among the pictures sent to them, the screen first, and tells each sender the least of what those who see it can take (REMB, no change of the protocol), down to a floor. Whoever cannot take the floor does not get that picture and keeps the voice; nobody else loses quality for it. (4) crewcraft-video: `Encoder::set_bits`, and smaller pictures with few bits. (5) The app keeps to `bits`. The test runs the real media server over ways in memory with a width, a buffer of a second and a delay: pictures get smaller until they fit and large again, a participant with 250 kbit/s spoils nothing for the third, everybody sends what the slowest can take, and random loss of 3 in 100 changes nothing.",
+  "status": "done",
+  "context": [
+    "docs/CALLS.md",
+    "crates/media-pace/src/lib.rs",
+    "crates/call-media/src/lib.rs",
+    "apps/crewcraft-media/src/lib.rs",
+    "apps/crewcraft/src/call_pictures.rs"
+  ]
+}

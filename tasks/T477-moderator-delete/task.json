@@ -1,0 +1,32 @@
+{
+  "id": "T477-moderator-delete",
+  "title": "An admin or an owner deletes what someone else wrote, and the audit log says so",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/src/device_session.rs",
+    "apps/crewcraft-server/src/lab_runtime.rs",
+    "apps/crewcraft-server/src/lab_server.rs",
+    "apps/crewcraft-server/src/stored_device_auth.rs",
+    "apps/crewcraft-server/tests/t477_moderator_delete.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/room_gone.rs",
+    "crates/server-core/src/durable.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/SERVER.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t477_moderator_delete.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t477_moderator_delete",
+  "depends_on": [
+    "T476-calls-ring"
+  ],
+  "spec": "An admin or an owner of a room can delete a message someone else wrote there, in the app: Delete under a selected message, which asks first with focus on Keep. Only its author edits a message. The app asks the server for the person's role when a room is opened and again after a line that may be about it; when they may not any more, Delete and its question go. In a direct message, which both people own, neither deletes what the other wrote, and the server refuses it. Each deletion of someone else's message is an entry in the server's audit log, written before the answer: who, the room, the message's number and its author, never its words. Deleting one's own message is not recorded. A log that cannot be written does not bring the message back; `health` reports it.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SERVER.md",
+    "docs/ACCESSIBILITY.md"
+  ]
+}

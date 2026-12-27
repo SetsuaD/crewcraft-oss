@@ -34,6 +34,9 @@ process. Native clients use str0m too.
 - Liveness exactly as REQUIREMENTS 2.5 says: a heartbeat every 20 seconds; a call with no heartbeat for 75 seconds is
   closed at its last heartbeat. A heartbeat refused because the person is no longer a member, or the call ended, tells
   the client to leave and why.
+- The Calls page (task T480) lists the calls a person was in, those that go on in their rooms and those they missed,
+  newest first, 32 at a time (`ListCalls`; `crates/proto/src/call_history.rs`). A call is listed only for people who are
+  in its room now.
 - Missed calls: a call in one of my rooms that someone else started, that ended, that I never joined, and that started
   after I joined the room, dated by when it ended. Archive rooms (docs/IMPORT.md) never have calls.
 - Pushes `CallStarted`, `CallChanged` (who is in it) and `CallEnded` after `Sync`, so clients ring and show "call in
@@ -148,7 +151,8 @@ certificate, each good for 30 days, written owner-only under the names both `med
 server's device CA, because every enrolled device holds a client certificate from it and must not reach the control
 port. To rotate, run it again (it replaces the files), copy the media server's three files across and restart both;
 until both have the new files the link refuses to connect and the chat server keeps its events waiting.
-Operator-supplied PEM files still work.
+Operator-supplied PEM files still work. `crewcraft-server health` says so when either certificate ends within 7 days
+(task T491, [SERVER.md](SERVER.md) section 5).
 
 **Built (T360b6).** The join path. A participant sends `CallOffer` (request 31, with `FEATURE_MEDIA`): the room, the call,
 the credential from `CallStart` or `CallJoin` and its WebRTC offer, over its existing device connection. The chat server
@@ -159,6 +163,33 @@ server refused the credential or the offer, the call is full, or the media serve
 sent twice: its credential admits once. client-core reports the credential (`ClientEvent::Media`) and the answer
 (`ClientEvent::Answer`). The app's call stage and audio devices are not wired yet (they wait on the audio input and
 output decision).
+
+**Built (T363c).** Video through the media server, VP8. The convention, for everybody who makes an offer: of the video
+sections a participant sends, the first is the camera and the second the screen share; of the video sections it only
+receives, the last is for a screen share and the others are for cameras. The server forwards each camera to a camera
+section and each screen share to the screen section of everyone else in the call, byte for byte: it cannot read the frames.
+One screen share is shown at a time; a second one waits until the first ends. Video starts at a keyframe, and the server
+cannot see which frames are one, so it asks the sender for one when somebody connected is given a section and when they
+ask themselves (PLI or FIR), at most twice a second for each camera or share, so that nobody can make another person's
+camera send nothing else. What the server does for a slow connection is below (T463).
+
+**Built (T457).** The app's side of it, in `crates/call-media`: a session offers a camera and a screen share to send, and
+takes eight cameras and one screen share. Encoded VP8 frames go in and come out; the camera and the codec are T458's, and the pictures in the
+window come next.
+
+- **Keys.** Each picture is a stream of its own under the person's sender key. Its SFrame key id is the sender key's id
+  plus 2^32 for the camera and 2^33 for the screen share, and the voice keeps the plain id. SFrame derives a key and a
+  nonce from the key id, so no counter is ever used twice under one key, and a gap in a picture is no gap in the voice.
+  Whoever opens a frame knows from its key whose it is and which picture, so the server announces nothing and cannot
+  pass a screen share off as a camera.
+- **Gaps.** A frame builds on the one before. The counters show when one is missing, and then nothing is handed to the
+  decoder until a keyframe is here, which is asked for every half second. A frame that was already there is never shown
+  again.
+- **The end of a picture** is a frame with nothing in it. Without one it is over after five seconds, so whoever shows a
+  picture that does not change still sends a frame each second.
+- **Sections.** Every app offers both pictures and few people show them, so the media server now gives a section only to a
+  picture something comes from, and takes it back after three seconds of nothing. The one place for a screen share goes
+  to whoever shares, not to whoever joined first.
 
 **Guest offers and removal acknowledgements.** The chat relay keeps the guest proof until dispatch and verifies
 current admission before it issues a media credential. It checks the live link and call again before it returns
@@ -178,13 +209,12 @@ These need native code or young crates; each is decided when its task starts and
 - **Audio input and output.** `cpal` is the usual Rust audio library; on Linux it needs the ALSA development files at
   build time (`alsa-sys` through `pkg-config`), even with PipeWire or PulseAudio. Windows (WASAPI), macOS and iOS
   (CoreAudio) and Android (AAudio) are reached through system bindings. The Linux row is the decision.
-- **Video.** AV1 has a Rust encoder (`rav1e`, with near real-time speed settings) and a Rust decoder (`rav1d`, a port
-  of dav1d that keeps its hand-written assembly, so its build compiles assembly and needs a row). Hardware encoders
-  and decoders are reached through the operating system (Media Foundation, VideoToolbox, MediaCodec, VA-API) where
-  available. Camera capture and screen capture are platform APIs too. The proposal: AV1 everywhere for one codec path,
-  hardware first, `rav1e`/`rav1d` as the software path. Browser support for AV1 in WebRTC differs by browser and device
-  (Safari needs AV1 hardware), so guest meetings may need a second, browser-friendly codec (VP8); that is checked when
-  guest meetings start.
+- **Video (decided 2026-12-26: VP8 for every call).** The media server forwards one codec, every browser has VP8 in
+  WebRTC, and there is now a real-time encoder and a decoder for it in Rust alone (`vp8-encoder` and `vp8-decoder`, MIT
+  or Apache-2.0 with a BSD-3-Clause part). `kessel-video`, by the same authors, has both and reaches cameras and screens
+  through each operating system's own interfaces, with no C compiled. This replaces the first proposal, AV1 for native
+  calls with a second codec for browsers: its Rust decoder compiles assembly, and a call would have needed both.
+  `craft-video` in `storytold/craft-libs` has a VP8 decoder too, but its encoder writes keyframes only.
 
 ## Opus: the crate, chosen by the conformance vectors (T360e)
 
@@ -255,7 +285,176 @@ concealed, or recovered from FEC and then closer to the real frame than concealm
 random bytes, single-bit changes and truncations never make the decoder or the receiver panic. `tools/rust-only.sh`
 keeps `crewcraft-audio` and `opus-pure` free of C.
 
+**Built (T449).** `crates/call-media` (`crewcraft-call-media`) is the app's side of a call's sound: `CallMedia` makes the
+offer for the media server (one section for this person's voice, 15 to receive others), codes and encrypts 20 ms frames
+from the microphone, and mixes what the others say. It has no sockets, no devices and no clock of its own; the app gives
+it those, and the keys (`call_crypto.rs`). A frame says only its key id, and everybody counts key ids from 1, so the key
+that opens a frame says who sent it. Frames are played in the order of the counter inside the encryption, each once, so the
+media server cannot repeat or reorder what somebody said. When a connection is lost, a new session in the same
+`CallMedia` goes on with the frame counter: two frames with one counter under one key would give the key away. Muting sends
+nothing at all, so the media server and the others can see that somebody is muted. Everybody in a call holds everybody's
+sender key, so a participant could send in another's name; the media server's per-device sessions are what stands
+against that. The app's call runs on it (T451, below), with echo cancellation (T453, below).
+
+**Audio devices, built (T450).** `crates/sound` (`crewcraft-sound`) lists the microphones and speakers and opens one, the
+system's default or a chosen one, always as 48 kHz mono in 20 ms frames ([NON-RUST-DEPENDENCIES.md](NON-RUST-DEPENDENCIES.md)
+says what it is built on). A device is used as the system has set it up, and its format, channels and rate are converted
+here, so a call changes nothing for other apps. The speaker sets the pace of what is played. A device that is unplugged
+or falls still for two seconds is reported as lost, and the app opens another. `cargo run -p crewcraft-sound --example
+sound_check` tries a computer's devices by hand. Checked that way: PulseAudio 16, PipeWire 0.3.65 and a Mac's speaker. Not
+yet: Windows and any real microphone.
+
+**Sound in the app's calls, built (T451).** `apps/crewcraft/src/call_sound.rs` runs one thread for the call the app is in:
+the `CallMedia`, its UDP socket, the microphone and the speaker. The worker owns the call and speaks to the chat server.
+
+1. On entering a call it asks for the media server's address and a credential (`CallJoin` again, which brings them), has
+   the thread make an offer, sends that (`CallOffer`) and hands the answer in. When the session with the media server is
+   lost, it does so again after 1 second, then 2, up to 15, with a fresh credential each time. The call itself goes on.
+2. While in a call it reads the call's room every half second, so keys reach the thread soon. This person's next sender key
+   is used 1.5 seconds after it is made, so that the others have it by then; until then the one before is used, whose
+   voice the media server no longer sends to whoever left.
+3. A microphone or speaker that is missing or goes away costs only its half of the call. It is tried again every 3 seconds.
+4. The thread ends, and the microphone closes, with the call: leaving, the server ending it, being taken out of the room,
+   signing out, the session running out, taking the call over on another device, closing the app. It does not end when
+   only the connection to the chat server is lost: that comes back by itself, and the call goes on meanwhile.
+5. Muting sends nothing at all. The microphone stays open, so the system may still show it as in use.
+
+**Choosing the devices, built (T452; cameras T462).** The Devices button in the call bar, or "Choose the microphone,
+speaker and camera for calls" in the Ctrl+K box at any time, lists the computer's microphones, speakers and cameras (the
+button is called Sound in an app that offers no camera). A choice counts at once, in a running call
+too, and is kept in `sound.toml` in the app's data folder: it belongs to this computer and not to the person, because
+devices do. `crewcraft sound` lists and chooses the same at the command line. While the chosen device is away the system's
+is used and the call bar says so; the chosen one is tried again every 3 seconds and taken back when it is there. With no
+choice the system's device is used, and which one that is, is asked when a call starts or a device is lost.
+
+**Echo and noise, built (T453).** What the microphone took goes through `crewcraft_call_media::Cleaner` before it is
+sent: WebRTC's own echo canceller, noise suppression and high-pass filter in `sonora`, a Rust port with no C in it
+(BSD-3-Clause). It is told every frame the speaker is given and finds the time between playing and recording by
+itself. Measured on made-up speech with an echo as loud as the person: 38 dB less in the first second and 50 dB after
+that, at delays of 40, 200 and 400 ms; still 45 dB when the two devices' clocks differ by 100 ppm; 0.15 ms of one
+server core for every 10 ms of sound. In a whole made-up call with an echo at both ends and both people speaking
+without a pause, a voice is sent 1 to 3 dB quieter, and up to 11 dB in its worst second. A changed delay is relearned
+in some seconds, and a fresh canceller learns faster, so another device gets a new one. A frame of a muted microphone
+goes through it too and is then dropped. It is always on. A steady tone, such as music on hold held to the microphone,
+is taken for noise. No automatic level for quiet microphones yet.
+
+The window has a call bar above every pane: mute (Ctrl+D), the way back to the call's room, who speaks, and what is wrong
+with the sound. A server without a media server, and an app that cannot use the devices, say so there.
+Not yet: a level meter.
+
+**From the command line, built (T454).** `crewcraft lab call`, beside the development client `lab chat` and like it only
+for a server on the same computer, enrolls a device, signs in, and starts the call of a room or joins the one there is.
+It uses the microphone, speaker and camera of `crewcraft sound`, takes `mute`, `unmute`, `camera on`, `camera off`,
+`screen on`, `screen off`, `who` and `leave`, and prints what the call
+bar would say. A terminal that closes leaves the call. The call is the window's own: `apps/crewcraft/src/call_command.rs`
+only drives the worker. An installed app's own sign-in cannot be used from the command line yet.
+
+**Cameras, built (T458).** A camera can be turned on in a call, and everybody in it gets the picture. `crates/video` has the
+cameras (`kessel-video`: V4L2, Media Foundation, AVFoundation, Camera2) and the codec (VP8 at no more than 640 by 480, 15
+pictures and 500 kilobits a second). In the app, `call_pictures` runs beside the call's sound:
+
+- The camera and its encoder have a thread while the camera is on, and what the others show is decoded in another, so no
+  voice waits for a picture.
+- The newest picture of each person is put on a stage (`CallStage`) that the window draws from. Older ones nobody drew are
+  dropped, so a window that is slow or hidden holds nothing up. When decoding falls behind by 60 frames the picture starts
+  again with a keyframe.
+- A picture from somebody else's app is decoded only up to 2560 by 1600, and a frame that cannot be decoded costs no more
+  than the wait for a keyframe.
+- The camera is off when a call begins, and closes when it is turned off or the call is over. One that is missing or
+  unplugged is tried again every three seconds.
+
+`crewcraft lab call` takes `camera on` and `camera off`, and says who shows a camera.
+
+**Cameras of a phone, built (T461).** The same thread opens them; what differs is in `apps/crewcraft/src/phone_sound.rs` and
+`Cameras` of `crates/video`:
+
+- A phone offers one front and one back camera, however many it has. Each call begins with the front one, and "Use back
+  camera" and "Use front camera" in the call bar change between them.
+- The person is asked when they first turn a camera on, once in a call. Android shows a second question on top of the
+  first, so there the microphone and the camera are asked for one after the other (`Questions`).
+- The picture is upright however the phone is held, so it can be higher than wide. It may then be as large as a wide one,
+  480 by 640.
+- The front camera is shown to the person as a mirror, the back one is not.
+- With another app in front the phone takes the camera away. The others see no picture then, the voices go on, and the
+  picture comes back with the app.
+
+**The pictures in the window, built (T459).** "Turn camera on" is in the call bar, on Ctrl+Shift+D and in the Ctrl+K box; a
+video call starts with the camera on for the person who starts it, and for nobody else. The pictures are between the call
+bar and the pane that is open, whichever that is (`crates/desktop-ui/src/call_stage.rs`):
+
+- All have one size, as large as fits. Pressing one makes it large with the others beside it, below it on a phone, and
+  pressing it again puts it back. A screen share is large from the start.
+- The pictures take up to a third of the window, or three quarters with "Larger pictures", and can be hidden. The others
+  still see the person's camera then. On a phone they leave space for the message box, unless they are made larger
+  (T466).
+- One's own camera is shown as a mirror, except a phone's back camera. The others see it as it is.
+- The call has the window drawn when a picture arrives; nothing is drawn for the call otherwise.
+
+**Sharing a screen, built (T460).** "Share screen" is in the call bar and in the Ctrl+K box of a computer.
+
+- Where the system has a dialog of its own to choose with, that one asks (Linux through its portal, macOS 14). Elsewhere
+  the window lists the screens and windows there are (Windows, X11 without a portal, older macOS). Nothing is shared before
+  the person has chosen, and the call bar says that it is until "Stop sharing" is pressed, the window is closed, the system
+  ends it or the call is over.
+- A screen is sent at up to 1920 by 1080, 8 pictures and 2.5 megabits a second, with the pointer. Where nothing changes it
+  is sent again each second, because a picture nothing comes from counts as over.
+- One share is seen at a time. Whoever shares while somebody else does is told that theirs is seen afterwards.
+- One's own screen is not shown on the stage: showing it would change it.
+- `crewcraft lab call` takes `screen on`, which lists what there is, `screen on` with a number, and `screen off`.
+
+A page of small writing is one frame of 200 to 400 kilobytes, some 300 packets. Sent at once
+it does not fit in the buffers on its way and never arrives. So the packets of pictures leave at a steady rate
+(`crates/media-pace`: 10 megabits a second from an app, 16 from the media server to each participant), while the voice goes
+past them.
+
+**Lost packets, built (T464).** Whoever receives a picture asks for a lost packet again, and WebRTC gives it up when a
+hundred newer ones are here. So a packet that is sent again goes before all that wait, and for a minute after one the
+others leave at 7 megabits a second at most, which leaves time to ask. A page after one that stayed on the screen for a
+second starts anew: as fine as the old one had become it takes two or three times as many packets. With one packet in
+fifty lost on each part of the way, 3 of 150 pages did not arrive (13 before), and with one in twenty 25 of 150 (66
+before).
+
+**Slow connections, built (T463).** Pictures take what a connection carries, and the voice keeps its place on it.
+- Each side measures the way from it: the app to the server, and the server to each participant. Once a second it looks at
+  how long an answer takes and how many packets were lost (`Flow` in `crates/media-pace`). When answers take longer than
+  they did, or more than one packet in ten is lost, the rate falls to what got through. It rises again slowly.
+- The app makes its pictures to that rate: fewer bits, and with few bits a smaller picture (two thirds, a half or a third
+  of the width). Beside a shared screen the camera gets a fifth.
+- The server cannot make a picture smaller. It tells whoever sends one what the others can take (REMB, a standard message
+  of WebRTC), and all see the same. So that one slow connection does not spoil it for everybody, there is a floor: 400
+  kilobits a second for a screen and 160 for a camera, or 120 and 60 where only two are in the call.
+- Somebody who cannot take the floor does not get that picture, and hears everybody. The screen goes before the cameras.
+  It is tried again after 15 seconds, and after twice as long each time that was too early, up to five minutes; a
+  try that fails ends at once.
+- The call bar says so (T465): "Your connection is too slow for the screen of ...". Whoever shows a picture
+  sends a mark each second, a sealed frame of one byte. The server passes frames that small on also where there is no room
+  for the picture, and an app that gets nothing but marks for three seconds says what is missing.
+- A picture that begins while a connection does not carry everything waits until it is known whether there is room.
+- When a connection turns out to be too narrow, the voice breaks up for the first seconds: some four in the tests.
+
+str0m's own measurement of the network was tried and not taken, because it sends 50 kilobits a second at all times, also
+while everybody is muted.
+
+Not yet: pictures in a window of their own, sharing from a phone, the sound of what is
+shared.
+
+**Phones, built (T455).** The same call runs on iPhone and Android. `apps/crewcraft/src/phone_sound.rs` tells the phone
+when the app is in a call, before the first device opens and after the last one closed, and has the person asked for
+the microphone once in a call; until they allow it, they hear the others and the call bar says what is missing. The phone
+chooses the devices: it takes the headset that is connected, so there is no Sound button. A call goes on behind other
+apps and with the screen off, on Android through a service with a notification (T456). [MOBILE.md](MOBILE.md) says
+what each phone does.
+
 ## The app (T360g)
+
+**Ringing, built (T476).** A call that someone else starts while the app is signed in rings for 30 seconds: the window
+shows who calls and where, with Join and Not now, the system shows a notification, and a computer plays a tone
+(`ringer.rs`, made there, no sound file) on the speaker chosen for calls. It stops when the person joins on any device,
+says Not now, or the call ends. A call that was going on when they signed in does not ring, nor does one in a room that
+notifies them of nothing, or while it is quiet on that computer. During a call another one shows without the tone. The
+tone is turned off with the choice of speaker or with `crewcraft sound tone off`, and `sound.toml` keeps that; Mute
+sounds (T490: the tray's menu, the same dialog, `crewcraft sound all off`) silences notifications too. Phones
+show the bar only: a tone there has to follow the phone's silent switch, and ringing while the app is closed comes with push.
 
 Call buttons in the room header; a ring (toast, tone, desktop notification) and a "call in progress, join" banner;
 a call stage in the main area with grid and focus layouts that can pop out; mute, camera and screen-share controls;

@@ -1,0 +1,42 @@
+{
+  "id": "T621-service-notice",
+  "title": "A service posts a notice in a person's own room",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft-server/src/device_session.rs",
+    "apps/crewcraft-server/src/lab_server.rs",
+    "apps/crewcraft-server/src/service_refusals.rs",
+    "apps/crewcraft-server/src/stored_device_auth.rs",
+    "apps/crewcraft-server/tests/t621_service_notice.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/service_cli.rs",
+    "apps/crewcraft/src/service_link.rs",
+    "crates/proto/src/request.rs",
+    "crates/proto/src/service_post.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/src/rate_limit.rs",
+    "crates/server-core/src/room_service.rs",
+    "crates/server-core/src/server.rs",
+    "crates/server-core/src/service_notice.rs",
+    "crates/server-core/src/service_post.rs",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t621_service_notice.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t621_service_notice",
+  "depends_on": [
+    "T620f-service-post",
+    "T620j-service-refusals"
+  ],
+  "spec": "REQUIREMENTS 2.11, service integrations: a service account can post a notice into a person's own room. T620f lets a service post in a room it was put in; this task lets it name a person instead. Protocol (crates/proto): request ServiceNotify { person, room_name, key, text }, tag 65, fields str person (1 to MAX_AUTHOR), str room name (1 to MAX_NAME), str key (1 to MAX_KEY), str text (0 to MAX_BODY); answered as ServicePost is (Ok { cursor }, then the posted frame). No feature bit: only a service's connection may send it. Server core (service_notice): DurableServer::service_notify finds or makes the room this service has for this person under this name (room_name::validate cleans it) and posts with service_post. The person owns the room and the service is a member. Op::NoticeRoom (journal tag 48: service, person, name) records a room when it is made; the message is the ServicePost record after it. Order of checks: the key's form (E_BAD_KEY) and the name (E_BAD_NAME); the key, in every room the service has had for this person and name, so a retry finds its message whatever has happened to the person or the room since; the person, who must have an account they can use (E_NO_SUCH_PERSON, new_room::People); then the room. If the person has left it, the next notice makes a new one. If they took the service out, E_NOT_ALLOWED and nothing is posted. At most MAX_NOTICE_ROOMS (8) names for each service and person (E_TOO_MANY_ROOMS). No room is made for a text that would be refused or while the service is over its post limit. Two services with one name have two rooms. A crash between the two records leaves an empty room, which the retry fills. The room's short name starts with 'notices.', which no group's can, so it cannot be probed. Server app: DeviceAuth::with_live_service hands its action the server's people. health names the three new refusals. Client: crewcraft service notify <store> <email> <room-name> <key>, text on standard input, prints what service post prints; for a refusal service post and service notify also print 'refused <code>' on standard output, for the program that runs them. docs/SERVER.md describes both. Not in this task: a person's own notices settings, a service reading a room (T622), and a room for a record in another system.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SERVER.md",
+    "crates/server-core/src/direct.rs",
+    "crates/server-core/src/service_post.rs"
+  ]
+}

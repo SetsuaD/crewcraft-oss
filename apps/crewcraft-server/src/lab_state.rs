@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const LOCK_FILE: &str = "state.lock";
+pub(crate) const LOCK_FILE: &str = "state.lock";
 /// How long `open` waits for a lock that looks held before refusing. A lock can look held for a moment after its
 /// owner closed it: a child process this program is starting shares the open lock file until it runs its own program.
 const LOCK_WAIT: Duration = Duration::from_millis(500);

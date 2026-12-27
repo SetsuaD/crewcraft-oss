@@ -1,0 +1,31 @@
+{
+  "id": "T499-second-start",
+  "title": "A crewcraft link in another program opens the app",
+  "crate": "crewcraft",
+  "files": [
+    "README.md",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/device_store.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/second_start.rs",
+    "docs/RELEASE.md",
+    "docs/SERVER.md",
+    "xtask/assets/crewcraft.desktop",
+    "xtask/src/windows_msi.rs",
+    "xtask/tests/t307_release_packages.rs"
+  ],
+  "test_path": "apps/crewcraft/tests/t499_second_start.rs",
+  "test_cmd": "cargo test -p crewcraft --test t499_second_start",
+  "depends_on": [
+    "T307-release-packages",
+    "T405-invitation-links",
+    "T498-message-links"
+  ],
+  "spec": "`crewcraft <crewcraft://... link>` opens the app with a link to a room or a message (`Window::open_place`) or an invitation (`opened_with_link`). The app runs once for a data folder: `second_start` holds a lock there, and a later start leaves what it was opened with in a file beside it, waits until the running app took it, and ends; the running app looks twice a second, opens the link and shows its window. A running app that does not answer in 4 seconds, or a folder that cannot be used, never keeps the person from a window. Only the person's own account can read or write there. The link does not stay in the program's arguments on Linux and the BSDs, where everyone can read them. The Windows installer registers the `crewcraft` URL protocol for the computer and removes it with the program; the Linux desktop entry names `x-scheme-handler/crewcraft`.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/RELEASE.md"
+  ]
+}

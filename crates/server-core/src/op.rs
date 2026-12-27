@@ -14,13 +14,54 @@
 //! - tag 29 `Pin` (task T343): `str slug | str actor | u64 target | u8 on (0 or 1) | u64 now_ms`
 //! - tag 30 `SaveMessage` (task T343): `str slug | str actor | u64 target | u8 on (0 or 1)`; a personal reference only
 //! - tag 31 `MarkUnread` (task T344): `str slug | str user | u64 target`; the concrete live target selected at acceptance
-//! - tag 32 `RoomSetting` (task T346): `str slug | str user | u8 setting (1 pinned, 2 muted, 3 hidden) | u8 on (0 or
+//! - tag 32 `RoomSetting` (task T346): `str slug | str user | u8 setting (as `room_settings`) | u8 on (0 or
 //!   1)`; a person's own room setting, recorded only when it changed
 //! - tag 41 `MarkActivitySeen` (T347): `str user | u64 through`; private activity watermark only
 //! - tag 42 `Guest` (T370c): one atomic guest-link, lobby, closure or exclusive call-binding transition
 //! - tag 43 `CreateGroup` (T317): `u64 now_ms | str owner | str name | u32 count | count × str person`, a group room and its members
 //! - tag 44 `Direct` (T318): `u64 now_ms | str actor | str person`, `actor` opened their direct message with `person`
 //!   (their notes when both are the same), made with this record if they had none
+//! - tag 45 `Member` (T319a): `u64 now_ms | str slug | str actor | str person | u8 change` (1 added as a member, 2
+//!   removed, or left when `actor` is `person`, 3 made a member, 4 made an admin, 5 made an owner), one change to who
+//!   is in a room, with the line that says so
+//! - tag 46 `Describe` (T319c): `u64 now_ms | str slug | str actor | u8 what (1 name, 2 topic) | str text`, the room's
+//!   new name or topic (empty: none), with the line that says so
+//! - tag 47 `ServicePost` (T620f): `str slug | str author | str key | str text | u64 now_ms`, a service account's
+//!   post and the key it was made for, in one record
+//! - tag 48 `NoticeRoom` (T621): `str service | str person | str name`, `person`'s own room `name` for the notices of the
+//!   service account `service`, made with this record
+//! - tag 49 `Quote` (T342a): `str slug | str author | u64 quoted | str text | u64 now_ms | u8 count | count × 16 file`, a
+//!   post, with its files, that quotes the message at `quoted`; the quoted words are not kept here, they are read from
+//!   that message
+//! - tag 50 `ServiceReads` (T622a): `u64 now_ms | str slug | str owner | str service | u8 on (0 or 1)`, `owner` let the
+//!   service account `service` read the room from here on, or ended that, with the line that says so
+//! - tag 51 `ServiceReply` (T622a): `str slug | str author | str key | u64 quoted | str text | u64 now_ms`, a service
+//!   account's quote reply and the key it was made for, in one record
+//! - tag 53 `Forward` (T440): `str slug | str author | str origin author | u8 has time (0 or 1) | u64 origin time | str
+//!   html | u64 now_ms | u8 count | count × (16 new file | 16 source file)`, a copy of a message from another room, with
+//!   who wrote it and when; its files are new records of the source files' bytes
+//! - tag 54 `Marked` (T441): `u8 importance (1 important, 2 urgent) | a whole Post, PostFiles, Reply or Quote record`, that
+//!   message with its mark
+//! - tag 55 `Sections` (T447): `str user | sections (as `crewcraft_proto::sections` writes them)`, all of a person's own
+//!   sections of their room list as they are from here on
+//! - tag 56 `Status` (T481): `str user | u8 choice | str text | u64 until_ms`, what a person chose to show (0: until they
+//!   change it)
+//! - tag 57 `Receipts` (T485): `str user | u8 on (0 or 1)`, whether a person shows others what they read
+//! - tag 58 `Report` (T486): `str slug | u64 target | str reporter | str author | str text | str reason | u64 at_ms`, a message
+//!   reported to the moderators, as it was then
+//! - tag 59 `CloseReports` and tag 60 `DeleteReported` (T486): `str slug | str actor | u64 target`: a moderator closes the
+//!   reports of a message, and deletes it or not
+//! - tag 61 `Later` (T487): `u64 number | str author | str slug | u64 at_ms | u8 importance (0 none) | u64 quoted (0 none) |
+//!   str text | u8 n | n x 16 file | u8 stopped (0 not)`: a message to send later; written again when it changes
+//! - tag 62 `LaterEnded` (T487): `u64 number`: it is not sent
+//! - tag 63 `SentLater` (T487): `u64 number | a whole Post, PostFiles, Quote or Marked record`: it is sent now
+//! - tag 64 `Poll` (T488): `str question | u8 several | u8 named | u8 n | n x str choice | a whole Post record`: the post asks a
+//!   poll
+//! - tag 65 `Vote` (T488): `str slug | str user | u64 cursor | u16 choices`: what this person chose there from here on
+//! - tag 66 `ClosePoll` (T488): `str slug | str user | u64 cursor`
+//! - tag 67 `LinkedRoom` (T494): `u64 now_ms | str service | str record | str name | u32 count | count x str person`: these
+//!   people are put in the room the service account `service` has for the record, made with this record, named `name` and
+//!   owned by the first of them, if there was none
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -35,6 +76,8 @@
 //!   now_ms | u64 version`; kind 4 call linked: `u64 call`
 //! - tag 24 `ImportFiles` (task T350e): `str slug | str key | u8 count | count × (str name | u64 size | u8 stored (0 or
 //!   1) | [16 file id when stored])`, the message's whole file list
+//! - tag 52 `ImportDetails` (task T350g): `str slug | str key | u64 quoted (0 for none, or as it was) | u16 count | count
+//!   × (u8 reaction | str person)`, the message an imported one quotes and everyone who reacted to it
 //! - tag 34, continuing archives (task T352), then `u8 kind`: kind 1 `ArchiveDirect`: `str slug`, an archive room that
 //!   was a one-to-one conversation in its source; kind 2 `Continue`: `str archive | str actor | u8 direct (0 or 1) |
 //!   u32 count | count × str person | u64 now_ms`, the archive continued by `actor` and who it makes sure are members
@@ -72,6 +115,65 @@ pub enum Op {
     Direct {
         actor: String,
         person: String,
+        now_ms: u64,
+    },
+    /// `actor` made one `change` to `person` in the room `slug`, which got the line that says so (task T319a).
+    Member {
+        slug: String,
+        actor: String,
+        person: String,
+        change: crewcraft_proto::members::MemberChange,
+        now_ms: u64,
+    },
+    /// `actor` gave the room `slug` the name or the topic `text`, and the room got the line that says so (task T319c).
+    Describe {
+        slug: String,
+        actor: String,
+        what: crewcraft_proto::room_details::Detail,
+        text: String,
+        now_ms: u64,
+    },
+    /// The service account `author` posted `text` in the room, for its own `key` (task T620f). It replays as the
+    /// `Post` it is, and the key is kept with the message's cursor (`service_post`).
+    ServicePost {
+        slug: String,
+        author: String,
+        key: String,
+        text: String,
+        now_ms: u64,
+    },
+    /// `owner` let the service account `service` read the room `slug` from here on (`on`), or ended that, and the room
+    /// got the line that says so (task T622a).
+    ServiceReads {
+        slug: String,
+        owner: String,
+        service: String,
+        on: bool,
+        now_ms: u64,
+    },
+    /// The service account `author` replied to the message at `quoted` with `text`, for its own `key` (task T622a). It
+    /// replays as the `Quote` it is, as `ServicePost` does as a `Post`.
+    ServiceReply {
+        slug: String,
+        author: String,
+        key: String,
+        quoted: u64,
+        text: String,
+        now_ms: u64,
+    },
+    /// `person`'s own room `name` for the notices of `service`, made in place of any they had (task T621).
+    NoticeRoom {
+        service: String,
+        person: String,
+        name: String,
+    },
+    /// `people` are put in the room `service` has for `record`, which is made with this record if there was none (task
+    /// T494).
+    LinkedRoom {
+        service: String,
+        record: String,
+        name: String,
+        people: Vec<String>,
         now_ms: u64,
     },
     MarkActivitySeen {
@@ -178,6 +280,13 @@ pub enum Op {
         key: String,
         files: Vec<(String, u64, Option<[u8; 16]>)>,
     },
+    /// The message an imported one quotes (0: unchanged) and all its reactions, by code and person (task T350g).
+    ImportDetails {
+        slug: String,
+        key: String,
+        quoted: u64,
+        reactions: Vec<(u8, String)>,
+    },
     /// A call started (task T360a1).
     CallStart {
         slug: String,
@@ -245,6 +354,93 @@ pub enum Op {
         parent: u64,
         text: String,
         now_ms: u64,
+    },
+    /// A post that quotes the message at `quoted` (task T342a).
+    Quote {
+        slug: String,
+        author: String,
+        quoted: u64,
+        text: String,
+        now_ms: u64,
+        files: Vec<[u8; 16]>,
+    },
+    /// All of a person's own sections of their room list, as they are from here on (task T447).
+    Sections {
+        user: String,
+        sections: Vec<crewcraft_proto::sections::Section>,
+    },
+    /// What a person shows of themself from here on, until `until_ms` or, with 0, until they change it (task T481).
+    Status {
+        user: String,
+        choice: crewcraft_proto::presence::Choice,
+        text: String,
+        until_ms: u64,
+    },
+    /// `post`, a `Post`, asks `poll` (task T488).
+    Poll {
+        poll: crewcraft_proto::polls::NewPoll,
+        post: Box<Op>,
+    },
+    /// What `user` chose in the poll at `cursor`, from here on.
+    Vote {
+        slug: String,
+        user: String,
+        cursor: u64,
+        choices: u16,
+    },
+    /// Nobody can choose in the poll at `cursor` any more.
+    ClosePoll {
+        slug: String,
+        user: String,
+        cursor: u64,
+    },
+    /// A message waits to be sent, as `kept` from here on (task T487).
+    Later {
+        number: u64,
+        kept: crate::later::Kept,
+    },
+    /// A waiting message is not sent.
+    LaterEnded {
+        number: u64,
+    },
+    /// The waiting message `number` is sent, by `post`.
+    SentLater {
+        number: u64,
+        post: Box<Op>,
+    },
+    /// A message is reported to the moderators (task T486).
+    Report(crate::reports::Reported),
+    /// The moderator `actor` closes the reports of a message.
+    CloseReports {
+        slug: String,
+        actor: String,
+        target: u64,
+    },
+    /// The moderator `actor` deletes a reported message, which closes its reports. They need not be in the room.
+    DeleteReported {
+        slug: String,
+        actor: String,
+        target: u64,
+    },
+    /// Whether a person shows others what they read, and sees what others did, from here on (task T485).
+    Receipts {
+        user: String,
+        on: bool,
+    },
+    /// A `Post`, `PostFiles`, `Reply` or `Quote` whose message is important or urgent (task T441).
+    Marked {
+        importance: crewcraft_proto::importance::Importance,
+        post: Box<Op>,
+    },
+    /// `author` forwarded a message to `slug` (task T440). `html` is what it said then. Each file is a new id, and the file
+    /// it is a copy of.
+    Forward {
+        slug: String,
+        author: String,
+        origin: crewcraft_proto::forward::Origin,
+        html: String,
+        now_ms: u64,
+        files: Vec<([u8; 16], [u8; 16])>,
     },
     /// The archive room `slug` was a one-to-one conversation in its source (task T352).
     ArchiveDirect {
@@ -327,6 +523,87 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             encode_str(&mut out, slug)?;
             encode_str(&mut out, user)?;
             out.push(setting.code());
+            out.push(u8::from(*on));
+        }
+        Op::Sections { user, sections } => {
+            out.push(SECTIONS);
+            encode_str(&mut out, user)?;
+            crewcraft_proto::sections::write(&mut out, sections)?;
+        }
+        Op::Status { user, choice, text, until_ms } => {
+            out.push(STATUS);
+            encode_str(&mut out, user)?;
+            crewcraft_proto::presence::write_choice(&mut out, *choice, text)?;
+            out.extend_from_slice(&until_ms.to_be_bytes());
+        }
+        Op::Later { number, kept: crate::later::Kept { author, draft, stopped } } => {
+            let count = u8::try_from(draft.files.len()).map_err(|_| CodecError::FieldLength)?;
+            out.push(LATER);
+            out.extend_from_slice(&number.to_be_bytes());
+            encode_str(&mut out, author)?;
+            encode_str(&mut out, &draft.room)?;
+            out.extend_from_slice(&draft.at_ms.to_be_bytes());
+            out.push(crewcraft_proto::later::importance_code(draft.importance));
+            out.extend_from_slice(&draft.quoted.unwrap_or(0).to_be_bytes());
+            encode_str(&mut out, &draft.text)?;
+            out.push(count);
+            out.extend(draft.files.iter().flatten());
+            out.push(stopped.map_or(0, crewcraft_proto::later::Stopped::code));
+        }
+        Op::Poll { poll, post } => {
+            let post = encode_op(post)?;
+            if post.first() != Some(&POST) {
+                return Err(CodecError::FieldLength);
+            }
+            out.push(POLL);
+            encode_str(&mut out, &poll.question)?;
+            out.extend_from_slice(&[u8::from(poll.several), u8::from(poll.named)]);
+            out.push(u8::try_from(poll.choices.len()).map_err(|_| CodecError::FieldLength)?);
+            poll.choices.iter().try_for_each(|choice| encode_str(&mut out, choice))?;
+            out.extend_from_slice(&post);
+        }
+        Op::Vote { slug, user, cursor, choices } => {
+            out.push(VOTE);
+            encode_str(&mut out, slug)?;
+            encode_str(&mut out, user)?;
+            out.extend_from_slice(&cursor.to_be_bytes());
+            out.extend_from_slice(&choices.to_be_bytes());
+        }
+        Op::ClosePoll { slug, user, cursor } => {
+            out.push(CLOSE_POLL);
+            encode_str(&mut out, slug)?;
+            encode_str(&mut out, user)?;
+            out.extend_from_slice(&cursor.to_be_bytes());
+        }
+        Op::LaterEnded { number } => {
+            out.push(LATER_ENDED);
+            out.extend_from_slice(&number.to_be_bytes());
+        }
+        Op::SentLater { number, post } => {
+            let post = encode_op(post)?;
+            can_be_late(&post)?;
+            out.push(SENT_LATER);
+            out.extend_from_slice(&number.to_be_bytes());
+            out.extend_from_slice(&post);
+        }
+        Op::Report(report) => {
+            out.push(REPORT);
+            encode_str(&mut out, &report.slug)?;
+            out.extend_from_slice(&report.target.to_be_bytes());
+            for text in [&report.reporter, &report.author, &report.text, &report.reason] {
+                encode_str(&mut out, text)?;
+            }
+            out.extend_from_slice(&report.at_ms.to_be_bytes());
+        }
+        Op::CloseReports { slug, actor, target } | Op::DeleteReported { slug, actor, target } => {
+            out.push(if matches!(op, Op::DeleteReported { .. }) { DELETE_REPORTED } else { CLOSE_REPORTS });
+            encode_str(&mut out, slug)?;
+            encode_str(&mut out, actor)?;
+            out.extend_from_slice(&target.to_be_bytes());
+        }
+        Op::Receipts { user, on } => {
+            out.push(RECEIPTS);
+            encode_str(&mut out, user)?;
             out.push(u8::from(*on));
         }
         Op::MarkUnread { slug, user, target } => {
@@ -428,6 +705,17 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
                 }
             }
         }
+        Op::ImportDetails { slug, key, quoted, reactions } => {
+            out.push(IMPORT_DETAILS);
+            encode_str(&mut out, slug)?;
+            encode_str(&mut out, key)?;
+            out.extend_from_slice(&quoted.to_be_bytes());
+            out.extend_from_slice(&u16::try_from(reactions.len()).map_err(|_| CodecError::FieldLength)?.to_be_bytes());
+            for (reaction, person) in reactions {
+                out.push(*reaction);
+                encode_str(&mut out, person)?;
+            }
+        }
         Op::React { slug, actor, target, reaction, on, now_ms } => {
             out.push(REACT);
             encode_str(&mut out, slug)?;
@@ -462,6 +750,34 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             encode_str(&mut out, text)?;
             out.extend_from_slice(&now_ms.to_be_bytes());
         }
+        Op::Quote { slug, author, quoted, text, now_ms, files } => {
+            out.push(QUOTE);
+            encode_str(&mut out, slug)?;
+            encode_str(&mut out, author)?;
+            out.extend_from_slice(&quoted.to_be_bytes());
+            encode_str(&mut out, text)?;
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            out.push(u8::try_from(files.len()).map_err(|_| CodecError::FieldLength)?);
+            files.iter().for_each(|file| out.extend_from_slice(file));
+        }
+        Op::Marked { importance, post } => {
+            let post = encode_op(post)?;
+            can_be_marked(&post)?;
+            out.extend_from_slice(&[MARKED, importance.code()]);
+            out.extend_from_slice(&post);
+        }
+        Op::Forward { slug, author, origin, html, now_ms, files } => {
+            out.push(FORWARD);
+            encode_str(&mut out, slug)?;
+            encode_str(&mut out, author)?;
+            encode_str(&mut out, &origin.author)?;
+            out.push(u8::from(origin.sent_ms.is_some()));
+            out.extend_from_slice(&origin.sent_ms.unwrap_or(0).to_be_bytes());
+            encode_str(&mut out, html)?;
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            out.push(u8::try_from(files.len()).map_err(|_| CodecError::FieldLength)?);
+            files.iter().for_each(|(file, source)| out.extend_from_slice(&[*file, *source].concat()));
+        }
         Op::CreateGroup { owner, name, people, now_ms } => {
             out.push(CREATE_GROUP);
             out.extend_from_slice(&now_ms.to_be_bytes());
@@ -477,6 +793,63 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             out.extend_from_slice(&now_ms.to_be_bytes());
             encode_str(&mut out, actor)?;
             encode_str(&mut out, person)?;
+        }
+        Op::Member { slug, actor, person, change, now_ms } => {
+            out.push(MEMBER);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            encode_str(&mut out, slug)?;
+            encode_str(&mut out, actor)?;
+            encode_str(&mut out, person)?;
+            out.push(change.code());
+        }
+        Op::Describe { slug, actor, what, text, now_ms } => {
+            out.push(DESCRIBE);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            encode_str(&mut out, slug)?;
+            encode_str(&mut out, actor)?;
+            out.push(what.code());
+            encode_str(&mut out, text)?;
+        }
+        Op::ServicePost { slug, author, key, text, now_ms } => {
+            out.push(SERVICE_POST);
+            for field in [slug, author, key, text] {
+                encode_str(&mut out, field)?;
+            }
+            out.extend_from_slice(&now_ms.to_be_bytes());
+        }
+        Op::ServiceReads { slug, owner, service, on, now_ms } => {
+            out.push(SERVICE_READS);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            for field in [slug, owner, service] {
+                encode_str(&mut out, field)?;
+            }
+            out.push(u8::from(*on));
+        }
+        Op::ServiceReply { slug, author, key, quoted, text, now_ms } => {
+            out.push(SERVICE_REPLY);
+            for field in [slug, author, key] {
+                encode_str(&mut out, field)?;
+            }
+            out.extend_from_slice(&quoted.to_be_bytes());
+            encode_str(&mut out, text)?;
+            out.extend_from_slice(&now_ms.to_be_bytes());
+        }
+        Op::NoticeRoom { service, person, name } => {
+            out.push(NOTICE_ROOM);
+            for field in [service, person, name] {
+                encode_str(&mut out, field)?;
+            }
+        }
+        Op::LinkedRoom { service, record, name, people, now_ms } => {
+            out.push(LINKED_ROOM);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            for field in [service, record, name] {
+                encode_str(&mut out, field)?;
+            }
+            out.extend_from_slice(&u32::try_from(people.len()).map_err(|_| CodecError::FieldLength)?.to_be_bytes());
+            for person in people {
+                encode_str(&mut out, person)?;
+            }
         }
         Op::ArchiveDirect { slug } => {
             out.extend_from_slice(&[CONTINUATION, ARCHIVE_DIRECT]);
@@ -603,6 +976,116 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(Op::RoomSetting { slug, user, setting, on })
         }
+        SECTIONS => {
+            let user = decode_str(bytes, &mut pos)?;
+            let sections = crewcraft_proto::sections::read(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Sections { user, sections })
+        }
+        STATUS => {
+            let user = decode_str(bytes, &mut pos)?;
+            let (choice, text) = crewcraft_proto::presence::read_choice(bytes, &mut pos)?;
+            let until_ms = decode_u64(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Status { user, choice, text, until_ms })
+        }
+        LATER => {
+            let number = decode_u64(bytes, &mut pos)?;
+            let author = decode_str(bytes, &mut pos)?;
+            let room = decode_str(bytes, &mut pos)?;
+            let at_ms = decode_u64(bytes, &mut pos)?;
+            let [importance] = decode_array::<1>(bytes, &mut pos)?;
+            let importance = crewcraft_proto::later::importance_from(importance)?;
+            let quoted = Some(decode_u64(bytes, &mut pos)?).filter(|quoted| *quoted != 0);
+            let text = decode_str(bytes, &mut pos)?;
+            let [count] = decode_array::<1>(bytes, &mut pos)?;
+            let files = (0..count).map(|_| decode_array::<16>(bytes, &mut pos)).collect::<Result<_, _>>()?;
+            let [stopped] = decode_array::<1>(bytes, &mut pos)?;
+            let stopped = if stopped == 0 { None } else { Some(crewcraft_proto::later::Stopped::from_code(stopped)?) };
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            let draft = crewcraft_proto::later::Draft { room, at_ms, importance, quoted, text, files };
+            Ok(Op::Later { number, kept: crate::later::Kept { author, draft, stopped } })
+        }
+        POLL => {
+            let question = decode_str(bytes, &mut pos)?;
+            let [several, named, count] = decode_array::<3>(bytes, &mut pos)?;
+            let choices = (0..count).map(|_| decode_str(bytes, &mut pos)).collect::<Result<_, _>>()?;
+            let post = &bytes[pos..];
+            if post.first() != Some(&POST) {
+                return Err(CodecError::FieldLength);
+            }
+            let poll = crewcraft_proto::polls::NewPoll { question, choices, several: several != 0, named: named != 0 };
+            Ok(Op::Poll { poll, post: Box::new(decode_op(post)?) })
+        }
+        VOTE => {
+            let slug = decode_str(bytes, &mut pos)?;
+            let user = decode_str(bytes, &mut pos)?;
+            let cursor = decode_u64(bytes, &mut pos)?;
+            let choices = u16::from_be_bytes(decode_array(bytes, &mut pos)?);
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Vote { slug, user, cursor, choices })
+        }
+        CLOSE_POLL => {
+            let slug = decode_str(bytes, &mut pos)?;
+            let user = decode_str(bytes, &mut pos)?;
+            let cursor = decode_u64(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::ClosePoll { slug, user, cursor })
+        }
+        LATER_ENDED => {
+            let number = decode_u64(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::LaterEnded { number })
+        }
+        SENT_LATER => {
+            let number = decode_u64(bytes, &mut pos)?;
+            let post = &bytes[pos..];
+            can_be_late(post)?;
+            Ok(Op::SentLater { number, post: Box::new(decode_op(post)?) })
+        }
+        REPORT => {
+            let slug = decode_str(bytes, &mut pos)?;
+            let target = decode_u64(bytes, &mut pos)?;
+            let mut text = || decode_str(bytes, &mut pos);
+            let (reporter, author, text, reason) = (text()?, text()?, text()?, text()?);
+            let at_ms = decode_u64(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Report(crate::reports::Reported { slug, target, reporter, author, text, reason, at_ms }))
+        }
+        CLOSE_REPORTS | DELETE_REPORTED => {
+            let slug = decode_str(bytes, &mut pos)?;
+            let actor = decode_str(bytes, &mut pos)?;
+            let target = decode_u64(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(if tag == DELETE_REPORTED { Op::DeleteReported { slug, actor, target } } else { Op::CloseReports { slug, actor, target } })
+        }
+        RECEIPTS => {
+            let user = decode_str(bytes, &mut pos)?;
+            let on = match bytes.get(pos..) {
+                Some([0]) => false,
+                Some([1]) => true,
+                Some([]) | None => return Err(CodecError::Truncated),
+                Some([other]) => return Err(CodecError::BadKind(*other)),
+                Some(_) => return Err(CodecError::TrailingBytes),
+            };
+            Ok(Op::Receipts { user, on })
+        }
         MARK_ACTIVITY_SEEN => {
             let user = decode_str(bytes, &mut pos)?;
             let through = decode_u64(bytes, &mut pos)?;
@@ -681,6 +1164,47 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
                 return Err(CodecError::TrailingBytes);
             }
             Ok(Op::Reply { slug, author, parent, text, now_ms })
+        }
+        QUOTE => {
+            let slug = decode_str(bytes, &mut pos)?;
+            let author = decode_str(bytes, &mut pos)?;
+            let quoted = decode_u64(bytes, &mut pos)?;
+            let text = decode_str(bytes, &mut pos)?;
+            let now_ms = decode_u64(bytes, &mut pos)?;
+            let [count] = decode_array::<1>(bytes, &mut pos)?;
+            let files = (0..count).map(|_| decode_array::<16>(bytes, &mut pos)).collect::<Result<_, _>>()?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Quote { slug, author, quoted, text, now_ms, files })
+        }
+        MARKED => {
+            let [importance] = decode_array::<1>(bytes, &mut pos)?;
+            let post = &bytes[pos..];
+            can_be_marked(post)?;
+            Ok(Op::Marked { importance: crewcraft_proto::importance::Importance::from_code(importance)?, post: Box::new(decode_op(post)?) })
+        }
+        FORWARD => {
+            let slug = decode_str(bytes, &mut pos)?;
+            let author = decode_str(bytes, &mut pos)?;
+            let origin_author = decode_str(bytes, &mut pos)?;
+            let [has_time] = decode_array::<1>(bytes, &mut pos)?;
+            let time = decode_u64(bytes, &mut pos)?;
+            let sent_ms = match has_time {
+                0 if time == 0 => None,
+                1 => Some(time),
+                _ => return Err(CodecError::BadKind(has_time)),
+            };
+            let html = decode_str(bytes, &mut pos)?;
+            let now_ms = decode_u64(bytes, &mut pos)?;
+            let [count] = decode_array::<1>(bytes, &mut pos)?;
+            let files = (0..count)
+                .map(|_| Ok((decode_array::<16>(bytes, &mut pos)?, decode_array::<16>(bytes, &mut pos)?)))
+                .collect::<Result<_, CodecError>>()?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Forward { slug, author, origin: crewcraft_proto::forward::Origin { author: origin_author, sent_ms }, html, now_ms, files })
         }
         REACT => {
             let slug = decode_str(bytes, &mut pos)?;
@@ -814,6 +1338,21 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(Op::ImportFiles { slug, key, files })
         }
+        IMPORT_DETAILS => {
+            let slug = decode_str(bytes, &mut pos)?;
+            let key = decode_str(bytes, &mut pos)?;
+            let quoted = decode_u64(bytes, &mut pos)?;
+            let count = u16::from_be_bytes(decode_array::<2>(bytes, &mut pos)?);
+            let mut reactions = Vec::new();
+            for _ in 0..count {
+                let [reaction] = decode_array::<1>(bytes, &mut pos)?;
+                reactions.push((reaction, decode_str(bytes, &mut pos)?));
+            }
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::ImportDetails { slug, key, quoted, reactions })
+        }
         CREATE_GROUP => {
             let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
             let owner = decode_str(bytes, &mut pos)?;
@@ -837,6 +1376,92 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
                 return Err(CodecError::TrailingBytes);
             }
             Ok(Op::Direct { actor, person, now_ms })
+        }
+        MEMBER => {
+            let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            let slug = decode_str(bytes, &mut pos)?;
+            let actor = decode_str(bytes, &mut pos)?;
+            let person = decode_str(bytes, &mut pos)?;
+            let [code] = decode_array::<1>(bytes, &mut pos)?;
+            let change = crewcraft_proto::members::MemberChange::from_code(code).ok_or(CodecError::BadKind(code))?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Member { slug, actor, person, change, now_ms })
+        }
+        DESCRIBE => {
+            let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            let slug = decode_str(bytes, &mut pos)?;
+            let actor = decode_str(bytes, &mut pos)?;
+            let [code] = decode_array::<1>(bytes, &mut pos)?;
+            let what = crewcraft_proto::room_details::Detail::from_code(code).ok_or(CodecError::BadKind(code))?;
+            let text = decode_str(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Describe { slug, actor, what, text, now_ms })
+        }
+        SERVICE_POST => {
+            let slug = decode_str(bytes, &mut pos)?;
+            let author = decode_str(bytes, &mut pos)?;
+            let key = decode_str(bytes, &mut pos)?;
+            let text = decode_str(bytes, &mut pos)?;
+            let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::ServicePost { slug, author, key, text, now_ms })
+        }
+        SERVICE_READS => {
+            let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            let slug = decode_str(bytes, &mut pos)?;
+            let owner = decode_str(bytes, &mut pos)?;
+            let service = decode_str(bytes, &mut pos)?;
+            let on = match decode_array::<1>(bytes, &mut pos)? {
+                [0] => false,
+                [1] => true,
+                [other] => return Err(CodecError::BadKind(other)),
+            };
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::ServiceReads { slug, owner, service, on, now_ms })
+        }
+        SERVICE_REPLY => {
+            let slug = decode_str(bytes, &mut pos)?;
+            let author = decode_str(bytes, &mut pos)?;
+            let key = decode_str(bytes, &mut pos)?;
+            let quoted = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            let text = decode_str(bytes, &mut pos)?;
+            let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::ServiceReply { slug, author, key, quoted, text, now_ms })
+        }
+        NOTICE_ROOM => {
+            let service = decode_str(bytes, &mut pos)?;
+            let person = decode_str(bytes, &mut pos)?;
+            let name = decode_str(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::NoticeRoom { service, person, name })
+        }
+        LINKED_ROOM => {
+            let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            let service = decode_str(bytes, &mut pos)?;
+            let record = decode_str(bytes, &mut pos)?;
+            let name = decode_str(bytes, &mut pos)?;
+            let count = u32::from_be_bytes(decode_array::<4>(bytes, &mut pos)?);
+            let mut people = Vec::new();
+            for _ in 0..count {
+                people.push(decode_str(bytes, &mut pos)?);
+            }
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::LinkedRoom { service, record, name, people, now_ms })
         }
         CONTINUATION => {
             let op = match decode_array::<1>(bytes, &mut pos)? {
@@ -905,6 +1530,63 @@ const GUEST: u8 = 42;
 const CREATE_GROUP: u8 = 43;
 /// The tag of `Op::Direct` (task T318).
 const DIRECT: u8 = 44;
+/// The tag of `Op::Member` (task T319a).
+const MEMBER: u8 = 45;
+/// The tag of `Op::Describe` (task T319c).
+const DESCRIBE: u8 = 46;
+/// A service account's post with its key (task T620f; 45 and 46 are taken by changes not merged yet).
+const SERVICE_POST: u8 = 47;
+/// The tag of `Op::NoticeRoom` (task T621).
+const NOTICE_ROOM: u8 = 48;
+/// The tag of `Op::Quote` (task T342a).
+const QUOTE: u8 = 49;
+/// The tag of `Op::Forward` (task T440).
+const FORWARD: u8 = 53;
+/// The tag of `Op::Sections` (task T447).
+const SECTIONS: u8 = 55;
+/// The tag of `Op::Status` (task T481).
+const STATUS: u8 = 56;
+/// The tag of `Op::Receipts` (task T485).
+const RECEIPTS: u8 = 57;
+/// The tags of `Op::Report`, `Op::CloseReports` and `Op::DeleteReported` (task T486).
+const REPORT: u8 = 58;
+const CLOSE_REPORTS: u8 = 59;
+const DELETE_REPORTED: u8 = 60;
+/// The tags of `Op::Later`, `Op::LaterEnded` and `Op::SentLater` (task T487).
+const LATER: u8 = 61;
+const LATER_ENDED: u8 = 62;
+const SENT_LATER: u8 = 63;
+/// The tag of `Op::Post`, with which the record of a poll ends.
+const POST: u8 = 4;
+/// The tags of `Op::Poll`, `Op::Vote` and `Op::ClosePoll` (task T488).
+const POLL: u8 = 64;
+const VOTE: u8 = 65;
+const CLOSE_POLL: u8 = 66;
+/// The tag of `Op::LinkedRoom` (task T494).
+const LINKED_ROOM: u8 = 67;
+/// The tag of `Op::Marked` (task T441).
+const MARKED: u8 = 54;
+
+/// Whether the record that starts with these bytes is one a message sent later has: a post, or one with a mark, in which no
+/// other can stand.
+fn can_be_late(post: &[u8]) -> Result<(), CodecError> {
+    if post.first() == Some(&MARKED) { Ok(()) } else { can_be_marked(post) }
+}
+
+/// Whether the record that starts with these bytes posts a message, which a mark can go on. Asked before it is decoded, so
+/// a record cannot nest.
+fn can_be_marked(post: &[u8]) -> Result<(), CodecError> {
+    match post.first() {
+        Some(&(4 | POST_FILES | REPLY | QUOTE)) => Ok(()),
+        Some(&other) => Err(CodecError::BadKind(other)),
+        None => Err(CodecError::Truncated),
+    }
+}
+/// The tags of `Op::ServiceReads` and `Op::ServiceReply` (task T622a).
+const SERVICE_READS: u8 = 50;
+const SERVICE_REPLY: u8 = 51;
+/// The tag of `Op::ImportDetails` (task T350g).
+const IMPORT_DETAILS: u8 = 52;
 
 fn encode_guest(out: &mut Vec<u8>, record: &crate::guests::GuestOp) -> Result<(), CodecError> {
     use crate::guests::GuestOp;
@@ -1326,7 +2008,35 @@ mod new_room_tests {
         let people = vec!["bo@example.org".into(), "cy@example.org".into()];
         let group = Op::CreateGroup { owner: "ana@example.org".into(), name: "Plans".into(), people, now_ms: 7 };
         let direct = Op::Direct { actor: "bo@example.org".into(), person: "ana@example.org".into(), now_ms: 7 };
-        for op in [group, direct] {
+        let service_post =
+            Op::ServicePost { slug: "invoices".into(), author: "service:billing".into(), key: "inv-1".into(), text: "Invoice 1".into(), now_ms: 9 };
+        let notice_room = Op::NoticeRoom { service: "service:billing".into(), person: "ana@example.org".into(), name: "Notices".into() };
+        let quote = Op::Quote {
+            slug: "plans".into(),
+            author: "bo@example.org".into(),
+            quoted: 3,
+            text: "yes".into(),
+            now_ms: 7,
+            files: vec![[1; 16], [2; 16]],
+        };
+        let service_reads =
+            Op::ServiceReads { slug: "hours".into(), owner: "ana@example.org".into(), service: "service:billing".into(), on: true, now_ms: 9 };
+        let service_reply = Op::ServiceReply {
+            slug: "hours".into(),
+            author: "service:billing".into(),
+            key: "bill-1".into(),
+            quoted: 3,
+            text: "Billed".into(),
+            now_ms: 9,
+        };
+        let linked_room = Op::LinkedRoom {
+            service: "service:tickets".into(),
+            record: "ticket-118".into(),
+            name: "Ticket 118".into(),
+            people: vec!["ana@example.org".into(), "bo@example.org".into()],
+            now_ms: 9,
+        };
+        for op in [group, direct, service_post, notice_room, linked_room, quote, service_reads, service_reply] {
             let mut bytes = encode_op(&op)?;
             assert_eq!(decode_op(&bytes)?, op);
             assert!((0..bytes.len()).all(|end| decode_op(&bytes[..end]).is_err()));

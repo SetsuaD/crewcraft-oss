@@ -1,0 +1,35 @@
+{
+  "id": "T468-person-reset",
+  "title": "Someone who lost their authenticator or a device: the operator's commands",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft-server/src/control.rs",
+    "apps/crewcraft-server/src/lib.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/person_admin.rs",
+    "apps/crewcraft-server/src/service_admin.rs",
+    "apps/crewcraft-server/tests/t468_person_reset.rs",
+    "crates/bootstrap/src/store.rs",
+    "crates/bootstrap/tests/t468_start_over.rs",
+    "crates/server-core/src/account_op.rs",
+    "crates/server-core/src/account_store.rs",
+    "crates/server-core/src/invites.rs",
+    "crates/server-core/tests/t468_person_reset.rs",
+    "docs/SECURITY-DESIGN.md",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t468_person_reset.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t468_person_reset",
+  "depends_on": [
+    "T418b-second-device-password",
+    "T620k-service-audit"
+  ],
+  "spec": "SECURITY-DESIGN.md section 4 promised that an administrator can reset a person's authenticator, and nothing did it: on a server with its own passwords, someone who lost it could not sign in or add a device again, and no command stopped a person's lost device. Three operator commands, each with the server stopped or running (control socket), with the same answers. person-devices <data> <email> lists number, live or revoked, and name. person-revoke <data> <email> <number> stops one device and says when it was stopped before. person-reset <data> <email> lets the person start over. account_op.rs: record 19 PersonReset {email}. account_store.rs: reset_person forgets the person (password, TOTP secret) and their provider binding, revokes every device, ends every session and withdraws the unused invitation, in that one record; NoSuchPerson when there is neither an account nor an invitation; an authorizer's record stays, so a reset does not undo a refusal; old device keys stay banned. The next invitation enrolls the address as someone new, by the existing code. bootstrap store.rs: activating a new person clears the wrong tries counted for the address (the store is locked before the throttle, as at sign-in). person_admin.rs (new): the operations, their audit lines (device.revoke <email> <number>, person.reset <email>) and the sentences for refusals; a service's address is refused. Not in this task: a reset from an administrator's screen with a second administrator's approval (REQUIREMENTS.md section 2.12), and taking a person who left out of their rooms.",
+  "status": "done",
+  "context": [
+    "docs/SECURITY-DESIGN.md",
+    "docs/SERVER.md",
+    "docs/REQUIREMENTS.md",
+    "tasks/T620c-service-commands/task.json"
+  ]
+}

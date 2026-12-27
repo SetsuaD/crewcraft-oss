@@ -1,0 +1,34 @@
+{
+  "id": "T620f-service-post",
+  "title": "A service account posts, exactly once for a key",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft-server/tests/t620f_service_post.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/service_cli.rs",
+    "apps/crewcraft/src/service_link.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/request.rs",
+    "crates/proto/src/service_post.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/src/service_post.rs",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t620f_service_post.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t620f_service_post",
+  "depends_on": [
+    "T620e-service-connection"
+  ],
+  "spec": "T620e gave a service account's device a connection that may only ping. This task lets it post, exactly once for a key (REQUIREMENTS 2.11, service integrations). Protocol (crates/proto): request ServicePost { room, key, text }, tag 64, fields str room (1 to MAX_NAME), str key (1 to service_post::MAX_KEY = 64), str text (0 to MAX_BODY); answered Ok { cursor } and then one posted frame, tag 153: u32 id, u8 found (0 made by this request, 1 made earlier by the same key and text). service_post::valid_key: 1 to 64 printable ASCII bytes, no space. No feature bit: only a service's connection may send it. Server core: Op::ServicePost (journal tag 47: slug, author, key, text, now_ms) holds the message and its key in ONE record; at start-up service_post::unwrap turns it into the Post it replays as, so search, previews and activity treat it as any post, and the key is kept with the post's cursor. DurableServer::service_post checks in this order: the key's form (BadKey -> E_BAD_KEY 26), the room and the author's membership (as post: E_NO_SUCH_ROOM for both, before any key is looked at), then the key: used by this service in this room with the same text (SHA-256) answers the first cursor with found and takes nothing from the post limit; used with another text is Conflict (E_CONFLICT); otherwise the message is posted as Server::post posts it (the per-author limit applies) and recorded. A key is kept after its message is deleted. connection.rs: a service's connection answers Ping and ServicePost and refuses everything else; a person's connection is refused ServicePost (E_NOT_ALLOWED) before anything looks at it; dispatch without a journal answers E_NO_STORAGE. Client (apps/crewcraft): ServiceLink::post sends the request and takes the posted frame for its own id; a request that does not fit the protocol is LinkError::Unsendable and nothing is sent. service_cli::post gives Posted { cursor, found }; a refusal is NotPosted(code) with a sentence for each code; a lost answer is PostUnknown, which says to run the same command again. service_cli::read_text reads the text from standard input, at most one message's worth, without the line ends at its end. main.rs: crewcraft service post <store-folder> <room> <key> prints '<cursor> posted' or '<cursor> found'. Not in this task: renewing a service's certificate, the author label in the apps, counting refused requests in health, audit lines.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SERVER.md",
+    "tasks/T620e-service-connection/task.json",
+    "crates/server-core/src/import.rs"
+  ]
+}

@@ -1,0 +1,47 @@
+{
+  "id": "T479-earlier-versions",
+  "title": "What a message said before it was edited",
+  "crate": "crewcraft-server",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/src/stored_device_auth.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/room_commands.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/client-core/src/lib.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/versions.rs",
+    "crates/desktop-ui/tests/t479_earlier_versions.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/request.rs",
+    "crates/proto/src/versions.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/current.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/import.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/versions.rs",
+    "crates/server-core/tests/t479_imported_versions.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/SERVER.md",
+    "docs/SPEC.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t479_earlier_versions.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t479_earlier_versions",
+  "depends_on": [
+    "T478-deleted-line",
+    "T477-moderator-delete"
+  ],
+  "spec": "The server keeps what a message said before each edit, with when it was replaced, for as long as the message is there; both come back from the journal after a restart, and from an import where it says so. Request `ListVersions` (tag 77, announced by `more::VERSIONS`) reads them, newest first, 16 a frame (158). Its author may, and an admin or an owner of a room that has roles; whoever reads those of someone else's message is named in the audit log (`message.versions`). In a direct message only the author may. In the app an edited message offers Earlier versions, under the message once it is selected, to those who may; the dialog shows each with when it was replaced. On the command line: `versions <cursor>`.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SPEC.md"
+  ]
+}

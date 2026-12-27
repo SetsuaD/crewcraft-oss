@@ -2,6 +2,8 @@
 //!
 //! `enroll_external` is the same exchange through the server's identity provider (task T611i): `RedeemExternal`, the
 //! browser part (`browse`, passed in), `ConfirmExternal`, `Activated`.
+//!
+//! `enroll_service` enrolls a device of a service account (task T620d): one `EnrollService`, then `Activated`.
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -33,6 +35,11 @@ const ERR_WRONG_PATH: u16 = 6;
 /// The server's code for "the provider's sign-in does not match the invitation, or was not allowed", answering
 /// `ConfirmExternal` (`crewcraft_bootstrap::ERR_EXTERNAL_REFUSED`).
 pub const ERR_EXTERNAL_REFUSED: u16 = 7;
+/// The server's code for "too many tries for now" (`crewcraft_bootstrap::ERR_RATE_LIMITED`).
+pub const ERR_RATE_LIMITED: u16 = 3;
+/// The server's code for "that is not this account's password and code", answering `ConfirmTotp` for someone who has an
+/// account (`crewcraft_bootstrap::ERR_NOT_CONFIRMED`, task T418b).
+pub const ERR_NOT_CONFIRMED: u16 = 8;
 
 /// A device's signing request for enrolling through the server's identity provider: no password (task T611i).
 pub struct ExternalEnrollmentRequest<'a> {
@@ -64,13 +71,19 @@ pub struct EnrollmentRequest<'a> {
     pub expected_spki: &'a [u8],
 }
 
-/// Sensitive setup information for the protected enrollment prompt.
-pub struct TotpSetup<'a>(&'a str);
+/// Sensitive setup information for the protected enrollment prompt; nothing for someone who has an authenticator for this
+/// account already (task T418b).
+pub struct TotpSetup<'a>(Option<&'a str>);
 
 impl TotpSetup<'_> {
-    /// Use only to show a protected QR code or authenticator setup view.
+    /// Use only to show a protected QR code or authenticator setup view. Empty for an existing account.
     pub fn protected_uri(&self) -> &str {
-        self.0
+        self.0.unwrap_or_default()
+    }
+
+    /// Whether the person has an account here already: ask for a code of the authenticator they have (task T418b).
+    pub fn existing_account(&self) -> bool {
+        self.0.is_none()
     }
 }
 
@@ -161,17 +174,20 @@ pub fn enroll(
         send(&mut stream, REDEEM_ID, &redeem).map_err(EnrollmentError::Setup)?;
         let setup = receive(&mut stream, REDEEM_ID, MAX_SETUP_REPLY).map_err(EnrollmentError::Setup)?;
         let uri = match setup {
-            BootstrapResponse::Setup { totp_uri } => totp_uri,
+            BootstrapResponse::Setup { totp_uri } => Some(totp_uri),
+            BootstrapResponse::ExistingAccount => None,
             BootstrapResponse::Error { code: ERR_WRONG_PATH } => return Err(EnrollmentError::WrongPath),
             BootstrapResponse::Error { code } => return Err(EnrollmentError::SetupRefused(code)),
             BootstrapResponse::Activated { .. } | BootstrapResponse::ExternalStart { .. } => {
                 return Err(EnrollmentError::Setup(ExchangeProblem::UnexpectedReply));
             }
         };
-        if uri.strip_prefix("otpauth://totp/").is_none_or(|rest| rest.is_empty()) || uri.bytes().any(|byte| byte.is_ascii_control()) {
+        let usable =
+            |uri: &str| uri.strip_prefix("otpauth://totp/").is_some_and(|rest| !rest.is_empty()) && !uri.bytes().any(|byte| byte.is_ascii_control());
+        if !uri.as_deref().is_none_or(usable) {
             return Err(EnrollmentError::Setup(ExchangeProblem::InvalidSetupUri));
         }
-        prompt(TotpSetup(&uri)).ok_or(EnrollmentError::PromptCancelled)?
+        prompt(TotpSetup(uri.as_deref())).ok_or(EnrollmentError::PromptCancelled)?
     };
 
     send(&mut stream, CONFIRM_ID, &BootstrapRequest::ConfirmTotp { code: code.0 }).map_err(EnrollmentError::ConfirmationUnknown)?;
@@ -181,7 +197,49 @@ pub fn enroll(
                 .map_err(EnrollmentError::ActivatedCertificateRejected)
         }
         BootstrapResponse::Error { code } => Err(EnrollmentError::ConfirmRefused(code)),
-        BootstrapResponse::Setup { .. } | BootstrapResponse::ExternalStart { .. } => {
+        BootstrapResponse::Setup { .. } | BootstrapResponse::ExternalStart { .. } | BootstrapResponse::ExistingAccount => {
+            Err(EnrollmentError::ConfirmationUnknown(ExchangeProblem::UnexpectedReply))
+        }
+    }
+}
+
+/// What a service account's device sends to enroll (task T620d). A service has no password and no authenticator.
+pub struct ServiceEnrollmentRequest<'a> {
+    pub device_name: &'a str,
+    pub csr: &'a [u8],
+    pub expected_spki: &'a [u8],
+}
+
+/// Enroll a device of a service account on a server-authenticated TLS stream (task T620d): one `EnrollService`,
+/// answered `Activated`. The stream is consumed, and nothing is saved.
+///
+/// The server takes the request only on a connection opened with a service's invitation. With a person's it closes
+/// the connection without a reply, which arrives here as `ConfirmationUnknown(Io(UnexpectedEof))`, exactly as a lost
+/// answer does. A request that could not be built is `Setup` (nothing was sent); a refusal is `ConfirmRefused`.
+pub fn enroll_service(
+    mut stream: impl Read + Write,
+    request: ServiceEnrollmentRequest<'_>,
+    pinned_root_der: &[u8],
+) -> Result<VerifiedDeviceChain, EnrollmentError> {
+    let root = parse_der(pinned_root_der).map_err(|_| EnrollmentError::InvalidTrust)?;
+    let mut roots = RootCertStore::empty();
+    roots.add(CertificateDer::from(pinned_root_der)).map_err(|_| EnrollmentError::InvalidTrust)?;
+    let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), Arc::new(ring::default_provider()))
+        .build()
+        .map_err(|_| EnrollmentError::InvalidTrust)?;
+
+    let enroll = BootstrapRequest::EnrollService { device_name: request.device_name.into(), csr: request.csr.to_vec() };
+    send(&mut stream, REDEEM_ID, &enroll).map_err(|problem| match problem {
+        ExchangeProblem::Codec(_) => EnrollmentError::Setup(problem),
+        _ => EnrollmentError::ConfirmationUnknown(problem),
+    })?;
+    match receive(&mut stream, REDEEM_ID, MAX_CONFIRM_REPLY).map_err(EnrollmentError::ConfirmationUnknown)? {
+        BootstrapResponse::Activated { certificate, issuer_certificate } => {
+            verify_device_chain(certificate, issuer_certificate, request.expected_spki, &root, &*verifier)
+                .map_err(EnrollmentError::ActivatedCertificateRejected)
+        }
+        BootstrapResponse::Error { code } => Err(EnrollmentError::ConfirmRefused(code)),
+        BootstrapResponse::Setup { .. } | BootstrapResponse::ExternalStart { .. } | BootstrapResponse::ExistingAccount => {
             Err(EnrollmentError::ConfirmationUnknown(ExchangeProblem::UnexpectedReply))
         }
     }
@@ -212,7 +270,7 @@ pub fn enroll_external(
         }
         BootstrapResponse::Error { code: ERR_WRONG_PATH } => return Err(EnrollmentError::WrongPath),
         BootstrapResponse::Error { code } => return Err(EnrollmentError::SetupRefused(code)),
-        BootstrapResponse::Setup { .. } | BootstrapResponse::Activated { .. } => {
+        BootstrapResponse::Setup { .. } | BootstrapResponse::Activated { .. } | BootstrapResponse::ExistingAccount => {
             return Err(EnrollmentError::Setup(ExchangeProblem::UnexpectedReply));
         }
     };
@@ -230,7 +288,7 @@ pub fn enroll_external(
                 .map_err(EnrollmentError::ActivatedCertificateRejected)
         }
         BootstrapResponse::Error { code } => Err(EnrollmentError::ConfirmRefused(code)),
-        BootstrapResponse::Setup { .. } | BootstrapResponse::ExternalStart { .. } => {
+        BootstrapResponse::Setup { .. } | BootstrapResponse::ExternalStart { .. } | BootstrapResponse::ExistingAccount => {
             Err(EnrollmentError::ConfirmationUnknown(ExchangeProblem::UnexpectedReply))
         }
     }

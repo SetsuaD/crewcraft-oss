@@ -4,13 +4,28 @@
 //! (through generated bindings). Calls: `crewcraft-proto`. Filled in from milestone M2 (ROADMAP.md).
 
 pub use crewcraft_proto::PROTOCOL_VERSION;
+pub use crewcraft_proto::call_history;
+pub use crewcraft_proto::devices;
+pub use crewcraft_proto::feedback;
+pub use crewcraft_proto::file_pages;
+pub use crewcraft_proto::find;
+pub use crewcraft_proto::later;
+pub use crewcraft_proto::look_into;
+pub use crewcraft_proto::polls;
+pub use crewcraft_proto::presence;
+pub use crewcraft_proto::receipts;
+pub use crewcraft_proto::reports;
+pub use crewcraft_proto::versions;
 pub mod calendar;
+pub mod camera_notes;
 pub mod client;
 pub mod guest;
 pub mod inbox;
+pub mod invitation;
 pub mod notify;
 pub mod outbox;
 pub mod requests;
 pub mod room_view;
+pub mod sections;
 pub mod session;
 pub mod timeline;

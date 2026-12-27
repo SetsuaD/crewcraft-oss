@@ -5,7 +5,8 @@
 //! request at a time, and never makes a room itself: it hands `Command::CreateRoom` to the worker.
 //!
 //! What was typed and picked stays until the room is made or the person cancels: opening a room or another area only
-//! puts the form away. Finding people (`PeopleSearch`) is shared with the Direct message form (`direct`).
+//! puts the form away. Finding people (`PeopleSearch`) is shared with the Direct message form (`direct`) and the
+//! Members pane (`members`).
 
 use std::collections::BTreeSet;
 
@@ -166,11 +167,15 @@ impl Window {
         let button = ui.add_sized([ui.available_width(), height], Button::selectable(self.new_room.open, "New room"));
         focus_if(&mut self.new_room.focus_to, Return::Open, &button);
         if button.clicked() && !self.new_room.open {
-            self.put_forms_away();
-            self.new_room.open = true;
-            self.new_room.people.ask_again();
-            self.new_room.focus_to = Some(Return::Name);
+            self.open_new_room();
         }
+    }
+
+    pub(crate) fn open_new_room(&mut self) {
+        self.put_forms_away();
+        self.new_room.open = true;
+        self.new_room.people.ask_again();
+        self.new_room.focus_to = Some(Return::Name);
     }
 
     /// Put the form away and forget what was typed, with focus back on the button that opened it. A room already asked
@@ -184,18 +189,25 @@ impl Window {
 
     pub(crate) fn found_people(&mut self, query: String, found: Option<FoundPeople>) {
         self.new_room.people.answered(&query, found.clone());
+        self.members.people.answered(&query, found.clone());
         self.direct.people.answered(&query, found);
     }
 
-    /// The connection is new, for both forms.
+    /// The connection is new, for the forms and the Members pane.
     pub(crate) fn forms_reconnected(&mut self) {
         self.new_room.reconnected();
+        self.members.people.reconnected();
         self.direct.people.reconnected();
     }
 
     /// Whether a form that is `open` is what the person is looking at, not behind another area.
     pub(crate) fn form_shows(&self, open: bool) -> bool {
-        let covered = self.activity_filter.is_some() || self.calendar.open || self.saved_view || self.files_view.is_some();
+        let covered = self.activity_filter.is_some()
+            || self.calendar.open
+            || self.saved_view
+            || self.files_view.is_some()
+            || self.calls_page.open
+            || self.find.open;
         open && !covered && self.phone_pane != PhonePane::Account
     }
 
@@ -206,7 +218,7 @@ impl Window {
             let waiting = self.form_shows(self.new_room.open);
             self.new_room = self.new_room.cleared();
             if waiting {
-                self.room_filter.clear();
+                self.list_all_rooms();
                 self.results = None;
                 self.open_room(room, true);
                 self.phone_pane = PhonePane::Conversation;
@@ -270,7 +282,7 @@ impl Window {
         let mut cancel = false;
         let mut create = false;
         egui::CentralPanel::default_margins().show(ui, |ui| {
-            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ScrollArea::vertical().id_salt("new-room").auto_shrink(false).show(ui, |ui| {
                 ui.heading("New room");
                 let label = ui.label("Room name");
                 let name = ui.add(TextEdit::singleline(&mut form.name).char_limit(MAX_NAME_CHARS).desired_width(320.0)).labelled_by(label.id);

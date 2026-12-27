@@ -116,6 +116,11 @@ impl Receiver {
         Frame { seq, timestamp, kind: FrameKind::Concealed, pcm }
     }
 
+    /// Packets waiting for their turn: how far behind the newest one this stream plays, in 20 ms frames.
+    pub fn held(&self) -> usize {
+        self.jitter.len()
+    }
+
     /// The counters so far.
     pub fn stats(&self) -> ReceiverStats {
         ReceiverStats { jitter: self.jitter.stats(), recovered: self.recovered, concealed: self.concealed, decode_errors: self.decode_errors }

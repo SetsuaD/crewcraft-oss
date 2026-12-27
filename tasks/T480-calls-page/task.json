@@ -1,0 +1,43 @@
+{
+  "id": "T480-calls-page",
+  "title": "A page of past calls, missed calls and people to call",
+  "crate": "crewcraft-server",
+  "files": [
+    "README.md",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/room_commands.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/client-core/src/lib.rs",
+    "crates/desktop-ui/src/calls_page.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/new_room.rs",
+    "crates/desktop-ui/tests/t480_calls_page.rs",
+    "crates/proto/src/call_history.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/request.rs",
+    "crates/server-core/src/calls.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/tests/t480_past_calls.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/CALLS.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t480_calls_page.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t480_calls_page",
+  "depends_on": [
+    "T479-earlier-versions",
+    "T360a2-calls-app"
+  ],
+  "spec": "Request `ListCalls` (tag 78, announced by `more::CALL_HISTORY`) lists the calls of the rooms a person is in: every one they were in, those that go on, and those they missed (`DurableServer::missed_calls`), or only the missed ones; newest first, 32 a frame (159). A guest meeting's call is listed for those who were in it. In the app Calls in the app bar (Ctrl+6; on a phone a button beside Saved and Calendar) opens a page with All calls, Missed and People, the last being whom the person writes to directly. Every row calls back, joins a call that goes on, or opens the room. The page keeps up with calls that begin and end. On the command line: `calls [missed]`.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SPEC.md"
+  ]
+}

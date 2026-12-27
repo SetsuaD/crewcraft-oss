@@ -1,0 +1,37 @@
+{
+  "id": "T494-linked-rooms",
+  "title": "A room for a record in another system",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft-server/src/service_refusals.rs",
+    "apps/crewcraft-server/tests/t494_linked_room.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/service_cli.rs",
+    "apps/crewcraft/src/service_link.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/linked_room.rs",
+    "crates/proto/src/request.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/linked_room.rs",
+    "crates/server-core/src/members.rs",
+    "crates/server-core/src/op.rs",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t494_linked_room.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t494_linked_room",
+  "depends_on": [
+    "T319a-members",
+    "T621-service-notice"
+  ],
+  "spec": "REQUIREMENTS 2.2 'Linked rooms' and 2.11 'make sure a room exists for a record in another system'. Protocol (crates/proto, linked_room): request ServiceRoom { record, name, people }, tag 93, answered Ok and a linked room frame (168): the room's short name, whether it was found, and those named who are not in it. No feature bit: only a service account's connection may send it, and a person's gets E_NOT_ALLOWED. Server core (linked_room): DurableServer::service_room finds the room this service has for the record, or makes it with the name, owned by the first person named who has an account they can use (E_NO_SUCH_PERSON when there is none), the service an admin and the others members. Found: the name asked for is ignored, and those newly named are put in with the line that says so, but nobody the service has put in before or whom someone took out. The service made a member puts nobody in; taken out, E_NOT_ALLOWED and no other room is made. Who is named and not in the room afterwards is in the answer and is no error. Bounds: 200 rooms a service a day (E_TOO_MANY_ROOMS), a room's size (E_ROOM_FULL), the service's message bucket, taken from only when something changes (E_RATE_LIMITED). The record has the form of a post's key (E_BAD_KEY). Op::LinkedRoom (journal tag 67: time, service, record, name, people) is one record for the making and for each later putting in. A record belongs to one service. Client: crewcraft service room <store> <record> <room-name> <email>... prints the short name with made or found, and an absent line for each person not in the room; 'refused <code>' for a refusal. docs/SERVER.md describes it. Not in this task: a link that opens the room in the app, showing the record in the room, renaming the room or taking people out as the service.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SERVER.md",
+    "crates/server-core/src/service_notice.rs",
+    "crates/server-core/src/members.rs"
+  ]
+}

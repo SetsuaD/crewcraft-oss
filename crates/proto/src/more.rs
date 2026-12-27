@@ -1,0 +1,74 @@
+//! Room for more features (task T443). The handshake's `u32` of features is full: its last bit, `request::FEATURE_MORE`,
+//! says that this side has a second set, which one request then settles.
+//!
+//! Owns: the features of that set. A new feature goes here. Used by the server's connection, which grants what both sides
+//! know, and by the client's session, which asks for them.
+//!
+//! Wire: request `MoreFeatures` (`request::MORE_FEATURES`, tag 72), only after a handshake that agreed to `FEATURE_MORE`:
+//! `u64 features`, everything the client knows; answered `Ok { cursor }` with those of them the server knows too. They hold
+//! from that answer on, for this connection. A bit neither side has a name for is not granted.
+
+/// Being told of a room's messages only when they mention the person: `room_settings::RoomSetting::MentionsOnly`.
+pub const MENTIONS_ONLY: u64 = 1;
+
+/// A person's own sections of their room list: `sections` (task T447).
+pub const SECTIONS: u64 = 2;
+
+/// A person's own devices: `devices` (task T469).
+pub const DEVICES: u64 = 4;
+
+/// The earlier versions of an edited message: `versions` (task T479).
+pub const VERSIONS: u64 = 8;
+
+/// The calls a person had or missed: `call_history` (task T480).
+pub const CALL_HISTORY: u64 = 16;
+
+/// Who is there, and what a person says of themself: `presence` (task T481).
+pub const PRESENCE: u64 = 32;
+
+/// Who is writing a message in a room: `writing` (task T483).
+pub const WRITING: u64 = 64;
+
+/// Who has read how far in a room: `receipts` (task T485).
+pub const RECEIPTS: u64 = 128;
+
+/// Messages reported to the moderators: `reports` (task T486).
+pub const REPORTS: u64 = 256;
+
+/// Messages the server sends later: `later` (task T487).
+pub const LATER: u64 = 512;
+
+/// Polls in a room: `polls` (task T488).
+pub const POLLS: u64 = 1024;
+
+/// Search page after page: `find` (task T492).
+pub const FIND: u64 = 2048;
+/// The files of all rooms page after page: `file_pages` (task T493).
+pub const FILE_PAGES: u64 = 4096;
+
+/// A moderator looks into rooms they are not in: `look_into` (task T495).
+pub const LOOK_INTO: u64 = 8192;
+
+/// The presence frame says who has not signed in yet: `presence::State::NotYet` (task T497).
+pub const NOT_YET: u64 = 16384;
+
+/// Feedback about the app: `feedback` (task T506). A server grants it only when it has somewhere to send feedback.
+pub const FEEDBACK: u64 = 32768;
+
+/// Every feature of the second set this build knows.
+pub const ALL: u64 = MENTIONS_ONLY
+    | SECTIONS
+    | DEVICES
+    | VERSIONS
+    | CALL_HISTORY
+    | PRESENCE
+    | WRITING
+    | RECEIPTS
+    | REPORTS
+    | LATER
+    | POLLS
+    | FIND
+    | FILE_PAGES
+    | LOOK_INTO
+    | NOT_YET
+    | FEEDBACK;

@@ -1,0 +1,42 @@
+{
+  "id": "T490-unread-badge",
+  "title": "The unread count on the app's icon, and muting the sounds from the tray",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "Cargo.lock",
+    "README.md",
+    "apps/crewcraft/Cargo.toml",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/badge.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/notices.rs",
+    "apps/crewcraft/src/sound_file.rs",
+    "apps/crewcraft/src/tray.rs",
+    "apps/crewcraft/tests/t490_mute_sounds.rs",
+    "crates/desktop-ui/src/app_update.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/ring.rs",
+    "crates/desktop-ui/src/sound.rs",
+    "crates/notify/src/lib.rs",
+    "crates/notify/src/linux.rs",
+    "crates/notify/src/text.rs",
+    "crates/notify/src/windows.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/CALLS.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t490_tray_menu.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t490_tray_menu",
+  "depends_on": [
+    "T476-calls-ring"
+  ],
+  "spec": "How many messages wait, in the rooms the person neither muted nor hid, is painted on the tray's icon and on the window's, 9+ from ten on, and is in the window's title. On Windows the taskbar's own icon has it, on macOS the Dock's badge, and on Linux the dock is told over D-Bus (`com.canonical.Unity.LauncherEntry`). It goes when nothing waits or the person signs out. The tray's menu has Mute sounds, a check: neither a call that rings nor a notification makes a sound, both still show, and the call the person is in is heard. The dialog for the speaker, Ctrl+K and `crewcraft sound all on|off` do the same, and `sound.toml` keeps it. The menu also names the version that runs or, once the server has said so, the newer one, which opens the page to get it. Phones have neither.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/ACCESSIBILITY.md",
+    "docs/CALLS.md"
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "id": "T437-failed-edit",
+  "title": "The new wording of a message that was not saved can be edited on",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "apps/crewcraft-server/tests/t436_given_back.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/desktop-ui/src/given_back.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/room_gone.rs",
+    "crates/desktop-ui/tests/t437_failed_edit.rs",
+    "tasks/T436-given-back/test.rs"
+  ],
+  "test_path": "crates/desktop-ui/tests/t437_failed_edit.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t437_failed_edit",
+  "depends_on": [
+    "T436-given-back"
+  ],
+  "spec": "When the edit of a message is not saved, for any reason, the app says so and the edit goes on with the new wording: at once when its room is open and nothing else is being edited or quoted, else when the room is opened next, and the room is marked draft until then. The wording never becomes the room's unsent message. Cancel editing gives it up. It does not outlast the session or the app.",
+  "status": "done",
+  "context": []
+}

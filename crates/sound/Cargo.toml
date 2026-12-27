@@ -1,0 +1,24 @@
+[package]
+name = "crewcraft-sound"
+description = "Microphones and speakers for calls: 48 kHz mono in 20 ms frames on every platform, with no C compiled"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+crewcraft-audio.workspace = true
+
+# Linux: the sound server's own protocol, spoken in Rust over its socket. PipeWire answers it as PulseAudio does.
+[target.'cfg(target_os = "linux")'.dependencies]
+pulseaudio = "0.3"
+futures-executor = { version = "0.3", default-features = false, features = ["std"] }
+
+# Windows (WASAPI), macOS and iOS (Core Audio) and Android (AAudio). On Linux this crate would link the system's ALSA
+# library through a C build helper, so it is not used there (docs/NON-RUST-DEPENDENCIES.md).
+[target.'cfg(any(windows, target_vendor = "apple", target_os = "android"))'.dependencies]
+cpal = "0.18"
+
+[lints]
+workspace = true

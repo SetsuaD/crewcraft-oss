@@ -1,0 +1,22 @@
+{
+  "id": "T242c-device-limit",
+  "title": "A device whose certificate ran out no longer counts toward the device limit",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "crates/server-core/src/account_store.rs",
+    "crates/server-core/src/devices.rs",
+    "crates/server-core/tests/t242c_device_limit.rs"
+  ],
+  "test_path": "crates/server-core/tests/t242c_device_limit.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t242c_device_limit",
+  "depends_on": [
+    "T242a-certificate-renewal"
+  ],
+  "spec": "A person may have MAX_DEVICES (10) devices that are not revoked. A device whose certificate has run out cannot connect, cannot renew (renewal needs a signed-in session) and cannot enroll again with its key, but it still counted, so a person whose old devices ran out could add no new one until somebody revoked them. Now such a device no longer counts. devices.rs: Device gets certificate_ms, when its newest certificate was issued (set by enroll, and by renew, which now takes now_ms); CERTIFICATE_LIFE_MS is the 90 days a device certificate lasts; check_enroll takes now_ms and counts a person's devices that are not revoked and whose certificate_ms is at most CERTIFICATE_LIFE_MS before now_ms. A device that ran out stays listed and is not revoked. Replaying an account journal applies the rule again to every enrollment, with the times the journal holds, so CERTIFICATE_LIFE_MS may only ever get smaller. account_store.rs passes the activation's time to check_enroll and the renewal's time to renew, and reads the one-day rest between renewals from certificate_ms instead of a map of its own. Done when the account store shows: a person at the limit is refused another device; a device that renewed still counts after its first certificate would have run out; a revoked device frees one place; a device counts at the last moment of its certificate and frees exactly one place a moment later; a device that ran out is still listed and not revoked; after a restart the journal gives the same answers; and long after every certificate ran out a full set of devices can be enrolled and no more.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SECURITY-DESIGN.md",
+    "tasks/T242a-certificate-renewal/task.json"
+  ]
+}

@@ -10,11 +10,13 @@ use std::process::Command;
 
 use crate::appimage;
 use crate::archive::{self, TreeFile};
+use crate::authenticode;
 use crate::deb::{self, DebInput};
 use crate::icon;
 use crate::linkage;
 use crate::macos;
 use crate::names::{Asset, CLIENT, SERVER, Target};
+use crate::notices;
 use crate::sums;
 use crate::version::{self, VERSION_ENV, Version};
 use crate::windows_msi::{self, MsiInput};
@@ -23,6 +25,7 @@ use crate::{Context, Error, Result};
 pub const USAGE: &str = "\
 usage: cargo xtask dist --out <dir> [--target linux-x86_64|windows-x86_64|macos-universal]...
                         [--appimage-runtime <file> | --no-appimage] [--receipt <file>] [--version <YEAR.MONTH.DAY>]
+                        [--signed-windows-client <file>]
 
 Builds crewcraft and crewcraft-server in release mode for each target and writes the release assets and
 SHA256SUMS.txt into <dir>. The version is the America/Chicago date of the checked-out commit, such as
@@ -30,7 +33,8 @@ SHA256SUMS.txt into <dir>. The version is the America/Chicago date of the checke
 macos-universal on a Mac (which is the only place macos-universal builds). The Linux AppImage needs the pinned
 AppImage runtime, given with --appimage-runtime or CREWCRAFT_APPIMAGE_RUNTIME; --no-appimage leaves it out.
 --receipt records a candidate build from a clean Git checkout, with a separate receipt path and an empty output
-directory. See docs/RELEASE.md.";
+directory. --signed-windows-client puts a signed copy of this commit's crewcraft.exe in the MSI, after checking that
+only the signature was added. See docs/RELEASE.md.";
 
 /// The parsed `dist` command line.
 #[derive(Debug, PartialEq, Eq)]
@@ -45,6 +49,8 @@ pub struct Options {
     pub appimage_runtime: Option<PathBuf>,
     /// False with `--no-appimage`.
     pub appimage: bool,
+    /// `--signed-windows-client`: this commit's `crewcraft.exe`, signed, for the MSI.
+    pub signed_windows_client: Option<PathBuf>,
 }
 
 /// Parses the arguments after `dist`.
@@ -55,6 +61,7 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
     let mut receipt = None;
     let mut appimage_runtime = None;
     let mut appimage = true;
+    let mut signed_windows_client = None;
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
         let mut value = || rest.next().ok_or_else(|| Error::new(format!("{flag} needs a value\n\n{USAGE}")));
@@ -72,6 +79,7 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
             "--receipt" => receipt = Some(PathBuf::from(value()?)),
             "--appimage-runtime" => appimage_runtime = Some(PathBuf::from(value()?)),
             "--no-appimage" => appimage = false,
+            "--signed-windows-client" => signed_windows_client = Some(PathBuf::from(value()?)),
             "--target" => {
                 let target = Target::parse(value()?)?;
                 if !targets.contains(&target) {
@@ -88,7 +96,10 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
     if !appimage && appimage_runtime.is_some() {
         return Err(Error::new(format!("--no-appimage and --appimage-runtime contradict each other\n\n{USAGE}")));
     }
-    Ok(Options { version, out, targets, receipt, appimage_runtime, appimage })
+    if signed_windows_client.is_some() && !targets.contains(&Target::WindowsX86_64) {
+        return Err(Error::new(format!("--signed-windows-client needs --target windows-x86_64\n\n{USAGE}")));
+    }
+    Ok(Options { version, out, targets, receipt, appimage_runtime, appimage, signed_windows_client })
 }
 
 /// The workspace root (the folder above `xtask/`).
@@ -328,20 +339,23 @@ pub(crate) fn read(path: &Path) -> Result<Vec<u8>> {
     fs::read(path).context(|| format!("reading {}", path.display()))
 }
 
-/// The license and notice files every package carries, as `(file name, contents)`. `with_font` adds the font
-/// license when the client bundles a font. `txt` gives each name a `.txt` extension, for Windows.
-pub(crate) fn license_files(root: &Path, with_font: bool, txt: bool) -> Result<Vec<(String, Vec<u8>)>> {
+/// The license and notice files every package of `package` for `triples` carries, as `(file name, contents)`: our
+/// own, the bundled font's (the server has none) and those of the software by others in it ([`notices`]). `txt`
+/// gives each name without an extension `.txt`, for Windows.
+pub fn license_files(root: &Path, package: &str, triples: &[&str], txt: bool) -> Result<Vec<(String, Vec<u8>)>> {
     let mut files = Vec::new();
     for name in ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"] {
         files.push((name.to_string(), read(&root.join(name))?));
     }
     let font_license = root.join("assets/fonts/OFL.txt");
-    if with_font && font_license.is_file() {
+    if package != SERVER && font_license.is_file() {
         files.push(("OFL.txt".to_string(), read(&font_license)?));
     }
+    files.push((notices::FILE.to_string(), notices::for_targets(root, package, triples)?));
+    files.push((notices::RUST_FILE.to_string(), notices::rust_library(root)?));
     if txt {
         for (name, _) in &mut files {
-            if !name.ends_with(".txt") {
+            if !name.contains('.') {
                 name.push_str(".txt");
             }
         }
@@ -413,7 +427,13 @@ fn build_target(
     if let Some(commit) = commit {
         ensure_build_head(root, commit)?;
     }
-    let client = read(&client_path)?;
+    let mut client = read(&client_path)?;
+    if let (Target::WindowsX86_64, Some(path)) = (target, &options.signed_windows_client) {
+        let signed = read(path)?;
+        authenticode::check_signed(&client, &signed)?;
+        println!("   {} is this build with a signature added", path.display());
+        client = signed;
+    }
     let server = read(&server_path)?;
     let svg = read(&root.join("assets/icon/crewcraft.svg"))?;
     let mut depends = Vec::new();
@@ -424,7 +444,8 @@ fn build_target(
         depends.extend(deb::WINDOW_DEPENDS.iter().map(|entry| entry.to_string()));
     }
     let pngs = icon::render_sizes(&svg, &icon::HICOLOR_SIZES)?;
-    let linux_docs = license_files(root, true, false)?;
+    let docs = license_files(root, CLIENT, target.triples(), target == Target::WindowsX86_64)?;
+    let server_docs = license_files(root, SERVER, target.triples(), target == Target::WindowsX86_64)?;
     let client_input = DebInput {
         version,
         binary: &client,
@@ -432,7 +453,7 @@ fn build_target(
         recommends: &deb::WINDOW_RECOMMENDS,
         svg: &svg,
         pngs: &pngs,
-        docs: &linux_docs,
+        docs: &docs,
         mtime: epoch,
     };
     for &asset in target.assets() {
@@ -462,13 +483,13 @@ fn build_target(
                     let links = linkage::elf_links(&server)?;
                     println!("   {SERVER} links {}", links.needed.join(", "));
                 }
-                let files = server_files(SERVER, &server, &license_files(root, false, false)?, SERVER_README);
+                let files = server_files(SERVER, &server, &server_docs, SERVER_README);
                 archive::tar_gz(&files, &format!("{}/", asset.stem(version)), epoch)?
             }
             Asset::ClientDmg => {
                 let work = work_dir(root, "dmg")?;
                 let staging = work.join(macos::VOLUME_NAME);
-                let app = macos::app_files(version, &client, &macos::render_icns(&svg)?, &linux_docs);
+                let app = macos::app_files(version, &client, &macos::render_icns(&svg)?, &docs);
                 macos::write_staging(&staging, &app)?;
                 macos::adhoc_sign(&staging.join(macos::APP_DIR))?;
                 let image = work.join(asset.file_name(version));
@@ -480,14 +501,13 @@ fn build_target(
                 linkage::check_windows_imports(&dlls)?;
                 println!("   {} imports {}", target.binary(CLIENT), dlls.join(", "));
                 let ico = icon::ico(&icon::render_sizes(&svg, &icon::ICO_SIZES)?)?;
-                let docs = license_files(root, true, true)?;
                 windows_msi::build(&MsiInput { version, exe: &client, docs: &docs, ico: &ico, mtime: epoch })?
             }
             Asset::ServerZip => {
                 let dlls = linkage::pe_imports(&server)?;
                 linkage::check_windows_imports(&dlls)?;
                 println!("   {} imports {}", target.binary(SERVER), dlls.join(", "));
-                let files = server_files(&target.binary(SERVER), &server, &license_files(root, false, true)?, SERVER_README);
+                let files = server_files(&target.binary(SERVER), &server, &server_docs, SERVER_README);
                 archive::zip(&files, &format!("{}/", asset.stem(version)), epoch)?
             }
         };
@@ -518,6 +538,10 @@ pub fn run(options: &Options) -> Result<()> {
     let epoch = source_date_epoch(&root)?;
     if options.targets.contains(&Target::MacosUniversal) {
         macos::require_macos()?;
+    }
+    if let Some(path) = &options.signed_windows_client {
+        // Before the build, so a wrong file is named at once; the comparison with the build comes after it.
+        authenticode::signature_start(&read(path)?)?;
     }
     let runtime = if options.appimage && linux { Some(appimage_runtime(options)?) } else { None };
     fs::create_dir_all(&options.out).context(|| format!("creating {}", options.out.display()))?;

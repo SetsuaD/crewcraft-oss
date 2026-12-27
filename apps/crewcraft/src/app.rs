@@ -15,28 +15,36 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crewcraft_desktop_ui::appearance::Appearance;
-use crewcraft_desktop_ui::{Action, Update, Window};
+use crewcraft_desktop_ui::{AccessEnds, Action, Update, Window};
 use crewcraft_enroll::{EnrollmentCode, InvitationLink};
+use crewcraft_ui_model::{Command, DeviceChoice};
 use zeroize::Zeroizing;
 
 use crate::bootstrap_transport::MAX_CONFIRMATION_WINDOW;
+use crate::call_sound::{CallDesk, CallDevices, system_devices};
 use crate::device::{DeviceError, StoredDevice};
 use crate::device_store::{DeviceStore, StoreError};
-use crate::enroll_client::{BrowserProblem, ERR_EXTERNAL_REFUSED};
+use crate::enroll_client::{BrowserProblem, ERR_EXTERNAL_REFUSED, ERR_NOT_CONFIRMED, ERR_RATE_LIMITED};
 use crate::enrollment::{Enrollment, EnrollmentEvent, KeySource};
 use crate::hardware_key::{HardwareKeys, new_alias};
 use crate::key_vault::{OpenVault, SystemVault};
 use crate::lab_client::LabError;
+use crate::phone_files::{FileDesk, PhoneFiles, Step, remove_copy};
+use crate::phone_sound::{PhoneDevices, PhoneSound};
+use crate::renewal::{SavedCertificate, access_ends};
+use crate::ringer::Ringer;
 use crate::server_endpoint::ServerEndpoint;
 use crate::signed_in::{Credentials, valid_email};
 use crate::ticket_file::TicketFile;
-use crate::worker::{Browser, Event, Worker, WorkerConfig};
+use crate::unsent_file::{Pace, UnsentFile};
+use crate::worker::{Browser, Event, Installed, Problem, Worker, WorkerConfig, wall_ms};
 
 /// The one saved server profile of the first beta. Several servers come later.
 pub const PROFILE: &str = "default";
@@ -118,7 +126,7 @@ fn open_store(dir: &Path, open_vault: OpenVault<'_>) -> Result<DeviceStore, Stri
     DeviceStore::open_sealed(dir, vault).map_err(store_problem)
 }
 
-/// The file in the data folder that remembers the email last used to sign in (not a secret; it fills the form).
+/// The file in the data folder that remembers the email last used to sign in, or enrolled for (not a secret; it fills the form).
 pub const LAST_EMAIL_FILE: &str = "last-email";
 const MAX_EMAIL_FILE: u64 = 512;
 
@@ -210,6 +218,14 @@ pub fn device_name() -> String {
     format!("CrewCraft desktop on {os}")
 }
 
+/// The release version `cargo xtask` stamps into this build.
+pub(crate) const OWN_VERSION: Option<&str> = option_env!("CREWCRAFT_VERSION");
+
+/// The version in words, for the About dialog.
+fn about_version() -> String {
+    OWN_VERSION.map_or_else(|| "Built from source, without a version".to_owned(), |version| format!("Version {version}"))
+}
+
 /// The app without its window: it takes the window's actions and gives back window updates.
 pub struct Controller {
     store: Option<DeviceStore>,
@@ -224,10 +240,45 @@ pub struct Controller {
     worker: Option<(Worker, Receiver<Event>)>,
     /// What the window shows for each direct message instead of its name (task T318).
     labels: BTreeMap<String, String>,
+    /// The name people gave each room, by its short name (task T319c).
+    names: BTreeMap<String, String>,
     /// The hardware key store new device keys are made in; `None` on the desktop (software keys, sealed records).
     hardware: Option<Arc<dyn HardwareKeys>>,
     /// Opens an organization's sign-in page (tasks T611h, T611i): the system browser, or a test's or a phone's own.
     browser: Browser,
+    /// Opens the links of messages (task T473): on a computer also `http` ones, else as `browser`.
+    links: Browser,
+    /// The microphone and speaker for calls (T451, T452): the system's, or a test's own.
+    call_desk: Arc<CallDesk>,
+    /// Someone looks for the devices there are.
+    looking: Vec<Receiver<Update>>,
+    /// The tone of the call that rings (T476), and whether the person was told that there is nothing to play it on.
+    ringer: Option<Ringer>,
+    no_ringer_told: Arc<AtomicBool>,
+    /// The version this app was released as (T413b); `None` for a build from source, which never asks for a newer one.
+    version: Option<String>,
+    /// The worker's last `CertificateEnds`, and what the window was last told of it (task T242d).
+    certificate: Option<(i64, bool)>,
+    access_sent: Option<AccessEnds>,
+    /// Photos and files from the phone's own pickers (task T429); `None` on a computer.
+    files: Option<FileDesk>,
+    /// Where this device keeps what was not sent, who is signed in, and when it is written (task T435).
+    unsent: Option<UnsentFile>,
+    person: Option<String>,
+    pace: Pace,
+}
+
+/// What a phone gives the app.
+pub struct Phone {
+    /// Where its device keys are made and stay.
+    pub keys: Arc<dyn HardwareKeys>,
+    /// Opens a page in the phone's browser (`loopback::phone_browser`).
+    pub browser: Browser,
+    /// Its pickers for photos and files, and its way to keep a file (task T429). Without them the app asks for a path,
+    /// as on a computer.
+    pub files: Option<Arc<dyn PhoneFiles>>,
+    /// Its side of a call's sound (task T455). Without it calls use the devices as on a computer.
+    pub sound: Option<Arc<dyn PhoneSound>>,
 }
 
 impl Controller {
@@ -241,7 +292,20 @@ impl Controller {
     /// data folder or the person has opted out of the key store (`PLAIN_RECORD_SETTING`). When it cannot be opened, or
     /// does not answer, the app says so and still starts; it never falls back to a plain file on its own.
     pub fn start_with_vault(dir: Option<PathBuf>, open_vault: OpenVault<'_>, join: Join, wake: Wake, config: WorkerConfig) -> (Self, Vec<Update>) {
-        Self::start_with_store(dir, |dir| open_store(dir, open_vault), None, join, wake, config)
+        Self::start_as(OWN_VERSION, dir, open_vault, join, wake, config)
+    }
+
+    /// `start_with_vault` for an app released as `version` (T413b; tests pass their own), or for one that was not
+    /// released, which never asks its server for a newer one.
+    pub fn start_as(
+        version: Option<&str>,
+        dir: Option<PathBuf>,
+        open_vault: OpenVault<'_>,
+        join: Join,
+        wake: Wake,
+        config: WorkerConfig,
+    ) -> (Self, Vec<Update>) {
+        Self::start_with_store(version, dir, |dir| open_store(dir, open_vault), None, join, wake, config)
     }
 
     /// Start a phone app whose device keys live in the hardware key store `keys` (the Android Keystore; tests pass
@@ -253,14 +317,29 @@ impl Controller {
         wake: Wake,
         config: WorkerConfig,
     ) -> (Self, Vec<Update>) {
-        let store_keys = keys.clone();
-        Self::start_with_store(dir, move |dir| DeviceStore::open_hardware(dir, store_keys).map_err(store_problem), Some(keys), join, wake, config)
+        Self::start_phone(dir, Phone { keys, browser: Arc::new(crate::loopback::open_browser), files: None, sound: None }, join, wake, config)
+    }
+
+    /// `start_with_hardware_keys` on a phone, whose pages open with its own call (task T414a). The call is needed from
+    /// the start: a saved device's connection begins here.
+    pub fn start_phone(dir: Option<PathBuf>, phone: Phone, join: Join, wake: Wake, config: WorkerConfig) -> (Self, Vec<Update>) {
+        let store_keys = phone.keys.clone();
+        Self::start_with_store(
+            OWN_VERSION,
+            dir,
+            move |dir| DeviceStore::open_hardware(dir, store_keys).map_err(store_problem),
+            Some(phone),
+            join,
+            wake,
+            config,
+        )
     }
 
     fn start_with_store(
+        version: Option<&str>,
         dir: Option<PathBuf>,
         open: impl FnOnce(&Path) -> Result<DeviceStore, String>,
-        hardware: Option<Arc<dyn HardwareKeys>>,
+        phone: Option<Phone>,
         join: Join,
         wake: Wake,
         config: WorkerConfig,
@@ -278,7 +357,21 @@ impl Controller {
             }
         };
         let remembered = store.as_ref().and(dir.as_deref()).and_then(read_last_email);
-        let browser: Browser = Arc::new(crate::loopback::open_browser);
+        let links = phone.as_ref().map_or_else(|| Arc::new(crate::loopback::open_link) as Browser, |phone| phone.browser.clone());
+        let (hardware, browser, files, sound) = match phone {
+            Some(phone) => (Some(phone.keys), phone.browser, phone.files.map(FileDesk::new), phone.sound),
+            None => (None, Arc::new(crate::loopback::open_browser) as Browser, None, None),
+        };
+        if files.is_some() {
+            updates.push(Update::PicksFiles);
+        }
+        let devices = match sound {
+            Some(phone) => Arc::new(PhoneDevices::new(phone, system_devices())),
+            None => system_devices(),
+        };
+        let choice = dir.as_deref().map_or_else(|| Ok(DeviceChoice::default()), crate::sound_file::load);
+        updates.extend(choice.as_ref().err().cloned().map(Update::Failed));
+        let call_desk = Arc::new(CallDesk::new(devices, choice.unwrap_or_default()));
         let mut controller = Self {
             store,
             dir,
@@ -289,9 +382,23 @@ impl Controller {
             enrollment: None,
             worker: None,
             labels: BTreeMap::new(),
+            names: BTreeMap::new(),
             hardware,
             browser,
+            links,
+            call_desk,
+            looking: Vec::new(),
+            ringer: None,
+            no_ringer_told: Arc::default(),
+            version: version.filter(|version| !version.is_empty()).map(str::to_owned),
+            certificate: None,
+            access_sent: None,
+            files,
+            unsent: None,
+            person: None,
+            pace: Pace::default(),
         };
+        controller.wake_on_pictures();
         let saved = controller.store.as_ref().map(|store| store.load(PROFILE));
         match saved {
             Some(Ok(device)) => {
@@ -316,10 +423,68 @@ impl Controller {
         (controller, updates)
     }
 
-    /// Open organization sign-in pages with `browser` from now on (tests; a phone's own browser call). Applies to
+    /// Open organization sign-in pages, and links, with `browser` from now on (tests). Applies to
     /// enrollments started after this call, and to the connection of a device enrolled after it.
     pub fn set_browser(&mut self, browser: Browser) {
+        self.links = browser.clone();
         self.browser = browser;
+    }
+
+    /// Use `devices` in the calls of a device enrolled after this call (tests).
+    pub fn set_call_devices(&mut self, devices: Arc<dyn CallDevices>) {
+        self.call_desk = Arc::new(CallDesk::new(devices, self.call_desk.choice()));
+        self.wake_on_pictures();
+    }
+
+    /// Where the pictures of a call are, and whether there is a camera to offer here.
+    pub fn call_stage(&self) -> (crewcraft_ui_model::CallStage, bool) {
+        (self.call_desk.stage(), self.call_desk.devices().has_camera())
+    }
+
+    /// Whether a screen can be shared here.
+    pub fn has_screens(&self) -> bool {
+        self.call_desk.devices().has_screens()
+    }
+
+    fn wake_on_pictures(&self) {
+        let wake = self.wake.clone();
+        self.call_desk.stage().on_change(move || wake());
+    }
+
+    /// The microphone and speaker calls use here; `None` where the app does not choose them.
+    pub fn sound_choice(&self) -> Option<DeviceChoice> {
+        self.call_desk.devices().chosen_here().then(|| self.call_desk.choice())
+    }
+
+    /// Play the tone for `call`, or none.
+    pub fn ring(&mut self, call: Option<u64>) {
+        if self.ringer.as_ref().map(Ringer::call) == call {
+            return;
+        }
+        self.ringer = call.map(|call| {
+            let ((failed, looking), wake, told) = (mpsc::channel(), self.wake.clone(), self.no_ringer_told.clone());
+            self.looking.push(looking);
+            let speaker = self.call_desk.choice().speaker.map(|speaker| speaker.id);
+            Ringer::start(self.call_desk.devices(), speaker, call, move |trouble| {
+                // Said once: a computer with no speaker need not hear it at every call.
+                if !told.swap(true, Ordering::Relaxed) {
+                    let why = crate::sound_file::told(trouble);
+                    let _ = failed.send(Update::Failed(format!("The tone for the call could not be played: {why}.")));
+                    wake();
+                }
+            })
+        });
+    }
+
+    /// Look for devices or screens beside the window, because the system may take seconds to answer.
+    fn look(&mut self, find: impl FnOnce(&dyn CallDevices) -> Update + Send + 'static) {
+        let devices = self.call_desk.devices();
+        let ((done, looking), wake) = (mpsc::channel(), self.wake.clone());
+        let started = std::thread::Builder::new().name("crewcraft-look".into()).spawn(move || {
+            let _ = done.send(find(&*devices));
+            wake();
+        });
+        self.looking.extend(started.is_ok().then_some(looking));
     }
 
     /// Join from `link` on a short-lived thread, then start the enrollment `start` makes from the endpoint and code.
@@ -403,6 +568,52 @@ impl Controller {
                 }
                 Vec::new()
             }
+            Action::FindSoundDevices => {
+                self.look(|devices| Update::SoundDevices(devices.list()));
+                Vec::new()
+            }
+            Action::FindScreens => {
+                self.look(|devices| Update::Screens(devices.screens(true)));
+                Vec::new()
+            }
+            Action::UseSoundDevices(choice) => {
+                let saved = self.dir.as_deref().map(|dir| crate::sound_file::save(dir, &choice));
+                self.call_desk.choose(choice);
+                saved.and_then(Result::err).map(Update::Failed).into_iter().collect()
+            }
+            Action::OpenLink { address } => match (self.links)(&address) {
+                Ok(()) => Vec::new(),
+                Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+                    vec![Update::Failed(format!("CrewCraft opens only https links on this device. This one goes to {address}"))]
+                }
+                Err(_) => vec![Update::Failed(format!("The link could not be opened. It goes to {address}"))],
+            },
+            Action::GetApp { link } => match (self.browser)(&link) {
+                Ok(()) => Vec::new(),
+                Err(_) => vec![Update::Failed(format!("The page could not be opened. Get the new version of CrewCraft at {link}"))],
+            },
+            Action::AttachPicture { room, name, picture } => match &self.worker {
+                Some((worker, _)) if worker.attach_picture(room, name, picture) => Vec::new(),
+                _ => vec![Update::SignedOut],
+            },
+            Action::SendFeedback { mut feedback, picture } => {
+                feedback.version = self.version.clone().unwrap_or_default();
+                match &self.worker {
+                    Some((worker, _)) if worker.send_feedback(feedback, picture) => Vec::new(),
+                    _ => vec![Update::SignedOut],
+                }
+            }
+            Action::PickFiles { room, photos, most } => {
+                let step = self.files.as_mut().and_then(|files| files.pick(room, photos, most));
+                self.take_file_steps(step)
+            }
+            // On a phone a file is saved to a place of the app's own first, then handed to the person (T429).
+            Action::Room(Command::Save { file, size, name, to: None }) if self.files.is_some() => {
+                match self.files.as_mut().map(|files| files.place(&name)) {
+                    Some(Ok(place)) => self.act(Action::Room(Command::Save { file, size, name, to: Some(place) })),
+                    _ => vec![Update::Failed("The phone has no room to save the file.".to_owned())],
+                }
+            }
             Action::Room(command) => match &self.worker {
                 Some((worker, _)) if worker.send(command) => Vec::new(),
                 _ => vec![Update::SignedOut],
@@ -410,6 +621,11 @@ impl Controller {
             Action::SignOut => {
                 if let Some((worker, _)) = &self.worker {
                     worker.sign_out();
+                }
+                // Someone who signs out leaves nothing they wrote behind on this device.
+                self.person = None;
+                if let Some(unsent) = &self.unsent {
+                    unsent.clear();
                 }
                 vec![Update::SignedOut]
             }
@@ -419,6 +635,13 @@ impl Controller {
     /// Everything the enrollment and the worker reported since the last call.
     pub fn poll(&mut self) -> Vec<Update> {
         let mut updates = Vec::new();
+        self.looking.retain(|looking| match looking.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => true,
+            found => {
+                updates.extend(found);
+                false
+            }
+        });
         if let Some(joining) = &self.joining {
             match joining.try_recv() {
                 Ok(Ok(started)) => {
@@ -442,6 +665,7 @@ impl Controller {
         if let Some((_, events)) = &self.enrollment {
             loop {
                 match events.try_recv() {
+                    Ok(EnrollmentEvent::ExistingAccount) => updates.push(Update::ExistingAccount),
                     Ok(EnrollmentEvent::AuthenticatorSetup(setup)) => {
                         updates.push(Update::AuthenticatorSetup { otpauth_uri: setup.otpauth_uri().to_owned() });
                     }
@@ -476,9 +700,20 @@ impl Controller {
             if let Some(dir) = self.dir.as_deref() {
                 crate::worker::TicketKeeper::clear(&TicketFile::new(dir));
             }
+            // The person need not type the address this device was just enrolled for, now or at the next start (T428).
+            let person = crate::service_cli::subject_name(device.certificate());
+            if valid_email(&person) {
+                if let Some(dir) = self.store.as_ref().and(self.dir.as_deref()) {
+                    write_last_email(dir, &person);
+                }
+                updates.push(Update::LastEmail(person));
+            }
             updates.extend(self.use_device(&device));
         }
-        if let Some((_, events)) = &self.worker {
+        // While a device that is enrolled already enrolls again, what its present connection reports waits: a session
+        // that resumes or ends must not take the person off the enrollment (T417). A new enrollment replaces it.
+        let enrolling = self.joining.is_some() || self.enrollment.is_some();
+        if let Some((_, events)) = self.worker.as_ref().filter(|_| !enrolling) {
             loop {
                 match events.try_recv() {
                     Ok(event) => {
@@ -488,13 +723,45 @@ impl Controller {
                         if let Event::Directs { labels, .. } = &event {
                             self.labels.clone_from(labels);
                         }
-                        // The one sentence made here that names a room.
+                        if let Event::RoomDetails { details, .. } = &event {
+                            self.names = details.iter().map(|(room, (name, _))| (room.clone(), name.clone())).collect();
+                        }
+                        if let Event::CertificateEnds { runs_out, renewable } = event {
+                            self.certificate = Some((runs_out, renewable));
+                            continue;
+                        }
+                        // The window is told which version is running, which the worker's event does not say.
+                        if let Event::AppVersion(offer) = event {
+                            updates.push(Update::AppVersion(newer_app(self.version.as_deref(), offer)));
+                            continue;
+                        }
+                        if let Event::Saved { path } = &event
+                            && self.files.as_mut().is_some_and(|files| files.arrived(path))
+                        {
+                            continue;
+                        }
+                        let signed_in = if let Event::SignedIn { email, .. } = &event { Some(email.clone()) } else { None };
+                        let given_back = given_back(&event);
+                        // The sentences made here that name a room.
                         updates.extend(worker_update(match event {
-                            Event::PostFailed { room, text, problem } => {
-                                Event::PostFailed { room: self.labels.get(&room).cloned().unwrap_or(room), text, problem }
+                            Event::PostFailed { room, text, problem } if problem != Problem::NotInRoom => {
+                                let label = self.labels.get(&room).or_else(|| self.names.get(&room)).cloned();
+                                Event::PostFailed { room: label.unwrap_or(room), text, problem }
+                            }
+                            Event::ReplyFailed { room, parent, text, problem } => {
+                                let label = self.labels.get(&room).or_else(|| self.names.get(&room)).cloned();
+                                Event::ReplyFailed { room: label.unwrap_or(room), parent, text, problem }
                             }
                             event => event,
                         }));
+                        updates.extend(given_back);
+                        if let Some(person) = signed_in {
+                            let drafts = self.unsent.as_ref().map(|unsent| unsent.load(&person)).unwrap_or_default();
+                            self.person = Some(person);
+                            if !drafts.is_empty() {
+                                updates.push(Update::Drafts(drafts));
+                            }
+                        }
                     }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
@@ -506,12 +773,71 @@ impl Controller {
                 }
             }
         }
+        let steps = self.files.as_mut().map(FileDesk::poll).unwrap_or_default();
+        updates.extend(self.take_file_steps(steps));
+        // Looked at each time, so the days count down in an app that is left open (T242d).
+        let now_secs = i64::try_from(wall_ms() / 1000).unwrap_or(i64::MAX);
+        let access = self.certificate.and_then(|(runs_out, renewable)| access_ends(runs_out, renewable, now_secs));
+        if self.access_sent != access {
+            self.access_sent = access;
+            updates.push(Update::Access(access));
+        }
         updates
+    }
+
+    /// Carry out what the phone's pickers led to (task T429).
+    fn take_file_steps(&self, steps: impl IntoIterator<Item = Step>) -> Vec<Update> {
+        let mut updates = Vec::new();
+        for step in steps {
+            match step {
+                Step::Say(sentence) => updates.push(Update::Failed(sentence)),
+                Step::Kept(sentence) => updates.push(Update::Done(sentence)),
+                Step::Send { room, files } => {
+                    updates.push(Update::Adding { room: room.clone(), files: files.len() });
+                    for path in files {
+                        if !self.worker.as_ref().is_some_and(|(worker, _)| worker.attach_copy(room.clone(), path.clone())) {
+                            remove_copy(&path);
+                            updates.push(Update::SignedOut);
+                        }
+                    }
+                }
+            }
+        }
+        updates
+    }
+
+    /// Whether the phone is showing a picker or a sheet: nothing else tells the app when the person is done with it, so
+    /// it must look again (task T429).
+    pub fn waiting_for_files(&self) -> bool {
+        self.files.as_ref().is_some_and(FileDesk::waiting)
+    }
+
+    /// Keep what `window` holds unsent for the next start, not at every key press but once a second, and at once in a
+    /// `hurry`. Gives back when to look again, if something waits (task T435).
+    pub fn keep_unsent(&mut self, window: &Window, hurry: bool) -> Option<Duration> {
+        let (Some(unsent), Some(person)) = (&self.unsent, &self.person) else { return None };
+        match self.pace.look(window.unsent_changes(), Instant::now(), hurry) {
+            Ok(write) => {
+                if write {
+                    unsent.save(person, window.unsent_rooms());
+                }
+                None
+            }
+            Err(wait) => Some(wait),
+        }
     }
 
     /// Start the worker for an enrolled device and show its sign-in screen.
     fn use_device(&mut self, device: &StoredDevice) -> Vec<Update> {
         let server = device.endpoint().address().to_owned();
+        // The connection of this device says when its certificate runs out.
+        self.certificate = None;
+        // Without its key a sealed store keeps no unsent text either.
+        self.person = None;
+        self.unsent = match (&self.store, self.dir.as_deref()) {
+            (Some(store), Some(dir)) => UnsentFile::new(dir, store, PROFILE, device.endpoint().fingerprint()).ok(),
+            _ => None,
+        };
         let identity = match device.identity() {
             Ok(identity) => identity,
             Err(error) => return vec![Update::NeedsEnrollment, Update::Failed(enrollment_problem(error))],
@@ -519,25 +845,52 @@ impl Controller {
         let wake = self.wake.clone();
         // The resume ticket (T240) is kept next to the saved device, so a restart can reopen the session without a
         // code; with nowhere to keep the device, it is kept in memory only.
-        let started = match (&self.store, self.dir.as_deref()) {
-            (Some(_), Some(dir)) => Worker::start_with_browser(
-                device.endpoint().clone(),
-                identity,
-                self.config,
-                Box::new(TicketFile::new(dir)),
-                self.browser.clone(),
-                move || wake(),
-            ),
-            _ => Worker::start(device.endpoint().clone(), identity, self.config, move || wake()),
+        let installed = match (&self.store, self.dir.as_deref()) {
+            // With a saved device, its certificate is also renewed before it runs out (T242b).
+            (Some(store), Some(dir)) => Installed {
+                keeper: Box::new(TicketFile::new(dir)),
+                certificates: Box::new(SavedCertificate::new(store.clone(), PROFILE)),
+                browser: self.browser.clone(),
+                app: self.version.clone().map(|version| (std::env::consts::OS.to_owned(), version)),
+                sound: Some(self.call_desk.clone()),
+            },
+            _ => Installed { sound: Some(self.call_desk.clone()), ..Installed::kept_nowhere() },
         };
+        let started = Worker::start_installed(device.endpoint().clone(), identity, self.config, installed, move || wake());
         match started {
             Ok(worker) => {
+                // Without it the window's own input still says that the person is there.
+                let _ = worker.0.follow_use(crate::computer_use::LOOK, crate::computer_use::idle);
                 self.worker = Some(worker);
                 vec![Update::Enrolled { server }]
             }
             Err(_) => vec![Update::Enrolled { server }, Update::Failed("CrewCraft could not start its connection.".to_owned())],
         }
     }
+}
+
+/// What the window is told about a newer version than `current`.
+fn newer_app(current: Option<&str>, offer: Option<crewcraft_proto::app_update::Offer>) -> Option<crewcraft_desktop_ui::NewerApp> {
+    let current = current?.to_owned();
+    offer.map(|offer| crewcraft_desktop_ui::NewerApp { current, newest: offer.newest, required: offer.required, link: offer.link })
+}
+
+/// The text of a message that was not sent, for the box it was written in (task T436). A message to a room the person is no
+/// longer in comes back through `worker_update`.
+pub fn given_back(event: &Event) -> Option<Update> {
+    let may_have_arrived = |problem: &Problem| matches!(problem, Problem::Lost(_) | Problem::Protocol);
+    let (room, parent, text, problem) = match event {
+        Event::EditFailed { room, target, text, problem } => {
+            let (room, text, may_have_arrived) = (room.clone(), text.clone(), may_have_arrived(problem));
+            return Some(Update::EditGivenBack { room, target: *target, text, may_have_arrived });
+        }
+        Event::PostFailed { problem: Problem::NotInRoom, .. } => return None,
+        Event::PostFailed { room, text, problem } => (room, None, text, problem),
+        Event::ReplyFailed { room, parent, text, problem } => (room, Some(*parent), text, problem),
+        _ => return None,
+    };
+    let may_have_arrived = may_have_arrived(problem);
+    (!text.is_empty()).then(|| Update::GivenBack { room: room.clone(), parent, text: text.clone(), may_have_arrived })
 }
 
 /// The window update for one worker event, if any.
@@ -557,20 +910,82 @@ pub fn worker_update(event: Event) -> Vec<Update> {
                 })
                 .collect(),
         }],
-        Event::Saved { path } => vec![Update::Failed(format!("Saved to {}", path.display()))],
+        Event::Saved { path } => vec![Update::Done(format!("Saved to {}", path.display()))],
+        Event::QuotesOffered(offered) => vec![Update::QuotesOffered(offered)],
+        Event::MentionsOffered(offered) => vec![Update::MentionsOffered(offered)],
+        Event::MentionsOnlyOffered(offered) => vec![Update::MentionsOnlyOffered(offered)],
+        Event::Sections { offered, sections } => vec![Update::Sections { offered, sections }],
+        Event::VersionsOffered(offered) => vec![Update::VersionsOffered(offered)],
+        Event::Versions { room, target, answer } => vec![Update::Versions { room, target, answer }],
+        Event::PresenceOffered(offered) => vec![Update::PresenceOffered(offered)],
+        Event::Presence(presence) => vec![Update::Presence(presence)],
+        Event::LookIntoOffered(offered) => vec![Update::LookIntoOffered(offered)],
+        Event::Looked { ask, answer } => vec![Update::Looked { ask, answer }],
+        Event::FilePagesOffered(offered) => vec![Update::FilePagesOffered(offered)],
+        Event::FilePage { ask, answer } => vec![Update::FilePage { ask, answer }],
+        Event::FindOffered(offered) => vec![Update::FindOffered(offered)],
+        Event::Found { ask, answer } => vec![Update::Found { ask, answer }],
+        Event::PollsOffered(offered) => vec![Update::PollsOffered(offered)],
+        Event::PollPosted(answer) => vec![Update::PollPosted(answer)],
+        Event::Polls { room, polls } => vec![Update::Polls { room, polls }],
+        Event::PollFailed(why) => vec![Update::PollFailed(why)],
+        Event::LaterOffered(offered) => vec![Update::LaterOffered(offered)],
+        Event::KeptForLater(answer) => vec![Update::KeptForLater(answer)],
+        Event::Waiting(waiting) => vec![Update::Waiting(waiting)],
+        Event::WaitingFailed(why) => vec![Update::WaitingFailed(why)],
+        Event::FeedbackOffered(offered) => vec![Update::FeedbackOffered(offered)],
+        Event::FeedbackAnswered(answer) => vec![Update::FeedbackAnswered(answer)],
+        Event::ReportsOffered(offered) => vec![Update::ReportsOffered(offered)],
+        Event::Reported(answer) => vec![Update::Reported(answer)],
+        Event::Reports(reports) => vec![Update::Reports(reports)],
+        Event::ReportsFailed(why) => vec![Update::ReportsFailed(why)],
+        Event::ReceiptsOffered(offered) => vec![Update::ReceiptsOffered(offered)],
+        Event::Receipts { room, receipts } => vec![Update::Receipts { room, receipts }],
+        Event::WritingOffered(offered) => vec![Update::WritingOffered(offered)],
+        Event::Writing { room, people } => vec![Update::Writing { room, people }],
+        Event::StatusSet(answer) => vec![Update::StatusSet(answer)],
+        Event::CallHistoryOffered(offered) => vec![Update::CallHistoryOffered(offered)],
+        Event::PastCalls { missed, before, answer } => vec![Update::PastCalls { missed, before, answer }],
+        Event::OwnDevicesOffered(offered) => vec![Update::OwnDevicesOffered(offered)],
+        Event::OwnDevices(devices) => vec![Update::OwnDevices(devices)],
+        Event::OwnDevicesFailed(reason) => vec![Update::OwnDevicesFailed(reason)],
+        Event::Mentionable { room, members } => vec![Update::Mentionable { room, members }],
+        Event::MarksOffered(offered) => vec![Update::MarksOffered(offered)],
+        Event::Marks { room, marks } => vec![Update::Marks { room, marks }],
+        Event::Urgent { room, line } => vec![Update::Urgent { room, line }],
+        Event::MarkBack { room, importance } => vec![Update::MarkBack { room, importance }],
+        Event::ForwardOffered(offered) => vec![Update::ForwardOffered(offered)],
+        Event::Origins { room, origins } => vec![Update::Origins { room, origins }],
+        Event::Forwarded { from, cursor, to } => vec![Update::Forwarded { from, cursor, to }],
+        Event::NotForwarded { from, cursor, to, reason } => vec![Update::NotForwarded { from, cursor, to, reason }],
+        // The controller knows which version is running (`newer_app`, in `Controller::poll`).
+        Event::AppVersion(_) | Event::CertificateEnds { .. } => Vec::new(),
+        Event::Quotes { room, quotes } => vec![Update::Quotes { room, quotes }],
         Event::Threads { room, parents } => vec![Update::Threads { room, parents }],
         Event::Reactions { room, reactions } => vec![Update::Reactions { room, reactions }],
         Event::Pin { room, pinned } => vec![Update::Pin { room, pinned }],
         Event::RoomSettings { room, settings } => vec![Update::RoomSettings { room, settings }],
         Event::SavedMessages { messages } => vec![Update::SavedMessages { messages }],
         Event::Archive { room, times } => vec![Update::Archive { room, times }],
+        Event::Times { room, times } => vec![Update::Times { room, times }],
         Event::Continued { archive, room } => vec![Update::Continued { archive, room }],
         Event::CreateRoomsOffered(offered) => vec![Update::CreateRoomsOffered(offered)],
         Event::People { query, found } => vec![Update::People { query, found }],
         Event::RoomMade { room } => vec![Update::RoomMade { room }],
         Event::RoomNotMade { reason } => vec![Update::RoomNotMade { reason }],
         Event::RoomsAdded { rooms } => vec![Update::RoomsAdded { rooms }],
+        Event::RoomsShown { rooms } => vec![Update::RoomsShown { rooms }],
+        Event::RoomGone { room } => vec![Update::RoomGone { room }],
+        Event::MembersOffered(offered) => vec![Update::MembersOffered(offered)],
+        Event::Moderates { room, may } => vec![Update::Moderates { room, may }],
+        Event::Members { room, members } => vec![Update::Members { room, members }],
+        Event::MembersFailed { room, reason } => vec![Update::MembersFailed { room, reason }],
+        Event::MemberChanged { room, person, change } => vec![Update::MemberChanged { room, person, change }],
+        Event::MemberNotChanged { room, person, change, reason } => vec![Update::MemberNotChanged { room, person, change, reason }],
         Event::Directs { offered, labels } => vec![Update::Directs { offered, labels }],
+        Event::RoomDetails { offered, details } => vec![Update::RoomDetails { offered, details }],
+        Event::RoomDescribed { room, what } => vec![Update::RoomDescribed { room, what }],
+        Event::RoomNotDescribed { room, what, reason } => vec![Update::RoomNotDescribed { room, what, reason }],
         Event::DirectOpened { room } => vec![Update::DirectOpened { room }],
         Event::DirectNotOpened { reason } => vec![Update::DirectNotOpened { reason }],
         Event::Meetings { from_ms, to_ms, now_ms, meetings, more } => vec![Update::Meetings { from_ms, to_ms, now_ms, meetings, more }],
@@ -578,12 +993,15 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::MeetingRefused { meeting, conflict, reason } => vec![Update::MeetingRefused { meeting, conflict, reason }],
         Event::GuestLobby(update) => vec![Update::GuestLobby(update)],
         Event::Continuations { room, lines } => vec![Update::Continuations { room, lines }],
+        Event::Ring { room, call } => vec![Update::Ring { room, call }],
         Event::Calls { room, open, lines } => vec![Update::Calls { room, open, lines }],
         Event::Files { files } => vec![Update::Files { files }],
         Event::Storage { used, quota } => vec![Update::Storage { used, quota }],
         Event::Preview { file, bytes } => vec![Update::Preview { file, bytes }],
         Event::InCall { room, call } => vec![Update::InCall { room, call: Some(call), reason: None }],
         Event::LeftCall { room, reason } => vec![Update::InCall { room, call: None, reason }],
+        Event::CallSound(sound) => vec![Update::CallSound(sound)],
+        Event::CallPictures(pictures) => vec![Update::CallPictures(pictures)],
         Event::CallSecurity { room, call, kid, from } => vec![Update::CallSecurity { room, call, kid, from }],
         Event::SearchResults { query, hits } => vec![Update::SearchResults {
             query,
@@ -598,6 +1016,8 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::ActivityReset => vec![Update::ActivityReset],
         Event::WaitingForBrowser => vec![Update::WaitingForBrowser],
         Event::Room { room, shown } => vec![Update::Snapshot { room, shown }],
+        Event::Newest { room, line } => vec![Update::Newest { room, line }],
+        Event::Mention { room, line } => vec![Update::Mention { room, line }],
         Event::Recovered { room } => vec![Update::Recovered { room }],
         Event::Gap { room, notice } => vec![Update::Gap { room, notice }],
         Event::Unloaded { room, ranges } => vec![Update::Unloaded { room, ranges }],
@@ -606,8 +1026,14 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::Unread { room, count } => vec![Update::Unread { room, unread: count }],
         Event::ReadState { room, state } => vec![Update::ReadState { room, unread: state.unread }],
         Event::MarkedUnread { room } => vec![Update::MarkedUnread { room }],
-        Event::PostFailed { room, problem, .. } => vec![Update::Failed(format!("A message to {room} was not sent: {problem}"))],
+        // The window already said the room is gone; what was typed goes back where it was typed.
+        Event::PostFailed { room, text, problem: Problem::NotInRoom } => vec![Update::Unsent { room, text }],
+        Event::EditFailed { problem, .. } => vec![Update::Failed(format!("The new wording of your message was not saved: {problem}"))],
+        Event::PostFailed { room, problem, .. } | Event::ReplyFailed { room, problem, .. } => {
+            vec![Update::Failed(format!("A message to {room} was not sent: {problem}"))]
+        }
         Event::Failed(problem) => vec![Update::Failed(problem.to_string())],
+        Event::SignedOut => vec![Update::SignedOut],
         Event::Disconnected => vec![Update::SignedOut, Update::Failed("The connection was lost. Sign in again with a new code.".to_owned())],
         Event::SessionEnded => vec![Update::SignedOut, Update::Failed("Your session has ended. Sign in again with a new code.".to_owned())],
     }
@@ -632,6 +1058,13 @@ pub fn enrollment_problem(error: DeviceError) -> String {
             "Your organization's sign-in did not match this invitation, or you do not have access to this chat. Ask your \
              administrator."
                 .to_owned()
+        }
+        // Someone who has an account here, and wrong tries (task T418b).
+        DeviceError::Enrollment(Exchange::ConfirmRefused(ERR_NOT_CONFIRMED)) => {
+            "The password or the code did not match your account on this server. Start again with the invitation: it still works.".to_owned()
+        }
+        DeviceError::Enrollment(Exchange::SetupRefused(ERR_RATE_LIMITED) | Exchange::ConfirmRefused(ERR_RATE_LIMITED)) => {
+            "Too many tries. Wait a little, then start again with the invitation.".to_owned()
         }
         DeviceError::Enrollment(Exchange::SetupRefused(_)) => {
             "The server refused the invitation. It may have expired or already been used.".to_owned()
@@ -696,26 +1129,53 @@ pub fn no_key_store(dir: &Path) -> String {
     )
 }
 
-/// The eframe app: the window plus the controller, and the tray icon (`crate::tray`).
+/// The eframe app: the window plus the controller, the tray icon (`crate::tray`) and the system's notifications
+/// (`crate::notices`).
 pub struct DesktopApp {
     window: Window,
     controller: Controller,
     status: crate::tray::TrayStatus,
+    badge: crate::badge::Badge,
     tray: TraySlot,
     wake: crate::tray::Wake,
+    notices: crate::notices::Notices,
+    /// The entry that starts CrewCraft when the person signs in to the computer (T355); `None` until the tray is
+    /// started, and where this system has no such entry.
+    autostart: Option<crewcraft_autostart::Autostart>,
+    /// Whether it does; `None` where the tray's menu does not offer it.
+    starts_with_system: Option<bool>,
+    /// The data folder, where the quiet hours are kept (T444); `None` on a phone, which shows no notifications yet.
+    quiet_dir: Option<PathBuf>,
+    /// The data folder, where the colors the person chose are kept (T470).
+    colors_dir: Option<PathBuf>,
+    /// What later starts of CrewCraft were opened with (T499); `None` on a phone, which starts an app once.
+    later_starts: Option<Receiver<String>>,
 }
 
 /// The tray, started on the first frame (its event loop must already run on Windows and macOS).
 enum TraySlot {
     NotStarted,
-    Running(crate::tray::Tray),
+    Running(Box<crate::tray::Tray>),
     Unavailable,
 }
 
 impl DesktopApp {
-    /// Fill the enrollment form with the invitation link the app was opened with (`opened_with_link`). False if the
-    /// text is not an invitation link.
+    /// Whether the phone's back button left the app, since the last call (T411).
+    pub fn take_leaving(&mut self) -> bool {
+        self.window.take_leaving()
+    }
+
+    /// Whether the camera is on in the call this app is in.
+    pub fn camera_on(&self) -> bool {
+        self.window.camera_on() == Some(true)
+    }
+
+    /// Open what the `crewcraft://` link the app was opened with leads to: a room or a message (T498), or the enrollment
+    /// form filled with an invitation (`opened_with_link`). False if the text is neither.
     pub fn open_link(&mut self, text: &str) -> bool {
+        if self.window.open_place(text.trim()) {
+            return true;
+        }
         match opened_with_link(text) {
             Some(update) => {
                 self.window.apply(update);
@@ -730,37 +1190,99 @@ impl DesktopApp {
         Self::with_data_dir(context, join, data_dir())
     }
 
+    /// Open each link that a later start of CrewCraft was opened with, and show the window for it (`second_start`).
+    pub fn listen(&mut self, context: &eframe::egui::Context, running: &crate::second_start::Running) {
+        let repaint = context.clone();
+        self.later_starts = Some(running.later_starts(move || repaint.request_repaint()));
+    }
+
+    fn run_later_starts(&mut self, context: &eframe::egui::Context) {
+        let Some(starts) = self.later_starts.take() else { return };
+        for link in starts.try_iter() {
+            self.open_link(&link);
+            show_window(context);
+        }
+        self.later_starts = Some(starts);
+    }
+
     /// The app with its enrollment in `dir`: on Android, a folder in the app's private storage (T401).
     pub fn with_data_dir(context: &eframe::egui::Context, join: Join, dir: Option<PathBuf>) -> Self {
-        let look = load_appearance(dir.as_deref());
-        Self::with_controller(context, look, |wake| Controller::start(dir, join, wake, WorkerConfig::default()))
+        let folder = dir.clone();
+        let quiet_dir = dir.clone().filter(|_| cfg!(not(any(target_os = "android", target_os = "ios"))));
+        let mut app = Self::with_controller(context, folder, |wake| Controller::start(dir, join, wake, WorkerConfig::default()));
+        if let Some(dir) = quiet_dir {
+            if let Err(problem) = crate::quiet_file::start(&mut app.window, &dir) {
+                app.apply(Update::Failed(problem));
+            }
+            app.quiet_dir = Some(dir);
+        }
+        app
     }
 
-    /// The app with its enrollment in `dir` and its device key in the hardware key store `keys` (the Android
-    /// Keystore, T403).
-    pub fn with_hardware_keys(context: &eframe::egui::Context, join: Join, dir: Option<PathBuf>, keys: Arc<dyn HardwareKeys>) -> Self {
-        let look = load_appearance(dir.as_deref());
-        Self::with_controller(context, look, |wake| Controller::start_with_hardware_keys(dir, keys, join, wake, WorkerConfig::default()))
+    /// Whether the app is waiting for the person on an organization's sign-in page in the browser.
+    pub fn waiting_for_browser(&self) -> bool {
+        self.window.waiting_for_browser()
     }
 
-    fn with_controller(
-        context: &eframe::egui::Context,
-        (appearance, problems): (Appearance, Vec<String>),
-        start: impl FnOnce(Wake) -> (Controller, Vec<Update>),
-    ) -> Self {
+    /// Stop waiting for that page, as the window's Cancel button does.
+    pub fn cancel_browser(&mut self) {
+        for update in self.controller.act(Action::CancelSignIn) {
+            self.apply(update);
+        }
+    }
+
+    /// The app on a phone, with its enrollment in `dir` and its device key in the phone's hardware key store (the
+    /// Android Keystore, T403).
+    pub fn with_phone(context: &eframe::egui::Context, join: Join, dir: Option<PathBuf>, phone: Phone) -> Self {
+        let folder = dir.clone();
+        Self::with_controller(context, folder, |wake| Controller::start_phone(dir, phone, join, wake, WorkerConfig::default()))
+    }
+
+    /// Where the About dialog gets the package's license files from (T471): beside the program, unless a phone says otherwise.
+    pub fn read_package_with(&mut self, read: crewcraft_desktop_ui::licenses::ReadFile) {
+        self.window.offer_about(about_version(), read);
+    }
+
+    fn with_controller(context: &eframe::egui::Context, dir: Option<PathBuf>, start: impl FnOnce(Wake) -> (Controller, Vec<Update>)) -> Self {
         context.set_fonts(crewcraft_desktop_ui::fonts());
-        appearance.install(context);
+        let (appearance, mut problems) = load_appearance(dir.as_deref());
+        let choice = dir.as_deref().map(crate::colors_file::load).transpose().unwrap_or_else(|problem| {
+            problems.push(problem);
+            None
+        });
+        let choice = choice.unwrap_or_default();
+        appearance.chosen(&choice).install(context);
         let repaint = context.clone();
         let wake: Wake = Arc::new(move || repaint.request_repaint());
         let (controller, updates) = start(wake);
         let tray_repaint = context.clone();
         let tray_wake: crate::tray::Wake = Arc::new(move || tray_repaint.request_repaint());
-        let mut app =
-            Self { window: Window::new(), controller, status: crate::tray::TrayStatus::default(), tray: TraySlot::NotStarted, wake: tray_wake };
+        let mut app = Self {
+            window: Window::new(),
+            controller,
+            status: crate::tray::TrayStatus::default(),
+            badge: crate::badge::Badge::default(),
+            tray: TraySlot::NotStarted,
+            notices: crate::notices::Notices::new(tray_wake.clone()),
+            wake: tray_wake,
+            autostart: None,
+            starts_with_system: None,
+            quiet_dir: None,
+            colors_dir: dir,
+            later_starts: None,
+        };
         app.window.set_title(appearance.title());
-        if let Some(colors) = appearance.bubble_colors() {
-            app.window.set_bubble_colors(colors);
+        let (stage, has_camera) = app.controller.call_stage();
+        app.window.set_call_stage(stage, has_camera);
+        if app.controller.has_screens() {
+            app.window.offer_screens();
         }
+        if let Some(choice) = app.controller.sound_choice() {
+            app.window.set_sound_choice(choice);
+        }
+        app.window.set_clock(crate::local_clock::clock());
+        app.window.offer_colors(appearance, choice);
+        app.read_package_with(Box::new(crate::license_files::read));
         for update in updates {
             app.apply(update);
         }
@@ -773,43 +1295,108 @@ impl DesktopApp {
 
     /// Show `update` in the window, and in the tray's status.
     fn apply(&mut self, update: Update) {
+        // The window forgets what was written when the session ends.
+        if update == Update::SignedOut {
+            self.controller.keep_unsent(&self.window, true);
+        }
         self.status.observe(&update);
         self.window.apply(update);
     }
 
     /// Start the tray on the first frame, show the status, and carry out what was chosen in its menu.
     fn run_tray(&mut self, context: &eframe::egui::Context) {
+        // Put the icon back when the desktop lost it: the person may have nothing else to open a hidden window with.
+        if matches!(&self.tray, TraySlot::Running(tray) if tray.is_gone()) {
+            self.tray = TraySlot::NotStarted;
+        }
         if matches!(self.tray, TraySlot::NotStarted) {
-            self.tray = match crate::tray::start(self.wake.clone()) {
-                Ok(tray) => TraySlot::Running(tray),
+            // The menu offers starting with the system only where its entry can be read.
+            self.autostart = crewcraft_autostart::Autostart::for_this_app().ok();
+            self.starts_with_system = self.autostart.as_ref().and_then(|autostart| autostart.is_on().ok());
+            self.tray = match crate::tray::start(self.wake.clone(), self.tray_menu()) {
+                Ok(tray) => TraySlot::Running(Box::new(tray)),
                 Err(reason) => {
                     eprintln!("crewcraft: no tray icon: {reason}");
                     TraySlot::Unavailable
                 }
             };
         }
+        let menu = self.tray_menu();
         let TraySlot::Running(tray) = &mut self.tray else {
             return;
         };
         tray.show(&self.status);
+        tray.set_menu(&menu);
+        let mut problem = None;
         for action in tray.poll() {
             match action {
-                crate::tray::TrayAction::Open => {
-                    context.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
-                    context.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(false));
-                    context.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+                crate::tray::TrayAction::Open => show_window(context),
+                crate::tray::TrayAction::StartWithSystem => {
+                    let Some(autostart) = &self.autostart else {
+                        continue;
+                    };
+                    // The menu shows what is set now, also when the change failed.
+                    match autostart.toggle() {
+                        Ok(on) => self.starts_with_system = Some(on),
+                        Err(reason) => {
+                            self.starts_with_system = Some(autostart.is_on().unwrap_or(false));
+                            problem = Some(format!("Starting CrewCraft when you sign in to this computer could not be changed: {reason}"));
+                        }
+                    }
+                }
+                crate::tray::TrayAction::MuteSounds => {
+                    self.window.toggle_sounds();
+                    // The window may be hidden and drawn no more: its next frame saves the choice and checks the item.
+                    context.request_repaint();
+                }
+                crate::tray::TrayAction::Update => {
+                    self.window.update_app();
+                    show_window(context);
                 }
                 crate::tray::TrayAction::Exit => context.send_viewport_cmd(eframe::egui::ViewportCommand::Close),
+            }
+        }
+        if let Some(problem) = problem {
+            self.apply(Update::Failed(problem));
+        }
+    }
+
+    fn tray_menu(&self) -> crate::tray::Menu {
+        let version = self.window.newer_version().map_or_else(|| (about_version(), false), |newest| (format!("Update to {newest}"), true));
+        crate::tray::Menu { sounds_muted: self.window.sounds_muted(), start_with_system: self.starts_with_system, version: Some(version) }
+    }
+
+    /// Show the notifications the window asks for, and open the room of each one the person chose (T348). A room
+    /// that has left the list since (signed out, left, hidden) is not opened, and the window is left where it is.
+    fn run_notices(&mut self, context: &eframe::egui::Context) {
+        let heard = self.notices.run(self.window.take_notifications(), self.window.sounds_muted() == Some(true));
+        if let Some(reason) = heard.unavailable {
+            self.window.no_notifications(&reason);
+        }
+        for room in heard.chosen {
+            if self.window.open_notified(&room) {
+                show_window(context);
             }
         }
     }
 }
 
+/// Bring the window back from the tray or the taskbar and give it the keyboard.
+fn show_window(context: &eframe::egui::Context) {
+    context.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
+    context.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(false));
+    context.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+}
+
+/// How often to look whether the person is done with the phone's picker.
+const LOOK_FOR_FILES: std::time::Duration = std::time::Duration::from_millis(250);
+
 impl eframe::App for DesktopApp {
-    fn ui(&mut self, ui: &mut eframe::egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut eframe::egui::Ui, frame: &mut eframe::Frame) {
         for update in self.controller.poll() {
             self.apply(update);
         }
+        self.run_later_starts(&ui.ctx().clone());
         self.window.ui(ui);
         for action in self.window.take_actions() {
             for update in self.controller.act(action) {
@@ -817,6 +1404,32 @@ impl eframe::App for DesktopApp {
             }
         }
         let context = ui.ctx().clone();
+        if self.controller.waiting_for_files() {
+            context.request_repaint_after(LOOK_FOR_FILES);
+        }
+        // An app nobody looks at may be ended by the phone, or closed.
+        let leaving = context.input(|input| !input.focused || input.viewport().close_requested());
+        if let Some(wait) = self.controller.keep_unsent(&self.window, leaving) {
+            context.request_repaint_after(wait);
+        }
+        if let Some(dir) = &self.quiet_dir
+            && let Err(problem) = crate::quiet_file::keep(&mut self.window, dir)
+        {
+            self.apply(Update::Failed(problem));
+        }
+        if let Some(dir) = &self.colors_dir
+            && let Err(problem) = crate::colors_file::keep(&mut self.window, dir)
+        {
+            self.apply(Update::Failed(problem));
+        }
+        let unread = self.window.unread();
+        self.status.set_unread(unread);
+        // A phone has no title, and puts a count on its icon only through the system's notifications.
+        if cfg!(not(any(target_os = "android", target_os = "ios"))) && self.badge.show(&context, unread) {
+            crate::badge::on_taskbar(frame, unread);
+        }
         self.run_tray(&context);
+        self.run_notices(&context);
+        self.controller.ring(self.window.ringing());
     }
 }

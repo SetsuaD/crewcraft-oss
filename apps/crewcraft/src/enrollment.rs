@@ -47,6 +47,8 @@ impl fmt::Debug for AuthenticatorSetup {
 pub enum EnrollmentEvent {
     /// Show this to the person and ask for the first code; answer with `Enrollment::confirm`.
     AuthenticatorSetup(AuthenticatorSetup),
+    /// The person has an account on this server: `confirm` with a code from the authenticator they have (task T418b).
+    ExistingAccount,
     /// An enrollment through the provider opened its sign-in page in the browser (task T611i): the person finishes
     /// there, or cancels with `Enrollment::cancel`.
     WaitingForBrowser,
@@ -153,7 +155,11 @@ impl Enrollment {
             };
             let result = generated.and_then(|device| {
                 device.enroll(&endpoint, &code, confirmation_window, &device_name, &password, |setup, deadline| {
-                    emit(EnrollmentEvent::AuthenticatorSetup(AuthenticatorSetup(Zeroizing::new(setup.protected_uri().to_owned()))));
+                    emit(if setup.existing_account() {
+                        EnrollmentEvent::ExistingAccount
+                    } else {
+                        EnrollmentEvent::AuthenticatorSetup(AuthenticatorSetup(Zeroizing::new(setup.protected_uri().to_owned())))
+                    });
                     code_queue.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok()
                 })
             });
@@ -215,7 +221,7 @@ impl Enrollment {
         self.cancel.store(true, Ordering::Release);
     }
 
-    /// Answer `AuthenticatorSetup` with the first code from the authenticator. False if the code is not six digits
+    /// Answer `AuthenticatorSetup` or `ExistingAccount` with a code from the authenticator. False if the code is not six digits
     /// (ask again) or the enrollment already ended.
     pub fn confirm(&self, code: &str) -> bool {
         FirstTotpCode::parse(code.to_owned()).is_some_and(|code| self.codes.send(code).is_ok())

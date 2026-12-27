@@ -63,6 +63,11 @@ impl<K: Eq + Hash + Clone> Limiter<K> {
         bucket.try_take(now_ms)
     }
 
+    /// Whether `check` would succeed at `now_ms`, without taking a token.
+    pub fn ready(&self, key: &K, now_ms: u64) -> bool {
+        self.buckets.get(key).map_or(self.capacity, |bucket| bucket.available(now_ms)) > 0
+    }
+
     /// Drop the buckets that are full again at `now_ms` (they carry no state); returns how many were dropped.
     pub fn prune(&mut self, now_ms: u64) -> usize {
         let full_capacity = self.capacity;

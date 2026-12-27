@@ -1,0 +1,119 @@
+//! A call that rings (task T476, REQUIREMENTS 2.5): the bar that says who calls and where, with Join and Not now, for as
+//! long as the call rings.
+//!
+//! Called by `lib.rs` (the bar, `Update::Ring`), `go_to.rs` and `sound.rs`. The app plays the tone while
+//! `Window::ringing` says so. `notifications.rs` shows the system's notification.
+//!
+//! The rule: a call that someone else starts after this app has signed in rings for `RING_FOR`, unless the person set the
+//! room to notify them of nothing or it is quiet on this computer. It stops when the person joins it here or on
+//! another device, says Not now, or the call ends. While they are in a call the bar shows and there is no tone.
+
+use crewcraft_client_core::room_view::OpenCall;
+use crewcraft_ui_model::Command;
+use egui::{Button, RichText, Ui, vec2};
+
+use crate::{Action, PHONE_MAX_WIDTH, Screen, TOUCH_TARGET, Window, live_label};
+
+/// How long a call rings, in seconds.
+const RING_FOR: f64 = 30.0;
+
+pub(crate) struct Ring {
+    room: String,
+    call: u64,
+    /// When it stops, by egui's clock. None until the first frame.
+    until: Option<f64>,
+}
+
+impl Window {
+    /// The call `call` in `room` starts to ring. `Update::Calls` has told of the call before.
+    pub(crate) fn call_rings(&mut self, room: String, call: u64) {
+        let ring = Ring { room, call, until: None };
+        let told = self.rooms.rows().iter().any(|row| row.name == ring.room) && !self.rooms.settings(&ring.room).muted;
+        if !told || self.held_back().is_some() || self.rung(&ring).is_none_or(|open| open.started_by.eq_ignore_ascii_case(&self.email)) {
+            return;
+        }
+        self.tell_call(&ring.room, &self.says(&ring));
+        // The bar says it, for as long as it is so.
+        self.notice = None;
+        self.rings.retain(|other| other.call != call);
+        self.rings.push(ring);
+    }
+
+    /// The call of `ring`, while the person is not in it on any device.
+    fn rung(&self, ring: &Ring) -> Option<&OpenCall> {
+        let here = self.in_call.as_ref().is_some_and(|(_, call)| *call == ring.call);
+        let joined = |open: &OpenCall| open.participants.iter().any(|who| who.eq_ignore_ascii_case(&self.email));
+        self.open_calls.get(&ring.room).filter(|open| open.call == ring.call && !here && !joined(open))
+    }
+
+    /// The call that rings, the newest when there are several.
+    fn newest_ring(&self) -> Option<&Ring> {
+        self.rings.iter().rev().find(|ring| self.rung(ring).is_some())
+    }
+
+    /// The call the app plays the tone for.
+    pub fn ringing(&self) -> Option<u64> {
+        let wanted = self.screen() == Screen::Chat && self.in_call.is_none() && self.tone_on() == Some(true) && self.sounds_muted() == Some(false);
+        self.newest_ring().filter(|_| wanted).map(|ring| ring.call)
+    }
+
+    pub(crate) fn rings(&self) -> bool {
+        self.newest_ring().is_some()
+    }
+
+    fn says(&self, ring: &Ring) -> String {
+        let Some(open) = self.open_calls.get(&ring.room) else { return String::new() };
+        let what = if open.video { "Video call" } else { "Call" };
+        let room = self.rooms.label(&ring.room);
+        // A direct message is named after the person who calls.
+        if room.eq_ignore_ascii_case(&open.started_by) { format!("{what} from {room}") } else { format!("{what} from {} in {room}", open.started_by) }
+    }
+
+    /// Open the room of the call that rings and join it.
+    pub(crate) fn answer(&mut self) {
+        let Some((room, call)) = self.newest_ring().map(|ring| (ring.room.clone(), ring.call)) else { return };
+        self.rings.retain(|ring| ring.call != call);
+        if self.open_notified(&room) {
+            self.actions.push(Action::Room(Command::CallJoin { room, call }));
+        }
+    }
+
+    pub(crate) fn ring_ui(&mut self, ui: &mut Ui) {
+        let now = ui.input(|input| input.time);
+        let mut rings = std::mem::take(&mut self.rings);
+        rings.retain_mut(|ring| {
+            let left = *ring.until.get_or_insert(now + RING_FOR) - now;
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left.max(0.0)));
+            left > 0.0 && self.rung(ring).is_some()
+        });
+        self.rings = rings;
+        let Some(ring) = self.newest_ring() else { return };
+        let (text, call) = (self.says(ring), ring.call);
+        let height = if ui.available_width() < PHONE_MAX_WIDTH { TOUCH_TARGET } else { 0.0 };
+        let (mut join, mut not_now) = (false, false);
+        // A scope of its own id: what shows above the bar comes and goes, and must not take the focus off its buttons.
+        let scope = egui::UiBuilder::new().scope_id(egui::Id::unique("crewcraft-ring-buttons"));
+        egui::Panel::top("crewcraft-ring").show(ui, |ui| {
+            ui.scope_builder(scope, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    live_label(ui, "crewcraft-ring-text", RichText::new(text).strong());
+                    join = ui.add(Button::new("Join").min_size(vec2(0.0, height))).clicked();
+                    not_now = ui.add(Button::new("Not now").min_size(vec2(0.0, height))).clicked();
+                });
+            });
+        });
+        if join {
+            self.answer();
+        }
+        if not_now {
+            self.rings.retain(|ring| ring.call != call);
+            // The button is gone: the keyboard goes on in the message box, or in the room list where there is none.
+            let archive = self.rooms.selected().is_some_and(|room| self.archived.contains(room));
+            if self.conversation_drawn && !archive && !self.go_to.narrow {
+                self.focus_to = Some(crate::Return::Composer);
+            } else if !self.go_to.narrow {
+                self.focus_room = self.rooms.selected().map(str::to_owned);
+            }
+        }
+    }
+}

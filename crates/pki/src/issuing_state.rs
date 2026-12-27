@@ -68,7 +68,7 @@ impl Authority {
             return Err(IssuingLoadError::KeyMismatch);
         }
         let issuer = Issuer::from_ca_cert_der(&CertificateDer::from(issuing_der), key).map_err(|_| IssuingLoadError::Certificate)?;
-        Ok(Self { certificate: issuing_der.to_vec(), issuer, ledger: HashMap::new() })
+        Ok(Self { certificate: issuing_der.to_vec(), issuer: std::sync::Arc::new(issuer), ledger: HashMap::new() })
     }
 
     /// Borrow this issuing authority's PKCS#8 bytes for encrypted custody. A root authority cannot use this method.

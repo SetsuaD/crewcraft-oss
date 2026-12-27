@@ -12,23 +12,26 @@ REQUIREMENTS section is fully met.
 | Area | What people do | CrewCraft | Milestone | Status |
 |---|---|---|---|---|
 | Chat | One-to-one and group chats, formatting, emoji, reactions, replies, edit and delete, pin | 2.1, 2.2 | M1, M3 | partial |
-| Chat | Mentions of people, teams, channels and groups | 2.1, 2.12 | M1, M4 | partial |
-| Chat | Priority and urgent messages, scheduled send, read receipts | 2.1, 2.3 | M3 | partial |
-| Chat | Forward, share to another chat, save for later | 2.1 | M3 | partial (pinned messages and a Saved list; no forward or share yet) |
+| Chat | Mentions of people, teams, channels and groups | 2.1, 2.12 | M1, M4 | partial (people, and everyone in a room, offered while one types; no teams, channels or named groups yet) |
+| Chat | Priority and urgent messages, scheduled send, read receipts | 2.1, 2.3 | M3 | partial (important and urgent messages, urgent ones told again until read while the app runs; read receipts in rooms of up to 20 people, with one switch for showing and seeing them; messages the server sends at a time their writer chooses) |
+| Chat | Forward, share to another chat, save for later | 2.1 | M3 | partial (forwarding with files, pinned messages and a Saved list; no words of one's own with a forward, and no share from another app yet) |
 | Teams | Teams with owners and members, standard and private channels, General channel | 2.2 | M1, M3 | partial |
 | Teams | Posts with threaded replies, announcements, channel moderation | 2.2, 2.11 | M3 | partial |
 | Teams | Team templates, archive and restore a team | 2.2 | M4 | planned |
 | Teams | Channel and chat tabs (files, documents, plugins) | 2.20, 2.18 | M3, M11 | planned |
 | Teams | Shared channels with another organization | n/a | later | planned (federation, after 1.0) |
 | Activity | Activity feed with mentions, replies, reactions, missed calls | 2.7 | M3 | partial |
+| Activity | Notification settings per room; quiet hours | 2.7 | M3 | partial (all messages, mentions only or nothing per room; quiet hours and a pause, per computer) |
 | Search | Messages, people, files; filters; jump to message | 2.6 | M1, M3 | partial |
-| Presence | Automatic and chosen presence, status message, out of office | 2.3, 2.16 | M1, M9 | partial |
-| Calls | Audio and video calls in any chat, screen sharing, device choice | 2.5 | M7 | partial (start, join and ring in any room, end-to-end encrypted media through CrewCraft's media server; audio not yet connected to devices, no video or screen sharing) |
+| Keyboard | Shortcuts, a list of them, a box that goes to a room or a command | 2.2, 2.20 | M3 | done on computers |
+| Presence | Who is writing a message | 2.3 | M3 | done (in the open room; not for a thread's reply box) |
+| Presence | Automatic and chosen presence, status message, out of office | 2.3, 2.16 | M1, M9 | partial (automatic, chosen and in-a-call presence, a status message with an end, do not disturb; no out of office, no "in a meeting") |
+| Calls | Audio and video calls in any chat, screen sharing, device choice | 2.5 | M7 | partial (start, join and ring in any room, end-to-end encrypted media through CrewCraft's media server; sound and mute on computers and phones; device choice on computers; cameras on computers and phones; screen sharing on computers) |
 | Calls | Call history, missed calls, call from the directory | 2.5, 2.17 | M7, M9 | partial |
 | Meetings | Scheduled and instant meetings with chat, lobby, raise hand, reactions | 2.5 | M7 | partial (scheduled meetings from the calendar, join and start now, guest lobby with admit, decline and remove; no raise hand or meeting reactions) |
 | Meetings | Grid and focus layouts, pop-out windows, background blur | 2.5, 2.20 | M7 | planned |
 | Meetings | Recording and transcription with consent, live captions | 2.5 | M12 | planned (local processing only) |
-| Meetings | Breakout rooms, polls, meeting notes | 2.5, 2.15 | M12 | planned |
+| Meetings | Breakout rooms, polls, meeting notes | 2.5, 2.15 | M12 | partial (polls in every room, and so in a meeting's; no breakout rooms or meeting notes yet) |
 | Meetings | Webinars and town halls (large audiences, presenters, Q and A) | 2.5 | M12 | planned |
 | Meetings | Guests join from a browser without an account | 2.5, 2.13 | M7 | planned |
 | Guests | Guests added to teams and chats by invitation, clearly labelled, limited | 2.13 | M7 | planned |
@@ -51,7 +54,7 @@ REQUIREMENTS section is fully met.
 | Admin | Directory provisioning (SCIM), single sign-on (OpenID Connect) | 2.12, 7 | M4 | partial (sign-in and enrollment through an OpenID Connect provider; no SCIM) |
 | Apps | Bots, slash commands, message actions, tabs, webhooks | 2.18 | M11 | planned |
 | Apps | Approve, install and manage apps per organization and team | 2.18 | M11 | planned |
-| Look | Themes (light, dark, high contrast), density, organization accent and logo | 2.19 | M3, M11 | partial (theme files with contrast checks, organization theme and name) |
+| Look | Themes (light, dark, high contrast), density, organization accent and logo | 2.19 | M3, M11 | partial (theme files with contrast checks, organization theme and name, each person's choice in the app) |
 | Clients | Desktop (Windows, macOS, Linux), web, Android, iOS with notifications | 2.9, 2.10 | M3 to M6 | partial (the desktop app on all three systems; early Android and iOS builds; no web client) |
 | Phone system | Calling ordinary phone numbers, dial-in | n/a | n/a | non-goal (needs a telephone carrier) |
 | AI assistant | Built-in AI summaries and drafting | 2.18 | n/a | non-goal in the core; a plugin may add one |

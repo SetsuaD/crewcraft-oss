@@ -1,0 +1,25 @@
+{
+  "id": "T432-camera-notes",
+  "title": "Photos and videos are sent without the camera's notes",
+  "crate": "crewcraft-client-core",
+  "files": [
+    "apps/crewcraft-server/tests/t330e_files.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "crates/client-core/src/camera_notes.rs",
+    "crates/client-core/src/lib.rs",
+    "crates/client-core/tests/t432_camera_notes.rs",
+    "docs/CRAFT-LIBS.md",
+    "docs/FILES.md",
+    "tasks/T330e-files-app/test.rs"
+  ],
+  "test_path": "crates/client-core/tests/t432_camera_notes.rs",
+  "test_cmd": "cargo test -p crewcraft-client-core --test t432_camera_notes",
+  "depends_on": [
+    "T330e-files-app"
+  ],
+  "spec": "camera_notes::WithoutNotes wraps a readable, seekable file and reads it without what a camera wrote about it: JPEG segments with Exif, XMP or Photoshop data, the list of further pictures and everything after the picture; Exif and XMP chunks of PNG and WebP; the Exif and mime items of a HEIC, HEIF or AVIF photo and a motion photo's video; udta, meta and uuid boxes of an MP4 or MOV film and its tracks. Only how the photo is turned is kept. In box-based files the bytes are blanked in place, so positions stay right. Nothing is encoded again. Any other file, and a damaged one from where it stops making sense, is read as it is. SignedInSession::upload reads every file through it, so hash, size and content all are those of the file without notes; the file on disk is not changed.",
+  "status": "done",
+  "context": [
+    "docs/FILES.md"
+  ]
+}

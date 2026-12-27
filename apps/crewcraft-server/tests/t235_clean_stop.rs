@@ -2,10 +2,12 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 #[cfg(unix)]
+mod port;
+
+#[cfg(unix)]
 #[test]
 fn serve_exits_cleanly_on_sigterm() {
     use std::io::{BufRead, BufReader};
-    use std::net::TcpListener;
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
     use std::thread;
@@ -18,8 +20,8 @@ fn serve_exits_cleanly_on_sigterm() {
     let scratch = std::env::temp_dir().join(format!("crewcraft-t235-{}-{now}", std::process::id()));
     std::fs::create_dir_all(&scratch).unwrap();
     let data = scratch.join("server");
-    // A port that was free a moment ago: the recorded listen address cannot be port zero.
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    // The recorded listen address cannot be port zero.
+    let port = port::free_port();
     let config = ServerConfig { name: ServerName::parse("chat.example.org").unwrap(), listen: format!("127.0.0.1:{port}").parse().unwrap() };
     drop(server_install::create(&data, &config, now).unwrap());
 

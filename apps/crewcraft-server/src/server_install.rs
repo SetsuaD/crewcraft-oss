@@ -123,6 +123,17 @@ impl ServerConfig {
                     | crewcraft_proto::request::FEATURE_OLDER_MESSAGES
                     | crewcraft_proto::request::FEATURE_CREATE_ROOMS
                     | crewcraft_proto::request::FEATURE_DIRECT
+                    | crewcraft_proto::request::FEATURE_MEMBERS
+                    | crewcraft_proto::request::FEATURE_ROOM_DETAILS
+                    | crewcraft_proto::request::FEATURE_ROOM_STAMPS
+                    | crewcraft_proto::request::FEATURE_RENEWAL
+                    | crewcraft_proto::request::FEATURE_QUOTES
+                    | crewcraft_proto::request::FEATURE_APP_UPDATE
+                    | crewcraft_proto::request::FEATURE_MESSAGE_TIMES
+                    | crewcraft_proto::request::FEATURE_FORWARD
+                    | crewcraft_proto::request::FEATURE_IMPORTANCE
+                    | crewcraft_proto::request::FEATURE_MENTIONS
+                    | crewcraft_proto::request::FEATURE_MORE
                     | FEATURE_ACTIVITY,
                 name: "CrewCraft".into(),
             },

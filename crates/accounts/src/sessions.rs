@@ -135,6 +135,12 @@ impl Sessions {
         count
     }
 
+    /// The sessions of `user` on `device`, live or not yet removed, by the SHA-256 of their tokens (task T469).
+    pub fn on_device(&self, user: &str, device: &str) -> Vec<([u8; 32], &Session)> {
+        let of_device = self.sessions.iter().filter(|(_, session)| session.user == user && session.device == device);
+        of_device.filter_map(|(key, session)| Some((unhex(key)?, session))).collect()
+    }
+
     /// What the table is keyed by, sorted: the lowercase hex SHA-256 of each live token. (Lets a test prove no raw
     /// token is kept.)
     pub fn stored_keys(&self) -> Vec<String> {
@@ -164,6 +170,15 @@ pub fn token_hash(token: &str) -> [u8; 32] {
 
 fn token_key(token: &str) -> String {
     hex(&token_hash(token))
+}
+
+/// What `hex` was given; `None` for anything it cannot have written.
+fn unhex(key: &str) -> Option<[u8; 32]> {
+    let mut bytes = [0; 32];
+    for (at, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(key.get(2 * at..2 * at + 2)?, 16).ok()?;
+    }
+    Some(bytes)
 }
 
 fn hex(bytes: &[u8; 32]) -> String {

@@ -1,0 +1,30 @@
+{
+  "id": "T450-sound-devices",
+  "title": "Microphones and speakers for calls",
+  "crate": "crewcraft-sound",
+  "files": [
+    "Cargo.lock",
+    "Cargo.toml",
+    "crates/sound/Cargo.toml",
+    "crates/sound/examples/sound_check.rs",
+    "crates/sound/src/lib.rs",
+    "crates/sound/src/linux.rs",
+    "crates/sound/src/queue.rs",
+    "crates/sound/src/rate.rs",
+    "crates/sound/src/system.rs",
+    "docs/CALLS.md",
+    "docs/NON-RUST-DEPENDENCIES.md"
+  ],
+  "test_path": "crates/sound/tests/t450_sound.rs",
+  "test_cmd": "cargo test -p crewcraft-sound --test t450_sound",
+  "depends_on": [
+    "T449-call-media"
+  ],
+  "spec": "Microphones and speakers for calls, on every platform and with no C compiled: crewcraft_sound::Sound. devices lists them with an id that stays the same and the system's name for people; what a speaker plays is not offered as a microphone. microphone and speaker open one by id, or the system's default. Whatever the device does, frames are 20 ms of 48 kHz mono. A microphone keeps at most 200 ms that nobody takes; a speaker says when it wants the next frame, so its clock sets the pace, and plays silence when it gets none. A device that is gone, or still for two seconds, is lost; the caller opens another. Errors tell a missing sound system, a missing device and a refusal apart, and a sound server that never answers does not hold the caller. rate::Rate converts between sample rates piece by piece without folding high tones back. Linux speaks to PipeWire or PulseAudio over the socket; the other systems use cpal with the device as it is set up. An example, sound_check, tries a computer's devices by hand. The app's calls and echo cancellation are not part of this.",
+  "status": "done",
+  "context": [
+    "AGENTS.md",
+    "docs/CALLS.md",
+    "docs/NON-RUST-DEPENDENCIES.md"
+  ]
+}

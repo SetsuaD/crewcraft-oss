@@ -1,0 +1,28 @@
+{
+  "id": "T454-call-command",
+  "title": "Start, join, mute and leave a call from the command line",
+  "crate": "crewcraft",
+  "files": [
+    "apps/crewcraft/src/call_command.rs",
+    "apps/crewcraft/src/lab_device.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/main.rs",
+    "crates/desktop-ui/src/call_bar.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "docs/CALLS.md"
+  ],
+  "test_path": "apps/crewcraft-media-server/tests/t454_call_command.rs",
+  "test_cmd": "cargo test -p crewcraft-media-server --test t454_call_command",
+  "depends_on": [
+    "T451-call-runs",
+    "T452-call-devices"
+  ],
+  "spec": "A person calls from the command line: crewcraft lab call signs in, starts the room's call or joins the one there is, and is in it with this computer's microphone and speaker until they leave. mute and unmute, who says who is there and who speaks, leave ends the command with success and closes the microphone; so does a terminal that ends. What is typed before the call is there waits for it. What the call bar says of the sound is printed once when it changes. A wrong code, a room that is not there and a call that ends without the person end the command with the reason and failure. The call is the worker's, the same as in the window.",
+  "status": "done",
+  "context": [
+    "AGENTS.md",
+    "docs/CALLS.md",
+    "apps/crewcraft/src/worker.rs",
+    "crates/desktop-ui/src/call_bar.rs"
+  ]
+}

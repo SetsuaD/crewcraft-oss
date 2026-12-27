@@ -277,10 +277,7 @@ fn an_imported_room_reaches_the_app_as_an_archive() {
         author: BOB.into(),
         sent_ms: SENT + minute * 60_000,
         text: text.into(),
-        reply_to: None,
-        edited_ms: None,
-        deleted: false,
-        files: Vec::new(),
+        ..BundleMessage::default()
     };
     let bundle = Bundle {
         source: "teams".into(),

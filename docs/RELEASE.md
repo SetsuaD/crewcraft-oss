@@ -72,10 +72,10 @@ their own release evidence.
 
 | Asset | Contents |
 |---|---|
-| `crewcraft-<v>-linux-x86_64.deb` | `/usr/bin/crewcraft`; the desktop entry; the icon as SVG and as PNG from 16 to 512 px in the hicolor theme; the license files and a Debian `copyright` under `/usr/share/doc/crewcraft/`. `Depends:` is what the binary links, read from it (the build fails on a library it cannot map), plus the OpenGL, keyboard and Wayland-or-X11 libraries the window opens at run time; `Recommends:` lists the rest of the Wayland and X11 libraries |
+| `crewcraft-<v>-linux-x86_64.deb` | `/usr/bin/crewcraft`; the desktop entry, which also opens `crewcraft://` links; the icon as SVG and as PNG from 16 to 512 px in the hicolor theme; the license files and a Debian `copyright` under `/usr/share/doc/crewcraft/`. `Depends:` is what the binary links, read from it (the build fails on a library it cannot map), plus the OpenGL, keyboard and Wayland-or-X11 libraries the window opens at run time; `Recommends:` lists the rest of the Wayland and X11 libraries |
 | `crewcraft-<v>-linux-x86_64.AppImage` | The AppImage runtime, then a SquashFS image (zstd) of an AppDir: `AppRun` (the program), `crewcraft.desktop`, `crewcraft.png`, `.DirIcon`, the `.deb`'s files under `usr/`, and the runtime's `LICENSE`, `LGPL-2.1` and `SOURCE.txt` in `usr/share/licenses/appimage-runtime/`. It uses the system's C library and window libraries: it needs a glibc at least as new as the `.deb`'s `Depends:` names (2.35 for a build on Debian 12) |
 | `crewcraft-server-<v>-linux-x86_64.tar.gz` | One folder `crewcraft-server-<v>-linux-x86_64/` with the server, the license files and a `README.txt` on `first-run` and `serve` |
-| `crewcraft-<v>-windows-x86_64.msi` | A per-machine install of `crewcraft.exe` and the license files into `Program Files\CrewCraft`, a Start menu and a desktop shortcut, and an Installed apps entry with the icon offering Modify (repairs: there is one feature), Repair and Uninstall. Installed apps lists the MSI version (`26.12.2` for `2026.12.2`, [Versions](#versions)), and its comment and `crewcraft.exe`'s file properties carry the date version. A newer MSI removes the older version inside its own install transaction, so a failed or cancelled upgrade leaves the older version installed; an older MSI refuses to install over a newer one. The person's enrolled device lives in their profile and is never touched by install, upgrade, repair or uninstall |
+| `crewcraft-<v>-windows-x86_64.msi` | A per-machine install of `crewcraft.exe` and the license files into `Program Files\CrewCraft`, a Start menu and a desktop shortcut, the registration of `crewcraft://` links for the computer (`HKLM\Software\Classes\crewcraft`, removed with the program), and an Installed apps entry with the icon offering Modify (repairs: there is one feature), Repair and Uninstall. Installed apps lists the MSI version (`26.12.2` for `2026.12.2`, [Versions](#versions)), and its comment and `crewcraft.exe`'s file properties carry the date version. A newer MSI removes the older version inside its own install transaction, so a failed or cancelled upgrade leaves the older version installed; an older MSI refuses to install over a newer one. The person's enrolled device lives in their profile and is never touched by install, upgrade, repair or uninstall |
 | `crewcraft-server-<v>-windows-x86_64.zip` | The same folder as the Linux archive, with `crewcraft-server.exe` and `.txt` names |
 | `SHA256SUMS.txt` | `sha256sum` format, one line per asset |
 
@@ -95,6 +95,26 @@ The runtime links libfuse, which is under the GNU LGPL 2.1, so anyone may replac
 mksquashfs squashfs-root crewcraft.squashfs -noappend -root-owned -comp zstd
 cat my-runtime-x86_64 crewcraft.squashfs > crewcraft.AppImage && chmod +x crewcraft.AppImage
 ```
+
+## License files
+
+Every package carries `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`, the font's `OFL.txt` (not the server) and:
+
+- `THIRD-PARTY-LICENSES.txt`: every crate by others that the program links for the package's target, with its license,
+  its source and all license texts it came with. The list is from `cargo tree`, without what only runs during the
+  build, so nobody has to keep it.
+- `RUST-LIBRARY-LICENSES.html`: the same for Rust's standard library, as the toolchain ships it.
+
+The app shows them under About, and `crewcraft licenses` prints them (T471): `apps/crewcraft/src/license_files.rs` knows
+where each package keeps them, so a package that puts them elsewhere must be added there.
+
+Some crates come without a license text. They get the one of a crate from the same source under the same license, or
+else the usual text of Apache-2.0 or MIT, and the file says so. For any other license the build stops: a package must
+not leave without it. A notice that stands only in a source file's comment is not found; such code gets its notice in
+`NOTICE`, as the RFC 6386 tables have.
+
+`cargo xtask licenses --package <name> --target <triple> --out <file>` writes the first file for a program that is
+packaged in another way, such as a container image.
 
 ## Versions
 
@@ -139,8 +159,8 @@ stamps the phone builds with it. That version may be a date version or the older
 `-alpha.N`, `-beta.N` or `-rc.N` (N up to 99), which the first builds used: Debian writes `0.1.0~beta.1`, which sorts
 before `0.1.0`, and the MSI packs the patch and the pre-release into the third number, `PATCH * 1000 + 100 + N` for
 alpha, `200 + N` for beta, `300 + N` for rc and `900` for the release (`0.1.0-beta.1` is `0.1.201`, `0.1.0` is
-`0.1.900`; the patch number can be at most 64). The Android version code is not derived from a date version yet, so
-`cargo xtask apk` takes the older form.
+`0.1.900`; the patch number can be at most 64). The Android version code is not derived from a date version, so
+`cargo xtask apk` takes the older form and `cargo xtask aab` needs `--version-code` with a date version.
 
 ## Reproducible builds
 
@@ -201,7 +221,7 @@ a Mac, with Rust 1.95 and the Android SDK and NDK from Google's command-line too
 
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android
-sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;27.3.13750724"
+sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.3.13750724"
 export ANDROID_HOME=/path/to/android-sdk     # the NDK is found under $ANDROID_HOME/ndk, or set ANDROID_NDK_HOME
 
 cargo xtask apk --version 0.1.0-beta.1 --out dist                   # phones: crewcraft-<v>-android-aarch64.apk
@@ -214,9 +234,10 @@ densities, compiles the generated `AndroidManifest.xml` and the icons with `aapt
 
 | Entry | Contents |
 |---|---|
-| `AndroidManifest.xml` | Package `io.github.setsuad.crewcraft`, `versionName` the version, `versionCode` as below, Android 10 (API 29) or later, target API 34, the INTERNET permission only, no Java code (`hasCode="false"`), no backups, one `android.app.NativeActivity` that loads `libcrewcraft_android.so` and is the launcher entry |
+| `AndroidManifest.xml` | Package `io.github.setsuad.crewcraft`, `versionName` the version, `versionCode` as below, Android 10 (API 29) or later, target API 36, the permissions INTERNET and, for calls, RECORD_AUDIO, CAMERA (a phone without one can install the app), WAKE_LOCK, FOREGROUND_SERVICE, FOREGROUND_SERVICE_MICROPHONE and POST_NOTIFICATIONS, no backups, the service of a call (`CallService`, type microphone; Google Play asks the publisher to declare what it is for), one activity (`MainActivity`, a `NativeActivity`) that loads `libcrewcraft_android.so` and is the launcher entry |
 | `resources.arsc`, `res/mipmap-*/crewcraft.png` | The app label and the icon at 48 to 192 px; stored, 4-byte aligned |
-| `assets/licenses/` | `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE` and the font's `OFL.txt` |
+| `assets/licenses/` | `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`, the font's `OFL.txt`, `THIRD-PARTY-LICENSES.txt` and `RUST-LIBRARY-LICENSES.html` ([License files](#license-files)) |
+| `classes.dex` | `MainActivity`, which remembers what a picker answered, and `CallService`, which runs during a call; written by `xtask/src/dex.rs` |
 | `lib/<abi>/libcrewcraft_android.so` | The app; stored and 16 KiB aligned, so Android maps it from the APK (`extractNativeLibs="false"`) |
 
 The `versionCode` is `MAJOR * 10000000 + MINOR * 100000 + PATCH * 1000 + STAGE`, with STAGE as in the MSI version
@@ -239,15 +260,39 @@ which signs the same APK with the build-tools' `apksigner` (a Java program; it n
 Check an APK independently, install it and read its log:
 
 ```sh
-$ANDROID_HOME/build-tools/34.0.0/apksigner verify --verbose dist/crewcraft-*-android-x86_64.apk
-$ANDROID_HOME/build-tools/34.0.0/zipalign -c -p 4 dist/crewcraft-*-android-x86_64.apk
-$ANDROID_HOME/build-tools/34.0.0/aapt2 dump badging dist/crewcraft-*-android-x86_64.apk
+$ANDROID_HOME/build-tools/36.0.0/apksigner verify --verbose dist/crewcraft-*-android-x86_64.apk
+$ANDROID_HOME/build-tools/36.0.0/zipalign -c -p 4 dist/crewcraft-*-android-x86_64.apk
+$ANDROID_HOME/build-tools/36.0.0/aapt2 dump badging dist/crewcraft-*-android-x86_64.apk
 adb install -r dist/crewcraft-*-android-x86_64.apk
 adb shell am start -n io.github.setsuad.crewcraft/android.app.NativeActivity
 adb logcat -s CrewCraft      # crewcraft <version> (protocol <n>) on Android
 ```
 
 `cargo test -p xtask --test t400_android_apk` checks the manifest, icons, zip layout and signature without the SDK.
+
+### Google Play
+
+Google Play takes a new app only as an Android App Bundle, from which it makes and signs the APKs that phones get:
+
+```sh
+cargo xtask aab --version 2026.12.2 --version-code 1 --out dist --target aarch64 --target x86_64
+jarsigner -keystore upload.p12 dist/crewcraft-2026.12.2-android.aab upload      # asks for the keystore's password
+```
+
+The bundle (task T412) is the same app under the same package name, with the library for each `--target`. Every upload
+needs a larger `--version-code` than the last. xtask writes the bundle in Rust and does not sign it: the upload key is
+the publisher's. The names of the library's functions are in it, under `BUNDLE-METADATA/`, so Play's crash reports are
+readable; phones do not get them.
+
+To check a bundle without uploading it, use Google's `bundletool` (a Java program):
+
+```sh
+bundletool validate --bundle dist/crewcraft-2026.12.2-android.aab
+bundletool build-apks --mode universal --bundle dist/crewcraft-2026.12.2-android.aab --output dist/crewcraft.apks
+unzip -p dist/crewcraft.apks universal.apk > dist/universal.apk && adb install -r dist/universal.apk
+```
+
+`cargo test -p xtask --test t412_android_bundle` checks the bundle's layout and settings without the SDK.
 
 ## iOS (simulator)
 
@@ -270,7 +315,7 @@ is flat and written by xtask in Rust, with no Xcode project:
 | File | Contents |
 |---|---|
 | `crewcraft` | The program (stripped, with the build machine's folders remapped as in the release builds) |
-| `Info.plist` | Identifier `io.github.setsuad.crewcraft`, `CFBundleShortVersionString` the release's three numbers (the only form the App Store accepts), `CFBundleVersion` the same numbers as the MSI and macOS (`0.1.0-beta.1` is `0.1.201`), `MinimumOSVersion` 17.0, an empty `UILaunchScreen`, iPhone (`UIDeviceFamily` 1), portrait, `CFBundleSupportedPlatforms` `iPhoneSimulator` |
+| `Info.plist` | Identifier `io.github.setsuad.crewcraft`, `CFBundleShortVersionString` the release's three numbers (the only form the App Store accepts), `CFBundleVersion` the same numbers as the MSI and macOS (`0.1.0-beta.1` is `0.1.201`), `MinimumOSVersion` 17.0, an empty `UILaunchScreen`, one window scene and its delegate (`UIApplicationSceneManifest`, T419), iPhone (`UIDeviceFamily` 1), portrait, `CFBundleSupportedPlatforms` `iPhoneSimulator` |
 | `AppIcon60x60` at `@2x` and `@3x` | The home-screen icon at 120 and 180 px, rendered from `assets/icon/crewcraft.svg` and named in `CFBundleIcons` |
 | `PkgInfo`, `licenses/` | `APPL????`, and the license files with the font's license |
 
@@ -346,6 +391,24 @@ xcrun devicectl device process launch --console --terminate-existing --device <i
 the reason); a second launch signs in again from the saved record (`enrolled_now=false`). `--payload-url
 'crewcraft://enroll?...'` on the launch starts the app from a link, which logs `crewcraft: opened from an invitation
 link`. `cargo test -p xtask --test t425_ios_device_self_test` checks the archive name and the marker.
+
+## Signing the Windows package
+
+Anyone who publishes their own Windows package can sign it with their own certificate. Windows checks two files, so two
+are signed: `crewcraft.exe`, before it goes into the MSI, and the MSI itself. From one clean checkout, on one machine:
+
+```sh
+cargo xtask dist --out dist-unsigned --target windows-x86_64
+# sign target/x86_64-pc-windows-gnu/release/crewcraft.exe with your signing tool, writing signed/crewcraft.exe
+cargo xtask dist --out dist --target windows-x86_64 --signed-windows-client signed/crewcraft.exe
+# sign dist/crewcraft-<v>-windows-x86_64.msi, then write its new checksum
+(cd dist && sha256sum crewcraft-*.msi crewcraft-*.zip > SHA256SUMS.txt)
+```
+
+The second run builds the same program again and packs the signed file only when it is that program with a signature
+added: every other byte must match, so a client from another commit, or one changed after the build, stops the run.
+It does not check who signed the file or whether the signature is valid. Check both files with `signtool verify /pa /v`
+on Windows, or `osslsigncode verify` elsewhere. The server's `.zip` is not signed.
 
 ## Unsigned beta builds
 
