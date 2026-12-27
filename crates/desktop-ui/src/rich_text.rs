@@ -7,7 +7,8 @@ use crewcraft_theme::{Color, contrast_ratio};
 use egui::epaint::text::VariationCoords;
 use egui::text_selection::LabelSelectionState;
 use egui::{
-    Color32, CursorIcon, Galley, Label, Margin, Pos2, Rect, Response, Role, Sense, Stroke, StrokeKind, TextFormat, TextStyle, Ui, WidgetInfo,
+    Color32, CursorIcon, Galley, Label, Margin, Popup, PopupKind, Pos2, Rect, Response, Role, Sense, Stroke, StrokeKind, TextFormat, TextStyle, Ui,
+    WidgetInfo,
 };
 
 use crate::text::Formatted;
@@ -66,8 +67,9 @@ fn link_ui(ui: &Ui, id: egui::Id, places: &[Rect], words: &str, address: &str) -
     let focused = link.has_focus();
     let mut link = link.on_hover_text(address);
     if focused {
-        // Where it goes, for who does not use a pointer.
-        link.show_tooltip_text(address);
+        // Where it goes, for who does not use a pointer; it must not take the clicks on what it covers.
+        let goes = Popup::from_response(&link).kind(PopupKind::Tooltip).sense(Sense::hover()).interactable(false);
+        goes.show(|ui| ui.label(address));
         for place in places {
             ui.painter().rect_stroke(place.expand(1.0), 2.0, Stroke::new(2.0, ui.visuals().selection.stroke.color), StrokeKind::Outside);
         }

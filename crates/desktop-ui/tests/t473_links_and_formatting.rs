@@ -187,7 +187,7 @@ fn a_link_over_two_lines_opens_from_both() {
 
 #[test]
 fn the_keyboard_reaches_a_link_and_opens_it() {
-    let mut h = chat(&[(5, "read [the page](https://example.org/page) today")]);
+    let mut h = chat(&[(5, "read [the page](https://example.org/page) today"), (6, "and another message under it")]);
     h.get_by_label("read the page today").focus();
     h.run();
     h.key_press(Key::Tab);
@@ -197,6 +197,14 @@ fn the_keyboard_reaches_a_link_and_opens_it() {
     assert_eq!(node.accesskit_node().data().description(), Some(PAGE));
     // Where it goes shows without a pointer.
     assert!(h.query_by_label(PAGE).is_some());
+    // That does not take the click on the message below it.
+    let shown = h.get_by_label(PAGE).rect();
+    let below = h.get_by_label("and another message under it").rect();
+    assert!(shown.intersects(below));
+    press(&mut h, shown.intersect(below).center(), PointerButton::Primary);
+    assert!(selected(&h));
+    h.get_by_role_and_label(Role::Link, "the page").focus();
+    h.run();
     h.key_press(Key::Enter);
     assert_eq!(opened(&mut h), [PAGE]);
 }
