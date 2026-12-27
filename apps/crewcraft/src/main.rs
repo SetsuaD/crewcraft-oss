@@ -133,7 +133,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
             eprintln!("crewcraft licenses [name]");
             eprintln!("crewcraft start-with-system [on|off]");
             eprintln!("crewcraft sound [microphone|speaker|camera <number>|system]");
-            eprintln!("crewcraft sound tone on|off");
+            eprintln!("crewcraft sound tone|all on|off");
             eprintln!("    List the microphones and speakers for calls, the chosen ones marked *, or choose one by its number.");
             eprintln!("    CrewCraft reads the choice when it starts.");
             eprintln!("crewcraft service enroll <invitation-file> <new-store-folder> <device-name>");

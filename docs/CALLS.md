@@ -451,7 +451,8 @@ shows who calls and where, with Join and Not now, the system shows a notificatio
 (`ringer.rs`, made there, no sound file) on the speaker chosen for calls. It stops when the person joins on any device,
 says Not now, or the call ends. A call that was going on when they signed in does not ring, nor does one in a room that
 notifies them of nothing, or while it is quiet on that computer. During a call another one shows without the tone. The
-tone is turned off with the choice of speaker or with `crewcraft sound tone off`, and `sound.toml` keeps that. Phones
+tone is turned off with the choice of speaker or with `crewcraft sound tone off`, and `sound.toml` keeps that; Mute
+sounds (T490: the tray's menu, the same dialog, `crewcraft sound all off`) silences notifications too. Phones
 show the bar only: a tone there has to follow the phone's silent switch, and ringing while the app is closed comes with push.
 
 Call buttons in the room header; a ring (toast, tone, desktop notification) and a "call in progress, join" banner;

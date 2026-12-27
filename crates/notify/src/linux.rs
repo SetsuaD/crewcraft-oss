@@ -41,6 +41,7 @@ pub(crate) struct Service {
     /// On a bus, the program that owned the service's name at the last notification.
     owner: Option<String>,
     up: Up,
+    silent: bool,
 }
 
 /// What the service can do: whether it reads a body as markup, and whether a notification can be chosen.
@@ -67,7 +68,7 @@ impl Service {
         let up = Up::default();
         listen(&connection, &up, &chosen)?;
         let owner = owner(&connection);
-        Ok(Self { connection, connect, app: app.clone(), chosen, owner, up })
+        Ok(Self { connection, connect, app: app.clone(), chosen, owner, up, silent: false })
     }
 
     /// Connect again if the connection has been cut: the bus was restarted, or another program sent a message that made
@@ -158,7 +159,7 @@ impl System for Service {
         let hints: HashMap<&str, Value<'_>> = HashMap::from([
             ("desktop-entry", Value::from(self.app.desktop_entry.as_str())),
             ("category", Value::from("im.received")),
-            ("sound-name", Value::from("message-new-instant")),
+            if self.silent { ("suppress-sound", Value::from(true)) } else { ("sound-name", Value::from("message-new-instant")) },
         ]);
         let icon = self.app.desktop_entry.as_str();
         // -1: the service decides how long it stays.
@@ -181,6 +182,10 @@ impl System for Service {
         if let Ok(mut up) = self.up.lock() {
             up.remove(&id);
         }
+    }
+
+    fn silent(&mut self, on: bool) {
+        self.silent = on;
     }
 }
 
@@ -304,10 +309,18 @@ mod tests {
         assert_eq!(asked.5, ["default", "Open"], "a click on it is the default action");
         assert_eq!(String::try_from(asked.6["desktop-entry"].try_clone().unwrap()).unwrap(), "crewcraft");
         assert_eq!(asked.7, -1);
+        assert!(asked.6.contains_key("sound-name") && !asked.6.contains_key("suppress-sound"));
+
+        system.silent(true);
+        system.show("plans", "Plans", "without a sound").unwrap();
+        let (asked, _) = notified(&called);
+        assert!(bool::try_from(&asked.6["suppress-sound"]).unwrap() && !asked.6.contains_key("sound-name"));
+        system.silent(false);
 
         system.show("general", "General", "one").unwrap();
-        let (_, other) = notified(&called);
+        let (asked, other) = notified(&called);
         assert_ne!(other, first);
+        assert!(asked.6.contains_key("sound-name"), "sounds are on again");
         system.show("plans", "Plans", "the next one").unwrap();
         let (asked, again) = notified(&called);
         assert_eq!((asked.1, again), (first, first), "the room's notification is replaced, not stacked");

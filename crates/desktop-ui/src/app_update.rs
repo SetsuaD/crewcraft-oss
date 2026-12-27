@@ -59,6 +59,18 @@ impl Window {
         self.screen() == Screen::Chat && self.in_call.is_none() && self.app_update.newer.as_ref().is_some_and(|newer| newer.required)
     }
 
+    /// The version to update to, while there is a newer one.
+    pub fn newer_version(&self) -> Option<&str> {
+        self.app_update.newer.as_ref().map(|newer| newer.newest.as_str())
+    }
+
+    /// Open the page to get the newer version, when the server names one.
+    pub fn update_app(&mut self) {
+        if let Some(link) = self.app_update.newer.as_ref().map(|newer| newer.link.clone()).filter(|link| !link.is_empty()) {
+            self.get_app(link);
+        }
+    }
+
     /// The gate, in place of the chat.
     pub(crate) fn must_update_ui(&mut self, ui: &mut Ui) {
         let Some(newer) = self.app_update.newer.clone() else { return };

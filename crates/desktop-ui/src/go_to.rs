@@ -52,6 +52,7 @@ enum Do {
     StopSharing,
     Sound,
     Tone,
+    Sounds,
     /// The same dialog, where the app has a camera too.
     Devices,
     Pause,
@@ -148,6 +149,7 @@ impl Do {
             Self::StopSharing => "Stop sharing your screen",
             Self::Sound => "Choose the microphone and speaker for calls",
             Self::Tone => "Turn the tone for calls on or off",
+            Self::Sounds => "Mute sounds, or turn them on again",
             Self::Devices => "Choose the microphone, speaker and camera for calls",
             Self::Pause => "Pause notifications for 1 hour",
             Self::EndPause => "End the pause of notifications",
@@ -295,6 +297,7 @@ impl Window {
         can.extend(self.screen_on().map(|on| if on { Do::StopSharing } else { Do::Share }));
         can.extend(self.sound_offered().then_some(if self.pictures.has_camera { Do::Devices } else { Do::Sound }));
         can.extend(self.tone_on().map(|_| Do::Tone));
+        can.extend(self.sounds_muted().map(|_| Do::Sounds));
         if self.quiet_offered() {
             can.push(if self.quiet_paused() { Do::EndPause } else { Do::Pause });
             can.push(Do::Quiet);
@@ -407,6 +410,10 @@ impl Window {
             Do::Answer => self.answer(),
             Do::Tone => {
                 self.toggle_tone();
+                return false;
+            }
+            Do::Sounds => {
+                self.toggle_sounds();
                 return false;
             }
             Do::Mute => {

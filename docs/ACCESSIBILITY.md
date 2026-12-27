@@ -106,6 +106,10 @@ standard egui widgets that should work this way, with no test that proves it. "N
   is in the background the app asks the system for attention (T349), which the system shows its own way: a flashing
   taskbar entry, a bouncing dock icon. The same news is in the status line, the room list, the tray icon and, for a
   message, a system notification, so nothing depends on seeing the flash. It stops when the window has the keyboard.
+- **The count on the icon is never the only place for it.** The number of waiting messages painted on the app's icon
+  (T490; white on red, 5.6:1) is also text: in the window's title, in the tray icon's tooltip and, room by room, in the
+  room list. Muting the sounds from the tray's menu is a check item there; in the window the same switch is in the
+  dialog for the speaker and in Ctrl+K, and the status line says when it changes. Not tried with a screen reader.
 - **Colour is not the only signal for presence.** The contrast rules exempt presence colours because presence is also
   shown by the icon's shape (`crates/theme/src/lib.rs`).
 

@@ -73,6 +73,8 @@ pub struct DeviceChoice {
     pub camera: Option<SoundDevice>,
     /// A call that rings makes no sound here (task T476).
     pub no_tone: bool,
+    /// Neither a call that rings nor a notification makes a sound here (task T490). A call the person is in is heard.
+    pub silent: bool,
 }
 
 /// How the call this app is in sounds (task T451).

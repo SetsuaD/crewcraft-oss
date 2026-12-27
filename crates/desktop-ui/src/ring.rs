@@ -53,7 +53,7 @@ impl Window {
 
     /// The call the app plays the tone for.
     pub fn ringing(&self) -> Option<u64> {
-        let wanted = self.screen() == Screen::Chat && self.in_call.is_none() && self.tone_on() == Some(true);
+        let wanted = self.screen() == Screen::Chat && self.in_call.is_none() && self.tone_on() == Some(true) && self.sounds_muted() == Some(false);
         self.newest_ring().filter(|_| wanted).map(|ring| ring.call)
     }
 

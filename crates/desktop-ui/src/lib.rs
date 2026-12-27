@@ -1360,6 +1360,11 @@ impl Window {
         if self.title.is_empty() { "CrewCraft" } else { &self.title }
     }
 
+    /// How many messages wait for the person, in the rooms they neither muted nor hid (T490). 0 while signed out.
+    pub fn unread(&self) -> u32 {
+        self.rooms.total_unread()
+    }
+
     /// The pane the phone layout shows.
     pub fn phone_pane(&self) -> PhonePane {
         self.phone_pane

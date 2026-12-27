@@ -51,8 +51,9 @@ impl Notices {
         Self { wake, slot: Slot::NotStarted, up: BTreeSet::new() }
     }
 
-    /// Show and take down what the window `asked`, and report what the system said since the last call.
-    pub fn run(&mut self, asked: Vec<Notification>) -> Heard {
+    /// Show, with no sound when `silent`, and take down what the window `asked`, and report what the system said since the
+    /// last call.
+    pub fn run(&mut self, asked: Vec<Notification>, silent: bool) -> Heard {
         let wanted = asked.iter().any(|ask| matches!(ask, Notification::Show { .. }));
         if wanted && matches!(self.slot, Slot::NotStarted) {
             self.slot = if cfg!(any(target_os = "android", target_os = "ios", target_os = "macos")) {
@@ -65,6 +66,9 @@ impl Notices {
         let Slot::Running(notifier) = &self.slot else {
             return Heard::default();
         };
+        if wanted {
+            notifier.silent(silent);
+        }
         for ask in asked {
             match ask {
                 Notification::Show { room, title, body } => {

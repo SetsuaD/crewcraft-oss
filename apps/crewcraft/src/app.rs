@@ -1120,12 +1120,15 @@ pub struct DesktopApp {
     window: Window,
     controller: Controller,
     status: crate::tray::TrayStatus,
+    badge: crate::badge::Badge,
     tray: TraySlot,
     wake: crate::tray::Wake,
     notices: crate::notices::Notices,
     /// The entry that starts CrewCraft when the person signs in to the computer (T355); `None` until the tray is
     /// started, and where this system has no such entry.
     autostart: Option<crewcraft_autostart::Autostart>,
+    /// Whether it does; `None` where the tray's menu does not offer it.
+    starts_with_system: Option<bool>,
     /// The data folder, where the quiet hours are kept (T444); `None` on a phone, which shows no notifications yet.
     quiet_dir: Option<PathBuf>,
     /// The data folder, where the colors the person chose are kept (T470).
@@ -1135,7 +1138,7 @@ pub struct DesktopApp {
 /// The tray, started on the first frame (its event loop must already run on Windows and macOS).
 enum TraySlot {
     NotStarted,
-    Running(crate::tray::Tray),
+    Running(Box<crate::tray::Tray>),
     Unavailable,
 }
 
@@ -1223,10 +1226,12 @@ impl DesktopApp {
             window: Window::new(),
             controller,
             status: crate::tray::TrayStatus::default(),
+            badge: crate::badge::Badge::default(),
             tray: TraySlot::NotStarted,
             notices: crate::notices::Notices::new(tray_wake.clone()),
             wake: tray_wake,
             autostart: None,
+            starts_with_system: None,
             quiet_dir: None,
             colors_dir: dir,
         };
@@ -1271,19 +1276,21 @@ impl DesktopApp {
         if matches!(self.tray, TraySlot::NotStarted) {
             // The menu offers starting with the system only where its entry can be read.
             self.autostart = crewcraft_autostart::Autostart::for_this_app().ok();
-            let start_with_system = self.autostart.as_ref().and_then(|autostart| autostart.is_on().ok());
-            self.tray = match crate::tray::start(self.wake.clone(), start_with_system) {
-                Ok(tray) => TraySlot::Running(tray),
+            self.starts_with_system = self.autostart.as_ref().and_then(|autostart| autostart.is_on().ok());
+            self.tray = match crate::tray::start(self.wake.clone(), self.tray_menu()) {
+                Ok(tray) => TraySlot::Running(Box::new(tray)),
                 Err(reason) => {
                     eprintln!("crewcraft: no tray icon: {reason}");
                     TraySlot::Unavailable
                 }
             };
         }
+        let menu = self.tray_menu();
         let TraySlot::Running(tray) = &mut self.tray else {
             return;
         };
         tray.show(&self.status);
+        tray.set_menu(&menu);
         let mut problem = None;
         for action in tray.poll() {
             match action {
@@ -1294,12 +1301,21 @@ impl DesktopApp {
                     };
                     // The menu shows what is set now, also when the change failed.
                     match autostart.toggle() {
-                        Ok(on) => tray.start_with_system(on),
+                        Ok(on) => self.starts_with_system = Some(on),
                         Err(reason) => {
-                            tray.start_with_system(autostart.is_on().unwrap_or(false));
+                            self.starts_with_system = Some(autostart.is_on().unwrap_or(false));
                             problem = Some(format!("Starting CrewCraft when you sign in to this computer could not be changed: {reason}"));
                         }
                     }
+                }
+                crate::tray::TrayAction::MuteSounds => {
+                    self.window.toggle_sounds();
+                    // The window may be hidden and drawn no more: its next frame saves the choice and checks the item.
+                    context.request_repaint();
+                }
+                crate::tray::TrayAction::Update => {
+                    self.window.update_app();
+                    show_window(context);
                 }
                 crate::tray::TrayAction::Exit => context.send_viewport_cmd(eframe::egui::ViewportCommand::Close),
             }
@@ -1309,10 +1325,15 @@ impl DesktopApp {
         }
     }
 
+    fn tray_menu(&self) -> crate::tray::Menu {
+        let version = self.window.newer_version().map_or_else(|| (about_version(), false), |newest| (format!("Update to {newest}"), true));
+        crate::tray::Menu { sounds_muted: self.window.sounds_muted(), start_with_system: self.starts_with_system, version: Some(version) }
+    }
+
     /// Show the notifications the window asks for, and open the room of each one the person chose (T348). A room
     /// that has left the list since (signed out, left, hidden) is not opened, and the window is left where it is.
     fn run_notices(&mut self, context: &eframe::egui::Context) {
-        let heard = self.notices.run(self.window.take_notifications());
+        let heard = self.notices.run(self.window.take_notifications(), self.window.sounds_muted() == Some(true));
         if let Some(reason) = heard.unavailable {
             self.window.no_notifications(&reason);
         }
@@ -1335,7 +1356,7 @@ fn show_window(context: &eframe::egui::Context) {
 const LOOK_FOR_FILES: std::time::Duration = std::time::Duration::from_millis(250);
 
 impl eframe::App for DesktopApp {
-    fn ui(&mut self, ui: &mut eframe::egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut eframe::egui::Ui, frame: &mut eframe::Frame) {
         for update in self.controller.poll() {
             self.apply(update);
         }
@@ -1363,6 +1384,12 @@ impl eframe::App for DesktopApp {
             && let Err(problem) = crate::colors_file::keep(&mut self.window, dir)
         {
             self.apply(Update::Failed(problem));
+        }
+        let unread = self.window.unread();
+        self.status.set_unread(unread);
+        // A phone has no title, and puts a count on its icon only through the system's notifications.
+        if cfg!(not(any(target_os = "android", target_os = "ios"))) && self.badge.show(&context, unread) {
+            crate::badge::on_taskbar(frame, unread);
         }
         self.run_tray(&context);
         self.run_notices(&context);

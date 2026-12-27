@@ -30,6 +30,7 @@ pub(crate) struct Toasts {
     last: u32,
     /// By key, the toast that is up, kept so that what listens for its being chosen lives as long as it shows.
     shown: HashMap<String, ToastNotification>,
+    silent: bool,
 }
 
 fn said(what: &str) -> impl Fn(windows::core::Error) -> String + '_ {
@@ -49,7 +50,7 @@ impl Toasts {
         if let Ok(history) = ToastNotificationManager::History() {
             let _ = history.ClearWithId(&id);
         }
-        Ok(Self { id, notifier, chosen, tags: HashMap::new(), last: 0, shown: HashMap::new() })
+        Ok(Self { id, notifier, chosen, tags: HashMap::new(), last: 0, shown: HashMap::new(), silent: false })
     }
 
     fn tag(&mut self, key: &str) -> HSTRING {
@@ -63,11 +64,15 @@ impl Toasts {
 }
 
 impl System for Toasts {
+    fn silent(&mut self, on: bool) {
+        self.silent = on;
+    }
+
     fn show(&mut self, key: &str, title: &str, body: &str) -> Result<(), String> {
         let tag = self.tag(key);
         let failed = said("Windows did not show a notification");
         let xml = XmlDocument::new().map_err(&failed)?;
-        xml.LoadXml(&HSTRING::from(text::toast_xml(title, body))).map_err(&failed)?;
+        xml.LoadXml(&HSTRING::from(text::toast_xml(title, body, self.silent))).map_err(&failed)?;
         let toast = ToastNotification::CreateToastNotification(&xml).map_err(&failed)?;
         // A toast with the same tag and group takes the place of the one that is up.
         toast.SetTag(&tag).map_err(&failed)?;

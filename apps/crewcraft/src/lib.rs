@@ -1,6 +1,7 @@
 //! Authenticated chat transport for the CrewCraft client.
 
 pub mod app;
+pub mod badge;
 pub mod bootstrap_transport;
 pub mod call_command;
 pub mod call_crypto;

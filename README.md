@@ -135,6 +135,11 @@ under `tasks/`.
   it too, and a computer plays a tone on the speaker you chose for calls. A room set to notify you of nothing, and quiet
   hours, keep it silent. "Play a tone when someone calls" is with the choice of speaker, and `crewcraft sound tone
   on|off` does the same. On a phone the bar shows while the app is open; there is no tone there yet.
+- How many messages wait is on the app's icon in the tray, on the taskbar entry or in the Dock, and in the window's
+  title. Muted and hidden rooms are not counted.
+- Mute sounds in the tray icon's menu silences the tone for calls and the sound of notifications on this computer; you
+  still hear the call you are in. It is also with the choice of speaker, and `crewcraft sound all on|off` does the same.
+  The menu also names the version you have, or the newer one to update to.
 - The taskbar entry flashes (on macOS the dock icon bounces) for a new message or a ringing call while you are in
   another program, until you come back to the app.
 

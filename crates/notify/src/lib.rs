@@ -55,6 +55,7 @@ enum Ask {
     Clear {
         key: String,
     },
+    Silent(bool),
     /// Say when everything asked before this has been done.
     Done(mpsc::Sender<()>),
 }
@@ -68,6 +69,8 @@ pub(crate) trait System {
     fn show(&mut self, key: &str, title: &str, body: &str) -> Result<(), String>;
     /// Take down what is up for `key`. Nothing up is not an error.
     fn clear(&mut self, key: &str);
+    /// Whether what is shown from now on makes no sound.
+    fn silent(&mut self, on: bool);
 }
 
 /// The app's notifications. Dropping it ends the thread that asks the system, once what was asked is done; what is
@@ -114,6 +117,11 @@ impl Notifier {
         let _ = self.asks.send(Ask::Clear { key: key.to_owned() });
     }
 
+    /// Whether what is shown from now on makes no sound. At first the system decides.
+    pub fn silent(&self, on: bool) {
+        let _ = self.asks.send(Ask::Silent(on));
+    }
+
     /// What happened since the last call, oldest first.
     pub fn poll(&self) -> Vec<Event> {
         self.events.try_iter().collect()
@@ -149,6 +157,7 @@ fn serve(made: Result<Box<dyn System>, String>, asked: &mpsc::Receiver<Ask>, eve
                 }
             }
             Ask::Clear { key } => system.clear(&key),
+            Ask::Silent(on) => system.silent(on),
             Ask::Done(done) => {
                 let _ = done.send(());
             }
@@ -200,6 +209,10 @@ mod tests {
 
         fn clear(&mut self, key: &str) {
             let _ = self.asked.send(format!("clear {key}"));
+        }
+
+        fn silent(&mut self, on: bool) {
+            let _ = self.asked.send(format!("silent {on}"));
         }
     }
 

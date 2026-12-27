@@ -28,9 +28,11 @@ pub(crate) fn markup(text: &str) -> String {
 
 /// A Windows toast with `title` over `body`, as the XML the system takes. Both are text; neither can add an element.
 #[cfg(any(test, windows))]
-pub(crate) fn toast_xml(title: &str, body: &str) -> String {
+pub(crate) fn toast_xml(title: &str, body: &str, silent: bool) -> String {
     let text = |text: &str| markup(text).replace('"', "&quot;").replace('\'', "&apos;");
-    format!("<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>", text(title), text(body))
+    let audio = if silent { "<audio silent=\"true\"/>" } else { "" };
+    let (title, body) = (text(title), text(body));
+    format!("<toast><visual><binding template=\"ToastGeneric\"><text>{title}</text><text>{body}</text></binding></visual>{audio}</toast>")
 }
 
 #[cfg(test)]
@@ -44,12 +46,13 @@ mod tests {
         assert_eq!(plain("bo\u{202e}:dias ana\u{2066}x\u{2069}"), "bo :dias ana x ", "the order of what is read cannot be overridden");
         let said = "<a href=\"https://example.org\">click</a> & 'run' </text><audio/>";
         assert_eq!(markup(said), "&lt;a href=\"https://example.org\"&gt;click&lt;/a&gt; &amp; 'run' &lt;/text&gt;&lt;audio/&gt;");
-        let toast = toast_xml("Plans <&>", said);
-        assert_eq!(toast.matches('<').count(), toast_xml("", "").matches('<').count(), "only the toast's own elements open or close: {toast}");
+        let toast = toast_xml("Plans <&>", said, false);
+        assert_eq!(toast.matches('<').count(), toast_xml("", "", false).matches('<').count(), "only the toast's own elements open or close: {toast}");
         assert!(
             toast.contains("<text>Plans &lt;&amp;&gt;</text>")
                 && toast.contains("&quot;https://example.org&quot;")
                 && toast.contains("&apos;run&apos;")
         );
+        assert!(toast_xml("", "", true).ends_with("</visual><audio silent=\"true\"/></toast>") && !toast_xml("", "", false).contains("audio"));
     }
 }

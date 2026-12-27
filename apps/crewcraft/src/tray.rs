@@ -1,15 +1,15 @@
 //! The tray icon: Windows' notification area, the macOS menu bar, and a StatusNotifierItem on Linux desktops.
 //!
 //! Owns: what the icon says (`TrayStatus`, fed the same `Update`s as the window) and what its menu does
-//! (`TrayAction`: open the window, start with the system or not, exit). The status is real: not set up yet, signed out, signed in with the unread
-//! total, or the last problem the window showed. Called by: `app::DesktopApp`, which creates the tray once its event
-//! loop runs, passes every update through `TrayStatus::observe`, and turns each `TrayAction` into a viewport command.
+//! (`Menu`, `TrayAction`: open the window, mute the sounds, start with the system, update, exit). The status is real: not
+//! set up yet, signed out, signed in with the unread total (which is also on the icon), or the last problem the window
+//! showed. Called by: `app::DesktopApp`, which creates the tray once its event loop runs, passes every update through
+//! `TrayStatus::observe`, says what the menu shows, and carries out each `TrayAction`.
 //! Calls: the `tray-icon` crate on Windows and macOS (its bindings declare the systems' own functions; no C is
 //! compiled), and on Linux the StatusNotifierItem and dbusmenu D-Bus interfaces served over `zbus` (pure Rust;
 //! the common tray crates there link GTK or carry a licence outside `deny.toml`). A desktop without a tray host
 //! (GNOME without its extension) gets no icon, and the window says nothing about it: the app works the same.
 
-use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::sync::Arc;
 
@@ -20,12 +20,28 @@ use crewcraft_desktop_ui::Update;
 pub enum TrayAction {
     /// Show and focus the window.
     Open,
+    /// Mute the app's sounds, or turn them on again (task T490).
+    MuteSounds,
+    /// Get the newer version of the app.
+    Update,
     /// Change whether CrewCraft starts when the person signs in to the computer (task T355).
     StartWithSystem,
     /// Quit CrewCraft.
     Exit,
 }
 
+/// What the menu shows between Open and Exit. An item that is `None` is left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Menu {
+    pub sounds_muted: Option<bool>,
+    /// Whether CrewCraft starts when the person signs in to the computer.
+    pub start_with_system: Option<bool>,
+    /// The version that runs, or the one to update to, which can be chosen.
+    pub version: Option<(String, bool)>,
+}
+
+/// The menu's check item for the sounds.
+pub const MUTE_SOUNDS: &str = "Mute sounds";
 /// The menu's check item for starting with the system.
 pub const START_WITH_SYSTEM: &str = "Start when I sign in to this computer";
 
@@ -48,7 +64,7 @@ enum Phase {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TrayStatus {
     phase: Phase,
-    unread: BTreeMap<String, u64>,
+    unread: u32,
     problem: Option<String>,
 }
 
@@ -57,23 +73,11 @@ impl TrayStatus {
     pub fn observe(&mut self, update: &Update) -> bool {
         let before = self.clone();
         match update {
-            Update::NeedsEnrollment | Update::AuthenticatorSetup { .. } | Update::ExistingAccount => {
-                self.phase = Phase::NotEnrolled;
-                self.unread.clear();
-            }
-            Update::Enrolled { .. } | Update::SignedOut => {
-                self.phase = Phase::SignedOut;
-                self.unread.clear();
-            }
+            Update::NeedsEnrollment | Update::AuthenticatorSetup { .. } | Update::ExistingAccount => self.phase = Phase::NotEnrolled,
+            Update::Enrolled { .. } | Update::SignedOut => self.phase = Phase::SignedOut,
             Update::SignedIn { email, .. } => {
                 self.phase = Phase::SignedIn(email.clone());
                 self.problem = None;
-            }
-            Update::Unread { room, unread } => {
-                self.unread.insert(room.clone(), u64::from(*unread));
-            }
-            Update::ReadState { room, unread } => {
-                self.unread.insert(room.clone(), *unread);
             }
             Update::Failed(message) => self.problem = Some(message.clone()),
             _ => {}
@@ -81,14 +85,14 @@ impl TrayStatus {
         *self != before
     }
 
-    /// Unread messages over every room.
-    pub fn unread(&self) -> u64 {
-        self.unread.values().fold(0u64, |sum, n| sum.saturating_add(*n))
+    /// How many messages wait, as the window counts them (`Window::unread`).
+    pub fn set_unread(&mut self, unread: u32) {
+        self.unread = unread;
     }
 
     /// Unread messages or a problem: the icon asks for attention (Linux `NeedsAttention`).
     pub fn needs_attention(&self) -> bool {
-        self.problem.is_some() || self.unread() > 0
+        self.problem.is_some() || self.unread > 0
     }
 
     /// The tooltip: at most `TOOLTIP_MAX` characters.
@@ -99,7 +103,7 @@ impl TrayStatus {
             Phase::SignedOut => "CrewCraft: signed out".to_owned(),
             Phase::SignedIn(email) => format!("CrewCraft: signed in as {email}"),
         };
-        match self.unread() {
+        match self.unread {
             0 => {}
             1 => text.push_str(" · 1 unread"),
             n => text.push_str(&format!(" · {n} unread")),
@@ -121,6 +125,10 @@ fn shorten(text: &str, max: usize) -> String {
     cut.push('…');
     cut
 }
+
+/// The width and height of the tray's picture.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+const ICON: u32 = 32;
 
 /// The app icon as `size`×`size` RGBA, averaged down from the bundled PNG; `None` if it cannot be decoded.
 pub fn icon_rgba(size: u32) -> Option<Vec<u8>> {
@@ -170,10 +178,9 @@ pub fn downscale(rgba: &[u8], width: u32, height: u32, size: u32) -> Option<Vec<
     Some(out)
 }
 
-/// The tray of this platform, or the reason there is none. `start_with_system` is whether CrewCraft starts when the
-/// person signs in to the computer, or `None` to leave that item out of the menu.
-pub fn start(wake: Wake, start_with_system: Option<bool>) -> Result<Tray, String> {
-    Tray::start(wake, start_with_system)
+/// The tray of this platform with `menu`, or the reason there is none. Which items the menu has stays as it is here.
+pub fn start(wake: Wake, menu: Menu) -> Result<Tray, String> {
+    Tray::start(wake, menu)
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -188,7 +195,7 @@ pub struct Tray;
 
 #[cfg(any(target_os = "ios", target_os = "android"))]
 impl Tray {
-    fn start(_wake: Wake, _start_with_system: Option<bool>) -> Result<Self, String> {
+    fn start(_wake: Wake, _menu: Menu) -> Result<Self, String> {
         Err("phones have no tray".to_owned())
     }
 
@@ -201,7 +208,7 @@ impl Tray {
     pub fn show(&mut self, _status: &TrayStatus) {}
 
     /// Nothing to show.
-    pub fn start_with_system(&mut self, _on: bool) {}
+    pub fn set_menu(&mut self, _menu: &Menu) {}
 
     /// Nothing to choose.
     pub fn poll(&mut self) -> Vec<TrayAction> {
@@ -213,33 +220,47 @@ impl Tray {
 mod native {
     use std::sync::{Arc, mpsc};
 
-    use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem};
+    use tray_icon::menu::{CheckMenuItem, IsMenuItem, MenuEvent, MenuId, MenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-    use super::{START_WITH_SYSTEM, TrayAction, TrayStatus, Wake, icon_rgba};
+    use super::{ICON, MUTE_SOUNDS, Menu, START_WITH_SYSTEM, TrayAction, TrayStatus, Wake};
+    use crate::badge;
 
-    /// The notification-area icon (Windows) or menu-bar extra (macOS), with Open, the start-with-the-system check
-    /// item (when it is offered) and Exit in its menu.
+    /// The notification-area icon (Windows) or menu-bar extra (macOS), with its menu.
     pub struct Tray {
         icon: TrayIcon,
         actions: mpsc::Receiver<TrayAction>,
-        shown: String,
+        shown: TrayStatus,
+        /// What the menu shows; `None` once an item was chosen, because the system flips a check itself.
+        menu: Option<Menu>,
+        mute_item: Option<CheckMenuItem>,
         start_item: Option<CheckMenuItem>,
+        version_item: Option<MenuItem>,
     }
 
     impl Tray {
-        pub(super) fn start(wake: Wake, start_with_system: Option<bool>) -> Result<Self, String> {
+        pub(super) fn start(wake: Wake, shows: Menu) -> Result<Self, String> {
             let open = MenuItem::new("Open CrewCraft", true, None);
-            let start_item = start_with_system.map(|on| CheckMenuItem::new(START_WITH_SYSTEM, true, on, None));
+            let mute_item = shows.sounds_muted.map(|on| CheckMenuItem::new(MUTE_SOUNDS, true, on, None));
+            let start_item = shows.start_with_system.map(|on| CheckMenuItem::new(START_WITH_SYSTEM, true, on, None));
+            let version_item = shows.version.as_ref().map(|(text, enabled)| MenuItem::new(text, *enabled, None));
             let exit = MenuItem::new("Exit", true, None);
-            let menu = Menu::new();
-            menu.append(&open).map_err(|error| format!("tray menu: {error}"))?;
-            if let Some(item) = &start_item {
-                menu.append(item).map_err(|error| format!("tray menu: {error}"))?;
+            let mut chosen: Vec<(MenuId, TrayAction)> = Vec::new();
+            let menu = tray_icon::menu::Menu::new();
+            let items: [(Option<&dyn IsMenuItem>, TrayAction); 5] = [
+                (Some(&open), TrayAction::Open),
+                (mute_item.as_ref().map(|item| item as &dyn IsMenuItem), TrayAction::MuteSounds),
+                (start_item.as_ref().map(|item| item as &dyn IsMenuItem), TrayAction::StartWithSystem),
+                (version_item.as_ref().map(|item| item as &dyn IsMenuItem), TrayAction::Update),
+                (Some(&exit), TrayAction::Exit),
+            ];
+            for (item, action) in items {
+                if let Some(item) = item {
+                    menu.append(item).map_err(|error| format!("tray menu: {error}"))?;
+                    chosen.push((item.id().clone(), action));
+                }
             }
-            menu.append(&exit).map_err(|error| format!("tray menu: {error}"))?;
-            let rgba = icon_rgba(32).ok_or("the app icon could not be decoded")?;
-            let picture = Icon::from_rgba(rgba, 32, 32).map_err(|error| format!("tray icon: {error}"))?;
+            let picture = picture(0)?;
             let icon = TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
                 .with_tooltip("CrewCraft")
@@ -247,23 +268,12 @@ mod native {
                 .build()
                 .map_err(|error| format!("tray: {error}"))?;
             let (send, actions) = mpsc::channel();
-            let (open_id, exit_id): (MenuId, MenuId) = (open.id().clone(), exit.id().clone());
-            let start_id: Option<MenuId> = start_item.as_ref().map(|item| item.id().clone());
             let menu_send = send.clone();
             let menu_wake = wake.clone();
             // A handler replaces the crate's own channel, so every event is forwarded here, then the window woken.
             let on_menu: Arc<dyn Fn(MenuEvent) + Send + Sync> = Arc::new(move |event: MenuEvent| {
-                let action = if event.id == open_id {
-                    Some(TrayAction::Open)
-                } else if event.id == exit_id {
-                    Some(TrayAction::Exit)
-                } else if Some(&event.id) == start_id.as_ref() {
-                    Some(TrayAction::StartWithSystem)
-                } else {
-                    None
-                };
-                if let Some(action) = action {
-                    let _ = menu_send.send(action);
+                if let Some((_, action)) = chosen.iter().find(|(id, _)| *id == event.id) {
+                    let _ = menu_send.send(*action);
                     menu_wake();
                 }
             });
@@ -274,7 +284,7 @@ mod native {
                     wake();
                 }
             }));
-            Ok(Self { icon, actions, shown: String::new(), start_item })
+            Ok(Self { icon, actions, shown: TrayStatus::default(), menu: Some(shows), mute_item, start_item, version_item })
         }
 
         /// The system keeps the icon as long as the app runs.
@@ -282,27 +292,50 @@ mod native {
             false
         }
 
-        /// Show whether CrewCraft starts with the system. The system flips the check itself when the item is chosen,
-        /// so this is also how a change that failed is put back.
-        pub fn start_with_system(&mut self, on: bool) {
-            if let Some(item) = &self.start_item {
-                item.set_checked(on);
+        /// Show `menu`. This also puts back a check the system flipped for a change that failed.
+        pub fn set_menu(&mut self, menu: &Menu) {
+            if self.menu.as_ref() == Some(menu) {
+                return;
             }
+            for (item, on) in [(&self.mute_item, menu.sounds_muted), (&self.start_item, menu.start_with_system)] {
+                if let (Some(item), Some(on)) = (item, on) {
+                    item.set_checked(on);
+                }
+            }
+            if let (Some(item), Some((text, enabled))) = (&self.version_item, &menu.version) {
+                item.set_text(text);
+                item.set_enabled(*enabled);
+            }
+            self.menu = Some(menu.clone());
         }
 
-        /// Show `status` (the tooltip; only when it changed).
+        /// Show `status`: the tooltip, and the count on the icon. Only what changed.
         pub fn show(&mut self, status: &TrayStatus) {
-            let text = status.tooltip();
-            if text != self.shown {
-                let _ = self.icon.set_tooltip(Some(text.clone()));
-                self.shown = text;
+            if *status == self.shown {
+                return;
             }
+            let _ = self.icon.set_tooltip(Some(status.tooltip()));
+            if badge::mark(status.unread) != badge::mark(self.shown.unread)
+                && let Ok(picture) = picture(status.unread)
+            {
+                let _ = self.icon.set_icon(Some(picture));
+            }
+            self.shown = status.clone();
         }
 
         /// What the person chose since the last poll.
         pub fn poll(&mut self) -> Vec<TrayAction> {
-            self.actions.try_iter().collect()
+            let chosen: Vec<_> = self.actions.try_iter().collect();
+            if !chosen.is_empty() {
+                self.menu = None;
+            }
+            chosen
         }
+    }
+
+    fn picture(unread: u32) -> Result<Icon, String> {
+        let rgba = badge::icon(ICON, unread).ok_or("the app icon could not be decoded")?;
+        Icon::from_rgba(rgba, ICON, ICON).map_err(|error| format!("tray icon: {error}"))
     }
 }
 
@@ -310,6 +343,9 @@ mod native {
 pub mod sni {
     //! StatusNotifierItem (`org.kde.StatusNotifierItem`) with its menu (`com.canonical.dbusmenu`), the tray protocol
     //! of KDE, Xfce, Cinnamon, LXQt and GNOME's AppIndicator extension. Served over `zbus`.
+    //!
+    //! The same connection says the count to the dock (`com.canonical.Unity.LauncherEntry`), which KDE's taskbar and
+    //! Ubuntu's dock paint on the app's entry themselves. They take it away when the connection ends.
 
     use std::collections::HashMap;
     use std::sync::mpsc;
@@ -317,14 +353,21 @@ pub mod sni {
     use zbus::object_server::SignalEmitter;
     use zbus::zvariant::{OwnedObjectPath, OwnedValue, Structure, Value};
 
-    use super::{START_WITH_SYSTEM, TrayAction, TrayStatus, Wake, icon_rgba};
+    use super::{ICON, MUTE_SOUNDS, Menu, START_WITH_SYSTEM, TrayAction, TrayStatus, Wake};
+    use crate::badge;
 
     pub const ITEM_PATH: &str = "/StatusNotifierItem";
     pub const MENU_PATH: &str = "/MenuBar";
+    pub const LAUNCHER: &str = "com.canonical.Unity.LauncherEntry";
+    const LAUNCHER_PATH: &str = "/com/canonical/unity/launcherentry/crewcraft";
+    /// The desktop entry the Linux packages install (`xtask/assets/crewcraft.desktop`), as the dock names it.
+    const DESKTOP_ENTRY: &str = "application://crewcraft.desktop";
     /// Menu item ids (0 is the root).
     pub const OPEN_ID: i32 = 1;
     pub const EXIT_ID: i32 = 2;
     pub const START_ID: i32 = 3;
+    pub const MUTE_ID: i32 = 4;
+    pub const VERSION_ID: i32 = 5;
 
     /// One icon picture: width, height, ARGB32 in network byte order.
     pub type Pixmap = (i32, i32, Vec<u8>);
@@ -342,14 +385,18 @@ pub mod sni {
 
     impl Item {
         pub fn new(actions: mpsc::Sender<TrayAction>, wake: Wake) -> Self {
-            let pixmap = icon_rgba(32).map(|rgba| vec![(32, 32, argb(&rgba))]).unwrap_or_default();
-            Self { tooltip: "CrewCraft".to_owned(), attention: false, pixmap, actions, wake }
+            Self { tooltip: "CrewCraft".to_owned(), attention: false, pixmap: picture(0), actions, wake }
         }
 
         fn send(&self, action: TrayAction) {
             let _ = self.actions.send(action);
             (self.wake)();
         }
+    }
+
+    fn picture(unread: u32) -> Vec<Pixmap> {
+        let side = ICON.cast_signed();
+        badge::icon(ICON, unread).map(|rgba| vec![(side, side, argb(&rgba))]).unwrap_or_default()
     }
 
     /// RGBA to the ARGB32 big-endian layout StatusNotifierItem uses.
@@ -434,44 +481,48 @@ pub mod sni {
         async fn new_tool_tip(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 
         #[zbus(signal)]
+        async fn new_icon(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
+        #[zbus(signal)]
+        async fn new_attention_icon(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
+        #[zbus(signal)]
         async fn new_status(emitter: &SignalEmitter<'_>, status: &str) -> zbus::Result<()>;
     }
 
-    /// The icon's menu: Open, the start-with-the-system check item (when it is offered) and Exit.
+    /// The icon's menu.
     pub struct MenuBar {
         actions: mpsc::Sender<TrayAction>,
         wake: Wake,
-        /// Whether CrewCraft starts with the system; `None` when that cannot be offered here.
-        start: Option<bool>,
+        shows: Menu,
         /// Goes up each time the menu changes, so a tray host reads it again.
         revision: u32,
     }
 
     impl MenuBar {
-        pub fn new(actions: mpsc::Sender<TrayAction>, wake: Wake, start_with_system: Option<bool>) -> Self {
-            Self { actions, wake, start: start_with_system, revision: 1 }
+        pub fn new(actions: mpsc::Sender<TrayAction>, wake: Wake, shows: Menu) -> Self {
+            Self { actions, wake, shows, revision: 1 }
         }
 
+        /// Empty for an item the menu leaves out.
         fn properties(&self, id: i32) -> HashMap<String, OwnedValue> {
-            let mut map = HashMap::new();
-            match (id, self.start) {
-                (0, _) => {
-                    map.insert("children-display".to_owned(), value("submenu"));
-                }
-                (OPEN_ID, _) => {
-                    map.insert("label".to_owned(), value("Open CrewCraft"));
-                }
-                (EXIT_ID, _) => {
-                    map.insert("label".to_owned(), value("Exit"));
-                }
-                (START_ID, Some(on)) => {
-                    map.insert("label".to_owned(), value(START_WITH_SYSTEM));
-                    map.insert("toggle-type".to_owned(), value("checkmark"));
-                    map.insert("toggle-state".to_owned(), value(i32::from(on)));
-                }
-                _ => {}
-            }
-            map
+            let label = |text: &str| vec![("label", value(text.to_owned()))];
+            let check = |text: &str, on: Option<bool>| {
+                on.map(|on| vec![("label", value(text.to_owned())), ("toggle-type", value("checkmark")), ("toggle-state", value(i32::from(on)))])
+            };
+            let properties = match id {
+                0 => Some(vec![("children-display", value("submenu"))]),
+                OPEN_ID => Some(label("Open CrewCraft")),
+                EXIT_ID => Some(label("Exit")),
+                START_ID => check(START_WITH_SYSTEM, self.shows.start_with_system),
+                MUTE_ID => check(MUTE_SOUNDS, self.shows.sounds_muted),
+                VERSION_ID => self.shows.version.as_ref().map(|(text, enabled)| {
+                    // An underscore marks a shortcut key here, and two of them are one to read.
+                    vec![("label", value(text.replace('_', "__"))), ("enabled", value(*enabled))]
+                }),
+                _ => None,
+            };
+            properties.unwrap_or_default().into_iter().map(|(name, value)| (name.to_owned(), value)).collect()
         }
 
         fn node(&self, id: i32) -> OwnedValue {
@@ -490,7 +541,7 @@ pub mod sni {
     #[zbus::interface(name = "com.canonical.dbusmenu")]
     impl MenuBar {
         fn get_layout(&self, parent_id: i32, _recursion_depth: i32, _property_names: Vec<String>) -> (u32, Layout) {
-            let shown = [OPEN_ID, START_ID, EXIT_ID].into_iter().filter(|id| *id != START_ID || self.start.is_some());
+            let shown = [OPEN_ID, MUTE_ID, START_ID, VERSION_ID, EXIT_ID].into_iter().filter(|id| !self.properties(*id).is_empty());
             let children = if parent_id == 0 { shown.map(|id| self.node(id)).collect() } else { Vec::new() };
             (self.revision, (parent_id, self.properties(parent_id), children))
         }
@@ -510,7 +561,9 @@ pub mod sni {
             let action = match id {
                 OPEN_ID => TrayAction::Open,
                 EXIT_ID => TrayAction::Exit,
-                START_ID if self.start.is_some() => TrayAction::StartWithSystem,
+                START_ID if self.shows.start_with_system.is_some() => TrayAction::StartWithSystem,
+                MUTE_ID if self.shows.sounds_muted.is_some() => TrayAction::MuteSounds,
+                VERSION_ID if matches!(self.shows.version, Some((_, true))) => TrayAction::Update,
                 _ => return,
             };
             let _ = self.actions.send(action);
@@ -560,17 +613,17 @@ pub mod sni {
     pub struct Tray {
         connection: zbus::blocking::Connection,
         actions: mpsc::Receiver<TrayAction>,
-        shown: (String, bool),
+        shown: TrayStatus,
     }
 
     impl Tray {
-        pub(super) fn start(wake: Wake, start_with_system: Option<bool>) -> Result<Self, String> {
+        pub(super) fn start(wake: Wake, menu: Menu) -> Result<Self, String> {
             let (send, actions) = mpsc::channel();
             let name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
             let connection = zbus::blocking::connection::Builder::session()
                 .and_then(|b| b.name(name.as_str()))
                 .and_then(|b| b.serve_at(ITEM_PATH, Item::new(send.clone(), wake.clone())))
-                .and_then(|b| b.serve_at(MENU_PATH, MenuBar::new(send, wake.clone(), start_with_system)))
+                .and_then(|b| b.serve_at(MENU_PATH, MenuBar::new(send, wake.clone(), menu)))
                 .and_then(|b| b.build())
                 .map_err(|error| format!("no session bus for the tray: {error}"))?;
             let watcher =
@@ -580,7 +633,7 @@ pub mod sni {
                 .call_method("RegisterStatusNotifierItem", &(name.as_str(),))
                 .map_err(|error| format!("this desktop has no tray host (StatusNotifierWatcher): {error}"))?;
             wake_when_cut(&connection, wake).map_err(|error| format!("no thread for the tray: {error}"))?;
-            Ok(Self { connection, actions, shown: (String::new(), false) })
+            Ok(Self { connection, actions, shown: TrayStatus::default() })
         }
 
         /// Whether the desktop has lost the icon, because the connection was cut: then it takes a new `Tray`.
@@ -588,14 +641,17 @@ pub mod sni {
             self.connection.is_closed()
         }
 
-        /// Show `status`: the tooltip and, with unread messages or a problem, `NeedsAttention`.
+        /// Show `status`: the tooltip, the count on the icon and the dock and, with unread messages or a problem,
+        /// `NeedsAttention`.
         pub fn show(&mut self, status: &TrayStatus) {
-            let next = (status.tooltip(), status.needs_attention());
-            if next == self.shown {
+            if *status == self.shown {
                 return;
             }
-            let _ = update(&self.connection, &next.0, next.1);
-            self.shown = next;
+            let _ = update(&self.connection, &status.tooltip(), status.needs_attention());
+            if status.unread != self.shown.unread {
+                let _ = count(&self.connection, status.unread);
+            }
+            self.shown = status.clone();
         }
 
         /// What the person chose since the last poll.
@@ -603,9 +659,9 @@ pub mod sni {
             self.actions.try_iter().collect()
         }
 
-        /// Show whether CrewCraft starts with the system.
-        pub fn start_with_system(&mut self, on: bool) {
-            let _ = check(&self.connection, on);
+        /// Show `menu`.
+        pub fn set_menu(&mut self, menu: &Menu) {
+            let _ = show_menu(&self.connection, menu);
         }
     }
 
@@ -619,20 +675,32 @@ pub mod sni {
         std::thread::Builder::new().name("crewcraft-tray".to_owned()).spawn(waiting).map(|_| ())
     }
 
-    /// Set the menu's start-with-the-system check, and tell the tray host the menu changed. A menu that does not
-    /// offer the item stays without it.
-    pub fn check(connection: &zbus::blocking::Connection, on: bool) -> zbus::Result<()> {
+    /// Set what the menu shows, and tell the tray host when that changed.
+    pub fn show_menu(connection: &zbus::blocking::Connection, shows: &Menu) -> zbus::Result<()> {
         let menu = connection.object_server().interface::<_, MenuBar>(MENU_PATH)?;
         let revision = {
             let mut state = menu.get_mut();
-            if state.start.is_none() || state.start == Some(on) {
+            if state.shows == *shows {
                 return Ok(());
             }
-            state.start = Some(on);
+            state.shows = shows.clone();
             state.revision += 1;
             state.revision
         };
         zbus::block_on(MenuBar::layout_updated(menu.signal_emitter(), revision, 0))
+    }
+
+    /// Paint `unread` on the served item's icon, and tell the tray host and the dock.
+    pub fn count(connection: &zbus::blocking::Connection, unread: u32) -> zbus::Result<()> {
+        let item = connection.object_server().interface::<_, Item>(ITEM_PATH)?;
+        item.get_mut().pixmap = picture(unread);
+        let emitter = item.signal_emitter();
+        zbus::block_on(async {
+            Item::new_icon(emitter).await?;
+            Item::new_attention_icon(emitter).await
+        })?;
+        let says = HashMap::from([("count", Value::from(i64::from(unread))), ("count-visible", Value::from(unread > 0))]);
+        connection.emit_signal(None::<&str>, LAUNCHER_PATH, LAUNCHER, "Update", &(DESKTOP_ENTRY, says))
     }
 
     /// Set the served item's tooltip and attention, and tell the tray host.
@@ -666,15 +734,14 @@ mod tests {
         assert!(status.observe(&Update::SignedIn { email: "a@example.org".to_owned(), rooms: vec!["general".to_owned()] }));
         assert_eq!(status.tooltip(), "CrewCraft: signed in as a@example.org");
         assert!(!status.needs_attention());
-        assert!(status.observe(&Update::Unread { room: "general".to_owned(), unread: 2 }));
-        assert!(status.observe(&Update::ReadState { room: "design".to_owned(), unread: 1 }));
+        status.set_unread(3);
         assert_eq!(status.tooltip(), "CrewCraft: signed in as a@example.org · 3 unread");
         assert!(status.needs_attention());
-        assert!(!status.observe(&Update::Unread { room: "general".to_owned(), unread: 2 }), "no change, no redraw");
-        assert!(status.observe(&Update::Unread { room: "general".to_owned(), unread: 0 }));
+        status.set_unread(1);
         assert_eq!(status.tooltip(), "CrewCraft: signed in as a@example.org · 1 unread");
         assert!(status.observe(&Update::Failed("The connection was lost. Sign in again with a new code.".to_owned())));
         assert!(status.observe(&Update::SignedOut));
+        status.set_unread(0);
         assert_eq!(status.tooltip(), "CrewCraft: signed out · The connection was lost. Sign in again with a new code.");
         assert!(status.needs_attention(), "the problem stays until the next sign-in");
         assert!(status.observe(&Update::SignedIn { email: "a@example.org".to_owned(), rooms: Vec::new() }));
@@ -704,21 +771,24 @@ mod tests {
 
     #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
     mod linux {
+        use std::collections::HashMap;
         use std::os::unix::net::UnixStream;
         use std::sync::{Arc, mpsc};
 
         use zbus::zvariant::{OwnedValue, Structure};
 
-        use super::super::sni::{EXIT_ID, Item, Layout, MENU_PATH, MenuBar, OPEN_ID, Pixmap, START_ID, ToolTip, argb, check, update, wake_when_cut};
-        use super::super::{START_WITH_SYSTEM, TrayAction, Wake};
+        use super::super::sni::{
+            EXIT_ID, Item, LAUNCHER, Layout, MENU_PATH, MUTE_ID, MenuBar, OPEN_ID, Pixmap, START_ID, ToolTip, VERSION_ID, argb, count, show_menu,
+            update, wake_when_cut,
+        };
+        use super::super::{MUTE_SOUNDS, Menu, START_WITH_SYSTEM, TrayAction, Wake};
 
-        /// The served objects and a client, peer to peer over a socket pair (no session bus needed). The menu
-        /// offers starting with the system when `start_with_system` says whether it is on.
+        /// The served objects and a client, peer to peer over a socket pair (no session bus needed).
         fn pair() -> (zbus::blocking::Connection, zbus::blocking::Connection, mpsc::Receiver<TrayAction>) {
-            pair_with(None)
+            pair_with(Menu::default())
         }
 
-        fn pair_with(start_with_system: Option<bool>) -> (zbus::blocking::Connection, zbus::blocking::Connection, mpsc::Receiver<TrayAction>) {
+        fn pair_with(shows: Menu) -> (zbus::blocking::Connection, zbus::blocking::Connection, mpsc::Receiver<TrayAction>) {
             let (a, b) = UnixStream::pair().unwrap();
             let (send, actions) = mpsc::channel();
             let wake: Wake = Arc::new(|| {});
@@ -730,7 +800,7 @@ mod tests {
                     .p2p()
                     .serve_at("/StatusNotifierItem", Item::new(send.clone(), wake.clone()))
                     .unwrap()
-                    .serve_at(MENU_PATH, MenuBar::new(send, wake, start_with_system))
+                    .serve_at(MENU_PATH, MenuBar::new(send, wake, shows))
                     .unwrap()
                     .build()
                     .unwrap()
@@ -768,6 +838,40 @@ mod tests {
             item.call_method("Activate", &(0i32, 0i32)).unwrap();
             assert_eq!(actions.try_iter().collect::<Vec<_>>(), [TrayAction::Open]);
             assert_eq!(argb(&[1, 2, 3, 4]), [4, 1, 2, 3]);
+        }
+
+        #[test]
+        fn the_count_is_on_the_icon_and_the_dock() {
+            let (server, client, _actions) = pair();
+            let item = proxy(&client, "/StatusNotifierItem", "org.kde.StatusNotifierItem");
+            let picture = |name: &str| item.get_property::<Vec<Pixmap>>(name).unwrap().remove(0).2;
+            let plain = picture("IconPixmap");
+            let mut told = zbus::blocking::MessageIterator::from(client.clone());
+            // What the dock was told next, after the tray host was told to read the icon again.
+            let mut next = |unread: u32| {
+                count(&server, unread).unwrap();
+                let mut heard = Vec::new();
+                loop {
+                    let message = told.next().unwrap().unwrap();
+                    let header = message.header();
+                    let Some(member) = header.member().filter(|_| message.message_type() == zbus::message::Type::Signal) else { continue };
+                    if header.interface().is_none_or(|of| of.as_str() != LAUNCHER) {
+                        heard.push(member.to_string());
+                        continue;
+                    }
+                    let (entry, says): (String, HashMap<String, OwnedValue>) = message.body().deserialize().unwrap();
+                    let shown = (i64::try_from(&says["count"]).unwrap(), bool::try_from(&says["count-visible"]).unwrap());
+                    assert_eq!((entry.as_str(), member.as_str()), ("application://crewcraft.desktop", "Update"));
+                    assert_eq!(heard, ["NewIcon", "NewAttentionIcon"]);
+                    return shown;
+                }
+            };
+            assert_eq!(next(3), (3, true));
+            let three = picture("IconPixmap");
+            assert_ne!(three, plain);
+            assert_eq!(picture("AttentionIconPixmap"), three, "the one that is shown while messages wait");
+            assert_eq!(next(0), (0, false));
+            assert_eq!(picture("IconPixmap"), plain);
         }
 
         #[test]
@@ -815,7 +919,8 @@ mod tests {
 
         #[test]
         fn the_menu_offers_starting_with_the_system_as_a_check_that_follows_what_is_set() {
-            let (server, client, actions) = pair_with(Some(false));
+            let starts = |on| Menu { start_with_system: Some(on), ..Menu::default() };
+            let (server, client, actions) = pair_with(starts(false));
             let menu = proxy(&client, MENU_PATH, "com.canonical.dbusmenu");
             let (first, shown) = items(&menu);
             // Between Open and Exit, so Exit stays last.
@@ -829,16 +934,38 @@ mod tests {
             assert_eq!(actions.try_iter().collect::<Vec<_>>(), [TrayAction::StartWithSystem]);
             assert_eq!(items(&menu), (first, shown));
 
-            check(&server, true).unwrap();
+            show_menu(&server, &starts(true)).unwrap();
             let (second, shown) = items(&menu);
             assert_eq!(shown[1].2, Some(1));
             assert!(second > first, "a tray host reads the menu again only when its revision went up");
-            check(&server, true).unwrap();
+            show_menu(&server, &starts(true)).unwrap();
             assert_eq!(items(&menu).0, second, "nothing changed, so nothing is read again");
-            check(&server, false).unwrap();
+            show_menu(&server, &starts(false)).unwrap();
             let (third, shown) = items(&menu);
             assert_eq!(shown[1].2, Some(0));
             assert!(third > second);
+        }
+
+        #[test]
+        fn the_menu_mutes_the_sounds_and_says_the_version_to_update_to() {
+            let shows =
+                |muted, version: &str, newer| Menu { sounds_muted: Some(muted), version: Some((version.to_owned(), newer)), ..Menu::default() };
+            let (server, client, actions) = pair_with(shows(false, "Version 1", false));
+            let menu = proxy(&client, MENU_PATH, "com.canonical.dbusmenu");
+            let none = OwnedValue::from(0i32);
+            let choose = |id: i32| {
+                menu.call_method("Event", &(id, "clicked", &none, 0u32)).unwrap();
+                actions.try_iter().collect::<Vec<_>>()
+            };
+            let enabled = || bool::try_from(menu.call::<_, _, OwnedValue>("GetProperty", &(VERSION_ID, "enabled")).unwrap()).unwrap();
+            assert_eq!(items(&menu).1[1..3], [(MUTE_ID, MUTE_SOUNDS.to_owned(), Some(0)), (VERSION_ID, "Version 1".to_owned(), None)]);
+            assert!(!enabled());
+            assert_eq!((choose(VERSION_ID), choose(MUTE_ID)), (vec![], vec![TrayAction::MuteSounds]));
+
+            show_menu(&server, &shows(true, "Update to 2_b", true)).unwrap();
+            assert_eq!(items(&menu).1[1..3], [(MUTE_ID, MUTE_SOUNDS.to_owned(), Some(1)), (VERSION_ID, "Update to 2__b".to_owned(), None)]);
+            assert!(enabled());
+            assert_eq!(choose(VERSION_ID), [TrayAction::Update]);
         }
 
         #[test]
@@ -864,7 +991,7 @@ mod tests {
             let none = OwnedValue::from(0i32);
             menu.call_method("Event", &(START_ID, "clicked", &none, 0u32)).unwrap();
             assert_eq!(actions.try_iter().collect::<Vec<_>>(), []);
-            check(&server, true).unwrap();
+            show_menu(&server, &Menu::default()).unwrap();
             assert_eq!(items(&menu), (first, shown));
         }
     }

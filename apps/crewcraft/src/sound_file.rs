@@ -1,5 +1,5 @@
 //! Which microphone, speaker and camera this computer's calls use (tasks T452 and T462), kept between runs of the app: the file `sound.toml`
-//! and whether a call that rings has a tone (T476),
+//! and whether a call that rings has a tone (T476) and the app any sound (T490),
 //! in the app's data folder, its format, and `crewcraft sound`, which shows and changes it without the window.
 //!
 //! The file is this computer's and not the person's on every device, because devices are. It holds what the system calls
@@ -49,12 +49,15 @@ fn to_text(choice: &DeviceChoice) -> String {
     if choice.no_tone {
         text.push_str("\n[tone]\nplay = \"never\"\n");
     }
+    if choice.silent {
+        text.push_str("\n[all]\nplay = \"never\"\n");
+    }
     text
 }
 
 fn from_text(text: &str) -> Result<DeviceChoice, toml::Error> {
     let doc = toml::parse(text, MAX_BYTES)?;
-    doc.check_sections(&["microphone", "speaker", "camera", "tone"], &[])?;
+    doc.check_sections(&["microphone", "speaker", "camera", "tone", "all"], &[])?;
     let device = |name: &str| -> Result<Option<SoundDevice>, toml::Error> {
         let Some(section) = doc.sections.get(name) else { return Ok(None) };
         section.check_keys(name, &["id", "name"])?;
@@ -62,14 +65,18 @@ fn from_text(text: &str) -> Result<DeviceChoice, toml::Error> {
         let name = section.opt_str("name")?.map_or_else(|| id.clone(), |(name, _)| name.to_owned());
         Ok(Some(SoundDevice { id, name }))
     };
-    let no_tone = match doc.sections.get("tone") {
-        Some(section) => {
-            section.check_keys("tone", &["play"])?;
-            section.req_str("tone", "play")?.0 == "never"
-        }
-        None => false,
+    let never = |name: &str| -> Result<bool, toml::Error> {
+        let Some(section) = doc.sections.get(name) else { return Ok(false) };
+        section.check_keys(name, &["play"])?;
+        Ok(section.req_str(name, "play")?.0 == "never")
     };
-    Ok(DeviceChoice { microphone: device("microphone")?, speaker: device("speaker")?, camera: device("camera")?, no_tone })
+    Ok(DeviceChoice {
+        microphone: device("microphone")?,
+        speaker: device("speaker")?,
+        camera: device("camera")?,
+        no_tone: never("tone")?,
+        silent: never("all")?,
+    })
 }
 
 /// What a person at the command line is told of a trouble.
@@ -82,22 +89,24 @@ pub(crate) fn told(trouble: DeviceTrouble) -> String {
     }
 }
 
-fn tone(choice: &DeviceChoice) -> String {
-    format!("tone when someone calls: {}\n", if choice.no_tone { "off" } else { "on" })
+fn sounds(choice: &DeviceChoice) -> String {
+    let says = |off: bool| if off { "off" } else { "on" };
+    format!("tone when someone calls: {}\nall sounds, except in a call: {}\n", says(choice.no_tone || choice.silent), says(choice.silent))
 }
 
 /// `crewcraft sound`: with a `change`, a kind ("microphone", "speaker" or "camera") and a number in its list or "system", choose
 /// that one. Returns the lists with what is chosen, to print.
 pub fn command(dir: &Path, devices: &dyn CallDevices, change: Option<(&str, &str)>) -> Result<String, String> {
     let mut choice = load(dir)?;
-    if let Some(("tone", which)) = change {
-        choice.no_tone = match which {
+    if let Some((what @ ("tone" | "all"), which)) = change {
+        let off = match which {
             "on" => false,
             "off" => true,
-            _ => return Err("the tone for calls is on or off".into()),
+            _ => return Err("the sounds are on or off".into()),
         };
+        *(if what == "tone" { &mut choice.no_tone } else { &mut choice.silent }) = off;
         save(dir, &choice)?;
-        return Ok(tone(&choice));
+        return Ok(sounds(&choice));
     }
     let found = devices.list().map_err(told)?;
     if let Some((kind, which)) = change {
@@ -105,7 +114,7 @@ pub fn command(dir: &Path, devices: &dyn CallDevices, change: Option<(&str, &str
             "microphone" => (&found.microphones, &mut choice.microphone),
             "speaker" => (&found.speakers, &mut choice.speaker),
             "camera" => (&found.cameras, &mut choice.camera),
-            _ => return Err("choose a microphone, a speaker, a camera or the tone".into()),
+            _ => return Err("choose a microphone, a speaker, a camera, the tone or all sounds".into()),
         };
         *chosen = match which {
             "system" => None,
@@ -133,6 +142,6 @@ pub fn command(dir: &Path, devices: &dyn CallDevices, change: Option<(&str, &str
             let _ = writeln!(text, "* -       {} (not there now)", crate::room_commands::printable(&away.name));
         }
     }
-    text.push_str(&tone(&choice));
+    text.push_str(&sounds(&choice));
     Ok(text)
 }
