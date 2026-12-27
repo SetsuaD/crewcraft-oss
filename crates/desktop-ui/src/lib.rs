@@ -463,6 +463,11 @@ pub enum Update {
     },
     /// Whether the server says and changes who is in a room (task T319b).
     MembersOffered(bool),
+    /// Whether the person may delete what others wrote in `room` (task T477).
+    Moderates {
+        room: String,
+        may: bool,
+    },
     /// Who is in `room`, whose Members pane is open (task T319b).
     Members {
         room: String,
@@ -689,6 +694,7 @@ impl fmt::Debug for Update {
                 .field("may_have_arrived", may_have_arrived)
                 .finish(),
             Self::Unsent { room, text } => f.debug_struct("Unsent").field("room", room).field("text", &text.len()).finish(),
+            Self::Moderates { room, may } => f.debug_struct("Moderates").field("room", room).field("may", may).finish(),
             Self::MembersOffered(offered) => f.debug_tuple("MembersOffered").field(offered).finish(),
             Self::Members { room, members } => f.debug_struct("Members").field("room", room).field("people", &members.people.len()).finish(),
             Self::MembersFailed { room, reason } => f.debug_struct("MembersFailed").field("room", room).field("reason", reason).finish(),
@@ -935,6 +941,8 @@ pub struct Window {
     call_security: Option<(u64, Vec<String>)>,
     /// Archive rooms (T350d2): listed under Archive, read-only.
     archived: std::collections::HashSet<String>,
+    /// The rooms in which the person may delete what others wrote (T477).
+    moderates: std::collections::HashSet<String>,
     /// When this computer shows no notifications (T444).
     quiet: quiet::QuietForm,
     /// Choosing the microphone and speaker (T452).
@@ -1120,6 +1128,8 @@ struct Bubbles<'a> {
     /// Where the room's forwarded messages come from (T440), and whether a message can be forwarded.
     origins: &'a std::collections::BTreeMap<u64, crewcraft_client_core::room_view::Origin>,
     can_forward: bool,
+    /// Whether the person may delete what others wrote here (T477).
+    moderates: bool,
     /// Who reacted to each message with what (T341b).
     reactions: &'a std::collections::BTreeMap<u64, crewcraft_ui_model::MessageReactions>,
     pinned: Option<u64>,
@@ -1524,6 +1534,7 @@ impl Window {
             Update::RoomNotMade { reason } => self.room_not_made(reason),
             Update::RoomsShown { rooms } => self.rooms_shown(&rooms),
             Update::MembersOffered(offered) => self.members_offered(offered),
+            Update::Moderates { room, may } => self.moderates_told(room, may),
             Update::Members { room, members } => self.members_listed(&room, members),
             Update::MembersFailed { room, reason } => self.members_failed(&room, reason),
             Update::MemberChanged { room, person, change } => self.member_changed(&room, &person, change),
@@ -1651,6 +1662,7 @@ impl Window {
                 self.marks = importance::Marks::default();
                 self.reactions.clear();
                 self.archived.clear();
+                self.moderates.clear();
                 self.sent_times.clear();
                 self.open_calls.clear();
                 self.files_view = None;
@@ -2161,6 +2173,7 @@ impl Window {
             marks: &marks,
             origins: &origins,
             can_forward: self.forward.offered,
+            moderates: self.moderates.contains(&room),
             reactions: &reactions,
             pinned: self.pins.get(&room).map(|pin| pin.target),
             saved: &saved,
@@ -2405,6 +2418,7 @@ impl Window {
                     marks: &marks,
                     origins: &origins,
                     can_forward: self.forward.offered,
+                    moderates: self.moderates.contains(&room),
                     reactions: &reactions,
                     pinned: self.pins.get(&room).map(|pin| pin.target),
                     saved: &saved,
@@ -3414,6 +3428,7 @@ impl Window {
             marks: &marks,
             origins: &origins,
             can_forward: self.forward.offered,
+            moderates: self.moderates.contains(room),
             reactions: &reactions,
             pinned: self.pins.get(room).map(|pin| pin.target),
             saved: &saved,
@@ -3464,6 +3479,24 @@ impl Window {
     /// The last message search's query and how many messages it found, while the results are showing (T320c).
     pub fn search_results(&self) -> Option<(&str, usize)> {
         self.results.as_ref().map(|(query, results)| (query.as_str(), results.len()))
+    }
+
+    /// The server said whether the person may delete what others wrote in `room` (T477). A question about someone else's
+    /// message that they may not delete any more is put away, and focus goes back to the message.
+    fn moderates_told(&mut self, room: String, may: bool) {
+        if may {
+            self.moderates.insert(room);
+        } else if self.moderates.remove(&room)
+            && self.confirm_delete
+            && self.rooms.selected() == Some(&*room)
+            && let Some(cursor) = self.selected_message
+            && self.feeds.get(&room).is_some_and(|rows| {
+                rows.iter().any(|row| matches!(row, FeedRow::Message { cursor: at, .. } if *at == cursor) && side(row, &self.email) != Side::Mine)
+            })
+        {
+            self.confirm_delete = false;
+            self.focus_to = Some(Return::Message(cursor));
+        }
     }
 
     /// Apply what the person did to a message (T316).
@@ -4188,26 +4221,30 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
     {
         // Reply goes away with the selection, so focus comes back to the message itself when the thread closes.
         ui.with_layout(under, |ui| {
+            if confirming && look.moderates {
+                confirm_delete_ui(ui, cursor, "Delete this message for everyone?", focus_to, &mut action);
+                return;
+            }
             if ui.button("Reply").clicked() {
                 action = Some(MessageAction::OpenThread(cursor, Return::Message(cursor)));
             }
             if look.can_quote && ui.button("Quote").clicked() {
                 action = Some(MessageAction::Quote(cursor));
             }
+            // An admin or an owner may delete what others wrote (T477); only its author changes it.
+            if look.moderates {
+                let delete = ui.button("Delete");
+                focus_if(focus_to, Return::Delete(cursor), &delete);
+                if delete.clicked() {
+                    action = Some(MessageAction::AskDelete);
+                }
+            }
         });
     }
     if let Some((cursor, text)) = own_message.filter(|(cursor, _)| Some(*cursor) == selected && look.actions && !look.read_only) {
         ui.with_layout(under, |ui| {
             if confirming {
-                let keep = ui.button("Keep");
-                focus_if(focus_to, Return::KeepMessage(cursor), &keep);
-                if keep.clicked() {
-                    action = Some(MessageAction::Keep);
-                }
-                if ui.button("Delete").clicked() {
-                    action = Some(MessageAction::Delete(cursor));
-                }
-                ui.label("Delete this message?");
+                confirm_delete_ui(ui, cursor, "Delete this message?", focus_to, &mut action);
             } else {
                 let delete = ui.button("Delete");
                 focus_if(focus_to, Return::Delete(cursor), &delete);
@@ -4229,6 +4266,19 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
     }
     ui.add_space(2.0);
     action
+}
+
+/// The question before the message at `cursor` is deleted (T316), with focus on its safe answer (T407).
+fn confirm_delete_ui(ui: &mut Ui, cursor: u64, question: &str, focus_to: &mut Option<Return>, action: &mut Option<MessageAction>) {
+    let keep = ui.button("Keep");
+    focus_if(focus_to, Return::KeepMessage(cursor), &keep);
+    if keep.clicked() {
+        *action = Some(MessageAction::Keep);
+    }
+    if ui.button("Delete").clicked() {
+        *action = Some(MessageAction::Delete(cursor));
+    }
+    ui.label(question);
 }
 
 /// How wide `text` is in one line, in the font of labels.

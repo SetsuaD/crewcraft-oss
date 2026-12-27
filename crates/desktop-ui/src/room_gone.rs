@@ -48,6 +48,7 @@ impl Window {
         self.open_calls.remove(room);
         self.call_lines.remove(room);
         self.archived.remove(room);
+        self.moderates.remove(room);
         self.sent_times.remove(room);
         self.continued.remove(room);
         self.new_room.just_added(room);

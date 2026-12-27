@@ -100,6 +100,17 @@ pub struct DurableServer {
     pub(crate) notice_rooms: crate::service_notice::NoticeRooms,
     /// Which rooms each service account may read, and what was written there since (task T622a).
     pub(crate) service_reads: crate::service_reads::ServiceReads,
+    /// Other people's messages that were deleted and `take_moderated` has not returned yet (task T477).
+    moderated: Vec<Moderated>,
+}
+
+/// An admin or an owner deleted a message someone else wrote (task T477): what the audit log says of it. The words are
+/// gone from the room and are not here either.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Moderated {
+    pub room: String,
+    pub target: u64,
+    pub author: String,
 }
 
 #[derive(Debug, Clone)]
@@ -491,6 +502,7 @@ impl DurableServer {
             service_posts,
             notice_rooms,
             service_reads,
+            moderated: Vec::new(),
         })
     }
 
@@ -930,15 +942,29 @@ impl DurableServer {
         Ok(cursor)
     }
 
+    /// Delete a message: its author may, and an admin or an owner of a room with roles of its own. A direct message has
+    /// none: both people own it, and neither deletes what the other wrote (task T477).
     pub fn delete(&mut self, slug: &str, actor: &str, target: u64) -> Result<u64, DurableError> {
         self.check_alive()?;
         let author = live_message(&self.server, &self.previews, slug, actor, target).map_err(DurableError::Server)?.author.clone();
+        if author != actor && crate::members::changes_of(&self.server, slug) != crewcraft_proto::members::Changes::Any {
+            return Err(DurableError::Server(ServerError::Service(ServiceError::NotAllowed)));
+        }
         let cursor = self.server.delete_validated(slug, actor, target, &author).map_err(DurableError::Server)?;
         self.record(&Op::Delete { slug: slug.to_string(), actor: actor.to_string(), target })?;
         // A deleted message's files are not found any more (task T330c).
         self.detach(slug, target);
         index_event(&self.server, &mut self.search, &mut self.previews, slug, actor, cursor);
+        if author != actor {
+            self.moderated.push(Moderated { room: slug.to_owned(), target, author });
+        }
         Ok(cursor)
+    }
+
+    /// The deletions of other people's messages since the last call, for the audit log (task T477). Whoever deletes
+    /// takes them while still holding the rooms, so each is taken by the connection that made it.
+    pub fn take_moderated(&mut self) -> Vec<Moderated> {
+        std::mem::take(&mut self.moderated)
     }
 
     /// Change a room's pin after checking the target in the complete current-message projection (task T343).

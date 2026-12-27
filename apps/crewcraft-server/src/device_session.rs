@@ -15,7 +15,7 @@ use crewcraft_proto::signin::{
     self, CODE_LEN, MAX_AUTH_CODE_BYTES, MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES, MAX_REDIRECT_BYTES, MAX_VERIFIER_LEN, Opening, SignIn,
 };
 use crewcraft_server_core::connection::{DevicesAsk, PendingApp, PendingDevices, PendingOffer, PendingRenewal};
-use crewcraft_server_core::durable::DurableServer;
+use crewcraft_server_core::durable::{DurableServer, Moderated};
 use crewcraft_server_core::new_room::{Nobody, People};
 use crewcraft_server_core::session::{DurableSessionError, Phase, Session};
 
@@ -124,6 +124,11 @@ pub trait DeviceAuth {
     /// A request on this service's connection was refused with `code` (task T620j). The default counts nothing.
     fn service_refused(&self, code: u16) {
         let _ = code;
+    }
+
+    /// This person deleted a message someone else wrote (task T477). The default records nothing.
+    fn moderated(&self, deleted: &Moderated, now_ms: u64) {
+        let _ = (deleted, now_ms);
     }
 
     /// For a service's device: check that it is still admitted at `now_ms` and hold that through `action`. A revoked
@@ -394,13 +399,20 @@ pub fn serve_with_media<S: Read + Write, A: DeviceAuth>(
             return Ok(());
         };
         let received_at = now_ms();
+        let mut moderated = Vec::new();
         let live = auth
             .with_live_people(&handle, received_at, |people| {
                 let mut rooms = rooms.lock().map_err(|_| DeviceSessionError::RoomsUnavailable)?;
-                session.receive_durable_with(&mut rooms, people, request.as_bytes(), received_at).map_err(DeviceSessionError::Chat)
+                let output = session.receive_durable_with(&mut rooms, people, request.as_bytes(), received_at).map_err(DeviceSessionError::Chat);
+                moderated = rooms.take_moderated();
+                output
             })
-            .map_err(DeviceSessionError::Auth)?;
-        let Some(output) = live else {
+            .map_err(DeviceSessionError::Auth);
+        // Written with no lock held and before the answer: whoever hears that it is deleted finds it in the audit log.
+        for deleted in &moderated {
+            auth.moderated(deleted, received_at);
+        }
+        let Some(output) = live? else {
             // Withdrawn access also means out of every call now, so the media server drops this person at once (task
             // T360b4). A storage failure here is reported by the next request that needs the store.
             if auth.revoked()

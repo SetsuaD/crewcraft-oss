@@ -33,6 +33,7 @@ use crewcraft_proto::signin::SignIn;
 use crewcraft_server_core::account_store::{AccountStore, StoreError};
 use crewcraft_server_core::connection::DevicesAsk;
 use crewcraft_server_core::devices::Device;
+use crewcraft_server_core::durable::Moderated;
 use crewcraft_server_core::new_room::{Accounts, People};
 use crewcraft_server_core::service;
 use crewcraft_totp::Totp;
@@ -40,6 +41,7 @@ use rand_core::{OsRng, RngCore};
 use x509_parser::parse_x509_certificate;
 
 use crate::app_releases::AppReleases;
+use crate::audit_file::Audit;
 use crate::device_session::{AuthError, CommittedSignIn, DeviceAuth, DevicesAnswer, Renewal};
 use crate::external_signin::{ExternalSignIn, Redirect, Start};
 use crate::service_refusals::ServiceRefusals;
@@ -66,9 +68,17 @@ pub struct StoredDeviceAuth {
     refusals: Option<Arc<ServiceRefusals>>,
     /// The versions of the app this server's people should have (task T413a); `None` tells an app nothing.
     apps: Option<Arc<AppReleases>>,
+    /// Where deleting someone else's message is recorded (task T477); `None` records nothing.
+    audit: Option<Arc<Audit>>,
 }
 
 impl StoredDeviceAuth {
+    /// Record in `audit` when this person deletes what someone else wrote (task T477).
+    pub fn with_audit(mut self, audit: Arc<Audit>) -> Self {
+        self.audit = Some(audit);
+        self
+    }
+
     /// Count this service's refused requests in `refusals`, which `health` shows (task T620j).
     pub fn with_service_refusals(mut self, refusals: Arc<ServiceRefusals>) -> Self {
         self.refusals = Some(refusals);
@@ -121,6 +131,7 @@ impl StoredDeviceAuth {
             renewals: None,
             refusals: None,
             apps: None,
+            audit: None,
         })
     }
 }
@@ -259,6 +270,13 @@ impl DeviceAuth for StoredDeviceAuth {
     fn service_refused(&self, code: u16) {
         if let (Some(refusals), Some(name)) = (&self.refusals, service::name_of(&self.user).filter(|_| self.service)) {
             refusals.count(name, code);
+        }
+    }
+
+    // An audit log that cannot be written does not bring the message back: `health` says what it could not record.
+    fn moderated(&self, deleted: &Moderated, now_ms: u64) {
+        if let Some(audit) = &self.audit {
+            let _ = audit.record(&self.user, &["message.delete", &deleted.room, &deleted.target.to_string(), "by", &deleted.author], now_ms);
         }
     }
 

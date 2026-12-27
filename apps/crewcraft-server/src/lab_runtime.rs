@@ -198,7 +198,7 @@ impl LabRuntime {
         B: Fn([u8; 32], &mut BootstrapStream) + Send + Sync + 'static,
         S: FnOnce(&dyn Fn() -> bool, &Mutex<AccountStore>, &Mutex<DurableServer>, &dyn Fn() -> u64) + Send,
     {
-        let Self { server, accounts, issuer, now_ms, ownership, external, media, guest_lab, refusals, apps, audit: _, throttle } = self;
+        let Self { server, accounts, issuer, now_ms, ownership, external, media, guest_lab, refusals, apps, audit, throttle } = self;
         // Device sessions renew certificates with the same key enrollment issues them with (task T242).
         let renewals = issuer.device_issuer();
         let bootstrap = make_bootstrap(accounts.clone(), issuer)?;
@@ -250,7 +250,8 @@ impl LabRuntime {
                     let auth = StoredDeviceAuth::bind(device_accounts.clone(), throttle.clone(), der, now)?
                         .with_renewals(renewals.clone())
                         .with_service_refusals(refusals.clone())
-                        .with_apps(apps.clone());
+                        .with_apps(apps.clone())
+                        .with_audit(audit.clone());
                     Ok(match &external {
                         Some(external) => auth.with_external(external.clone()),
                         None => auth,

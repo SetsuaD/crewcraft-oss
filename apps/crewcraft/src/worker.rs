@@ -47,7 +47,7 @@ use crewcraft_client_core::sections::Section;
 use crewcraft_client_core::timeline::Line;
 use crewcraft_desktop_ui::pasted::ColorImage;
 use crewcraft_proto::activity::{ActivityFilter, ActivitySnapshot};
-use crewcraft_proto::members::{MemberChange, MemberRole, Members};
+use crewcraft_proto::members::{Changes, MemberChange, MemberRole, Members};
 use crewcraft_proto::new_room::FoundPeople;
 use crewcraft_proto::room_details::Detail;
 use crewcraft_ui_model::guest::{GuestCommand, GuestMeetingChange, GuestUpdate};
@@ -347,6 +347,12 @@ pub enum Event {
     },
     /// Whether the server says and changes who is in a room, before every `SignedIn` (task T319b).
     MembersOffered(bool),
+    /// Whether the person may delete what others wrote in `room`, the open one: when it is opened, and when that changed
+    /// (task T477).
+    Moderates {
+        room: String,
+        may: bool,
+    },
     /// Who is in `room`, whose Members pane is open: after `ShowMembers`, and whenever it changed (task T319b).
     Members {
         room: String,
@@ -1083,6 +1089,7 @@ impl Worker {
             left: BTreeSet::new(),
             listed: BTreeSet::new(),
             members_open: None,
+            moderates: BTreeMap::new(),
             read_at: BTreeMap::new(),
             shown: BTreeMap::new(),
             seen: BTreeMap::new(),
@@ -1245,6 +1252,9 @@ struct Run {
     listed: BTreeSet<String>,
     /// The room whose Members pane is open, and who was last said to be in it (task T319b).
     members_open: Option<(String, Option<Members>)>,
+    /// Whether the person may delete what others wrote, by room, as last said (task T477). A room is asked about once
+    /// it is open, and again after a line in it that may be about the person's role.
+    moderates: BTreeMap<String, bool>,
     /// What the server's stamps said of each room just before it was last read to its end without a failure (task
     /// T354): while they say the same, reading the room again would bring nothing new.
     read_at: BTreeMap<String, (u64, u64)>,
@@ -1635,6 +1645,7 @@ impl Run {
         self.activity_sent = None;
         self.activity_polling = session.activities();
         self.pins_sent.clear();
+        self.moderates.clear();
         self.room_settings_sent.clear();
         self.directs_sent = None;
         self.details_sent = None;
@@ -1986,6 +1997,7 @@ impl Run {
         self.marks_sent.remove(room);
         self.urgent_sent.remove(room);
         self.pins_sent.remove(room);
+        self.moderates.remove(room);
         if let Some(session) = self.session.as_mut() {
             session.forget_room(room);
         }
@@ -2453,6 +2465,21 @@ impl Run {
         if asked {
             self.emit(Event::MembersFailed { room, reason });
         }
+    }
+
+    /// Say whether the person may delete what others wrote in `room` (task T477): an admin or an owner may, in a room that
+    /// has roles. Whether the session goes on.
+    fn ask_moderates(&mut self, room: &str) -> bool {
+        let Some(session) = self.session.as_mut().filter(|session| session.manages_members()) else { return true };
+        let may = match session.list_members(room) {
+            Ok(members) => members.mine >= MemberRole::Admin && members.changes == Changes::Any,
+            // The next read of the room finds out why, and says so.
+            Err(LabError::Chat(ChatError::Rejected(_))) => false,
+            Err(error) => return !self.request_failed(error).ends_session(),
+        };
+        self.moderates.insert(room.to_owned(), may);
+        self.emit(Event::Moderates { room: room.to_owned(), may });
+        true
     }
 
     /// Say who can be mentioned in `room` (task T442). Without an answer the window offers nobody, and a mention can still
@@ -3640,6 +3667,7 @@ impl Run {
                     self.emit(Event::Ring { room: room.to_owned(), call });
                 }
                 // A new line may say that someone was added, removed or given a role.
+                self.moderates.remove(room);
                 if self.members_open.as_ref().is_some_and(|(open, _)| open == room) {
                     self.list_members(false);
                 }
@@ -3777,6 +3805,9 @@ impl Run {
         }
         if recovered && self.saved_requested {
             self.refresh_saved(true);
+        }
+        if is_open && !self.moderates.contains_key(room) && !self.ask_moderates(room) {
+            return false;
         }
         if authoritative {
             return true;
