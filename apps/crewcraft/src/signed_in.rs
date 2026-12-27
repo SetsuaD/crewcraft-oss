@@ -482,6 +482,24 @@ impl SignedInSession {
         self.chat.set_status(choice, text, minutes, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
+    /// Whether the server lets moderators look into rooms they are not in (task T495).
+    pub fn looks_into(&self) -> bool {
+        self.chat.looks_into()
+    }
+
+    /// One page of the server's rooms, or of what is written in one, and whether there are more (task T495). For a moderator.
+    pub fn look_into(&mut self, ask: crewcraft_proto::look_into::Ask) -> Result<(crewcraft_proto::look_into::Page, bool), LabError> {
+        use crewcraft_proto::look_into::Ask;
+        let fits = match &ask {
+            Ask::Rooms { words, .. } => words.len() <= crewcraft_proto::request::MAX_QUERY,
+            Ask::Messages { room, .. } => valid_room(room),
+        };
+        if !fits {
+            return Err(LabError::Usage);
+        }
+        self.chat.look_into(ask, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
     /// Whether the server lists files page after page (task T493).
     pub fn pages_files(&self) -> bool {
         self.chat.pages_files()

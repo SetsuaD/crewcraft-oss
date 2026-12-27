@@ -46,6 +46,21 @@ pub const FIND: u64 = 2048;
 /// The files of all rooms page after page: `file_pages` (task T493).
 pub const FILE_PAGES: u64 = 4096;
 
+/// A moderator looks into rooms they are not in: `look_into` (task T495).
+pub const LOOK_INTO: u64 = 8192;
+
 /// Every feature of the second set this build knows.
-pub const ALL: u64 =
-    MENTIONS_ONLY | SECTIONS | DEVICES | VERSIONS | CALL_HISTORY | PRESENCE | WRITING | RECEIPTS | REPORTS | LATER | POLLS | FIND | FILE_PAGES;
+pub const ALL: u64 = MENTIONS_ONLY
+    | SECTIONS
+    | DEVICES
+    | VERSIONS
+    | CALL_HISTORY
+    | PRESENCE
+    | WRITING
+    | RECEIPTS
+    | REPORTS
+    | LATER
+    | POLLS
+    | FIND
+    | FILE_PAGES
+    | LOOK_INTO;

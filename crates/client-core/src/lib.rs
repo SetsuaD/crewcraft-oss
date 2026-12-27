@@ -9,6 +9,7 @@ pub use crewcraft_proto::devices;
 pub use crewcraft_proto::file_pages;
 pub use crewcraft_proto::find;
 pub use crewcraft_proto::later;
+pub use crewcraft_proto::look_into;
 pub use crewcraft_proto::polls;
 pub use crewcraft_proto::presence;
 pub use crewcraft_proto::receipts;

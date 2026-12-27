@@ -282,6 +282,13 @@ pub enum Event {
     Presence(Option<Presence>),
     /// Whether the server says who writes a message, before every `SignedIn` (task T483).
     WritingOffered(bool),
+    /// Whether the server lets moderators look into rooms, before every `SignedIn` (task T495).
+    LookIntoOffered(bool),
+    /// The page `Command::LookInto` asked for and whether there are more; or why there is none.
+    Looked {
+        ask: crewcraft_proto::look_into::Ask,
+        answer: Result<(crewcraft_proto::look_into::Page, bool), String>,
+    },
     /// Whether the server lists files page after page, before every `SignedIn` (task T493).
     FilePagesOffered(bool),
     /// The page `Command::FindFiles` asked for and whether there are more; or why there is none.
@@ -1590,6 +1597,7 @@ impl Run {
                     }
                 }
                 Some(Input::Command(Command::Find(ask))) => self.find(ask),
+                Some(Input::Command(Command::LookInto(ask))) => self.look_into(ask),
                 Some(Input::Command(Command::FindFiles(ask))) => self.find_files(ask),
                 Some(Input::Command(Command::PostPoll { room, poll })) => self.post_poll(room, poll),
                 Some(Input::Command(Command::Vote { room, cursor, choices })) => {
@@ -1906,6 +1914,7 @@ impl Run {
         let (reports_offered, later_offered) = (session.reports_offered(), session.later_offered());
         let polls_offered = session.polls_offered();
         let finds = session.finds();
+        let looks_into = session.looks_into();
         let pages_files = session.pages_files();
         self.polls_known = None;
         self.waiting_sent.clear();
@@ -1959,6 +1968,7 @@ impl Run {
         self.emit(Event::LaterOffered(later_offered));
         self.emit(Event::PollsOffered(polls_offered));
         self.emit(Event::FindOffered(finds));
+        self.emit(Event::LookIntoOffered(looks_into));
         self.emit(Event::FilePagesOffered(pages_files));
         self.presence_known = 0;
         self.next_here = Instant::now();
@@ -2965,6 +2975,18 @@ impl Run {
             self.next_here = Instant::now();
             self.say_here();
         }
+    }
+
+    /// What a moderator reads in rooms they need not be in (T495).
+    fn look_into(&mut self, ask: crewcraft_proto::look_into::Ask) {
+        let answer = match self.session.as_mut().map(|session| session.look_into(ask.clone())) {
+            None => Err(NOT_CONNECTED.to_owned()),
+            Some(Ok(page)) => Ok(page),
+            Some(Err(LabError::Chat(ChatError::Rejected(E_NOT_ALLOWED)))) => Err("Only moderators of this server can do this.".to_owned()),
+            Some(Err(LabError::Chat(ChatError::Rejected(E_NO_SUCH_ROOM)))) => Err("There is no such room any more.".to_owned()),
+            Some(Err(error)) => Err(self.request_failed(error).to_string()),
+        };
+        self.emit(Event::Looked { ask, answer });
     }
 
     /// One page of the files in all rooms (T493); with the first one, how much of the quota the files take.

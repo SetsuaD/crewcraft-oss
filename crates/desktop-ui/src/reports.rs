@@ -176,9 +176,10 @@ impl Window {
 
     fn listed_ui(&mut self, ui: &mut Ui) {
         let clock = self.clock;
+        let looks_into = self.looks_into();
         let Reports { open: true, listed: Some(listed), deleting, says, focus_to, .. } = &mut self.reports else { return };
         let mut wanted = None;
-        let mut close = false;
+        let (mut close, mut look) = (false, false);
         let screen = ui.ctx().content_rect().size();
         let id = Id::unique("crewcraft-reports");
         let area = egui::Modal::default_area(id).anchor(Align2::CENTER_TOP, vec2(0.0, 24.0));
@@ -206,9 +207,12 @@ impl Window {
                     ui.label(format!("{more} more come after these."));
                 }
             });
-            let done = ui.button("Done");
-            focus_if(focus_to, Focus::Done, &done);
-            close = done.clicked();
+            ui.horizontal(|ui| {
+                let done = ui.button("Done");
+                focus_if(focus_to, Focus::Done, &done);
+                close = done.clicked();
+                look = looks_into && ui.button("Look into any room").clicked();
+            });
         });
         let escape = dialog.should_close() || ui.input(|input| input.key_pressed(Key::Escape));
         let form = &mut self.reports;
@@ -224,6 +228,12 @@ impl Window {
             Some(Wanted::Do(..)) | None => {}
         }
         let form = &mut self.reports;
+        if look {
+            form.open = false;
+            let opener = form.opener.take();
+            self.open_look_into(opener);
+            return;
+        }
         if escape && let Some(number) = form.deleting.take() {
             form.focus_to = Some(Focus::Delete(number));
         } else if close || escape {

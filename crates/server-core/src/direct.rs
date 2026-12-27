@@ -96,6 +96,15 @@ pub(crate) fn is_direct(server: &Server, room: &str) -> bool {
     server.directs.by_room.get(room).is_some_and(|pair| current(server, pair).is_some())
 }
 
+/// Whether `room` was made as somebody's own notes, which nobody else may know of (task T495).
+pub(crate) fn is_notes(server: &Server, room: &str) -> bool {
+    match server.directs.by_room.get(room) {
+        Some((one, other)) => one == other,
+        // Notes that others took the place of are nobody else's either.
+        None => server.directs.ever.contains(room) && server.room(room).is_ok_and(|service| service.members().len() < 2),
+    }
+}
+
 /// Whether `room` is a direct message someone else opened for `user` and nothing is in it yet: `user` is not shown it.
 pub(crate) fn still_empty_for(server: &Server, room: &str, user: &str) -> bool {
     let kept = server.directs.by_room.get(room).and_then(|pair| current(server, pair));

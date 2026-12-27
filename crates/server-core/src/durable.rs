@@ -106,6 +106,8 @@ pub struct DurableServer {
     pub(crate) service_reads: crate::service_reads::ServiceReads,
     /// What was done to other people's messages and `take_moderated` has not returned yet (tasks T477, T479).
     pub(crate) moderated: Vec<Moderated>,
+    /// What moderators read and `take_looked` has not returned yet (task T495).
+    pub(crate) looked: Vec<crate::look_into::Looked>,
 }
 
 /// An admin, an owner or a moderator did something to a message someone else wrote: what the audit log says of it. What the message
@@ -555,6 +557,7 @@ impl DurableServer {
             linked_rooms,
             service_reads,
             moderated: Vec::new(),
+            looked: Vec::new(),
         })
     }
 

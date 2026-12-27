@@ -213,6 +213,11 @@ impl Server {
         self.rooms.get(slug).ok_or(ServerError::NoSuchRoom)
     }
 
+    /// Every room there is, in no order (task T495).
+    pub(crate) fn every_room(&self) -> impl Iterator<Item = (&str, &RoomService)> {
+        self.rooms.iter().map(|(slug, room)| (slug.as_str(), room))
+    }
+
     /// The rooms `user` is a member of, sorted by slug.
     pub fn rooms_of(&self, user: &str) -> Vec<RoomInfo> {
         let mut result: Vec<RoomInfo> = Vec::new();

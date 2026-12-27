@@ -16,7 +16,7 @@ use crate::lab_client::LabError;
 use crate::signed_in::SignedInSession;
 
 /// The commands, for the chat's help.
-pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], search [--active|--archive|--here] [--every] <words>, files [--images|--documents] [--here] [--every] [<words>], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], writing, seen, receipts [on|off], report <cursor> [<why>], reports [close|delete <number>], later <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>], poll [--several] [--named] <question> | <choice> | <choice>..., polls [<cursor>], vote <cursor> <number>...|none, poll-close <cursor>";
+pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], search [--active|--archive|--here] [--every] <words>, files [--images|--documents] [--here] [--every] [<words>], every-room [<words>], look <room> [<cursor>], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], writing, seen, receipts [on|off], report <cursor> [<why>], reports [close|delete <number>], later <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>], poll [--several] [--named] <question> | <choice> | <choice>..., polls [<cursor>], vote <cursor> <number>...|none, poll-close <cursor>";
 
 const NO_POLLS: &str = "This server has no polls.";
 const NO_LATER: &str = "This server does not send messages later.";
@@ -51,6 +51,8 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
         "reports" => reports(session, rest),
         "search" => search(session, room, rest),
         "files" => files(session, room, rest),
+        "every-room" => every_room(session, rest),
+        "look" => look(session, rest),
         "calls" if matches!(rest, "" | "missed") => calls(session, rest == "missed"),
         _ => return None,
     })
@@ -421,6 +423,56 @@ fn search(session: &mut SignedInSession, room: &str, rest: &str) -> Result<Strin
             return Ok(if lines.is_empty() { "No messages match.".into() } else { lines.join("\n") });
         }
     }
+}
+
+const NO_LOOKING: &str = "This server does not let moderators look into rooms.";
+
+/// `every-room [<words>]`: for a moderator, the rooms of the server that have the words in their name or in the address of
+/// one of their people. The server's audit log says who listed them.
+fn every_room(session: &mut SignedInSession, rest: &str) -> Result<String, String> {
+    use crewcraft_proto::look_into::{Ask, Page};
+    if !session.looks_into() {
+        return Err(NO_LOOKING.into());
+    }
+    let clock = Some(crate::local_clock::clock());
+    let (mut lines, mut after) = (Vec::new(), None);
+    loop {
+        let ask = Ask::Rooms { words: rest.to_owned(), after: after.take() };
+        let (Page::Rooms(rooms), more) = session.look_into(ask).map_err(failed("Listing the rooms"))? else { return Err(NO_LOOKING.into()) };
+        after = rooms.last().map(|room| room.place.clone());
+        lines.extend(rooms.iter().map(|room| {
+            let called = if room.people.is_empty() { room.name.clone() } else { format!("direct message of {}", room.people.join(" and ")) };
+            let archive = if room.archive { ", archive" } else { "" };
+            let last =
+                if room.place.last_ms == 0 { String::new() } else { format!(", {}", crewcraft_desktop_ui::shown_time(clock, room.place.last_ms)) };
+            format!("{}: {}, {} people{archive}{last}", room.place.room, printable(&called), room.members)
+        }));
+        if !more || after.is_none() {
+            return Ok(if lines.is_empty() { "No rooms.".into() } else { lines.join("\n") });
+        }
+    }
+}
+
+/// `look <room> [<cursor>]`: for a moderator, the newest messages of any room, or those before the cursor. The room goes by
+/// its short name, as `every-room` shows it. The server's audit log says who read what.
+fn look(session: &mut SignedInSession, rest: &str) -> Result<String, String> {
+    use crewcraft_proto::look_into::{Ask, Page};
+    let (room, before) = rest.split_once(' ').unwrap_or((rest, "0"));
+    let before = before.trim().parse::<u64>().ok().filter(|_| !room.is_empty()).ok_or("Use look <room> [<cursor>].")?;
+    if !session.looks_into() {
+        return Err(NO_LOOKING.into());
+    }
+    let ask = Ask::Messages { room: room.to_owned(), before };
+    let (Page::Messages(messages), more) = session.look_into(ask).map_err(failed("Reading the room"))? else { return Err(NO_LOOKING.into()) };
+    let clock = Some(crate::local_clock::clock());
+    let line = |message: &crewcraft_proto::look_into::SomeMessage| {
+        let when = if message.sent_ms == 0 { String::new() } else { format!(", {}", crewcraft_desktop_ui::shown_time(clock, message.sent_ms)) };
+        let text = message.text.lines().map(printable).collect::<Vec<_>>().join("\n  ");
+        format!("[{}] {}{when}: {text}", message.cursor, printable(&message.author))
+    };
+    let older = messages.last().filter(|_| more).map(|oldest| format!("There are older ones: look {room} {}", oldest.cursor));
+    let lines: Vec<String> = older.into_iter().chain(messages.iter().rev().map(line)).collect();
+    Ok(if lines.is_empty() { "No messages.".into() } else { lines.join("\n") })
 }
 
 /// `files [<words>]`: the newest files in all the person's rooms, or those whose name, room or sender has the words;

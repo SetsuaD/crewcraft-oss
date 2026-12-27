@@ -151,6 +151,8 @@ pub enum Command {
     Find(crewcraft_client_core::find::Ask),
     /// One page of the files in all rooms (task T493).
     FindFiles(crewcraft_client_core::file_pages::Ask),
+    /// The server's rooms, or what is written in one, for a moderator (task T495).
+    LookInto(crewcraft_client_core::look_into::Ask),
     /// List the calls the person had or missed, or only the missed ones, that started before call `before` (0: the newest;
     /// task T480).
     ListCalls { missed: bool, before: u64 },

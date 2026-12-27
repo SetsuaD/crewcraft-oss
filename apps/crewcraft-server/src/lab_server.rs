@@ -319,6 +319,10 @@ impl<A: DeviceAuth> DeviceAuth for BeforeSignIn<A> {
         self.inner.moderated(deleted, now_ms);
     }
 
+    fn looked(&self, looked: &crewcraft_server_core::look_into::Looked, now_ms: u64) -> bool {
+        self.inner.looked(looked, now_ms)
+    }
+
     // The default would know of no newer app (task T413a).
     fn app_offer(&self, platform: &str, version: &str) -> Option<crewcraft_proto::app_update::Offer> {
         self.inner.app_offer(platform, version)

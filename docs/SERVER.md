@@ -143,11 +143,21 @@ sudo -u crewcraft crewcraft-server person-moderator /var/lib/crewcraft person@ex
 ```
 
 A moderator reads what the reported message said, who wrote it, where, who reported it and why, and closes the report or
-deletes the message for everyone. They do that also for rooms and direct messages they are not in, but read nothing there
-that nobody reported. Making a moderator, deleting and closing are in the audit log. Someone who starts over
-(`person-reset`) is no moderator afterwards. For people whose access an external authorizer decides, its capability
-`moderate` decides this too, and this command does not ([AUTHORIZER.md](AUTHORIZER.md)). A server from before this command
-cannot open data in which someone was made a moderator or a message was reported.
+deletes the message for everyone. They do that also for rooms and direct messages they are not in.
+
+A moderator can also list all rooms and direct messages of the server and read any of them, except a person's own notes:
+in the app with "Look into any room" under Reports, on the command line with `every-room` and `look <room>`. Under the
+members of each conversation the app tells everybody that moderators can do this. Name as moderators only people who may
+read everything.
+
+Making a moderator, deleting, closing, each list of rooms and each page of messages read are in the audit log
+(`crewcraft-server audit`): `room.list <words>`, and `room.read <room> <first>-<last> in <what the room is called>` with the
+numbers of the oldest and newest message read. The entry is written before the answer is sent; when it cannot be written,
+the connection ends and the moderator sees nothing.
+
+Someone who starts over (`person-reset`) is no moderator afterwards. For people whose access an external authorizer
+decides, its capability `moderate` decides this too, and this command does not ([AUTHORIZER.md](AUTHORIZER.md)). A server
+from before this command cannot open data in which someone was made a moderator or a message was reported.
 
 ### Service accounts
 

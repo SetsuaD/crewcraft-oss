@@ -32,6 +32,7 @@ mod guest_lobby;
 mod importance;
 pub mod later;
 pub mod licenses;
+mod look_into;
 mod markup;
 mod members;
 mod mentions;
@@ -309,6 +310,13 @@ pub enum Update {
     MentionsOnlyOffered(bool),
     /// Whether the server lists files page after page (T493). Without it `Files` answers the Files area.
     FilePagesOffered(bool),
+    /// Whether the server lets moderators look into rooms they are not in (task T495).
+    LookIntoOffered(bool),
+    /// The page `Command::LookInto` asked for and whether there are more; or why there is none.
+    Looked {
+        ask: crewcraft_client_core::look_into::Ask,
+        answer: Result<(crewcraft_client_core::look_into::Page, bool), String>,
+    },
     /// The page `Command::FindFiles` asked for and whether there are more; or why there is none.
     FilePage {
         ask: crewcraft_client_core::file_pages::Ask,
@@ -715,6 +723,9 @@ impl fmt::Debug for Update {
             Self::QuotesOffered(offered) => f.debug_tuple("QuotesOffered").field(offered).finish(),
             Self::MentionsOffered(offered) => f.debug_tuple("MentionsOffered").field(offered).finish(),
             Self::MentionsOnlyOffered(offered) => f.debug_tuple("MentionsOnlyOffered").field(offered).finish(),
+            Self::LookIntoOffered(offered) => f.debug_tuple("LookIntoOffered").field(offered).finish(),
+            // What people wrote is not for a log.
+            Self::Looked { ask, .. } => f.debug_struct("Looked").field("ask", ask).finish_non_exhaustive(),
             Self::FilePagesOffered(offered) => f.debug_tuple("FilePagesOffered").field(offered).finish(),
             Self::FilePage { ask, answer } => {
                 let files = answer.as_ref().map(|(files, more)| (files.len(), more));
@@ -968,6 +979,7 @@ pub struct Window {
     writing: writing::Writing,
     receipts: receipts::Receipts,
     reports: reports::Reports,
+    look_into: look_into::LookInto,
     later: later::Later,
     polls: polls::Polls,
     /// What a message said before it was edited (T479).
@@ -1621,6 +1633,8 @@ impl Window {
                 }
                 self.files_page.offered = offered;
             }
+            Update::LookIntoOffered(offered) => self.look_into.offered = offered,
+            Update::Looked { ask, answer } => self.looked_into(&ask, answer),
             Update::FilePage { ask, answer } => self.paged_files(&ask, answer),
             Update::FindOffered(offered) => {
                 self.find.offered = offered;
@@ -1864,6 +1878,7 @@ impl Window {
                 self.writing = writing::Writing::default();
                 self.receipts = receipts::Receipts::default();
                 self.reports = reports::Reports::default();
+                self.look_into = look_into::LookInto::default();
                 self.later = later::Later::default();
                 self.polls = polls::Polls::default();
                 self.looking = None;
@@ -1990,6 +2005,7 @@ impl Window {
             self.status_ui(ui);
             self.versions_ui(ui);
             self.reports_ui(ui);
+            self.look_into_ui(ui);
             self.later_ui(ui);
             self.polls_ui(ui);
             self.colors_ui(ui);
@@ -2931,6 +2947,7 @@ impl Window {
             || self.about.open
             || self.versions.open
             || self.reports.dialog_open()
+            || self.look_into.open
             || self.later.dialog_open()
             || self.polls.dialog_open()
     }

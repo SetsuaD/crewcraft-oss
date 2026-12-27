@@ -17,7 +17,7 @@ told an identity and answers with capabilities. Having an identity never grants 
 | Capability | What it allows |
 |---|---|
 | `use` | Everything a member does: needed for every page and API. Without it, nothing else counts. |
-| `moderate` | Delete other people's messages and read revisions (audited). So far: read the messages people reported, close the reports and delete those messages. |
+| `moderate` | Delete other people's messages and read revisions (audited). So far: read the messages people reported, close the reports and delete those messages; list all rooms and read any of them except people's own notes (audited). |
 | `respond` | Answer visitors in the visitor module. |
 | `dispatch` | Assign visitor conversations to responders. |
 

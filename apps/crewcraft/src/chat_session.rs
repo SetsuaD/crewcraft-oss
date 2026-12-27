@@ -1115,6 +1115,36 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.request(Request::SetStatus { choice, text: text.to_owned(), minutes }, 0, 0, deadline).map(|_| ())
     }
 
+    /// Whether the server lets moderators look into rooms they are not in (`more::LOOK_INTO`, task T495).
+    pub fn looks_into(&self) -> bool {
+        self.more & crewcraft_proto::more::LOOK_INTO != 0
+    }
+
+    /// One page of the server's rooms, or of what is written in one, and whether there are more (task T495). For a moderator,
+    /// whose name the server's audit log then has.
+    pub fn look_into(
+        &mut self,
+        ask: crewcraft_proto::look_into::Ask,
+        deadline: Instant,
+    ) -> Result<(crewcraft_proto::look_into::Page, bool), ChatError> {
+        if !self.looks_into() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = match self.exchange(Request::LookInto(ask), 0, 0, deadline)? {
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Looked { id: answered, more, page } = event
+                    && answered == id
+                {
+                    return Ok((page, more));
+                }
+            }
+        }
+    }
+
     /// Whether the server keeps files and lists them page after page (`more::FILE_PAGES`, task T493).
     pub fn pages_files(&self) -> bool {
         self.files() && self.more & crewcraft_proto::more::FILE_PAGES != 0

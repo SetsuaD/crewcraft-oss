@@ -38,6 +38,7 @@ pub mod invites;
 pub mod journal;
 pub mod later;
 pub mod linked_room;
+pub mod look_into;
 pub mod media;
 pub mod meetings;
 pub mod members;

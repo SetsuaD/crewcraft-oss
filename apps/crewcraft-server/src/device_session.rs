@@ -16,6 +16,7 @@ use crewcraft_proto::signin::{
 };
 use crewcraft_server_core::connection::{DevicesAsk, PendingApp, PendingDevices, PendingOffer, PendingRenewal};
 use crewcraft_server_core::durable::{DurableServer, Moderated};
+use crewcraft_server_core::look_into::Looked;
 use crewcraft_server_core::new_room::{Nobody, People};
 use crewcraft_server_core::session::{DurableSessionError, Phase, Session};
 
@@ -131,6 +132,12 @@ pub trait DeviceAuth {
         let _ = (deleted, now_ms);
     }
 
+    /// This moderator read what others wrote (task T495): whether the audit log has it now. The default records nothing.
+    fn looked(&self, looked: &Looked, now_ms: u64) -> bool {
+        let _ = (looked, now_ms);
+        false
+    }
+
     /// For a service's device: check that it is still admitted at `now_ms` and hold that through `action`. A revoked
     /// device, a removed service or a certificate past its end returns `Ok(None)` without calling `action`, which gets
     /// the server's people: whom a notice may go to (task T621). The default admits none.
@@ -198,6 +205,8 @@ pub enum DeviceSessionError {
     InvalidAppReply,
     /// The answer about the person's devices could not be encoded (task T469).
     InvalidDevicesReply,
+    /// What a moderator read cannot be written to the audit log, so they get nothing (task T495).
+    AuditUnavailable,
 }
 
 impl From<io::Error> for DeviceSessionError {
@@ -399,18 +408,22 @@ pub fn serve_with_media<S: Read + Write, A: DeviceAuth>(
             return Ok(());
         };
         let received_at = now_ms();
-        let mut moderated = Vec::new();
+        let (mut moderated, mut looked) = (Vec::new(), Vec::new());
         let live = auth
             .with_live_people(&handle, received_at, |people| {
                 let mut rooms = rooms.lock().map_err(|_| DeviceSessionError::RoomsUnavailable)?;
                 let output = session.receive_durable_with(&mut rooms, people, request.as_bytes(), received_at).map_err(DeviceSessionError::Chat);
-                moderated = rooms.take_moderated();
+                (moderated, looked) = (rooms.take_moderated(), rooms.take_looked());
                 output
             })
             .map_err(DeviceSessionError::Auth);
         // Written with no lock held and before the answer: whoever hears that it is deleted finds it in the audit log.
         for deleted in &moderated {
             auth.moderated(deleted, received_at);
+        }
+        // A moderator is sent nothing that the log does not say they read.
+        if !looked.iter().all(|looked| auth.looked(looked, received_at)) {
+            return Err(DeviceSessionError::AuditUnavailable);
         }
         let Some(output) = live? else {
             // Withdrawn access also means out of every call now, so the media server drops this person at once (task

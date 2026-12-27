@@ -62,6 +62,7 @@ enum Do {
     About,
     OwnDevices,
     Reports,
+    LookInto,
     Waiting,
     Poll,
     Status,
@@ -161,6 +162,7 @@ impl Do {
             Self::Poll => "Ask a poll",
             Self::Waiting => "Show your messages waiting to be sent",
             Self::Reports => "Show the messages people reported",
+            Self::LookInto => "Look into any room as a moderator",
             Self::SignOut => "Sign out",
         }
     }
@@ -308,6 +310,7 @@ impl Window {
         can.extend(self.colors_offered().then_some(Do::Colors));
         can.extend(self.own_devices.offered.then_some(Do::OwnDevices));
         can.extend(self.reports_listed().then_some(Do::Reports));
+        can.extend(self.looks_into().then_some(Do::LookInto));
         can.extend(self.sends_later().then_some(Do::Waiting));
         can.extend((self.polls.offered && self.rooms.selected().is_some_and(|room| !self.archived.contains(room))).then_some(Do::Poll));
         can.extend(self.about_offered().then_some(Do::About));
@@ -467,6 +470,10 @@ impl Window {
             Do::Waiting => {
                 let opener = self.go_to.before.take();
                 self.open_waiting(opener);
+            }
+            Do::LookInto => {
+                let opener = self.go_to.before.take();
+                self.open_look_into(opener);
             }
             Do::Reports => {
                 let opener = self.go_to.before.take();

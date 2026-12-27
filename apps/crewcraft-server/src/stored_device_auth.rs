@@ -34,6 +34,7 @@ use crewcraft_server_core::account_store::{AccountStore, StoreError};
 use crewcraft_server_core::connection::DevicesAsk;
 use crewcraft_server_core::devices::Device;
 use crewcraft_server_core::durable::{Moderated, Moderation};
+use crewcraft_server_core::look_into::Looked;
 use crewcraft_server_core::new_room::{Accounts, People};
 use crewcraft_server_core::service;
 use crewcraft_totp::Totp;
@@ -283,6 +284,19 @@ impl DeviceAuth for StoredDeviceAuth {
             };
             let _ = audit.record(&self.user, &[what, &done.room, &done.target.to_string(), "by", &done.author], now_ms);
         }
+    }
+
+    fn looked(&self, looked: &Looked, now_ms: u64) -> bool {
+        let Some(audit) = &self.audit else { return false };
+        let recorded = match looked {
+            Looked::AtRooms { words } if words.is_empty() => audit.record(&self.user, &["room.list"], now_ms),
+            Looked::AtRooms { words } => audit.record(&self.user, &["room.list", words], now_ms),
+            Looked::Into { room, called, cursors } => {
+                let read = cursors.map_or("nothing".to_owned(), |(oldest, newest)| format!("{oldest}-{newest}"));
+                audit.record(&self.user, &["room.read", room, &read, "in", called], now_ms)
+            }
+        };
+        recorded.is_ok()
     }
 
     // The people are whom a notice may go to (task T621).

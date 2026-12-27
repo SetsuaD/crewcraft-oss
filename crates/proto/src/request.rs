@@ -83,6 +83,8 @@
 //!   frame (166).
 //! - tag 93 `ServiceRoom` (task T494): a service account's room for a record in another system. See `linked_room` for its
 //!   fields and the linked room frame (168).
+//! - tag 94 `LookInto` (task T495), announced by `more::LOOK_INTO`: a moderator lists the server's rooms or reads one. See
+//!   `look_into` for its fields and its frame (169).
 //! - tag 92 `FindFiles` (task T493), announced by `more::FILE_PAGES`: the files of all rooms page after page. See `file_pages`
 //!   for its fields and the page frame (167).
 //! - tag 57 `OpenDirect` (task T318), announced by `FEATURE_DIRECT`: find or make the direct message with one person.
@@ -387,6 +389,8 @@ pub const FIND: u8 = 91;
 pub const FIND_FILES: u8 = 92;
 /// `ServiceRoom` (task T494).
 pub const SERVICE_ROOM: u8 = 93;
+/// `LookInto` (task T495).
+pub const LOOK_INTO: u8 = 94;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -530,6 +534,8 @@ pub enum Request {
     Find(crate::find::Ask),
     /// The files in the person's rooms, one page of them (task T493; `file_pages`).
     FindFiles(crate::file_pages::Ask),
+    /// The server's rooms, or what is written in one, for a moderator who need not be in it (task T495; `look_into`).
+    LookInto(crate::look_into::Ask),
     /// Send a message at a time to come (task T487; `later`).
     Later {
         draft: crate::later::Draft,
@@ -1185,6 +1191,11 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.extend_from_slice(&id.to_be_bytes());
             crate::file_pages::write_ask(&mut out, ask)?;
         }
+        Request::LookInto(ask) => {
+            out.push(LOOK_INTO);
+            out.extend_from_slice(&id.to_be_bytes());
+            crate::look_into::write_ask(&mut out, ask)?;
+        }
         Request::Later { draft } => {
             out.push(LATER);
             out.extend_from_slice(&id.to_be_bytes());
@@ -1560,6 +1571,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != FIND
         && tag != FIND_FILES
         && tag != SERVICE_ROOM
+        && tag != LOOK_INTO
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -1726,6 +1738,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         CLOSE_POLL => Request::ClosePoll { room: read_string(bytes, &mut pos, 1, MAX_NAME)?, cursor: read_u64(bytes, &mut pos)? },
         FIND => Request::Find(crate::find::read_ask(bytes, &mut pos)?),
         FIND_FILES => Request::FindFiles(crate::file_pages::read_ask(bytes, &mut pos)?),
+        LOOK_INTO => Request::LookInto(crate::look_into::read_ask(bytes, &mut pos)?),
         LATER => Request::Later { draft: crate::later::read_draft(bytes, &mut pos)? },
         WAITING => {
             let [what] = read_array::<1>(bytes, &mut pos)?;
@@ -2630,7 +2643,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 94, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 95, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

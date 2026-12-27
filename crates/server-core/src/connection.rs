@@ -310,6 +310,7 @@ impl Connection {
                 .or_else(|| past_calls(s, user, request))
                 .or_else(|| find(s, user, request))
                 .or_else(|| find_files(s, user, request))
+                .or_else(|| look_into(s, people, user, request))
                 .or_else(|| presence(s, user, request, now))
                 .or_else(|| writing(s, user, request, now))
                 .or_else(|| receipts(s, user, request, now))
@@ -376,6 +377,7 @@ impl Connection {
             let polls_on = self.more & crewcraft_proto::more::POLLS != 0;
             let find_on = self.more & crewcraft_proto::more::FIND != 0;
             let file_pages_on = self.more & crewcraft_proto::more::FILE_PAGES != 0;
+            let look_into_on = self.more & crewcraft_proto::more::LOOK_INTO != 0;
             let later_on = self.more & crewcraft_proto::more::LATER != 0;
             let reports_on = self.more & crewcraft_proto::more::REPORTS != 0;
             let call_history_on = self.more & crewcraft_proto::more::CALL_HISTORY != 0;
@@ -426,6 +428,7 @@ impl Connection {
                 || (matches!(request, Request::ListCalls { .. }) && !call_history_on)
                 || (matches!(request, Request::Find(_)) && !find_on)
                 || (matches!(request, Request::FindFiles(_)) && !file_pages_on)
+                || (matches!(request, Request::LookInto(_)) && !look_into_on)
                 || (matches!(request, Request::Here { .. } | Request::SetStatus { .. }) && !presence_on)
                 || (matches!(request, Request::Writing { .. }) && !writing_on)
                 || (matches!(request, Request::Receipts { .. }) && !receipts_on)
@@ -529,6 +532,10 @@ impl Connection {
                 }
                 Some(Follow::FilePage { files, more }) => {
                     let frame = crewcraft_proto::file_pages::encode_page(id, more, &files).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::Looked { page, more }) => {
+                    let frame = crewcraft_proto::look_into::encode_page(id, more, &page).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Found { found, more }) => {
@@ -1285,6 +1292,19 @@ fn find(s: &DurableServer, user: &str, request: &Request) -> Option<Result<Answe
     Some(Ok((Response::Ok { cursor: found.len() as u64 }, Some(Follow::Found { found, more }))))
 }
 
+/// Answer `LookInto` (task T495): `None` for any other request. Whoever sends the answer writes `take_looked` to the audit
+/// log first.
+fn look_into(s: &mut DurableServer, people: &dyn People, user: &str, request: &Request) -> Option<Result<Answered, DurableConnError>> {
+    let Request::LookInto(ask) = request else { return None };
+    if !people.moderates(user) {
+        return Some(Ok((refusal_of(crate::dispatch::E_NOT_ALLOWED), None)));
+    }
+    Some(Ok(match s.look_into(ask) {
+        Ok((page, more)) => (Response::Ok { cursor: page.len() as u64 }, Some(Follow::Looked { page, more })),
+        Err(error) => (refusal_of(crate::dispatch::error_code(error)), None),
+    }))
+}
+
 /// Answer `FindFiles` (task T493): `None` for any other request.
 fn find_files(s: &DurableServer, user: &str, request: &Request) -> Option<Result<Answered, DurableConnError>> {
     let Request::FindFiles(ask) = request else { return None };
@@ -1617,6 +1637,11 @@ enum Follow {
     Receipts(crewcraft_proto::receipts::Receipts),
     /// The frame answering `Writing` (task T483).
     Writing(Vec<String>),
+    /// The frame answering `LookInto` (task T495).
+    Looked {
+        page: crewcraft_proto::look_into::Page,
+        more: bool,
+    },
     /// The page frame answering `FindFiles` (task T493).
     FilePage {
         files: Vec<crewcraft_proto::file_pages::PagedFile>,

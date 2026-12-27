@@ -478,6 +478,7 @@ impl Window {
         let shown = |person: &str| self.status.of(person, &me).cloned();
         let shown: Vec<_> = self.members.list.iter().flat_map(|list| &list.people).map(|(person, _)| shown(person)).collect();
         let status = &self.status;
+        let looked_into = self.look_into.offered;
         let details = &mut self.details;
         let pane = &mut self.members;
         let busy = pane.changing.is_some();
@@ -619,6 +620,12 @@ impl Window {
                         focus_row = Some(address.clone());
                     }
                 });
+            }
+            // Nobody else can read somebody's own notes.
+            let notes = list.changes == Changes::Fixed && list.people.len() == 1 && !archive;
+            if looked_into && !notes {
+                ui.add_space(8.0);
+                Self::look_into_note(ui);
             }
             ui.add_space(8.0);
             part(ui, ("members-leave", ""), |ui| match list.changes {
