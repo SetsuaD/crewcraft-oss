@@ -448,6 +448,10 @@ impl<L: AppendLog> AccountStore<L> {
                 if self.services.contains_key(name) { Err(StoreError::ServiceExists) } else { Ok(()) }
             }
             AccountOp::ServiceRemoved { name } => self.live_service(name),
+            AccountOp::PersonReset { email } => {
+                canonical(email)?;
+                if self.people.contains_key(email) || self.invites.holds_for(email) { Ok(()) } else { Err(StoreError::NoSuchPerson) }
+            }
             AccountOp::ServiceEnrolled { bootstrap_pub, device_id, device_name, certificate, spki_sha256, now_ms } => {
                 if certificate.is_empty() || certificate.len() > MAX_CERT {
                     return Err(StoreError::BadField);
@@ -600,6 +604,16 @@ impl<L: AppendLog> AccountStore<L> {
                 let address = service::address(name);
                 self.devices.revoke_all(&address);
                 self.invites.revoke_for(&address);
+                Ok(())
+            }
+            AccountOp::PersonReset { email } => {
+                self.people.remove(email);
+                if let Some(identity) = self.bound.remove(email) {
+                    self.external.remove(&identity);
+                }
+                self.devices.revoke_all(email);
+                self.sessions.revoke_user(email);
+                self.invites.revoke_for(email);
                 Ok(())
             }
             AccountOp::ServiceEnrolled { bootstrap_pub, device_id, device_name, certificate, spki_sha256, now_ms } => {
@@ -803,6 +817,17 @@ impl<L: AppendLog> AccountStore<L> {
             Some(device) if device.revoked => Ok(false),
             _ => self.commit(AccountOp::DeviceRevoked { email: email.to_string(), device_id }).map(|()| true),
         }
+    }
+
+    /// Let a person start over (task T468), in one record: their password, authenticator and binding to an external
+    /// provider are forgotten, all their devices are revoked, their sessions end and their unused invitation is
+    /// withdrawn. The next invitation for the address enrolls them like someone new. What they wrote and the rooms they
+    /// are in are not here and stay. An authorizer's last answer about them stays too: a new account does not undo a
+    /// refusal. Returns how many devices stopped working. `NoSuchPerson` when there is neither an account nor an
+    /// invitation, `NotCanonical` for a service's address.
+    pub fn reset_person(&mut self, email: &str) -> Result<usize, StoreError> {
+        let live = self.devices.list(email).iter().filter(|device| !device.revoked).count();
+        self.commit(AccountOp::PersonReset { email: email.to_string() }).map(|()| live)
     }
 
     /// What an activation of this invitation would assign: the canonical email from the STORED invitation and the next

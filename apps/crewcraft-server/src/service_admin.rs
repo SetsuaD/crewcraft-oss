@@ -69,7 +69,7 @@ pub struct Record<'a> {
 
 impl Record<'_> {
     /// Record `parts` as the operator's action. `done` says what is so by now, for the case that it cannot be recorded.
-    fn operator(self, done: &str, parts: &[&str]) -> Result<(), String> {
+    pub(crate) fn operator(self, done: &str, parts: &[&str]) -> Result<(), String> {
         let written = self.audit.record(&operator_name(), parts, self.now_ms);
         written.map_err(|error| format!("{done}, but the audit entry could not be written: {error}"))
     }

@@ -254,11 +254,19 @@ impl<L: AppendLog, E: Environment> Services for StoreServices<L, E> {
                 .then(|| FirstDevice { password_phc: record.password_phc.as_deref(), totp_secret: &record.totp_secret[..] }),
         };
         let Ok(mut store) = self.store.lock() else { return Err(CommitFailure::Ambiguous) };
-        match &record.external {
+        let device = match &record.external {
             None => store.activate(activation, now_ms),
             // The activation and the binding in one record (task T611i).
             Some(binding) => store.activate_external(activation, &binding.issuer, &binding.subject, now_ms),
         }
-        .map_err(|e| classify(&e))
+        .map_err(|e| classify(&e))?;
+        if !record.another_device
+            && let Ok(mut throttle) = self.throttle.lock()
+        {
+            // Wrong tries at the password and authenticator that a reset did away with do not count against the new
+            // ones (task T468). The store is locked first and then the throttle, as at sign-in.
+            throttle.reset(&record.email);
+        }
+        Ok(device)
     }
 }

@@ -22,6 +22,7 @@ pub mod lab_server;
 pub mod lab_state;
 pub mod listener;
 pub mod media_link;
+pub mod person_admin;
 pub mod server_install;
 pub mod server_name;
 pub mod service_admin;

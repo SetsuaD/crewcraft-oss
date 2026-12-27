@@ -40,6 +40,10 @@
 //!   and `[VERSION, "service-rooms", name]` `["rooms", lines]`, one line per room as `service_admin::rooms_of` writes them,
 //!   at most `DEVICE_LINES_BYTES` of them (task T622b).
 //!
+//! - `[VERSION, "person-devices", email]` is answered as `service-devices` is, and `[VERSION, "person-revoke", email,
+//!   number]` as `service-revoke`; `[VERSION, "person-reset", email]` is answered `["ok", devices]`, the number of
+//!   devices that stopped working (task T468).
+//!
 //! Any request the server cannot carry out is answered `["error", text]`, with the text the offline command prints.
 //!
 //! Secrets: an invitation's code is sent once, from the server to the command, over this owner-only socket. Nothing
@@ -62,6 +66,7 @@ use crewcraft_server_core::room::Role;
 use crate::audit_file::Audit;
 use crate::health::{HealthProbe, Report};
 use crate::lab_admin::{self, AdminError, DisplayFailed, InviteReceipt, IssuedCode, ProtectedDisplay};
+use crate::person_admin;
 use crate::service_admin::{self, Record};
 use crate::service_refusals::Shown;
 
@@ -218,6 +223,15 @@ fn answer(
             both(accounts, rooms, |accounts, rooms| service_admin::rooms_of(accounts, rooms, name, DEVICE_LINES_BYTES))
                 .map(|lines| vec!["rooms".to_owned(), lines])
         }
+        [VERSION, "person-devices", email] => accounts_change(accounts, |accounts| person_admin::devices(accounts, &canonical(email)?))
+            .map(|devices| vec!["devices".to_owned(), service_admin::device_lines(&devices, DEVICE_LINES_BYTES)]),
+        [VERSION, "person-revoke", email, number] => match number.parse::<u64>() {
+            Ok(device) => accounts_change(accounts, |accounts| person_admin::revoke(accounts, record, &canonical(email)?, device))
+                .map(|revoked| vec!["ok".to_owned(), if revoked { "revoked" } else { "already revoked" }.to_owned()]),
+            Err(_) => Err("a device number is a whole number".to_owned()),
+        },
+        [VERSION, "person-reset", email] => accounts_change(accounts, |accounts| person_admin::reset(accounts, record, &canonical(email)?))
+            .map(|devices| vec!["ok".to_owned(), devices.to_string()]),
         [VERSION, "room", owner, name] => {
             rooms_change(rooms, |rooms| rooms.create_room(&canonical(owner)?, name).map_err(debug_text)).map(|slug| vec!["ok".to_owned(), slug])
         }
@@ -397,8 +411,17 @@ impl ControlClient {
     }
 
     /// The devices of the service `name`, as the lines of `service_admin::device_lines`.
-    pub fn service_devices(mut self, name: &str) -> io::Result<String> {
-        write_message(&mut self.0, &[VERSION, "service-devices", name])?;
+    pub fn service_devices(self, name: &str) -> io::Result<String> {
+        self.devices_of("service-devices", name)
+    }
+
+    /// The devices of the person `email`, as the lines of `service_admin::device_lines` (task T468).
+    pub fn person_devices(self, email: &str) -> io::Result<String> {
+        self.devices_of("person-devices", email)
+    }
+
+    fn devices_of(mut self, request: &str, whose: &str) -> io::Result<String> {
+        write_message(&mut self.0, &[VERSION, request, whose])?;
         let reply = read_message(&mut self.0)?;
         match reply.as_slice() {
             [tag, lines] if tag == "devices" => Ok(lines.clone()),
@@ -407,8 +430,27 @@ impl ControlClient {
     }
 
     /// Revoke device `device` of the service `name`; `false` when it was revoked already.
-    pub fn service_revoke(mut self, name: &str, device: u64) -> io::Result<bool> {
-        write_message(&mut self.0, &[VERSION, "service-revoke", name, &device.to_string()])?;
+    pub fn service_revoke(self, name: &str, device: u64) -> io::Result<bool> {
+        self.revoke_of("service-revoke", name, device)
+    }
+
+    /// Revoke device `device` of the person `email`; `false` when it was revoked already (task T468).
+    pub fn person_revoke(self, email: &str, device: u64) -> io::Result<bool> {
+        self.revoke_of("person-revoke", email, device)
+    }
+
+    /// Let the person `email` start over (task T468). Returns how many of their devices stopped working.
+    pub fn person_reset(mut self, email: &str) -> io::Result<usize> {
+        write_message(&mut self.0, &[VERSION, "person-reset", email])?;
+        let reply = read_message(&mut self.0)?;
+        match reply.as_slice() {
+            [ok, devices] if ok == "ok" => devices.parse().map_err(|_| invalid("the running server sent an unexpected control reply")),
+            other => Err(refused(other)),
+        }
+    }
+
+    fn revoke_of(mut self, request: &str, whose: &str, device: u64) -> io::Result<bool> {
+        write_message(&mut self.0, &[VERSION, request, whose, &device.to_string()])?;
         let reply = read_message(&mut self.0)?;
         match reply.as_slice() {
             [ok, done] if ok == "ok" && done == "revoked" => Ok(true),

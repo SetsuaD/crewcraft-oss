@@ -237,7 +237,7 @@ Someone who has an account enrolls another device with a new invitation for thei
 So a stolen invitation is not enough to add a device to an account. A wrong try counts toward the same per-person delay
 and ten-failure lock as at sign-in (section 4), so an invitation gives no extra guesses; its holder can cause that
 delay, as a holder of one of the person's devices can. After a refusal the invitation stays usable until it expires.
-Someone who lost their authenticator cannot add a device this way. An app from before this change does not know the
+Someone who lost their authenticator cannot add a device this way: they start over (section 4, Recovery). An app from before this change does not know the
 answer and says that the enrollment failed; nothing has changed then.
 
 ## 4. TOTP
@@ -248,7 +248,14 @@ The TOTP secret is 20 random bytes, encrypted at rest with a key held by the ser
 codes slow down (exponential delay per person) and lock the session attempt after ten failures, without locking the
 account permanently (an administrator can reset).
 
-Recovery: an administrator can reset a person's TOTP, which ends all their sessions and requires a new enrollment code.
+Recovery (task T468): the server's operator lets the person start over with `person-reset`. One record forgets their
+password, their TOTP secret and their binding to an external provider, revokes all their devices, ends all their sessions
+and withdraws their unused invitation. The next invitation for the address then enrolls them exactly as the first one did,
+with the same trust: whoever holds it, and at a provider owns the verified address, becomes that person. A key of an old
+device stays banned. Rooms, messages and an authorizer's last answer about the person are not touched, so a reset does not
+undo a refusal. Failed tries at the old secret do not count against the new one. The command needs the server's own account
+on its host and is in the audit log. The second administrator that REQUIREMENTS.md section 2.12 asks for belongs to a reset
+from an administrator's screen, which does not exist yet.
 There are no SMS or email fallback codes.
 
 ## 5. Sessions and authorization

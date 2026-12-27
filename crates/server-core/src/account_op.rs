@@ -42,6 +42,9 @@
 //!   the service's address.
 //! - tag 18 `ServiceRemoved` (task T620a): `str name`. Also revokes every device of the service and withdraws every
 //!   invitation for it. The name stays taken.
+//! - tag 19 `PersonReset` (task T468): `str email`. The person's password, authenticator and binding to an external
+//!   provider are forgotten, every device of theirs is revoked, every session of theirs ends and their invitation is
+//!   withdrawn. The next invitation for that address enrolls them as it did the first time.
 //!
 //! A raw session token is never in a record: only its SHA-256.
 //!
@@ -175,6 +178,10 @@ pub enum AccountOp {
     ServiceRemoved {
         name: String,
     },
+    /// The person starts over: only a new invitation lets them in again (task T468).
+    PersonReset {
+        email: String,
+    },
     /// `Activated` through an external provider, with the person's binding to `(issuer, subject)` (task T611i).
     ActivatedExternal {
         bootstrap_pub: [u8; 32],
@@ -243,6 +250,7 @@ impl fmt::Debug for AccountOp {
             AccountOp::ServiceCreated { name, .. } => write!(f, "ServiceCreated {{ name: {name:?}, .. }}"),
             AccountOp::ServiceEnrolled { device_id, .. } => write!(f, "ServiceEnrolled {{ device_id: {device_id}, .. }}"),
             AccountOp::ServiceRemoved { name } => write!(f, "ServiceRemoved {{ name: {name:?} }}"),
+            AccountOp::PersonReset { email } => write!(f, "PersonReset {{ email: {email:?} }}"),
             AccountOp::SessionRevoked { .. } => f.write_str("SessionRevoked { .. }"),
             AccountOp::SignedIn { email, device_id, counter, .. } => {
                 write!(f, "SignedIn {{ email: {email:?}, device_id: {device_id}, counter: {counter}, .. }}")
@@ -360,6 +368,10 @@ pub fn encode_account_op(op: &AccountOp) -> Result<Vec<u8>, CodecError> {
         AccountOp::ServiceRemoved { name } => {
             out.push(18);
             put_str(&mut out, name)?;
+        }
+        AccountOp::PersonReset { email } => {
+            out.push(19);
+            put_str(&mut out, email)?;
         }
         AccountOp::RenewalSettled { email, device_id } => {
             out.push(15);
@@ -552,6 +564,7 @@ pub fn decode_account_op(bytes: &[u8]) -> Result<AccountOp, CodecError> {
             now_ms: r.u64()?,
         },
         18 => AccountOp::ServiceRemoved { name: r.str()? },
+        19 => AccountOp::PersonReset { email: r.str()? },
         8 => AccountOp::SessionCreated { token_sha256: r.array()?, email: r.str()?, device_id: r.u64()?, created_ms: r.u64()? },
         9 => AccountOp::SessionRevoked { token_sha256: r.array()? },
         10 => AccountOp::SignedIn { email: r.str()?, device_id: r.u64()?, counter: r.u64()?, token_sha256: r.array()?, created_ms: r.u64()? },

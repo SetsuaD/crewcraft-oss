@@ -39,6 +39,7 @@ use crewcraft_server::lab_admin::{self, DisplayFailed, IssuedCode, ProtectedDisp
 use crewcraft_server::lab_installation::LabInstallation;
 use crewcraft_server::lab_runtime::LabRuntime;
 use crewcraft_server::lab_server::{LabOptions, Timeouts};
+use crewcraft_server::person_admin;
 use crewcraft_server::server_install::{self, ServerConfig};
 use crewcraft_server::server_name::ServerName;
 use crewcraft_server::service_admin::{self, Record};
@@ -65,6 +66,15 @@ crewcraft-server health <data-directory>
 crewcraft-server invite <data-directory> <email> [--invitation-file <new-file>]
     Invite a person; shows the code and link in a private interactive terminal, or writes them to a new owner-only
     file.
+crewcraft-server person-devices <data-directory> <email>
+    List a person's devices: number, live or revoked, and name.
+crewcraft-server person-revoke <data-directory> <email> <device-number>
+    Stop one device of a person, for example a lost phone. Their other devices go on working.
+crewcraft-server person-reset <data-directory> <email>
+    Let a person start over, for example after they lost their authenticator, forgot their password or left: every
+    device of theirs stops working, their sign-ins end, their unused invitation is withdrawn, and their password and
+    authenticator are forgotten. What they wrote and their rooms stay. They come back with a new invitation (invite)
+    and then choose a new password and set up a new authenticator.
 crewcraft-server room <data-directory> <owner> <name>
 crewcraft-server add-member <data-directory> <room> <owner> <member>
 crewcraft-server service <data-directory> <service-name> [--invitation-file <new-file>]
@@ -142,6 +152,9 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [command, data, email, flag, path] if command == "invite" && flag == "--invitation-file" => {
             invite(Path::new(data), text_arg(email)?, Some(Path::new(path)))?
         }
+        [command, data, email] if command == "person-devices" => person_devices(Path::new(data), &lab_email(email)?)?,
+        [command, data, email, device] if command == "person-revoke" => person_revoke(Path::new(data), &lab_email(email)?, text_arg(device)?)?,
+        [command, data, email] if command == "person-reset" => person_reset(Path::new(data), &lab_email(email)?)?,
         [command, data, name] if command == "service" => make_service(Path::new(data), text_arg(name)?, None)?,
         [command, data, name, flag, path] if command == "service" && flag == "--invitation-file" => {
             make_service(Path::new(data), text_arg(name)?, Some(Path::new(path)))?
@@ -508,6 +521,38 @@ fn service_revoke(data: &Path, name: &str, device: &str) -> io::Result<()> {
     } else {
         println!("Device {device} of the service {name} was already revoked.");
     }
+    Ok(())
+}
+
+/// `person-devices`: one line per device, the revoked ones too (task T468).
+fn person_devices(data: &Path, email: &str) -> io::Result<()> {
+    let lines = ask_or_open!(data, running => running.person_devices(email)?, {
+        let (installation, _) = open_offline(data)?;
+        let devices = person_admin::devices(&installation.accounts, email).map_err(io::Error::other)?;
+        service_admin::device_lines(&devices, usize::MAX)
+    });
+    print!("{lines}");
+    Ok(())
+}
+
+/// `person-revoke`: one device of the person stops working (task T468).
+fn person_revoke(data: &Path, email: &str, device: &str) -> io::Result<()> {
+    let device: u64 = device.parse().map_err(|_| usage("a device number is a whole number"))?;
+    let revoked = ask_or_open!(data, running => running.person_revoke(email, device)?, {
+        let (mut installation, _) = open_offline(data)?;
+        person_admin::revoke(&mut installation.accounts, now_in(&Audit::open(data)), email, device).map_err(io::Error::other)?
+    });
+    println!("Device {device} of {email} {} revoked.", if revoked { "is" } else { "was already" });
+    Ok(())
+}
+
+/// `person-reset`: the person needs a new invitation, and with it sets up a new password and authenticator (task T468).
+fn person_reset(data: &Path, email: &str) -> io::Result<()> {
+    let devices = ask_or_open!(data, running => running.person_reset(email)?, {
+        let (mut installation, _) = open_offline(data)?;
+        person_admin::reset(&mut installation.accounts, now_in(&Audit::open(data)), email).map_err(io::Error::other)?
+    });
+    println!("{email} starts over. Devices that stopped working: {devices}. Invite them again to let them back in.");
     Ok(())
 }
 

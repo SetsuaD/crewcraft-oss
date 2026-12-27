@@ -74,6 +74,11 @@ impl InviteBook {
         before - self.invites.len()
     }
 
+    /// Whether an invitation for exactly this address is held, live or not yet pruned.
+    pub fn holds_for(&self, email: &str) -> bool {
+        self.invites.iter().any(|i| i.email == email)
+    }
+
     /// Single use: a live invitation is removed and returned; an expired one is removed and `Expired`; no match is
     /// `Unknown`.
     pub fn redeem(&mut self, bootstrap_pub: &[u8; 32], now_ms: u64) -> Result<Invite, InviteError> {

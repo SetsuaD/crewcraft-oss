@@ -110,6 +110,29 @@ folder (`control.sock`), which only the server's own account can use, and the co
 person can enroll at once, and a new member sees the room the next time their app lists rooms. With the server stopped,
 the commands open the data folder themselves, as before. Run them as any other account and they are refused.
 
+### A lost device or authenticator, and someone who leaves
+
+```sh
+sudo -u crewcraft crewcraft-server person-devices /var/lib/crewcraft person@example.org       # number, live or revoked, name
+sudo -u crewcraft crewcraft-server person-revoke /var/lib/crewcraft person@example.org 3
+sudo -u crewcraft crewcraft-server person-reset /var/lib/crewcraft person@example.org
+```
+
+- **A lost phone or computer:** `person-devices` shows the numbers and `person-revoke` stops that device. The person's other
+  devices go on working.
+- **A lost authenticator, or a forgotten password:** `person-reset`, then `invite` again. With the new invitation the person
+  chooses a new password and sets up a new authenticator, as they did the first time.
+- **Someone who leaves:** `person-reset`, and no new invitation.
+- **An invitation that went to a wrong address:** `person-reset` with that address withdraws it.
+
+`person-reset` stops every device of the person, ends their sign-ins, withdraws their unused invitation and forgets their
+password and authenticator, or which account at your organization's sign-in they are. Whoever has it open is out at once.
+What they wrote stays, and so does their place in their rooms: they find both again when they come back. For the same
+reason, do not invite somebody else at an address that belonged to another person: they would find that person's rooms and
+direct messages. Check that the request really comes from the person before you reset and invite: whoever gets the new
+invitation is that person from then on. Both changes are in the audit log (`crewcraft-server audit`). A server from before
+these commands cannot open data in which someone was reset.
+
 ### Service accounts
 
 A service account is the identity of another program, such as a billing system, that will post into chat under its own
