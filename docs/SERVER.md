@@ -134,6 +134,19 @@ direct messages. Check that the request really comes from the person before you 
 invitation is that person from then on. Both changes are in the audit log (`crewcraft-server audit`). A server from before
 these commands cannot open data in which someone was reset.
 
+### Reading the archive
+
+After an [import](IMPORT.md) people find the conversations they were in. A new colleague can be put in all of them:
+
+```sh
+sudo -u crewcraft crewcraft-server person-archives /var/lib/crewcraft person@example.org --dry-run   # only counts
+sudo -u crewcraft crewcraft-server person-archives /var/lib/crewcraft person@example.org
+```
+
+They can read and search every archive room from then on, also what small groups wrote there, and no command takes that
+back. One-to-one conversations of others are left out unless you add `--direct`. Rooms that are in use are not touched.
+Run it again after a later import. It is in the audit log.
+
 ### Moderators
 
 Anybody in a room can report a message to the moderators of the server, once there is one:

@@ -176,6 +176,11 @@ impl DurableServer {
         self.continuations.continued.get(archive).map(String::as_str)
     }
 
+    /// Whether the archive room `slug` was a one-to-one conversation in its source.
+    pub(crate) fn was_one_to_one(&self, slug: &str) -> bool {
+        self.continuations.direct.contains(slug)
+    }
+
     /// Note that the archive room `slug` was a one-to-one conversation in its source (task T352), once: a later
     /// import of the same conversation records nothing.
     pub(crate) fn mark_direct(&mut self, slug: &str) -> Result<(), DurableError> {

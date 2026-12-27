@@ -11,9 +11,12 @@
 //! - `device.revoke <email> <number>`
 //! - `person.reset <email>`
 //! - `person.moderator <email> <on or off>` (task T486)
+//! - `person.archives <email> <rooms they were put in>` (task T496)
 
 use crewcraft_server_core::account_store::{AccountStore, AppendLog, StoreError};
+use crewcraft_server_core::archive_people::ArchivesOf;
 use crewcraft_server_core::devices::DeviceError;
+use crewcraft_server_core::durable::DurableServer;
 use crewcraft_server_core::service;
 
 use crate::service_admin::{Record, ServiceDevice};
@@ -64,6 +67,26 @@ pub fn moderator<L: AppendLog>(accounts: &mut AccountStore<L>, record: Record<'_
         record.operator(&format!("{email} {now}"), &["person.moderator", email, if on { "on" } else { "off" }])?;
     }
     Ok(changed)
+}
+
+/// Put the person in every archive room, so that they can read and search it (`DurableServer::put_in_archives`, task T496).
+pub fn archives<L: AppendLog>(
+    accounts: &AccountStore<L>,
+    rooms: &mut DurableServer,
+    record: Record<'_>,
+    email: &str,
+    one_to_one: bool,
+    dry_run: bool,
+) -> Result<ArchivesOf, String> {
+    person(email)?;
+    if accounts.person(email).is_none() {
+        return Err(format!("no one has an account as {email}"));
+    }
+    let of = rooms.put_in_archives(email, one_to_one, dry_run).map_err(|error| format!("the rooms refused: {error:?}"))?;
+    if !dry_run && of.added > 0 {
+        record.operator(&format!("{email} is in {} more archive rooms", of.added), &["person.archives", email, &of.added.to_string()])?;
+    }
+    Ok(of)
 }
 
 /// Let the person start over (`AccountStore::reset_person`). Returns how many of their devices stopped working.

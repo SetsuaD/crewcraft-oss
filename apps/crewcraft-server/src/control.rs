@@ -43,7 +43,8 @@
 //! - `[VERSION, "person-devices", email]` is answered as `service-devices` is, and `[VERSION, "person-revoke", email,
 //!   number]` as `service-revoke`; `[VERSION, "person-reset", email]` is answered `["ok", devices]`, the number of
 //!   devices that stopped working (task T468). `[VERSION, "person-moderator", email, "on" or "off"]` is answered
-//!   `["ok", "changed"]` or `["ok", "already so"]` (task T486).
+//!   `["ok", "changed"]` or `["ok", "already so"]` (task T486). `[VERSION, "person-archives", email, "all" or "no-direct",
+//!   "do" or "try"]` is answered `["ok", added, already, left out]`, three numbers of rooms (task T496).
 //!
 //! Any request the server cannot carry out is answered `["error", text]`, with the text the offline command prints.
 //!
@@ -61,6 +62,7 @@ use std::time::{Duration, Instant};
 
 use crewcraft_accounts::identity::normalize_email;
 use crewcraft_server_core::account_store::AccountStore;
+use crewcraft_server_core::archive_people::ArchivesOf;
 use crewcraft_server_core::durable::DurableServer;
 use crewcraft_server_core::room::Role;
 
@@ -234,6 +236,12 @@ fn answer(
         [VERSION, "person-moderator", email, on @ ("on" | "off")] => {
             accounts_change(accounts, |accounts| person_admin::moderator(accounts, record, &canonical(email)?, *on == "on"))
                 .map(|changed| vec!["ok".to_owned(), if changed { "changed" } else { "already so" }.to_owned()])
+        }
+        [VERSION, "person-archives", email, which @ ("all" | "no-direct"), how @ ("do" | "try")] => {
+            let change = |accounts: &mut AccountStore, rooms: &mut DurableServer| {
+                person_admin::archives(accounts, rooms, record, &canonical(email)?, *which == "all", *how == "try")
+            };
+            both(accounts, rooms, change).map(|of| vec!["ok".to_owned(), of.added.to_string(), of.already.to_string(), of.left_out.to_string()])
         }
         [VERSION, "person-reset", email] => accounts_change(accounts, |accounts| person_admin::reset(accounts, record, &canonical(email)?))
             .map(|devices| vec!["ok".to_owned(), devices.to_string()]),
@@ -450,6 +458,20 @@ impl ControlClient {
         let reply = read_message(&mut self.0)?;
         match reply.as_slice() {
             [ok, changed] if ok == "ok" => Ok(changed == "changed"),
+            other => Err(refused(other)),
+        }
+    }
+
+    /// Put the person `email` in every archive room (task T496), or with `dry_run` only count.
+    pub fn person_archives(mut self, email: &str, one_to_one: bool, dry_run: bool) -> io::Result<ArchivesOf> {
+        let (which, how) = (if one_to_one { "all" } else { "no-direct" }, if dry_run { "try" } else { "do" });
+        write_message(&mut self.0, &[VERSION, "person-archives", email, which, how])?;
+        let reply = read_message(&mut self.0)?;
+        match reply.as_slice() {
+            [ok, added, already, left_out] if ok == "ok" => {
+                let number = |text: &str| text.parse().map_err(|_| invalid("the running server sent an unexpected control reply"));
+                Ok(ArchivesOf { added: number(added)?, already: number(already)?, left_out: number(left_out)? })
+            }
             other => Err(refused(other)),
         }
     }

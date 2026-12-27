@@ -82,6 +82,10 @@ crewcraft-server person-moderator <data-directory> <email> on|off
     Make a person a moderator of this server, or no longer. Moderators read the messages that people report, and can
     delete those, also in rooms they are not in; the audit log says what they did. For people whose access an external
     authorizer decides, it decides this too (its capability moderate), not this command.
+crewcraft-server person-archives <data-directory> <email> [--direct] [--dry-run]
+    Put a person in every archive room, for example a new colleague after the import: they can read and search all of
+    it from then on. Archived one-to-one conversations of others are left out, and only counted, without --direct.
+    With --dry-run nothing changes. This cannot be taken back with a command.
 crewcraft-server person-reset <data-directory> <email>
     Let a person start over, for example after they lost their authenticator, forgot their password or left: every
     device of theirs stops working, their sign-ins end, their unused invitation is withdrawn, and their password and
@@ -171,6 +175,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [command, data, email, on] if command == "person-moderator" && (on == "on" || on == "off") => {
             person_moderator(Path::new(data), &lab_email(email)?, on == "on")?
         }
+        [command, data, email, options @ ..] if command == "person-archives" => person_archives(Path::new(data), &lab_email(email)?, options)?,
         [command, data, email] if command == "person-reset" => person_reset(Path::new(data), &lab_email(email)?)?,
         [command, data, name] if command == "service" => make_service(Path::new(data), text_arg(name)?, None)?,
         [command, data, name, flag, path] if command == "service" && flag == "--invitation-file" => {
@@ -588,6 +593,29 @@ fn person_moderator(data: &Path, email: &str, on: bool) -> io::Result<()> {
     });
     let was = if changed { "is now" } else { "was already" };
     println!("{email} {was} {}moderator.", if on { "a " } else { "not a " });
+    Ok(())
+}
+
+/// `person-archives`: the person can read and search what was imported (task T496).
+fn person_archives(data: &Path, email: &str, options: &[OsString]) -> io::Result<()> {
+    let (mut one_to_one, mut dry_run) = (false, false);
+    for option in options {
+        match text_arg(option)? {
+            "--direct" => one_to_one = true,
+            "--dry-run" => dry_run = true,
+            other => return Err(usage_owned(format!("unknown person-archives option {other:?}"))),
+        }
+    }
+    let of = ask_or_open!(data, running => running.person_archives(email, one_to_one, dry_run)?, {
+        let (mut installation, _) = open_offline(data)?;
+        let (accounts, rooms) = (&installation.accounts, &mut installation.rooms);
+        person_admin::archives(accounts, rooms, now_in(&Audit::open(data)), email, one_to_one, dry_run).map_err(io::Error::other)?
+    });
+    let done = if dry_run { "Dry run: nothing was changed. Would put" } else { "Put" };
+    println!("{done} {email} in {} archive rooms. They were in {} already.", of.added, of.already);
+    if of.left_out > 0 {
+        println!("Left out: {} archived one-to-one conversations of others (add --direct to include them).", of.left_out);
+    }
     Ok(())
 }
 

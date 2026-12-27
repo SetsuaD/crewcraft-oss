@@ -53,6 +53,11 @@ the server host as the administrator, with the server stopped or through the sam
   app shows the address until that person has signed in.
 - Members who already have accounts are added to the room. Members who do not are **reported and skipped**; a later
   run adds them once they have accounts (lesson 8).
+- Someone who came after the import, or was in few of the source's rooms, can be put in all archive rooms with
+  `crewcraft-server person-archives <data> <email> [--direct] [--dry-run]` (T496), with the server running or stopped.
+  They can then read and search all of it. One-to-one conversations of others are left out, and counted, unless
+  `--direct` is given: such a conversation then has a third reader, and continuing it makes a group room instead of
+  the two people's direct message.
 - `reply_to` makes the message a reply in its parent's thread (T340), when the parent is a top-level message of the
   same room; otherwise the message is imported as top-level, and the report says so.
 - `edited_ms` marks the message as edited. With `earlier`, the room's record holds each of those texts and then the
