@@ -1,10 +1,11 @@
 //! The commands of the command-line chat about one person's own view of a room: read and unread, at the top of their
 //! list or out of it, what it notifies of, and their sections (tasks T443, T447, T448); what a message said before it
 //! was edited (task T479); the calls the person had or missed (task
-//! T480); and who is there, with what the person shows themself (task T481). `main.rs` reads the line and
+//! T480); a search over all their messages (task T492); and who is there, with what the person shows themself (task T481). `main.rs` reads the line and
 //! prints the answer; here each command runs on a signed-in session, so a test can drive it.
 
 use crewcraft_client_core::sections::Edit;
+use crewcraft_proto::find::{Ask, Scope};
 use crewcraft_proto::later::{Act, Draft, Waiting};
 use crewcraft_proto::polls::{MAX_CHOICES, NewPoll, Polls};
 use crewcraft_proto::presence::{Choice, MAX_STATUS_CHARS, MAX_STATUS_MINUTES, NOT_HERE, Shown, valid_text};
@@ -15,7 +16,7 @@ use crate::lab_client::LabError;
 use crate::signed_in::SignedInSession;
 
 /// The commands, for the chat's help.
-pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], writing, seen, receipts [on|off], report <cursor> [<why>], reports [close|delete <number>], later <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>], poll [--several] [--named] <question> | <choice> | <choice>..., polls [<cursor>], vote <cursor> <number>...|none, poll-close <cursor>";
+pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], search [--active|--archive|--here] [--every] <words>, status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], writing, seen, receipts [on|off], report <cursor> [<why>], reports [close|delete <number>], later <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>], poll [--several] [--named] <question> | <choice> | <choice>..., polls [<cursor>], vote <cursor> <number>...|none, poll-close <cursor>";
 
 const NO_POLLS: &str = "This server has no polls.";
 const NO_LATER: &str = "This server does not send messages later.";
@@ -48,6 +49,7 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
         "waiting" => waiting(session, rest),
         "report" => report(session, room, rest),
         "reports" => reports(session, rest),
+        "search" => search(session, room, rest),
         "calls" if matches!(rest, "" | "missed") => calls(session, rest == "missed"),
         _ => return None,
     })
@@ -370,14 +372,60 @@ fn calls(session: &mut SignedInSession, missed: bool) -> Result<String, String> 
     let mut lines: Vec<String> = calls
         .iter()
         .map(|call| {
-            let person = session.direct_people().get(&call.room).filter(|person| !person.is_empty());
-            let label = person.or_else(|| session.room_details().get(&call.room).map(|(name, _)| name)).unwrap_or(&call.room);
-            let words = crewcraft_desktop_ui::call_words(call, session.email(), label);
-            format!("{}: {} ({})", printable(label), printable(&words), crewcraft_desktop_ui::call_when(clock, call))
+            let label = label(session, &call.room);
+            let words = crewcraft_desktop_ui::call_words(call, session.email(), &label);
+            format!("{label}: {} ({})", printable(&words), crewcraft_desktop_ui::call_when(clock, call))
         })
         .collect();
     lines.extend(older.then(|| "There are older ones.".to_owned()));
     Ok(lines.join("\n"))
+}
+
+/// `search <words>`: the newest messages with these words in all the person's rooms; `--active`, `--archive` or `--here` in
+/// some of them, and `--every` not only the newest.
+fn search(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String, String> {
+    if !session.finds() {
+        return Err("This server does not search page after page.".into());
+    }
+    let (mut ask, mut every, mut words) = (Ask::default(), false, rest);
+    while let Some((option, after)) = words.starts_with("--").then(|| words.split_once(' ').unwrap_or((words, ""))) {
+        match option {
+            "--active" => ask.scope = Scope::Active,
+            "--archive" => ask.scope = Scope::Archive,
+            "--here" => ask.room = Some(room.to_owned()),
+            "--every" => every = true,
+            _ => return Err("Use search [--active|--archive|--here] [--every] <words>.".into()),
+        }
+        words = after.trim_start();
+    }
+    if words.is_empty() {
+        return Err("Use search [--active|--archive|--here] [--every] <words>.".into());
+    }
+    ask.query = words.to_owned();
+    // The room list says what the rooms are called.
+    session.list_rooms().map_err(failed("Listing the rooms"))?;
+    let clock = Some(crate::local_clock::clock());
+    let mut lines = Vec::new();
+    loop {
+        let (found, more) = session.find(ask.clone()).map_err(failed("The search"))?;
+        ask.after = found.last().map(|message| message.place.clone());
+        lines.extend(found.iter().map(|message| {
+            let place = &message.place;
+            let when = if place.sent_ms == 0 { String::new() } else { format!(", {}", crewcraft_desktop_ui::shown_time(clock, place.sent_ms)) };
+            let (label, author, text) = (label(session, &place.room), printable(&message.author), printable(&message.snippet));
+            format!("{label} [{}] {author}{when}: {text}", place.cursor)
+        }));
+        if !(more && every && ask.after.is_some()) {
+            lines.extend(more.then(|| "There are older ones.".to_owned()));
+            return Ok(if lines.is_empty() { "No messages match.".into() } else { lines.join("\n") });
+        }
+    }
+}
+
+/// What a room is called, once the room list was read: a direct message by its person.
+fn label(session: &SignedInSession, room: &str) -> String {
+    let person = session.direct_people().get(room).map(String::as_str).filter(|person| !person.is_empty());
+    printable(person.or_else(|| session.room_details().get(room).map(|(name, _)| name.as_str())).unwrap_or(room))
 }
 
 fn set(session: &mut SignedInSession, room: &str, setting: RoomSetting, on: bool) -> Result<String, String> {

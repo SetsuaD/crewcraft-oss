@@ -62,6 +62,8 @@ pub enum ClientEvent {
     Presence { id: u32, presence: crewcraft_proto::presence::Presence },
     /// Who else writes in the room that `Writing` request `id` asked about (T483).
     Writing { id: u32, people: Vec<String> },
+    /// What `Find` request `id` found, and whether there is more (T492).
+    Found { id: u32, more: bool, found: Vec<crewcraft_proto::find::Found> },
     /// The polls of a room, which `Polls` request `id` asked for (T488).
     Polls { id: u32, answer: crewcraft_proto::polls::Answer },
     /// The person's messages that wait to be sent, which `Waiting` request `id` asked for (T487).
@@ -288,6 +290,9 @@ impl Client {
             } else if first == crewcraft_proto::presence::PRESENCE_TAG {
                 let (id, presence) = crewcraft_proto::presence::decode_presence(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Presence { id, presence });
+            } else if first == crewcraft_proto::find::FOUND_TAG {
+                let (id, more, found) = crewcraft_proto::find::decode_found(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Found { id, more, found });
             } else if first == crewcraft_proto::polls::POLLS_TAG {
                 let (id, answer) = crewcraft_proto::polls::decode_polls(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Polls { id, answer });

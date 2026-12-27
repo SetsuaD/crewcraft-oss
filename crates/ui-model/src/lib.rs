@@ -147,6 +147,8 @@ pub enum Command {
     SetReceipts { on: bool },
     /// Show others this from now on, for `minutes` or, with 0, until it is changed (task T481).
     SetStatus { choice: crewcraft_client_core::presence::Choice, text: String, minutes: u32 },
+    /// One page of a search over all messages (task T492).
+    Find(crewcraft_client_core::find::Ask),
     /// List the calls the person had or missed, or only the missed ones, that started before call `before` (0: the newest;
     /// task T480).
     ListCalls { missed: bool, before: u64 },

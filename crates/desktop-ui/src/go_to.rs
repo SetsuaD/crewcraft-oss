@@ -244,6 +244,7 @@ impl Window {
             can.extend([Do::Files, Do::Saved, Do::Search]);
         } else {
             can.push(Do::Saved);
+            can.extend(self.find.offered.then_some(Do::Search));
         }
         can.extend(self.calls_page.offered.then_some(Do::Calls));
         if self.direct.offered() {
@@ -353,7 +354,8 @@ impl Window {
                 self.open_calls_page();
                 self.focus_to = wide.then_some(Return::Calls);
             }
-            Do::Search => self.focus_to = Some(Return::SearchBox),
+            Do::Search if wide => self.focus_to = Some(Return::SearchBox),
+            Do::Search => self.open_find(),
             Do::Direct | Do::NewRoom => {
                 self.show_chat();
                 self.phone_pane = PhonePane::Chats;

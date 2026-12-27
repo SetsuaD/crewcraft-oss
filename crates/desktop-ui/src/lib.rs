@@ -22,6 +22,7 @@ mod calls_page;
 mod clock;
 mod colors;
 mod direct;
+mod find;
 pub mod format_bar;
 mod forward;
 mod given_back;
@@ -305,6 +306,13 @@ pub enum Update {
     MentionsOffered(bool),
     /// Whether a room can notify only of what mentions the person (task T443).
     MentionsOnlyOffered(bool),
+    /// Whether the server searches page after page (T492). Without it `SearchResults` answers a search.
+    FindOffered(bool),
+    /// The page `Command::Find` asked for and whether there are more; or why there is none.
+    Found {
+        ask: crewcraft_client_core::find::Ask,
+        answer: Result<(Vec<crewcraft_client_core::find::Found>, bool), String>,
+    },
     /// Whether the server lists the calls the person had or missed (T480). Without it there is no Calls page.
     CallHistoryOffered(bool),
     /// The calls that started before call `before` (0: the newest), newest first, and whether there are older ones; or why they
@@ -699,6 +707,11 @@ impl fmt::Debug for Update {
             Self::QuotesOffered(offered) => f.debug_tuple("QuotesOffered").field(offered).finish(),
             Self::MentionsOffered(offered) => f.debug_tuple("MentionsOffered").field(offered).finish(),
             Self::MentionsOnlyOffered(offered) => f.debug_tuple("MentionsOnlyOffered").field(offered).finish(),
+            Self::FindOffered(offered) => f.debug_tuple("FindOffered").field(offered).finish(),
+            Self::Found { ask, answer } => {
+                let found = answer.as_ref().map(|(found, more)| (found.len(), more));
+                f.debug_struct("Found").field("ask", ask).field("found", &found).finish()
+            }
             Self::CallHistoryOffered(offered) => f.debug_tuple("CallHistoryOffered").field(offered).finish(),
             Self::PastCalls { missed, before, .. } => {
                 f.debug_struct("PastCalls").field("missed", missed).field("before", before).finish_non_exhaustive()
@@ -948,6 +961,8 @@ pub struct Window {
     versions: versions::Versions,
     /// The Calls page (T480).
     calls_page: calls_page::CallsPage,
+    /// What a search found (T492).
+    find: find::Find,
     colors: colors::Colors,
     about: about::About,
     /// Asking "Delete this message?" for this selected message (T316).
@@ -1109,6 +1124,8 @@ enum Return {
     /// The message search box, or its Search button.
     SearchBox,
     SearchButton,
+    /// The button that opens the search on a phone.
+    Find,
     /// A message's own text, by cursor: it takes focus, and Enter selects it.
     Message(u64),
     /// A message's reply count, which opens its thread.
@@ -1582,6 +1599,11 @@ impl Window {
             Update::MentionsOnlyOffered(offered) => self.mentions_only_offered = offered,
             Update::Sections { offered, sections } => self.sections.told(offered, sections),
             Update::VersionsOffered(offered) => self.versions.offered = offered,
+            Update::FindOffered(offered) => {
+                self.find.offered = offered;
+                self.find.open &= offered;
+            }
+            Update::Found { ask, answer } => self.found(&ask, answer),
             Update::CallHistoryOffered(offered) => {
                 self.calls_page.offered = offered;
                 self.calls_page.open &= offered;
@@ -1824,6 +1846,7 @@ impl Window {
                 self.looking = None;
                 self.versions = versions::Versions::default();
                 self.calls_page = calls_page::CallsPage::default();
+                self.find = find::Find::default();
                 self.colors.open = false;
                 self.phone_pane = PhonePane::Chats;
                 self.selected_message = None;
@@ -2172,8 +2195,13 @@ impl Window {
         if button.clicked() || enter {
             let query = self.message_query.trim();
             if !query.is_empty() && query.len() <= MAX_SEARCH_BYTES {
-                self.actions.push(Action::Room(Command::Search { query: query.to_owned() }));
                 self.search_opener = Some(if enter { Return::SearchBox } else { Return::SearchButton });
+                if self.find.offered {
+                    let query = query.to_owned();
+                    self.find_messages(&query);
+                } else {
+                    self.actions.push(Action::Room(Command::Search { query: query.to_owned() }));
+                }
             }
         }
     }
@@ -2295,9 +2323,14 @@ impl Window {
             self.new_room_button(ui, 28.0);
             self.direct_button(ui, 28.0);
             if let Some(room) = self.room_list_ui(ui, 28.0, false) {
+                self.find.open = false;
                 self.open_room(&room, true);
             }
         });
+        if self.find.open {
+            self.find_page_ui(ui, false);
+            return;
+        }
         if self.new_room.open {
             self.new_room_ui(ui);
             return;
@@ -2479,6 +2512,7 @@ impl Window {
         if matches!(self.focus_to, Some(Return::Activity | Return::Files | Return::Saved | Return::SearchBox | Return::SearchButton)) {
             self.focus_to = None;
         }
+        self.search_opener = None;
         let in_conversation = self.activity_filter.is_none() && self.phone_pane == PhonePane::Conversation && self.rooms.selected().is_some();
         if !in_conversation {
             egui::Panel::bottom("crewcraft-tabs").show(ui, |ui| {
@@ -2528,6 +2562,10 @@ impl Window {
         }
         if self.calls_page.open {
             self.calls_page_ui(ui);
+            return;
+        }
+        if self.find.open {
+            self.find_page_ui(ui, true);
             return;
         }
         if (self.new_room.open || self.direct.open) && self.phone_pane == PhonePane::Chats {
@@ -2730,7 +2768,7 @@ impl Window {
                 egui::CentralPanel::default_margins().show(ui, |ui| {
                     ui.heading("Your rooms");
                     // Side by side, so that they leave the rooms their place.
-                    ui.columns(if self.calls_page.offered { 3 } else { 2 }, |columns| {
+                    ui.columns(2 + usize::from(self.calls_page.offered) + usize::from(self.find.offered), |columns| {
                         let size = [columns[0].available_width(), TOUCH_TARGET];
                         if columns[0].add_sized(size, egui::Button::new("Saved")).clicked() {
                             self.open_saved();
@@ -2742,11 +2780,21 @@ impl Window {
                         if calendar.clicked() {
                             self.open_calendar();
                         }
-                        if let Some(column) = columns.get_mut(2) {
+                        let mut others = columns.iter_mut().skip(2);
+                        if self.calls_page.offered
+                            && let Some(column) = others.next()
+                        {
                             let calls = column.add_sized(size, egui::Button::new("Calls"));
                             focus_if(&mut self.focus_to, Return::Calls, &calls);
                             if calls.clicked() {
                                 self.open_calls_page();
+                            }
+                        }
+                        if let Some(column) = others.next() {
+                            let find = column.add_sized(size, egui::Button::new("Search"));
+                            focus_if(&mut self.focus_to, Return::Find, &find);
+                            if find.clicked() {
+                                self.open_find();
                             }
                         }
                     });
@@ -2885,7 +2933,7 @@ impl Window {
             self.attach_focus = Some(false);
             return true;
         }
-        if !phone || self.activity_filter.is_some() || self.saved_view || self.calls_page.open {
+        if !phone || self.activity_filter.is_some() || self.saved_view || self.calls_page.open || self.find.open {
             return self.close_innermost();
         }
         let form = self.new_room.open || self.direct.open;
@@ -2925,6 +2973,8 @@ impl Window {
         } else if self.calls_page.open {
             self.calls_page.open = false;
             self.focus_to = Some(Return::Calls);
+        } else if self.find.open {
+            self.close_find();
         } else if self.new_room.open {
             self.cancel_new_room();
         } else if self.direct.open {
@@ -3179,6 +3229,7 @@ impl Window {
 
     fn open_activity(&mut self, filter: ActivityFilter) {
         self.calls_page.open = false;
+        self.find.open = false;
         self.activity_filter = Some(filter);
         self.activity_snapshot = None;
         self.activity_failed = false;
@@ -3189,9 +3240,10 @@ impl Window {
         self.actions.push(Action::Room(Command::ListActivity { filter }));
     }
 
-    /// Close the Activity pane, and the Calls page.
+    /// Close the Activity pane, the Calls page and what a search found.
     fn close_activity(&mut self) {
         self.calls_page.open = false;
+        self.find.open = false;
         if self.activity_filter.take().is_some() {
             self.activity_snapshot = None;
             self.activity_failed = false;

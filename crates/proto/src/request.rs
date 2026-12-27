@@ -79,6 +79,8 @@
 //!   the person's messages that wait for that. See `later` for the fields and the frame (164).
 //! - tags 87 `PostPoll`, 88 `Polls`, 89 `Vote` and 90 `ClosePoll` (task T488), announced by `more::POLLS`: polls in a room.
 //!   See `polls` for the fields and the frame (165).
+//! - tag 91 `Find` (task T492), announced by `more::FIND`: a search page after page. See `find` for its fields and the found
+//!   frame (166).
 //! - tag 57 `OpenDirect` (task T318), announced by `FEATURE_DIRECT`: find or make the direct message with one person.
 //!   See `direct` for its field, its answer and the frame that then follows every room list.
 //! - tags 58 `ListMembers` and 59 `ChangeMember` (task T319a), announced by `FEATURE_MEMBERS`: who is in a room, and
@@ -375,6 +377,8 @@ pub const POST_POLL: u8 = 87;
 pub const POLLS: u8 = 88;
 pub const VOTE: u8 = 89;
 pub const CLOSE_POLL: u8 = 90;
+/// `Find` (task T492).
+pub const FIND: u8 = 91;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -514,6 +518,8 @@ pub enum Request {
         room: String,
         cursor: u64,
     },
+    /// The messages that a search is about, one page of them (task T492; `find`).
+    Find(crate::find::Ask),
     /// Send a message at a time to come (task T487; `later`).
     Later {
         draft: crate::later::Draft,
@@ -1142,6 +1148,11 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             write_str(&mut out, room, 1, MAX_NAME)?;
             out.extend_from_slice(&cursor.to_be_bytes());
         }
+        Request::Find(ask) => {
+            out.push(FIND);
+            out.extend_from_slice(&id.to_be_bytes());
+            crate::find::write_ask(&mut out, ask)?;
+        }
         Request::Later { draft } => {
             out.push(LATER);
             out.extend_from_slice(&id.to_be_bytes());
@@ -1514,6 +1525,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != LATER
         && tag != WAITING
         && !(POST_POLL..=CLOSE_POLL).contains(&tag)
+        && tag != FIND
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -1672,6 +1684,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             Request::Vote { room, cursor: read_u64(bytes, &mut pos)?, choices: u16::from_be_bytes(read_array(bytes, &mut pos)?) }
         }
         CLOSE_POLL => Request::ClosePoll { room: read_string(bytes, &mut pos, 1, MAX_NAME)?, cursor: read_u64(bytes, &mut pos)? },
+        FIND => Request::Find(crate::find::read_ask(bytes, &mut pos)?),
         LATER => Request::Later { draft: crate::later::read_draft(bytes, &mut pos)? },
         WAITING => {
             let [what] = read_array::<1>(bytes, &mut pos)?;
@@ -2576,7 +2589,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 91, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 92, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

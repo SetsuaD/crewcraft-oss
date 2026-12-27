@@ -273,6 +273,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::ListMembers { .. }
         | Request::ListVersions { .. }
         | Request::ListCalls { .. }
+        | Request::Find(_)
         | Request::Here { .. }
         | Request::SetStatus { .. }
         | Request::Writing { .. }

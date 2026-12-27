@@ -56,6 +56,12 @@ impl RoomSearch {
         }
     }
 
+    /// Every message that matches `query` (as `Index::search`) in the rooms that `looked_in` names, in no order (task T492).
+    pub(crate) fn every(&self, query: &str, looked_in: impl Fn(&str) -> bool) -> Vec<Hit> {
+        let rooms = self.indices.iter().filter(|(slug, _)| looked_in(slug));
+        rooms.flat_map(|(slug, index)| index.search(query, usize::MAX).into_iter().map(|cursor| Hit { slug: slug.clone(), cursor })).collect()
+    }
+
     /// Up to `limit` hits for `query` (as `Index::search`) across every indexed room whose current members include
     /// `user` (`server.room(slug)` and its `role`). Rooms the user is not in, or that the server no longer has, are
     /// skipped silently. Order: newest first by cursor across all rooms; equal cursors in different rooms by slug.

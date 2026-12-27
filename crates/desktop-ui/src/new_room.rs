@@ -202,7 +202,12 @@ impl Window {
 
     /// Whether a form that is `open` is what the person is looking at, not behind another area.
     pub(crate) fn form_shows(&self, open: bool) -> bool {
-        let covered = self.activity_filter.is_some() || self.calendar.open || self.saved_view || self.files_view.is_some() || self.calls_page.open;
+        let covered = self.activity_filter.is_some()
+            || self.calendar.open
+            || self.saved_view
+            || self.files_view.is_some()
+            || self.calls_page.open
+            || self.find.open;
         open && !covered && self.phone_pane != PhonePane::Account
     }
 

@@ -18,6 +18,7 @@ use crewcraft_client_core::room_view::{GuestLobbyState, Importance, Shown, Unloa
 use crewcraft_client_core::sections::{self, Edit, Section};
 use crewcraft_proto::call_history::PastCall;
 use crewcraft_proto::devices::{EndDevice, OwnDevice};
+use crewcraft_proto::find::{Ask, Found};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
 use crewcraft_proto::handshake::Hello;
 use crewcraft_proto::later::{Act, Draft, Waiting};
@@ -479,6 +480,19 @@ impl SignedInSession {
     /// Choose what others see of the person, for `minutes` or, with 0, until they change it (task T481).
     pub fn set_status(&mut self, choice: Choice, text: &str, minutes: u32) -> Result<(), LabError> {
         self.chat.set_status(choice, text, minutes, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server searches page after page (task T492).
+    pub fn finds(&self) -> bool {
+        self.chat.finds()
+    }
+
+    /// One page of the messages `ask` is about, newest first, and whether there are more (task T492).
+    pub fn find(&mut self, ask: Ask) -> Result<(Vec<Found>, bool), LabError> {
+        if ask.query.len() > crewcraft_proto::request::MAX_QUERY || ask.room.as_deref().is_some_and(|room| !valid_room(room)) {
+            return Err(LabError::Usage);
+        }
+        self.chat.find(ask, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether rooms can have polls (task T488).

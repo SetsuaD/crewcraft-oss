@@ -50,6 +50,7 @@ use crewcraft_client_core::timeline::Line;
 use crewcraft_client_core::versions::EarlierVersion;
 use crewcraft_desktop_ui::pasted::ColorImage;
 use crewcraft_proto::activity::{ActivityFilter, ActivitySnapshot};
+use crewcraft_proto::find::Ask;
 use crewcraft_proto::later::{Act, Draft, MAX_WAITING, Waiting};
 use crewcraft_proto::members::{Changes, MemberChange, MemberRole, Members};
 use crewcraft_proto::new_room::FoundPeople;
@@ -281,6 +282,13 @@ pub enum Event {
     Presence(Option<Presence>),
     /// Whether the server says who writes a message, before every `SignedIn` (task T483).
     WritingOffered(bool),
+    /// Whether the server searches page after page, before every `SignedIn` (task T492).
+    FindOffered(bool),
+    /// The page `Command::Find` asked for and whether there are more; or why there is none.
+    Found {
+        ask: Ask,
+        answer: Result<(Vec<crewcraft_proto::find::Found>, bool), String>,
+    },
     /// Whether rooms can have polls, before every `SignedIn` (task T488).
     PollsOffered(bool),
     /// The poll is asked, or why not. After `PostPoll`.
@@ -1574,6 +1582,7 @@ impl Run {
                         self.ask_writing(true);
                     }
                 }
+                Some(Input::Command(Command::Find(ask))) => self.find(ask),
                 Some(Input::Command(Command::PostPoll { room, poll })) => self.post_poll(room, poll),
                 Some(Input::Command(Command::Vote { room, cursor, choices })) => {
                     self.change_poll(|session| session.vote(&room, cursor, choices));
@@ -1888,6 +1897,7 @@ impl Run {
         self.receipts_sent = None;
         let (reports_offered, later_offered) = (session.reports_offered(), session.later_offered());
         let polls_offered = session.polls_offered();
+        let finds = session.finds();
         self.polls_known = None;
         self.waiting_sent.clear();
         self.reports_sent = None;
@@ -1939,6 +1949,7 @@ impl Run {
         self.emit(Event::ReportsOffered(reports_offered));
         self.emit(Event::LaterOffered(later_offered));
         self.emit(Event::PollsOffered(polls_offered));
+        self.emit(Event::FindOffered(finds));
         self.presence_known = 0;
         self.next_here = Instant::now();
         self.emit(Event::Sections { offered: sections_offered, sections: self.sections.1.clone() });
@@ -2944,6 +2955,16 @@ impl Run {
             self.next_here = Instant::now();
             self.say_here();
         }
+    }
+
+    /// One page of a search (T492).
+    fn find(&mut self, ask: Ask) {
+        let answer = match self.session.as_mut().map(|session| session.find(ask.clone())) {
+            None => Err(NOT_CONNECTED.to_owned()),
+            Some(Ok(page)) => Ok(page),
+            Some(Err(error)) => Err(self.request_failed(error).to_string()),
+        };
+        self.emit(Event::Found { ask, answer });
     }
 
     /// Ask a poll (T488).

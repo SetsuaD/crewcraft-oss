@@ -12,6 +12,7 @@ use crewcraft_client_core::session::{ClientSession, Phase, SessionError};
 use crewcraft_proto::activity::{ActivityFilter, ActivityKind, ActivitySnapshot};
 use crewcraft_proto::call_history::PastCall;
 use crewcraft_proto::devices::{EndDevice, OwnDevice};
+use crewcraft_proto::find::{Ask, Found};
 use crewcraft_proto::frame::{self, ReceivedFrame};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
 use crewcraft_proto::handshake::Hello;
@@ -1112,6 +1113,31 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             return Err(ChatError::Unsupported);
         }
         self.request(Request::SetStatus { choice, text: text.to_owned(), minutes }, 0, 0, deadline).map(|_| ())
+    }
+
+    /// Whether the server searches page after page (`more::FIND`, task T492).
+    pub fn finds(&self) -> bool {
+        self.more & crewcraft_proto::more::FIND != 0
+    }
+
+    /// One page of the messages `ask` is about, newest first, and whether there are more (task T492).
+    pub fn find(&mut self, ask: Ask, deadline: Instant) -> Result<(Vec<Found>, bool), ChatError> {
+        if !self.finds() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = match self.exchange(Request::Find(ask), 0, 0, deadline)? {
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Found { id: answered, more, found } = event
+                    && answered == id
+                {
+                    return Ok((found, more));
+                }
+            }
+        }
     }
 
     /// Whether rooms can have polls (`more::POLLS`, task T488).
