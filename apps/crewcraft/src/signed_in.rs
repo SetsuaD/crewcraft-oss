@@ -23,6 +23,7 @@ use crewcraft_proto::handshake::Hello;
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::MAX_NAME;
 use crewcraft_proto::new_room::{FoundPeople, MAX_ROOM_NAME, MAX_ROOM_PEOPLE};
+use crewcraft_proto::presence::{Choice, Presence};
 use crewcraft_proto::push::AttachedFile;
 use crewcraft_proto::request::{
     FEATURE_ACTIVITY, FEATURE_ARCHIVE, FEATURE_CALLS, FEATURE_CONTINUE, FEATURE_FILE_LIST, FEATURE_FILES, FEATURE_GAP_REPLAY, FEATURE_LIST_ROOMS,
@@ -448,6 +449,22 @@ impl SignedInSession {
     /// The address the person signed in with.
     pub fn email(&self) -> &str {
         &self.email
+    }
+
+    /// Whether the server says who is there (task T481).
+    pub fn presence_offered(&self) -> bool {
+        self.chat.presence()
+    }
+
+    /// Say that the person last used this device `idle_s` seconds ago (`presence::NOT_HERE`: only ask). Returns who is there
+    /// with the cursor to ask with next, or `None` when `known` is still that (task T481).
+    pub fn here(&mut self, idle_s: u32, known: u64) -> Result<Option<(u64, Presence)>, LabError> {
+        self.chat.here(idle_s, known, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Choose what others see of the person, for `minutes` or, with 0, until they change it (task T481).
+    pub fn set_status(&mut self, choice: Choice, text: &str, minutes: u32) -> Result<(), LabError> {
+        self.chat.set_status(choice, text, minutes, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether the server lists the calls the person had or missed (task T480).

@@ -307,6 +307,7 @@ impl Connection {
                 .or_else(|| describe(s, user, request, now))
                 .or_else(|| versions(s, user, request))
                 .or_else(|| past_calls(s, user, request))
+                .or_else(|| presence(s, user, request, now))
                 .or_else(|| meetings(s, user, request, now, media_device, guests_on))
                 .or_else(|| guest_meetings(s, user, request, now))
             {
@@ -357,6 +358,7 @@ impl Connection {
             let mentions_only = self.more & crewcraft_proto::more::MENTIONS_ONLY != 0;
             let sections_on = self.more & crewcraft_proto::more::SECTIONS != 0;
             let versions_on = self.more & crewcraft_proto::more::VERSIONS != 0;
+            let presence_on = self.more & crewcraft_proto::more::PRESENCE != 0;
             let call_history_on = self.more & crewcraft_proto::more::CALL_HISTORY != 0;
             let room_stamps = self.features & crewcraft_proto::request::FEATURE_ROOM_STAMPS != 0;
             let meetings_on = self.features & crewcraft_proto::request::FEATURE_MEETINGS != 0;
@@ -403,6 +405,7 @@ impl Connection {
                 || (matches!(request, Request::DescribeRoom { .. }) && !details_on)
                 || (matches!(request, Request::ListVersions { .. }) && !versions_on)
                 || (matches!(request, Request::ListCalls { .. }) && !call_history_on)
+                || (matches!(request, Request::Here { .. } | Request::SetStatus { .. }) && !presence_on)
                 || (matches!(post, Request::Quote { .. }) && !quotes_on)
                 || (matches!(request, Request::Marked { .. }) && !marks_on)
                 || (matches!(request, Request::Forward { .. }) && !forwards_on)
@@ -487,6 +490,10 @@ impl Connection {
                 Some(Follow::Versions(page)) => {
                     let first = if page.versions.is_empty() { 0 } else { page.count };
                     let frame = crewcraft_proto::versions::encode_versions(id, first, &page.versions).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::Presence(presence)) => {
+                    let frame = crewcraft_proto::presence::encode_presence(id, &presence).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Calls { calls, more }) => {
@@ -1081,6 +1088,24 @@ fn versions(s: &mut DurableServer, user: &str, request: &Request) -> Option<Resu
     }))
 }
 
+/// Answer `Here` and `SetStatus` (task T481): `None` for any other request. A storage failure is fatal.
+fn presence(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+    Some(match request {
+        Request::Here { idle_s, known } => {
+            let presence = s.here(user, *idle_s, now_ms);
+            crewcraft_proto::presence::cursor(&presence)
+                .map(|cursor| (Response::Ok { cursor }, (cursor != *known).then_some(Follow::Presence(presence))))
+                .map_err(|error| DurableConnError::Protocol(ConnError::Request(error)))
+        }
+        Request::SetStatus { choice, text, minutes } => match s.set_status(user, *choice, text, *minutes, now_ms) {
+            Ok(()) => Ok((Response::Ok { cursor: 0 }, None)),
+            Err(DurableError::Server(error)) => Ok((crate::dispatch::refusal(crate::dispatch::error_code(error)), None)),
+            Err(error) => Err(DurableConnError::Storage(error)),
+        },
+        _ => return None,
+    })
+}
+
 /// Answer `ListCalls` (task T480): `None` for any other request.
 fn past_calls(s: &DurableServer, user: &str, request: &Request) -> Option<Result<Answered, DurableConnError>> {
     let Request::ListCalls { missed, before } = request else { return None };
@@ -1399,6 +1424,8 @@ enum Follow {
     Members(crewcraft_proto::members::Members),
     /// The versions frame answering `ListVersions` (task T479).
     Versions(crate::versions::VersionsPage),
+    /// The presence frame answering `Here` (task T481).
+    Presence(crewcraft_proto::presence::Presence),
     /// The calls frame answering `ListCalls` (task T480).
     Calls {
         calls: Vec<crewcraft_proto::call_history::PastCall>,

@@ -43,6 +43,7 @@ use std::time::{Duration, Instant};
 use crewcraft_client_core::call_history::PastCall;
 use crewcraft_client_core::devices::{EndDevice, OwnDevice};
 use crewcraft_client_core::guest::GuestReply;
+use crewcraft_client_core::presence::{Choice, Presence};
 use crewcraft_client_core::room_view::{GapNotice, GuestLobbyState, Importance, Origin, PinnedMessage, QuoteLine, ReadState, Shown, Unloaded};
 use crewcraft_client_core::sections::Section;
 use crewcraft_client_core::timeline::Line;
@@ -72,6 +73,8 @@ use crate::signed_in::{Credentials, E_CONFLICT, E_NO_SUCH_DEVICE, E_NOT_ALLOWED,
 pub const MAX_FOLLOWED: usize = 64;
 /// The server is asked which rooms the person is in once in this many polls: every ten seconds (task T317).
 const LIST_EVERY: u32 = 5;
+/// How often the server is told that the person is here, and asked who else is (task T481).
+const HERE_EVERY: Duration = Duration::from_secs(20);
 
 /// Opens a URL (the provider's https sign-in page) in the system browser (task T611h): `loopback::open_browser`, or a
 /// test's or a phone's own.
@@ -265,6 +268,12 @@ pub enum Event {
         target: u64,
         answer: Result<(Vec<EarlierVersion>, bool), String>,
     },
+    /// Whether the server says who is there, before every `SignedIn` (task T481).
+    PresenceOffered(bool),
+    /// Who is there and what the person chose to show, whenever it changed; `None` once the connection is gone.
+    Presence(Option<Presence>),
+    /// The status of `SetStatus` holds, or why it was not set.
+    StatusSet(Result<(), String>),
     /// Whether the server lists the calls the person had or missed, before every `SignedIn` (task T480).
     CallHistoryOffered(bool),
     /// The calls that started before call `before` (0: the newest), newest first, and whether there are older ones; or why they
@@ -1131,6 +1140,9 @@ impl Worker {
             pins_sent: BTreeMap::new(),
             room_settings_sent: BTreeMap::new(),
             sections: Default::default(),
+            last_used: Instant::now(),
+            next_here: Instant::now(),
+            presence_known: 0,
             directs_sent: None,
             details_sent: None,
             saved_sent: None,
@@ -1348,6 +1360,10 @@ struct Run {
     room_settings_sent: BTreeMap<String, crewcraft_proto::room_settings::RoomSettings>,
     /// The person's own sections of their room list with their revision, as last read (T447).
     sections: (u64, Vec<Section>),
+    /// When the person last used this app, when the server is next told so, and its cursor for who is there (T481).
+    last_used: Instant,
+    next_here: Instant,
+    presence_known: u64,
     /// What the last `Directs` said, on this connection (task T318).
     directs_sent: Option<BTreeMap<String, String>>,
     /// What the last `RoomDetails` said, on this connection (task T319c).
@@ -1447,6 +1463,8 @@ impl Run {
                 Some(Input::Command(Command::EndDevice { end })) => self.end_device(end),
                 Some(Input::Command(Command::ListVersions { room, target })) => self.list_versions(room, target),
                 Some(Input::Command(Command::ListCalls { missed, before })) => self.list_calls(missed, before),
+                Some(Input::Command(Command::InUse)) => self.in_use(),
+                Some(Input::Command(Command::SetStatus { choice, text, minutes })) => self.set_status(choice, &text, minutes),
                 Some(Input::Command(Command::Post { room, text })) => self.post(room, text),
                 Some(Input::Command(Command::Edit { room, target, text })) => self.edit(room, target, text),
                 Some(Input::Command(Command::Delete { room, target })) => self.change(room, |session, room| session.delete(room, target)),
@@ -1597,6 +1615,7 @@ impl Run {
         self.shared.set_socket(None);
         if had_session {
             self.emit(Event::ActivityReset);
+            self.emit(Event::Presence(None));
             self.emit(Event::GuestLobby(GuestUpdate::Available(false)));
         }
     }
@@ -1736,6 +1755,7 @@ impl Run {
         let own_devices_offered = session.own_devices_offered();
         let versions_offered = session.versions_offered();
         let call_history_offered = session.call_history_offered();
+        let presence_offered = session.presence_offered();
         self.polls = 0;
         self.session = Some(session);
         // Whether this version may still be used comes before SignedIn, so the chat never shows first (task T413b).
@@ -1778,6 +1798,9 @@ impl Run {
         self.emit(Event::OwnDevicesOffered(own_devices_offered));
         self.emit(Event::VersionsOffered(versions_offered));
         self.emit(Event::CallHistoryOffered(call_history_offered));
+        self.emit(Event::PresenceOffered(presence_offered));
+        self.presence_known = 0;
+        self.next_here = Instant::now();
         self.emit(Event::Sections { offered: sections_offered, sections: self.sections.1.clone() });
         self.publish_directs();
         self.publish_details();
@@ -2748,6 +2771,49 @@ impl Run {
         self.emit(Event::Versions { room, target, answer });
     }
 
+    /// Tell the server that the person is here, and the window who else is, when that is due (T481).
+    fn say_here(&mut self) {
+        if Instant::now() < self.next_here {
+            return;
+        }
+        self.next_here = Instant::now() + HERE_EVERY;
+        let idle_s = u32::try_from(self.last_used.elapsed().as_secs()).unwrap_or(crewcraft_client_core::presence::NOT_HERE - 1);
+        let Some(session) = self.session.as_mut().filter(|session| session.presence_offered()) else { return };
+        match session.here(idle_s, self.presence_known) {
+            Ok(Some((known, presence))) => {
+                self.presence_known = known;
+                self.emit(Event::Presence(Some(presence)));
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.request_failed(error);
+            }
+        }
+    }
+
+    /// The person used the app. After a while without, others see at once that they are back.
+    fn in_use(&mut self) {
+        let back = self.last_used.elapsed() > 2 * HERE_EVERY;
+        self.last_used = Instant::now();
+        if back {
+            self.next_here = Instant::now();
+            self.say_here();
+        }
+    }
+
+    fn set_status(&mut self, choice: Choice, text: &str, minutes: u32) {
+        let answer = match self.session.as_mut().map(|session| session.set_status(choice, text, minutes)) {
+            None => Err(NOT_CONNECTED.to_owned()),
+            Some(Ok(())) => {
+                self.next_here = Instant::now();
+                self.say_here();
+                Ok(())
+            }
+            Some(Err(error)) => Err(self.request_failed(error).to_string()),
+        };
+        self.emit(Event::StatusSet(answer));
+    }
+
     /// Read the calls the person had or missed (T480).
     fn list_calls(&mut self, missed: bool, before: u64) {
         let answer = match self.session.as_mut().map(|session| session.past_calls(missed, before)) {
@@ -2919,6 +2985,8 @@ impl Run {
                     self.emit(Event::LeftCall { room: old_room, reason: None });
                 }
                 self.in_call = entered;
+                // Others see that they are in a call.
+                self.next_here = Instant::now();
                 self.next_heartbeat = Instant::now() + CALL_HEARTBEAT;
                 self.emit(Event::InCall { room: room.clone(), call });
                 self.sync_room(&room, false);
@@ -3522,6 +3590,7 @@ impl Run {
     fn poll(&mut self, force: bool) {
         self.next_poll = Instant::now() + self.config.poll_interval;
         self.heartbeat();
+        self.say_here();
         self.refresh_activity(force, false);
         if self.saved_requested {
             self.refresh_saved(force);

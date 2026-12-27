@@ -60,6 +60,7 @@ enum Do {
     Colors,
     About,
     OwnDevices,
+    Status,
     SignOut,
 }
 
@@ -151,6 +152,7 @@ impl Do {
             Self::Colors => "Choose light or dark colors, or a theme",
             Self::About => "Show the version and the open-source licenses",
             Self::OwnDevices => "Show your devices, to sign one out or remove it",
+            Self::Status => "Set your status",
             Self::SignOut => "Sign out",
         }
     }
@@ -291,6 +293,7 @@ impl Window {
             can.push(if self.quiet_paused() { Do::EndPause } else { Do::Pause });
             can.push(Do::Quiet);
         }
+        can.extend(self.status_known().then_some(Do::Status));
         can.extend(self.colors_offered().then_some(Do::Colors));
         can.extend(self.own_devices.offered.then_some(Do::OwnDevices));
         can.extend(self.about_offered().then_some(Do::About));
@@ -440,6 +443,10 @@ impl Window {
             Do::OwnDevices => {
                 let opener = self.go_to.before.take();
                 self.open_own_devices(opener);
+            }
+            Do::Status => {
+                let opener = self.go_to.before.take();
+                self.open_status(opener);
             }
             Do::SignOut => self.actions.push(Action::SignOut),
         }

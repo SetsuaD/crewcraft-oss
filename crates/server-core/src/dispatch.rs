@@ -209,7 +209,7 @@ pub fn room_heads(server: &Server, user: &str) -> Vec<(String, u64)> {
     rooms.into_iter().filter_map(|room| Some((server.room(&room).ok()?.head(), room))).map(|(head, room)| (room, head)).collect()
 }
 
-fn refusal(code: u16) -> Response {
+pub(crate) fn refusal(code: u16) -> Response {
     Response::Error { code, detail: String::new() }
 }
 
@@ -268,6 +268,8 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::ListMembers { .. }
         | Request::ListVersions { .. }
         | Request::ListCalls { .. }
+        | Request::Here { .. }
+        | Request::SetStatus { .. }
         | Request::ChangeMember { .. }
         | Request::DescribeRoom { .. }
         | Request::ServicePost { .. }

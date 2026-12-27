@@ -19,6 +19,7 @@ use crewcraft_proto::meeting::{Meeting, MeetingPage};
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::{CodecError, MAX_NAME};
 use crewcraft_proto::new_room::FoundPeople;
+use crewcraft_proto::presence::{Choice, MAX_STATUS_MINUTES, Presence, valid_text};
 use crewcraft_proto::request::{
     FEATURE_ACTIVITY, FEATURE_CALLS, FEATURE_CONTINUE, FEATURE_FILE_LIST, FEATURE_FILES, FEATURE_GAP_REPLAY, FEATURE_LIST_ROOMS,
     FEATURE_OLDER_MESSAGES, FEATURE_PINS_SAVED, FEATURE_REACTIONS, FEATURE_READ_STATE, FEATURE_SEARCH, FEATURE_THREADS, MAX_SAVED_PAGE, Request,
@@ -1047,6 +1048,41 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                 }
             }
         }
+    }
+
+    /// Whether the server says who is there (`more::PRESENCE`, task T481).
+    pub fn presence(&self) -> bool {
+        self.more & crewcraft_proto::more::PRESENCE != 0
+    }
+
+    /// Say that the person last used this device `idle_s` seconds ago (`presence::NOT_HERE`: only ask). Returns who is there
+    /// with the cursor to ask with next, or `None` when `known` is still that (task T481).
+    pub fn here(&mut self, idle_s: u32, known: u64, deadline: Instant) -> Result<Option<(u64, Presence)>, ChatError> {
+        if !self.presence() {
+            return Err(ChatError::Unsupported);
+        }
+        let (id, cursor) = match self.exchange(Request::Here { idle_s, known }, 0, 0, deadline)? {
+            (_, Response::Ok { cursor }) if cursor == known => return Ok(None),
+            (id, Response::Ok { cursor }) => (id, cursor),
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Presence { id: answered, presence } = event
+                    && answered == id
+                {
+                    return Ok(Some((cursor, presence)));
+                }
+            }
+        }
+    }
+
+    /// Choose what others see of the person, for `minutes` or, with 0, until they change it (task T481).
+    pub fn set_status(&mut self, choice: Choice, text: &str, minutes: u32, deadline: Instant) -> Result<(), ChatError> {
+        if !self.presence() || !valid_text(text) || minutes > MAX_STATUS_MINUTES {
+            return Err(ChatError::Unsupported);
+        }
+        self.request(Request::SetStatus { choice, text: text.to_owned(), minutes }, 0, 0, deadline).map(|_| ())
     }
 
     /// Whether the server lists the calls the person had or missed (`more::CALL_HISTORY`, task T480).

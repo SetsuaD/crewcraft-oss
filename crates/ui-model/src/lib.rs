@@ -118,6 +118,10 @@ pub enum Command {
     EndDevice { end: crewcraft_client_core::devices::EndDevice },
     /// Read what a message said before it was edited, `target` being its cursor (task T479).
     ListVersions { room: String, target: u64 },
+    /// The person uses the app: sent now and then while they do, so that others see them there (task T481).
+    InUse,
+    /// Show others this from now on, for `minutes` or, with 0, until it is changed (task T481).
+    SetStatus { choice: crewcraft_client_core::presence::Choice, text: String, minutes: u32 },
     /// List the calls the person had or missed, or only the missed ones, that started before call `before` (0: the newest;
     /// task T480).
     ListCalls { missed: bool, before: u64 },

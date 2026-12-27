@@ -58,6 +58,8 @@ pub enum ClientEvent {
     Devices { id: u32, devices: Vec<crewcraft_proto::devices::OwnDevice> },
     /// Earlier versions of a message, answering `ListVersions` request `id`: newest first, and the number of the first (T479).
     Versions { id: u32, first: u32, versions: Vec<crewcraft_proto::versions::EarlierVersion> },
+    /// Who is there, answering `Here` request `id` (T481).
+    Presence { id: u32, presence: crewcraft_proto::presence::Presence },
     /// Calls the person had or missed, answering `ListCalls` request `id`: newest first, and whether there are older ones (T480).
     PastCalls { id: u32, more: bool, calls: Vec<crewcraft_proto::call_history::PastCall> },
     /// Explicit missing event history, sent after this Sync's other metadata (T345).
@@ -273,6 +275,9 @@ impl Client {
             } else if first == crewcraft_proto::versions::VERSIONS_TAG {
                 let (id, first, versions) = crewcraft_proto::versions::decode_versions(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Versions { id, first, versions });
+            } else if first == crewcraft_proto::presence::PRESENCE_TAG {
+                let (id, presence) = crewcraft_proto::presence::decode_presence(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Presence { id, presence });
             } else if first == crewcraft_proto::call_history::CALLS_TAG {
                 let (id, more, calls) = crewcraft_proto::call_history::decode_calls(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::PastCalls { id, more, calls });

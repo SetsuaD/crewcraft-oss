@@ -57,7 +57,7 @@ fn at_local(clock: Clock, shown: DateTime<chrono::Utc>) -> Option<u64> {
 }
 
 /// The next time after `after` at which a clock on the wall shows `minute`.
-fn next(clock: Clock, after: u64, minute: u16) -> Option<u64> {
+pub(crate) fn next(clock: Clock, after: u64, minute: u16) -> Option<u64> {
     let time = NaiveTime::from_hms_opt(u32::from(minute) / 60, u32::from(minute) % 60, 0)?;
     let today = local(clock, after)?.date_naive();
     (0..=2).find_map(|days| at_local(clock, today.checked_add_days(Days::new(days))?.and_time(time).and_utc()).filter(|at| *at > after))

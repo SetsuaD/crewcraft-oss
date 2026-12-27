@@ -6,6 +6,7 @@
 pub use crewcraft_proto::PROTOCOL_VERSION;
 pub use crewcraft_proto::call_history;
 pub use crewcraft_proto::devices;
+pub use crewcraft_proto::presence;
 pub use crewcraft_proto::versions;
 pub mod calendar;
 pub mod camera_notes;

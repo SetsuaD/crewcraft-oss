@@ -87,6 +87,11 @@ pub enum CallError {
 }
 
 impl Calls {
+    /// Everybody who is in a call now.
+    pub(crate) fn present(&self) -> BTreeSet<&str> {
+        self.open.values().filter_map(|call| self.calls.get(call)).flat_map(|call| call.present.keys().map(String::as_str)).collect()
+    }
+
     pub(crate) fn get(&self, call: u64) -> Option<&Call> {
         self.calls.get(&call)
     }

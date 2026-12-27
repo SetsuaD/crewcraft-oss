@@ -239,7 +239,7 @@ impl Appearance {
     }
 }
 
-fn color(theme: &Theme, variant: Variant, token: &str) -> Color32 {
+pub(crate) fn color(theme: &Theme, variant: Variant, token: &str) -> Color32 {
     // Every token in COLOR_TOKENS is present in a parsed palette, so the fallback is never drawn.
     theme.palette(variant).get(token).map_or(Color32::MAGENTA, |c| Color32::from_rgb(c.r, c.g, c.b))
 }

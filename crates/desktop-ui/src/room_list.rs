@@ -179,7 +179,12 @@ impl Window {
     }
 
     fn room_row(&mut self, ui: &mut Ui, height: f32, row: RoomRow, text: RichText, open: &mut Option<String>) {
-        let response = room_button(ui, height, &row, text);
+        let state = self.shown_in(&row.name).map(|shown| shown.state);
+        let name = state.map(|state| format!("{}, {}", text.text(), super::status::state_words(state).to_lowercase()));
+        let response = self.with_mark(ui, state, height, |ui| room_button(ui, height, &row, text));
+        if let Some(name) = name {
+            ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(name));
+        }
         if self.focus_room.as_deref() == Some(row.name.as_str()) {
             response.request_focus();
             self.focus_room = None;

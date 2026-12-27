@@ -44,6 +44,8 @@
 //!   message with its mark
 //! - tag 55 `Sections` (T447): `str user | sections (as `crewcraft_proto::sections` writes them)`, all of a person's own
 //!   sections of their room list as they are from here on
+//! - tag 56 `Status` (T481): `str user | u8 choice | str text | u64 until_ms`, what a person chose to show (0: until they
+//!   change it)
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -342,6 +344,13 @@ pub enum Op {
         user: String,
         sections: Vec<crewcraft_proto::sections::Section>,
     },
+    /// What a person shows of themself from here on, until `until_ms` or, with 0, until they change it (task T481).
+    Status {
+        user: String,
+        choice: crewcraft_proto::presence::Choice,
+        text: String,
+        until_ms: u64,
+    },
     /// A `Post`, `PostFiles`, `Reply` or `Quote` whose message is important or urgent (task T441).
     Marked {
         importance: crewcraft_proto::importance::Importance,
@@ -444,6 +453,12 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             out.push(SECTIONS);
             encode_str(&mut out, user)?;
             crewcraft_proto::sections::write(&mut out, sections)?;
+        }
+        Op::Status { user, choice, text, until_ms } => {
+            out.push(STATUS);
+            encode_str(&mut out, user)?;
+            crewcraft_proto::presence::write_choice(&mut out, *choice, text)?;
+            out.extend_from_slice(&until_ms.to_be_bytes());
         }
         Op::MarkUnread { slug, user, target } => {
             out.push(MARK_UNREAD);
@@ -811,6 +826,15 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
                 return Err(CodecError::TrailingBytes);
             }
             Ok(Op::Sections { user, sections })
+        }
+        STATUS => {
+            let user = decode_str(bytes, &mut pos)?;
+            let (choice, text) = crewcraft_proto::presence::read_choice(bytes, &mut pos)?;
+            let until_ms = decode_u64(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Status { user, choice, text, until_ms })
         }
         MARK_ACTIVITY_SEEN => {
             let user = decode_str(bytes, &mut pos)?;
@@ -1255,6 +1279,8 @@ const QUOTE: u8 = 49;
 const FORWARD: u8 = 53;
 /// The tag of `Op::Sections` (task T447).
 const SECTIONS: u8 = 55;
+/// The tag of `Op::Status` (task T481).
+const STATUS: u8 = 56;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 

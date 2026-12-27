@@ -225,6 +225,7 @@ impl Window {
                     Frame::group(ui.style()).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.strong(&label);
+                        self.status_line(ui, room);
                         if let Some(pick) = self.call_buttons(ui, room, &label, false) {
                             *picked = Some((room.clone(), pick));
                         }

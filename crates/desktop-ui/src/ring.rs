@@ -29,7 +29,7 @@ impl Window {
     pub(crate) fn call_rings(&mut self, room: String, call: u64) {
         let ring = Ring { room, call, until: None };
         let told = self.rooms.rows().iter().any(|row| row.name == ring.room) && !self.rooms.settings(&ring.room).muted;
-        if !told || self.quiet_until().is_some() || self.rung(&ring).is_none_or(|open| open.started_by.eq_ignore_ascii_case(&self.email)) {
+        if !told || self.held_back().is_some() || self.rung(&ring).is_none_or(|open| open.started_by.eq_ignore_ascii_case(&self.email)) {
             return;
         }
         self.tell_call(&ring.room, &self.says(&ring));

@@ -26,6 +26,7 @@ impl Window {
     /// Let the person choose, starting from `given` with the `choice` they made before. The app installs that look itself.
     pub fn offer_colors(&mut self, given: Appearance, choice: Choice) {
         self.bubbles = given.chosen(&choice).bubble_colors();
+        self.status.colors = given.chosen(&choice).mark_colors();
         self.colors = Colors { given: Some(given), choice, ..Colors::default() };
     }
 
@@ -101,6 +102,7 @@ impl Window {
             let chosen = given.chosen(&form.choice);
             chosen.install(ui.ctx());
             self.bubbles = chosen.bubble_colors();
+            self.status.colors = chosen.mark_colors();
         }
         if close || dialog.should_close() || ui.input(|input| input.key_pressed(Key::Escape)) {
             self.colors.open = false;

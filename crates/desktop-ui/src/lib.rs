@@ -47,6 +47,7 @@ mod room_list;
 mod sections;
 mod share;
 mod sound;
+mod status;
 pub mod text;
 mod versions;
 
@@ -58,6 +59,7 @@ pub use calls_page::{call_when, call_words};
 pub use clock::{Clock, shown_time};
 pub use notifications::Notification;
 pub use share::screen_problem;
+pub use status::{choice_words, shown_words, state_words};
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -318,6 +320,12 @@ pub enum Update {
     },
     /// Whether the person can see and end their own devices (T469).
     OwnDevicesOffered(bool),
+    /// Whether the server says who is there (T481).
+    PresenceOffered(bool),
+    /// Who is there and what the person shows; `None` when that is not known, such as without a connection.
+    Presence(Option<crewcraft_client_core::presence::Presence>),
+    /// The status the person set holds, or why it was not set.
+    StatusSet(Result<(), String>),
     /// The person's own devices, after they were asked for and after a change (T469).
     OwnDevices(Vec<crewcraft_client_core::devices::OwnDevice>),
     /// They could not be listed, or the change was not made: why.
@@ -651,6 +659,9 @@ impl fmt::Debug for Update {
             }
             Self::VersionsOffered(offered) => f.debug_tuple("VersionsOffered").field(offered).finish(),
             Self::Versions { room, target, .. } => f.debug_struct("Versions").field("room", room).field("target", target).finish_non_exhaustive(),
+            Self::PresenceOffered(offered) => f.debug_tuple("PresenceOffered").field(offered).finish(),
+            Self::Presence(presence) => f.debug_tuple("Presence").field(&presence.as_ref().map(|presence| presence.people.len())).finish(),
+            Self::StatusSet(answer) => f.debug_tuple("StatusSet").field(answer).finish(),
             Self::OwnDevicesOffered(offered) => f.debug_tuple("OwnDevicesOffered").field(offered).finish(),
             Self::OwnDevices(devices) => f.debug_tuple("OwnDevices").field(&devices.len()).finish(),
             Self::OwnDevicesFailed(reason) => f.debug_tuple("OwnDevicesFailed").field(reason).finish(),
@@ -865,6 +876,7 @@ pub struct Window {
     sections: sections::Sections,
     /// The person's own devices (T469).
     own_devices: own_devices::OwnDevices,
+    status: status::Status,
     /// What a message said before it was edited (T479).
     versions: versions::Versions,
     /// The Calls page (T480).
@@ -1478,6 +1490,9 @@ impl Window {
             }
             Update::PastCalls { missed, before, answer } => self.past_calls(missed, before, answer),
             Update::Versions { room, target, answer } => self.versions.told(room, target, answer),
+            Update::PresenceOffered(offered) => self.status.offered = offered,
+            Update::Presence(presence) => self.status.told(presence),
+            Update::StatusSet(answer) => self.status_set(answer),
             Update::OwnDevicesOffered(offered) => self.own_devices.offered = offered,
             Update::OwnDevices(devices) => self.own_devices.told(devices),
             Update::OwnDevicesFailed(reason) => self.own_devices.failed(reason),
@@ -1686,6 +1701,7 @@ impl Window {
                 self.show_rooms = Show::All;
                 self.sections = sections::Sections::default();
                 self.own_devices = own_devices::OwnDevices::default();
+                self.status = self.status.signed_out();
                 self.versions = versions::Versions::default();
                 self.calls_page = calls_page::CallsPage::default();
                 self.colors.open = false;
@@ -1769,6 +1785,7 @@ impl Window {
         if screen == Screen::Chat && !gate {
             self.lobby_attention(ui);
             self.watch_focus(ui);
+            self.say_in_use(ui);
             // The status line: the last problem or hint, and the last change away from focus. Both are live regions,
             // so a screen reader speaks them when they appear or change, wherever focus is.
             if self.notice.is_some() || self.announcement.is_some() {
@@ -1802,6 +1819,7 @@ impl Window {
             // After it: the focus these give back goes to its control in the next frame, without the dialog over that.
             self.sections_ui(ui);
             self.own_devices_ui(ui);
+            self.status_ui(ui);
             self.versions_ui(ui);
             self.colors_ui(ui);
             self.about_ui(ui);
@@ -2061,6 +2079,7 @@ impl Window {
                         self.actions.push(Action::SignOut);
                     }
                     self.own_devices_button(ui, false);
+                    self.status_button(ui, false);
                     ui.add(egui::Label::new(&self.email).truncate());
                     if one_row && !self.server.is_empty() {
                         ui.add(egui::Label::new(RichText::new(&self.server).weak()).truncate());
@@ -2189,6 +2208,7 @@ impl Window {
                 ui.horizontal(|ui| self.call_controls(ui, &room));
             }
             self.topic_line(ui, &room);
+            self.status_line(ui, &room);
             self.pin_bar(ui, &room);
             self.read_controls(ui, &room);
             self.room_settings_controls(ui, &room);
@@ -2408,6 +2428,7 @@ impl Window {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.options_button(ui));
                     });
                     self.topic_line(ui, &room);
+                    self.status_line(ui, &room);
                     // A call that is going on stays in sight; starting one is among the options.
                     if (self.room_options || self.open_calls.contains_key(&room)) && !self.archived.contains(&room) {
                         ui.horizontal(|ui| self.call_controls(ui, &room));
@@ -2558,6 +2579,7 @@ impl Window {
                         ui.label(format!("Server: {}", self.server));
                     }
                     ui.add_space(12.0);
+                    self.status_button(ui, true);
                     self.quiet_button(ui, true);
                     self.colors_button(ui, true);
                     self.own_devices_button(ui, true);
@@ -2687,6 +2709,7 @@ impl Window {
             || self.share.open
             || self.sections.open
             || self.own_devices.open
+            || self.status.open
             || self.colors.open
             || self.about.open
             || self.versions.open

@@ -23,5 +23,8 @@ pub const VERSIONS: u64 = 8;
 /// The calls a person had or missed: `call_history` (task T480).
 pub const CALL_HISTORY: u64 = 16;
 
+/// Who is there, and what a person says of themself: `presence` (task T481).
+pub const PRESENCE: u64 = 32;
+
 /// Every feature of the second set this build knows.
-pub const ALL: u64 = MENTIONS_ONLY | SECTIONS | DEVICES | VERSIONS | CALL_HISTORY;
+pub const ALL: u64 = MENTIONS_ONLY | SECTIONS | DEVICES | VERSIONS | CALL_HISTORY | PRESENCE;

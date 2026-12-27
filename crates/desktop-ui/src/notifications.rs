@@ -19,7 +19,7 @@
 //! In a room that tells the person only of mentions (T443), only `Update::Mention` and an urgent message ask for a
 //! notification. The radio buttons that choose this are drawn here too.
 //!
-//! While it is quiet on this computer (`quiet.rs`, T444) nothing asks for a notification or for attention. What came then
+//! While it is quiet on this computer (`quiet.rs`, T444) or the person is not to be disturbed (`status.rs`, T481) nothing asks for a notification or for attention. What came then
 //! is not told later, except an urgent message that is still not read.
 //!
 //! A call that rings (`ring.rs`, T476) has a notification too.
@@ -173,7 +173,7 @@ impl Window {
             // They wrote, here or on another device, so they have seen what came before it.
             return self.watch.take_down(room);
         }
-        if self.rooms.settings(room).muted || self.only_mentions(room) || self.in_front(room) || self.quiet_until().is_some() {
+        if self.rooms.settings(room).muted || self.only_mentions(room) || self.in_front(room) || self.held_back().is_some() {
             return;
         }
         // The room's urgent message was told already, and says so (T441).
@@ -197,7 +197,7 @@ impl Window {
         if known || !listed || mine || !self.only_mentions(room) || self.rooms.settings(room).muted || self.in_front(room) {
             return;
         }
-        if self.quiet_until().is_some() {
+        if self.held_back().is_some() {
             return;
         }
         if self.watch.ringing.get(room).is_none_or(|ringing| ringing.line.cursor != line.cursor) {
@@ -264,7 +264,7 @@ impl Window {
             self.watch.heard.insert(room.to_owned(), line.cursor);
             return;
         }
-        let held = self.quiet_until().is_some();
+        let held = self.held_back().is_some();
         if !held {
             self.tell_urgent(room, &line);
         }
@@ -283,7 +283,7 @@ impl Window {
 
     /// Tell the urgent messages again whose time has come (T441).
     fn ring_again(&mut self, ui: &Ui) {
-        if self.quiet_until().is_some() {
+        if self.held_back().is_some() {
             self.watch.ringing.values_mut().for_each(|ringing| (ringing.held, ringing.next) = (true, None));
             return;
         }
@@ -335,8 +335,8 @@ impl Window {
         }
         self.ring_again(ui);
         // The taskbar or dock (T349). News that came while the window has the keyboard asks for nothing.
-        let quiet = self.quiet_until();
-        if let Some((_, left)) = quiet {
+        let quiet = self.held_back();
+        if let Some(left) = quiet {
             // What it changes when it ends: an urgent message is told, and the button says so.
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(left));
         }

@@ -1,16 +1,18 @@
 //! The commands of the command-line chat about one person's own view of a room: read and unread, at the top of their
 //! list or out of it, what it notifies of, and their sections (tasks T443, T447, T448); what a message said before it
-//! was edited (task T479); and the calls the person had or missed (task T480). `main.rs` reads the line and
+//! was edited (task T479); the calls the person had or missed (task
+//! T480); and who is there, with what the person shows themself (task T481). `main.rs` reads the line and
 //! prints the answer; here each command runs on a signed-in session, so a test can drive it.
 
 use crewcraft_client_core::sections::Edit;
+use crewcraft_proto::presence::{Choice, MAX_STATUS_CHARS, MAX_STATUS_MINUTES, NOT_HERE, Shown, valid_text};
 use crewcraft_proto::room_settings::RoomSetting;
 
 use crate::lab_client::LabError;
 use crate::signed_in::SignedInSession;
 
 /// The commands, for the chat's help.
-pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed]";
+pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]]";
 
 const NO_SETTINGS: &str = "This server keeps no personal room settings.";
 
@@ -26,6 +28,7 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
         "sections" if rest.is_empty() => sections(session),
         "section" => section(session, room, rest),
         "versions" => versions(session, room, rest),
+        "status" => status(session, rest),
         "calls" if matches!(rest, "" | "missed") => calls(session, rest == "missed"),
         _ => return None,
     })
@@ -82,6 +85,54 @@ fn versions(session: &mut SignedInSession, room: &str, cursor: &str) -> Result<S
         })
         .collect();
     lines.extend(older.then(|| "There are older ones.".to_owned()));
+    Ok(lines.join("\n"))
+}
+
+/// `status`: who is there; `status <what> [for <minutes>] [<message>]`: what the person shows from now on. Asking does not
+/// make them there.
+fn status(session: &mut SignedInSession, what: &str) -> Result<String, String> {
+    if !session.presence_offered() {
+        return Err("This server does not say who is there.".into());
+    }
+    if !what.is_empty() {
+        let (word, rest) = what.split_once(' ').unwrap_or((what, ""));
+        let choice = match word {
+            "automatic" => Choice::Automatic,
+            "available" => Choice::Available,
+            "busy" => Choice::Busy,
+            "dnd" => Choice::DoNotDisturb,
+            "back-soon" => Choice::BeRightBack,
+            "away" => Choice::Away,
+            "offline" => Choice::Offline,
+            _ => return Err("Say automatic, available, busy, dnd, back-soon, away or offline.".into()),
+        };
+        let timed = rest.trim().strip_prefix("for ").map(|rest| rest.split_once(' ').unwrap_or((rest, "")));
+        let (minutes, message) = match timed.and_then(|(minutes, message)| Some((minutes.parse().ok()?, message))) {
+            Some((0 | MAX_STATUS_MINUTES.., _)) => return Err("Say for how many minutes, up to a year.".into()),
+            Some((minutes, message)) => (minutes, message),
+            None => (0, rest),
+        };
+        if !valid_text(message.trim()) {
+            return Err(format!("A message is one line of at most {MAX_STATUS_CHARS} characters."));
+        }
+        session.set_status(choice, message.trim(), minutes).map_err(failed("Setting the status"))?;
+    }
+    let Some((_, presence)) = session.here(NOT_HERE, 0).map_err(failed("Asking who is there"))? else { return Ok(String::new()) };
+    let line = |state: &str, shown: &Shown| {
+        let text = if shown.text.is_empty() { String::new() } else { format!(": {}", printable(&shown.text)) };
+        let until = match shown.until_ms {
+            0 => String::new(),
+            until => format!(" (until {})", crewcraft_desktop_ui::shown_time(Some(crate::local_clock::clock()), until)),
+        };
+        format!("{state}{text}{until}")
+    };
+    let mut lines = vec![format!("You chose {}", line(crewcraft_desktop_ui::choice_words(presence.choice), &presence.own))];
+    lines.extend(
+        presence
+            .people
+            .iter()
+            .map(|(person, shown)| format!("{}: {}", printable(person), line(crewcraft_desktop_ui::state_words(shown.state), shown))),
+    );
     Ok(lines.join("\n"))
 }
 
