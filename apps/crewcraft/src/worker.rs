@@ -137,6 +137,11 @@ pub enum Event {
         room: String,
         line: Line,
     },
+    /// A call began in a room the worker had read before, so it rings (T476); after its `Calls`.
+    Ring {
+        room: String,
+        call: u64,
+    },
     /// The newest message that mentions the person, in a room that tells them only of those (T443); before `Newest`, and
     /// like it only for what arrived meanwhile.
     Mention {
@@ -3627,8 +3632,13 @@ impl Run {
                     None => calls.0.is_some() || !calls.1.is_empty(),
                 };
             if changed {
-                self.calls_sent.insert(room.to_owned(), calls.clone());
+                let before = self.calls_sent.insert(room.to_owned(), calls.clone()).and_then(|(open, _)| open).map(|open| open.call);
+                let began = calls.0.as_ref().map(|open| open.call).filter(|call| Some(*call) != before);
                 self.emit(Event::Calls { room: room.to_owned(), open: calls.0, lines: calls.1 });
+                // What was open at the first read of a room began before the person came (as for `newest_sent`, below).
+                if let Some(call) = began.filter(|_| self.newest_sent.contains_key(room)) {
+                    self.emit(Event::Ring { room: room.to_owned(), call });
+                }
                 // A new line may say that someone was added, removed or given a role.
                 if self.members_open.as_ref().is_some_and(|(open, _)| open == room) {
                     self.list_members(false);

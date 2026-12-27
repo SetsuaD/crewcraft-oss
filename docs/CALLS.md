@@ -443,6 +443,14 @@ what each phone does.
 
 ## The app (T360g)
 
+**Ringing, built (T476).** A call that someone else starts while the app is signed in rings for 30 seconds: the window
+shows who calls and where, with Join and Not now, the system shows a notification, and a computer plays a tone
+(`ringer.rs`, made there, no sound file) on the speaker chosen for calls. It stops when the person joins on any device,
+says Not now, or the call ends. A call that was going on when they signed in does not ring, nor does one in a room that
+notifies them of nothing, or while it is quiet on that computer. During a call another one shows without the tone. The
+tone is turned off with the choice of speaker or with `crewcraft sound tone off`, and `sound.toml` keeps that. Phones
+show the bar only: a tone there has to follow the phone's silent switch, and ringing while the app is closed comes with push.
+
 Call buttons in the room header; a ring (toast, tone, desktop notification) and a "call in progress, join" banner;
 a call stage in the main area with grid and focus layouts that can pop out; mute, camera and screen-share controls;
 device choice; in-call chat in the side pane. Missed calls in Activity.

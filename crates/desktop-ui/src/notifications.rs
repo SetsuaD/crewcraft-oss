@@ -22,6 +22,8 @@
 //! While it is quiet on this computer (`quiet.rs`, T444) nothing asks for a notification or for attention. What came then
 //! is not told later, except an urgent message that is still not read.
 //!
+//! A call that rings (`ring.rs`, T476) has a notification too.
+//!
 //! An urgent message (T441) is told again every `URGENT_EVERY` until one of those things happens, at most `URGENT_TIMES`
 //! times. The app says which message that is (`Update::Urgent`); the window keeps the time.
 //!
@@ -240,6 +242,15 @@ impl Window {
         };
         self.watch.up.insert(room.to_owned());
         self.watch.queued.push(Notification::Show { room: room.to_owned(), title, body });
+    }
+
+    /// A call rings in `room`, and `says` who calls (T476): ask for a notification, unless the person looks at the room.
+    pub(crate) fn tell_call(&mut self, room: &str, says: &str) {
+        if !self.in_front(room) {
+            let title = self.label(room);
+            self.watch.up.insert(room.to_owned());
+            self.watch.queued.push(Notification::Show { room: room.to_owned(), title, body: format!("{says}.") });
+        }
     }
 
     /// `line` is the urgent message of `room` that the person has not read, or there is none (T441).

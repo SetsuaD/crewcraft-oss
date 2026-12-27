@@ -1,5 +1,5 @@
 //! The dialog that chooses the microphone, the speaker and, where the app has a camera, the camera for calls on this
-//! computer (tasks T452 and T462).
+//! computer (tasks T452 and T462), and whether a call that rings has a tone (T476).
 //!
 //! Called by `lib.rs` (the dialog, `Update::SoundDevices`), `call_bar.rs` (its button) and `go_to.rs`. The app keeps the
 //! choice and looks for the devices (`Action::FindSoundDevices`, `Action::UseSoundDevices`); without `set_sound_choice`
@@ -62,6 +62,19 @@ impl Window {
         self.sound.choice.is_some()
     }
 
+    /// Whether a call that rings has a tone here; `None` where the app plays none.
+    pub(crate) fn tone_on(&self) -> Option<bool> {
+        self.sound.choice.as_ref().map(|choice| !choice.no_tone)
+    }
+
+    pub(crate) fn toggle_tone(&mut self) {
+        let Some(choice) = &mut self.sound.choice else { return };
+        choice.no_tone = !choice.no_tone;
+        let (choice, says) = (choice.clone(), if choice.no_tone { "off" } else { "on" });
+        self.actions.push(Action::UseSoundDevices(choice));
+        self.announce(format!("The tone for calls is {says}."));
+    }
+
     pub(crate) fn sound_found(&mut self, found: Result<SoundDevices, DeviceTrouble>) {
         self.sound.found = Some(found);
     }
@@ -98,13 +111,17 @@ impl Window {
                 Some(Err(_)) => (&none, "No devices were found.".to_owned()),
             };
             live_label(ui, "crewcraft-sound-says", RichText::new(says).color(ui.visuals().warn_fg_color));
-            ScrollArea::vertical().max_height((screen.y - 260.0).max(120.0)).show(ui, |ui| {
+            ScrollArea::vertical().max_height((screen.y - 290.0).max(120.0)).show(ui, |ui| {
                 choose(ui, "Microphone", "microphone", &devices.microphones, &mut choice.microphone, std::mem::take(&mut form.focus_first));
                 choose(ui, "Speaker", "speaker", &devices.speakers, &mut choice.speaker, false);
                 if cameras {
                     choose(ui, "Camera", "camera", &devices.cameras, &mut choice.camera, false);
                 }
             });
+            ui.add_space(6.0);
+            let mut tone = !choice.no_tone;
+            ui.checkbox(&mut tone, "Play a tone when someone calls");
+            choice.no_tone = !tone;
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 look = ui.add_enabled(form.found.is_some(), Button::new("Look again").min_size(vec2(0.0, height))).clicked();

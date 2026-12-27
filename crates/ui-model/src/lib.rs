@@ -65,12 +65,14 @@ pub struct SoundDevices {
 }
 
 /// The microphone, speaker and camera a person chose for calls on this computer; `None` is the system's own (tasks T452
-/// and T462).
+/// and T462). And whether a call may ring there.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeviceChoice {
     pub microphone: Option<SoundDevice>,
     pub speaker: Option<SoundDevice>,
     pub camera: Option<SoundDevice>,
+    /// A call that rings makes no sound here (task T476).
+    pub no_tone: bool,
 }
 
 /// How the call this app is in sounds (task T451).

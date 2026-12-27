@@ -1141,6 +1141,7 @@ dependencies = [
  "chacha20poly1305 0.10.1",
  "chrono",
  "crewcraft-admission",
+ "crewcraft-audio",
  "crewcraft-autostart",
  "crewcraft-call-media",
  "crewcraft-client-core",

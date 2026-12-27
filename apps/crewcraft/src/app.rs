@@ -15,6 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -38,6 +39,7 @@ use crate::lab_client::LabError;
 use crate::phone_files::{FileDesk, PhoneFiles, Step, remove_copy};
 use crate::phone_sound::{PhoneDevices, PhoneSound};
 use crate::renewal::{SavedCertificate, access_ends};
+use crate::ringer::Ringer;
 use crate::server_endpoint::ServerEndpoint;
 use crate::signed_in::{Credentials, valid_email};
 use crate::ticket_file::TicketFile;
@@ -250,6 +252,9 @@ pub struct Controller {
     call_desk: Arc<CallDesk>,
     /// Someone looks for the devices there are.
     looking: Vec<Receiver<Update>>,
+    /// The tone of the call that rings (T476), and whether the person was told that there is nothing to play it on.
+    ringer: Option<Ringer>,
+    no_ringer_told: Arc<AtomicBool>,
     /// The version this app was released as (T413b); `None` for a build from source, which never asks for a newer one.
     version: Option<String>,
     /// The worker's last `CertificateEnds`, and what the window was last told of it (task T242d).
@@ -383,6 +388,8 @@ impl Controller {
             links,
             call_desk,
             looking: Vec::new(),
+            ringer: None,
+            no_ringer_told: Arc::default(),
             version: version.filter(|version| !version.is_empty()).map(str::to_owned),
             certificate: None,
             access_sent: None,
@@ -447,6 +454,26 @@ impl Controller {
     /// The microphone and speaker calls use here; `None` where the app does not choose them.
     pub fn sound_choice(&self) -> Option<DeviceChoice> {
         self.call_desk.devices().chosen_here().then(|| self.call_desk.choice())
+    }
+
+    /// Play the tone for `call`, or none.
+    pub fn ring(&mut self, call: Option<u64>) {
+        if self.ringer.as_ref().map(Ringer::call) == call {
+            return;
+        }
+        self.ringer = call.map(|call| {
+            let ((failed, looking), wake, told) = (mpsc::channel(), self.wake.clone(), self.no_ringer_told.clone());
+            self.looking.push(looking);
+            let speaker = self.call_desk.choice().speaker.map(|speaker| speaker.id);
+            Ringer::start(self.call_desk.devices(), speaker, call, move |trouble| {
+                // Said once: a computer with no speaker need not hear it at every call.
+                if !told.swap(true, Ordering::Relaxed) {
+                    let why = crate::sound_file::told(trouble);
+                    let _ = failed.send(Update::Failed(format!("The tone for the call could not be played: {why}.")));
+                    wake();
+                }
+            })
+        });
     }
 
     /// Look for devices or screens beside the window, because the system may take seconds to answer.
@@ -925,6 +952,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::MeetingRefused { meeting, conflict, reason } => vec![Update::MeetingRefused { meeting, conflict, reason }],
         Event::GuestLobby(update) => vec![Update::GuestLobby(update)],
         Event::Continuations { room, lines } => vec![Update::Continuations { room, lines }],
+        Event::Ring { room, call } => vec![Update::Ring { room, call }],
         Event::Calls { room, open, lines } => vec![Update::Calls { room, open, lines }],
         Event::Files { files } => vec![Update::Files { files }],
         Event::Storage { used, quota } => vec![Update::Storage { used, quota }],
@@ -1308,5 +1336,6 @@ impl eframe::App for DesktopApp {
         }
         self.run_tray(&context);
         self.run_notices(&context);
+        self.controller.ring(self.window.ringing());
     }
 }

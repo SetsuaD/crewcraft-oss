@@ -42,6 +42,7 @@ enum Do {
     Call {
         video: bool,
     },
+    Answer,
     JoinCall,
     LeaveCall,
     Mute,
@@ -49,6 +50,7 @@ enum Do {
     Share,
     StopSharing,
     Sound,
+    Tone,
     /// The same dialog, where the app has a camera too.
     Devices,
     Pause,
@@ -130,6 +132,7 @@ impl Do {
             Self::Sections => "Change the sections of the room list",
             Self::Call { video: false } => "Start a call in this room",
             Self::Call { video: true } => "Start a video call in this room",
+            Self::Answer => "Answer the call that rings",
             Self::JoinCall => "Join the call in this room",
             Self::LeaveCall => "Leave the call",
             Self::Mute => "Mute or unmute your microphone in the call",
@@ -137,6 +140,7 @@ impl Do {
             Self::Share => "Share your screen with the call",
             Self::StopSharing => "Stop sharing your screen",
             Self::Sound => "Choose the microphone and speaker for calls",
+            Self::Tone => "Turn the tone for calls on or off",
             Self::Devices => "Choose the microphone, speaker and camera for calls",
             Self::Pause => "Pause notifications for 1 hour",
             Self::EndPause => "End the pause of notifications",
@@ -182,7 +186,7 @@ pub(crate) struct GoTo {
     /// The message box had focus when it was last drawn.
     pub(crate) in_composer: bool,
     /// The window has the phone's layout.
-    narrow: bool,
+    pub(crate) narrow: bool,
 }
 
 /// How well `label` fits what was typed, best first; `None` when a typed word is not in it.
@@ -220,7 +224,9 @@ impl Window {
     /// What can be done now, in the order the box lists it.
     fn can_do(&self) -> Vec<Do> {
         let wide = !self.go_to.narrow;
-        let mut can = vec![Do::Activity, Do::Chat, Do::Calendar];
+        let mut can = Vec::new();
+        can.extend(self.rings().then_some(Do::Answer));
+        can.extend([Do::Activity, Do::Chat, Do::Calendar]);
         if wide {
             can.extend([Do::Files, Do::Saved, Do::Search]);
         } else {
@@ -276,6 +282,7 @@ impl Window {
         can.extend(self.camera_on().map(|_| Do::Camera));
         can.extend(self.screen_on().map(|on| if on { Do::StopSharing } else { Do::Share }));
         can.extend(self.sound_offered().then_some(if self.pictures.has_camera { Do::Devices } else { Do::Sound }));
+        can.extend(self.tone_on().map(|_| Do::Tone));
         if self.quiet_offered() {
             can.push(if self.quiet_paused() { Do::EndPause } else { Do::Pause });
             can.push(Do::Quiet);
@@ -375,6 +382,11 @@ impl Window {
                     let command = if what == Do::JoinCall { Command::CallJoin { room, call } } else { Command::CallLeave { room, call } };
                     self.actions.push(Action::Room(command));
                 }
+                return false;
+            }
+            Do::Answer => self.answer(),
+            Do::Tone => {
+                self.toggle_tone();
                 return false;
             }
             Do::Mute => {

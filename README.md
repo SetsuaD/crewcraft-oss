@@ -117,6 +117,10 @@ under `tasks/`.
   that room in the app that is already running. The Windows part is built but has not been tried on a Windows desktop
   yet, and a Wayland desktop that does not say which window has the keyboard may notify for the room you are reading.
   Not on macOS yet.
+- A call rings for 30 seconds: a bar says who calls and in which room, with Join and Not now, a system notification says
+  it too, and a computer plays a tone on the speaker you chose for calls. A room set to notify you of nothing, and quiet
+  hours, keep it silent. "Play a tone when someone calls" is with the choice of speaker, and `crewcraft sound tone
+  on|off` does the same. On a phone the bar shows while the app is open; there is no tone there yet.
 - The taskbar entry flashes (on macOS the dock icon bounces) for a new message or a ringing call while you are in
   another program, until you come back to the app.
 

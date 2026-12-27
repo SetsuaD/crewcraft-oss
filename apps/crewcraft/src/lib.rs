@@ -30,6 +30,7 @@ pub mod phone_files;
 pub mod phone_sound;
 pub mod quiet_file;
 pub mod renewal;
+pub mod ringer;
 pub mod room_commands;
 #[cfg(feature = "selftest")]
 pub mod selftest;

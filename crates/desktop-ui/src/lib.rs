@@ -39,6 +39,7 @@ mod phone_files;
 pub mod quiet;
 mod quote;
 mod rich_text;
+mod ring;
 mod room_details;
 mod room_gone;
 mod room_list;
@@ -206,6 +207,11 @@ pub enum Update {
     Newest {
         room: String,
         line: crewcraft_client_core::timeline::Line,
+    },
+    /// The call `call` in `room` began after the person signed in, so it rings (T476). Comes after its `Calls`.
+    Ring {
+        room: String,
+        call: u64,
     },
     /// The newest message that mentions the person, in a room that tells them only of those (T443). Comes before `Newest`.
     Mention {
@@ -590,6 +596,7 @@ impl fmt::Debug for Update {
             Self::SignedIn { email, rooms } => f.debug_struct("SignedIn").field("email", email).field("rooms", rooms).finish(),
             Self::Snapshot { room, shown } => f.debug_struct("Snapshot").field("room", room).field("rows", &shown.len()).finish(),
             Self::Mention { room, line } => f.debug_struct("Mention").field("room", room).field("cursor", &line.cursor).finish(),
+            Self::Ring { room, call } => f.debug_struct("Ring").field("room", room).field("call", call).finish(),
             Self::Newest { room, line } => f.debug_struct("Newest").field("room", room).field("cursor", &line.cursor).finish(),
             Self::Unread { room, unread } => f.debug_struct("Unread").field("room", room).field("unread", unread).finish(),
             Self::ReadState { room, unread } => f.debug_struct("ReadState").field("room", room).field("unread", unread).finish(),
@@ -918,6 +925,8 @@ pub struct Window {
     call_lines: HashMap<String, std::collections::BTreeMap<u64, String>>,
     /// The call this app is in: `(room, call)` (T360a2).
     in_call: Option<(String, u64)>,
+    /// The calls that ring (T476).
+    rings: Vec<ring::Ring>,
     /// How it sounds, once the app has said (T451).
     call_sound: Option<crewcraft_ui_model::CallSoundState>,
     /// The pictures of the call this app is in (T459).
@@ -1364,6 +1373,7 @@ impl Window {
                 self.watch_read(&room, u64::from(unread));
             }
             Update::Newest { room, line } => self.watch_newest(&room, &line),
+            Update::Ring { room, call } => self.call_rings(room, call),
             Update::Mention { room, line } => self.watch_mention(&room, &line),
             Update::ReadState { room, unread } => {
                 self.rooms.set_read_state(&room, unread);
@@ -1720,6 +1730,7 @@ impl Window {
                 egui::Panel::top("crewcraft-access-panel")
                     .show(ui, |ui| live_label(ui, "crewcraft-access", RichText::new(text).color(ui.visuals().warn_fg_color)));
             }
+            self.ring_ui(ui);
             self.call_bar(ui);
             self.call_stage(ui);
             // The chat draws in a scope of its own id, so its controls keep their ids whether or not the status line

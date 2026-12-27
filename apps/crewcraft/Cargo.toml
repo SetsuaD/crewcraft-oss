@@ -28,6 +28,8 @@ crewcraft-ios-links.workspace = true
 # External sign-in (T611g): PKCE, state and the provider's authorization URL.
 crewcraft-oidc.workspace = true
 crewcraft-proto.workspace = true
+# The length of a frame of sound, for the tone of a call that rings (T476).
+crewcraft-audio.workspace = true
 # The sound of a call: its session with the media server (T449, T451).
 crewcraft-call-media.workspace = true
 # Its microphone and speaker (T450); a phone asks the person first (T455).

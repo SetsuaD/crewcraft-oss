@@ -1,4 +1,5 @@
 //! Which microphone, speaker and camera this computer's calls use (tasks T452 and T462), kept between runs of the app: the file `sound.toml`
+//! and whether a call that rings has a tone (T476),
 //! in the app's data folder, its format, and `crewcraft sound`, which shows and changes it without the window.
 //!
 //! The file is this computer's and not the person's on every device, because devices are. It holds what the system calls
@@ -44,12 +45,16 @@ fn to_text(choice: &DeviceChoice) -> String {
             let _ = write!(text, "\n[{section}]\nid = \"{}\"\nname = \"{}\"\n", quoted(id), quoted(name));
         }
     }
+    // Only when it is off: an older version, which knows no tone, goes on reading the file of everyone else.
+    if choice.no_tone {
+        text.push_str("\n[tone]\nplay = \"never\"\n");
+    }
     text
 }
 
 fn from_text(text: &str) -> Result<DeviceChoice, toml::Error> {
     let doc = toml::parse(text, MAX_BYTES)?;
-    doc.check_sections(&["microphone", "speaker", "camera"], &[])?;
+    doc.check_sections(&["microphone", "speaker", "camera", "tone"], &[])?;
     let device = |name: &str| -> Result<Option<SoundDevice>, toml::Error> {
         let Some(section) = doc.sections.get(name) else { return Ok(None) };
         section.check_keys(name, &["id", "name"])?;
@@ -57,11 +62,18 @@ fn from_text(text: &str) -> Result<DeviceChoice, toml::Error> {
         let name = section.opt_str("name")?.map_or_else(|| id.clone(), |(name, _)| name.to_owned());
         Ok(Some(SoundDevice { id, name }))
     };
-    Ok(DeviceChoice { microphone: device("microphone")?, speaker: device("speaker")?, camera: device("camera")? })
+    let no_tone = match doc.sections.get("tone") {
+        Some(section) => {
+            section.check_keys("tone", &["play"])?;
+            section.req_str("tone", "play")?.0 == "never"
+        }
+        None => false,
+    };
+    Ok(DeviceChoice { microphone: device("microphone")?, speaker: device("speaker")?, camera: device("camera")?, no_tone })
 }
 
 /// What a person at the command line is told of a trouble.
-fn told(trouble: DeviceTrouble) -> String {
+pub(crate) fn told(trouble: DeviceTrouble) -> String {
     match trouble {
         DeviceTrouble::NoSoundSystem => "the sound of this computer cannot be reached".into(),
         DeviceTrouble::Missing | DeviceTrouble::Instead(_) => "there are no devices".into(),
@@ -70,17 +82,30 @@ fn told(trouble: DeviceTrouble) -> String {
     }
 }
 
+fn tone(choice: &DeviceChoice) -> String {
+    format!("tone when someone calls: {}\n", if choice.no_tone { "off" } else { "on" })
+}
+
 /// `crewcraft sound`: with a `change`, a kind ("microphone", "speaker" or "camera") and a number in its list or "system", choose
 /// that one. Returns the lists with what is chosen, to print.
 pub fn command(dir: &Path, devices: &dyn CallDevices, change: Option<(&str, &str)>) -> Result<String, String> {
     let mut choice = load(dir)?;
+    if let Some(("tone", which)) = change {
+        choice.no_tone = match which {
+            "on" => false,
+            "off" => true,
+            _ => return Err("the tone for calls is on or off".into()),
+        };
+        save(dir, &choice)?;
+        return Ok(tone(&choice));
+    }
     let found = devices.list().map_err(told)?;
     if let Some((kind, which)) = change {
         let (listed, chosen) = match kind {
             "microphone" => (&found.microphones, &mut choice.microphone),
             "speaker" => (&found.speakers, &mut choice.speaker),
             "camera" => (&found.cameras, &mut choice.camera),
-            _ => return Err("choose a microphone, a speaker or a camera".into()),
+            _ => return Err("choose a microphone, a speaker, a camera or the tone".into()),
         };
         *chosen = match which {
             "system" => None,
@@ -108,5 +133,6 @@ pub fn command(dir: &Path, devices: &dyn CallDevices, change: Option<(&str, &str
             let _ = writeln!(text, "* -       {} (not there now)", crate::room_commands::printable(&away.name));
         }
     }
+    text.push_str(&tone(&choice));
     Ok(text)
 }
