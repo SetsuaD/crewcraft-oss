@@ -90,6 +90,7 @@ impl Person {
     fn look(&mut self, now: Instant) {
         for seen in self.media.watch(now) {
             match seen {
+                Seen::NoRoom { .. } => panic!("there is room for every picture"),
                 Seen::Gone { person, picture } => assert!(self.sees.remove(&(person, picture)).is_some(), "a picture that was not there is gone"),
                 Seen::Frame { person, picture, data } => {
                     let key = data[0] == 0;

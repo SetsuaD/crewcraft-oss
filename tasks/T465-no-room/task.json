@@ -18,6 +18,7 @@
     "crates/desktop-ui/tests/t465_no_room.rs",
     "crates/ui-model/src/pictures.rs",
     "docs/CALLS.md",
+    "tasks/T457-call-pictures/test.rs",
     "tasks/T463-slow-network/test.rs"
   ],
   "test_path": "crates/call-media/tests/t465_no_room.rs",
