@@ -3,6 +3,7 @@
 //! response frame; after a successful `Sync`, the room's events follow as push frames (`proto::push`, T131), and after
 //! a `ListRooms` the room-list frame follows (`proto::request::encode_rooms`, T233). Task T135.
 
+use crewcraft_proto::devices::EndDevice;
 use crewcraft_proto::frame::{Decoder, FrameError, encode};
 use crewcraft_proto::guest::{GuestReply, encode_guest};
 use crewcraft_proto::meeting::MeetingChange;
@@ -122,6 +123,8 @@ pub struct Connection {
     renewal: Option<PendingRenewal>,
     /// An `AppUpdate` waiting for the caller, which knows the versions (task T413a).
     app: Option<PendingApp>,
+    /// A `ListDevices` or `EndDevice` waiting for the caller, which holds the accounts (task T469).
+    devices: Option<PendingDevices>,
     /// A service account's connection (task T620e): only the requests on its allow-list are answered.
     service: bool,
     /// The codes of the refusals a service's connection was answered and the caller has not taken yet (task T620j).
@@ -143,6 +146,19 @@ pub struct PendingApp {
     pub id: u32,
     pub platform: String,
     pub version: String,
+}
+
+/// A person's question about their own devices (task T469); the caller answers request `id`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingDevices {
+    pub id: u32,
+    pub ask: DevicesAsk,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DevicesAsk {
+    List,
+    End(EndDevice),
 }
 
 /// A participant's WebRTC offer the chat server must relay to the media server, then answer request `id` with what
@@ -173,6 +189,7 @@ impl Connection {
             offer: None,
             renewal: None,
             app: None,
+            devices: None,
             service: false,
             refusals: Vec::new(),
         }
@@ -210,6 +227,12 @@ impl Connection {
     /// The `AppUpdate` the last `receive_durable` stopped at, if any (task T413a), to answer as `take_renewal`'s is.
     pub fn take_app(&mut self) -> Option<PendingApp> {
         self.app.take()
+    }
+
+    /// The `ListDevices` or `EndDevice` the last `receive_durable` stopped at, if any (task T469), to answer as
+    /// `take_renewal`'s is.
+    pub fn take_devices(&mut self) -> Option<PendingDevices> {
+        self.devices.take()
     }
 
     /// The same connection, for the signed-in `device` (task T360b2): with `FEATURE_MEDIA` and a media server set, a
@@ -350,6 +373,16 @@ impl Connection {
                 self.app = Some(PendingApp { id, platform: platform.clone(), version: version.clone() });
                 break;
             }
+            // So are the person's own devices (task T469).
+            let ask = match &request {
+                Request::ListDevices => Some(DevicesAsk::List),
+                Request::EndDevice { end } => Some(DevicesAsk::End(*end)),
+                _ => None,
+            };
+            if let Some(ask) = ask.filter(|_| self.more & crewcraft_proto::more::DEVICES != 0) {
+                self.devices = Some(PendingDevices { id, ask });
+                break;
+            }
             let quotes_on = self.features & crewcraft_proto::request::FEATURE_QUOTES != 0;
             let forwards_on = self.features & crewcraft_proto::request::FEATURE_FORWARD != 0;
             let marks_on = self.features & crewcraft_proto::request::FEATURE_IMPORTANCE != 0;
@@ -375,7 +408,7 @@ impl Connection {
                 || (is_meeting(&request) && !meetings_on)
                 || (is_guest_meeting(&request) && !guests_on)
                 || (matches!(request, Request::ListActivity { .. } | Request::MarkActivitySeen { .. }) && !activity)
-                || matches!(request, Request::RenewCertificate { .. } | Request::AppUpdate { .. })
+                || matches!(request, Request::RenewCertificate { .. } | Request::AppUpdate { .. } | Request::ListDevices | Request::EndDevice { .. })
             {
                 (refusal_of(crate::dispatch::E_NOT_ALLOWED), None)
             } else if let Request::MoreFeatures { features } = &request {

@@ -53,6 +53,7 @@ enum Do {
     Pause,
     EndPause,
     Quiet,
+    OwnDevices,
     SignOut,
 }
 
@@ -136,6 +137,7 @@ impl Do {
             Self::Pause => "Pause notifications for 1 hour",
             Self::EndPause => "End the pause of notifications",
             Self::Quiet => "Change the quiet hours",
+            Self::OwnDevices => "Show your devices, to sign one out or remove it",
             Self::SignOut => "Sign out",
         }
     }
@@ -269,6 +271,7 @@ impl Window {
             can.push(if self.quiet_paused() { Do::EndPause } else { Do::Pause });
             can.push(Do::Quiet);
         }
+        can.extend(self.own_devices.offered.then_some(Do::OwnDevices));
         can.extend([Do::Keys, Do::SignOut]);
         can
     }
@@ -391,6 +394,10 @@ impl Window {
                 let opener = self.go_to.before.take();
                 self.open_sections(opener);
             }
+            Do::OwnDevices => {
+                let opener = self.go_to.before.take();
+                self.open_own_devices(opener);
+            }
             Do::SignOut => self.actions.push(Action::SignOut),
         }
         true
@@ -431,7 +438,7 @@ impl Window {
     /// Act on the keys pressed, before anything is drawn that would take them.
     pub(crate) fn command_keys(&mut self, ui: &mut Ui) {
         self.go_to.narrow = ui.available_width() < PHONE_MAX_WIDTH;
-        if self.go_to_open() || self.quiet.open || self.sound.open || self.share.open || self.sections.open {
+        if self.go_to_open() || self.quiet.open || self.sound.open || self.share.open || self.sections.open || self.own_devices.open {
             return;
         }
         let can = self.can_do();

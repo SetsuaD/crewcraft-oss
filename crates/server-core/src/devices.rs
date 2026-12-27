@@ -31,6 +31,13 @@ pub struct Device {
     pub revoked: bool,
 }
 
+impl Device {
+    /// Whether it can still connect at `now_ms`: not revoked, and its certificate has not run out.
+    pub fn can_connect(&self, now_ms: u64) -> bool {
+        !self.revoked && now_ms.saturating_sub(self.certificate_ms) <= CERTIFICATE_LIFE_MS
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceError {
     /// The trimmed name is empty, longer than `MAX_NAME_CHARS`, or has a control character (`char::is_control`).
@@ -105,8 +112,7 @@ impl Devices {
             }
             return Err(DeviceError::FingerprintInUse);
         }
-        let usable = |d: &&Device| d.user == user && !d.revoked && now_ms.saturating_sub(d.certificate_ms) <= CERTIFICATE_LIFE_MS;
-        if self.devices.iter().filter(usable).count() >= MAX_DEVICES {
+        if self.devices.iter().filter(|device| device.user == user && device.can_connect(now_ms)).count() >= MAX_DEVICES {
             return Err(DeviceError::TooMany);
         }
         Ok(self.next_id)

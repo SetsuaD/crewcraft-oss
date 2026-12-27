@@ -9,6 +9,7 @@ pub mod call_sound;
 pub mod chat_session;
 mod connect;
 pub mod device;
+pub mod device_commands;
 pub mod device_store;
 pub mod enroll_client;
 pub mod enrollment;

@@ -16,6 +16,7 @@ use crewcraft_client_core::camera_notes::WithoutNotes;
 use crewcraft_client_core::notify::Settings;
 use crewcraft_client_core::room_view::{GuestLobbyState, Importance, Shown, Unloaded};
 use crewcraft_client_core::sections::{self, Edit, Section};
+use crewcraft_proto::devices::{EndDevice, OwnDevice};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
 use crewcraft_proto::handshake::Hello;
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
@@ -39,6 +40,9 @@ const FRAME_TIMEOUT: Duration = Duration::from_secs(3);
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
 /// The server has a newer version of what was to be changed (`crewcraft_server_core::dispatch::E_CONFLICT`).
 pub(crate) const E_CONFLICT: u16 = 13;
+/// The person has no such device, or may not end this one (`crewcraft_server_core::dispatch`, task T469).
+pub(crate) const E_NO_SUCH_DEVICE: u16 = 28;
+pub(crate) const E_NOT_ALLOWED: u16 = 3;
 
 type SetDeadline = fn(&mut Transport, Instant);
 
@@ -403,6 +407,21 @@ impl SignedInSession {
     /// Whether a room can notify only of what mentions the person (task T443).
     pub fn mentions_only_offered(&self) -> bool {
         self.chat.mentions_only()
+    }
+
+    /// Whether the server lists the person's own devices and ends them (task T469).
+    pub fn own_devices_offered(&self) -> bool {
+        self.chat.own_devices()
+    }
+
+    /// The person's devices that can still connect (task T469).
+    pub fn list_devices(&mut self) -> Result<Vec<OwnDevice>, LabError> {
+        self.chat.list_devices(0, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Sign out or remove devices of the person; returns how many that changed (task T469).
+    pub fn end_device(&mut self, end: EndDevice) -> Result<u64, LabError> {
+        self.chat.end_device(end, 0, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether the server keeps the person's own sections of their room list (task T447).

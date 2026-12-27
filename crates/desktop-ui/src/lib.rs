@@ -28,6 +28,7 @@ mod members;
 mod mentions;
 mod new_room;
 mod notifications;
+mod own_devices;
 mod phone_files;
 pub mod quiet;
 mod quote;
@@ -266,6 +267,12 @@ pub enum Update {
     MentionsOffered(bool),
     /// Whether a room can notify only of what mentions the person (task T443).
     MentionsOnlyOffered(bool),
+    /// Whether the person can see and end their own devices (T469).
+    OwnDevicesOffered(bool),
+    /// The person's own devices, after they were asked for and after a change (T469).
+    OwnDevices(Vec<crewcraft_client_core::devices::OwnDevice>),
+    /// They could not be listed, or the change was not made: why.
+    OwnDevicesFailed(String),
     /// The person's own sections of the room list, and whether the server keeps any (T447).
     Sections {
         offered: bool,
@@ -583,6 +590,9 @@ impl fmt::Debug for Update {
             Self::QuotesOffered(offered) => f.debug_tuple("QuotesOffered").field(offered).finish(),
             Self::MentionsOffered(offered) => f.debug_tuple("MentionsOffered").field(offered).finish(),
             Self::MentionsOnlyOffered(offered) => f.debug_tuple("MentionsOnlyOffered").field(offered).finish(),
+            Self::OwnDevicesOffered(offered) => f.debug_tuple("OwnDevicesOffered").field(offered).finish(),
+            Self::OwnDevices(devices) => f.debug_tuple("OwnDevices").field(&devices.len()).finish(),
+            Self::OwnDevicesFailed(reason) => f.debug_tuple("OwnDevicesFailed").field(reason).finish(),
             Self::Sections { offered, sections } => f.debug_struct("Sections").field("offered", offered).field("sections", &sections.len()).finish(),
             Self::Mentionable { room, members } => f.debug_struct("Mentionable").field("room", room).field("people", &members.people.len()).finish(),
             Self::MarksOffered(offered) => f.debug_tuple("MarksOffered").field(offered).finish(),
@@ -791,6 +801,8 @@ pub struct Window {
     mentions_only_offered: bool,
     /// The person's own sections of the room list (T447).
     sections: sections::Sections,
+    /// The person's own devices (T469).
+    own_devices: own_devices::OwnDevices,
     /// Asking "Delete this message?" for this selected message (T316).
     confirm_delete: bool,
     /// The composer is replacing the text of this message, `(room, cursor)` (T316).
@@ -1375,6 +1387,9 @@ impl Window {
             Update::MentionsOffered(offered) => self.mentions.offered = offered,
             Update::MentionsOnlyOffered(offered) => self.mentions_only_offered = offered,
             Update::Sections { offered, sections } => self.sections.told(offered, sections),
+            Update::OwnDevicesOffered(offered) => self.own_devices.offered = offered,
+            Update::OwnDevices(devices) => self.own_devices.told(devices),
+            Update::OwnDevicesFailed(reason) => self.own_devices.failed(reason),
             Update::Mentionable { room, members } => self.mentions.listed(room, members),
             Update::MarksOffered(offered) => self.marks.offered = offered,
             Update::Marks { room, marks } => {
@@ -1577,6 +1592,7 @@ impl Window {
                 self.activity_failed = false;
                 self.show_rooms = Show::All;
                 self.sections = sections::Sections::default();
+                self.own_devices = own_devices::OwnDevices::default();
                 self.phone_pane = PhonePane::Chats;
                 self.selected_message = None;
                 self.focus_room = None;
@@ -1687,6 +1703,7 @@ impl Window {
             self.go_to_ui(ui);
             // After it: the focus these give back goes to its control in the next frame, without the dialog over that.
             self.sections_ui(ui);
+            self.own_devices_ui(ui);
             self.sound_ui(ui);
             self.share_ui(ui);
             // A load that ended behind another pane moves no focus later.
@@ -1937,6 +1954,7 @@ impl Window {
                     if ui.button("Sign out").clicked() {
                         self.actions.push(Action::SignOut);
                     }
+                    self.own_devices_button(ui, false);
                     ui.add(egui::Label::new(&self.email).truncate());
                     if one_row && !self.server.is_empty() {
                         ui.add(egui::Label::new(RichText::new(&self.server).weak()).truncate());
@@ -2411,6 +2429,7 @@ impl Window {
                     }
                     ui.add_space(12.0);
                     self.quiet_button(ui, true);
+                    self.own_devices_button(ui, true);
                     if ui.add_sized([ui.available_width(), TOUCH_TARGET], egui::Button::new("Sign out")).clicked() {
                         self.actions.push(Action::SignOut);
                     }
@@ -2511,6 +2530,7 @@ impl Window {
             || self.sound.open
             || self.share.open
             || self.sections.open
+            || self.own_devices.open
             || self.go_to_open()
             || self.calendar.open
             || (self.attach_path.is_some() && self.attach_focused)

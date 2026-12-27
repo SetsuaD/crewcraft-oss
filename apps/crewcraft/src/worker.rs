@@ -40,6 +40,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crewcraft_client_core::devices::{EndDevice, OwnDevice};
 use crewcraft_client_core::guest::GuestReply;
 use crewcraft_client_core::room_view::{GapNotice, GuestLobbyState, Importance, Origin, PinnedMessage, QuoteLine, ReadState, Shown, Unloaded};
 use crewcraft_client_core::sections::Section;
@@ -60,7 +61,7 @@ use crate::external_flow::{BROWSER_TIMEOUT, ExternalServer, FlowError, run_unles
 use crate::lab_client::LabError;
 use crate::loopback::LoopbackError;
 use crate::server_endpoint::ServerEndpoint;
-use crate::signed_in::{Credentials, E_CONFLICT, MeetingSave, ResumeTicket, SignedInSession, valid_room};
+use crate::signed_in::{Credentials, E_CONFLICT, E_NO_SUCH_DEVICE, E_NOT_ALLOWED, MeetingSave, ResumeTicket, SignedInSession, valid_room};
 
 /// The most rooms one worker follows on a server that cannot say which rooms changed (task T354): each of them is
 /// asked for in every poll. On a server that can, the worker follows every room the server lists
@@ -245,6 +246,12 @@ pub enum Event {
         offered: bool,
         sections: Vec<Section>,
     },
+    /// Whether the person can see and end their own devices, before every `SignedIn` (task T469).
+    OwnDevicesOffered(bool),
+    /// The person's own devices, after `ListDevices` and after a change.
+    OwnDevices(Vec<OwnDevice>),
+    /// They could not be listed, or the change was not made: why. The list follows it when it can be read.
+    OwnDevicesFailed(String),
     /// Who is in `room`, after `ListMentionable`; nothing comes when it could not be read (task T442).
     Mentionable {
         room: String,
@@ -766,10 +773,10 @@ impl Problem {
     }
 }
 
+const NOT_CONNECTED: &str = "The app is not connected to the server right now. Try again once it is.";
 /// No such room, or the person is not in it.
 const E_NO_SUCH_ROOM: u16 = 1;
 const E_RATE_LIMITED: u16 = 2;
-const E_NOT_ALLOWED: u16 = 3;
 /// The person's files would take more storage than they have.
 const E_OVER_QUOTA: u16 = 12;
 /// The message is not a live one in the room.
@@ -1388,6 +1395,8 @@ impl Run {
                 Some(Input::Command(Command::MarkUnread { room, target })) => self.mark_unread(room, target),
                 Some(Input::Command(Command::SetRoomSetting { room, setting, on })) => self.set_room_setting(room, setting, on),
                 Some(Input::Command(Command::EditSections { edit })) => self.edit_sections(&edit),
+                Some(Input::Command(Command::ListDevices)) => self.list_devices(""),
+                Some(Input::Command(Command::EndDevice { end })) => self.end_device(end),
                 Some(Input::Command(Command::Post { room, text })) => self.post(room, text),
                 Some(Input::Command(Command::Edit { room, target, text })) => self.edit(room, target, text),
                 Some(Input::Command(Command::Delete { room, target })) => self.change(room, |session, room| session.delete(room, target)),
@@ -1672,6 +1681,7 @@ impl Run {
         let marks_offered = session.marks_offered();
         let mentions_offered = session.mentions_offered();
         let mentions_only_offered = session.mentions_only_offered();
+        let own_devices_offered = session.own_devices_offered();
         self.polls = 0;
         self.session = Some(session);
         // Whether this version may still be used comes before SignedIn, so the chat never shows first (task T413b).
@@ -1711,6 +1721,7 @@ impl Run {
         self.emit(Event::MarksOffered(marks_offered));
         self.emit(Event::MentionsOffered(mentions_offered));
         self.emit(Event::MentionsOnlyOffered(mentions_only_offered));
+        self.emit(Event::OwnDevicesOffered(own_devices_offered));
         self.emit(Event::Sections { offered: sections_offered, sections: self.sections.1.clone() });
         self.publish_directs();
         self.publish_details();
@@ -2651,6 +2662,42 @@ impl Run {
                 self.request_failed(error);
             }
         }
+    }
+
+    /// Read the person's own devices (T469). Should that fail, `before` comes before the reason.
+    fn list_devices(&mut self, before: &str) {
+        let Some(session) = self.session.as_mut() else {
+            return self.emit(Event::OwnDevicesFailed(NOT_CONNECTED.to_owned()));
+        };
+        match session.list_devices() {
+            Ok(devices) => self.emit(Event::OwnDevices(devices)),
+            Err(error) => {
+                let problem = self.request_failed(error);
+                self.emit(Event::OwnDevicesFailed(format!("{before}{problem}")));
+            }
+        }
+    }
+
+    /// Sign out or remove devices of the person (T469). The window is told what there is then.
+    fn end_device(&mut self, end: EndDevice) {
+        let Some(session) = self.session.as_mut() else {
+            return self.emit(Event::OwnDevicesFailed(NOT_CONNECTED.to_owned()));
+        };
+        let reason = match session.end_device(end) {
+            Ok(_) => return self.list_devices("That is done, but the list could not be read again. "),
+            Err(LabError::Chat(ChatError::Rejected(E_NO_SUCH_DEVICE))) => "That device is not there any more.".to_owned(),
+            Err(LabError::Chat(ChatError::Rejected(E_NOT_ALLOWED))) => "That is the device you are using. Sign out on it instead.".to_owned(),
+            Err(error) => {
+                let problem = self.request_failed(error);
+                return self.emit(Event::OwnDevicesFailed(if problem.ends_session() {
+                    "The connection was lost before the server answered. It may have been done.".to_owned()
+                } else {
+                    problem.to_string()
+                }));
+            }
+        };
+        self.emit(Event::OwnDevicesFailed(reason));
+        self.list_devices("");
     }
 
     /// Look whether another of the person's devices changed the sections (T447).

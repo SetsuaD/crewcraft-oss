@@ -284,6 +284,15 @@ Revoking the device or resetting the person's authenticator ends it as before. T
 owner's decision of 2026-11-24 ("12 h resume ticket"), weighing a fresh code on every phone reconnect against the
 device-bound token.
 
+**A person's own devices (task T469).** A signed-in person can list their devices that can still connect, end the sessions
+on one or on all others, and revoke one. Whose devices they are, and which one is asking, comes from the certificate of the
+connection and never from the request, so another person's number is answered like one that does not exist. The device that
+asks cannot end itself this way; it signs out. The other device is refused at its next request, and media of a call it was
+in ends when its heartbeats stop, after 75 seconds. This asks for no second code: whoever holds an unlocked, signed-in device can sign out or
+remove the person's others, and the operator's commands are the way back (section 4). The last known use is a hint, because
+the server does not write each use to its journal and forgets them when it restarts. These changes are in the account
+journal but not in the audit log.
+
 **Unsent text (task T435).** What a person wrote and did not send is the only message text the app keeps on a device.
 It is in the file `unsent-text` in the data folder and is given back only to the same person at the same server; signing
 out, or somebody else signing in, deletes it. Where the device record is sealed, this file is sealed under the same key

@@ -118,7 +118,8 @@ sudo -u crewcraft crewcraft-server person-revoke /var/lib/crewcraft person@examp
 sudo -u crewcraft crewcraft-server person-reset /var/lib/crewcraft person@example.org
 ```
 
-- **A lost phone or computer:** `person-devices` shows the numbers and `person-revoke` stops that device. The person's other
+- **A lost phone or computer:** the person can remove it themselves on another of their devices, under "Your devices". When
+  they have no other, `person-devices` shows the numbers and `person-revoke` stops that device. The person's other
   devices go on working.
 - **A lost authenticator, or a forgotten password:** `person-reset`, then `invite` again. With the new invitation the person
   chooses a new password and sets up a new authenticator, as they did the first time.

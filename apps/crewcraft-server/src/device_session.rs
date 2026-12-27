@@ -7,13 +7,14 @@
 use std::io::{self, Read, Write};
 use std::sync::Mutex;
 
+use crewcraft_proto::devices::{OwnDevice, encode_devices};
 use crewcraft_proto::frame::{self, MAX_FRAME};
 use crewcraft_proto::handshake::ServerSide;
 use crewcraft_proto::request::{Response, encode_answer, encode_response};
 use crewcraft_proto::signin::{
     self, CODE_LEN, MAX_AUTH_CODE_BYTES, MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES, MAX_REDIRECT_BYTES, MAX_VERIFIER_LEN, Opening, SignIn,
 };
-use crewcraft_server_core::connection::{PendingApp, PendingOffer, PendingRenewal};
+use crewcraft_server_core::connection::{DevicesAsk, PendingApp, PendingDevices, PendingOffer, PendingRenewal};
 use crewcraft_server_core::durable::DurableServer;
 use crewcraft_server_core::new_room::{Nobody, People};
 use crewcraft_server_core::session::{DurableSessionError, Phase, Session};
@@ -102,6 +103,13 @@ pub trait DeviceAuth {
         None
     }
 
+    /// List the person's own devices, or end some of them (task T469). `Ok(None)` when the session is no longer live, as
+    /// `with_live_session`. The default knows of none and ends none.
+    fn own_devices(&self, session: &Self::Session, ask: DevicesAsk, now_ms: u64) -> Result<Option<DevicesAnswer>, AuthError> {
+        let _ = (session, ask, now_ms);
+        Ok(Some(DevicesAnswer::NoSuchDevice))
+    }
+
     /// The enrolled device the transport verified, when known: media credentials name it (task T360b2).
     fn device(&self) -> Option<u64> {
         None
@@ -156,6 +164,18 @@ pub enum Renewal {
     Refused,
 }
 
+/// What came of a person's question about their own devices (task T469).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DevicesAnswer {
+    Listed(Vec<OwnDevice>),
+    /// How many devices were signed out or removed.
+    Ended(u64),
+    /// The person has no such device, or it was removed already.
+    NoSuchDevice,
+    /// The device that asks does not end itself this way.
+    ThisDevice,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceSessionError {
     Transport(io::ErrorKind),
@@ -171,6 +191,8 @@ pub enum DeviceSessionError {
     InvalidRenewalReply,
     /// The answer about a newer app could not be encoded (task T413a).
     InvalidAppReply,
+    /// The answer about the person's devices could not be encoded (task T469).
+    InvalidDevicesReply,
 }
 
 impl From<io::Error> for DeviceSessionError {
@@ -251,6 +273,26 @@ fn answer_app(app: &PendingApp, offer: Option<&crewcraft_proto::app_update::Offe
     let mut out = frame(encode_response(app.id, &Response::Ok { cursor: u64::from(offer.is_some()) }))?;
     if let Some(offer) = offer {
         out.extend(frame(crewcraft_proto::app_update::encode_offer(app.id, offer))?);
+    }
+    Ok(out)
+}
+
+/// The frames answering `devices` (task T469).
+fn answer_devices(devices: PendingDevices, answer: &DevicesAnswer) -> Result<Vec<u8>, DeviceSessionError> {
+    use crewcraft_server_core::dispatch::{E_NO_SUCH_DEVICE, E_NOT_ALLOWED};
+    let frame = |payload: Result<Vec<u8>, crewcraft_proto::message::CodecError>| -> Result<Vec<u8>, DeviceSessionError> {
+        frame::encode(&payload.map_err(|_| DeviceSessionError::InvalidDevicesReply)?).map_err(|_| DeviceSessionError::InvalidDevicesReply)
+    };
+    let refusal = |code: u16, detail: &str| Response::Error { code, detail: detail.to_owned() };
+    let response = match answer {
+        DevicesAnswer::Listed(listed) => Response::Ok { cursor: listed.len() as u64 },
+        DevicesAnswer::Ended(count) => Response::Ok { cursor: *count },
+        DevicesAnswer::NoSuchDevice => refusal(E_NO_SUCH_DEVICE, "you have no such device"),
+        DevicesAnswer::ThisDevice => refusal(E_NOT_ALLOWED, "this is the device you are using: sign out on it instead"),
+    };
+    let mut out = frame(encode_response(devices.id, &response))?;
+    if let DevicesAnswer::Listed(listed) = answer {
+        out.extend(frame(encode_devices(devices.id, listed))?);
     }
     Ok(out)
 }
@@ -394,6 +436,16 @@ pub fn serve_with_media<S: Read + Write, A: DeviceAuth>(
         // So is the question for a newer app (task T413a): its answer is read from a file.
         if let Some(app) = session.take_app() {
             let answer = answer_app(&app, auth.app_offer(&app.platform, &app.version).as_ref())?;
+            reset_deadline(stream)?;
+            stream.write_all(&answer)?;
+            stream.flush()?;
+        }
+        // And the person's own devices (task T469), which are in the accounts.
+        if let Some(devices) = session.take_devices() {
+            let Some(answer) = auth.own_devices(&handle, devices.ask, now_ms()).map_err(DeviceSessionError::Auth)? else {
+                return Err(DeviceSessionError::SessionEnded);
+            };
+            let answer = answer_devices(devices, &answer)?;
             reset_deadline(stream)?;
             stream.write_all(&answer)?;
             stream.flush()?;

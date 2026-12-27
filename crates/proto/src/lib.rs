@@ -10,6 +10,7 @@ pub mod activity;
 pub mod app_update;
 pub mod bootstrap;
 pub mod current;
+pub mod devices;
 pub mod direct;
 pub mod forward;
 pub mod frame;

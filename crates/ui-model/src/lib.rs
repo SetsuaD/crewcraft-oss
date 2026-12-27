@@ -108,6 +108,10 @@ pub enum Command {
     SetRoomSetting { room: String, setting: crewcraft_client_core::room_view::RoomSetting, on: bool },
     /// Change the person's own sections of their room list (task T447).
     EditSections { edit: crewcraft_client_core::sections::Edit },
+    /// List the person's own devices (task T469).
+    ListDevices,
+    /// Sign out or remove devices of the person (task T469).
+    EndDevice { end: crewcraft_client_core::devices::EndDevice },
     /// Post `text` to `room`. `text` is already trimmed and within `MAX_DRAFT_CHARS`.
     Post { room: String, text: String },
     /// Replace the text of one of the person's own messages, `target` being its cursor (task T316). `text` is trimmed

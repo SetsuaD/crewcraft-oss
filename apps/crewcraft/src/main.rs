@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use crewcraft::bootstrap_transport::BootstrapEndpoint;
 use crewcraft::call_sound::CallDesk;
+use crewcraft::device_commands;
 use crewcraft::enroll_client::{FirstTotpCode, TotpSetup};
 use crewcraft::lab_client::LabSession;
 use crewcraft::lab_device::{LabDevice, LabDeviceKey};
@@ -511,15 +512,16 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
                 describe_command(active, room, Detail::Name, name.trim());
             } else if let Some(topic) = command.strip_prefix("topic").filter(|rest| rest.is_empty() || rest.starts_with(' ')) {
                 describe_command(active, room, Detail::Topic, topic.trim());
-            } else if let Some(answer) = room_commands::run(active, room, command) {
+            } else if let Some(answer) = room_commands::run(active, room, command).or_else(|| device_commands::run(active, command)) {
                 match answer {
                     Ok(said) => println!("{said}"),
                     Err(why) => eprintln!("{why}"),
                 }
             } else {
                 println!(
-                    "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, sync, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {}, signin, quit.",
-                    room_commands::COMMANDS
+                    "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, sync, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {}, {}, signin, quit.",
+                    room_commands::COMMANDS,
+                    device_commands::COMMANDS
                 );
             }
         } else {

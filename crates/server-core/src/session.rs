@@ -93,6 +93,12 @@ impl Session {
         self.connection.as_mut().and_then(|connection| connection.take_app())
     }
 
+    /// The question about the person's own devices the connection stopped at, waiting for its answer (task T469;
+    /// `Connection::take_devices`).
+    pub fn take_devices(&mut self) -> Option<crate::connection::PendingDevices> {
+        self.connection.as_mut().and_then(|connection| connection.take_devices())
+    }
+
     /// The codes of the refusals a service's connection was answered since the last call (task T620j;
     /// `Connection::take_refusals`).
     pub fn take_refusals(&mut self) -> Vec<u16> {

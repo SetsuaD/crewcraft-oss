@@ -27,7 +27,8 @@ use std::fmt;
 use std::path::Path;
 
 use crewcraft_accounts::identity::normalize_email;
-use crewcraft_accounts::sessions::{Session, Sessions, token_for, token_hash};
+use crewcraft_accounts::sessions::{ABSOLUTE_MS, Session, Sessions, token_for, token_hash};
+use crewcraft_proto::devices::OwnDevice;
 use crewcraft_proto::message::CodecError;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -817,6 +818,43 @@ impl<L: AppendLog> AccountStore<L> {
             Some(device) if device.revoked => Ok(false),
             _ => self.commit(AccountOp::DeviceRevoked { email: email.to_string(), device_id }).map(|()| true),
         }
+    }
+
+    /// The devices of `email` that can still connect at `now_ms`, for the person themself (task T469). `this` is left to
+    /// the caller, which knows who asks.
+    pub fn own_devices(&self, email: &str, now_ms: u64) -> Vec<OwnDevice> {
+        let usable = self.devices.list(email).into_iter().filter(|device| device.can_connect(now_ms));
+        usable
+            .map(|device| {
+                let sessions = self.sessions.on_device(email, &device.id.to_string());
+                // A connection may last for days: its session was used since the device connected.
+                let used = sessions.iter().map(|(_, session)| session.last_seen_ms).max().unwrap_or(0);
+                OwnDevice {
+                    number: device.id,
+                    this: false,
+                    signed_in: sessions.iter().any(|(_, session)| now_ms.saturating_sub(session.created_ms) < ABSOLUTE_MS),
+                    added_ms: device.enrolled_ms,
+                    seen_ms: used.max(device.last_seen_ms).max(device.certificate_ms),
+                    name: device.name,
+                }
+            })
+            .collect()
+    }
+
+    /// End every session on a live device of `email` (task T469), one record for each. `Ok(false)` when it was signed out
+    /// at `now_ms` already.
+    pub fn sign_out_device(&mut self, email: &str, device_id: u64, now_ms: u64) -> Result<bool, StoreError> {
+        if self.poisoned {
+            return Err(StoreError::Poisoned);
+        }
+        self.live_device(email, device_id)?;
+        let sessions = self.sessions.on_device(email, &device_id.to_string());
+        let signed_in = sessions.iter().any(|(_, session)| now_ms.saturating_sub(session.created_ms) < ABSOLUTE_MS);
+        let hashes: Vec<_> = sessions.into_iter().map(|(hash, _)| hash).collect();
+        for token_sha256 in hashes {
+            self.commit(AccountOp::SessionRevoked { token_sha256 })?;
+        }
+        Ok(signed_in)
     }
 
     /// Let a person start over (task T468), in one record: their password, authenticator and binding to an external

@@ -10,6 +10,7 @@ use crewcraft_client_core::requests::Reply as RequestReply;
 use crewcraft_client_core::room_view::{CurrentWindow, GuestLobbyState, Importance, RoomView, Unloaded};
 use crewcraft_client_core::session::{ClientSession, Phase, SessionError};
 use crewcraft_proto::activity::{ActivityFilter, ActivityKind, ActivitySnapshot};
+use crewcraft_proto::devices::{EndDevice, OwnDevice};
 use crewcraft_proto::frame::{self, ReceivedFrame};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
 use crewcraft_proto::handshake::Hello;
@@ -977,6 +978,39 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                 }
             }
         }
+    }
+
+    /// Whether the server lists the person's own devices and ends them (`more::DEVICES`, task T469).
+    pub fn own_devices(&self) -> bool {
+        self.more & crewcraft_proto::more::DEVICES != 0
+    }
+
+    /// The person's devices that can still connect (task T469).
+    pub fn list_devices(&mut self, now_ms: u64, deadline: Instant) -> Result<Vec<OwnDevice>, ChatError> {
+        if !self.own_devices() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = match self.exchange(Request::ListDevices, now_ms, 0, deadline)? {
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(now_ms, 0, deadline)? {
+                if let ClientEvent::Devices { id: answered, devices } = event
+                    && answered == id
+                {
+                    return Ok(devices);
+                }
+            }
+        }
+    }
+
+    /// Sign out or remove devices of the person; returns how many that changed (task T469).
+    pub fn end_device(&mut self, end: EndDevice, now_ms: u64, deadline: Instant) -> Result<u64, ChatError> {
+        if !self.own_devices() {
+            return Err(ChatError::Unsupported);
+        }
+        self.request(Request::EndDevice { end }, now_ms, 0, deadline)
     }
 
     /// Turn one of the person's own settings for `room` on or off; returns their settings revision for it (T346).

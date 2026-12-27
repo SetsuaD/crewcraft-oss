@@ -66,6 +66,8 @@ pub const E_ROOM_FULL: u16 = 25;
 pub const E_BAD_KEY: u16 = 26;
 /// The person sent as many urgent messages in the last hour as they can (task T441).
 pub const E_TOO_MANY_URGENT: u16 = 27;
+/// The person has no such device, or it was removed (task T469).
+pub const E_NO_SUCH_DEVICE: u16 = 28;
 /// Anything else (`AlreadyMember`, `LastOwner`, `BadName`).
 pub const E_OTHER: u16 = 99;
 
@@ -227,7 +229,10 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
             });
         }
         // A certificate is renewed by the transport, which knows the device (task T242): never here.
-        Request::RenewCertificate { .. } | Request::AppUpdate { .. } => return Ok(refusal(E_NOT_ALLOWED)),
+        // Nor are the person's devices listed or ended here (task T469): the accounts hold them.
+        Request::RenewCertificate { .. } | Request::AppUpdate { .. } | Request::ListDevices | Request::EndDevice { .. } => {
+            return Ok(refusal(E_NOT_ALLOWED));
+        }
         // Uploads (task T330b) need a journal; the connection answers them (`connection::Connection::receive_durable`)
         // because their answer carries an id frame. Without a journal there is nowhere to keep files.
         Request::UploadBegin { .. }

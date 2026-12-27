@@ -28,8 +28,10 @@ use crewcraft_accounts::throttle::Throttle;
 use crewcraft_authz::{Access, Area, Capability, commit_decision};
 use crewcraft_oidc::Identity;
 use crewcraft_pki::{Claims, DeviceIssuer};
+use crewcraft_proto::devices::{EndDevice, OwnDevice};
 use crewcraft_proto::signin::SignIn;
 use crewcraft_server_core::account_store::{AccountStore, StoreError};
+use crewcraft_server_core::connection::DevicesAsk;
 use crewcraft_server_core::devices::Device;
 use crewcraft_server_core::new_room::{Accounts, People};
 use crewcraft_server_core::service;
@@ -38,7 +40,7 @@ use rand_core::{OsRng, RngCore};
 use x509_parser::parse_x509_certificate;
 
 use crate::app_releases::AppReleases;
-use crate::device_session::{AuthError, CommittedSignIn, DeviceAuth, Renewal};
+use crate::device_session::{AuthError, CommittedSignIn, DeviceAuth, DevicesAnswer, Renewal};
 use crate::external_signin::{ExternalSignIn, Redirect, Start};
 use crate::service_refusals::ServiceRefusals;
 
@@ -279,6 +281,10 @@ impl DeviceAuth for StoredDeviceAuth {
         self.apps.as_ref()?.offer(platform, version)
     }
 
+    fn own_devices(&self, session: &Self::Session, ask: DevicesAsk, now_ms: u64) -> Result<Option<DevicesAnswer>, AuthError> {
+        self.with_live_store(session, now_ms, |store| self.answer_devices(store, ask, now_ms))?.transpose()
+    }
+
     fn renew(&self, session: &Self::Session, csr: &[u8], now_ms: u64) -> Result<Option<Renewal>, AuthError> {
         self.renew_for(&Holder::Session(session), csr, now_ms)
     }
@@ -354,6 +360,35 @@ impl StoredDeviceAuth {
             Err(StoreError::RenewedTooSoon) => Ok(Some(Renewal::TooSoon)),
             Err(StoreError::Append(_) | StoreError::Poisoned) => Err(AuthError::Unavailable),
             Err(_) => Ok(Some(Renewal::Refused)),
+        }
+    }
+
+    /// List this person's own devices or end some of them (task T469). The person is the server's own record of this
+    /// connection's certificate, never something the request says.
+    fn answer_devices(&self, store: &mut AccountStore, ask: DevicesAsk, now_ms: u64) -> Result<DevicesAnswer, AuthError> {
+        let this = |device: &OwnDevice| device.number == self.device_id;
+        let end = match ask {
+            DevicesAsk::List => {
+                let listed = store.own_devices(&self.user, now_ms).into_iter();
+                return Ok(DevicesAnswer::Listed(listed.map(|device| OwnDevice { this: this(&device), ..device }).collect()));
+            }
+            DevicesAsk::End(end) => end,
+        };
+        let ended = match end {
+            EndDevice::SignOut(number) | EndDevice::Remove(number) if number == self.device_id => return Ok(DevicesAnswer::ThisDevice),
+            EndDevice::SignOut(number) => store.sign_out_device(&self.user, number, now_ms).map(u64::from),
+            EndDevice::SignOutOthers => {
+                let others = store.own_devices(&self.user, now_ms).into_iter().filter(|device| !this(device));
+                others.map(|device| store.sign_out_device(&self.user, device.number, now_ms).map(u64::from)).sum()
+            }
+            EndDevice::Remove(number) => store.revoke_device(&self.user, number).map(u64::from),
+        };
+        match ended {
+            // A device that was removed before is as good as none.
+            Ok(0) if matches!(end, EndDevice::Remove(_)) => Ok(DevicesAnswer::NoSuchDevice),
+            Ok(ended) => Ok(DevicesAnswer::Ended(ended)),
+            Err(StoreError::Device(_)) => Ok(DevicesAnswer::NoSuchDevice),
+            Err(_) => Err(AuthError::Unavailable),
         }
     }
 

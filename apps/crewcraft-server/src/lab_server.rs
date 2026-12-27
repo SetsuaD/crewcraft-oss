@@ -319,6 +319,16 @@ impl<A: DeviceAuth> DeviceAuth for BeforeSignIn<A> {
         self.inner.app_offer(platform, version)
     }
 
+    // The default would know of no devices (task T469).
+    fn own_devices(
+        &self,
+        session: &Self::Session,
+        ask: crewcraft_server_core::connection::DevicesAsk,
+        now_ms: u64,
+    ) -> Result<Option<crate::device_session::DevicesAnswer>, AuthError> {
+        self.inner.own_devices(session, ask, now_ms)
+    }
+
     // The default would renew nothing (task T242).
     fn renew(&self, session: &Self::Session, csr: &[u8], now_ms: u64) -> Result<Option<crate::device_session::Renewal>, AuthError> {
         self.inner.renew(session, csr, now_ms)

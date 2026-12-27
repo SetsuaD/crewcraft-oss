@@ -14,5 +14,8 @@ pub const MENTIONS_ONLY: u64 = 1;
 /// A person's own sections of their room list: `sections` (task T447).
 pub const SECTIONS: u64 = 2;
 
+/// A person's own devices: `devices` (task T469).
+pub const DEVICES: u64 = 4;
+
 /// Every feature of the second set this build knows.
-pub const ALL: u64 = MENTIONS_ONLY | SECTIONS;
+pub const ALL: u64 = MENTIONS_ONLY | SECTIONS | DEVICES;
