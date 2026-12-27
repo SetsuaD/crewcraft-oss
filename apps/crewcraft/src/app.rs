@@ -908,6 +908,8 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::Sections { offered, sections } => vec![Update::Sections { offered, sections }],
         Event::VersionsOffered(offered) => vec![Update::VersionsOffered(offered)],
         Event::Versions { room, target, answer } => vec![Update::Versions { room, target, answer }],
+        Event::CallHistoryOffered(offered) => vec![Update::CallHistoryOffered(offered)],
+        Event::PastCalls { missed, before, answer } => vec![Update::PastCalls { missed, before, answer }],
         Event::OwnDevicesOffered(offered) => vec![Update::OwnDevicesOffered(offered)],
         Event::OwnDevices(devices) => vec![Update::OwnDevices(devices)],
         Event::OwnDevicesFailed(reason) => vec![Update::OwnDevicesFailed(reason)],

@@ -1,6 +1,6 @@
 //! The commands of the command-line chat about one person's own view of a room: read and unread, at the top of their
-//! list or out of it, what it notifies of, and their sections (tasks T443, T447, T448); and what a message said before it
-//! was edited (task T479). `main.rs` reads the line and
+//! list or out of it, what it notifies of, and their sections (tasks T443, T447, T448); what a message said before it
+//! was edited (task T479); and the calls the person had or missed (task T480). `main.rs` reads the line and
 //! prints the answer; here each command runs on a signed-in session, so a test can drive it.
 
 use crewcraft_client_core::sections::Edit;
@@ -10,7 +10,7 @@ use crate::lab_client::LabError;
 use crate::signed_in::SignedInSession;
 
 /// The commands, for the chat's help.
-pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>";
+pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed]";
 
 const NO_SETTINGS: &str = "This server keeps no personal room settings.";
 
@@ -26,6 +26,7 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
         "sections" if rest.is_empty() => sections(session),
         "section" => section(session, room, rest),
         "versions" => versions(session, room, rest),
+        "calls" if matches!(rest, "" | "missed") => calls(session, rest == "missed"),
         _ => return None,
     })
 }
@@ -78,6 +79,31 @@ fn versions(session: &mut SignedInSession, room: &str, cursor: &str) -> Result<S
         .map(|version| {
             let until = version.until_ms.map_or("Earlier".into(), |ms| format!("Until {}", crewcraft_desktop_ui::shown_time(clock, ms)));
             format!("{until}: {}", printable(&crewcraft_desktop_ui::text::source(&version.html).replace('\n', " ")))
+        })
+        .collect();
+    lines.extend(older.then(|| "There are older ones.".to_owned()));
+    Ok(lines.join("\n"))
+}
+
+/// `calls`: the newest calls of all the person's rooms; `calls missed`: only those they missed.
+fn calls(session: &mut SignedInSession, missed: bool) -> Result<String, String> {
+    if !session.call_history_offered() {
+        return Err("This server does not list calls.".into());
+    }
+    let (calls, older) = session.past_calls(missed, 0).map_err(failed("Listing the calls"))?;
+    if calls.is_empty() {
+        return Ok(if missed { "You missed no calls." } else { "No calls yet." }.into());
+    }
+    // The room list says what the rooms are called.
+    session.list_rooms().map_err(failed("Listing the rooms"))?;
+    let clock = Some(crate::local_clock::clock());
+    let mut lines: Vec<String> = calls
+        .iter()
+        .map(|call| {
+            let person = session.direct_people().get(&call.room).filter(|person| !person.is_empty());
+            let label = person.or_else(|| session.room_details().get(&call.room).map(|(name, _)| name)).unwrap_or(&call.room);
+            let words = crewcraft_desktop_ui::call_words(call, session.email(), label);
+            format!("{}: {} ({})", printable(label), printable(&words), crewcraft_desktop_ui::call_when(clock, call))
         })
         .collect();
     lines.extend(older.then(|| "There are older ones.".to_owned()));

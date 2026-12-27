@@ -16,6 +16,7 @@ use crewcraft_client_core::camera_notes::WithoutNotes;
 use crewcraft_client_core::notify::Settings;
 use crewcraft_client_core::room_view::{GuestLobbyState, Importance, Shown, Unloaded};
 use crewcraft_client_core::sections::{self, Edit, Section};
+use crewcraft_proto::call_history::PastCall;
 use crewcraft_proto::devices::{EndDevice, OwnDevice};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
 use crewcraft_proto::handshake::Hello;
@@ -442,6 +443,22 @@ impl SignedInSession {
             return Err(LabError::Usage);
         }
         self.chat.earlier_versions(room, target, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// The address the person signed in with.
+    pub fn email(&self) -> &str {
+        &self.email
+    }
+
+    /// Whether the server lists the calls the person had or missed (task T480).
+    pub fn call_history_offered(&self) -> bool {
+        self.chat.call_history()
+    }
+
+    /// The calls the person had or missed, or only the missed ones, that started before call `before` (0: the newest), newest
+    /// first, and whether there are older ones (task T480).
+    pub fn past_calls(&mut self, missed: bool, before: u64) -> Result<(Vec<PastCall>, bool), LabError> {
+        self.chat.past_calls(missed, before, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether the server lists the person's own devices and ends them (task T469).

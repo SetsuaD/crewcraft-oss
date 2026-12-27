@@ -24,6 +24,7 @@ enum Do {
     Calendar,
     Files,
     Saved,
+    Calls,
     Search,
     Direct,
     NewRoom,
@@ -66,7 +67,7 @@ const COMMAND_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
 const ALT_SHIFT: Modifiers = Modifiers::ALT.plus(Modifiers::SHIFT);
 
 /// The keys, in the order the list shows them.
-const KEYS: [(Modifiers, Key, Do); 18] = [
+const KEYS: [(Modifiers, Key, Do); 19] = [
     (Modifiers::COMMAND, Key::K, Do::Find),
     (Modifiers::NONE, Key::F1, Do::Keys),
     (Modifiers::COMMAND, Key::Num1, Do::Activity),
@@ -74,6 +75,7 @@ const KEYS: [(Modifiers, Key, Do); 18] = [
     (Modifiers::COMMAND, Key::Num3, Do::Calendar),
     (Modifiers::COMMAND, Key::Num4, Do::Files),
     (Modifiers::COMMAND, Key::Num5, Do::Saved),
+    (Modifiers::COMMAND, Key::Num6, Do::Calls),
     (Modifiers::COMMAND, Key::F, Do::Search),
     (Modifiers::COMMAND, Key::N, Do::Direct),
     (COMMAND_SHIFT, Key::N, Do::NewRoom),
@@ -105,6 +107,7 @@ impl Do {
             Self::Calendar => "Open the calendar",
             Self::Files => "Open Files",
             Self::Saved => "Open Saved messages",
+            Self::Calls => "Open Calls",
             Self::Search => "Search messages",
             Self::Direct => "Write a direct message",
             Self::NewRoom => "Make a new room",
@@ -232,6 +235,7 @@ impl Window {
         } else {
             can.push(Do::Saved);
         }
+        can.extend(self.calls_page.offered.then_some(Do::Calls));
         if self.direct.offered() {
             can.push(Do::Direct);
         }
@@ -329,6 +333,10 @@ impl Window {
             Do::Saved => {
                 self.open_saved();
                 self.focus_to = wide.then_some(Return::Saved);
+            }
+            Do::Calls => {
+                self.open_calls_page();
+                self.focus_to = wide.then_some(Return::Calls);
             }
             Do::Search => self.focus_to = Some(Return::SearchBox),
             Do::Direct | Do::NewRoom => {

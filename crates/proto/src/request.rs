@@ -65,6 +65,8 @@
 //!   `devices` for their fields and the devices frame (157).
 //! - tag 77 `ListVersions` (task T479), announced by `more::VERSIONS`: the earlier versions of an edited message. See
 //!   `versions` for its fields and the versions frame (158).
+//! - tag 78 `ListCalls` (task T480), announced by `more::CALL_HISTORY`: the calls the person had or missed. See
+//!   `call_history` for its fields and the calls frame (159).
 //! - tag 57 `OpenDirect` (task T318), announced by `FEATURE_DIRECT`: find or make the direct message with one person.
 //!   See `direct` for its field, its answer and the frame that then follows every room list.
 //! - tags 58 `ListMembers` and 59 `ChangeMember` (task T319a), announced by `FEATURE_MEMBERS`: who is in a room, and
@@ -341,6 +343,8 @@ pub const LIST_DEVICES: u8 = 75;
 pub const END_DEVICE: u8 = 76;
 /// `ListVersions` (task T479).
 pub const LIST_VERSIONS: u8 = 77;
+/// `ListCalls` (task T480).
+pub const LIST_CALLS: u8 = 78;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -419,6 +423,11 @@ pub enum Request {
         room: String,
         target: u64,
         before: u32,
+    },
+    /// The calls the asking person had or missed, or only the missed ones (task T480; `call_history`).
+    ListCalls {
+        missed: bool,
+        before: u64,
     },
     /// For every room `ListRooms` lists, its head and the asking person's change stamp (task T354).
     RoomStamps,
@@ -979,6 +988,12 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.extend_from_slice(&target.to_be_bytes());
             out.extend_from_slice(&before.to_be_bytes());
         }
+        Request::ListCalls { missed, before } => {
+            out.push(LIST_CALLS);
+            out.extend_from_slice(&id.to_be_bytes());
+            out.push(u8::from(*missed));
+            out.extend_from_slice(&before.to_be_bytes());
+        }
         Request::RoomStamps => {
             out.push(ROOM_STAMPS);
             out.extend_from_slice(&id.to_be_bytes());
@@ -1306,6 +1321,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != LIST_DEVICES
         && tag != END_DEVICE
         && tag != LIST_VERSIONS
+        && tag != LIST_CALLS
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -1433,6 +1449,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
             Request::ListVersions { room, target: read_u64(bytes, &mut pos)?, before: read_u32(bytes, &mut pos)? }
         }
+        LIST_CALLS => Request::ListCalls { missed: read_bool(bytes, &mut pos)?, before: read_u64(bytes, &mut pos)? },
         6 => Request::Ping,
         LIST_ROOMS => Request::ListRooms,
         SEARCH => Request::Search { query: read_string(bytes, &mut pos, 1, MAX_QUERY)? },
@@ -2311,7 +2328,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 78, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 79, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

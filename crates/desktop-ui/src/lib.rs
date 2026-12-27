@@ -18,6 +18,7 @@ pub mod appearance;
 mod calendar;
 mod call_bar;
 mod call_stage;
+mod calls_page;
 mod clock;
 mod colors;
 mod direct;
@@ -53,6 +54,7 @@ pub use access::AccessEnds;
 pub use app_update::NewerApp;
 pub use calendar::parse_start;
 pub use call_bar::{camera_problem, no_room_problem, problems as call_problems};
+pub use calls_page::{call_when, call_words};
 pub use clock::{Clock, shown_time};
 pub use notifications::Notification;
 pub use share::screen_problem;
@@ -296,6 +298,15 @@ pub enum Update {
     MentionsOffered(bool),
     /// Whether a room can notify only of what mentions the person (task T443).
     MentionsOnlyOffered(bool),
+    /// Whether the server lists the calls the person had or missed (T480). Without it there is no Calls page.
+    CallHistoryOffered(bool),
+    /// The calls that started before call `before` (0: the newest), newest first, and whether there are older ones; or why they
+    /// cannot be listed. After `ListCalls`, whose fields it repeats.
+    PastCalls {
+        missed: bool,
+        before: u64,
+        answer: Result<(Vec<crewcraft_client_core::call_history::PastCall>, bool), String>,
+    },
     /// Whether the server tells what a message said before it was edited (T479).
     VersionsOffered(bool),
     /// What the message at `target` said before each edit, newest first, and whether there are older ones than these; or why
@@ -634,6 +645,10 @@ impl fmt::Debug for Update {
             Self::QuotesOffered(offered) => f.debug_tuple("QuotesOffered").field(offered).finish(),
             Self::MentionsOffered(offered) => f.debug_tuple("MentionsOffered").field(offered).finish(),
             Self::MentionsOnlyOffered(offered) => f.debug_tuple("MentionsOnlyOffered").field(offered).finish(),
+            Self::CallHistoryOffered(offered) => f.debug_tuple("CallHistoryOffered").field(offered).finish(),
+            Self::PastCalls { missed, before, .. } => {
+                f.debug_struct("PastCalls").field("missed", missed).field("before", before).finish_non_exhaustive()
+            }
             Self::VersionsOffered(offered) => f.debug_tuple("VersionsOffered").field(offered).finish(),
             Self::Versions { room, target, .. } => f.debug_struct("Versions").field("room", room).field("target", target).finish_non_exhaustive(),
             Self::OwnDevicesOffered(offered) => f.debug_tuple("OwnDevicesOffered").field(offered).finish(),
@@ -852,6 +867,8 @@ pub struct Window {
     own_devices: own_devices::OwnDevices,
     /// What a message said before it was edited (T479).
     versions: versions::Versions,
+    /// The Calls page (T480).
+    calls_page: calls_page::CallsPage,
     colors: colors::Colors,
     about: about::About,
     /// Asking "Delete this message?" for this selected message (T316).
@@ -1002,8 +1019,9 @@ pub struct Window {
 /// A control in the chat area that keyboard focus moves to (rule 1 of the Craft accessibility standard, T407).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Return {
-    /// The app bar's buttons that open the Activity, Files and Saved panes.
+    /// The app bar's buttons that open the Activity, Calls, Files and Saved panes.
     Activity,
+    Calls,
     Files,
     Saved,
     /// The message search box, or its Search button.
@@ -1454,6 +1472,11 @@ impl Window {
             Update::MentionsOnlyOffered(offered) => self.mentions_only_offered = offered,
             Update::Sections { offered, sections } => self.sections.told(offered, sections),
             Update::VersionsOffered(offered) => self.versions.offered = offered,
+            Update::CallHistoryOffered(offered) => {
+                self.calls_page.offered = offered;
+                self.calls_page.open &= offered;
+            }
+            Update::PastCalls { missed, before, answer } => self.past_calls(missed, before, answer),
             Update::Versions { room, target, answer } => self.versions.told(room, target, answer),
             Update::OwnDevicesOffered(offered) => self.own_devices.offered = offered,
             Update::OwnDevices(devices) => self.own_devices.told(devices),
@@ -1506,6 +1529,7 @@ impl Window {
                     }
                 }
                 self.call_lines.insert(room, lines.into_iter().collect());
+                self.calls_changed();
             }
             Update::CallSecurity { room, call, from, .. } => {
                 if self.in_call.as_ref().is_some_and(|(r, c)| *r == room && *c == call) {
@@ -1663,6 +1687,7 @@ impl Window {
                 self.sections = sections::Sections::default();
                 self.own_devices = own_devices::OwnDevices::default();
                 self.versions = versions::Versions::default();
+                self.calls_page = calls_page::CallsPage::default();
                 self.colors.open = false;
                 self.phone_pane = PhonePane::Chats;
                 self.selected_message = None;
@@ -2048,7 +2073,7 @@ impl Window {
                 ui.horizontal_wrapped(|ui| self.search_boxes(ui, width));
             }
         });
-        // The app bar: Chat, Calendar, Files and Saved; Teams, Calls and Apps join it as they ship, so the bar never offers
+        // The app bar: Chat, Calendar, Calls, Files and Saved; Teams and Apps join it as they ship, so the bar never offers
         // a button that does nothing.
         egui::Panel::left("crewcraft-app-bar").resizable(false).exact_size(100.0).show(ui, |ui| {
             ScrollArea::vertical().show(ui, |ui| {
@@ -2062,7 +2087,8 @@ impl Window {
                 }
                 let total = self.rooms.total_unread();
                 let chat = if total > 0 { format!("Chat ({total})") } else { "Chat".to_owned() };
-                let in_chat = self.files_view.is_none() && !self.saved_view && self.activity_filter.is_none() && !self.calendar.open;
+                let in_chat =
+                    self.files_view.is_none() && !self.saved_view && self.activity_filter.is_none() && !self.calendar.open && !self.calls_page.open;
                 if app_bar_button(ui, 40.0, in_chat, &chat).clicked() {
                     self.show_chat();
                 }
@@ -2073,6 +2099,13 @@ impl Window {
                 }
                 if calendar.clicked() && !self.calendar.open {
                     self.open_calendar();
+                }
+                if self.calls_page.offered {
+                    let calls = app_bar_button(ui, 40.0, self.calls_page.open, "Calls");
+                    focus_if(&mut self.focus_to, Return::Calls, &calls);
+                    if calls.clicked() && !self.calls_page.open {
+                        self.open_calls_page();
+                    }
                 }
                 // The Files area (T331b): every file in my rooms.
                 let files = app_bar_button(ui, 40.0, self.files_view.is_some(), "Files");
@@ -2105,6 +2138,10 @@ impl Window {
         }
         if self.files_view.is_some() {
             self.files_ui(ui);
+            return;
+        }
+        if self.calls_page.open {
+            self.calls_page_ui(ui);
             return;
         }
         egui::Panel::left("crewcraft-rooms").resizable(true).default_size(220.0).show(ui, |ui| {
@@ -2339,6 +2376,10 @@ impl Window {
             self.calendar_ui(ui);
             return;
         }
+        if self.calls_page.open {
+            self.calls_page_ui(ui);
+            return;
+        }
         if (self.new_room.open || self.direct.open) && self.phone_pane == PhonePane::Chats {
             match (ui.input(|input| input.key_pressed(Key::Escape)), self.direct.open) {
                 (true, true) => self.cancel_direct(),
@@ -2530,16 +2571,27 @@ impl Window {
                 self.phone_pane = PhonePane::Chats;
                 egui::CentralPanel::default_margins().show(ui, |ui| {
                     ui.heading("Your rooms");
-                    if ui.add_sized([ui.available_width(), TOUCH_TARGET], egui::Button::new("Saved")).clicked() {
-                        self.open_saved();
-                    }
-                    let calendar = ui.add_sized([ui.available_width(), TOUCH_TARGET], egui::Button::new("Calendar"));
-                    if std::mem::take(&mut self.calendar.focus_button) {
-                        calendar.request_focus();
-                    }
-                    if calendar.clicked() {
-                        self.open_calendar();
-                    }
+                    // Side by side, so that they leave the rooms their place.
+                    ui.columns(if self.calls_page.offered { 3 } else { 2 }, |columns| {
+                        let size = [columns[0].available_width(), TOUCH_TARGET];
+                        if columns[0].add_sized(size, egui::Button::new("Saved")).clicked() {
+                            self.open_saved();
+                        }
+                        let calendar = columns[1].add_sized(size, egui::Button::new("Calendar"));
+                        if std::mem::take(&mut self.calendar.focus_button) {
+                            calendar.request_focus();
+                        }
+                        if calendar.clicked() {
+                            self.open_calendar();
+                        }
+                        if let Some(column) = columns.get_mut(2) {
+                            let calls = column.add_sized(size, egui::Button::new("Calls"));
+                            focus_if(&mut self.focus_to, Return::Calls, &calls);
+                            if calls.clicked() {
+                                self.open_calls_page();
+                            }
+                        }
+                    });
                     self.new_room_button(ui, TOUCH_TARGET);
                     self.direct_button(ui, TOUCH_TARGET);
                     if let Some(room) = self.room_list_ui(ui, TOUCH_TARGET, true) {
@@ -2671,7 +2723,7 @@ impl Window {
             self.attach_focus = Some(false);
             return true;
         }
-        if !phone || self.activity_filter.is_some() || self.saved_view {
+        if !phone || self.activity_filter.is_some() || self.saved_view || self.calls_page.open {
             return self.close_innermost();
         }
         let form = self.new_room.open || self.direct.open;
@@ -2708,6 +2760,9 @@ impl Window {
         } else if self.files_view.is_some() {
             self.files_view = None;
             self.focus_to = Some(Return::Files);
+        } else if self.calls_page.open {
+            self.calls_page.open = false;
+            self.focus_to = Some(Return::Calls);
         } else if self.new_room.open {
             self.cancel_new_room();
         } else if self.direct.open {
@@ -2957,6 +3012,7 @@ impl Window {
     }
 
     fn open_activity(&mut self, filter: ActivityFilter) {
+        self.calls_page.open = false;
         self.activity_filter = Some(filter);
         self.activity_snapshot = None;
         self.activity_failed = false;
@@ -2967,7 +3023,9 @@ impl Window {
         self.actions.push(Action::Room(Command::ListActivity { filter }));
     }
 
+    /// Close the Activity pane, and the Calls page.
     fn close_activity(&mut self) {
+        self.calls_page.open = false;
         if self.activity_filter.take().is_some() {
             self.activity_snapshot = None;
             self.activity_failed = false;

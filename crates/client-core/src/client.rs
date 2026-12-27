@@ -58,6 +58,8 @@ pub enum ClientEvent {
     Devices { id: u32, devices: Vec<crewcraft_proto::devices::OwnDevice> },
     /// Earlier versions of a message, answering `ListVersions` request `id`: newest first, and the number of the first (T479).
     Versions { id: u32, first: u32, versions: Vec<crewcraft_proto::versions::EarlierVersion> },
+    /// Calls the person had or missed, answering `ListCalls` request `id`: newest first, and whether there are older ones (T480).
+    PastCalls { id: u32, more: bool, calls: Vec<crewcraft_proto::call_history::PastCall> },
     /// Explicit missing event history, sent after this Sync's other metadata (T345).
     Gap { room: String, head: u64, after: u64, oldest: u64 },
     /// The upload or file id that follows the `Ok` answering an upload request `id` (task T330e).
@@ -271,6 +273,9 @@ impl Client {
             } else if first == crewcraft_proto::versions::VERSIONS_TAG {
                 let (id, first, versions) = crewcraft_proto::versions::decode_versions(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Versions { id, first, versions });
+            } else if first == crewcraft_proto::call_history::CALLS_TAG {
+                let (id, more, calls) = crewcraft_proto::call_history::decode_calls(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::PastCalls { id, more, calls });
             } else if first == crewcraft_proto::current::CURRENT_TAG {
                 let (id, page) = crewcraft_proto::current::decode_page(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Current { id, page, framed_bytes: payload.len() + 4 });

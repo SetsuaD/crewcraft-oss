@@ -34,6 +34,9 @@ process. Native clients use str0m too.
 - Liveness exactly as REQUIREMENTS 2.5 says: a heartbeat every 20 seconds; a call with no heartbeat for 75 seconds is
   closed at its last heartbeat. A heartbeat refused because the person is no longer a member, or the call ended, tells
   the client to leave and why.
+- The Calls page (task T480) lists the calls a person was in, those that go on in their rooms and those they missed,
+  newest first, 32 at a time (`ListCalls`; `crates/proto/src/call_history.rs`). A call is listed only for people who are
+  in its room now.
 - Missed calls: a call in one of my rooms that someone else started, that ended, that I never joined, and that started
   after I joined the room, dated by when it ended. Archive rooms (docs/IMPORT.md) never have calls.
 - Pushes `CallStarted`, `CallChanged` (who is in it) and `CallEnded` after `Sync`, so clients ring and show "call in

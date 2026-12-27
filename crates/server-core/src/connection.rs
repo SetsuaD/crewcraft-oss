@@ -306,6 +306,7 @@ impl Connection {
                 .or_else(|| members(s, people, user, request, now))
                 .or_else(|| describe(s, user, request, now))
                 .or_else(|| versions(s, user, request))
+                .or_else(|| past_calls(s, user, request))
                 .or_else(|| meetings(s, user, request, now, media_device, guests_on))
                 .or_else(|| guest_meetings(s, user, request, now))
             {
@@ -356,6 +357,7 @@ impl Connection {
             let mentions_only = self.more & crewcraft_proto::more::MENTIONS_ONLY != 0;
             let sections_on = self.more & crewcraft_proto::more::SECTIONS != 0;
             let versions_on = self.more & crewcraft_proto::more::VERSIONS != 0;
+            let call_history_on = self.more & crewcraft_proto::more::CALL_HISTORY != 0;
             let room_stamps = self.features & crewcraft_proto::request::FEATURE_ROOM_STAMPS != 0;
             let meetings_on = self.features & crewcraft_proto::request::FEATURE_MEETINGS != 0;
             let guests_on = guest_meetings_enabled(self.features);
@@ -400,6 +402,7 @@ impl Connection {
                 || (matches!(request, Request::ListMembers { .. } | Request::ChangeMember { .. }) && !members_on)
                 || (matches!(request, Request::DescribeRoom { .. }) && !details_on)
                 || (matches!(request, Request::ListVersions { .. }) && !versions_on)
+                || (matches!(request, Request::ListCalls { .. }) && !call_history_on)
                 || (matches!(post, Request::Quote { .. }) && !quotes_on)
                 || (matches!(request, Request::Marked { .. }) && !marks_on)
                 || (matches!(request, Request::Forward { .. }) && !forwards_on)
@@ -484,6 +487,10 @@ impl Connection {
                 Some(Follow::Versions(page)) => {
                     let first = if page.versions.is_empty() { 0 } else { page.count };
                     let frame = crewcraft_proto::versions::encode_versions(id, first, &page.versions).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::Calls { calls, more }) => {
+                    let frame = crewcraft_proto::call_history::encode_calls(id, more, &calls).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Meetings(page)) => {
@@ -1074,6 +1081,13 @@ fn versions(s: &mut DurableServer, user: &str, request: &Request) -> Option<Resu
     }))
 }
 
+/// Answer `ListCalls` (task T480): `None` for any other request.
+fn past_calls(s: &DurableServer, user: &str, request: &Request) -> Option<Result<Answered, DurableConnError>> {
+    let Request::ListCalls { missed, before } = request else { return None };
+    let (calls, more) = s.past_calls(user, *missed, *before);
+    Some(Ok((Response::Ok { cursor: calls.len() as u64 }, Some(Follow::Calls { calls, more }))))
+}
+
 /// Answer `ListMembers` and `ChangeMember` (task T319a) over a durable server: `None` for any other request. A storage
 /// failure is fatal.
 fn members(s: &mut DurableServer, people: &dyn People, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
@@ -1385,6 +1399,11 @@ enum Follow {
     Members(crewcraft_proto::members::Members),
     /// The versions frame answering `ListVersions` (task T479).
     Versions(crate::versions::VersionsPage),
+    /// The calls frame answering `ListCalls` (task T480).
+    Calls {
+        calls: Vec<crewcraft_proto::call_history::PastCall>,
+        more: bool,
+    },
     /// The meetings frame after a saved meeting or a list (task T370a).
     Meetings(crewcraft_proto::meeting::MeetingPage),
     Guest(GuestReply),

@@ -127,7 +127,8 @@ under `tasks/`.
   another program, until you come back to the app.
 
 **Calls and meetings**
-- Start and join a call in a room, with ringing, missed calls and history lines. Media is end-to-end encrypted
+- Start and join a call in a room, with ringing, missed calls and history lines, and a page of past calls to call back
+  from. Media is end-to-end encrypted
   (SFrame, RFC 9605) and goes through CrewCraft's own media server. On a computer you hear each other through the
   microphone and speaker you choose, without a headset too: echo and steady noise are taken out. You can mute yourself
   from anywhere in the window, and turn on your camera: everybody's picture shows above whatever you are doing. A computer

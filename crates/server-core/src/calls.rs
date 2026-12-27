@@ -4,13 +4,15 @@
 //!
 //! Owns: `Calls` (the state, rebuilt from the journal), the call journal records' replay (`replay`, called by
 //! `DurableServer::open`), and `DurableServer::call_start/join/heartbeat/leave`, `sweep_calls`, `drop_from_calls`,
-//! `open_call`, `missed_calls`. Calls `server::Server` (membership, history lines), `durable` (records) and `media`
+//! `open_call`, `missed_calls`, `past_calls`. Calls `server::Server` (membership, history lines), `durable` (records) and `media`
 //! (every leave and end is a `MediaEvent` for the media server, task T360b2).
 //!
 //! Heartbeats are not journaled (one every 20 seconds per person would fill the journal); after a restart each person
 //! still in an open call counts from their last journaled join, so a call nobody returns to is closed then.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use crewcraft_proto::call_history::{MAX_LISTED_CALLS, PastCall};
 
 use crate::durable::{DurableError, DurableServer};
 use crate::media::MediaEvent;
@@ -369,21 +371,57 @@ impl DurableServer {
             .calls
             .calls
             .values()
-            .filter(|call| !self.is_guest_call(call.id))
-            .filter(|call| call.started_by != user && !call.joined.contains(user))
+            .filter(|call| self.missed(call, user))
             .filter_map(|call| {
-                let ended_ms = call.ended_ms?;
-                let joined_room = self.joined_room_at(&call.room, user)?;
-                (joined_room < call.start_cursor).then(|| MissedCall {
-                    room: call.room.clone(),
-                    call: call.id,
-                    started_by: call.started_by.clone(),
-                    ended_ms,
-                })
+                Some(MissedCall { room: call.room.clone(), call: call.id, started_by: call.started_by.clone(), ended_ms: call.ended_ms? })
             })
             .collect();
         missed.sort_by(|a, b| b.ended_ms.cmp(&a.ended_ms).then(a.call.cmp(&b.call)));
         missed
+    }
+
+    fn missed(&self, call: &Call, user: &str) -> bool {
+        let started_since = || self.joined_room_at(&call.room, user).is_some_and(|joined| joined < call.start_cursor);
+        call.ended_ms.is_some() && !call.joined.contains(user) && !self.is_guest_call(call.id) && started_since()
+    }
+
+    /// The calls of `user`'s rooms that started before call `before` (0: the newest), newest first, and whether there are
+    /// older ones (task T480): every call they were in, and every other one that started since they came to the room.
+    /// With `missed`, only those they missed. A guest meeting's call is listed for those who were in it.
+    pub fn past_calls(&self, user: &str, missed: bool, before: u64) -> (Vec<PastCall>, bool) {
+        let below = if before == 0 { u64::MAX } else { before };
+        let theirs = |call: &&Call| {
+            let joined = call.joined.contains(user) && self.joined_room_at(&call.room, user).is_some();
+            self.missed(call, user) || !missed && (joined || self.goes_on(call, user))
+        };
+        let mut calls: Vec<PastCall> = self
+            .calls
+            .calls
+            .range(..below)
+            .rev()
+            .map(|(_, call)| call)
+            .filter(theirs)
+            .take(MAX_LISTED_CALLS + 1)
+            .map(|call| PastCall {
+                call: call.id,
+                room: call.room.clone(),
+                started_by: call.started_by.clone(),
+                video: call.video,
+                joined: call.joined.contains(user),
+                missed: self.missed(call, user),
+                started_ms: call.started_ms,
+                ended_ms: call.ended_ms,
+                people: u16::try_from(call.joined.len()).unwrap_or(u16::MAX),
+            })
+            .collect();
+        let more = calls.len() > MAX_LISTED_CALLS;
+        calls.truncate(MAX_LISTED_CALLS);
+        (calls, more)
+    }
+
+    /// A call of one of `user`'s rooms that they can still join.
+    fn goes_on(&self, call: &Call, user: &str) -> bool {
+        call.ended_ms.is_none() && !self.is_guest_call(call.id) && self.joined_room_at(&call.room, user).is_some()
     }
 
     /// The current membership's durable join cursor, unaffected by event-tail eviction (T347).

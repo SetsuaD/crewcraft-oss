@@ -118,6 +118,9 @@ pub enum Command {
     EndDevice { end: crewcraft_client_core::devices::EndDevice },
     /// Read what a message said before it was edited, `target` being its cursor (task T479).
     ListVersions { room: String, target: u64 },
+    /// List the calls the person had or missed, or only the missed ones, that started before call `before` (0: the newest;
+    /// task T480).
+    ListCalls { missed: bool, before: u64 },
     /// Post `text` to `room`. `text` is already trimmed and within `MAX_DRAFT_CHARS`.
     Post { room: String, text: String },
     /// Replace the text of one of the person's own messages, `target` being its cursor (task T316). `text` is trimmed

@@ -20,5 +20,8 @@ pub const DEVICES: u64 = 4;
 /// The earlier versions of an edited message: `versions` (task T479).
 pub const VERSIONS: u64 = 8;
 
+/// The calls a person had or missed: `call_history` (task T480).
+pub const CALL_HISTORY: u64 = 16;
+
 /// Every feature of the second set this build knows.
-pub const ALL: u64 = MENTIONS_ONLY | SECTIONS | DEVICES | VERSIONS;
+pub const ALL: u64 = MENTIONS_ONLY | SECTIONS | DEVICES | VERSIONS | CALL_HISTORY;

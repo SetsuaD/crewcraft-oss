@@ -10,6 +10,7 @@ use crewcraft_client_core::requests::Reply as RequestReply;
 use crewcraft_client_core::room_view::{CurrentWindow, GuestLobbyState, Importance, RoomView, Unloaded};
 use crewcraft_client_core::session::{ClientSession, Phase, SessionError};
 use crewcraft_proto::activity::{ActivityFilter, ActivityKind, ActivitySnapshot};
+use crewcraft_proto::call_history::PastCall;
 use crewcraft_proto::devices::{EndDevice, OwnDevice};
 use crewcraft_proto::frame::{self, ReceivedFrame};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
@@ -1043,6 +1044,32 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     && answered == id
                 {
                     return Ok((first, versions));
+                }
+            }
+        }
+    }
+
+    /// Whether the server lists the calls the person had or missed (`more::CALL_HISTORY`, task T480).
+    pub fn call_history(&self) -> bool {
+        self.more & crewcraft_proto::more::CALL_HISTORY != 0
+    }
+
+    /// The calls the person had or missed, or only the missed ones, that started before call `before` (0: the newest), newest
+    /// first, and whether there are older ones (task T480).
+    pub fn past_calls(&mut self, missed: bool, before: u64, deadline: Instant) -> Result<(Vec<PastCall>, bool), ChatError> {
+        if !self.call_history() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = match self.exchange(Request::ListCalls { missed, before }, 0, 0, deadline)? {
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::PastCalls { id: answered, more, calls } = event
+                    && answered == id
+                {
+                    return Ok((calls, more));
                 }
             }
         }

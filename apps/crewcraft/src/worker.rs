@@ -40,6 +40,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crewcraft_client_core::call_history::PastCall;
 use crewcraft_client_core::devices::{EndDevice, OwnDevice};
 use crewcraft_client_core::guest::GuestReply;
 use crewcraft_client_core::room_view::{GapNotice, GuestLobbyState, Importance, Origin, PinnedMessage, QuoteLine, ReadState, Shown, Unloaded};
@@ -263,6 +264,15 @@ pub enum Event {
         room: String,
         target: u64,
         answer: Result<(Vec<EarlierVersion>, bool), String>,
+    },
+    /// Whether the server lists the calls the person had or missed, before every `SignedIn` (task T480).
+    CallHistoryOffered(bool),
+    /// The calls that started before call `before` (0: the newest), newest first, and whether there are older ones; or why they
+    /// cannot be listed. After `ListCalls`, whose fields it repeats.
+    PastCalls {
+        missed: bool,
+        before: u64,
+        answer: Result<(Vec<PastCall>, bool), String>,
     },
     /// The person's own devices, after `ListDevices` and after a change.
     OwnDevices(Vec<OwnDevice>),
@@ -1436,6 +1446,7 @@ impl Run {
                 Some(Input::Command(Command::ListDevices)) => self.list_devices(""),
                 Some(Input::Command(Command::EndDevice { end })) => self.end_device(end),
                 Some(Input::Command(Command::ListVersions { room, target })) => self.list_versions(room, target),
+                Some(Input::Command(Command::ListCalls { missed, before })) => self.list_calls(missed, before),
                 Some(Input::Command(Command::Post { room, text })) => self.post(room, text),
                 Some(Input::Command(Command::Edit { room, target, text })) => self.edit(room, target, text),
                 Some(Input::Command(Command::Delete { room, target })) => self.change(room, |session, room| session.delete(room, target)),
@@ -1724,6 +1735,7 @@ impl Run {
         let mentions_only_offered = session.mentions_only_offered();
         let own_devices_offered = session.own_devices_offered();
         let versions_offered = session.versions_offered();
+        let call_history_offered = session.call_history_offered();
         self.polls = 0;
         self.session = Some(session);
         // Whether this version may still be used comes before SignedIn, so the chat never shows first (task T413b).
@@ -1765,6 +1777,7 @@ impl Run {
         self.emit(Event::MentionsOnlyOffered(mentions_only_offered));
         self.emit(Event::OwnDevicesOffered(own_devices_offered));
         self.emit(Event::VersionsOffered(versions_offered));
+        self.emit(Event::CallHistoryOffered(call_history_offered));
         self.emit(Event::Sections { offered: sections_offered, sections: self.sections.1.clone() });
         self.publish_directs();
         self.publish_details();
@@ -2733,6 +2746,16 @@ impl Run {
             Some(Err(error)) => Err(self.request_failed(error).to_string()),
         };
         self.emit(Event::Versions { room, target, answer });
+    }
+
+    /// Read the calls the person had or missed (T480).
+    fn list_calls(&mut self, missed: bool, before: u64) {
+        let answer = match self.session.as_mut().map(|session| session.past_calls(missed, before)) {
+            None => Err(NOT_CONNECTED.to_owned()),
+            Some(Ok(read)) => Ok(read),
+            Some(Err(error)) => Err(self.request_failed(error).to_string()),
+        };
+        self.emit(Event::PastCalls { missed, before, answer });
     }
 
     /// Read the person's own devices (T469). Should that fail, `before` comes before the reason.
