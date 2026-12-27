@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -281,7 +281,27 @@ impl SignedInSession {
         }
         let name = path.file_name().and_then(|name| name.to_str()).map(str::to_owned).ok_or(FileOpError::Local(io::ErrorKind::InvalidInput))?;
         let local = |error: io::Error| FileOpError::Local(error.kind());
-        let mut file = File::open(path).and_then(WithoutNotes::new).map_err(local)?;
+        let file = File::open(path).and_then(WithoutNotes::new).map_err(local)?;
+        self.upload_from(room, name, file, progress)
+    }
+
+    /// Upload `file`, held in memory only, to `room` as `name` (task T472).
+    pub fn upload_bytes(&mut self, room: &str, name: &str, file: &[u8]) -> Result<Uploaded, FileOpError> {
+        if !valid_room(room) {
+            return Err(FileOpError::Lab(LabError::Usage));
+        }
+        let file = WithoutNotes::new(io::Cursor::new(file)).map_err(|error| FileOpError::Local(error.kind()))?;
+        self.upload_from(room, name.to_owned(), file, &mut |_, _| {})
+    }
+
+    fn upload_from(
+        &mut self,
+        room: &str,
+        name: String,
+        mut file: WithoutNotes<impl Read + Seek>,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<Uploaded, FileOpError> {
+        let local = |error: io::Error| FileOpError::Local(error.kind());
         let size = file.size();
         let mut hasher = Sha256::new();
         let mut buffer = vec![0u8; MAX_CHUNK];

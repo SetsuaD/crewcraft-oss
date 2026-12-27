@@ -22,7 +22,8 @@ use crewcraft::loopback::parse_query;
 use crewcraft::server_endpoint::ServerEndpoint;
 use crewcraft::worker::{Browser, WorkerConfig};
 use crewcraft_bootstrap::{Environment, ExternalEnrollment};
-use crewcraft_desktop_ui::{Action, FileChip, Update};
+use crewcraft_desktop_ui::pasted::ColorImage;
+use crewcraft_desktop_ui::{Action, FileChip, Update, decode_preview};
 use crewcraft_enroll::EnrollmentCode;
 use crewcraft_enroll::server_trust::RootFingerprint;
 use crewcraft_oidc::{Key, parse_jwks};
@@ -340,6 +341,27 @@ fn a_file_goes_from_one_person_to_another() {
     assert!(bob.act(Action::Room(save)).is_empty());
     poll_until(&mut bob, "the photo's save", |update| matches!(update, Update::Done(text) if text.starts_with("Saved to")));
     assert_eq!(fs::read(&saved).unwrap(), [start.as_slice(), picture].concat());
+
+    // A pasted picture is a PNG file with the same pixels (T472).
+    let pixels = [[200, 10, 20, 255], [0, 0, 0, 0], [1, 2, 3, 255], [255; 4], [9, 9, 9, 255], [40, 80, 120, 255]].concat();
+    let picture = Arc::new(ColorImage::from_rgba_unmultiplied([3, 2], &pixels));
+    let name = "picture-2026-12-27-140705.png".to_owned();
+    assert!(alice.act(Action::AttachPicture { room: room.clone(), name: name.clone(), picture: picture.clone() }).is_empty());
+    let updates = poll_until(&mut alice, "the picture's upload", |update| matches!(update, Update::Uploaded { .. }));
+    let Some(Update::Uploaded { file: chip, .. }) = updates.last().cloned() else { panic!("no picture") };
+    assert_eq!(chip.name, name);
+    let post = Command::PostFiles { room: room.clone(), text: String::new(), files: vec![chip.file] };
+    assert!(alice.act(Action::Room(post)).is_empty());
+    poll_until(
+        &mut bob,
+        "the picture",
+        |update| matches!(update, Update::Attachments { files, .. } if files.iter().any(|(_, chips)| chips.contains(&chip))),
+    );
+    let saved = scratch.0.join("saved.png");
+    let save = Command::Save { file: chip.file, size: chip.size, name: chip.name.clone(), to: Some(saved.clone()) };
+    assert!(bob.act(Action::Room(save)).is_empty());
+    poll_until(&mut bob, "the picture's save", |update| matches!(update, Update::Done(text) if text.starts_with("Saved to")));
+    assert_eq!(decode_preview(&fs::read(&saved).unwrap()).unwrap().pixels(), picture.pixels());
     drop(alice);
     drop(bob);
     drop(running);

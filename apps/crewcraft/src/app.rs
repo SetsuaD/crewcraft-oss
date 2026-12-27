@@ -553,6 +553,10 @@ impl Controller {
                 Ok(()) => Vec::new(),
                 Err(_) => vec![Update::Failed(format!("The page could not be opened. Get the new version of CrewCraft at {link}"))],
             },
+            Action::AttachPicture { room, name, picture } => match &self.worker {
+                Some((worker, _)) if worker.attach_picture(room, name, picture) => Vec::new(),
+                _ => vec![Update::SignedOut],
+            },
             Action::PickFiles { room, photos, most } => {
                 let step = self.files.as_mut().and_then(|files| files.pick(room, photos, most));
                 self.take_file_steps(step)

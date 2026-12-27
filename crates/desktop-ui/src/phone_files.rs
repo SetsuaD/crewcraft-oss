@@ -1,5 +1,5 @@
 //! The message box's buttons for a phone's own pickers (task T429), and how many of the picked files are still on their
-//! way to the server.
+//! way to the server, which a picture pasted on a computer is too (T472).
 //!
 //! Owns: `PhoneFiles`, the window's state for them. Called by: the composer in `lib.rs`. Calls: nothing.
 
@@ -37,14 +37,19 @@ impl PhoneFiles {
         self.adding = None;
     }
 
-    /// The buttons, or what is happening to the files picked. `attached` files wait for the next message already.
-    pub(crate) fn ui(&self, ui: &mut Ui, room: &str, attached: usize, more: impl FnOnce(&mut Ui)) -> Option<Action> {
-        let mut asked = None;
+    /// What is happening to the files on their way.
+    pub(crate) fn adding_ui(&self, ui: &mut Ui, room: &str) {
         match self.adding_to(room) {
             0 => {}
             1 => live_label(ui, "crewcraft-adding-files", RichText::new("Adding 1 file…")),
             files => live_label(ui, "crewcraft-adding-files", RichText::new(format!("Adding {files} files…"))),
         }
+    }
+
+    /// The buttons, or what is happening to the files picked. `attached` files wait for the next message already.
+    pub(crate) fn ui(&self, ui: &mut Ui, room: &str, attached: usize, more: impl FnOnce(&mut Ui)) -> Option<Action> {
+        let mut asked = None;
+        self.adding_ui(ui, room);
         let most = MAX_ATTACHMENTS.saturating_sub(attached + self.adding_to(room));
         if most == 0 {
             ui.weak(format!("A message takes at most {MAX_ATTACHMENTS} files."));

@@ -32,6 +32,7 @@ mod mentions;
 mod new_room;
 mod notifications;
 mod own_devices;
+pub mod pasted;
 mod phone_files;
 pub mod quiet;
 mod quote;
@@ -107,6 +108,13 @@ pub enum Action {
         password: Zeroizing<String>,
         code: Zeroizing<String>,
     },
+    /// Upload `picture`, pasted into the message box, to `room` as a PNG file called `name`, to attach to the next post there
+    /// (T472).
+    AttachPicture {
+        room: String,
+        name: String,
+        picture: std::sync::Arc<egui::ColorImage>,
+    },
     /// Show the phone's own picker for photos and videos, or for any file, for at most `most` files to add to the next
     /// message in `room` (task T429).
     PickFiles {
@@ -144,6 +152,9 @@ impl fmt::Debug for Action {
             Self::ConfirmAuthenticator { .. } => f.write_str("ConfirmAuthenticator { .. }"),
             Self::SignIn { email, .. } => f.debug_struct("SignIn").field("email", email).finish_non_exhaustive(),
             Self::SignInExternal { email } => f.debug_struct("SignInExternal").field("email", email).finish(),
+            Self::AttachPicture { room, name, picture } => {
+                f.debug_struct("AttachPicture").field("room", room).field("name", name).field("size", &picture.resolution()).finish()
+            }
             Self::PickFiles { room, photos, most } => {
                 f.debug_struct("PickFiles").field("room", room).field("photos", photos).field("most", most).finish()
             }
@@ -3582,9 +3593,11 @@ impl Window {
             let asked = self.phone_files.ui(ui, room, pending.len(), |ui| marks.button_ui(ui, room, focus_to));
             self.actions.extend(asked);
         } else if editing.is_none() {
+            self.phone_files.adding_ui(ui, room);
             self.attach_ui(ui, room, pending.is_empty() && !phone);
         }
         let id = ui.make_persistent_id("crewcraft-composer");
+        self.take_pasted_pictures(ui, room, id, editing.is_none());
         self.mention_ui(ui, room, mentions::Field::Composer, id, phone);
         // Files on their way belong to the message being written, so it waits for them (T429).
         let ready = editing.is_some() || self.phone_files.adding_to(room) == 0;
@@ -3685,7 +3698,7 @@ impl Window {
                 }
                 self.marks.button_ui(ui, room, &mut self.focus_to);
                 if hint {
-                    ui.add(egui::Label::new(RichText::new("Drop a file onto the window to attach it.").weak()).truncate());
+                    ui.add(egui::Label::new(RichText::new("Drop a file onto the window, or paste a picture, to attach it.").weak()).truncate());
                 }
             });
             return;

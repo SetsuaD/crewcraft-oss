@@ -45,6 +45,7 @@ use crewcraft_client_core::guest::GuestReply;
 use crewcraft_client_core::room_view::{GapNotice, GuestLobbyState, Importance, Origin, PinnedMessage, QuoteLine, ReadState, Shown, Unloaded};
 use crewcraft_client_core::sections::Section;
 use crewcraft_client_core::timeline::Line;
+use crewcraft_desktop_ui::pasted::ColorImage;
 use crewcraft_proto::activity::{ActivityFilter, ActivitySnapshot};
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::new_room::FoundPeople;
@@ -903,6 +904,12 @@ enum Input {
         room: String,
         path: std::path::PathBuf,
     },
+    /// A picture from the clipboard (task T472).
+    AttachPicture {
+        room: String,
+        name: String,
+        picture: Arc<ColorImage>,
+    },
     SignOut,
     /// From the sound of a call (task T451), with the number of the call it was started for.
     Sound(u64, Report),
@@ -1175,6 +1182,12 @@ impl Worker {
         self.input(Input::AttachCopy { room, path })
     }
 
+    /// Upload `picture` to `room` as a PNG file called `name`, to attach to a post there (task T472). False if the worker has
+    /// stopped.
+    pub fn attach_picture(&self, room: String, name: String, picture: Arc<ColorImage>) -> bool {
+        self.input(Input::AttachPicture { room, name, picture })
+    }
+
     /// End the session. Followed rooms are kept for the next sign-in. False if the worker has stopped.
     pub fn sign_out(&self) -> bool {
         self.input(Input::SignOut)
@@ -1428,6 +1441,7 @@ impl Run {
                     self.attach(room, &path);
                     crate::phone_files::remove_copy(&path);
                 }
+                Some(Input::AttachPicture { room, name, picture }) => self.attach_picture(room, &name, &picture),
                 Some(Input::Command(Command::Reply { room, parent, text })) => self.reply(room, parent, text),
                 Some(Input::Command(Command::Quote { room, quoted, text, files })) => self.quote(room, quoted, text, files),
                 Some(Input::Command(Command::Forward { from, cursor, to })) => self.forward(from, cursor, to),
@@ -2776,7 +2790,23 @@ impl Run {
         let Some(session) = self.session.as_mut() else {
             return self.emit(Event::Failed(Problem::NotSignedIn));
         };
-        match session.upload(&room, path, &mut |_, _| {}) {
+        let result = session.upload(&room, path, &mut |_, _| {});
+        self.uploaded(room, result);
+    }
+
+    fn attach_picture(&mut self, room: String, name: &str, picture: &ColorImage) {
+        let Some(session) = self.session.as_mut() else {
+            return self.emit(Event::Failed(Problem::NotSignedIn));
+        };
+        let result = match crewcraft_desktop_ui::pasted::png(picture) {
+            Some(file) => session.upload_bytes(&room, name, &file),
+            None => Err(crate::signed_in::FileOpError::Local(io::ErrorKind::InvalidData)),
+        };
+        self.uploaded(room, result);
+    }
+
+    fn uploaded(&mut self, room: String, result: Result<crate::signed_in::Uploaded, crate::signed_in::FileOpError>) {
+        match result {
             Ok(uploaded) => self.emit(Event::Uploaded { room, file: uploaded.file, name: uploaded.name, size: uploaded.size }),
             Err(crate::signed_in::FileOpError::Local(kind)) => self.emit(Event::Failed(Problem::LocalFile(kind))),
             Err(crate::signed_in::FileOpError::Lab(LabError::Chat(ChatError::Unsupported))) => self.emit(Event::Failed(Problem::FilesNotOffered)),

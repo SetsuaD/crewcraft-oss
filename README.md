@@ -106,7 +106,7 @@ under `tasks/`.
 - Work without the mouse: Ctrl+K (Cmd+K on a Mac) opens a box that goes to a room, a person or a command by part of its
   name, such as "mute" or "pause", and F1 lists the keyboard shortcuts.
 - Scroll back to a room's first message, and message search that opens the room on the hit, however old it is.
-- Files: attach them (also from the keyboard), download them, image previews, a Files area for every file in your
+- Files: attach them (also from the keyboard), paste a screenshot into a message, download them, image previews, a Files area for every file in your
   rooms, and per-person storage quotas.
 - Personal room settings shared across your devices: pin a room to the top, mute it, hide it.
 - An activity feed of mentions, replies, reactions and missed calls.

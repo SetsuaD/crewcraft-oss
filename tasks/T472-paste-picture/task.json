@@ -1,0 +1,31 @@
+{
+  "id": "T472-paste-picture",
+  "title": "Paste a screenshot into a message",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/tests/t330e_files.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/pasted.rs",
+    "crates/desktop-ui/src/phone_files.rs",
+    "crates/desktop-ui/tests/t330e_files_window.rs",
+    "docs/ACCESSIBILITY.md",
+    "tasks/T330e-files-app/test.rs"
+  ],
+  "test_path": "crates/desktop-ui/tests/t472_paste_picture.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t472_paste_picture",
+  "depends_on": [
+    "T330e-files-app",
+    "T429-iphone-files",
+    "T471-about"
+  ],
+  "spec": "On a computer a picture on the clipboard, such as a screenshot, could reach a message only as a saved file. Pasting it into the message box attaches it to the new message as a PNG file named after the local time, with the same pixels, and it can be taken off again. It goes from memory to the server; nothing is written to the disk. With the focus on no text box the picture is meant for the message too. In any other text box, while editing a message, or when the message has its ten files (those on their way count), nothing is sent and the window says why. The message cannot be sent before its picture is there.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/ACCESSIBILITY.md"
+  ]
+}
