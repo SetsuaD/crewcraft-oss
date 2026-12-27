@@ -1,0 +1,42 @@
+{
+  "id": "T483-who-is-writing",
+  "title": "Who is writing a message in the open room",
+  "crate": "crewcraft-server",
+  "files": [
+    "README.md",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/room_commands.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/writing.rs",
+    "crates/desktop-ui/tests/t483_writing_window.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/request.rs",
+    "crates/proto/src/writing.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/server.rs",
+    "crates/server-core/src/status.rs",
+    "crates/server-core/src/writing.rs",
+    "crates/server-core/tests/t483_writing.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/PARITY.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t483_writing.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t483_writing",
+  "depends_on": [
+    "T481-presence"
+  ],
+  "spec": "REQUIREMENTS 2.3 \"Typing\". Request `Writing` (tag 81, announced by `more::WRITING`) says that the asking person writes a message in a room, or only asks; it is answered with the others who do (frame 161, at most 16 names). A person counts for 6 seconds after a device of theirs last said so, until a message of theirs is there; not in a read-only room, and not while they chose to appear offline. Nothing of it is journaled. The app says it at most every 3 seconds while the text of the room's message box changes, asks with each poll about the open room unless nobody used the app for a minute, and shows the answer above the message box in a place that is always kept. On the command line: `writing`.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SPEC.md"
+  ]
+}

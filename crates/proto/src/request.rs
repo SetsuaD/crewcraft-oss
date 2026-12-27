@@ -69,6 +69,8 @@
 //!   `call_history` for its fields and the calls frame (159).
 //! - tags 79 `Here` and 80 `SetStatus` (task T481), announced by `more::PRESENCE`: who is there, and what a person shows.
 //!   See `presence` for their fields and the presence frame (160).
+//! - tag 81 `Writing` (task T483), announced by `more::WRITING`: who is writing a message in a room. See `writing` for its
+//!   fields and the frame that answers (161).
 //! - tag 57 `OpenDirect` (task T318), announced by `FEATURE_DIRECT`: find or make the direct message with one person.
 //!   See `direct` for its field, its answer and the frame that then follows every room list.
 //! - tags 58 `ListMembers` and 59 `ChangeMember` (task T319a), announced by `FEATURE_MEMBERS`: who is in a room, and
@@ -350,6 +352,8 @@ pub const LIST_CALLS: u8 = 78;
 /// `Here` and `SetStatus` (task T481).
 pub const HERE: u8 = 79;
 pub const SET_STATUS: u8 = 80;
+/// `Writing` (task T483).
+pub const WRITING: u8 = 81;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -445,6 +449,11 @@ pub enum Request {
         choice: crate::presence::Choice,
         text: String,
         minutes: u32,
+    },
+    /// Who else writes a message in `room` now; with `writing`, the asking person does (task T483; `writing`).
+    Writing {
+        room: String,
+        writing: bool,
     },
     /// For every room `ListRooms` lists, its head and the asking person's change stamp (task T354).
     RoomStamps,
@@ -1017,6 +1026,12 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.extend_from_slice(&idle_s.to_be_bytes());
             out.extend_from_slice(&known.to_be_bytes());
         }
+        Request::Writing { room, writing } => {
+            out.push(WRITING);
+            out.extend_from_slice(&id.to_be_bytes());
+            write_str(&mut out, room, 1, MAX_NAME)?;
+            out.push(u8::from(*writing));
+        }
         Request::SetStatus { choice, text, minutes } => {
             out.push(SET_STATUS);
             out.extend_from_slice(&id.to_be_bytes());
@@ -1353,6 +1368,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != LIST_CALLS
         && tag != HERE
         && tag != SET_STATUS
+        && tag != WRITING
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -1485,6 +1501,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             let (choice, text) = crate::presence::read_choice(bytes, &mut pos)?;
             Request::SetStatus { choice, text, minutes: read_u32(bytes, &mut pos)? }
         }
+        WRITING => Request::Writing { room: read_string(bytes, &mut pos, 1, MAX_NAME)?, writing: read_bool(bytes, &mut pos)? },
         LIST_CALLS => Request::ListCalls { missed: read_bool(bytes, &mut pos)?, before: read_u64(bytes, &mut pos)? },
         6 => Request::Ping,
         LIST_ROOMS => Request::ListRooms,
@@ -2364,7 +2381,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 81, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 82, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

@@ -24,6 +24,7 @@ REQUIREMENTS section is fully met.
 | Activity | Notification settings per room; quiet hours | 2.7 | M3 | partial (all messages, mentions only or nothing per room; quiet hours and a pause, per computer) |
 | Search | Messages, people, files; filters; jump to message | 2.6 | M1, M3 | partial |
 | Keyboard | Shortcuts, a list of them, a box that goes to a room or a command | 2.2, 2.20 | M3 | done on computers |
+| Presence | Who is writing a message | 2.3 | M3 | done (in the open room; not for a thread's reply box) |
 | Presence | Automatic and chosen presence, status message, out of office | 2.3, 2.16 | M1, M9 | partial (automatic, chosen and in-a-call presence, a status message with an end, do not disturb; no out of office, no "in a meeting") |
 | Calls | Audio and video calls in any chat, screen sharing, device choice | 2.5 | M7 | partial (start, join and ring in any room, end-to-end encrypted media through CrewCraft's media server; sound and mute on computers and phones; device choice on computers; cameras on computers and phones; screen sharing on computers) |
 | Calls | Call history, missed calls, call from the directory | 2.5, 2.17 | M7, M9 | partial |

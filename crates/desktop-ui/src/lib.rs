@@ -50,6 +50,7 @@ mod sound;
 mod status;
 pub mod text;
 mod versions;
+mod writing;
 
 pub use access::AccessEnds;
 pub use app_update::NewerApp;
@@ -324,6 +325,13 @@ pub enum Update {
     PresenceOffered(bool),
     /// Who is there and what the person shows; `None` when that is not known, such as without a connection.
     Presence(Option<crewcraft_client_core::presence::Presence>),
+    /// Whether the server says who writes a message (T483).
+    WritingOffered(bool),
+    /// Who else writes a message in the room now.
+    Writing {
+        room: String,
+        people: Vec<String>,
+    },
     /// The status the person set holds, or why it was not set.
     StatusSet(Result<(), String>),
     /// The person's own devices, after they were asked for and after a change (T469).
@@ -661,6 +669,8 @@ impl fmt::Debug for Update {
             Self::Versions { room, target, .. } => f.debug_struct("Versions").field("room", room).field("target", target).finish_non_exhaustive(),
             Self::PresenceOffered(offered) => f.debug_tuple("PresenceOffered").field(offered).finish(),
             Self::Presence(presence) => f.debug_tuple("Presence").field(&presence.as_ref().map(|presence| presence.people.len())).finish(),
+            Self::WritingOffered(offered) => f.debug_tuple("WritingOffered").field(offered).finish(),
+            Self::Writing { people, .. } => f.debug_tuple("Writing").field(&people.len()).finish(),
             Self::StatusSet(answer) => f.debug_tuple("StatusSet").field(answer).finish(),
             Self::OwnDevicesOffered(offered) => f.debug_tuple("OwnDevicesOffered").field(offered).finish(),
             Self::OwnDevices(devices) => f.debug_tuple("OwnDevices").field(&devices.len()).finish(),
@@ -877,6 +887,7 @@ pub struct Window {
     /// The person's own devices (T469).
     own_devices: own_devices::OwnDevices,
     status: status::Status,
+    writing: writing::Writing,
     /// What a message said before it was edited (T479).
     versions: versions::Versions,
     /// The Calls page (T480).
@@ -1492,6 +1503,8 @@ impl Window {
             Update::Versions { room, target, answer } => self.versions.told(room, target, answer),
             Update::PresenceOffered(offered) => self.status.offered = offered,
             Update::Presence(presence) => self.status.told(presence),
+            Update::WritingOffered(offered) => self.writing.offered = offered,
+            Update::Writing { room, people } => self.writing.told(room, people),
             Update::StatusSet(answer) => self.status_set(answer),
             Update::OwnDevicesOffered(offered) => self.own_devices.offered = offered,
             Update::OwnDevices(devices) => self.own_devices.told(devices),
@@ -1702,6 +1715,7 @@ impl Window {
                 self.sections = sections::Sections::default();
                 self.own_devices = own_devices::OwnDevices::default();
                 self.status = self.status.signed_out();
+                self.writing = writing::Writing::default();
                 self.versions = versions::Versions::default();
                 self.calls_page = calls_page::CallsPage::default();
                 self.colors.open = false;
@@ -3722,6 +3736,7 @@ impl Window {
             ui.add_space(6.0);
             return;
         }
+        self.writing_ui(ui, room);
         // A room that continues an archive links back to it (T352).
         let archives: std::collections::BTreeSet<String> =
             self.continued.get(room).map(|lines| lines.values().map(|(archive, _)| archive.clone()).collect()).unwrap_or_default();
@@ -3807,9 +3822,13 @@ impl Window {
             // The text of an edited message is not the room's draft, which waits until the edit is over (T434).
             if editing.is_none() {
                 self.composer.set(room, &self.draft);
+                if composer.changed() {
+                    self.say_writing(ui, room);
+                }
             }
             let send = if editing.is_some() { "Save" } else { "Send" };
             if ui.add_enabled(ready, egui::Button::new(send)).clicked() || (enter && ready) {
+                self.writing.sent();
                 // A post with files may have no text (T330e).
                 let files: Vec<[u8; 16]> = self.pending_files(room).iter().map(|chip| chip.file).collect();
                 if editing.is_none() && !files.is_empty() {

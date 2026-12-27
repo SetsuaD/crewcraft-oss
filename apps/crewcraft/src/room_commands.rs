@@ -12,7 +12,7 @@ use crate::lab_client::LabError;
 use crate::signed_in::SignedInSession;
 
 /// The commands, for the chat's help.
-pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]]";
+pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], writing";
 
 const NO_SETTINGS: &str = "This server keeps no personal room settings.";
 
@@ -29,6 +29,7 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
         "section" => section(session, room, rest),
         "versions" => versions(session, room, rest),
         "status" => status(session, rest),
+        "writing" if rest.is_empty() => writing(session, room),
         "calls" if matches!(rest, "" | "missed") => calls(session, rest == "missed"),
         _ => return None,
     })
@@ -86,6 +87,15 @@ fn versions(session: &mut SignedInSession, room: &str, cursor: &str) -> Result<S
         .collect();
     lines.extend(older.then(|| "There are older ones.".to_owned()));
     Ok(lines.join("\n"))
+}
+
+/// `writing`: who writes a message in the room now.
+fn writing(session: &mut SignedInSession, room: &str) -> Result<String, String> {
+    if !session.writing_offered() {
+        return Err("This server does not say who is writing.".into());
+    }
+    let people = session.writing(room, false).map_err(failed("Asking who is writing"))?;
+    Ok(if people.is_empty() { "Nobody else is writing.".into() } else { format!("Writing now: {}", people.join(", ")) })
 }
 
 /// `status`: who is there; `status <what> [for <minutes>] [<message>]`: what the person shows from now on. Asking does not

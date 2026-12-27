@@ -63,3 +63,4 @@ pub mod status;
 pub mod unread;
 pub mod upload;
 pub mod versions;
+pub mod writing;

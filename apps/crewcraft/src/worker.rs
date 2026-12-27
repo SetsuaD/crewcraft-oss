@@ -75,6 +75,8 @@ pub const MAX_FOLLOWED: usize = 64;
 const LIST_EVERY: u32 = 5;
 /// How often the server is told that the person is here, and asked who else is (task T481).
 const HERE_EVERY: Duration = Duration::from_secs(20);
+/// An app nobody used for this long does not ask who is writing in its open room (task T483).
+const WATCHED_FOR: Duration = Duration::from_secs(60);
 
 /// Opens a URL (the provider's https sign-in page) in the system browser (task T611h): `loopback::open_browser`, or a
 /// test's or a phone's own.
@@ -272,6 +274,13 @@ pub enum Event {
     PresenceOffered(bool),
     /// Who is there and what the person chose to show, whenever it changed; `None` once the connection is gone.
     Presence(Option<Presence>),
+    /// Whether the server says who writes a message, before every `SignedIn` (task T483).
+    WritingOffered(bool),
+    /// Who else writes a message in the open room now, whenever it changed.
+    Writing {
+        room: String,
+        people: Vec<String>,
+    },
     /// The status of `SetStatus` holds, or why it was not set.
     StatusSet(Result<(), String>),
     /// Whether the server lists the calls the person had or missed, before every `SignedIn` (task T480).
@@ -1143,6 +1152,7 @@ impl Worker {
             last_used: Instant::now(),
             next_here: Instant::now(),
             presence_known: 0,
+            writing_sent: Default::default(),
             directs_sent: None,
             details_sent: None,
             saved_sent: None,
@@ -1374,6 +1384,8 @@ struct Run {
     last_used: Instant,
     next_here: Instant,
     presence_known: u64,
+    /// The last `Event::Writing` (T483).
+    writing_sent: (String, Vec<String>),
     /// What the last `Directs` said, on this connection (task T318).
     directs_sent: Option<BTreeMap<String, String>>,
     /// What the last `RoomDetails` said, on this connection (task T319c).
@@ -1474,6 +1486,12 @@ impl Run {
                 Some(Input::Command(Command::ListVersions { room, target })) => self.list_versions(room, target),
                 Some(Input::Command(Command::ListCalls { missed, before })) => self.list_calls(missed, before),
                 Some(Input::Command(Command::InUse)) => self.in_use(),
+                Some(Input::Command(Command::Writing { room })) => {
+                    self.in_use();
+                    if self.open.as_ref() == Some(&room) {
+                        self.ask_writing(true);
+                    }
+                }
                 Some(Input::Command(Command::SetStatus { choice, text, minutes })) => self.set_status(choice, &text, minutes),
                 Some(Input::Command(Command::Post { room, text })) => self.post(room, text),
                 Some(Input::Command(Command::Edit { room, target, text })) => self.edit(room, target, text),
@@ -1626,6 +1644,7 @@ impl Run {
         if had_session {
             self.emit(Event::ActivityReset);
             self.emit(Event::Presence(None));
+            self.tell_writing(String::new(), Vec::new());
             self.emit(Event::GuestLobby(GuestUpdate::Available(false)));
         }
     }
@@ -1766,6 +1785,7 @@ impl Run {
         let versions_offered = session.versions_offered();
         let call_history_offered = session.call_history_offered();
         let presence_offered = session.presence_offered();
+        let writing_offered = session.writing_offered();
         self.polls = 0;
         self.session = Some(session);
         // Whether this version may still be used comes before SignedIn, so the chat never shows first (task T413b).
@@ -1809,6 +1829,7 @@ impl Run {
         self.emit(Event::VersionsOffered(versions_offered));
         self.emit(Event::CallHistoryOffered(call_history_offered));
         self.emit(Event::PresenceOffered(presence_offered));
+        self.emit(Event::WritingOffered(writing_offered));
         self.presence_known = 0;
         self.next_here = Instant::now();
         self.emit(Event::Sections { offered: sections_offered, sections: self.sections.1.clone() });
@@ -2811,6 +2832,29 @@ impl Run {
         }
     }
 
+    /// Ask who else writes in the open room, and with `writing` say that the person does (T483).
+    fn ask_writing(&mut self, writing: bool) {
+        let watched = writing || self.last_used.elapsed() < WATCHED_FOR;
+        let Some(room) = self.open.clone().filter(|_| watched) else { return self.tell_writing(String::new(), Vec::new()) };
+        let Some(session) = self.session.as_mut().filter(|session| session.writing_offered()) else { return };
+        match session.writing(&room, writing) {
+            Ok(people) => self.tell_writing(room, people),
+            // The person left the room a moment ago: the next poll finds that out.
+            Err(LabError::Chat(ChatError::Rejected(_))) => self.tell_writing(room, Vec::new()),
+            Err(error) => {
+                self.request_failed(error);
+            }
+        }
+    }
+
+    fn tell_writing(&mut self, room: String, people: Vec<String>) {
+        let now = (room, people);
+        if now.1 != self.writing_sent.1 || (!now.1.is_empty() && now.0 != self.writing_sent.0) {
+            self.writing_sent = now.clone();
+            self.emit(Event::Writing { room: now.0, people: now.1 });
+        }
+    }
+
     fn set_status(&mut self, choice: Choice, text: &str, minutes: u32) {
         let answer = match self.session.as_mut().map(|session| session.set_status(choice, text, minutes)) {
             None => Err(NOT_CONNECTED.to_owned()),
@@ -3643,6 +3687,10 @@ impl Run {
             };
         }
         self.poll_open_guest_lobby();
+        // After the room was read: who wrote and sent their message is not said to write.
+        if self.session.is_some() && !self.gone {
+            self.ask_writing(false);
+        }
         self.next_poll = Instant::now() + self.config.poll_interval;
     }
 

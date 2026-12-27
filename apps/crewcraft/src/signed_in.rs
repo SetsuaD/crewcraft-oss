@@ -462,6 +462,16 @@ impl SignedInSession {
         self.chat.here(idle_s, known, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
+    /// Whether the server says who writes a message (task T483).
+    pub fn writing_offered(&self) -> bool {
+        self.chat.writing_offered()
+    }
+
+    /// Who else writes a message in `room` now; with `writing`, the person does (task T483).
+    pub fn writing(&mut self, room: &str, writing: bool) -> Result<Vec<String>, LabError> {
+        self.chat.writing(room, writing, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
     /// Choose what others see of the person, for `minutes` or, with 0, until they change it (task T481).
     pub fn set_status(&mut self, choice: Choice, text: &str, minutes: u32) -> Result<(), LabError> {
         self.chat.set_status(choice, text, minutes, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)

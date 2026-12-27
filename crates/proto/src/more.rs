@@ -26,5 +26,8 @@ pub const CALL_HISTORY: u64 = 16;
 /// Who is there, and what a person says of themself: `presence` (task T481).
 pub const PRESENCE: u64 = 32;
 
+/// Who is writing a message in a room: `writing` (task T483).
+pub const WRITING: u64 = 64;
+
 /// Every feature of the second set this build knows.
-pub const ALL: u64 = MENTIONS_ONLY | SECTIONS | DEVICES | VERSIONS | CALL_HISTORY | PRESENCE;
+pub const ALL: u64 = MENTIONS_ONLY | SECTIONS | DEVICES | VERSIONS | CALL_HISTORY | PRESENCE | WRITING;

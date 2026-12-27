@@ -53,7 +53,7 @@ impl Statuses {
         self.people.entry(user.to_owned()).or_default().chosen = chosen;
     }
 
-    fn chosen(&self, user: &str, now_ms: u64) -> Chosen {
+    pub(crate) fn chosen(&self, user: &str, now_ms: u64) -> Chosen {
         let chosen = self.people.get(user).map(|person| &person.chosen).filter(|chosen| chosen.until_ms == 0 || chosen.until_ms > now_ms);
         chosen.cloned().unwrap_or_default()
     }

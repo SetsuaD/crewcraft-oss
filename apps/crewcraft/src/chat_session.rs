@@ -1077,6 +1077,31 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         }
     }
 
+    /// Whether the server says who writes a message (`more::WRITING`, task T483).
+    pub fn writing_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::WRITING != 0
+    }
+
+    /// Who else writes a message in `room` now; with `writing`, the person does (task T483).
+    pub fn writing(&mut self, room: &str, writing: bool, deadline: Instant) -> Result<Vec<String>, ChatError> {
+        if !self.writing_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = match self.exchange(Request::Writing { room: room.to_owned(), writing }, 0, 0, deadline)? {
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Writing { id: answered, people } = event
+                    && answered == id
+                {
+                    return Ok(people);
+                }
+            }
+        }
+    }
+
     /// Choose what others see of the person, for `minutes` or, with 0, until they change it (task T481).
     pub fn set_status(&mut self, choice: Choice, text: &str, minutes: u32, deadline: Instant) -> Result<(), ChatError> {
         if !self.presence() || !valid_text(text) || minutes > MAX_STATUS_MINUTES {
