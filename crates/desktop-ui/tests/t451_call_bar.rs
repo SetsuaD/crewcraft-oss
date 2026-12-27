@@ -4,7 +4,7 @@
 
 use crewcraft_client_core::room_view::OpenCall;
 use crewcraft_desktop_ui::{Action, Update, Window, fonts};
-use crewcraft_ui_model::{CallSoundState, Command, DeviceTrouble, SoundLink};
+use crewcraft_ui_model::{CallPicturesState, CallSoundState, Command, DeviceTrouble, SoundLink};
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -37,6 +37,38 @@ fn sounds(h: &mut Harness<'_, Window>, change: impl Fn(&mut CallSoundState)) {
 
 fn says(h: &Harness<'_, Window>, text: &str) -> bool {
     h.query_by_label_contains(text).is_some()
+}
+
+#[test]
+fn what_was_said_of_a_call_goes_with_it() {
+    let mut h = in_call(1100.0);
+    let enter = |h: &mut Harness<'_, Window>, call| {
+        h.state_mut().apply(Update::InCall { room: "general".into(), call, reason: None });
+        h.run_steps(4);
+    };
+    sounds(&mut h, |_| {});
+    sounds(&mut h, |sound| sound.muted = true);
+    assert!(says(&h, "Your microphone is muted."));
+    enter(&mut h, None);
+    assert!(!says(&h, "Your microphone is muted."));
+
+    // The same when another call takes its place.
+    enter(&mut h, Some(8));
+    sounds(&mut h, |_| {});
+    h.state_mut().apply(Update::CallPictures(CallPicturesState { camera_on: true, ..Default::default() }));
+    h.run_steps(4);
+    assert!(says(&h, "Your camera is on."));
+    enter(&mut h, Some(9));
+    assert!(!says(&h, "Your camera is on."));
+
+    // What the window said since then about something else stays.
+    sounds(&mut h, |_| {});
+    sounds(&mut h, |sound| sound.muted = true);
+    h.key_press_modifiers(Modifiers::ALT, Key::ArrowDown);
+    h.run_steps(4);
+    assert_eq!(h.state().announcement(), Some("Opened other."));
+    enter(&mut h, None);
+    assert_eq!(h.state().announcement(), Some("Opened other."));
 }
 
 #[test]

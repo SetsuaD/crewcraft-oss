@@ -132,7 +132,7 @@ impl Window {
             says.push(format!("{person} {does}."));
         }
         if !says.is_empty() {
-            self.announce(says.join(" "));
+            self.announce_of_call(says.join(" "));
         }
     }
 

@@ -56,9 +56,23 @@ impl Window {
         let before = self.call_muted();
         self.call_sound = Some(sound);
         match (before, self.call_muted()) {
-            (Some(false), Some(true)) => self.announce("Your microphone is muted.".to_owned()),
-            (Some(true), Some(false)) => self.announce("Your microphone is on.".to_owned()),
+            (Some(false), Some(true)) => self.announce_of_call("Your microphone is muted.".to_owned()),
+            (Some(true), Some(false)) => self.announce_of_call("Your microphone is on.".to_owned()),
             _ => {}
+        }
+    }
+
+    /// Announce something that is true only while the call is.
+    pub(crate) fn announce_of_call(&mut self, text: String) {
+        self.call_said = Some(text.clone());
+        self.announce(text);
+    }
+
+    /// The call is over, or another one: the status line keeps only what is not about it.
+    pub(crate) fn forget_call_said(&mut self) {
+        let said = self.call_said.take();
+        if said.is_some() && self.announcement == said {
+            self.announcement = None;
         }
     }
 

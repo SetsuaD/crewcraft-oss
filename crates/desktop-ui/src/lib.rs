@@ -758,6 +758,8 @@ pub struct Window {
     /// A change that happened away from focus (a new message in another room, the connection coming back), shown in
     /// the status line and announced by screen readers through a live region.
     announcement: Option<String>,
+    /// What the call this app is in announced last (`announce_of_call`).
+    call_said: Option<String>,
     /// The rooms that went since the window was last drawn, by label: one announcement says them all (`room_gone`).
     gone: Vec<String>,
     busy: bool,
@@ -1436,6 +1438,7 @@ impl Window {
                 self.in_call = entered;
                 if another {
                     self.call_sound = None;
+                    self.forget_call_said();
                     self.call_pictures_anew();
                 }
                 if let Some(reason) = reason {
