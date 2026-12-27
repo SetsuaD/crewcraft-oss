@@ -7,6 +7,9 @@
 //!
 //! A frame builds on the one before, up to the last keyframe. The counters show when one is missing: nothing is handed on
 //! then until a keyframe is here, which is asked for.
+//!
+//! Beside the frames goes a mark each second, a frame of one byte. The media server passes it on to those whose connection
+//! has no room for the picture too, so that their app can say so.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -23,6 +26,11 @@ const KEYS: usize = 2;
 const ASK_AGAIN: Duration = Duration::from_millis(500);
 /// A picture nothing came of for so long is over. Whoever shows one sends at least a frame each second.
 const OVER: Duration = Duration::from_secs(5);
+/// A picture of which nothing but marks comes for so long has no room on this connection.
+const NO_ROOM: Duration = Duration::from_secs(3);
+/// The mark, and how often it goes out. No VP8 frame is so short.
+const MARK: &[u8] = &[1];
+const MARKS: Duration = Duration::from_secs(1);
 
 /// The two pictures a person can show at the same time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -52,6 +60,8 @@ impl Picture {
 pub enum Seen {
     /// The next frame of `person`'s picture, for the decoder that had the ones before. The first is a keyframe.
     Frame { person: String, picture: Picture, data: Vec<u8> },
+    /// `person` shows this picture, but this connection is too slow for it. It comes again when there is room.
+    NoRoom { person: String, picture: Picture },
     /// `person` shows this picture no more.
     Gone { person: String, picture: Picture },
 }
@@ -68,11 +78,13 @@ struct Outgoing {
     begun: bool,
     /// Somebody needs a keyframe.
     wanted: bool,
+    /// When the last mark went out.
+    marked: Option<Instant>,
 }
 
 impl Default for Outgoing {
     fn default() -> Self {
-        Self { sender: None, begun: false, wanted: true }
+        Self { sender: None, begun: false, wanted: true, marked: None }
     }
 }
 
@@ -121,6 +133,15 @@ impl Pictures {
         sender.encrypt(&[], frame).map(Some).map_err(|_| Error::Key)
     }
 
+    /// The mark that this picture is shown, when it is time for one.
+    pub(crate) fn mark(&mut self, now: Instant, picture: Picture) -> Result<Option<Vec<u8>>, Error> {
+        let out = self.get(picture);
+        let due = out.begun && out.marked.is_none_or(|last| now >= last + MARKS);
+        let Some(sender) = out.sender.as_mut().filter(|_| due) else { return Ok(None) };
+        out.marked = Some(now);
+        sender.encrypt(&[], MARK).map(Some).map_err(|_| Error::Key)
+    }
+
     /// The word that there is no more of this picture: a frame with nothing in it. What comes later starts anew.
     pub(crate) fn end(&mut self, picture: Picture) -> Result<Option<Vec<u8>>, Error> {
         let out = self.get(picture);
@@ -146,6 +167,9 @@ struct Stream {
     whole: bool,
     /// Frames come that are of no use without a keyframe.
     awaits: bool,
+    /// Since when nothing but marks comes, and whether it was said that there is no room.
+    marks: Option<Instant>,
+    no_room: bool,
     /// Something of it was handed on, and not that it is over.
     shown: bool,
     /// The section it came in, and when its last frame did.
@@ -190,7 +214,7 @@ impl Watched {
 
     fn gone(&mut self, person: &str, picture: Picture) {
         let Some(stream) = self.streams.get_mut(&(person.to_owned(), picture)) else { return };
-        (stream.whole, stream.awaits) = (false, false);
+        (stream.whole, stream.awaits, stream.marks, stream.no_room) = (false, false, None, false);
         if std::mem::take(&mut stream.shown) {
             self.seen.push(Seen::Gone { person: person.to_owned(), picture });
         }
@@ -216,7 +240,8 @@ impl Watched {
         }
         if before.is_none_or(|stream| stream.base != base) {
             let shown = before.is_some_and(|stream| stream.shown);
-            let new = Stream { kid, base, newest: None, whole: false, awaits: false, shown, mid, last: now, asked: None };
+            let new =
+                Stream { kid, base, newest: None, whole: false, awaits: false, marks: None, no_room: false, shown, mid, last: now, asked: None };
             self.streams.insert(at.clone(), new);
         }
         let Some(stream) = self.streams.get_mut(&at) else { return true };
@@ -230,10 +255,17 @@ impl Watched {
             self.gone(&person, picture);
             return true;
         }
-        stream.whole = is_keyframe(&data) || stream.whole && next;
+        let mark = data == MARK;
+        stream.whole = !mark && is_keyframe(&data) || stream.whole && next;
         stream.awaits = !stream.whole;
-        if stream.whole {
-            stream.shown = true;
+        if !mark {
+            stream.marks = None;
+        } else if !stream.whole && now >= *stream.marks.get_or_insert(now) + NO_ROOM && !stream.no_room {
+            (stream.shown, stream.no_room) = (true, true);
+            self.seen.push(Seen::NoRoom { person: person.clone(), picture });
+        }
+        if stream.whole && !mark {
+            (stream.shown, stream.no_room) = (true, false);
             self.seen.push(Seen::Frame { person, picture, data });
         }
         true

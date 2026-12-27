@@ -420,7 +420,11 @@ before).
   kilobits a second for a screen and 160 for a camera, or 120 and 60 where only two are in the call.
 - Somebody who cannot take the floor does not get that picture, and hears everybody. The screen goes before the cameras.
   It is tried again after 15 seconds, and after twice as long each time that was too early, up to five minutes; a
-  try that fails ends at once. The app does not say yet why the picture is gone.
+  try that fails ends at once.
+- The call bar says so (T465): "Your connection is too slow for the screen of ...". Whoever shows a picture
+  sends a mark each second, a sealed frame of one byte. The server passes frames that small on also where there is no room
+  for the picture, and an app that gets nothing but marks for three seconds says what is missing.
+- A picture that begins while a connection does not carry everything waits until it is known whether there is room.
 - When a connection turns out to be too narrow, the voice breaks up for the first seconds: some four in the tests.
 
 str0m's own measurement of the network was tried and not taken, because it sends 50 kilobits a second at all times, also

@@ -248,7 +248,7 @@ impl Watching {
                             }
                         }
                     }
-                    Seen::Gone { person, picture } => {
+                    Seen::Gone { person, picture } | Seen::NoRoom { person, picture } => {
                         decoders.remove(&(person.clone(), picture));
                         stage.remove(&(Some(person), named(picture)));
                     }
@@ -270,6 +270,7 @@ pub struct Pictures {
     /// The camera to change to.
     other_camera: Option<SoundDevice>,
     shown: BTreeSet<(String, CallPicture)>,
+    no_room: BTreeSet<(String, CallPicture)>,
 }
 
 impl Pictures {
@@ -280,7 +281,17 @@ impl Pictures {
             desk.choose(DeviceChoice { camera: None, ..desk.choice() });
         }
         let state = CallPicturesState::default();
-        Self { desk, stage, showing: None, sharing: None, watching: None, state, other_camera: None, shown: BTreeSet::new() }
+        Self {
+            desk,
+            stage,
+            showing: None,
+            sharing: None,
+            watching: None,
+            state,
+            other_camera: None,
+            shown: BTreeSet::new(),
+            no_room: BTreeSet::new(),
+        }
     }
 
     /// Turn the camera on or off.
@@ -376,14 +387,20 @@ impl Pictures {
         }
         for seen in seen {
             match &seen {
+                Seen::NoRoom { person, picture } => {
+                    self.shown.insert((person.clone(), named(*picture)));
+                    self.no_room.insert((person.clone(), named(*picture)));
+                }
                 Seen::Gone { person, picture } => {
                     self.shown.remove(&(person.clone(), named(*picture)));
+                    self.no_room.remove(&(person.clone(), named(*picture)));
                     if *picture == Picture::Screen && self.state.screen_waits.as_ref() == Some(person) {
                         self.state.screen_waits = None;
                     }
                 }
                 Seen::Frame { person, picture, .. } => {
                     self.shown.insert((person.clone(), named(*picture)));
+                    self.no_room.remove(&(person.clone(), named(*picture)));
                     if watching.waiting.load(Ordering::Acquire) >= MAX_WAITING {
                         media.broken(person, *picture);
                         continue;
@@ -396,7 +413,7 @@ impl Pictures {
     }
 
     pub fn state(&self) -> CallPicturesState {
-        CallPicturesState { shown: self.shown.iter().cloned().collect(), ..self.state.clone() }
+        CallPicturesState { shown: self.shown.iter().cloned().collect(), no_room: self.no_room.iter().cloned().collect(), ..self.state.clone() }
     }
 }
 

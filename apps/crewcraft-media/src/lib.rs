@@ -74,6 +74,9 @@ const REPORTS: Duration = Duration::from_secs(1);
 /// Somebody for whom more waits than leaves in this time gets nothing more of the pictures until it has left. A page of
 /// small writing alone takes a while on a slow connection.
 const BEHIND: Duration = Duration::from_secs(3);
+/// Frames of at most so many bytes go to somebody without room for the picture too. No picture is so small: it is the word
+/// that there is one, or that it is over.
+const WORD: usize = 64;
 /// When so little waits, they get the pictures again.
 const CAUGHT_UP: Duration = Duration::from_millis(300);
 
@@ -209,9 +212,16 @@ impl Participant {
         self.slots.iter_mut().enumerate().find(|(at, slot)| slot.source.is_none() && is_for(*at, slot) == role).map(|(_, slot)| slot)
     }
 
+    /// Whether there are pictures for them and no room for any.
+    fn no_room(&self) -> bool {
+        self.slots.iter().any(|slot| slot.waits)
+            && !self.slots.iter().any(|slot| slot.kind == MediaKind::Video && slot.source.is_some() && !slot.waits)
+    }
+
     /// Share what the way to them carries among the pictures they receive, the screen first: `only` if nobody else sees
     /// these. Returns what they can take of each.
     fn share(&mut self, only: bool) -> Vec<((ParticipantId, Mid), u32)> {
+        let had_room = !self.no_room();
         let screen = self.slots.iter().rposition(|slot| slot.kind == MediaKind::Video);
         let mut pictures: Vec<(usize, &mut Slot)> =
             self.slots.iter_mut().enumerate().filter(|(_, slot)| slot.kind == MediaKind::Video && slot.source.is_some()).collect();
@@ -222,6 +232,10 @@ impl Participant {
         for ((_, slot), share) in pictures.into_iter().zip(shares) {
             slot.waits = share.is_none();
             takes.extend(slot.source.zip(share));
+        }
+        if had_room && self.no_room() {
+            self.pace.clear();
+            self.left_out = true;
         }
         takes
     }
@@ -234,12 +248,7 @@ impl Participant {
         let voice = self.rtc.codec_config().iter().find(|params| params.spec().codec == Codec::Opus).map(|params| *params.pt());
         let again = self.rtc.codec_config().iter().find(|params| params.spec().codec == Codec::Vp8).and_then(|params| params.resend());
         let again = again.map(|pt| *pt);
-        let no_room = self.slots.iter().any(|slot| slot.waits)
-            && !self.slots.iter().any(|slot| slot.kind == MediaKind::Video && slot.source.is_some() && !slot.waits);
-        if no_room {
-            self.pace.clear();
-            self.left_out = true;
-        }
+        let no_room = self.no_room();
         for input in &mut self.inputs {
             changed |= input.last.take_if(|last| now >= *last + QUIET).is_some();
         }
@@ -264,10 +273,11 @@ impl Participant {
                     let datagram = Datagram { to: sent.destination, bytes: sent.contents.to_vec() };
                     if !is_picture(&datagram.bytes, voice) {
                         out.push(datagram);
-                    } else if no_room {
-                        // Sent again for a picture they do not get any more.
                     } else if is_again(&datagram.bytes, again) {
-                        self.pace.push_again(datagram.bytes.len(), datagram);
+                        // Not for a picture they do not get any more.
+                        if !no_room {
+                            self.pace.push_again(datagram.bytes.len(), datagram);
+                        }
                     } else {
                         self.pace.push(datagram.bytes.len(), datagram);
                     }
@@ -515,10 +525,12 @@ impl MediaServer {
                 if from == id || *from_call != call || participant.slots.iter().any(|slot| slot.source == Some((*from, *mid))) {
                     continue;
                 }
+                // On a connection that does not carry everything, whether there is room is found first.
+                let waits = !participant.flow.is_wide();
                 if let Some(free) = participant.free_slot(*role) {
                     free.source = Some((*from, *mid));
                     free.needs_keyframe = true;
-                    free.waits = false;
+                    free.waits = waits;
                 }
             }
         }
@@ -589,9 +601,12 @@ impl MediaServer {
             }
             let waits = participant.pace.behind();
             participant.behind = waits > BEHIND || participant.behind && waits > CAUGHT_UP;
-            let Some(slot) = participant.slots.iter_mut().find(|slot| slot.source == Some((from, data.mid)) && !slot.waits) else {
+            let Some(slot) = participant.slots.iter_mut().find(|slot| slot.source == Some((from, data.mid))) else {
                 continue;
             };
+            if slot.waits && data.data.len() > WORD {
+                continue;
+            }
             if participant.behind && slot.kind == MediaKind::Video {
                 slot.needs_keyframe = true;
                 continue;

@@ -384,6 +384,10 @@ impl CallMedia {
         let Some(sealed) = self.pictures.seal(picture, frame)? else { return Ok(()) };
         let since = now.saturating_duration_since(*self.first_picture.get_or_insert(now));
         link.write(link.section(picture), Codec::Vp8, now, since.into(), sealed);
+        if let Some(mark) = self.pictures.mark(now, picture)? {
+            // Each frame has a time of its own in RTP.
+            link.write(link.section(picture), Codec::Vp8, now, (since + Duration::from_millis(1)).into(), mark);
+        }
         Ok(())
     }
 

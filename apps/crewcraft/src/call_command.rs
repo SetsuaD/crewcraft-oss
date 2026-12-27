@@ -5,7 +5,7 @@
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
-use crewcraft_desktop_ui::{call_problems, camera_problem, screen_problem};
+use crewcraft_desktop_ui::{call_problems, camera_problem, no_room_problem, screen_problem};
 use crewcraft_ui_model::{CallPicture, CallPicturesState, CallSoundState, Command, ScreenChoice, ScreenSource, ScreensOffered, SoundLink};
 
 use crate::room_commands::printable;
@@ -171,6 +171,9 @@ fn shows(now: &mut Now, pictures: CallPicturesState, say: &mut dyn FnMut(&str)) 
         say(if is.screen_on { "You are sharing your screen." } else { "Your screen is not shared any more." });
     }
     if let Some(problem) = screen_problem(is).filter(|_| (&is.screen, &is.screen_waits) != (&before.screen, &before.screen_waits)) {
+        say(&problem);
+    }
+    if let Some(problem) = no_room_problem(is).filter(|_| is.no_room != before.no_room) {
         say(&problem);
     }
     if let Some(problem) = camera_problem(is).filter(|_| is.camera != before.camera) {

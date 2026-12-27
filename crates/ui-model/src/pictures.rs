@@ -31,8 +31,9 @@ pub struct CallPicturesState {
     pub screen: Option<DeviceTrouble>,
     /// Who shares a screen in this person's place: only one is shown at a time, and theirs was first.
     pub screen_waits: Option<String>,
-    /// What the others show.
+    /// What the others show, and which of these this connection is too slow for (T465).
     pub shown: Vec<(String, CallPicture)>,
+    pub no_room: Vec<(String, CallPicture)>,
 }
 
 /// A screen or a window a person can share.

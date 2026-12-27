@@ -4,7 +4,7 @@
 //! Called by `lib.rs` with the app's `CallSound` updates and in every frame; the keys are in `go_to.rs`. Joining and
 //! leaving stay in the room's header (`call_controls`).
 
-use crewcraft_ui_model::{CallPicturesState, CallSoundState, Command, DeviceTrouble, SoundLink};
+use crewcraft_ui_model::{CallPicture, CallPicturesState, CallSoundState, Command, DeviceTrouble, SoundLink};
 use egui::{Button, Label, RichText, Ui, vec2};
 
 use crate::share::screen_problem;
@@ -30,6 +30,18 @@ pub fn problems(sound: &CallSoundState) -> Vec<String> {
 /// Why the others cannot see this person, though their camera is on.
 pub fn camera_problem(pictures: &CallPicturesState) -> Option<String> {
     pictures.camera.as_ref().map(|trouble| device_problem("camera", trouble, "the others cannot see you"))
+}
+
+/// Why pictures that others show are not there: this connection is too slow for them.
+pub fn no_room_problem(pictures: &CallPicturesState) -> Option<String> {
+    let of = |(person, picture): &(String, CallPicture)| match picture {
+        CallPicture::Camera => format!("the camera of {person}"),
+        CallPicture::Screen => format!("the screen of {person}"),
+    };
+    let missing: Vec<String> = pictures.no_room.iter().map(of).collect();
+    let (last, others) = missing.split_last()?;
+    let (list, comes) = if others.is_empty() { (last.clone(), "It comes") } else { (format!("{} and {last}", others.join(", ")), "They come") };
+    Some(format!("Your connection is too slow for {list}. {comes} back when there is room."))
 }
 
 fn device_problem(device: &str, trouble: &DeviceTrouble, so: &str) -> String {
@@ -150,6 +162,7 @@ impl Window {
             let mut problems = self.call_sound.as_ref().map(problems).unwrap_or_default();
             problems.extend(camera_problem(&self.pictures.state));
             problems.extend(screen_problem(&self.pictures.state));
+            problems.extend(no_room_problem(&self.pictures.state));
             let problems = problems.join(" ");
             if !problems.is_empty() {
                 live_label(ui, "crewcraft-call-sound", RichText::new(problems).color(ui.visuals().warn_fg_color));
