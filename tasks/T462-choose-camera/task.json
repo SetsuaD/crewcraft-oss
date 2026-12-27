@@ -1,0 +1,44 @@
+{
+  "id": "T462-choose-camera",
+  "title": "Choosing the camera for calls",
+  "crate": "crewcraft",
+  "files": [
+    "README.md",
+    "apps/crewcraft-media-server/tests/t451_call_runs.rs",
+    "apps/crewcraft/src/call_pictures.rs",
+    "apps/crewcraft/src/call_sound.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/sound_file.rs",
+    "apps/crewcraft/tests/t452_call_devices.rs",
+    "crates/desktop-ui/src/call_bar.rs",
+    "crates/desktop-ui/src/call_stage.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/share.rs",
+    "crates/desktop-ui/src/sound.rs",
+    "crates/desktop-ui/tests/t452_choose_devices.rs",
+    "crates/desktop-ui/tests/t459_call_stage.rs",
+    "crates/desktop-ui/tests/t460_share.rs",
+    "crates/desktop-ui/tests/t462_choose_camera.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/CALLS.md",
+    "tasks/T451-call-runs/test.rs",
+    "tasks/T452-call-devices/test.rs",
+    "tasks/T459-call-stage/test.rs"
+  ],
+  "test_path": "apps/crewcraft/tests/t462_choose_camera.rs",
+  "test_cmd": "cargo test -p crewcraft --test t462_choose_camera",
+  "depends_on": [
+    "T452-call-devices",
+    "T460-share-screen"
+  ],
+  "spec": "A person chooses which camera their calls use on this computer, in the dialog that chooses the microphone and speaker, and with `crewcraft sound camera <number>|system`. DeviceChoice has a camera and SoundDevices the cameras there are. A camera that is on changes to the chosen one at once. While the chosen one is away the system's shows in its place, the call bar says so, and the chosen one is tried again every 3 seconds, as with the sound devices. The choice is in sound.toml in a section of its own, so a file from before still counts. An app that has no camera offers no list of them, and its button stays Sound; elsewhere it is Devices. A choice that the keyboard reaches scrolls into view, here and in the dialog for sharing a screen.",
+  "status": "done",
+  "context": [
+    "AGENTS.md",
+    "docs/CALLS.md",
+    "apps/crewcraft/src/sound_file.rs",
+    "crates/desktop-ui/src/sound.rs"
+  ]
+}

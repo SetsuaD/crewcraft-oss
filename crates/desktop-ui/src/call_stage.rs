@@ -33,7 +33,7 @@ const SHAPE: f32 = 4.0 / 3.0;
 pub(crate) struct Pictures {
     stage: Option<CallStage>,
     /// Whether this device has a camera the app can use.
-    has_camera: bool,
+    pub(crate) has_camera: bool,
     pub(crate) state: CallPicturesState,
     textures: BTreeMap<PictureOf, (u64, TextureHandle)>,
     /// The picture the person made large, or, with `None` inside, that none shall be.

@@ -1,11 +1,12 @@
-//! The dialog that chooses the microphone and speaker for calls on this computer (task T452).
+//! The dialog that chooses the microphone, the speaker and, where the app has a camera, the camera for calls on this
+//! computer (tasks T452 and T462).
 //!
 //! Called by `lib.rs` (the dialog, `Update::SoundDevices`), `call_bar.rs` (its button) and `go_to.rs`. The app keeps the
 //! choice and looks for the devices (`Action::FindSoundDevices`, `Action::UseSoundDevices`); without `set_sound_choice`
 //! nothing here is offered.
 
 use crewcraft_ui_model::{DeviceChoice, DeviceTrouble, SoundDevice, SoundDevices};
-use egui::{Button, Id, Key, RichText, ScrollArea, Ui, vec2};
+use egui::{Button, Id, Key, Response, RichText, ScrollArea, Ui, vec2};
 
 use crate::{Action, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, live_label};
 
@@ -20,11 +21,20 @@ pub(crate) struct SoundForm {
     focus_first: bool,
 }
 
+/// One choice in a list that scrolls: it comes into view when the keyboard reaches it.
+pub(crate) fn listed_choice(ui: &mut Ui, chosen: bool, name: &str) -> Response {
+    let choice = ui.radio(chosen, name);
+    if choice.gained_focus() {
+        choice.scroll_to_me(None);
+    }
+    choice
+}
+
 /// One list of devices to choose from; the system's own choice comes first.
 fn choose(ui: &mut Ui, title: &str, what: &str, listed: &[SoundDevice], chosen: &mut Option<SoundDevice>, focus: bool) {
     ui.add_space(6.0);
     ui.label(RichText::new(title).strong());
-    let system = ui.radio(chosen.is_none(), format!("The system's {what}"));
+    let system = listed_choice(ui, chosen.is_none(), &format!("The system's {what}"));
     if focus {
         system.request_focus();
     }
@@ -36,7 +46,7 @@ fn choose(ui: &mut Ui, title: &str, what: &str, listed: &[SoundDevice], chosen: 
     for (device, there) in listed.iter().map(|device| (device, true)).chain(away.iter().map(|device| (device, false))) {
         let name = if there { device.name.clone() } else { format!("{} (not there now)", device.name) };
         let selected = chosen.as_ref().is_some_and(|chosen| chosen.id == device.id);
-        if ui.push_id((what, &device.id), |ui| ui.radio(selected, name)).inner.clicked() {
+        if ui.push_id((what, &device.id), |ui| listed_choice(ui, selected, &name)).inner.clicked() {
             *chosen = Some(device.clone());
         }
     }
@@ -64,7 +74,7 @@ impl Window {
 
     /// The dialog, over whatever the window shows. Esc closes it.
     pub(crate) fn sound_ui(&mut self, ui: &mut Ui) {
-        let form = &mut self.sound;
+        let (form, cameras) = (&mut self.sound, self.pictures.has_camera);
         let (true, Some(before)) = (form.open, form.choice.clone()) else { return };
         let mut choice = before.clone();
         let screen = ui.ctx().content_rect().size();
@@ -75,12 +85,12 @@ impl Window {
         let area = egui::Modal::default_area(id).anchor(egui::Align2::CENTER_TOP, vec2(0.0, 40.0));
         let dialog = egui::Modal::new(id).area(area).show(ui.ctx(), |ui| {
             ui.set_width((screen.x - 48.0).min(380.0));
-            ui.heading("Microphone and speaker");
+            ui.heading(if cameras { "Microphone, speaker and camera" } else { "Microphone and speaker" });
             ui.label("For calls on this computer. A change counts at once, also in the call you are in.");
             let none = SoundDevices::default();
             let (devices, says) = match &form.found {
                 None => (&none, "Looking for devices...".to_owned()),
-                Some(Ok(devices)) if devices.microphones.is_empty() && devices.speakers.is_empty() => (devices, "No devices were found.".to_owned()),
+                Some(Ok(devices)) if *devices == none => (devices, "No devices were found.".to_owned()),
                 Some(Ok(devices)) => (devices, String::new()),
                 Some(Err(DeviceTrouble::NoSoundSystem)) => (&none, "The sound of this computer cannot be reached.".to_owned()),
                 Some(Err(DeviceTrouble::Denied)) => (&none, "The system does not let this app see its devices.".to_owned()),
@@ -91,6 +101,9 @@ impl Window {
             ScrollArea::vertical().max_height((screen.y - 260.0).max(120.0)).show(ui, |ui| {
                 choose(ui, "Microphone", "microphone", &devices.microphones, &mut choice.microphone, std::mem::take(&mut form.focus_first));
                 choose(ui, "Speaker", "speaker", &devices.speakers, &mut choice.speaker, false);
+                if cameras {
+                    choose(ui, "Camera", "camera", &devices.cameras, &mut choice.camera, false);
+                }
             });
             ui.add_space(8.0);
             ui.horizontal(|ui| {

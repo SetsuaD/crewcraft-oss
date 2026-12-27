@@ -61,6 +61,7 @@ impl Desk {
         let there = SoundDevices {
             microphones: vec![device("mic", "Built-in"), device(HEADSET, "Blue \"Headset\"")],
             speakers: vec![device("box", "Built-in"), device("ears", "Headphones")],
+            cameras: Vec::new(),
         };
         Arc::new(Self { there: Mutex::new(there), open: Arc::default(), opened: Mutex::default() })
     }
@@ -103,7 +104,7 @@ fn device(id: &str, name: &str) -> SoundDevice {
 }
 
 fn headset() -> DeviceChoice {
-    DeviceChoice { microphone: Some(device(HEADSET, "Blue \"Headset\"")), speaker: None }
+    DeviceChoice { microphone: Some(device(HEADSET, "Blue \"Headset\"")), ..DeviceChoice::default() }
 }
 
 struct Scratch(PathBuf);

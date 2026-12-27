@@ -134,6 +134,21 @@ fn a_window_is_chosen_from_the_list() {
 }
 
 #[test]
+fn a_long_list_follows_the_keyboard() {
+    let mut c = Call::new(true);
+    c.press("Share screen");
+    let window = |at: usize| ScreenSource { id: at.to_string(), name: format!("Window {at}"), window: true };
+    c.found(Ok(ScreensOffered::Listed((1..=60).map(window).collect())));
+    for _ in 1..60 {
+        c.key(Modifiers::NONE, Key::Tab);
+    }
+    c.h.run_steps(30);
+    assert!(c.focused("Window 60"));
+    let (last, below) = (c.h.get_by_label("Window 60").rect(), c.h.get_by_label("Look again").rect());
+    assert!(last.bottom() <= below.top(), "{last:?} {below:?}");
+}
+
+#[test]
 fn nothing_is_shared_by_accident() {
     let mut c = Call::new(true);
     // An answer nobody waits for opens nothing.

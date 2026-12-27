@@ -181,7 +181,7 @@ fn every_picture_has_its_place() {
         c.press(if phone { "Activity" } else { "Calendar" });
         let beside = c.at(&names[0]).top() == c.at(&names[1]).top();
         assert!(beside || size[0] < size[1], "{size:?}: a wide window has them beside each other");
-        for button in ["Mute microphone", "Turn camera off", "Sound", "Go to the call", "Hide pictures"] {
+        for button in ["Mute microphone", "Turn camera off", "Devices", "Go to the call", "Hide pictures"] {
             assert!(c.h.ctx.content_rect().contains_rect(c.at(button)), "{size:?}: {button}");
         }
         let before = c.at(&names[0]).height();

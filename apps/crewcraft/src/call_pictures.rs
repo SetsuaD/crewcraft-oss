@@ -16,7 +16,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crewcraft_call_media::{CallMedia, Picture, Seen};
-use crewcraft_ui_model::{CallPicture, CallPicturesState, DeviceTrouble, PictureImage, ScreenChoice, ScreenSource, ScreensOffered, StageOfCall};
+use crewcraft_ui_model::{
+    CallPicture, CallPicturesState, DeviceTrouble, PictureImage, ScreenChoice, ScreenSource, ScreensOffered, SoundDevice, StageOfCall,
+};
 use crewcraft_video::{Cameras, Decoder, Encoder, End, Frame, Image, Offer, Screen, Size};
 
 use crate::call_sound::{CallDesk, Device};
@@ -116,7 +118,7 @@ impl Maker {
         let mut told = None;
         while !self.stopped() {
             let devices = desk.devices();
-            camera.turn(Instant::now(), None, |camera| camera.lost(), move |id| devices.camera(id));
+            camera.turn(Instant::now(), desk.choice().camera, |camera| camera.lost(), move |id| devices.camera(id));
             if camera.trouble != told {
                 told.clone_from(&camera.trouble);
                 self.tell(Made::Trouble(told.clone()));
@@ -291,7 +293,8 @@ impl Pictures {
         for made in self.showing.as_mut().map(|showing| showing.turn(now, media, Picture::Camera)).unwrap_or_default() {
             match made {
                 Made::Trouble(trouble) | Made::Over(trouble) => {
-                    if trouble.is_some() {
+                    // Another one that is used instead gives pictures too.
+                    if !matches!(trouble, None | Some(DeviceTrouble::Instead(_))) {
                         self.stage.remove(&(None, CallPicture::Camera));
                     }
                     self.state.camera = trouble;
@@ -356,6 +359,12 @@ pub struct SystemCameras(std::sync::Mutex<Option<Arc<Cameras>>>);
 impl SystemCameras {
     fn found(&self) -> Arc<Cameras> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(|| Arc::new(Cameras::system())).clone()
+    }
+
+    /// None when they cannot be listed: a call says why when a camera is turned on.
+    pub fn list(&self) -> Vec<SoundDevice> {
+        let found = self.found().list().unwrap_or_default();
+        found.into_iter().map(|crewcraft_video::Device { id, name }| SoundDevice { id, name }).collect()
     }
 
     pub fn open(&self, id: Option<&str>) -> Result<Box<dyn CallCamera>, DeviceTrouble> {

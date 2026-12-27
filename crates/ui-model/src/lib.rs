@@ -47,25 +47,28 @@ pub enum DeviceTrouble {
     Other(String),
 }
 
-/// A microphone or speaker, as the system knows it and as it is called for people (task T452).
+/// A microphone, speaker or camera (task T462), as the system knows it and as it is called for people (task T452).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SoundDevice {
     pub id: String,
     pub name: String,
 }
 
-/// The microphones and speakers there are (task T452).
+/// The microphones, speakers and cameras there are (tasks T452 and T462).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SoundDevices {
     pub microphones: Vec<SoundDevice>,
     pub speakers: Vec<SoundDevice>,
+    pub cameras: Vec<SoundDevice>,
 }
 
-/// The microphone and speaker a person chose for calls on this computer; `None` is the system's own (task T452).
+/// The microphone, speaker and camera a person chose for calls on this computer; `None` is the system's own (tasks T452
+/// and T462).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeviceChoice {
     pub microphone: Option<SoundDevice>,
     pub speaker: Option<SoundDevice>,
+    pub camera: Option<SoundDevice>,
 }
 
 /// How the call this app is in sounds (task T451).

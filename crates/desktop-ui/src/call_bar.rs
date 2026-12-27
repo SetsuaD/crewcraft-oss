@@ -107,7 +107,8 @@ impl Window {
                         }
                     }
                     if self.sound_offered() {
-                        let sound = ui.add(Button::new("Sound").min_size(vec2(0.0, height)));
+                        let text = if self.pictures.has_camera { "Devices" } else { "Sound" };
+                        let sound = ui.add(Button::new(text).min_size(vec2(0.0, height)));
                         if sound.clicked() {
                             self.open_sound(Some(sound.id));
                         }

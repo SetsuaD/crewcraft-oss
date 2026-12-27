@@ -38,7 +38,9 @@ enum Do {
     Set(RoomSetting, bool),
     List(Show),
     Sections,
-    Call { video: bool },
+    Call {
+        video: bool,
+    },
     JoinCall,
     LeaveCall,
     Mute,
@@ -46,6 +48,8 @@ enum Do {
     Share,
     StopSharing,
     Sound,
+    /// The same dialog, where the app has a camera too.
+    Devices,
     Pause,
     EndPause,
     Quiet,
@@ -128,6 +132,7 @@ impl Do {
             Self::Share => "Share your screen with the call",
             Self::StopSharing => "Stop sharing your screen",
             Self::Sound => "Choose the microphone and speaker for calls",
+            Self::Devices => "Choose the microphone, speaker and camera for calls",
             Self::Pause => "Pause notifications for 1 hour",
             Self::EndPause => "End the pause of notifications",
             Self::Quiet => "Change the quiet hours",
@@ -259,7 +264,7 @@ impl Window {
         can.extend(self.call_muted().map(|_| Do::Mute));
         can.extend(self.camera_on().map(|_| Do::Camera));
         can.extend(self.screen_on().map(|on| if on { Do::StopSharing } else { Do::Share }));
-        can.extend(self.sound_offered().then_some(Do::Sound));
+        can.extend(self.sound_offered().then_some(if self.pictures.has_camera { Do::Devices } else { Do::Sound }));
         if self.quiet_offered() {
             can.push(if self.quiet_paused() { Do::EndPause } else { Do::Pause });
             can.push(Do::Quiet);
@@ -378,7 +383,7 @@ impl Window {
                 self.show_rooms = show;
                 self.focus_shown = true;
             }
-            Do::Sound => {
+            Do::Sound | Do::Devices => {
                 let opener = self.go_to.before.take();
                 self.open_sound(opener);
             }

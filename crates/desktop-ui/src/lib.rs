@@ -117,7 +117,7 @@ pub enum Action {
     },
     /// Stop waiting for the browser in that sign-in.
     CancelSignIn,
-    /// Look for the computer's microphones and speakers; `Update::SoundDevices` answers (task T452).
+    /// Look for the computer's microphones, speakers and cameras; `Update::SoundDevices` answers (task T452).
     FindSoundDevices,
     /// Look for the screens and windows there are; the answer is `Update::Screens` (task T460).
     FindScreens,
@@ -345,7 +345,7 @@ pub enum Update {
         call: Option<u64>,
         reason: Option<String>,
     },
-    /// The microphones and speakers there are, for `Action::FindSoundDevices` (task T452).
+    /// The microphones, speakers and cameras there are, for `Action::FindSoundDevices` (tasks T452 and T462).
     SoundDevices(Result<crewcraft_ui_model::SoundDevices, crewcraft_ui_model::DeviceTrouble>),
     /// How the person says what to share, for `Action::FindScreens` (task T460).
     Screens(Result<crewcraft_ui_model::ScreensOffered, crewcraft_ui_model::DeviceTrouble>),

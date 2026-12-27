@@ -154,7 +154,7 @@ mod system {
         fn list(&self) -> Result<SoundDevices, DeviceTrouble> {
             let named = |devices: Vec<Device>| devices.into_iter().map(|Device { id, name }| SoundDevice { id, name }).collect();
             let found = self.0.devices().map_err(trouble)?;
-            Ok(SoundDevices { microphones: named(found.microphones), speakers: named(found.speakers) })
+            Ok(SoundDevices { microphones: named(found.microphones), speakers: named(found.speakers), cameras: self.1.list() })
         }
 
         fn microphone(&self, id: Option<&str>) -> Result<Box<dyn CallMicrophone>, DeviceTrouble> {

@@ -7,6 +7,7 @@
 use crewcraft_ui_model::{CallPicturesState, Command, DeviceTrouble, ScreenChoice, ScreenSource, ScreensOffered};
 use egui::{Button, Id, Key, RichText, ScrollArea, Ui, vec2};
 
+use crate::sound::listed_choice;
 use crate::{Action, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, live_label};
 
 pub(crate) struct ShareForm {
@@ -121,7 +122,7 @@ impl Window {
                     ui.label(RichText::new(title).strong());
                     for source in sources {
                         let is = form.chosen.as_ref() == Some(&source.id);
-                        let choice = ui.push_id(&source.id, |ui| ui.radio(is, source.name.as_str())).inner;
+                        let choice = ui.push_id(&source.id, |ui| listed_choice(ui, is, &source.name)).inner;
                         if std::mem::take(&mut focus) {
                             choice.request_focus();
                         }

@@ -1,4 +1,4 @@
-//! Which microphone and speaker this computer's calls use (task T452), kept between runs of the app: the file `sound.toml`
+//! Which microphone, speaker and camera this computer's calls use (tasks T452 and T462), kept between runs of the app: the file `sound.toml`
 //! in the app's data folder, its format, and `crewcraft sound`, which shows and changes it without the window.
 //!
 //! The file is this computer's and not the person's on every device, because devices are. It holds what the system calls
@@ -21,7 +21,7 @@ const MAX_BYTES: usize = 8 * 1024;
 /// The choice in `dir`: the system's devices without a file, else why the file is not used, in words for the person.
 pub fn load(dir: &Path) -> Result<DeviceChoice, String> {
     let path = dir.join(SOUND_FILE);
-    let unused = |why: String| format!("{SOUND_FILE} was not used, so calls use the system's microphone and speaker: {why}");
+    let unused = |why: String| format!("{SOUND_FILE} was not used, so calls use the system's microphone, speaker and camera: {why}");
     match std::fs::metadata(&path) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(DeviceChoice::default()),
         Ok(meta) if !meta.is_file() || meta.len() > MAX_BYTES as u64 => return Err(unused(format!("it is not a file of at most {MAX_BYTES} bytes"))),
@@ -33,13 +33,13 @@ pub fn load(dir: &Path) -> Result<DeviceChoice, String> {
 
 pub fn save(dir: &Path, choice: &DeviceChoice) -> Result<(), String> {
     crate::unsent_file::replace(dir, SOUND_FILE, to_text(choice).as_bytes())
-        .map_err(|error| format!("The microphone and speaker you chose hold until CrewCraft closes: they could not be saved ({error})."))
+        .map_err(|error| format!("The devices you chose for calls hold until CrewCraft closes: they could not be saved ({error})."))
 }
 
 fn to_text(choice: &DeviceChoice) -> String {
-    let mut text = "# The microphone and speaker for calls on this computer. Without one, the system's is used.\n".to_owned();
+    let mut text = "# The microphone, speaker and camera for calls on this computer. Without one, the system's is used.\n".to_owned();
     let quoted = |text: &str| text.replace(char::is_control, " ").replace('\\', "\\\\").replace('"', "\\\"");
-    for (section, device) in [("microphone", &choice.microphone), ("speaker", &choice.speaker)] {
+    for (section, device) in [("microphone", &choice.microphone), ("speaker", &choice.speaker), ("camera", &choice.camera)] {
         if let Some(SoundDevice { id, name }) = device {
             let _ = write!(text, "\n[{section}]\nid = \"{}\"\nname = \"{}\"\n", quoted(id), quoted(name));
         }
@@ -49,7 +49,7 @@ fn to_text(choice: &DeviceChoice) -> String {
 
 fn from_text(text: &str) -> Result<DeviceChoice, toml::Error> {
     let doc = toml::parse(text, MAX_BYTES)?;
-    doc.check_sections(&["microphone", "speaker"], &[])?;
+    doc.check_sections(&["microphone", "speaker", "camera"], &[])?;
     let device = |name: &str| -> Result<Option<SoundDevice>, toml::Error> {
         let Some(section) = doc.sections.get(name) else { return Ok(None) };
         section.check_keys(name, &["id", "name"])?;
@@ -57,7 +57,7 @@ fn from_text(text: &str) -> Result<DeviceChoice, toml::Error> {
         let name = section.opt_str("name")?.map_or_else(|| id.clone(), |(name, _)| name.to_owned());
         Ok(Some(SoundDevice { id, name }))
     };
-    Ok(DeviceChoice { microphone: device("microphone")?, speaker: device("speaker")? })
+    Ok(DeviceChoice { microphone: device("microphone")?, speaker: device("speaker")?, camera: device("camera")? })
 }
 
 /// What a person at the command line is told of a trouble.
@@ -70,7 +70,7 @@ fn told(trouble: DeviceTrouble) -> String {
     }
 }
 
-/// `crewcraft sound`: with a `change`, a kind ("microphone" or "speaker") and a number in its list or "system", choose
+/// `crewcraft sound`: with a `change`, a kind ("microphone", "speaker" or "camera") and a number in its list or "system", choose
 /// that one. Returns the lists with what is chosen, to print.
 pub fn command(dir: &Path, devices: &dyn CallDevices, change: Option<(&str, &str)>) -> Result<String, String> {
     let mut choice = load(dir)?;
@@ -79,7 +79,8 @@ pub fn command(dir: &Path, devices: &dyn CallDevices, change: Option<(&str, &str
         let (listed, chosen) = match kind {
             "microphone" => (&found.microphones, &mut choice.microphone),
             "speaker" => (&found.speakers, &mut choice.speaker),
-            _ => return Err("choose a microphone or a speaker".into()),
+            "camera" => (&found.cameras, &mut choice.camera),
+            _ => return Err("choose a microphone, a speaker or a camera".into()),
         };
         *chosen = match which {
             "system" => None,
@@ -91,7 +92,12 @@ pub fn command(dir: &Path, devices: &dyn CallDevices, change: Option<(&str, &str
         save(dir, &choice)?;
     }
     let mut text = String::new();
-    for (kind, listed, chosen) in [("microphone", &found.microphones, &choice.microphone), ("speaker", &found.speakers, &choice.speaker)] {
+    let kinds = [
+        ("microphone", &found.microphones, &choice.microphone),
+        ("speaker", &found.speakers, &choice.speaker),
+        ("camera", &found.cameras, &choice.camera),
+    ];
+    for (kind, listed, chosen) in kinds {
         let mark = |on: bool| if on { '*' } else { ' ' };
         let _ = writeln!(text, "{kind}:\n{} system  what the system uses", mark(chosen.is_none()));
         for (at, device) in listed.iter().enumerate() {

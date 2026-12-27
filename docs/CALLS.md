@@ -315,8 +315,9 @@ the `CallMedia`, its UDP socket, the microphone and the speaker. The worker owns
    only the connection to the chat server is lost: that comes back by itself, and the call goes on meanwhile.
 5. Muting sends nothing at all. The microphone stays open, so the system may still show it as in use.
 
-**Choosing the devices, built (T452).** The Sound button in the call bar, or "Choose the microphone and speaker for calls"
-in the Ctrl+K box at any time, lists the computer's microphones and speakers. A choice counts at once, in a running call
+**Choosing the devices, built (T452; cameras T462).** The Devices button in the call bar, or "Choose the microphone,
+speaker and camera for calls" in the Ctrl+K box at any time, lists the computer's microphones, speakers and cameras (the
+button is called Sound in an app that offers no camera). A choice counts at once, in a running call
 too, and is kept in `sound.toml` in the app's data folder: it belongs to this computer and not to the person, because
 devices do. `crewcraft sound` lists and chooses the same at the command line. While the chosen device is away the system's
 is used and the call bar says so; the chosen one is tried again every 3 seconds and taken back when it is there. With no
@@ -339,7 +340,7 @@ Not yet: a level meter.
 
 **From the command line, built (T454).** `crewcraft lab call`, beside the development client `lab chat` and like it only
 for a server on the same computer, enrolls a device, signs in, and starts the call of a room or joins the one there is.
-It uses the microphone and speaker of `crewcraft sound`, takes `mute`, `unmute`, `camera on`, `camera off`,
+It uses the microphone, speaker and camera of `crewcraft sound`, takes `mute`, `unmute`, `camera on`, `camera off`,
 `screen on`, `screen off`, `who` and `leave`, and prints what the call
 bar would say. A terminal that closes leaves the call. The call is the window's own: `apps/crewcraft/src/call_command.rs`
 only drives the worker. An installed app's own sign-in cannot be used from the command line yet.
@@ -391,7 +392,7 @@ past them. The rate is fixed. The library's own measurement of the network was t
 and not taken, because it sends 50 kilobits a second at all times, also while everybody is muted. Pictures do not adapt to
 a slow network yet.
 
-Not yet: choosing among several cameras, pictures in a window of their own, sharing from a phone, the sound of what is
+Not yet: pictures in a window of their own, sharing from a phone, the sound of what is
 shared.
 
 **Phones, built (T455).** The same call runs on iPhone and Android. `apps/crewcraft/src/phone_sound.rs` tells the phone

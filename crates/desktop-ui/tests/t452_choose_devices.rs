@@ -19,7 +19,7 @@ fn in_call(size: [f32; 2], offered: bool) -> Harness<'static, Window> {
         .with_context_setup(|ctx| ctx.set_fonts(fonts()))
         .build_ui_state(|ui, window: &mut Window| window.ui(ui), Window::new());
     if offered {
-        h.state_mut().set_sound_choice(DeviceChoice { microphone: Some(device("Headset")), speaker: None });
+        h.state_mut().set_sound_choice(DeviceChoice { microphone: Some(device("Headset")), ..DeviceChoice::default() });
     }
     h.state_mut().apply(Update::SignedIn { email: "ana@example.org".into(), rooms: vec!["general".into()] });
     h.state_mut().apply(Update::InCall { room: "general".into(), call: Some(7), reason: None });
@@ -45,17 +45,18 @@ fn another_device_is_chosen() {
     assert_eq!(h.state_mut().take_actions(), [Action::FindSoundDevices]);
     assert!(h.query_by_label("Looking for devices...").is_some());
     // The chosen one is not in the list: it is still what is chosen.
-    let devices = SoundDevices { microphones: vec![device("Built-in"), device(LONG)], speakers: vec![device("Headphones")] };
+    let devices =
+        SoundDevices { microphones: vec![device("Built-in"), device(LONG)], speakers: vec![device("Headphones")], ..SoundDevices::default() };
     h.state_mut().apply(Update::SoundDevices(Ok(devices)));
     h.run_steps(4);
     assert!(h.query_by_label("Looking for devices...").is_none());
     assert!(chosen(&h, "Headset (not there now)") && chosen(&h, "The system's speaker") && !chosen(&h, "The system's microphone"));
 
     tap(&mut h, "Headphones");
-    let both = DeviceChoice { microphone: Some(device("Headset")), speaker: Some(device("Headphones")) };
+    let both = DeviceChoice { microphone: Some(device("Headset")), speaker: Some(device("Headphones")), ..DeviceChoice::default() };
     assert_eq!(h.state_mut().take_actions(), [Action::UseSoundDevices(both)]);
     tap(&mut h, "The system's microphone");
-    let speaker = DeviceChoice { microphone: None, speaker: Some(device("Headphones")) };
+    let speaker = DeviceChoice { speaker: Some(device("Headphones")), ..DeviceChoice::default() };
     assert_eq!(h.state_mut().take_actions(), [Action::UseSoundDevices(speaker)]);
     assert!(chosen(&h, "Headphones") && chosen(&h, "The system's microphone"));
 
@@ -92,7 +93,7 @@ fn it_fits_in_small_windows() {
         let mut h = in_call(size, true);
         tap(&mut h, "Sound");
         let many: Vec<_> = (1..12).map(|at| device(&format!("Microphone {at}"))).chain([device(LONG)]).collect();
-        h.state_mut().apply(Update::SoundDevices(Ok(SoundDevices { microphones: many, speakers: Vec::new() })));
+        h.state_mut().apply(Update::SoundDevices(Ok(SoundDevices { microphones: many, ..SoundDevices::default() })));
         h.run_steps(4);
         let window = h.ctx.content_rect();
         for label in ["Microphone and speaker", "The system's microphone", "Look again", "Done"] {
