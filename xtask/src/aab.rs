@@ -17,7 +17,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::android::{self, Abi, LIB_NAME, Sdk};
+use crate::android::{self, APP_CRATE, Abi, LIB_NAME, Sdk};
 use crate::apk::{self, ApkEntry, Storage};
 use crate::dex;
 use crate::dist;
@@ -214,7 +214,8 @@ pub fn run(options: &Options) -> Result<()> {
     let manifest = android::manifest_with_code(&options.version, options.version_code);
     // Without --exclude-sources the resource table would name this machine's folders.
     let linked = android::aapt2(&sdk, &work, &manifest, &svg, &["--proto-format", "--exclude-sources"])?;
-    let licenses = dist::license_files(&root, true, false)?;
+    let triples: Vec<&str> = options.abis.iter().map(|abi| abi.triple()).collect();
+    let licenses = dist::license_files(&root, APP_CRATE, &triples, false)?;
     let bundle = apk::zip(&entries(&linked, &licenses, &libraries)?, epoch)?;
     fs::create_dir_all(&options.out).context(|| format!("creating {}", options.out.display()))?;
     dist::write_asset(&options.out, &file_name(&options.version), &bundle.to_bytes(), false)?;

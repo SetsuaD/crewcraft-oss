@@ -1,0 +1,32 @@
+{
+  "id": "T467-licence-notices",
+  "title": "Every package names the software by others in it, with its licenses",
+  "crate": "xtask",
+  "files": [
+    "Cargo.lock",
+    "xtask/Cargo.toml",
+    "xtask/assets/server-README.txt",
+    "xtask/src/aab.rs",
+    "xtask/src/android.rs",
+    "xtask/src/deb.rs",
+    "xtask/src/dist.rs",
+    "xtask/src/ios.rs",
+    "xtask/src/lib.rs",
+    "xtask/src/main.rs",
+    "xtask/src/notices.rs",
+    "xtask/tests/t467_licence_notices.rs",
+    "docs/RELEASE.md"
+  ],
+  "test_path": "xtask/tests/t467_licence_notices.rs",
+  "test_cmd": "cargo test -p xtask --test t467_licence_notices",
+  "depends_on": [
+    "T307-release-packages"
+  ],
+  "spec": "The licenses of the crates we link ask that every copy comes with their notices; packages carried only our own and the font's. Each package (.deb, AppImage, MSI, disk image, server archives, APK, AAB, iPhone app) gets THIRD-PARTY-LICENSES.txt: every crate by others linked for the package's target, from cargo tree without proc macros and build dependencies, with its license, source and all license texts in its folder, equal texts once; and RUST-LIBRARY-LICENSES.html, the toolchain's own file on the standard library. A crate that came without a text gets the one of a crate from the same source under the same license, or else the usual text of Apache-2.0 or MIT with its authors named; for any other license the build stops. `cargo xtask licenses` writes the file for a program that is packaged in another way.",
+  "status": "done",
+  "context": [
+    "docs/RELEASE.md",
+    "xtask/src/dist.rs",
+    "docs/CLEAN-ROOM.md"
+  ]
+}

@@ -96,6 +96,23 @@ mksquashfs squashfs-root crewcraft.squashfs -noappend -root-owned -comp zstd
 cat my-runtime-x86_64 crewcraft.squashfs > crewcraft.AppImage && chmod +x crewcraft.AppImage
 ```
 
+## License files
+
+Every package carries `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`, the font's `OFL.txt` (not the server) and:
+
+- `THIRD-PARTY-LICENSES.txt`: every crate by others that the program links for the package's target, with its license,
+  its source and all license texts it came with. The list is from `cargo tree`, without what only runs during the
+  build, so nobody has to keep it.
+- `RUST-LIBRARY-LICENSES.html`: the same for Rust's standard library, as the toolchain ships it.
+
+Some crates come without a license text. They get the one of a crate from the same source under the same license, or
+else the usual text of Apache-2.0 or MIT, and the file says so. For any other license the build stops: a package must
+not leave without it. A notice that stands only in a source file's comment is not found; such code gets its notice in
+`NOTICE`, as the RFC 6386 tables have.
+
+`cargo xtask licenses --package <name> --target <triple> --out <file>` writes the first file for a program that is
+packaged in another way, such as a container image.
+
 ## Versions
 
 The desktop app and the server carry a **date version**: the release date `YEAR.MONTH.DAY` with no leading zeros, such
@@ -216,7 +233,7 @@ densities, compiles the generated `AndroidManifest.xml` and the icons with `aapt
 |---|---|
 | `AndroidManifest.xml` | Package `io.github.setsuad.crewcraft`, `versionName` the version, `versionCode` as below, Android 10 (API 29) or later, target API 36, the permissions INTERNET and, for calls, RECORD_AUDIO, CAMERA (a phone without one can install the app), WAKE_LOCK, FOREGROUND_SERVICE, FOREGROUND_SERVICE_MICROPHONE and POST_NOTIFICATIONS, no backups, the service of a call (`CallService`, type microphone; Google Play asks the publisher to declare what it is for), one activity (`MainActivity`, a `NativeActivity`) that loads `libcrewcraft_android.so` and is the launcher entry |
 | `resources.arsc`, `res/mipmap-*/crewcraft.png` | The app label and the icon at 48 to 192 px; stored, 4-byte aligned |
-| `assets/licenses/` | `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE` and the font's `OFL.txt` |
+| `assets/licenses/` | `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`, the font's `OFL.txt`, `THIRD-PARTY-LICENSES.txt` and `RUST-LIBRARY-LICENSES.html` ([License files](#license-files)) |
 | `classes.dex` | `MainActivity`, which remembers what a picker answered, and `CallService`, which runs during a call; written by `xtask/src/dex.rs` |
 | `lib/<abi>/libcrewcraft_android.so` | The app; stored and 16 KiB aligned, so Android maps it from the APK (`extractNativeLibs="false"`) |
 

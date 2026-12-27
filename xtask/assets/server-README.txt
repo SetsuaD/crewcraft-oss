@@ -4,8 +4,9 @@ CrewCraft server
 Self-hosted team chat on a server you own. The server answers only devices it has enrolled: a connection without a
 device certificate it issued gets a closed connection and no bytes.
 
-This archive holds the server program, the license files (CrewCraft is MIT OR Apache-2.0, at your option) and this
-file. The program is unsigned in the beta releases. Check the download against SHA256SUMS.txt from the same release.
+This archive holds the server program, the license files (CrewCraft is MIT OR Apache-2.0, at your option;
+THIRD-PARTY-LICENSES.txt and RUST-LIBRARY-LICENSES.html are those of the software by others in it) and this file. The
+program is unsigned in the beta releases. Check the download against SHA256SUMS.txt from the same release.
 
 
 First run

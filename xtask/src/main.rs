@@ -14,6 +14,7 @@ commands:
   aab     build the Android app bundle for Google Play (cargo xtask aab --help)
   ios     build CrewCraft.app for the iOS Simulator, or an archive for TestFlight, on a Mac (cargo xtask ios --help)
   icons   rewrite assets/icon/crewcraft.ico from assets/icon/crewcraft.svg
+  licenses  write the licenses of the software by others in a program (cargo xtask licenses --help)
   release make a release key, write and sign a release manifest, verify one (cargo xtask release --help)";
 
 const PREFLIGHT_USAGE: &str = "\
@@ -85,6 +86,13 @@ fn run(args: &[String]) -> xtask::Result<()> {
                 return Ok(());
             }
             xtask::ios::run(&xtask::ios::parse_args(rest)?)
+        }
+        Some((command, rest)) if command == "licenses" => {
+            if rest.iter().any(|arg| arg == "--help" || arg == "-h") {
+                println!("{}", xtask::notices::USAGE);
+                return Ok(());
+            }
+            xtask::notices::run(rest)
         }
         Some((command, rest)) if command == "release" => {
             if rest.is_empty() || rest.iter().any(|arg| arg == "--help" || arg == "-h") {

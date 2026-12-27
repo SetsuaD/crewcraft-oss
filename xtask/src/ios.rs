@@ -749,7 +749,7 @@ pub fn run(options: &Options) -> Result<()> {
     let binary = fs::read(&program).context(|| format!("reading {}", program.display()))?;
     check_program(&binary, options.target)?;
     let svg = fs::read(root.join("assets/icon/crewcraft.svg")).context(|| "reading the icon SVG".to_string())?;
-    let docs = dist::license_files(&root, true, false)?;
+    let docs = dist::license_files(&root, CLIENT, &[options.target.triple()], false)?;
     match &options.device {
         None => {
             let files = app_files(&options.version, options.target.platform(), &binary, &render_icons(&svg)?, &docs);

@@ -16,6 +16,7 @@ use crate::icon;
 use crate::linkage;
 use crate::macos;
 use crate::names::{Asset, CLIENT, SERVER, Target};
+use crate::notices;
 use crate::sums;
 use crate::version::{self, VERSION_ENV, Version};
 use crate::windows_msi::{self, MsiInput};
@@ -338,20 +339,23 @@ pub(crate) fn read(path: &Path) -> Result<Vec<u8>> {
     fs::read(path).context(|| format!("reading {}", path.display()))
 }
 
-/// The license and notice files every package carries, as `(file name, contents)`. `with_font` adds the font
-/// license when the client bundles a font. `txt` gives each name a `.txt` extension, for Windows.
-pub(crate) fn license_files(root: &Path, with_font: bool, txt: bool) -> Result<Vec<(String, Vec<u8>)>> {
+/// The license and notice files every package of `package` for `triples` carries, as `(file name, contents)`: our
+/// own, the bundled font's (the server has none) and those of the software by others in it ([`notices`]). `txt`
+/// gives each name without an extension `.txt`, for Windows.
+pub fn license_files(root: &Path, package: &str, triples: &[&str], txt: bool) -> Result<Vec<(String, Vec<u8>)>> {
     let mut files = Vec::new();
     for name in ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"] {
         files.push((name.to_string(), read(&root.join(name))?));
     }
     let font_license = root.join("assets/fonts/OFL.txt");
-    if with_font && font_license.is_file() {
+    if package != SERVER && font_license.is_file() {
         files.push(("OFL.txt".to_string(), read(&font_license)?));
     }
+    files.push((notices::FILE.to_string(), notices::for_targets(root, package, triples)?));
+    files.push((notices::RUST_FILE.to_string(), notices::rust_library(root)?));
     if txt {
         for (name, _) in &mut files {
-            if !name.ends_with(".txt") {
+            if !name.contains('.') {
                 name.push_str(".txt");
             }
         }
@@ -440,7 +444,8 @@ fn build_target(
         depends.extend(deb::WINDOW_DEPENDS.iter().map(|entry| entry.to_string()));
     }
     let pngs = icon::render_sizes(&svg, &icon::HICOLOR_SIZES)?;
-    let linux_docs = license_files(root, true, false)?;
+    let docs = license_files(root, CLIENT, target.triples(), target == Target::WindowsX86_64)?;
+    let server_docs = license_files(root, SERVER, target.triples(), target == Target::WindowsX86_64)?;
     let client_input = DebInput {
         version,
         binary: &client,
@@ -448,7 +453,7 @@ fn build_target(
         recommends: &deb::WINDOW_RECOMMENDS,
         svg: &svg,
         pngs: &pngs,
-        docs: &linux_docs,
+        docs: &docs,
         mtime: epoch,
     };
     for &asset in target.assets() {
@@ -478,13 +483,13 @@ fn build_target(
                     let links = linkage::elf_links(&server)?;
                     println!("   {SERVER} links {}", links.needed.join(", "));
                 }
-                let files = server_files(SERVER, &server, &license_files(root, false, false)?, SERVER_README);
+                let files = server_files(SERVER, &server, &server_docs, SERVER_README);
                 archive::tar_gz(&files, &format!("{}/", asset.stem(version)), epoch)?
             }
             Asset::ClientDmg => {
                 let work = work_dir(root, "dmg")?;
                 let staging = work.join(macos::VOLUME_NAME);
-                let app = macos::app_files(version, &client, &macos::render_icns(&svg)?, &linux_docs);
+                let app = macos::app_files(version, &client, &macos::render_icns(&svg)?, &docs);
                 macos::write_staging(&staging, &app)?;
                 macos::adhoc_sign(&staging.join(macos::APP_DIR))?;
                 let image = work.join(asset.file_name(version));
@@ -496,14 +501,13 @@ fn build_target(
                 linkage::check_windows_imports(&dlls)?;
                 println!("   {} imports {}", target.binary(CLIENT), dlls.join(", "));
                 let ico = icon::ico(&icon::render_sizes(&svg, &icon::ICO_SIZES)?)?;
-                let docs = license_files(root, true, true)?;
                 windows_msi::build(&MsiInput { version, exe: &client, docs: &docs, ico: &ico, mtime: epoch })?
             }
             Asset::ServerZip => {
                 let dlls = linkage::pe_imports(&server)?;
                 linkage::check_windows_imports(&dlls)?;
                 println!("   {} imports {}", target.binary(SERVER), dlls.join(", "));
-                let files = server_files(&target.binary(SERVER), &server, &license_files(root, false, true)?, SERVER_README);
+                let files = server_files(&target.binary(SERVER), &server, &server_docs, SERVER_README);
                 archive::zip(&files, &format!("{}/", asset.stem(version)), epoch)?
             }
         };

@@ -35,6 +35,8 @@ resvg = { version = "0.50", default-features = false }
 rand_core.workspace = true
 # The Android APK's v2 signature (T400): ECDSA P-256 signing and verifying. Already in the tree under rustls.
 ring = "0.17"
+# Reads `cargo metadata` for the licenses of what a program links (T467).
+serde_json = "1"
 sha2.workspace = true
 # The cabinet's file times.
 time.workspace = true

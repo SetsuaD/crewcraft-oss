@@ -542,7 +542,7 @@ pub fn run(options: &Options) -> Result<()> {
     let work = dist::work_dir(&root, &format!("android-{}", abi.name()))?;
     let svg = dist::read(&root.join("assets/icon/crewcraft.svg"))?;
     let linked = aapt2(&sdk, &work, &manifest(&options.version)?, &svg, &[])?;
-    let licenses = dist::license_files(&root, true, false)?;
+    let licenses = dist::license_files(&root, APP_CRATE, &[abi.triple()], false)?;
     let unsigned = apk::zip(&apk_entries(&linked, &licenses, abi, &library)?, epoch)?;
     let signed = match &options.keystore {
         Some((keystore, alias)) => sign_with_keystore(&sdk, &work, &unsigned, keystore, alias)?,
