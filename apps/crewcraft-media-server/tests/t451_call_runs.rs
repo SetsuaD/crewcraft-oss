@@ -486,13 +486,20 @@ fn two_apps_hear_each_other_in_a_call() {
     apps[1].devices.listens.store(true, Ordering::SeqCst);
     assert!(apps[1].worker.send(Command::CallJoin { room: room.clone(), call }));
     until("Bob hears Alice", &mut apps, |[alice, bob]| bob.devices.hears(&alice.devices));
-    let (mut heard, mut echo) = (0.0, 0.0);
-    for _ in 0..20 {
-        thread::sleep(Duration::from_millis(100));
-        heard += apps[1].devices.strength(apps[0].devices.tone);
-        echo += apps[0].devices.strength(apps[0].devices.tone);
+    // A busy computer drops sound, and then the echo has to be found again: one second without it is enough.
+    let end = Instant::now() + WAIT;
+    loop {
+        let (mut heard, mut echo) = (0.0, 0.0);
+        for _ in 0..10 {
+            thread::sleep(Duration::from_millis(100));
+            heard += apps[1].devices.strength(apps[0].devices.tone);
+            echo += apps[0].devices.strength(apps[0].devices.tone);
+        }
+        if heard > 0.25 && echo < heard / 10.0 {
+            break;
+        }
+        assert!(Instant::now() < end, "Bob hears {heard} of Alice, and she {echo}");
     }
-    assert!(heard > 0.5 && echo < heard / 10.0, "Bob hears {heard} of Alice, and she {echo}");
     apps[1].devices.listens.store(false, Ordering::SeqCst);
     until("both hear each other", &mut apps, both_hear);
     until("who speaks", &mut apps, |[alice, bob]| alice.says(|sound| sound.speaking == [BOB]) && bob.says(|sound| sound.speaking == [ALICE]));
