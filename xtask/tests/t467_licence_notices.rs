@@ -54,7 +54,9 @@ fn every_linked_crate_is_named_with_a_text() {
         // A crate that brings the work of others along brings their notices too.
         assert!(file.contains("OpenSSL") || file.contains("BoringSSL"), "{package}");
         assert!(get(notices::RUST_FILE).contains("Rust Standard Library"), "{package}");
-        assert!(!file.contains(root.to_str().unwrap()), "a path of this computer");
+        // As the start of a word: a folder may be called like the end of an address in a license, "…/src".
+        let here = root.to_str().unwrap();
+        assert!(!file.split_whitespace().any(|word| word.trim_start_matches(['(', '"', '<']).starts_with(here)), "a path of this computer");
     }
 }
 

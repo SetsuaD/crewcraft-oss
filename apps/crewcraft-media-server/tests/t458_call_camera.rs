@@ -439,22 +439,23 @@ fn two_apps_see_each_other_in_a_call() {
     let (said, says) = mpsc::channel::<String>();
     let (credentials, at) = (sign_in(2), room.clone());
     let command = thread::spawn(move || crewcraft::call_command::run(&cleo, credentials, &at, &lines, &mut |line| drop(said.send(line.to_owned()))));
-    let hears = |want: &str| {
+    let hears = |wanted: &[String]| {
         let end = Instant::now() + Duration::from_secs(40);
         let mut all = Vec::new();
-        while !all.iter().any(|line: &String| line.contains(want)) {
-            assert!(Instant::now() < end, "never said {want}: {all:?}");
+        while !wanted.iter().all(|want| all.iter().any(|line: &String| line.contains(want))) {
+            assert!(Instant::now() < end, "never said {wanted:?}: {all:?}");
             all.extend(says.recv_timeout(Duration::from_millis(100)));
         }
     };
-    hears(&format!("{BOB} turned the camera on."));
+    // Both: "who" below tells what she has heard until then, and the two can come in any order.
+    hears(&[format!("{ALICE} turned the camera on."), format!("{BOB} turned the camera on.")]);
     typed.send("camera on".to_owned()).unwrap();
-    hears("Your camera is on.");
+    hears(&["Your camera is on.".to_owned()]);
     until("everybody sees Cleo", &mut apps, |apps| both(apps) && apps.iter().all(|app| app.sees(CLEO, &lens)));
     typed.send("who".to_owned()).unwrap();
-    hears(&format!("{ALICE} (camera on)"));
+    hears(&[format!("{ALICE} (camera on)")]);
     typed.send("camera off".to_owned()).unwrap();
-    hears("Your camera is off.");
+    hears(&["Your camera is off.".to_owned()]);
     until("nobody sees Cleo", &mut apps, |apps| both(apps) && apps.iter().all(|app| app.pictures.shown.len() == 1));
     typed.send("leave".to_owned()).unwrap();
     command.join().unwrap().unwrap();
