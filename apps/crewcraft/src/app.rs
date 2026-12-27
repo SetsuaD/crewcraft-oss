@@ -1139,6 +1139,8 @@ pub struct DesktopApp {
     quiet_dir: Option<PathBuf>,
     /// The data folder, where the colors the person chose are kept (T470).
     colors_dir: Option<PathBuf>,
+    /// What later starts of CrewCraft were opened with (T499); `None` on a phone, which starts an app once.
+    later_starts: Option<Receiver<String>>,
 }
 
 /// The tray, started on the first frame (its event loop must already run on Windows and macOS).
@@ -1159,9 +1161,12 @@ impl DesktopApp {
         self.window.camera_on() == Some(true)
     }
 
-    /// Fill the enrollment form with the invitation link the app was opened with (`opened_with_link`). False if the
-    /// text is not an invitation link.
+    /// Open what the `crewcraft://` link the app was opened with leads to: a room or a message (T498), or the enrollment
+    /// form filled with an invitation (`opened_with_link`). False if the text is neither.
     pub fn open_link(&mut self, text: &str) -> bool {
+        if self.window.open_place(text.trim()) {
+            return true;
+        }
         match opened_with_link(text) {
             Some(update) => {
                 self.window.apply(update);
@@ -1174,6 +1179,21 @@ impl DesktopApp {
     /// The app with its enrollment in the platform's data folder (`data_dir`).
     pub fn new(context: &eframe::egui::Context, join: Join) -> Self {
         Self::with_data_dir(context, join, data_dir())
+    }
+
+    /// Open each link that a later start of CrewCraft was opened with, and show the window for it (`second_start`).
+    pub fn listen(&mut self, context: &eframe::egui::Context, running: &crate::second_start::Running) {
+        let repaint = context.clone();
+        self.later_starts = Some(running.later_starts(move || repaint.request_repaint()));
+    }
+
+    fn run_later_starts(&mut self, context: &eframe::egui::Context) {
+        let Some(starts) = self.later_starts.take() else { return };
+        for link in starts.try_iter() {
+            self.open_link(&link);
+            show_window(context);
+        }
+        self.later_starts = Some(starts);
     }
 
     /// The app with its enrollment in `dir`: on Android, a folder in the app's private storage (T401).
@@ -1240,6 +1260,7 @@ impl DesktopApp {
             starts_with_system: None,
             quiet_dir: None,
             colors_dir: dir,
+            later_starts: None,
         };
         app.window.set_title(appearance.title());
         let (stage, has_camera) = app.controller.call_stage();
@@ -1366,6 +1387,7 @@ impl eframe::App for DesktopApp {
         for update in self.controller.poll() {
             self.apply(update);
         }
+        self.run_later_starts(&ui.ctx().clone());
         self.window.ui(ui);
         for action in self.window.take_actions() {
             for update in self.controller.act(action) {

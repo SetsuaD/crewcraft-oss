@@ -25,6 +25,9 @@ use crewcraft::enroll_client::{FirstTotpCode, TotpSetup};
 use crewcraft::lab_client::LabSession;
 use crewcraft::lab_device::{LabDevice, LabDeviceKey};
 use crewcraft::room_commands::{self, printable};
+use crewcraft::second_start;
+#[cfg(not(target_os = "ios"))]
+use crewcraft::second_start::Start;
 use crewcraft::server_endpoint::ServerEndpoint;
 use crewcraft::signed_in::Credentials;
 use crewcraft::worker::{Installed, Worker, WorkerConfig};
@@ -58,7 +61,13 @@ fn main() -> ExitCode {
 
 fn run(args: &[OsString]) -> io::Result<()> {
     match args {
-        [] => window()?,
+        [] => window(env::var(second_start::LINK_VARIABLE).ok().as_deref())?,
+        // As the system starts it for a link the person opened in another program (T499).
+        [link] if link.to_str().is_some_and(|link| link.starts_with("crewcraft://")) => {
+            let link = text_arg(link)?;
+            second_start::out_of_sight(link);
+            window(Some(link))?
+        }
         #[cfg(target_os = "ios")]
         [flag] if flag == crewcraft::ios::FOCUS_FIRST_FIELD => {
             version();
@@ -137,6 +146,8 @@ fn run(args: &[OsString]) -> io::Result<()> {
             service_post(|text| crewcraft::service_cli::reply_keeping(Path::new(store), room, message, key, text, SERVICE_ENROLL_TIMEOUT))?
         }
         _ => {
+            eprintln!("crewcraft <crewcraft://... link>");
+            eprintln!("    Open the link in the app that runs, or start it: a link to a room or a message, or an invitation.");
             eprintln!("crewcraft licenses [name]");
             eprintln!("crewcraft start-with-system [on|off]");
             eprintln!("crewcraft sound [microphone|speaker|camera <number>|system]");
@@ -286,23 +297,31 @@ fn icon() -> Option<eframe::egui::IconData> {
 
 /// On iOS: the version line (it shows in the app's log), then the window, which never returns.
 #[cfg(target_os = "ios")]
-fn window() -> io::Result<()> {
+fn window(_link: Option<&str>) -> io::Result<()> {
     version();
     crewcraft::ios::run(false)
 }
 
 #[cfg(not(target_os = "ios"))]
-fn window() -> io::Result<()> {
+fn window(link: Option<&str>) -> io::Result<()> {
+    let start = crewcraft::app::data_dir().map(|dir| second_start::start(&dir, link, second_start::PATIENCE));
+    let running = match start {
+        Some(Start::HandedOver) => return Ok(()),
+        Some(Start::First(running)) => Some(running),
+        Some(Start::Unknown) | None => None,
+    };
     // wgpu first: on Windows it uses Direct3D 12, which falls back to the WARP software renderer when there is no GPU
     // driver (VMs, remote desktops), where only OpenGL 1.1 exists. OpenGL (glow) is the fallback if wgpu cannot start.
-    match open_window(eframe::Renderer::Wgpu) {
+    match open_window(eframe::Renderer::Wgpu, link, running.as_ref()) {
         Ok(()) => Ok(()),
-        Err(first) => open_window(eframe::Renderer::Glow).map_err(|second| io::Error::other(format!("{first}; then {second}"))),
+        Err(first) => {
+            open_window(eframe::Renderer::Glow, link, running.as_ref()).map_err(|second| io::Error::other(format!("{first}; then {second}")))
+        }
     }
 }
 
 #[cfg(not(target_os = "ios"))]
-fn open_window(renderer: eframe::Renderer) -> io::Result<()> {
+fn open_window(renderer: eframe::Renderer, link: Option<&str>, running: Option<&second_start::Running>) -> io::Result<()> {
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("CrewCraft")
         .with_app_id("crewcraft")
@@ -313,8 +332,18 @@ fn open_window(renderer: eframe::Renderer) -> io::Result<()> {
     }
     let options = eframe::NativeOptions { viewport, renderer, ..Default::default() };
     let join = crewcraft::app::join_from_link(crewcraft::app::JOIN_TIMEOUT);
-    eframe::run_native("CrewCraft", options, Box::new(move |creation| Ok(Box::new(crewcraft::app::DesktopApp::new(&creation.egui_ctx, join)))))
-        .map_err(|error| io::Error::other(format!("{renderer:?}: {error}")))
+    let (link, running) = (link.map(str::to_owned), running.cloned());
+    let app = move |creation: &eframe::CreationContext<'_>| {
+        let mut app = crewcraft::app::DesktopApp::new(&creation.egui_ctx, join);
+        if let Some(running) = &running {
+            app.listen(&creation.egui_ctx, running);
+        }
+        if let Some(link) = &link {
+            app.open_link(link);
+        }
+        Ok(Box::new(app) as Box<dyn eframe::App>)
+    };
+    eframe::run_native("CrewCraft", options, Box::new(app)).map_err(|error| io::Error::other(format!("{renderer:?}: {error}")))
 }
 
 fn version() {

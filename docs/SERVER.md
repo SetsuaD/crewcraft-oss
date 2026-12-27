@@ -303,7 +303,8 @@ crewcraft service link /var/lib/tickets/crewcraft records.ticket-118-no-heat.5ad
 `service link` prints a link to a room, or to one message in it when its number follows, for a button or an email. It
 asks the server nothing. The link is `crewcraft://open?server=<host:port>&room=<short name>&message=<number>`, each value
 percent-encoded, and `message` left out for the room. It gives nobody access: it opens in the app of someone who is in the
-room, and tells anyone else that they are not. In a CrewCraft message it is a link too.
+room, and tells anyone else that they are not. In a CrewCraft message it is a link too. The Windows installer and the
+`.deb` register it, so it also opens from an email or a web page there; an AppImage only where the desktop was told of it.
 
 ```sh
 crewcraft service read /var/lib/billing/crewcraft invoices 0

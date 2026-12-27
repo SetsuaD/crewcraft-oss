@@ -34,6 +34,7 @@ pub mod quiet_file;
 pub mod renewal;
 pub mod ringer;
 pub mod room_commands;
+pub mod second_start;
 #[cfg(feature = "selftest")]
 pub mod selftest;
 pub mod server_endpoint;

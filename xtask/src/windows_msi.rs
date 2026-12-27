@@ -40,6 +40,8 @@ pub const MANUFACTURER: &str = "CrewCraft contributors";
 pub const EXE_NAME: &str = "crewcraft.exe";
 /// The cabinet stream inside the package.
 pub const CABINET: &str = "crewcraft.cab";
+/// Where Windows looks for what opens a `crewcraft://` link.
+const LINK_KEY: &str = "Software\\Classes\\crewcraft";
 /// The icon's key in the Icon table.
 pub const ICON: &str = "crewcraft.ico";
 /// The public property that tells a newer package that an older version is installed.
@@ -409,6 +411,33 @@ pub fn build(input: &MsiInput<'_>) -> Result<Vec<u8>> {
             })
             .collect(),
     )?;
+    // `crewcraft://` links open CrewCraft (task T499), for everyone on the computer, as the install is. 2: HKEY_LOCAL_MACHINE.
+    let link_command = format!("\"[#{}]\" \"%1\"", file_key(EXE_NAME));
+    create(
+        &mut package,
+        "Registry",
+        vec![
+            key("Registry", 72),
+            Column::build("Root").int16(),
+            Column::build("Key").localizable().string(255),
+            Column::build("Name").nullable().localizable().string(255),
+            Column::build("Value").nullable().localizable().formatted_string(0),
+            Column::build("Component_").id_string(72),
+        ],
+        [
+            ("LinkKind", LINK_KEY.to_string(), None, Some("URL:CrewCraft".to_string())),
+            // Its being there, empty, is what makes the key a kind of link.
+            ("LinkProtocol", LINK_KEY.to_string(), Some("URL Protocol"), None),
+            ("LinkIcon", format!("{LINK_KEY}\\DefaultIcon"), None, Some(format!("[#{}],0", file_key(EXE_NAME)))),
+            ("LinkCommand", format!("{LINK_KEY}\\shell\\open\\command"), None, Some(link_command)),
+        ]
+        .iter()
+        .map(|(row, registry_key, name, value)| {
+            let maybe = |text: Option<&str>| text.map_or(Value::Null, s);
+            vec![s(row), Value::Int(2), s(registry_key), maybe(*name), maybe(value.as_deref()), s(&format!("C_{}", file_key(EXE_NAME)))]
+        })
+        .collect(),
+    )?;
     // Modify from Installed apps starts the package in maintenance mode with no feature to choose; this sets a full
     // repair (with REINSTALLMODE from the Property table), so Modify does what it says instead of nothing. 51: set a property. Not during uninstall, a repair
     // already asked for, or the removal of this version by a newer package.
@@ -477,10 +506,12 @@ pub fn build(input: &MsiInput<'_>) -> Result<Vec<u8>> {
         ("RemoveExistingProducts", 1501),
         ("ProcessComponents", 1600),
         ("UnpublishFeatures", 1800),
+        ("RemoveRegistryValues", 2600),
         ("RemoveShortcuts", 3200),
         ("RemoveFiles", 3500),
         ("InstallFiles", 4000),
         ("CreateShortcuts", 4500),
+        ("WriteRegistryValues", 5000),
         ("RegisterUser", 6000),
         ("RegisterProduct", 6100),
         ("PublishFeatures", 6300),

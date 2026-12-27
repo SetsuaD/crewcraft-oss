@@ -639,7 +639,7 @@ fn deb_layout() {
         assert_eq!(png_size(png), (size, size));
     }
     let desktop = String::from_utf8(files["./usr/share/applications/crewcraft.desktop"].data.clone()).unwrap();
-    for line in ["[Desktop Entry]", "Type=Application", "Name=CrewCraft", "Exec=crewcraft", "Icon=crewcraft", "StartupWMClass=crewcraft"] {
+    for line in ["[Desktop Entry]", "Type=Application", "Name=CrewCraft", "Exec=crewcraft %u", "Icon=crewcraft", "StartupWMClass=crewcraft"] {
         assert!(desktop.lines().any(|l| l == line), "desktop entry has {line}");
     }
 
@@ -1086,6 +1086,18 @@ fn msi_tables() {
     }
     assert_eq!(text(&find(&dirs, "DesktopFolder")[1]), "TARGETDIR");
 
+    // A crewcraft:// link in another program opens this one (T499).
+    let registry = rows(&mut package, "Registry");
+    let set = |under: &str, name: Option<&str>| {
+        let row = registry.iter().find(|row| text(&row[2]) == format!("Software\\Classes\\crewcraft{under}") && row[3].as_str() == name);
+        let row = row.unwrap_or_else(|| panic!("nothing at {under} {name:?}"));
+        assert_eq!((row[1].as_int(), text(&row[5])), (Some(2), text(&program[1])), "for everyone, and it goes with the program");
+        row[4].as_str().map(str::to_owned)
+    };
+    assert_eq!(set("\\shell\\open\\command", None).as_deref(), Some("\"[#crewcraft.exe]\" \"%1\""));
+    assert_eq!(set("", Some("URL Protocol")), None);
+    assert!(set("", None).is_some() && set("\\DefaultIcon", None).is_some());
+
     // Installed apps offers Modify, and Modify repairs: there is one feature, so nothing else to change.
     assert!(!props.contains_key("ARPNOMODIFY") && !props.contains_key("ARPNOREPAIR"), "Modify and Repair are offered");
     let actions = rows(&mut package, "CustomAction");
@@ -1128,6 +1140,7 @@ fn msi_tables() {
     // Inside the install transaction, before anything is installed: a failed upgrade rolls the older version back.
     assert!(at("InstallInitialize") < at("RemoveExistingProducts") && at("RemoveExistingProducts") < at("ProcessComponents"));
     assert!(at("InstallInitialize") < at("InstallFiles") && at("InstallFiles") < at("CreateShortcuts"));
+    assert!(at("InstallFiles") < at("WriteRegistryValues") && at("RemoveRegistryValues") < at("RemoveFiles"));
     assert!(at("RegisterProduct") < at("PublishProduct") && at("PublishProduct") < at("InstallFinalize"));
     let ui = rows(&mut package, "InstallUISequence");
     assert!(ui.iter().any(|row| row[0].as_str() == Some("ExecuteAction")));
