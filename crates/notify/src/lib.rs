@@ -159,10 +159,8 @@ fn serve(made: Result<Box<dyn System>, String>, asked: &mpsc::Receiver<Ask>, eve
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
 fn system(app: &App, chosen: Chosen) -> Result<Box<dyn System>, String> {
     // A service that does not answer is an error after `ANSWER_WITHIN`, not a wait without end.
-    let connection = zbus::blocking::connection::Builder::session()
-        .and_then(|builder| builder.method_timeout(linux::ANSWER_WITHIN).build())
-        .map_err(|error| format!("no session bus for notifications: {error}"))?;
-    Ok(Box::new(linux::Service::start(connection, app, chosen)?))
+    let connect = || zbus::blocking::connection::Builder::session().and_then(|builder| builder.method_timeout(linux::ANSWER_WITHIN).build());
+    Ok(Box::new(linux::Service::start(Box::new(connect), app, chosen)?))
 }
 
 #[cfg(windows)]

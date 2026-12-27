@@ -29,9 +29,15 @@ const DEFAULT_ACTION: &str = "default";
 /// By the service's id, the key of each notification that is up.
 type Up = Arc<Mutex<HashMap<u32, String>>>;
 
+/// How to reach the service again.
+pub(crate) type Connect = Box<dyn FnMut() -> zbus::Result<Connection>>;
+
 pub(crate) struct Service {
     connection: Connection,
+    /// What to do when that connection has been cut (`live`).
+    connect: Connect,
     app: App,
+    chosen: Chosen,
     /// On a bus, the program that owned the service's name at the last notification.
     owner: Option<String>,
     up: Up,
@@ -54,18 +60,25 @@ fn owner(connection: &Connection) -> Option<String> {
 }
 
 impl Service {
-    /// Check that `connection` has a notification service, and start hearing what it says.
-    pub(crate) fn start(connection: Connection, app: &App, chosen: Chosen) -> Result<Self, String> {
+    /// Check that the connection `connect` makes has a notification service, and start hearing what it says.
+    pub(crate) fn start(mut connect: Connect, app: &App, chosen: Chosen) -> Result<Self, String> {
+        let connection = connect().map_err(|error| format!("no session bus for notifications: {error}"))?;
         able(&connection).map_err(|error| format!("this desktop has no notification service: {error}"))?;
         let up = Up::default();
-        let said = signals(&connection).map_err(|error| format!("the notification service cannot be heard: {error}"))?;
-        let (heard, from) = (up.clone(), connection.clone());
-        std::thread::Builder::new()
-            .name("crewcraft-notify-signals".to_owned())
-            .spawn(move || hear(said, &from, &heard, &chosen))
-            .map_err(|error| format!("no thread for notifications: {error}"))?;
+        listen(&connection, &up, &chosen)?;
         let owner = owner(&connection);
-        Ok(Self { connection, app: app.clone(), owner, up })
+        Ok(Self { connection, connect, app: app.clone(), chosen, owner, up })
+    }
+
+    /// Connect again if the connection has been cut: the bus was restarted, or another program sent a message that made
+    /// zbus stop reading (RUSTSEC-2026-0724).
+    fn live(&mut self) -> Result<(), String> {
+        if self.connection.is_closed() {
+            let connection = (self.connect)().map_err(|error| format!("the connection to the notification service was lost: {error}"))?;
+            listen(&connection, &self.up, &self.chosen)?;
+            self.connection = connection;
+        }
+        Ok(())
     }
 
     /// The service's id of what is up for `key`.
@@ -73,6 +86,14 @@ impl Service {
         let up = self.up.lock().ok()?;
         up.iter().find(|(_, of)| of.as_str() == key).map(|(id, _)| *id)
     }
+}
+
+/// Hear what the service says, on a thread of its own, until the connection ends.
+fn listen(connection: &Connection, up: &Up, chosen: &Chosen) -> Result<(), String> {
+    let said = signals(connection).map_err(|error| format!("the notification service cannot be heard: {error}"))?;
+    let (from, up, chosen) = (connection.clone(), up.clone(), chosen.clone());
+    let spawned = std::thread::Builder::new().name("crewcraft-notify-signals".to_owned()).spawn(move || hear(said, &from, &up, &chosen));
+    spawned.map(|_| ()).map_err(|error| format!("no thread for notifications: {error}"))
 }
 
 /// The service's signals. On a bus, the bus delivers only those of the name's owner.
@@ -119,6 +140,7 @@ fn hear(said: MessageIterator, connection: &Connection, up: &Up, chosen: &Chosen
 
 impl System for Service {
     fn show(&mut self, key: &str, title: &str, body: &str) -> Result<(), String> {
+        self.live()?;
         let failed = |error: zbus::Error| format!("the notification service did not show a notification: {error}");
         // Another program may have taken the service's place since the last one: what is up was the old one's, and
         // the new one is asked what it does with a body.
@@ -154,7 +176,7 @@ impl System for Service {
     }
 
     fn clear(&mut self, key: &str) {
-        let Some(id) = self.id_of(key) else { return };
+        let Some(id) = self.id_of(key).filter(|_| self.live().is_ok()) else { return };
         let _ = self.connection.call_method(Some(NAME), PATH, Some(NAME), "CloseNotification", &(id,));
         if let Ok(mut up) = self.up.lock() {
             up.remove(&id);
@@ -237,6 +259,12 @@ mod tests {
         (service, app, called, markup)
     }
 
+    /// The app's end, made once.
+    fn to(app: Connection) -> Connect {
+        let mut app = Some(app);
+        Box::new(move || app.take().ok_or(zbus::Error::InvalidReply))
+    }
+
     fn app() -> App {
         App { name: "CrewCraft".into(), id: "CrewCraft.Desktop".into(), desktop_entry: "crewcraft".into() }
     }
@@ -263,7 +291,7 @@ mod tests {
     fn a_notification_is_shown_replaced_by_the_next_for_its_key_and_taken_down() {
         let (_service, connection, called, markup) = desktop(&["actions", "body", "body-markup"]);
         let (chosen, _told, _woken) = chosen();
-        let mut system = Service::start(connection, &app(), chosen).unwrap();
+        let mut system = Service::start(to(connection), &app(), chosen).unwrap();
 
         system.show("plans", "Plans <team>", "bo@example.org: is a < b & <b>bold</b>?").unwrap();
         let (asked, first) = notified(&called);
@@ -301,7 +329,7 @@ mod tests {
     fn a_chosen_notification_is_told_once_for_its_key_and_only_when_it_is_this_apps() {
         let (service, connection, called, _markup) = desktop(&["actions"]);
         let (chosen, told, woken) = chosen();
-        let mut system = Service::start(connection, &app(), chosen).unwrap();
+        let mut system = Service::start(to(connection), &app(), chosen).unwrap();
         system.show("plans", "Plans", "a < b").unwrap();
         let (asked, plans) = notified(&called);
         assert_eq!(asked.4, "a < b", "a service that does not read markup gets the words as they are");
@@ -336,7 +364,7 @@ mod tests {
     fn a_service_without_actions_is_offered_none_and_a_desktop_without_a_service_is_an_error_in_words() {
         let (_service, connection, called, _markup) = desktop(&["body"]);
         let (chosen, _told, _woken) = self::chosen();
-        let mut system = Service::start(connection, &app(), chosen).unwrap();
+        let mut system = Service::start(to(connection), &app(), chosen).unwrap();
         system.show("plans", "Plans", "one").unwrap();
         assert!(notified(&called).0.5.is_empty());
 
@@ -348,7 +376,31 @@ mod tests {
         let connection = zbus::blocking::connection::Builder::async_io_unix_stream(b).p2p().build().unwrap();
         drop(serving.join().unwrap());
         let (chosen, _told, _woken) = self::chosen();
-        let Err(reason) = Service::start(connection, &app(), chosen).map(|_| ()) else { panic!("there is no service") };
+        let Err(reason) = Service::start(to(connection), &app(), chosen).map(|_| ()) else { panic!("there is no service") };
         assert!(reason.starts_with("this desktop has no notification service"), "{reason}");
+    }
+
+    #[test]
+    fn after_the_connection_was_cut_the_next_notification_makes_a_new_one() {
+        let (cut, first, called, _) = desktop(&["actions"]);
+        let (service, second, called_again, _) = desktop(&["actions"]);
+        let mut ends = vec![second, first.clone()];
+        let (chosen, told, _) = chosen();
+        let connect: Connect = Box::new(move || ends.pop().ok_or(zbus::Error::InvalidReply));
+        let mut system = Service::start(connect, &app(), chosen).unwrap();
+        system.show("plans", "Plans", "one").unwrap();
+        let (_, id) = notified(&called);
+
+        cut.close().unwrap();
+        first.closed();
+        system.show("plans", "Plans", "two").unwrap();
+        assert_eq!(notified(&called_again).0.1, id, "it replaces the one that is up");
+        let action = (id, DEFAULT_ACTION);
+        service.emit_signal(None::<&str>, PATH, NAME, "ActionInvoked", &action).unwrap();
+        assert_eq!(told.recv_timeout(WAIT).unwrap(), Event::Chosen("plans".into()), "the new connection is heard");
+
+        service.close().unwrap();
+        system.connection.closed();
+        assert!(system.show("plans", "Plans", "three").is_err(), "nothing to connect to is said");
     }
 }

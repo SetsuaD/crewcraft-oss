@@ -18,7 +18,7 @@ Update this file in the pull request that changes what it describes.
 
 - The desktop app is egui, built with eframe's `accesskit` feature (`apps/crewcraft/Cargo.toml`). AccessKit publishes
   the window's controls to UI Automation on Windows, NSAccessibility on macOS and AT-SPI on Linux. On Linux that goes
-  through `accesskit_unix` and zbus (`deny.toml` explains three accepted advisories on that path).
+  through `accesskit_unix` and zbus (`deny.toml` explains four accepted advisories on that path).
 - The phone apps (`apps/crewcraft-android`, the iOS build of `apps/crewcraft`) draw the same egui window in a phone
   layout. Whether their platform screen readers (TalkBack, VoiceOver) receive that tree has not been checked.
 - The web client is not built yet.

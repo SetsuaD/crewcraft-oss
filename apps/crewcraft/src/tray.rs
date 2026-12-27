@@ -192,6 +192,11 @@ impl Tray {
         Err("phones have no tray".to_owned())
     }
 
+    /// There is none to lose.
+    pub fn is_gone(&self) -> bool {
+        false
+    }
+
     /// Nothing to show.
     pub fn show(&mut self, _status: &TrayStatus) {}
 
@@ -270,6 +275,11 @@ mod native {
                 }
             }));
             Ok(Self { icon, actions, shown: String::new(), start_item })
+        }
+
+        /// The system keeps the icon as long as the app runs.
+        pub fn is_gone(&self) -> bool {
+            false
         }
 
         /// Show whether CrewCraft starts with the system. The system flips the check itself when the item is chosen,
@@ -560,7 +570,7 @@ pub mod sni {
             let connection = zbus::blocking::connection::Builder::session()
                 .and_then(|b| b.name(name.as_str()))
                 .and_then(|b| b.serve_at(ITEM_PATH, Item::new(send.clone(), wake.clone())))
-                .and_then(|b| b.serve_at(MENU_PATH, MenuBar::new(send, wake, start_with_system)))
+                .and_then(|b| b.serve_at(MENU_PATH, MenuBar::new(send, wake.clone(), start_with_system)))
                 .and_then(|b| b.build())
                 .map_err(|error| format!("no session bus for the tray: {error}"))?;
             let watcher =
@@ -569,7 +579,13 @@ pub mod sni {
             watcher
                 .call_method("RegisterStatusNotifierItem", &(name.as_str(),))
                 .map_err(|error| format!("this desktop has no tray host (StatusNotifierWatcher): {error}"))?;
+            wake_when_cut(&connection, wake).map_err(|error| format!("no thread for the tray: {error}"))?;
             Ok(Self { connection, actions, shown: (String::new(), false) })
+        }
+
+        /// Whether the desktop has lost the icon, because the connection was cut: then it takes a new `Tray`.
+        pub fn is_gone(&self) -> bool {
+            self.connection.is_closed()
         }
 
         /// Show `status`: the tooltip and, with unread messages or a problem, `NeedsAttention`.
@@ -591,6 +607,16 @@ pub mod sni {
         pub fn start_with_system(&mut self, on: bool) {
             let _ = check(&self.connection, on);
         }
+    }
+
+    /// Wake the app once `connection` is cut, so that it notices also while its window is hidden and nothing else happens.
+    pub fn wake_when_cut(connection: &zbus::blocking::Connection, wake: Wake) -> std::io::Result<()> {
+        let connection = connection.clone();
+        let waiting = move || {
+            connection.closed();
+            wake();
+        };
+        std::thread::Builder::new().name("crewcraft-tray".to_owned()).spawn(waiting).map(|_| ())
     }
 
     /// Set the menu's start-with-the-system check, and tell the tray host the menu changed. A menu that does not
@@ -683,7 +709,7 @@ mod tests {
 
         use zbus::zvariant::{OwnedValue, Structure};
 
-        use super::super::sni::{EXIT_ID, Item, Layout, MENU_PATH, MenuBar, OPEN_ID, Pixmap, START_ID, ToolTip, argb, check, update};
+        use super::super::sni::{EXIT_ID, Item, Layout, MENU_PATH, MenuBar, OPEN_ID, Pixmap, START_ID, ToolTip, argb, check, update, wake_when_cut};
         use super::super::{START_WITH_SYSTEM, TrayAction, Wake};
 
         /// The served objects and a client, peer to peer over a socket pair (no session bus needed). The menu
@@ -813,6 +839,20 @@ mod tests {
             let (third, shown) = items(&menu);
             assert_eq!(shown[1].2, Some(0));
             assert!(third > second);
+        }
+
+        #[test]
+        fn the_app_is_woken_when_the_connection_is_cut() {
+            let (server, client, _actions) = pair();
+            let (woken, wakes) = mpsc::channel();
+            let wake: Wake = Arc::new(move || {
+                let _ = woken.send(());
+            });
+            wake_when_cut(&server, wake).unwrap();
+            assert!(wakes.try_recv().is_err() && !server.is_closed());
+            client.close().unwrap();
+            wakes.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+            assert!(server.is_closed());
         }
 
         #[test]

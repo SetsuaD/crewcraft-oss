@@ -1248,6 +1248,10 @@ impl DesktopApp {
 
     /// Start the tray on the first frame, show the status, and carry out what was chosen in its menu.
     fn run_tray(&mut self, context: &eframe::egui::Context) {
+        // Put the icon back when the desktop lost it: the person may have nothing else to open a hidden window with.
+        if matches!(&self.tray, TraySlot::Running(tray) if tray.is_gone()) {
+            self.tray = TraySlot::NotStarted;
+        }
         if matches!(self.tray, TraySlot::NotStarted) {
             // The menu offers starting with the system only where its entry can be read.
             self.autostart = crewcraft_autostart::Autostart::for_this_app().ok();
