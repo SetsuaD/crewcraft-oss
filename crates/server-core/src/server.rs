@@ -63,6 +63,8 @@ pub struct Server {
     pub(crate) writers: crate::writing::Writers,
     /// Who shows nobody what they read (task T485, `receipts`).
     pub(crate) receipts_off: std::collections::BTreeSet<String>,
+    /// The polls of every room (task T488).
+    pub(crate) polls: crate::polls::Polls,
     /// The messages to be sent later (task T487).
     pub(crate) later: crate::later::Later,
     /// The messages reported to the moderators (task T486).
@@ -93,6 +95,7 @@ impl Server {
             receipts_off: Default::default(),
             reports: Default::default(),
             later: Default::default(),
+            polls: Default::default(),
         }
     }
 

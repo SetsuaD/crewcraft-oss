@@ -55,6 +55,10 @@
 //!   str text | u8 n | n x 16 file | u8 stopped (0 not)`: a message to send later; written again when it changes
 //! - tag 62 `LaterEnded` (T487): `u64 number`: it is not sent
 //! - tag 63 `SentLater` (T487): `u64 number | a whole Post, PostFiles, Quote or Marked record`: it is sent now
+//! - tag 64 `Poll` (T488): `str question | u8 several | u8 named | u8 n | n x str choice | a whole Post record`: the post asks a
+//!   poll
+//! - tag 65 `Vote` (T488): `str slug | str user | u64 cursor | u16 choices`: what this person chose there from here on
+//! - tag 66 `ClosePoll` (T488): `str slug | str user | u64 cursor`
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -360,6 +364,24 @@ pub enum Op {
         text: String,
         until_ms: u64,
     },
+    /// `post`, a `Post`, asks `poll` (task T488).
+    Poll {
+        poll: crewcraft_proto::polls::NewPoll,
+        post: Box<Op>,
+    },
+    /// What `user` chose in the poll at `cursor`, from here on.
+    Vote {
+        slug: String,
+        user: String,
+        cursor: u64,
+        choices: u16,
+    },
+    /// Nobody can choose in the poll at `cursor` any more.
+    ClosePoll {
+        slug: String,
+        user: String,
+        cursor: u64,
+    },
     /// A message waits to be sent, as `kept` from here on (task T487).
     Later {
         number: u64,
@@ -515,6 +537,31 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             out.push(count);
             out.extend(draft.files.iter().flatten());
             out.push(stopped.map_or(0, crewcraft_proto::later::Stopped::code));
+        }
+        Op::Poll { poll, post } => {
+            let post = encode_op(post)?;
+            if post.first() != Some(&POST) {
+                return Err(CodecError::FieldLength);
+            }
+            out.push(POLL);
+            encode_str(&mut out, &poll.question)?;
+            out.extend_from_slice(&[u8::from(poll.several), u8::from(poll.named)]);
+            out.push(u8::try_from(poll.choices.len()).map_err(|_| CodecError::FieldLength)?);
+            poll.choices.iter().try_for_each(|choice| encode_str(&mut out, choice))?;
+            out.extend_from_slice(&post);
+        }
+        Op::Vote { slug, user, cursor, choices } => {
+            out.push(VOTE);
+            encode_str(&mut out, slug)?;
+            encode_str(&mut out, user)?;
+            out.extend_from_slice(&cursor.to_be_bytes());
+            out.extend_from_slice(&choices.to_be_bytes());
+        }
+        Op::ClosePoll { slug, user, cursor } => {
+            out.push(CLOSE_POLL);
+            encode_str(&mut out, slug)?;
+            encode_str(&mut out, user)?;
+            out.extend_from_slice(&cursor.to_be_bytes());
         }
         Op::LaterEnded { number } => {
             out.push(LATER_ENDED);
@@ -941,6 +988,36 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             let draft = crewcraft_proto::later::Draft { room, at_ms, importance, quoted, text, files };
             Ok(Op::Later { number, kept: crate::later::Kept { author, draft, stopped } })
+        }
+        POLL => {
+            let question = decode_str(bytes, &mut pos)?;
+            let [several, named, count] = decode_array::<3>(bytes, &mut pos)?;
+            let choices = (0..count).map(|_| decode_str(bytes, &mut pos)).collect::<Result<_, _>>()?;
+            let post = &bytes[pos..];
+            if post.first() != Some(&POST) {
+                return Err(CodecError::FieldLength);
+            }
+            let poll = crewcraft_proto::polls::NewPoll { question, choices, several: several != 0, named: named != 0 };
+            Ok(Op::Poll { poll, post: Box::new(decode_op(post)?) })
+        }
+        VOTE => {
+            let slug = decode_str(bytes, &mut pos)?;
+            let user = decode_str(bytes, &mut pos)?;
+            let cursor = decode_u64(bytes, &mut pos)?;
+            let choices = u16::from_be_bytes(decode_array(bytes, &mut pos)?);
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Vote { slug, user, cursor, choices })
+        }
+        CLOSE_POLL => {
+            let slug = decode_str(bytes, &mut pos)?;
+            let user = decode_str(bytes, &mut pos)?;
+            let cursor = decode_u64(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::ClosePoll { slug, user, cursor })
         }
         LATER_ENDED => {
             let number = decode_u64(bytes, &mut pos)?;
@@ -1441,6 +1518,12 @@ const DELETE_REPORTED: u8 = 60;
 const LATER: u8 = 61;
 const LATER_ENDED: u8 = 62;
 const SENT_LATER: u8 = 63;
+/// The tag of `Op::Post`, with which the record of a poll ends.
+const POST: u8 = 4;
+/// The tags of `Op::Poll`, `Op::Vote` and `Op::ClosePoll` (task T488).
+const POLL: u8 = 64;
+const VOTE: u8 = 65;
+const CLOSE_POLL: u8 = 66;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 

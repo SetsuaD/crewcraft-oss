@@ -20,6 +20,7 @@ use crewcraft_proto::meeting::{Meeting, MeetingPage};
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::{CodecError, MAX_NAME};
 use crewcraft_proto::new_room::FoundPeople;
+use crewcraft_proto::polls::{Answer, NewPoll};
 use crewcraft_proto::presence::{Choice, MAX_STATUS_MINUTES, Presence, valid_text};
 use crewcraft_proto::receipts::Receipts;
 use crewcraft_proto::reports::{Handle, Reports};
@@ -1111,6 +1112,57 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             return Err(ChatError::Unsupported);
         }
         self.request(Request::SetStatus { choice, text: text.to_owned(), minutes }, 0, 0, deadline).map(|_| ())
+    }
+
+    /// Whether rooms can have polls (`more::POLLS`, task T488).
+    pub fn polls_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::POLLS != 0
+    }
+
+    /// Ask `poll` in `room` (task T488); the cursor of its message.
+    pub fn post_poll(&mut self, room: &str, poll: NewPoll, deadline: Instant) -> Result<u64, ChatError> {
+        self.about_polls(Request::PostPoll { room: room.to_owned(), poll }, deadline)
+    }
+
+    /// Choose `choices` in the poll at `cursor`, and none of the others (task T488).
+    pub fn vote(&mut self, room: &str, cursor: u64, choices: u16, deadline: Instant) -> Result<(), ChatError> {
+        self.about_polls(Request::Vote { room: room.to_owned(), cursor, choices }, deadline).map(drop)
+    }
+
+    /// End the poll at `cursor` (task T488).
+    pub fn close_poll(&mut self, room: &str, cursor: u64, deadline: Instant) -> Result<(), ChatError> {
+        self.about_polls(Request::ClosePoll { room: room.to_owned(), cursor }, deadline).map(drop)
+    }
+
+    fn about_polls(&mut self, request: Request, deadline: Instant) -> Result<u64, ChatError> {
+        if !self.polls_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        match self.exchange(request, 0, 0, deadline)?.1 {
+            Response::Ok { cursor } => Ok(cursor),
+            Response::Error { code, .. } => Err(ChatError::Rejected(code)),
+        }
+    }
+
+    /// The polls of `room`, unless nothing changed since `version` (0: whatever they are), and who chose what in the one at
+    /// `names` (0: in none) (task T488).
+    pub fn polls(&mut self, room: &str, version: u64, names: u64, deadline: Instant) -> Result<Answer, ChatError> {
+        if !self.polls_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = match self.exchange(Request::Polls { room: room.to_owned(), version, names }, 0, 0, deadline)? {
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Polls { id: answered, answer } = event
+                    && answered == id
+                {
+                    return Ok(answer);
+                }
+            }
+        }
     }
 
     /// Whether the server sends messages later (`more::LATER`, task T487).

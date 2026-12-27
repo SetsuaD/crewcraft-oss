@@ -31,7 +31,7 @@ REQUIREMENTS section is fully met.
 | Meetings | Scheduled and instant meetings with chat, lobby, raise hand, reactions | 2.5 | M7 | partial (scheduled meetings from the calendar, join and start now, guest lobby with admit, decline and remove; no raise hand or meeting reactions) |
 | Meetings | Grid and focus layouts, pop-out windows, background blur | 2.5, 2.20 | M7 | planned |
 | Meetings | Recording and transcription with consent, live captions | 2.5 | M12 | planned (local processing only) |
-| Meetings | Breakout rooms, polls, meeting notes | 2.5, 2.15 | M12 | planned |
+| Meetings | Breakout rooms, polls, meeting notes | 2.5, 2.15 | M12 | partial (polls in every room, and so in a meeting's; no breakout rooms or meeting notes yet) |
 | Meetings | Webinars and town halls (large audiences, presenters, Q and A) | 2.5 | M12 | planned |
 | Meetings | Guests join from a browser without an account | 2.5, 2.13 | M7 | planned |
 | Guests | Guests added to teams and chats by invitation, clearly labelled, limited | 2.13 | M7 | planned |

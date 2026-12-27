@@ -53,6 +53,7 @@ use crewcraft_proto::activity::{ActivityFilter, ActivitySnapshot};
 use crewcraft_proto::later::{Act, Draft, MAX_WAITING, Waiting};
 use crewcraft_proto::members::{Changes, MemberChange, MemberRole, Members};
 use crewcraft_proto::new_room::FoundPeople;
+use crewcraft_proto::polls::{NewPoll, Polls};
 use crewcraft_proto::receipts::Receipts;
 use crewcraft_proto::reports::{Handle, Reports};
 use crewcraft_proto::room_details::Detail;
@@ -280,6 +281,17 @@ pub enum Event {
     Presence(Option<Presence>),
     /// Whether the server says who writes a message, before every `SignedIn` (task T483).
     WritingOffered(bool),
+    /// Whether rooms can have polls, before every `SignedIn` (task T488).
+    PollsOffered(bool),
+    /// The poll is asked, or why not. After `PostPoll`.
+    PollPosted(Result<(), String>),
+    /// The polls of a room, whenever they changed while it is open, and after a refusal.
+    Polls {
+        room: String,
+        polls: Polls,
+    },
+    /// Why `Vote` or `ClosePoll` did nothing.
+    PollFailed(String),
     /// Whether the server sends messages later, before every `SignedIn` (task T487).
     LaterOffered(bool),
     /// The server keeps the message until its time, or why not. After `SendLater`.
@@ -861,6 +873,8 @@ const E_NO_SUCH_MESSAGE: u16 = 5;
 /// Why a room was not made (task T317).
 const E_NO_SUCH_PERSON: u16 = 20;
 const E_TOO_MANY_WAITING: u16 = 29;
+const E_POLL_CLOSED: u16 = 30;
+const E_TOO_MANY_POLLS: u16 = 31;
 const E_BAD_NAME: u16 = 21;
 const E_TOO_MANY_ROOMS: u16 = 22;
 const E_FIXED_ROOM: u16 = 23;
@@ -1190,6 +1204,8 @@ impl Worker {
             receipts_sent: None,
             reports_sent: None,
             waiting_sent: Vec::new(),
+            polls_known: None,
+            poll_names: None,
             looking: None,
             waited: false,
             caught_up: BTreeMap::new(),
@@ -1424,6 +1440,10 @@ struct Run {
     last_used: Instant,
     next_here: Instant,
     presence_known: u64,
+    /// The room of the last `Event::Polls` and the version of the server's answer (T488).
+    polls_known: Option<(String, u64)>,
+    /// The poll whose names the window shows.
+    poll_names: Option<(String, u64)>,
     /// The last `Event::Waiting` (T487).
     waiting_sent: Vec<Waiting>,
     /// The last `Event::Reports` (T486).
@@ -1553,6 +1573,16 @@ impl Run {
                     if self.open.as_ref() == Some(&room) {
                         self.ask_writing(true);
                     }
+                }
+                Some(Input::Command(Command::PostPoll { room, poll })) => self.post_poll(room, poll),
+                Some(Input::Command(Command::Vote { room, cursor, choices })) => {
+                    self.change_poll(|session| session.vote(&room, cursor, choices));
+                }
+                Some(Input::Command(Command::ClosePoll { room, cursor })) => self.change_poll(|session| session.close_poll(&room, cursor)),
+                Some(Input::Command(Command::PollNames { room, cursor })) => {
+                    self.poll_names = cursor.map(|cursor| (room, cursor));
+                    self.polls_known = None;
+                    self.ask_polls();
                 }
                 Some(Input::Command(Command::SendLater { draft })) => self.send_later(draft),
                 Some(Input::Command(Command::Waiting { act })) => self.waiting(act),
@@ -1857,6 +1887,8 @@ impl Run {
         let receipts_offered = session.receipts_offered();
         self.receipts_sent = None;
         let (reports_offered, later_offered) = (session.reports_offered(), session.later_offered());
+        let polls_offered = session.polls_offered();
+        self.polls_known = None;
         self.waiting_sent.clear();
         self.reports_sent = None;
         self.polls = 0;
@@ -1906,6 +1938,7 @@ impl Run {
         self.emit(Event::ReceiptsOffered(receipts_offered));
         self.emit(Event::ReportsOffered(reports_offered));
         self.emit(Event::LaterOffered(later_offered));
+        self.emit(Event::PollsOffered(polls_offered));
         self.presence_known = 0;
         self.next_here = Instant::now();
         self.emit(Event::Sections { offered: sections_offered, sections: self.sections.1.clone() });
@@ -2200,6 +2233,9 @@ impl Run {
         if self.session.is_none() {
             return self.emit(Event::Failed(Problem::NotSignedIn));
         }
+        // First, so that a poll never shows as the text of its message (T488).
+        self.polls_known = None;
+        self.ask_polls();
         self.sync_room(&room, true);
     }
 
@@ -2907,6 +2943,59 @@ impl Run {
         if back {
             self.next_here = Instant::now();
             self.say_here();
+        }
+    }
+
+    /// Ask a poll (T488).
+    fn post_poll(&mut self, room: String, poll: NewPoll) {
+        let answer = match self.session.as_mut().map(|session| session.post_poll(&room, poll)) {
+            None => Err(NOT_CONNECTED.to_owned()),
+            Some(Ok(_)) => Ok(()),
+            Some(Err(LabError::Chat(ChatError::Rejected(E_TOO_MANY_POLLS)))) => {
+                Err("Close a poll here first: no more can be open at once.".to_owned())
+            }
+            Some(Err(error)) => Err(self.request_failed(error).to_string()),
+        };
+        let asked = answer.is_ok();
+        self.emit(Event::PollPosted(answer));
+        if asked {
+            self.sync_room(&room, false);
+            self.ask_polls();
+        }
+    }
+
+    /// Choose in a poll, or end it (T488).
+    fn change_poll(&mut self, change: impl FnOnce(&mut SignedInSession) -> Result<(), LabError>) {
+        let why = match self.session.as_mut().map(change) {
+            None => NOT_CONNECTED.to_owned(),
+            Some(Ok(())) => return self.ask_polls(),
+            Some(Err(LabError::Chat(ChatError::Rejected(E_POLL_CLOSED)))) => "That poll is closed.".to_owned(),
+            Some(Err(LabError::Chat(ChatError::Rejected(E_NO_SUCH_MESSAGE)))) => "That poll is not there any more.".to_owned(),
+            Some(Err(error)) => self.request_failed(error).to_string(),
+        };
+        self.emit(Event::PollFailed(why));
+        // The window shows what the person chose at once: it hears that it is not so.
+        self.polls_known = None;
+        self.ask_polls();
+    }
+
+    /// Look what changed in the polls of the open room (T488).
+    fn ask_polls(&mut self) {
+        let (Some(room), Some(session)) = (self.open.clone(), self.session.as_mut().filter(|session| session.polls_offered())) else { return };
+        let known = self.polls_known.as_ref().filter(|(of, _)| *of == room).map_or(0, |(_, version)| *version);
+        let names = self.poll_names.as_ref().filter(|(of, _)| *of == room).map_or(0, |(_, cursor)| *cursor);
+        match session.polls(&room, known, names) {
+            Ok(answer) => {
+                self.polls_known = Some((room.clone(), answer.version));
+                if let Some(polls) = answer.polls {
+                    self.emit(Event::Polls { room, polls });
+                }
+            }
+            // The person left the room a moment ago: the next poll of the server finds that out.
+            Err(LabError::Chat(ChatError::Rejected(_))) => {}
+            Err(error) => {
+                self.request_failed(error);
+            }
         }
     }
 
@@ -3928,6 +4017,10 @@ impl Run {
         }
         if self.session.is_some() && !self.gone {
             self.ask_receipts(None);
+        }
+        // Also after it was read: the message that asks a poll is there first.
+        if self.session.is_some() && !self.gone && self.last_used.elapsed() < WATCHED_FOR {
+            self.ask_polls();
         }
         self.next_poll = Instant::now() + self.config.poll_interval;
     }

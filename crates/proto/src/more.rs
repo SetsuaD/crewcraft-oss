@@ -38,5 +38,8 @@ pub const REPORTS: u64 = 256;
 /// Messages the server sends later: `later` (task T487).
 pub const LATER: u64 = 512;
 
+/// Polls in a room: `polls` (task T488).
+pub const POLLS: u64 = 1024;
+
 /// Every feature of the second set this build knows.
-pub const ALL: u64 = MENTIONS_ONLY | SECTIONS | DEVICES | VERSIONS | CALL_HISTORY | PRESENCE | WRITING | RECEIPTS | REPORTS | LATER;
+pub const ALL: u64 = MENTIONS_ONLY | SECTIONS | DEVICES | VERSIONS | CALL_HISTORY | PRESENCE | WRITING | RECEIPTS | REPORTS | LATER | POLLS;

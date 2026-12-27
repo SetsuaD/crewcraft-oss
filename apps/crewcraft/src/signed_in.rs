@@ -24,6 +24,7 @@ use crewcraft_proto::later::{Act, Draft, Waiting};
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::MAX_NAME;
 use crewcraft_proto::new_room::{FoundPeople, MAX_ROOM_NAME, MAX_ROOM_PEOPLE};
+use crewcraft_proto::polls::{Answer, NewPoll};
 use crewcraft_proto::presence::{Choice, Presence};
 use crewcraft_proto::push::AttachedFile;
 use crewcraft_proto::receipts::Receipts;
@@ -478,6 +479,35 @@ impl SignedInSession {
     /// Choose what others see of the person, for `minutes` or, with 0, until they change it (task T481).
     pub fn set_status(&mut self, choice: Choice, text: &str, minutes: u32) -> Result<(), LabError> {
         self.chat.set_status(choice, text, minutes, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether rooms can have polls (task T488).
+    pub fn polls_offered(&self) -> bool {
+        self.chat.polls_offered()
+    }
+
+    /// Ask `poll` in `room` (task T488); the cursor of its message.
+    pub fn post_poll(&mut self, room: &str, poll: NewPoll) -> Result<u64, LabError> {
+        if !valid_room(room) {
+            return Err(LabError::Usage);
+        }
+        self.chat.post_poll(room, poll, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Choose `choices` in the poll at `cursor`, and none of the others; none at all takes a choice back (task T488).
+    pub fn vote(&mut self, room: &str, cursor: u64, choices: u16) -> Result<(), LabError> {
+        self.chat.vote(room, cursor, choices, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// End the poll at `cursor` (task T488).
+    pub fn close_poll(&mut self, room: &str, cursor: u64) -> Result<(), LabError> {
+        self.chat.close_poll(room, cursor, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// The polls of `room`, unless nothing changed since `version` (0: whatever they are), and who chose what in the one at
+    /// `names` (0: in none) (task T488).
+    pub fn polls(&mut self, room: &str, version: u64, names: u64) -> Result<Answer, LabError> {
+        self.chat.polls(room, version, names, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether the server sends messages later (task T487).

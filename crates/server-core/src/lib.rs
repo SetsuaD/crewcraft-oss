@@ -41,6 +41,7 @@ pub mod members;
 pub mod mentions;
 pub mod new_room;
 pub mod op;
+pub mod polls;
 pub mod presence;
 pub mod quote;
 pub mod rate_limit;

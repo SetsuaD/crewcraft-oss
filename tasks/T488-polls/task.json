@@ -1,0 +1,46 @@
+{
+  "id": "T488-polls",
+  "title": "Polls in rooms",
+  "crate": "crewcraft-server",
+  "files": [
+    "README.md",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/room_commands.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/client-core/src/lib.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/polls.rs",
+    "crates/desktop-ui/tests/t488_polls_window.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/polls.rs",
+    "crates/proto/src/request.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/src/polls.rs",
+    "crates/server-core/src/server.rs",
+    "crates/server-core/tests/t488_polls.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/PARITY.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t488_ask_a_poll.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t488_ask_a_poll",
+  "depends_on": [
+    "T342a-quotes",
+    "T487-send-later"
+  ],
+  "spec": "A person who can write in a room asks a poll there (request `PostPoll`, tag 87, announced by `more::POLLS`): a question of at most 300 characters, 2 to 10 different choices of at most 100, whether one person can choose several, and whether the people in the room can see who chose what. It is posted as an ordinary message that says all of this, so apps from before polls, search, notifications and exports show it; the message cannot be edited, and a deleted one takes the poll with it. Request `Vote` (tag 89) says what the person chooses from here on, or nothing; everybody who can write in the room counts once per choice. Request `ClosePoll` (tag 90) ends the poll, for whoever asked it and for an admin or owner of the room. Request `Polls` (tag 88), answered by frame 165: the open polls of the room and the newest of the others, 50 together, with the votes of each choice and what the person chose, unless nothing changed since the version the client has; and for one poll that says so, who chose what. At most 20 are open in a room. Journaled as room records 64 to 66, of which the first both posts the message and keeps the poll; an older server cannot open data with any of these. In the window: Poll beside Attach file, a dialog, and in the conversation the question with the choices to press, a bar and the number for each, Who chose what, and Close poll. On the command line: `poll [--several] [--named] <question> | <choice> | <choice>...`, `polls [<cursor>]`, `vote <cursor> <number>...|none` and `poll-close <cursor>`.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SPEC.md"
+  ]
+}

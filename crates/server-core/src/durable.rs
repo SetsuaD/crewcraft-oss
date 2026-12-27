@@ -295,6 +295,16 @@ impl DurableServer {
             } else {
                 op
             };
+            // The post that asks a poll is a post from here on; the poll is kept for the cursor it gets (task T488).
+            let op = if let Op::Poll { poll, post } = op {
+                if let Op::Post { slug, author, .. } = &*post {
+                    let cursor = server.room(slug).map_or(0, |room| room.head() + 1);
+                    server.polls.keep(slug, author, cursor, poll);
+                }
+                *post
+            } else {
+                op
+            };
             // A marked post is a post from here on; its mark is kept for the cursor it gets (task T441).
             let op = if let Op::Marked { importance, post } = op {
                 if let Op::Post { slug, .. } | Op::PostFiles { slug, .. } | Op::Reply { slug, .. } | Op::Quote { slug, .. } = &*post {
@@ -952,8 +962,8 @@ impl DurableServer {
 
     pub fn edit(&mut self, slug: &str, actor: &str, target: u64, text: &str, now_ms: u64) -> Result<u64, DurableError> {
         self.check_alive()?;
-        // A forwarded message says what someone else wrote (task T440).
-        if self.origin_of(slug, target).is_some() {
+        // A forwarded message says what someone else wrote (task T440), and a poll what people chose from (T488).
+        if self.origin_of(slug, target).is_some() || self.server.polls.has(slug, target) {
             return Err(DurableError::Server(ServerError::Service(ServiceError::NotAllowed)));
         }
         let author = self.previews.get(slug).and_then(|room| room.get(&target)).map(|message| message.author.clone());
@@ -1170,7 +1180,8 @@ impl DurableServer {
 
     fn record_seen_as(&mut self, written: &Op, op: &Op, was_reacting: bool) -> Result<(), DurableError> {
         let marked = self.marks.written(written);
-        let plain = marked.as_ref().map_or(written, |(_, op)| op);
+        let polled = self.server.polls.written(written);
+        let plain = marked.as_ref().map(|(_, op)| op).or(polled.as_ref().map(|(_, op)| op)).unwrap_or(written);
         let late = self.server.later.written(plain);
         let result = match encode_op(late.as_ref().unwrap_or(plain)) {
             Ok(bytes) => self.journal.append(&bytes),
@@ -1184,6 +1195,11 @@ impl DurableServer {
             && let Op::Post { slug, .. } | Op::PostFiles { slug, .. } | Op::Reply { slug, .. } | Op::Quote { slug, .. } = op
         {
             self.marks.keep(importance, op, self.server.room(slug).map_or(0, |room| room.head()));
+        }
+        if let Some((poll, _)) = polled
+            && let Op::Post { slug, author, .. } = op
+        {
+            self.server.polls.keep(slug, author, self.server.room(slug).map_or(0, |room| room.head()), poll);
         }
         self.service_reads.made(&self.server, op);
         self.activity.observe(
@@ -1232,6 +1248,14 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
             server.set_receipts(&user, on);
             Ok(0)
         }
+        Op::Vote { slug, user, cursor, choices } => {
+            server.polls.vote(&slug, &user, cursor, choices);
+            Ok(0)
+        }
+        Op::ClosePoll { slug, cursor, .. } => {
+            server.polls.close(&slug, cursor);
+            Ok(0)
+        }
         Op::Later { number, kept } => {
             server.later.keep(number, kept);
             Ok(0)
@@ -1270,7 +1294,8 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         | Op::Quote { .. }
         | Op::Forward { .. }
         | Op::Marked { .. }
-        | Op::SentLater { .. } => Ok(0),
+        | Op::SentLater { .. }
+        | Op::Poll { .. } => Ok(0),
         // Handled by `import::replay` (task T350a).
         Op::ImportRoom { .. }
         | Op::ImportMessage { .. }

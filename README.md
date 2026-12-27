@@ -125,6 +125,8 @@ under `tasks/`.
 - Report a message to the people who moderate the server. They see what it said, and can delete it or close the report.
 - Send a message later: the server sends it at the time you choose, also when your app is closed. Until then you can
   change it, send it now or delete it.
+- Polls: ask the people in a room something and let them choose, one answer or several. Everybody sees the count as it
+  grows, and who chose what if the poll says so.
 - A system notification for a new message in a room you are not looking at, on Linux and Windows; choosing it opens
   that room in the app that is already running. The Windows part is built but has not been tried on a Windows desktop
   yet, and a Wayland desktop that does not say which window has the keyboard may notify for the room you are reading.

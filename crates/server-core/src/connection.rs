@@ -312,6 +312,7 @@ impl Connection {
                 .or_else(|| receipts(s, user, request, now))
                 .or_else(|| reports(s, people, user, request, now))
                 .or_else(|| later(s, user, request, now))
+                .or_else(|| polls(s, user, request, now))
                 .or_else(|| meetings(s, user, request, now, media_device, guests_on))
                 .or_else(|| guest_meetings(s, user, request, now))
             {
@@ -365,6 +366,7 @@ impl Connection {
             let presence_on = self.more & crewcraft_proto::more::PRESENCE != 0;
             let writing_on = self.more & crewcraft_proto::more::WRITING != 0;
             let receipts_on = self.more & crewcraft_proto::more::RECEIPTS != 0;
+            let polls_on = self.more & crewcraft_proto::more::POLLS != 0;
             let later_on = self.more & crewcraft_proto::more::LATER != 0;
             let reports_on = self.more & crewcraft_proto::more::REPORTS != 0;
             let call_history_on = self.more & crewcraft_proto::more::CALL_HISTORY != 0;
@@ -416,6 +418,8 @@ impl Connection {
                 || (matches!(request, Request::Here { .. } | Request::SetStatus { .. }) && !presence_on)
                 || (matches!(request, Request::Writing { .. }) && !writing_on)
                 || (matches!(request, Request::Receipts { .. }) && !receipts_on)
+                || (matches!(request, Request::PostPoll { .. } | Request::Polls { .. } | Request::Vote { .. } | Request::ClosePoll { .. })
+                    && !polls_on)
                 || (matches!(request, Request::Later { .. } | Request::Waiting { .. }) && !later_on)
                 || (matches!(request, Request::Report { .. } | Request::Reports { .. }) && !reports_on)
                 || (matches!(post, Request::Quote { .. }) && !quotes_on)
@@ -506,6 +510,10 @@ impl Connection {
                 }
                 Some(Follow::Presence(presence)) => {
                     let frame = crewcraft_proto::presence::encode_presence(id, &presence).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::Polls(answer)) => {
+                    let frame = crewcraft_proto::polls::encode_polls(id, &answer).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Waiting(waiting)) => {
@@ -1125,6 +1133,29 @@ fn writing(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) ->
     }))
 }
 
+/// Answer `PostPoll`, `Polls`, `Vote` and `ClosePoll` (task T488): `None` for any other request. A storage failure is fatal.
+fn polls(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+    use crate::polls::PollError;
+    let done = match request {
+        Request::PostPoll { room, poll } => s.post_poll(room, user, poll, now_ms).map(|cursor| (Response::Ok { cursor }, None)),
+        Request::Polls { room, version, names } => {
+            s.polls(room, user, *version, *names).map(|answer| (Response::Ok { cursor: 0 }, Some(Follow::Polls(answer))))
+        }
+        Request::Vote { room, cursor, choices } => s.vote(room, user, *cursor, *choices, now_ms).map(|()| (Response::Ok { cursor: 0 }, None)),
+        Request::ClosePoll { room, cursor } => s.close_poll(room, user, *cursor).map(|()| (Response::Ok { cursor: 0 }, None)),
+        _ => return None,
+    };
+    let refused = |code| Ok((refusal_of(code), None));
+    Some(match done {
+        Ok(answer) => Ok(answer),
+        Err(PollError::TooMany) => refused(crate::dispatch::E_TOO_MANY_POLLS),
+        Err(PollError::NoSuchPoll) => refused(crate::dispatch::E_NO_SUCH_MESSAGE),
+        Err(PollError::Closed) => refused(crate::dispatch::E_POLL_CLOSED),
+        Err(PollError::Durable(DurableError::Server(error))) => refused(crate::dispatch::error_code(error)),
+        Err(PollError::Durable(error)) => Err(DurableConnError::Storage(error)),
+    })
+}
+
 /// Answer `Later` and `Waiting` (task T487): `None` for any other request. A storage failure is fatal.
 fn later(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
     use crate::dispatch::{E_BAD_ATTACHMENT, E_NO_SUCH_MESSAGE, E_TOO_MANY_WAITING};
@@ -1511,6 +1542,8 @@ enum Follow {
     Versions(crate::versions::VersionsPage),
     /// The presence frame answering `Here` (task T481).
     Presence(crewcraft_proto::presence::Presence),
+    /// The frame answering `Polls` (task T488).
+    Polls(crewcraft_proto::polls::Answer),
     /// The frame answering `Waiting` (task T487).
     Waiting(Vec<crewcraft_proto::later::Waiting>),
     /// The frame answering `Reports` (task T486).

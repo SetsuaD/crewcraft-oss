@@ -125,6 +125,14 @@ pub enum Command {
     Looking { at: Option<(String, u64)> },
     /// The person writes a message in the room, sent every few seconds while they do, so that others see it (task T483).
     Writing { room: String },
+    /// Ask `poll` in `room` (task T488).
+    PostPoll { room: String, poll: crewcraft_client_core::polls::NewPoll },
+    /// Choose `choices` in the poll at `cursor`, and none of the others (task T488).
+    Vote { room: String, cursor: u64, choices: u16 },
+    /// End the poll at `cursor` (task T488).
+    ClosePoll { room: String, cursor: u64 },
+    /// Say with the polls of `room` who chose what in the one at `cursor`; `None`: in none (task T488).
+    PollNames { room: String, cursor: Option<u64> },
     /// Hand `draft` to the server, which sends it at its time (task T487).
     SendLater { draft: crewcraft_client_core::later::Draft },
     /// Do this with a message that waits to be sent (task T487).

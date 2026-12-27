@@ -6,6 +6,7 @@
 
 use crewcraft_client_core::sections::Edit;
 use crewcraft_proto::later::{Act, Draft, Waiting};
+use crewcraft_proto::polls::{MAX_CHOICES, NewPoll, Polls};
 use crewcraft_proto::presence::{Choice, MAX_STATUS_CHARS, MAX_STATUS_MINUTES, NOT_HERE, Shown, valid_text};
 use crewcraft_proto::reports::{Handle, Report};
 use crewcraft_proto::room_settings::RoomSetting;
@@ -14,8 +15,9 @@ use crate::lab_client::LabError;
 use crate::signed_in::SignedInSession;
 
 /// The commands, for the chat's help.
-pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], writing, seen, receipts [on|off], report <cursor> [<why>], reports [close|delete <number>], later <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>]";
+pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], writing, seen, receipts [on|off], report <cursor> [<why>], reports [close|delete <number>], later <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>], poll [--several] [--named] <question> | <choice> | <choice>..., polls [<cursor>], vote <cursor> <number>...|none, poll-close <cursor>";
 
+const NO_POLLS: &str = "This server has no polls.";
 const NO_LATER: &str = "This server does not send messages later.";
 const NO_REPORTS: &str = "This server does not take reports.";
 const NO_RECEIPTS: &str = "This server does not say who has read a message.";
@@ -38,6 +40,10 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
         "writing" if rest.is_empty() => writing(session, room),
         "seen" if rest.is_empty() => seen(session, room),
         "receipts" => receipts(session, rest),
+        "poll" => ask(session, room, rest),
+        "polls" => polls(session, room, rest),
+        "vote" => vote(session, room, rest),
+        "poll-close" => close_poll(session, room, rest),
         "later" => later(session, room, rest),
         "waiting" => waiting(session, rest),
         "report" => report(session, room, rest),
@@ -99,6 +105,76 @@ fn versions(session: &mut SignedInSession, room: &str, cursor: &str) -> Result<S
         .collect();
     lines.extend(older.then(|| "There are older ones.".to_owned()));
     Ok(lines.join("\n"))
+}
+
+/// `poll [--several] [--named] <question> | <choice> | <choice>...`
+fn ask(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String, String> {
+    let (mut several, mut named, mut asked) = (false, false, rest.trim());
+    while let Some((option, others)) = asked.split_once(' ').filter(|(option, _)| option.starts_with("--")) {
+        match option {
+            "--several" => several = true,
+            "--named" => named = true,
+            _ => return Err(format!("{} is not an option of poll.", printable(option))),
+        }
+        asked = others.trim_start();
+    }
+    let mut parts = asked.split('|').map(|part| part.trim().to_owned());
+    let poll = NewPoll { question: parts.next().unwrap_or_default(), choices: parts.collect(), several, named };
+    if let Some(problem) = poll.problem() {
+        return Err(crewcraft_desktop_ui::polls::problem_words(problem));
+    }
+    if !session.polls_offered() {
+        return Err(NO_POLLS.into());
+    }
+    let cursor = session.post_poll(room, poll).map_err(failed("Asking it"))?;
+    Ok(format!("The poll is asked, as message {cursor}."))
+}
+
+/// `polls [<cursor>]`: the room's polls with what was chosen, and in the one at the cursor by whom.
+fn polls(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String, String> {
+    if !session.polls_offered() {
+        return Err(NO_POLLS.into());
+    }
+    let named = if rest.is_empty() { 0 } else { rest.parse::<u64>().map_err(|_| "The number of a message is a whole number.")? };
+    let Polls { polls, names } =
+        session.polls(room, 0, named).map_err(failed("The polls"))?.polls.unwrap_or(Polls { polls: Vec::new(), names: Vec::new() });
+    let mut lines = Vec::new();
+    for poll in polls.iter().filter(|poll| named == 0 || poll.cursor == named) {
+        lines.push(format!("{} {} ({})", poll.cursor, printable(&poll.question), crewcraft_desktop_ui::polls::state_words(poll)));
+        for (at, (choice, votes)) in poll.choices.iter().enumerate() {
+            let mine = if poll.mine >> at & 1 == 1 { "*" } else { " " };
+            let of: Vec<_> = names.iter().filter(|(of, _)| named != 0 && usize::from(*of) == at).map(|(_, person)| printable(person)).collect();
+            lines.push(format!("  {mine}{}. {}: {votes} {}", at + 1, printable(choice), of.join(", ")).trim_end().to_owned());
+        }
+    }
+    Ok(if lines.is_empty() { "There is no such poll here.".into() } else { lines.join("\n") })
+}
+
+/// `vote <cursor> <number>...|none`: choose these, and none of the others.
+fn vote(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String, String> {
+    const USE: &str = "vote <cursor> <number of a choice>..., or vote <cursor> none";
+    let mut words = rest.split_whitespace();
+    let cursor = words.next().and_then(|cursor| cursor.parse::<u64>().ok()).ok_or(USE)?;
+    let mut choices = 0;
+    let chosen: Vec<&str> = words.collect();
+    if chosen.is_empty() {
+        return Err(USE.into());
+    }
+    if chosen != ["none"] {
+        for number in chosen {
+            let number = number.parse::<usize>().ok().filter(|number| (1..=MAX_CHOICES).contains(number)).ok_or(USE)?;
+            choices |= 1 << (number - 1);
+        }
+    }
+    session.vote(room, cursor, choices).map_err(failed("Voting"))?;
+    polls(session, room, &cursor.to_string())
+}
+
+/// `poll-close <cursor>`
+fn close_poll(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String, String> {
+    let cursor = rest.parse::<u64>().map_err(|_| "poll-close <cursor>")?;
+    session.close_poll(room, cursor).map_err(failed("Closing it"))?;
+    polls(session, room, rest)
 }
 
 /// `later <YYYY-MM-DD HH:MM> <text>`: the server sends the text at that time, in the time zone of this computer.

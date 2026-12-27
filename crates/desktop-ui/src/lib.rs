@@ -38,6 +38,7 @@ mod notifications;
 mod own_devices;
 pub mod pasted;
 mod phone_files;
+pub mod polls;
 pub mod quiet;
 mod quote;
 mod receipts;
@@ -330,6 +331,17 @@ pub enum Update {
     Presence(Option<crewcraft_client_core::presence::Presence>),
     /// Whether the server says who writes a message (T483).
     WritingOffered(bool),
+    /// Whether rooms can have polls (T488).
+    PollsOffered(bool),
+    /// The poll is asked, or why not.
+    PollPosted(Result<(), String>),
+    /// The polls of the open room, whenever they changed.
+    Polls {
+        room: String,
+        polls: crewcraft_client_core::polls::Polls,
+    },
+    /// Why the person's choice, or the end of a poll, did not count.
+    PollFailed(String),
     /// Whether the server sends messages later (T487).
     LaterOffered(bool),
     /// The server keeps the message until its time, or why not.
@@ -695,6 +707,10 @@ impl fmt::Debug for Update {
             Self::Versions { room, target, .. } => f.debug_struct("Versions").field("room", room).field("target", target).finish_non_exhaustive(),
             Self::PresenceOffered(offered) => f.debug_tuple("PresenceOffered").field(offered).finish(),
             Self::Presence(presence) => f.debug_tuple("Presence").field(&presence.as_ref().map(|presence| presence.people.len())).finish(),
+            Self::PollsOffered(offered) => f.debug_tuple("PollsOffered").field(offered).finish(),
+            Self::PollPosted(answer) => f.debug_tuple("PollPosted").field(answer).finish(),
+            Self::Polls { polls, .. } => f.debug_tuple("Polls").field(&polls.polls.len()).finish(),
+            Self::PollFailed(why) => f.debug_tuple("PollFailed").field(why).finish(),
             Self::LaterOffered(offered) => f.debug_tuple("LaterOffered").field(offered).finish(),
             Self::KeptForLater(answer) => f.debug_tuple("KeptForLater").field(answer).finish(),
             Self::Waiting(waiting) => f.debug_tuple("Waiting").field(waiting).finish(),
@@ -927,6 +943,7 @@ pub struct Window {
     receipts: receipts::Receipts,
     reports: reports::Reports,
     later: later::Later,
+    polls: polls::Polls,
     /// What a message said before it was edited (T479).
     versions: versions::Versions,
     /// The Calls page (T480).
@@ -1106,8 +1123,12 @@ enum Return {
     /// The composer (T342b), and the Importance button by it (T441).
     Composer,
     Importance,
-    /// The Send later button by it (T487).
+    /// The Send later button by it (T487), and the Poll button (T488).
     SendLater,
+    NewPoll,
+    /// A poll's Close poll button, and the Keep open answer of its question.
+    ClosePoll(u64),
+    KeepPoll(u64),
     /// The box for a reply in a thread (T442).
     ThreadReply,
     /// The Options button over a conversation on a phone (T427).
@@ -1247,6 +1268,8 @@ struct Bubbles<'a> {
     clock: Option<Clock>,
     /// When each message was sent, by cursor (T439); an imported one, first sent (T350d2).
     times: &'a std::collections::BTreeMap<u64, u64>,
+    /// The room's polls (T488).
+    polls: &'a polls::Shown,
     /// Who has read the person's own messages, in words by cursor (T485).
     seen: &'a std::collections::BTreeMap<u64, String>,
     /// The message to highlight (a search result), and whether to scroll to it (T321).
@@ -1286,6 +1309,12 @@ enum MessageAction {
     AskDelete,
     Delete(u64),
     Keep,
+    /// Choose these in the poll at this cursor (T488); show who chose what in it, or not; end it, once asked again.
+    Vote(u64, u16),
+    PollNames(u64, bool),
+    AskClosePoll(u64),
+    ClosePoll(u64),
+    KeepPoll,
 }
 
 /// The panes of the phone layout (REQUIREMENTS 2.9): the room list, one conversation, and the account.
@@ -1556,6 +1585,10 @@ impl Window {
             Update::Versions { room, target, answer } => self.versions.told(room, target, answer),
             Update::PresenceOffered(offered) => self.status.offered = offered,
             Update::Presence(presence) => self.status.told(presence),
+            Update::PollsOffered(offered) => self.polls.offered = offered,
+            Update::PollPosted(answer) => self.poll_posted(answer),
+            Update::Polls { room, polls } => self.polls.told(room, polls),
+            Update::PollFailed(why) => self.notice = Some(why),
             Update::LaterOffered(offered) => self.later.offered = offered,
             Update::KeptForLater(answer) => self.kept_for_later(answer),
             Update::Waiting(waiting) => self.waiting_told(waiting),
@@ -1782,6 +1815,7 @@ impl Window {
                 self.receipts = receipts::Receipts::default();
                 self.reports = reports::Reports::default();
                 self.later = later::Later::default();
+                self.polls = polls::Polls::default();
                 self.looking = None;
                 self.versions = versions::Versions::default();
                 self.calls_page = calls_page::CallsPage::default();
@@ -1905,6 +1939,7 @@ impl Window {
             self.versions_ui(ui);
             self.reports_ui(ui);
             self.later_ui(ui);
+            self.polls_ui(ui);
             self.colors_ui(ui);
             self.about_ui(ui);
             self.sound_ui(ui);
@@ -2319,6 +2354,7 @@ impl Window {
         let saved = self.saved_in(&room);
         let times = self.sent_times.get(&room).cloned().unwrap_or_default();
         let seen = self.seen_words(&room);
+        let polls = self.polls_in(&room);
         let focus = self.focus.as_ref().filter(|(r, _)| *r == room).map(|(_, cursor)| *cursor);
         let mut focus_found = false;
         let read_only = self.archived.contains(&room);
@@ -2347,6 +2383,7 @@ impl Window {
             read_only,
             clock: self.clock,
             times: &times,
+            polls: &polls,
             seen: &seen,
             actions: true,
             focus,
@@ -2573,6 +2610,7 @@ impl Window {
                 let saved = self.saved_in(&room);
                 let times = self.sent_times.get(&room).cloned().unwrap_or_default();
                 let seen = self.seen_words(&room);
+                let polls = self.polls_in(&room);
                 let focus = self.focus.as_ref().filter(|(r, _)| *r == room).map(|(_, cursor)| *cursor);
                 let mut focus_found = false;
                 let read_only = self.archived.contains(&room);
@@ -2601,6 +2639,7 @@ impl Window {
                     read_only,
                     clock: self.clock,
                     times: &times,
+                    polls: &polls,
                     seen: &seen,
                     actions: true,
                     focus,
@@ -2807,6 +2846,7 @@ impl Window {
             || self.versions.open
             || self.reports.dialog_open()
             || self.later.dialog_open()
+            || self.polls.dialog_open()
     }
 
     /// Android's back button (T411): close the innermost thing open, as Esc does; else, in the phone layout, go back to
@@ -2890,6 +2930,8 @@ impl Window {
             self.cancel_forward();
         } else if selected.as_ref().is_some_and(|room| self.choosing_importance(room)) {
             self.close_importance();
+        } else if selected.as_ref().is_some_and(|room| self.closing_poll(room)) {
+            self.keep_poll();
         } else if let Some(cursor) = self.selected_message.filter(|_| self.confirm_delete) {
             self.confirm_delete = false;
             self.focus_to = Some(Return::Delete(cursor));
@@ -3623,6 +3665,7 @@ impl Window {
         let saved = self.saved_in(room);
         let times = self.sent_times.get(room).cloned().unwrap_or_default();
         let seen = Default::default();
+        let polls = polls::Shown::default();
         let read_only = self.archived.contains(room);
         let look = Bubbles {
             me: &me,
@@ -3646,6 +3689,7 @@ impl Window {
             read_only,
             clock: self.clock,
             times: &times,
+            polls: &polls,
             seen: &seen,
             actions: false,
             focus: None,
@@ -3766,6 +3810,13 @@ impl Window {
                 self.selected_message = None;
             }
             Some(MessageAction::Quote(cursor)) => self.start_quote(room, cursor),
+            Some(
+                action @ (MessageAction::Vote(..)
+                | MessageAction::PollNames(..)
+                | MessageAction::AskClosePoll(_)
+                | MessageAction::ClosePoll(_)
+                | MessageAction::KeepPoll),
+            ) => self.poll_action(room, action),
             Some(MessageAction::OpenQuoted(cursor)) => self.open_quoted(room, cursor),
             Some(MessageAction::Forward(cursor)) => self.start_forward(room, cursor),
             Some(MessageAction::Load(range, oldest, control)) => {
@@ -3867,11 +3918,12 @@ impl Window {
         let can_wait = self.sends_later() && something && self.phone_files.adding_to(room) == 0;
         if editing.is_none() && self.phone_files.offered {
             let (marks, focus_to, format_bar) = (&mut self.marks, &mut self.focus_to, &mut self.format_bar);
-            let later = &mut self.later;
+            let (later, polls) = (&mut self.later, &mut self.polls);
             let asked = self.phone_files.ui(ui, room, pending.len(), |ui| {
                 marks.button_ui(ui, room, focus_to);
                 format_bar.button_ui(ui);
                 later.button_ui(ui, can_wait, focus_to);
+                polls.button_ui(ui, focus_to);
             });
             self.actions.extend(asked);
         } else if editing.is_none() {
@@ -3988,6 +4040,7 @@ impl Window {
                 self.marks.button_ui(ui, room, &mut self.focus_to);
                 self.format_bar.button_ui(ui);
                 self.later.button_ui(ui, can_wait, &mut self.focus_to);
+                self.polls.button_ui(ui, &mut self.focus_to);
                 if hint {
                     ui.add(egui::Label::new(RichText::new("Drop a file onto the window, or paste a picture, to attach it.").weak()).truncate());
                 }
@@ -4246,7 +4299,11 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
         None if mine => ui.visuals().selection.bg_fill,
         None => ui.visuals().faint_bg_color,
     };
+    let poll = message_cursor.and_then(|cursor| look.polls.at(cursor));
     let (words, pending, failed) = match row {
+        FeedRow::Message { .. } if poll.is_some() => {
+            (text::Formatted::plain(poll.map(|poll| poll.question.clone()).unwrap_or_default()), false, false)
+        }
         FeedRow::Message { html, edited, .. } => {
             let mut words = std::sync::Arc::unwrap_or_clone(rich_text::words_of(ui, html));
             if words.text.is_empty() {
@@ -4280,6 +4337,10 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
                         // That it is important or urgent, above everything else (T441).
                         if let Some(importance) = message_cursor.and_then(|cursor| look.marks.get(&cursor)) {
                             importance::mark_ui(ui, *importance);
+                        }
+                        // The question of a poll is under the word for it (T488).
+                        if poll.is_some() {
+                            ui.label(RichText::new("Poll").small());
                         }
                         // What the message quotes, above its own words (T342b).
                         if let Some(block) = message_cursor.and_then(|cursor| look.quotes.get(&cursor)) {
@@ -4318,6 +4379,9 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
                             (Some(rich_text::Did::Opened(address)), _) => action = Some(MessageAction::OpenLink(address)),
                             (Some(rich_text::Did::Clicked), Some(cursor)) => action = Some(MessageAction::Select(cursor)),
                             _ => {}
+                        }
+                        if let Some(poll) = poll {
+                            action = look.polls.ui(ui, poll.cursor, look.actions && !look.read_only, focus_to).or(action.take());
                         }
                     });
                 });
@@ -4494,8 +4558,8 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
                 if delete.clicked() {
                     action = Some(MessageAction::AskDelete);
                 }
-                // A forwarded message says what someone else wrote (T440).
-                if !look.origins.contains_key(&cursor) && ui.button("Edit").clicked() {
+                // A forwarded message says what someone else wrote (T440), and a poll what people chose from (T488).
+                if !look.origins.contains_key(&cursor) && look.polls.at(cursor).is_none() && ui.button("Edit").clicked() {
                     action = Some(MessageAction::Edit(cursor, text));
                 }
                 if ui.button("Reply").clicked() {
