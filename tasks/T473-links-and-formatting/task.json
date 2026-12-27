@@ -1,0 +1,32 @@
+{
+  "id": "T473-links-and-formatting",
+  "title": "Messages show their formatting, and their links open",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "Cargo.lock",
+    "README.md",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/loopback.rs",
+    "apps/crewcraft/tests/t473_open_link.rs",
+    "crates/desktop-ui/Cargo.toml",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/mentions.rs",
+    "crates/desktop-ui/src/rich_text.rs",
+    "crates/desktop-ui/src/text.rs",
+    "docs/ACCESSIBILITY.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t473_links_and_formatting.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t473_links_and_formatting",
+  "depends_on": [
+    "T115-safe-render",
+    "T316-edit-delete",
+    "T442-mentions",
+    "T472-paste-picture"
+  ],
+  "spec": "The window dropped a message's formatting and the address behind a link. It now draws bold, italic, struck and code words as such, and each link as a control of its own that opens the browser by a click, a tap, or Tab and Enter. An http or https address in the words is a link too, except in code. Only such addresses are links and only they reach the system, with everything but plain characters percent-encoded; phones open https ones only and say so for the rest. A link whose words name another site than it leads to is followed by its address; every link shows its address under the pointer and with the keyboard's focus. A click beside a link, on the bubble's edge, with the other button or a long touch selects the message. A link's color gives way to the text's where it could not be read, and it is always underlined. Previews, notifications and quotes take the same words from the same parser. Editing a message gives back what was typed, with its marks and addresses. A name in code is not shown as a mention.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/ACCESSIBILITY.md"
+  ]
+}

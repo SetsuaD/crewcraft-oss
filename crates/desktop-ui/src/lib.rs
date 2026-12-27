@@ -36,6 +36,7 @@ pub mod pasted;
 mod phone_files;
 pub mod quiet;
 mod quote;
+mod rich_text;
 mod room_details;
 mod room_gone;
 mod room_list;
@@ -139,6 +140,10 @@ pub enum Action {
     GetApp {
         link: String,
     },
+    /// Open a link of a message in the browser (task T473): an `http` or `https` address.
+    OpenLink {
+        address: String,
+    },
     /// A room action for the connection worker.
     Room(Command),
     SignOut,
@@ -163,6 +168,7 @@ impl fmt::Debug for Action {
             Self::FindScreens => f.write_str("FindScreens"),
             Self::UseSoundDevices(choice) => f.debug_tuple("UseSoundDevices").field(choice).finish(),
             Self::GetApp { link } => f.debug_struct("GetApp").field("link", link).finish(),
+            Self::OpenLink { .. } => f.write_str("OpenLink { .. }"),
             Self::Room(command) => f.debug_tuple("Room").field(command).finish(),
             Self::SignOut => f.write_str("SignOut"),
         }
@@ -1121,6 +1127,8 @@ struct Bubbles<'a> {
 enum MessageAction {
     /// Clicked one of their own messages: select it, or clear the selection.
     Select(u64),
+    /// Open the page a link of a message leads to (T473).
+    OpenLink(String),
     /// Save a message's file (T330e).
     Save(FileChip),
     /// Load more messages of this range, from its oldest end or its newest (T353); the control, if it had focus.
@@ -3450,6 +3458,7 @@ impl Window {
                 self.selected_message = (self.selected_message != Some(cursor)).then_some(cursor);
                 self.confirm_delete = false;
             }
+            Some(MessageAction::OpenLink(address)) => self.actions.push(Action::OpenLink { address }),
             Some(MessageAction::Edit(cursor, text)) => {
                 self.quotes.writing.remove(room);
                 self.editing = Some((room.to_owned(), cursor));
@@ -3946,7 +3955,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
         FeedRow::Pending { .. } => Vec::new(),
     };
     let own_message = match row {
-        FeedRow::Message { cursor, html, .. } if mine => Some((*cursor, text::html_to_text(html))),
+        FeedRow::Message { cursor, html, .. } if mine => Some((*cursor, text::source(html))),
         _ => None,
     };
     let mut action = None;
@@ -3955,15 +3964,21 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
         None if mine => ui.visuals().selection.bg_fill,
         None => ui.visuals().faint_bg_color,
     };
-    let (text, pending, failed) = match row {
+    let (words, pending, failed) = match row {
         FeedRow::Message { html, edited, .. } => {
-            let mut text = message_text(html);
-            if *edited {
-                text.push_str("  (edited)");
+            let mut words = text::formatted(html);
+            if words.text.is_empty() {
+                words.text = message_text(html);
             }
-            (text, false, false)
+            if *edited {
+                words.text.push_str("  (edited)");
+            }
+            (words, false, false)
         }
-        FeedRow::Pending { body, failed, .. } => (format!("{body}  ({})", if *failed { "Not sent" } else { "Sending" }), true, *failed),
+        FeedRow::Pending { body, failed, .. } => {
+            let text = format!("{body}  ({})", if *failed { "Not sent" } else { "Sending" });
+            (text::Formatted { text, ..text::Formatted::default() }, true, *failed)
+        }
     };
     let layout = if mine { Layout::right_to_left(Align::Min) } else { Layout::left_to_right(Align::Min) };
     ui.with_layout(layout, |ui| {
@@ -3971,48 +3986,68 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
         let radius = ui.visuals().window_corner_radius;
         let focused = matches!(row, FeedRow::Message { cursor, .. } if Some(*cursor) == look.focus);
         let stroke = if focused { egui::Stroke::new(2.0, ui.visuals().selection.stroke.color) } else { egui::Stroke::NONE };
-        let shown = egui::Frame::new().fill(fill).stroke(stroke).corner_radius(radius).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-            ui.set_max_width(max);
-            // One above the other, from the side the bubble is on.
-            ui.with_layout(Layout::top_down(if mine { Align::Max } else { Align::Min }), |ui| {
-                // That it is important or urgent, above everything else (T441).
-                if let Some(importance) = message_cursor.and_then(|cursor| look.marks.get(&cursor)) {
-                    importance::mark_ui(ui, *importance);
-                }
-                // What the message quotes, above its own words (T342b).
-                if let Some(block) = message_cursor.and_then(|cursor| look.quotes.get(&cursor)) {
-                    action = quote::block_ui(ui, block);
-                }
-                // Who wrote a forwarded message, and when (T440).
-                if let Some(origin) = message_cursor.and_then(|cursor| look.origins.get(&cursor)) {
-                    ui.label(RichText::new(forward::origin_line(look.clock, origin)).small().italics());
-                }
-                let words = if pending { None } else { mentions::words(ui, &text, me) };
-                let rich = RichText::new(text);
-                let rich = if failed {
-                    rich.color(ui.visuals().error_fg_color)
-                } else if pending {
-                    rich.color(ui.visuals().weak_text_color())
-                } else {
-                    rich
-                };
-                let label = egui::Label::new(words.unwrap_or_else(|| rich.into())).wrap();
-                let label = if selectable.is_some() { label.sense(egui::Sense::click()) } else { label };
-                let response = ui.add(label);
-                if let Some(cursor) = selectable.filter(|_| look.actions) {
-                    focus_if(focus_to, Return::Message(cursor), &response);
-                    // A message focus moves to comes into view.
-                    if response.gained_focus() {
-                        response.scroll_to_me(None);
-                    }
-                }
-                if response.clicked()
-                    && let Some(cursor) = selectable
-                {
-                    action = Some(MessageAction::Select(cursor));
-                }
-            });
+        // The bubble around the words selects the message too: one that is only a link has no other words to click.
+        let sense = if selectable.is_some() { egui::Sense::CLICK } else { egui::Sense::empty() };
+        let bubble = ui.scope_builder(egui::UiBuilder::new().sense(sense), |ui| {
+            let around = ui.response();
+            let shown =
+                egui::Frame::new().fill(fill).stroke(stroke).corner_radius(radius).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+                    ui.set_max_width(max);
+                    // One above the other, from the side the bubble is on.
+                    ui.with_layout(Layout::top_down(if mine { Align::Max } else { Align::Min }), |ui| {
+                        // That it is important or urgent, above everything else (T441).
+                        if let Some(importance) = message_cursor.and_then(|cursor| look.marks.get(&cursor)) {
+                            importance::mark_ui(ui, *importance);
+                        }
+                        // What the message quotes, above its own words (T342b).
+                        if let Some(block) = message_cursor.and_then(|cursor| look.quotes.get(&cursor)) {
+                            action = quote::block_ui(ui, block);
+                        }
+                        // Who wrote a forwarded message, and when (T440).
+                        if let Some(origin) = message_cursor.and_then(|cursor| look.origins.get(&cursor)) {
+                            ui.label(RichText::new(forward::origin_line(look.clock, origin)).small().italics());
+                        }
+                        let named = if pending { Vec::new() } else { mentions::named(&words, me) };
+                        let (response, did) = if rich_text::is_plain(&words, &named) {
+                            let rich = RichText::new(words.text);
+                            let rich = if failed {
+                                rich.color(ui.visuals().error_fg_color)
+                            } else if pending {
+                                rich.color(ui.visuals().weak_text_color())
+                            } else {
+                                rich
+                            };
+                            let label = egui::Label::new(rich).wrap();
+                            let label = if selectable.is_some() { label.sense(egui::Sense::click()) } else { label };
+                            let response = ui.add(label);
+                            let did = (response.clicked() || response.secondary_clicked()).then_some(rich_text::Did::Clicked);
+                            (response, did)
+                        } else {
+                            rich_text::words_ui(ui, &words, &named, fill)
+                        };
+                        if let Some(cursor) = selectable.filter(|_| look.actions) {
+                            focus_if(focus_to, Return::Message(cursor), &response);
+                            // A message focus moves to comes into view.
+                            if response.gained_focus() {
+                                response.scroll_to_me(None);
+                            }
+                        }
+                        match (did, selectable) {
+                            (Some(rich_text::Did::Opened(address)), _) => action = Some(MessageAction::OpenLink(address)),
+                            (Some(rich_text::Did::Clicked), Some(cursor)) => action = Some(MessageAction::Select(cursor)),
+                            _ => {}
+                        }
+                    });
+                });
+            (around, shown)
         });
+        let (around, shown) = bubble.inner;
+        if action.is_none()
+            && let Some(cursor) = selectable
+            && (around.clicked() || around.secondary_clicked())
+        {
+            action = Some(MessageAction::Select(cursor));
+        }
         // A search result's message comes into view once (T321).
         if focused && look.scroll {
             shown.response.scroll_to_me(Some(Align::Center));

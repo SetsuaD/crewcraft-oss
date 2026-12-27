@@ -232,6 +232,21 @@ pub fn phone_browser(open: impl Fn(&str) -> io::Result<()> + Send + Sync + 'stat
 /// platform calls instead. The URL is passed as one argument, never through a shell.
 pub fn open_browser(url: &str) -> io::Result<()> {
     check_page(url)?;
+    show(url)
+}
+
+/// Open a link of a message in the system browser, on the desktop systems (task T473): `http` too, since a printer or
+/// a router has no more than that. Any other scheme could start a program, so it is refused.
+pub fn open_link(address: &str) -> io::Result<()> {
+    match address.strip_prefix("http://") {
+        Some(rest) => check_page(&format!("https://{rest}"))?,
+        None => check_page(address)?,
+    }
+    show(address)
+}
+
+/// Hand an address that was checked to the system.
+fn show(url: &str) -> io::Result<()> {
     let mut command = if cfg!(windows) {
         let mut c = std::process::Command::new("rundll32.exe");
         c.arg("url.dll,FileProtocolHandler").arg(url);

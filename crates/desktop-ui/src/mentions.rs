@@ -11,9 +11,9 @@ use std::collections::HashMap;
 use crewcraft_proto::members::Members;
 use crewcraft_proto::mention::{self, EVERYONE};
 use crewcraft_ui_model::Command;
-use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
+use egui::text::{CCursor, CCursorRange};
 use egui::text_edit::TextEditState;
-use egui::{Context, Id, Key, Modifiers, RichText, TextStyle, Ui, WidgetText};
+use egui::{Context, Id, Key, Modifiers, RichText, Ui};
 
 use crate::{Action, Return, Window, live_label};
 
@@ -125,25 +125,12 @@ fn caret(ctx: &Context, id: Id, text: &str) -> Option<usize> {
     Some(text.char_indices().nth(at.into()).map_or(text.len(), |(byte, _)| byte))
 }
 
-/// `text`, with the words that name `me` standing out; `None` when none do.
-pub(crate) fn words(ui: &Ui, text: &str, me: &str) -> Option<WidgetText> {
+/// The words that name `me`, except in code, where nobody is told of them either.
+pub(crate) fn named(words: &crate::text::Formatted, me: &str) -> Vec<std::ops::Range<usize>> {
     let local = me.split('@').next().unwrap_or_default();
     let mine = |name: &str| name == EVERYONE || name.eq_ignore_ascii_case(me) || name.eq_ignore_ascii_case(local);
-    let named: Vec<_> = mention::mentions(text).into_iter().filter(|(_, name)| mine(name)).collect();
-    if named.is_empty() {
-        return None;
-    }
-    let plain = TextFormat::simple(TextStyle::Body.resolve(ui.style()), ui.visuals().text_color());
-    let color = ui.visuals().strong_text_color();
-    let strong = TextFormat { color, underline: egui::Stroke::new(1.0, color), ..plain.clone() };
-    let (mut job, mut done) = (LayoutJob::default(), 0);
-    for (range, _) in named {
-        job.append(&text[done..range.start], 0.0, plain.clone());
-        job.append(&text[range.clone()], 0.0, strong.clone());
-        done = range.end;
-    }
-    job.append(&text[done..], 0.0, plain);
-    Some(job.into())
+    let code = |at: usize| words.formats.iter().any(|(range, format)| format.code && range.contains(&at));
+    mention::mentions(&words.text).into_iter().filter(|(range, name)| mine(name) && !code(range.start)).map(|(range, _)| range).collect()
 }
 
 impl Window {

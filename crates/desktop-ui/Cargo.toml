@@ -27,6 +27,8 @@ zeroize.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 
 [dev-dependencies]
+# What the server makes of a typed message, to read it back (T473).
+crewcraft-server-core.workspace = true
 egui_kittest = "0.38"
 
 [lints]

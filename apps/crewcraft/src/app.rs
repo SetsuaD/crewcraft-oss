@@ -244,6 +244,8 @@ pub struct Controller {
     hardware: Option<Arc<dyn HardwareKeys>>,
     /// Opens an organization's sign-in page (tasks T611h, T611i): the system browser, or a test's or a phone's own.
     browser: Browser,
+    /// Opens the links of messages (task T473): on a computer also `http` ones, else as `browser`.
+    links: Browser,
     /// The microphone and speaker for calls (T451, T452): the system's, or a test's own.
     call_desk: Arc<CallDesk>,
     /// Someone looks for the devices there are.
@@ -350,6 +352,7 @@ impl Controller {
             }
         };
         let remembered = store.as_ref().and(dir.as_deref()).and_then(read_last_email);
+        let links = phone.as_ref().map_or_else(|| Arc::new(crate::loopback::open_link) as Browser, |phone| phone.browser.clone());
         let (hardware, browser, files, sound) = match phone {
             Some(phone) => (Some(phone.keys), phone.browser, phone.files.map(FileDesk::new), phone.sound),
             None => (None, Arc::new(crate::loopback::open_browser) as Browser, None, None),
@@ -377,6 +380,7 @@ impl Controller {
             names: BTreeMap::new(),
             hardware,
             browser,
+            links,
             call_desk,
             looking: Vec::new(),
             version: version.filter(|version| !version.is_empty()).map(str::to_owned),
@@ -412,9 +416,10 @@ impl Controller {
         (controller, updates)
     }
 
-    /// Open organization sign-in pages with `browser` from now on (tests). Applies to
+    /// Open organization sign-in pages, and links, with `browser` from now on (tests). Applies to
     /// enrollments started after this call, and to the connection of a device enrolled after it.
     pub fn set_browser(&mut self, browser: Browser) {
+        self.links = browser.clone();
         self.browser = browser;
     }
 
@@ -549,6 +554,13 @@ impl Controller {
                 self.call_desk.choose(choice);
                 saved.and_then(Result::err).map(Update::Failed).into_iter().collect()
             }
+            Action::OpenLink { address } => match (self.links)(&address) {
+                Ok(()) => Vec::new(),
+                Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+                    vec![Update::Failed(format!("CrewCraft opens only https links on this device. This one goes to {address}"))]
+                }
+                Err(_) => vec![Update::Failed(format!("The link could not be opened. It goes to {address}"))],
+            },
             Action::GetApp { link } => match (self.browser)(&link) {
                 Ok(()) => Vec::new(),
                 Err(_) => vec![Update::Failed(format!("The page could not be opened. Get the new version of CrewCraft at {link}"))],

@@ -80,6 +80,8 @@ under `tasks/`.
 - Every room you are in, hundreds if need be, with unread counts kept across your devices, and recovery of the
   current state after a gap in history.
 - Every message says when it was sent, in your own time zone: the time today, with the date on any other day.
+- Messages with **bold**, *italic* and `code`, and links that open in your browser: a link that names one site and leads
+  to another shows where it goes.
 - Send, edit and delete your own messages; threaded replies; quote replies; reactions; pinned messages and a Saved list.
 - Forward a message, with its files, to another room or person. The server makes the copy, so it says who wrote the
   message and when, whoever sent it on. The command-line chat does the same (`forward <cursor> <room>`).
