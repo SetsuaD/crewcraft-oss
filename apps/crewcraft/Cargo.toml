@@ -59,9 +59,9 @@ zeroize.workspace = true
 crewcraft-notify.workspace = true
 
 # The window. default_fonts stays off (docs/CLEAN-ROOM.md rule 3): crewcraft-desktop-ui installs the bundled Inter.
-# Desktop: wgpu first, glow (OpenGL) as the fallback, and the screen reader.
+# Desktop: wgpu first, glow (OpenGL) as the fallback, the screen reader, and copy and paste with other programs.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-eframe = { version = "0.38", default-features = false, features = ["accesskit", "glow", "wgpu", "wayland", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "glow", "wgpu", "wayland", "x11"] }
 
 # On Android (apps/crewcraft-android, T401): OpenGL ES through glow, under Android's NativeActivity. eframe's
 # screen-reader support needs GameActivity (Java) on Android, so it is left out there for now.

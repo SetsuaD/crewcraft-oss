@@ -20,6 +20,12 @@ allow = [
     "OFL-1.1",
 ]
 confidence-threshold = 0.9
+# BSL-1.0 (Boost) is on the Craft allowlist, but only these two crates may use it here: copy and paste with other programs on
+# Windows (egui-winit's `clipboard`, through arboard). Drop them when arboard no longer needs clipboard-win.
+exceptions = [
+    { crate = "clipboard-win", allow = ["BSL-1.0"] },
+    { crate = "error-code", allow = ["BSL-1.0"] },
+]
 
 [advisories]
 yanked = "deny"
