@@ -1360,6 +1360,7 @@ dependencies = [
  "base64",
  "crewcraft",
  "crewcraft-bootstrap",
+ "crewcraft-call-media",
  "crewcraft-client-core",
  "crewcraft-enroll",
  "crewcraft-media",

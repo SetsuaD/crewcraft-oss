@@ -75,7 +75,7 @@ fn whatever_arrives_is_refused_and_the_next_keyframe_works() {
     let refused = hostile.iter().filter(|bytes| decoder.decode(bytes).is_err()).count();
     assert!(refused >= 5);
     assert_eq!(Decoder::default().decode(&hostile[3]), Err(Broken), "a picture of 16383 by 16383");
-    let large = Encoder::new(15, 500_000).encode(&picture(2_576, 1_600, 0), true).unwrap().data;
+    let large = Encoder::new(15, 50_000_000).encode(&picture(2_576, 1_600, 0), true).unwrap().data;
     assert_eq!(Decoder::default().decode(&large), Err(Broken), "a whole picture above the limit");
     assert_eq!(decoder.decode(&[0xff; 40]), Err(Broken));
     assert_eq!(decoder.decode(&next), Err(Broken));

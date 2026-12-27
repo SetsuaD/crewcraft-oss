@@ -417,13 +417,21 @@ impl Screen {
     }
 }
 
-/// Makes VP8 of one stream of pictures. Their size may change between any two.
+/// Makes VP8 of one stream of pictures. Their size may change between any two. With few bits it makes them smaller: large
+/// ones would be a blur, or most of them would be left out.
 pub struct Encoder {
     fps: u32,
     bits_per_second: u32,
+    /// Which of [`SMALLER`] the pictures are now.
+    smaller: usize,
     encoder: Option<vp8_encoder::Encoder>,
     page: Option<Page>,
 }
+
+/// The parts of its width and height that a picture is made smaller to.
+const SMALLER: [(u32, u32); 4] = [(1, 1), (2, 3), (1, 2), (1, 3)];
+/// The pixels that one bit is enough for.
+const PIXELS_PER_BIT: u64 = 18;
 
 /// How a screen looked, and since when it is about the same.
 struct Page {
@@ -462,7 +470,7 @@ pub struct Encoded {
 
 impl Encoder {
     pub fn new(fps: u32, bits_per_second: u32) -> Self {
-        Self { fps, bits_per_second, encoder: None, page: None }
+        Self { fps, bits_per_second, smaller: 0, encoder: None, page: None }
     }
 
     /// One for a screen. What stays on it gets finer and finer, and a whole new page made as fine as the last one was
@@ -471,16 +479,52 @@ impl Encoder {
         Self { page: Some(Page { glance: Vec::new(), since: Instant::now() }), ..Self::new(fps, bits_per_second) }
     }
 
+    /// Keep to so many bits a second from now on.
+    pub fn set_bits(&mut self, bits_per_second: u32) {
+        if self.bits_per_second != bits_per_second {
+            self.bits_per_second = bits_per_second;
+            if let Some(encoder) = &mut self.encoder {
+                encoder.set_rates(bits_per_second, self.fps);
+            }
+        }
+    }
+
+    /// The size at which there are enough bits for a picture of `width` by `height`. It grows again only when there are
+    /// some more than enough: each new size starts with a keyframe.
+    fn sized(&mut self, width: u32, height: u32) -> (u32, u32) {
+        let part = |(over, under): (u32, u32)| {
+            if over == under { (width, height) } else { ((width * over / under).max(2) & !1, (height * over / under).max(2) & !1) }
+        };
+        let enough = |bits: u32| {
+            let fits = |of: &(u32, u32)| {
+                let (width, height) = part(*of);
+                u64::from(width) * u64::from(height) * u64::from(self.fps) <= u64::from(bits) * PIXELS_PER_BIT
+            };
+            SMALLER.iter().position(fits).unwrap_or(SMALLER.len() - 1)
+        };
+        self.smaller = enough(self.bits_per_second).max(self.smaller.min(enough(self.bits_per_second / 5 * 4)));
+        SMALLER.get(self.smaller).map_or((width, height), |of| part(*of))
+    }
+
     /// `frame` encoded, as a keyframe if `keyframe` is set, it is the first or its size is new. `None` when it was left
     /// out to keep to the bits there are, or cannot be encoded.
     pub fn encode(&mut self, frame: &Frame, keyframe: bool) -> Option<Encoded> {
         let (width, height) = frame.size();
         let keyframe = self.page.as_mut().is_some_and(|page| page.turned(frame.glance(), Instant::now())) || keyframe;
+        let picture = vp8_encoder::Picture::from_i420(&frame.i420, width, height)?;
+        let size = self.sized(width, height);
+        let mut small = Vec::new();
+        let picture = if size == (width, height) {
+            picture
+        } else {
+            vp8_encoder::scale_i420(&picture, size.0, size.1, &mut small);
+            vp8_encoder::Picture::from_i420(&small, size.0, size.1)?
+        };
+        let (width, height) = size;
         if self.encoder.as_ref().is_none_or(|encoder| (encoder.config().width, encoder.config().height) != (width, height)) {
             let config = vp8_encoder::EncoderConfig::new(width, height, self.fps, self.bits_per_second);
             self.encoder = vp8_encoder::Encoder::new(config).ok();
         }
-        let picture = vp8_encoder::Picture::from_i420(&frame.i420, width, height)?;
         let encoded = self.encoder.as_mut()?.encode(&picture, keyframe).ok()??;
         Some(Encoded { keyframe: encoded.keyframe, data: encoded.data })
     }

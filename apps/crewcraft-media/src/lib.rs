@@ -30,19 +30,23 @@
 pub mod config;
 pub mod intake;
 pub mod serve;
+mod share;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crewcraft_media_auth::Verifier;
-use crewcraft_media_pace::{Pace, is_again, is_picture};
+use crewcraft_media_pace::{Flow, Pace, Report, is_again, is_picture};
 use str0m::change::SdpOffer;
 use str0m::format::Codec;
 use str0m::media::{KeyframeRequestKind, MediaAdded, MediaData, MediaKind, Mid};
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
+
+use share::{Needs, share};
+use str0m::bwe::Bitrate;
 
 pub use crewcraft_media_auth::Error as CredentialError;
 
@@ -65,6 +69,13 @@ const MAX_OUTPUTS: usize = 4096;
 /// How fast the packets of pictures leave for each participant, in bytes a second: above what eight cameras and a screen
 /// need together.
 const PACE: u32 = 2_000_000;
+/// How often a session says what became of what was sent.
+const REPORTS: Duration = Duration::from_secs(1);
+/// Somebody for whom more waits than leaves in this time gets nothing more of the pictures until it has left. A page of
+/// small writing alone takes a while on a slow connection.
+const BEHIND: Duration = Duration::from_secs(3);
+/// When so little waits, they get the pictures again.
+const CAUGHT_UP: Duration = Duration::from_millis(300);
 
 /// The media server's own settings.
 #[derive(Debug, Clone)]
@@ -138,6 +149,8 @@ struct Slot {
     source: Option<(ParticipantId, Mid)>,
     /// Whether whoever receives it needs a keyframe.
     needs_keyframe: bool,
+    /// Their connection has no room for it.
+    waits: bool,
 }
 
 struct Participant {
@@ -151,6 +164,15 @@ struct Participant {
     slots: Vec<Slot>,
     /// The packets of pictures that are still to be sent to them.
     pace: Pace<Datagram>,
+    /// What the way to them carries.
+    flow: Flow,
+    /// There is news of it.
+    reported: bool,
+    /// Too much waits: see [`BEHIND`].
+    behind: bool,
+    /// Packets of pictures they do not get any more were left out here. They have their numbers, so they count as lost as
+    /// soon as the next picture comes.
+    left_out: bool,
     /// False once its connection is gone (ICE disconnected, closed by the peer, or failed).
     alive: bool,
 }
@@ -163,7 +185,7 @@ impl Participant {
         if added.direction.is_receiving() {
             self.inputs.push(Source { mid: added.mid, kind: added.kind, last: None, asked: None });
         } else if added.direction.is_sending() {
-            self.slots.push(Slot { mid: added.mid, kind: added.kind, source: None, needs_keyframe: false });
+            self.slots.push(Slot { mid: added.mid, kind: added.kind, source: None, needs_keyframe: false, waits: false });
         }
     }
 
@@ -187,6 +209,23 @@ impl Participant {
         self.slots.iter_mut().enumerate().find(|(at, slot)| slot.source.is_none() && is_for(*at, slot) == role).map(|(_, slot)| slot)
     }
 
+    /// Share what the way to them carries among the pictures they receive, the screen first: `only` if nobody else sees
+    /// these. Returns what they can take of each.
+    fn share(&mut self, only: bool) -> Vec<((ParticipantId, Mid), u32)> {
+        let screen = self.slots.iter().rposition(|slot| slot.kind == MediaKind::Video);
+        let mut pictures: Vec<(usize, &mut Slot)> =
+            self.slots.iter_mut().enumerate().filter(|(_, slot)| slot.kind == MediaKind::Video && slot.source.is_some()).collect();
+        pictures.sort_by_key(|(at, _)| Some(*at) != screen);
+        let needs: Vec<Needs> = pictures.iter().map(|(at, slot)| Needs::of(Some(*at) == screen, only, slot.waits)).collect();
+        let shares = if self.flow.is_wide() { vec![Some(PACE * 8); needs.len()] } else { share(self.flow.bits(), &needs) };
+        let mut takes = Vec::new();
+        for ((_, slot), share) in pictures.into_iter().zip(shares) {
+            slot.waits = share.is_none();
+            takes.extend(slot.source.zip(share));
+        }
+        takes
+    }
+
     /// Everything the participant's session has to send goes onto `out`, its media onto `media`. Returns when it next
     /// wants to be woken, and whether its media sections changed.
     fn drain(&mut self, id: ParticipantId, now: Instant, out: &mut Vec<Datagram>, media: &mut Vec<(ParticipantId, MediaData)>) -> (Instant, bool) {
@@ -195,19 +234,38 @@ impl Participant {
         let voice = self.rtc.codec_config().iter().find(|params| params.spec().codec == Codec::Opus).map(|params| *params.pt());
         let again = self.rtc.codec_config().iter().find(|params| params.spec().codec == Codec::Vp8).and_then(|params| params.resend());
         let again = again.map(|pt| *pt);
+        let no_room = self.slots.iter().any(|slot| slot.waits)
+            && !self.slots.iter().any(|slot| slot.kind == MediaKind::Video && slot.source.is_some() && !slot.waits);
+        if no_room {
+            self.pace.clear();
+            self.left_out = true;
+        }
         for input in &mut self.inputs {
             changed |= input.last.take_if(|last| now >= *last + QUIET).is_some();
         }
+        let mut report: Option<Report> = None;
         for _ in 0..MAX_OUTPUTS {
             if !self.alive {
                 return (now, changed);
             }
             match self.rtc.poll_output() {
-                Ok(Output::Timeout(at)) => return (self.pace.take(now, out).map_or(at, |next| next.min(at)), changed),
+                Ok(Output::Timeout(at)) => {
+                    if let Some(mut report) = report {
+                        if !no_room && report.lost.is_some_and(|lost| lost > 0.0) && std::mem::take(&mut self.left_out) {
+                            report.lost = None;
+                        }
+                        self.flow.report(now, report);
+                        self.pace.set_rate(self.flow.pace(now).min(PACE));
+                        self.reported = true;
+                    }
+                    return (self.pace.take(now, out).map_or(at, |next| next.min(at)), changed);
+                }
                 Ok(Output::Transmit(sent)) => {
                     let datagram = Datagram { to: sent.destination, bytes: sent.contents.to_vec() };
                     if !is_picture(&datagram.bytes, voice) {
                         out.push(datagram);
+                    } else if no_room {
+                        // Sent again for a picture they do not get any more.
                     } else if is_again(&datagram.bytes, again) {
                         self.pace.push_again(datagram.bytes.len(), datagram);
                     } else {
@@ -223,6 +281,17 @@ impl Participant {
                         changed |= input.last.replace(now).is_none();
                     }
                     media.push((id, data));
+                }
+                Ok(Output::Event(Event::MediaEgressStats(stats)))
+                    if self.slots.iter().any(|slot| slot.mid == stats.mid && slot.kind == MediaKind::Video) =>
+                {
+                    let report: &mut Report = report.get_or_insert_default();
+                    report.sent += stats.bytes;
+                    // Without a loss there is no news of this one: how long its last answer took is old.
+                    if let Some(lost) = stats.loss {
+                        report.answered = report.answered.max(stats.rtt);
+                        report.lost = Some(report.lost.map_or(lost, |other| other.max(lost)));
+                    }
                 }
                 Ok(Output::Event(Event::KeyframeRequest(request))) => {
                     self.slots.iter_mut().filter(|slot| slot.mid == request.mid).for_each(|slot| slot.needs_keyframe = true);
@@ -289,7 +358,7 @@ impl MediaServer {
         }
 
         // Opus and VP8. ICE lite: the server answers connectivity checks on its one address and starts none.
-        let rtc = Rtc::builder().set_crypto_provider(self.crypto.clone()).set_ice_lite(true);
+        let rtc = Rtc::builder().set_crypto_provider(self.crypto.clone()).set_ice_lite(true).set_stats_interval(Some(REPORTS));
         let mut rtc = rtc.clear_codecs().enable_opus(true, false).enable_vp8(true).build(now);
         let candidate = Candidate::host(self.config.address, "udp").map_err(|_| JoinError::Offer)?;
         rtc.add_local_candidate(candidate);
@@ -308,6 +377,10 @@ impl MediaServer {
             inputs: Vec::new(),
             slots: Vec::new(),
             pace: Pace::new(PACE),
+            flow: Flow::new(PACE * 8),
+            reported: false,
+            behind: false,
+            left_out: false,
             alive: true,
         };
         self.participants.insert(id, participant);
@@ -355,6 +428,7 @@ impl MediaServer {
             if changed {
                 self.assign();
             }
+            self.share();
             let asked = self.ask_for_keyframes(now);
             if media.is_empty() && !changed && !asked {
                 settled = Some(soonest);
@@ -444,6 +518,27 @@ impl MediaServer {
                 if let Some(free) = participant.free_slot(*role) {
                     free.source = Some((*from, *mid));
                     free.needs_keyframe = true;
+                    free.waits = false;
+                }
+            }
+        }
+    }
+
+    /// Tell whoever sends a picture what those who see it can take, in the calls of which there is news.
+    fn share(&mut self) {
+        let news: BTreeSet<u64> = self.participants.values_mut().filter_map(|p| std::mem::take(&mut p.reported).then_some(p.call)).collect();
+        for call in news {
+            let only = self.participants.values().filter(|p| p.call == call).count() <= 2;
+            let mut takes: BTreeMap<(ParticipantId, Mid), u32> = BTreeMap::new();
+            for participant in self.participants.values_mut().filter(|p| p.call == call && p.alive) {
+                for (source, bits) in participant.share(only) {
+                    takes.entry(source).and_modify(|least| *least = bits.min(*least)).or_insert(bits);
+                }
+            }
+            for ((id, mid), bits) in takes {
+                let Some(participant) = self.participants.get_mut(&id) else { continue };
+                if let Some(stream) = participant.rtc.direct_api().stream_rx_by_mid(mid, None) {
+                    stream.request_remb(Bitrate::bps(u64::from(bits)));
                 }
             }
         }
@@ -452,9 +547,14 @@ impl MediaServer {
     /// Ask for the keyframes that connected participants need, of who sends them. Returns whether anything was asked.
     fn ask_for_keyframes(&mut self, now: Instant) -> bool {
         let mut wanted: Vec<(ParticipantId, Mid)> = Vec::new();
-        for participant in self.participants.values().filter(|p| p.alive && p.rtc.is_connected()) {
-            wanted
-                .extend(participant.slots.iter().filter(|slot| slot.needs_keyframe && slot.kind == MediaKind::Video).filter_map(|slot| slot.source));
+        for participant in self.participants.values().filter(|p| p.alive && p.rtc.is_connected() && !p.behind) {
+            wanted.extend(
+                participant
+                    .slots
+                    .iter()
+                    .filter(|slot| slot.needs_keyframe && !slot.waits && slot.kind == MediaKind::Video)
+                    .filter_map(|slot| slot.source),
+            );
         }
         let mut asked = Vec::new();
         for (id, mid) in wanted {
@@ -487,10 +587,16 @@ impl MediaServer {
             if *id == from || participant.call != call || !participant.alive {
                 continue;
             }
-            let Some(mid) = participant.slots.iter().find(|slot| slot.source == Some((from, data.mid))).map(|slot| slot.mid) else {
+            let waits = participant.pace.behind();
+            participant.behind = waits > BEHIND || participant.behind && waits > CAUGHT_UP;
+            let Some(slot) = participant.slots.iter_mut().find(|slot| slot.source == Some((from, data.mid)) && !slot.waits) else {
                 continue;
             };
-            let Some(writer) = participant.rtc.writer(mid) else {
+            if participant.behind && slot.kind == MediaKind::Video {
+                slot.needs_keyframe = true;
+                continue;
+            }
+            let Some(writer) = participant.rtc.writer(slot.mid) else {
                 continue;
             };
             let Some(pt) = writer.match_params(data.params) else {

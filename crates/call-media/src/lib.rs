@@ -20,8 +20,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crewcraft_audio::{EncoderSettings, FRAME_SAMPLES, SAMPLE_RATE, VoiceEncoder};
-use crewcraft_media_pace::{Pace, is_again, is_picture};
+use crewcraft_media_pace::{Flow, Pace, Report, is_again, is_picture};
 use crewcraft_sframe::{CipherSuite, Key, Sender};
+use str0m::bwe::BweKind;
 use str0m::change::{SdpAnswer, SdpPendingOffer};
 use str0m::format::Codec;
 use str0m::media::{Direction, Frequency, KeyframeRequestKind, MediaKind, MediaTime, Mid};
@@ -40,6 +41,12 @@ pub const RECEIVE_SECTIONS: usize = 15;
 pub const CAMERA_SECTIONS: usize = 8;
 /// How fast the packets of pictures leave, in bytes a second: well above what a camera and a screen need together.
 const PACE: u32 = 1_250_000;
+/// How often the session says what became of what was sent.
+const REPORTS: Duration = Duration::from_secs(1);
+/// A picture waits while the packets of those before it need longer than this to leave.
+const BEHIND: Duration = Duration::from_millis(400);
+/// The least a camera gets beside a screen share, in bits a second.
+const CAMERA_LEAST: u32 = 60_000;
 /// SFrame's cipher suite for call media, the same in every client.
 pub const SUITE: CipherSuite = CipherSuite::Aes128GcmSha256;
 /// How long [`CallMedia::poll`] lets the caller wait at most.
@@ -106,6 +113,10 @@ struct Link {
     pending: Option<SdpPendingOffer>,
     /// The packets of pictures that are still to be sent.
     pace: Pace<Datagram>,
+    /// What the way to the server carries.
+    flow: Flow,
+    /// What the server says that the others can take of the camera and of the screen, in bits a second.
+    others: [Option<u32>; 2],
     alive: bool,
 }
 
@@ -161,7 +172,12 @@ impl CallMedia {
     /// was: the offer (SDP) for the media server. [`Self::accept`] takes its answer.
     pub fn offer(&mut self, address: SocketAddr, now: Instant) -> Result<String, Error> {
         // Nothing waits here for a packet that is late: `incoming` puts frames in order and decides when one is lost.
-        let rtc = Rtc::builder().set_crypto_provider(self.crypto.clone()).clear_codecs().enable_opus(true, false).enable_vp8(true);
+        let rtc = Rtc::builder()
+            .set_crypto_provider(self.crypto.clone())
+            .clear_codecs()
+            .enable_opus(true, false)
+            .enable_vp8(true)
+            .set_stats_interval(Some(REPORTS));
         let mut rtc = rtc.set_reordering_size_audio(0).build(now);
         rtc.add_local_candidate(Candidate::host(address, "udp").map_err(|_| Error::Address)?);
         let mut change = rtc.sdp_api();
@@ -178,7 +194,18 @@ impl CallMedia {
         let (offer, pending) = change.apply().ok_or(Error::Address)?;
         self.incoming.new_session();
         self.pictures.want(None);
-        self.link = Some(Link { address, rtc, voice, camera, screen, pending: Some(pending), pace: Pace::new(PACE), alive: true });
+        self.link = Some(Link {
+            address,
+            rtc,
+            voice,
+            camera,
+            screen,
+            pending: Some(pending),
+            pace: Pace::new(PACE),
+            flow: Flow::new(PACE * 8),
+            others: [None; 2],
+            alive: true,
+        });
         Ok(offer.to_sdp_string())
     }
 
@@ -253,6 +280,7 @@ impl CallMedia {
         let again = link.rtc.codec_config().iter().find(|params| params.spec().codec == Codec::Vp8).and_then(|params| params.resend());
         let again = again.map(|pt| *pt);
         let mut next = now;
+        let mut report = None;
         for _ in 0..MAX_OUTPUTS {
             if !link.alive {
                 return later;
@@ -280,9 +308,31 @@ impl CallMedia {
                 Ok(Output::Event(Event::KeyframeRequest(request))) => {
                     self.pictures.want(Picture::ALL.into_iter().find(|picture| link.section(*picture) == request.mid));
                 }
+                Ok(Output::Event(Event::MediaEgressStats(stats))) if stats.mid != link.voice => {
+                    let report: &mut Report = report.get_or_insert_default();
+                    report.sent += stats.bytes;
+                    // Without a loss there is no news of this one: how long its last answer took is old.
+                    if let Some(lost) = stats.loss {
+                        report.answered = report.answered.max(stats.rtt);
+                        report.lost = Some(report.lost.map_or(lost, |other| other.max(lost)));
+                    }
+                }
+                Ok(Output::Event(Event::EgressBitrateEstimate(BweKind::Remb { mid, estimate }))) => {
+                    let bits = Some(u32::try_from(estimate.as_u64()).unwrap_or(u32::MAX));
+                    let [camera, screen] = &mut link.others;
+                    if mid == link.camera {
+                        *camera = bits;
+                    } else if mid == link.screen {
+                        *screen = bits;
+                    }
+                }
                 Ok(Output::Event(Event::IceConnectionStateChange(IceConnectionState::Disconnected) | Event::Closed)) | Err(_) => link.alive = false,
                 Ok(Output::Event(_)) => {}
             }
+        }
+        if let Some(report) = report {
+            link.flow.report(now, report);
+            link.pace.set_rate(link.flow.pace(now).min(PACE));
         }
         link.pace.take(now, out).map_or(next, |at| next.min(at))
     }
@@ -304,6 +354,24 @@ impl CallMedia {
     /// Whether the next frame of this picture has to be a keyframe: nobody can use another.
     pub fn wants_keyframe(&self, picture: Picture) -> bool {
         self.pictures.wanted(picture)
+    }
+
+    /// How many bits a second this picture may take: what the connection carries, what those who see it can take, and
+    /// beside the other picture its part. 0 while the ones before it are still on their way out: the next one waits.
+    pub fn bits(&self, picture: Picture) -> u32 {
+        let Some(link) = &self.link else { return PACE * 8 };
+        if link.pace.behind() > BEHIND {
+            return 0;
+        }
+        let all = link.flow.bits();
+        let camera = if self.pictures.begun(Picture::Screen) { (all / 5).max(CAMERA_LEAST) } else { all };
+        let [for_camera, for_screen] = link.others;
+        let (carries, take) = match picture {
+            Picture::Camera => (camera, for_camera),
+            Picture::Screen if self.pictures.begun(Picture::Camera) => (all.saturating_sub(camera.min(all / 5 * 2)), for_screen),
+            Picture::Screen => (all, for_screen),
+        };
+        take.map_or(carries, |take| take.min(carries)).max(1)
     }
 
     /// Show the others the next VP8 frame of this picture. Whoever shows one sends at least a frame each second, or the

@@ -167,7 +167,7 @@ section and each screen share to the screen section of everyone else in the call
 One screen share is shown at a time; a second one waits until the first ends. Video starts at a keyframe, and the server
 cannot see which frames are one, so it asks the sender for one when somebody connected is given a section and when they
 ask themselves (PLI or FIR), at most twice a second for each camera or share, so that nobody can make another person's
-camera send nothing else. The server does not adapt video to a slow connection.
+camera send nothing else. What the server does for a slow connection is below (T463).
 
 **Built (T457).** The app's side of it, in `crates/call-media`: a session offers a camera and a screen share to send, and
 takes eight cameras and one screen share. Encoded VP8 frames go in and come out; the camera and the codec are T458's, and the pictures in the
@@ -409,9 +409,22 @@ second starts anew: as fine as the old one had become it takes two or three time
 fifty lost on each part of the way, 3 of 150 pages did not arrive (13 before), and with one in twenty 25 of 150 (66
 before).
 
-The library's own measurement of the network was tried
-and not taken, because it sends 50 kilobits a second at all times, also while everybody is muted. Pictures do not adapt to
-a slow network yet.
+**Slow connections, built (T463).** Pictures take what a connection carries, and the voice keeps its place on it.
+- Each side measures the way from it: the app to the server, and the server to each participant. Once a second it looks at
+  how long an answer takes and how many packets were lost (`Flow` in `crates/media-pace`). When answers take longer than
+  they did, or more than one packet in ten is lost, the rate falls to what got through. It rises again slowly.
+- The app makes its pictures to that rate: fewer bits, and with few bits a smaller picture (two thirds, a half or a third
+  of the width). Beside a shared screen the camera gets a fifth.
+- The server cannot make a picture smaller. It tells whoever sends one what the others can take (REMB, a standard message
+  of WebRTC), and all see the same. So that one slow connection does not spoil it for everybody, there is a floor: 400
+  kilobits a second for a screen and 160 for a camera, or 120 and 60 where only two are in the call.
+- Somebody who cannot take the floor does not get that picture, and hears everybody. The screen goes before the cameras.
+  It is tried again after 15 seconds, and after twice as long each time that was too early, up to five minutes; a
+  try that fails ends at once. The app does not say yet why the picture is gone.
+- When a connection turns out to be too narrow, the voice breaks up for the first seconds: some four in the tests.
+
+str0m's own measurement of the network was tried and not taken, because it sends 50 kilobits a second at all times, also
+while everybody is muted.
 
 Not yet: pictures in a window of their own, sharing from a phone, the sound of what is
 shared.

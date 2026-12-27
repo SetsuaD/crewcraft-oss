@@ -106,6 +106,12 @@ impl Pictures {
         if picture == Picture::Camera { camera.wanted } else { screen.wanted }
     }
 
+    /// Whether this picture is shown now.
+    pub(crate) fn begun(&self, picture: Picture) -> bool {
+        let [camera, screen] = &self.0;
+        if picture == Picture::Camera { camera.begun } else { screen.begun }
+    }
+
     /// `frame` as it goes to the server. `None` without a key.
     pub(crate) fn seal(&mut self, picture: Picture, frame: &[u8]) -> Result<Option<Vec<u8>>, Error> {
         let out = self.get(picture);

@@ -9,7 +9,7 @@
 //! The person's own screen is not put on the stage: showing it would change it, and so make the next picture of it.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, PoisonError};
 use std::thread;
@@ -25,7 +25,7 @@ use crate::call_sound::{CallDesk, Device};
 
 /// What a camera is asked for: large enough for a quarter of a window, and small enough for eight at a time.
 pub const CAMERA_SIZE: Size = Size { width: 640, height: 480, fps: 15 };
-/// The bits a second a camera is encoded to.
+/// The bits a second a camera is encoded to at most: fewer on a slow connection.
 const CAMERA_BITS: u32 = 500_000;
 /// What a screen is asked for: small writing stays readable, and most of the time little changes.
 pub const SCREEN_SIZE: Size = Size { width: 1_920, height: 1_080, fps: 8 };
@@ -89,6 +89,7 @@ enum Made {
 struct Showing {
     stop: Arc<AtomicBool>,
     keyframe: Arc<AtomicBool>,
+    bits: Arc<AtomicU32>,
     /// A keyframe was asked for and none came yet.
     asked: bool,
     made: Receiver<Made>,
@@ -98,6 +99,8 @@ struct Showing {
 struct Maker {
     stopped: Arc<AtomicBool>,
     wanted: Arc<AtomicBool>,
+    /// The bits a second there are for it; 0 while the pictures before it are still on their way out.
+    bits: Arc<AtomicU32>,
     to_call: Sender<Made>,
     encoder: Encoder,
 }
@@ -114,6 +117,12 @@ impl Maker {
 
     /// Whether something was made of `frame`: after a large picture the encoder leaves some out.
     fn encode(&mut self, frame: &Frame, own: Option<PictureImage>) -> bool {
+        let bits = self.bits.load(Ordering::Acquire);
+        if bits == 0 {
+            self.tell(Made::Picture(own, None));
+            return false;
+        }
+        self.encoder.set_bits(bits);
         let encoded = self.encoder.encode(frame, self.wanted.load(Ordering::Acquire));
         if encoded.as_ref().is_some_and(|encoded| encoded.keyframe) {
             self.wanted.store(false, Ordering::Release);
@@ -177,16 +186,19 @@ impl Maker {
 }
 
 impl Showing {
-    fn start(name: &str, encoder: Encoder, work: impl FnOnce(Maker) + Send + 'static) -> std::io::Result<Self> {
+    fn start(name: &str, encoder: Encoder, bits: u32, work: impl FnOnce(Maker) + Send + 'static) -> std::io::Result<Self> {
         let (stop, keyframe) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let bits = Arc::new(AtomicU32::new(bits));
         let (to_call, made) = mpsc::channel();
-        let maker = Maker { stopped: stop.clone(), wanted: keyframe.clone(), to_call, encoder };
+        let maker = Maker { stopped: stop.clone(), wanted: keyframe.clone(), bits: bits.clone(), to_call, encoder };
         thread::Builder::new().name(name.into()).spawn(move || work(maker))?;
-        Ok(Self { stop, keyframe, asked: false, made })
+        Ok(Self { stop, keyframe, bits, asked: false, made })
     }
 
     /// Ask for a keyframe when somebody needs one, and take what was made; what has to be sent goes to `media`.
     fn turn(&mut self, now: Instant, media: &mut CallMedia, picture: Picture) -> Vec<Made> {
+        let most = if picture == Picture::Camera { CAMERA_BITS } else { SCREEN_BITS };
+        self.bits.store(media.bits(picture).min(most), Ordering::Release);
         if media.wants_keyframe(picture) && !std::mem::replace(&mut self.asked, true) {
             self.keyframe.store(true, Ordering::Release);
         }
@@ -280,7 +292,7 @@ impl Pictures {
         (self.state.camera_away, self.state.other_camera, self.other_camera) = (false, false, None);
         if on {
             let desk = self.desk.clone();
-            match Showing::start("crewcraft-camera", Encoder::new(CAMERA_SIZE.fps, CAMERA_BITS), move |maker| maker.camera(&desk)) {
+            match Showing::start("crewcraft-camera", Encoder::new(CAMERA_SIZE.fps, CAMERA_BITS), CAMERA_BITS, move |maker| maker.camera(&desk)) {
                 Ok(showing) => self.showing = Some(showing),
                 Err(error) => self.state.camera = Some(DeviceTrouble::Other(error.to_string())),
             }
@@ -304,7 +316,9 @@ impl Pictures {
         self.state.screen = None;
         let Some(choice) = share else { return };
         let desk = self.desk.clone();
-        match Showing::start("crewcraft-screen", Encoder::of_a_screen(SCREEN_SIZE.fps, SCREEN_BITS), move |maker| maker.screen(&desk, &choice)) {
+        match Showing::start("crewcraft-screen", Encoder::of_a_screen(SCREEN_SIZE.fps, SCREEN_BITS), SCREEN_BITS, move |maker| {
+            maker.screen(&desk, &choice)
+        }) {
             Ok(sharing) => {
                 self.sharing = Some(sharing);
             }

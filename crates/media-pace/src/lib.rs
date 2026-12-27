@@ -9,8 +9,12 @@
 //! Used by `crewcraft-call-media` (what an app sends) and `crewcraft-media` (what the media server sends to each
 //! participant). It knows no sockets and no clock: the caller sends what [`Pace::take`] gives and says what time it is.
 
+mod flow;
+
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
+
+pub use flow::{Flow, Report};
 
 /// What may leave at once, in time: callers look at the clock every few milliseconds.
 const AHEAD: Duration = Duration::from_millis(10);
@@ -59,6 +63,21 @@ impl<T> Pace<T> {
             through: None,
             careful: None,
         }
+    }
+
+    /// Leave at another rate from now on.
+    pub fn set_rate(&mut self, bytes_per_second: u32) {
+        self.bytes_per_second = u64::from(bytes_per_second.max(1));
+    }
+
+    /// Nothing that waits is sent.
+    pub fn clear(&mut self) {
+        (self.waiting, self.again, self.bytes) = (VecDeque::new(), VecDeque::new(), 0);
+    }
+
+    /// How long what waits takes to leave.
+    pub fn behind(&self) -> Duration {
+        Duration::from_millis(self.bytes as u64 * 1_000 / self.bytes_per_second)
     }
 
     /// `packet` of `size` bytes waits for its turn.
