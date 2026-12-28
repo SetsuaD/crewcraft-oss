@@ -12,6 +12,7 @@
 //! moved into the `Action` that needs them, and are cleared from the form when it is submitted.
 
 mod about;
+mod absence;
 mod access;
 mod app_update;
 pub mod appearance;
@@ -62,6 +63,7 @@ pub mod text;
 mod versions;
 mod writing;
 
+pub use absence::away_words;
 pub use access::AccessEnds;
 pub use app_update::NewerApp;
 pub use calendar::{parse_start, read_start};
@@ -367,6 +369,10 @@ pub enum Update {
     Presence(Option<crewcraft_client_core::presence::Presence>),
     /// Whether the server says who writes a message (T483).
     WritingOffered(bool),
+    /// Whether the server says who is out of office (T513).
+    AbsencesOffered(bool),
+    /// What the person said about being out of office holds, or why it does not.
+    AbsenceSet(Result<(), String>),
     /// Whether rooms can have polls (T488).
     PollsOffered(bool),
     /// The poll is asked, or why not.
@@ -784,6 +790,8 @@ impl fmt::Debug for Update {
             Self::ReportsFailed(why) => f.debug_tuple("ReportsFailed").field(why).finish(),
             Self::ReceiptsOffered(offered) => f.debug_tuple("ReceiptsOffered").field(offered).finish(),
             Self::Receipts { receipts, .. } => f.debug_tuple("Receipts").field(&receipts.people.len()).finish(),
+            Self::AbsencesOffered(offered) => f.debug_tuple("AbsencesOffered").field(offered).finish(),
+            Self::AbsenceSet(answer) => f.debug_tuple("AbsenceSet").field(answer).finish(),
             Self::WritingOffered(offered) => f.debug_tuple("WritingOffered").field(offered).finish(),
             Self::Writing { people, .. } => f.debug_tuple("Writing").field(&people.len()).finish(),
             Self::StatusSet(answer) => f.debug_tuple("StatusSet").field(answer).finish(),
@@ -1006,6 +1014,7 @@ pub struct Window {
     /// The person's own devices (T469).
     own_devices: own_devices::OwnDevices,
     status: status::Status,
+    absences: absence::Absences,
     writing: writing::Writing,
     receipts: receipts::Receipts,
     reports: reports::Reports,
@@ -1703,6 +1712,8 @@ impl Window {
             Update::ReportsFailed(why) => self.reports.failed(why),
             Update::ReceiptsOffered(offered) => self.receipts.offered = offered,
             Update::Receipts { room, receipts } => (self.receipts.room, self.receipts.read) = (room, Some(receipts)),
+            Update::AbsencesOffered(offered) => self.absences.offered = offered,
+            Update::AbsenceSet(answer) => self.absence_set(answer),
             Update::WritingOffered(offered) => self.writing.offered = offered,
             Update::Writing { room, people } => self.writing.told(room, people),
             Update::StatusSet(answer) => self.status_set(answer),
@@ -1918,6 +1929,7 @@ impl Window {
                 self.sections = sections::Sections::default();
                 self.own_devices = own_devices::OwnDevices::default();
                 self.status = self.status.signed_out();
+                self.absences = absence::Absences::default();
                 self.writing = writing::Writing::default();
                 self.receipts = receipts::Receipts::default();
                 self.reports = reports::Reports::default();
@@ -2047,6 +2059,7 @@ impl Window {
             self.sections_ui(ui);
             self.own_devices_ui(ui);
             self.status_ui(ui);
+            self.absence_ui(ui);
             self.versions_ui(ui);
             self.reports_ui(ui);
             self.feedback_ui(ui);
@@ -2992,6 +3005,7 @@ impl Window {
             || self.sections.open
             || self.own_devices.open
             || self.status.open
+            || self.absences.open
             || self.colors.open
             || self.about.open
             || self.versions.open
@@ -4046,6 +4060,7 @@ impl Window {
             ui.add_space(6.0);
             return;
         }
+        self.away_ui(ui, room);
         self.writing_ui(ui, room);
         self.waiting_ui(ui);
         // A room that continues an archive links back to it (T352).

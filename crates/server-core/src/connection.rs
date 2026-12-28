@@ -318,6 +318,7 @@ impl Connection {
             times: self.features & crewcraft_proto::request::FEATURE_MESSAGE_TIMES != 0,
         };
         let not_yet = self.more & crewcraft_proto::more::NOT_YET != 0;
+        let absences = self.more & crewcraft_proto::more::ABSENCE != 0;
         self.receive_with(server, bytes, now_ms, |s, user, id, request, now| {
             let expected = if not_yet { people.expected() } else { Vec::new() };
             match activity_answer(s, user, request, quotes)
@@ -337,7 +338,7 @@ impl Connection {
                 .or_else(|| find(s, user, request))
                 .or_else(|| find_files(s, user, request))
                 .or_else(|| look_into(s, people, user, request))
-                .or_else(|| presence(s, &expected, user, request, now))
+                .or_else(|| presence(s, &expected, absences, user, request, now))
                 .or_else(|| writing(s, user, request, now))
                 .or_else(|| receipts(s, user, request, now))
                 .or_else(|| reports(s, people, user, request, now))
@@ -400,6 +401,7 @@ impl Connection {
             let sections_on = self.more & crewcraft_proto::more::SECTIONS != 0;
             let versions_on = self.more & crewcraft_proto::more::VERSIONS != 0;
             let presence_on = self.more & crewcraft_proto::more::PRESENCE != 0;
+            let absence_on = self.more & crewcraft_proto::more::ABSENCE != 0;
             let writing_on = self.more & crewcraft_proto::more::WRITING != 0;
             let receipts_on = self.more & crewcraft_proto::more::RECEIPTS != 0;
             let polls_on = self.more & crewcraft_proto::more::POLLS != 0;
@@ -467,6 +469,7 @@ impl Connection {
                 || (matches!(request, Request::FindFiles(_)) && !file_pages_on)
                 || (matches!(request, Request::LookInto(_)) && !look_into_on)
                 || (matches!(request, Request::Here { .. } | Request::SetStatus { .. }) && !presence_on)
+                || (matches!(request, Request::SetAbsence { .. }) && !absence_on)
                 || (matches!(request, Request::Writing { .. }) && !writing_on)
                 || (matches!(request, Request::Receipts { .. }) && !receipts_on)
                 || (matches!(request, Request::PostPoll { .. } | Request::Polls { .. } | Request::Vote { .. } | Request::ClosePoll { .. })
@@ -1315,15 +1318,32 @@ fn receipts(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -
     })
 }
 
-/// Answer `Here` and `SetStatus` (task T481), where `expected` have not signed in yet (task T497): `None` for any other request. A storage failure is fatal.
-fn presence(s: &mut DurableServer, expected: &[&str], user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+/// Answer `Here`, `SetStatus` (task T481) and `SetAbsence` (task T513), where `expected` have not signed in yet (task T497), for
+/// an app that knows `absences` or does not: `None` for any other request. A storage failure is fatal.
+fn presence(
+    s: &mut DurableServer,
+    expected: &[&str],
+    absences: bool,
+    user: &str,
+    request: &Request,
+    now_ms: u64,
+) -> Option<Result<Answered, DurableConnError>> {
     Some(match request {
         Request::Here { idle_s, known } => {
-            let presence = s.here_with(user, *idle_s, expected, now_ms);
+            let mut presence = s.here_with(user, *idle_s, expected, now_ms);
+            if !absences {
+                (presence.absence, presence.absent) = (None, Vec::new());
+            }
             crewcraft_proto::presence::cursor(&presence)
                 .map(|cursor| (Response::Ok { cursor }, (cursor != *known).then_some(Follow::Presence(presence))))
                 .map_err(|error| DurableConnError::Protocol(ConnError::Request(error)))
         }
+        Request::SetAbsence { absence } => match s.set_absence(user, absence.clone(), now_ms) {
+            Ok(true) => Ok((Response::Ok { cursor: 0 }, None)),
+            Ok(false) => Ok((crate::dispatch::refusal(crate::dispatch::E_BAD_TEXT), None)),
+            Err(DurableError::Server(error)) => Ok((crate::dispatch::refusal(crate::dispatch::error_code(error)), None)),
+            Err(error) => Err(DurableConnError::Storage(error)),
+        },
         Request::SetStatus { choice, text, minutes } => match s.set_status(user, *choice, text, *minutes, now_ms) {
             Ok(()) => Ok((Response::Ok { cursor: 0 }, None)),
             Err(DurableError::Server(error)) => Ok((crate::dispatch::refusal(crate::dispatch::error_code(error)), None)),

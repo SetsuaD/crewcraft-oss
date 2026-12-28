@@ -61,6 +61,9 @@ pub const ARCHIVING: u64 = 65536;
 /// Raised hands, reactions, muting everybody else and the spotlight in a call: `call_acts` (task T510).
 pub const CALL_ACTS: u64 = 131_072;
 
+/// Who is out of office, in the presence frame and set by a person: `presence::Absence` (task T513).
+pub const ABSENCE: u64 = 262_144;
+
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
     | SECTIONS
@@ -79,4 +82,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | NOT_YET
     | FEEDBACK
     | ARCHIVING
-    | CALL_ACTS;
+    | CALL_ACTS
+    | ABSENCE;

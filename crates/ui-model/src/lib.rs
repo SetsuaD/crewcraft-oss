@@ -147,6 +147,8 @@ pub enum Command {
     SetReceipts { on: bool },
     /// Show others this from now on, for `minutes` or, with 0, until it is changed (task T481).
     SetStatus { choice: crewcraft_client_core::presence::Choice, text: String, minutes: u32 },
+    /// The person is out of office then, or, with `None`, is not (task T513).
+    SetAbsence { absence: Option<crewcraft_client_core::presence::Absence> },
     /// One page of a search over all messages (task T492).
     Find(crewcraft_client_core::find::Ask),
     /// One page of the files in all rooms (task T493).

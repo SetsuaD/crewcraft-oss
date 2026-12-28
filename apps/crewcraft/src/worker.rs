@@ -44,7 +44,7 @@ use crewcraft_client_core::call_acts::{CallAct, CallNow};
 use crewcraft_client_core::call_history::PastCall;
 use crewcraft_client_core::devices::{EndDevice, OwnDevice};
 use crewcraft_client_core::guest::GuestReply;
-use crewcraft_client_core::presence::{Choice, Presence};
+use crewcraft_client_core::presence::{Absence, Choice, Presence};
 use crewcraft_client_core::room_view::{GapNotice, GuestLobbyState, Importance, Origin, PinnedMessage, QuoteLine, ReadState, Shown, Unloaded};
 use crewcraft_client_core::sections::Section;
 use crewcraft_client_core::timeline::Line;
@@ -72,7 +72,9 @@ use crate::external_flow::{BROWSER_TIMEOUT, ExternalServer, FlowError, run_unles
 use crate::lab_client::LabError;
 use crate::loopback::LoopbackError;
 use crate::server_endpoint::ServerEndpoint;
-use crate::signed_in::{Credentials, E_CONFLICT, E_NO_SUCH_DEVICE, E_NOT_ALLOWED, MeetingSave, ResumeTicket, SignedInSession, valid_room};
+use crate::signed_in::{
+    Credentials, E_BAD_TEXT, E_CONFLICT, E_NO_SUCH_DEVICE, E_NOT_ALLOWED, MeetingSave, ResumeTicket, SignedInSession, valid_room,
+};
 
 /// The most rooms one worker follows on a server that cannot say which rooms changed (task T354): each of them is
 /// asked for in every poll. On a server that can, the worker follows every room the server lists
@@ -282,6 +284,10 @@ pub enum Event {
     PresenceOffered(bool),
     /// Who is there and what the person chose to show, whenever it changed; `None` once the connection is gone.
     Presence(Option<Presence>),
+    /// Whether the server says who is out of office, before every `SignedIn` (task T513).
+    AbsencesOffered(bool),
+    /// What `SetAbsence` said holds, or why it does not.
+    AbsenceSet(Result<(), String>),
     /// Whether the server says who writes a message, before every `SignedIn` (task T483).
     WritingOffered(bool),
     /// Whether the server lets moderators look into rooms, before every `SignedIn` (task T495).
@@ -1670,6 +1676,7 @@ impl Run {
                 Some(Input::Command(Command::Report { room, target, reason })) => self.report(&room, target, &reason),
                 Some(Input::Command(Command::HandleReport { handle, number })) => self.handle_report(handle, number),
                 Some(Input::Command(Command::SetReceipts { on })) => self.ask_receipts(Some(on)),
+                Some(Input::Command(Command::SetAbsence { absence })) => self.set_absence(absence),
                 Some(Input::Command(Command::SetStatus { choice, text, minutes })) => self.set_status(choice, &text, minutes),
                 Some(Input::Command(Command::Post { room, text })) => self.post(room, text),
                 Some(Input::Command(Command::Edit { room, target, text })) => self.edit(room, target, text),
@@ -1962,6 +1969,7 @@ impl Run {
         let versions_offered = session.versions_offered();
         let call_history_offered = session.call_history_offered();
         let presence_offered = session.presence_offered();
+        let absences_offered = session.absences_offered();
         let writing_offered = session.writing_offered();
         let receipts_offered = session.receipts_offered();
         self.receipts_sent = None;
@@ -2017,6 +2025,7 @@ impl Run {
         self.emit(Event::VersionsOffered(versions_offered));
         self.emit(Event::CallHistoryOffered(call_history_offered));
         self.emit(Event::PresenceOffered(presence_offered));
+        self.emit(Event::AbsencesOffered(absences_offered));
         self.emit(Event::WritingOffered(writing_offered));
         self.emit(Event::ReceiptsOffered(receipts_offered));
         self.emit(Event::ReportsOffered(reports_offered));
@@ -3298,6 +3307,21 @@ impl Run {
             Some(Err(error)) => Err(self.request_failed(error).to_string()),
         };
         self.emit(Event::StatusSet(answer));
+    }
+
+    /// Say when the person is out of office, or that they are not (T513).
+    fn set_absence(&mut self, absence: Option<Absence>) {
+        let answer = match self.session.as_mut().map(|session| session.set_absence(absence)) {
+            None => Err(NOT_CONNECTED.to_owned()),
+            Some(Ok(())) => {
+                self.next_here = Instant::now();
+                self.say_here();
+                Ok(())
+            }
+            Some(Err(LabError::Chat(ChatError::Rejected(E_BAD_TEXT)))) => Err("The server does not take these times.".to_owned()),
+            Some(Err(error)) => Err(self.request_failed(error).to_string()),
+        };
+        self.emit(Event::AbsenceSet(answer));
     }
 
     /// Read the calls the person had or missed (T480).

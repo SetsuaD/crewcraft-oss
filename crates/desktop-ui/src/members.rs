@@ -480,6 +480,9 @@ impl Window {
         let adds = self.members.list.as_deref().is_some_and(|list| self.adds_to(list));
         let shown = |person: &str| self.status.of(person, &me).cloned();
         let shown: Vec<_> = self.members.list.iter().flat_map(|list| &list.people).map(|(person, _)| shown(person)).collect();
+        let now = self.clock.map_or(0, |clock| (clock.now_ms)());
+        let away = |person: &str| self.status.absence_of(person, &me, now).map(|absence| crate::away_words(self.clock, absence));
+        let away: Vec<_> = self.members.list.iter().flat_map(|list| &list.people).map(|(person, _)| away(person)).collect();
         let status = &self.status;
         let looked_into = self.look_into.offered;
         let details = &mut self.details;
@@ -558,6 +561,9 @@ impl Window {
                         if let Some(shown) = &shown {
                             status.mark(ui, shown.state, ui.text_style_height(&egui::TextStyle::Body));
                             text = format!("{text}. {}", crate::shown_words(shown));
+                        }
+                        if let Some(Some(away)) = away.get(index) {
+                            text = format!("{text}. {away}");
                         }
                         ui.label(text);
                         if offered.is_empty() {

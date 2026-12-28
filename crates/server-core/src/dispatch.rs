@@ -281,6 +281,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::CallAct { .. }
         | Request::Here { .. }
         | Request::SetStatus { .. }
+        | Request::SetAbsence { .. }
         | Request::Writing { .. }
         | Request::Receipts { .. }
         | Request::Report { .. }

@@ -62,6 +62,8 @@
 //! - tag 67 `LinkedRoom` (T494): `u64 now_ms | str service | str record | str name | u32 count | count x str person`: these
 //!   people are put in the room the service account `service` has for the record, made with this record, named `name` and
 //!   owned by the first of them, if there was none
+//! - tag 68 `Absence` (T513): `str user | u64 from_ms | u64 until_ms | str text`: when this person is out of office; all 0 and
+//!   empty: they are not
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -376,6 +378,11 @@ pub enum Op {
         text: String,
         until_ms: u64,
     },
+    /// When a person is out of office, or that they are not (task T513).
+    Absence {
+        user: String,
+        absence: Option<crewcraft_proto::presence::Absence>,
+    },
     /// `post`, a `Post`, asks `poll` (task T488).
     Poll {
         poll: crewcraft_proto::polls::NewPoll,
@@ -535,6 +542,11 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             encode_str(&mut out, user)?;
             crewcraft_proto::presence::write_choice(&mut out, *choice, text)?;
             out.extend_from_slice(&until_ms.to_be_bytes());
+        }
+        Op::Absence { user, absence } => {
+            out.push(ABSENCE);
+            encode_str(&mut out, user)?;
+            crewcraft_proto::presence::write_absence(&mut out, absence.as_ref())?;
         }
         Op::Later { number, kept: crate::later::Kept { author, draft, stopped } } => {
             let count = u8::try_from(draft.files.len()).map_err(|_| CodecError::FieldLength)?;
@@ -992,6 +1004,14 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
                 return Err(CodecError::TrailingBytes);
             }
             Ok(Op::Status { user, choice, text, until_ms })
+        }
+        ABSENCE => {
+            let user = decode_str(bytes, &mut pos)?;
+            let absence = crewcraft_proto::presence::read_absence(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Absence { user, absence })
         }
         LATER => {
             let number = decode_u64(bytes, &mut pos)?;
@@ -1564,6 +1584,8 @@ const VOTE: u8 = 65;
 const CLOSE_POLL: u8 = 66;
 /// The tag of `Op::LinkedRoom` (task T494).
 const LINKED_ROOM: u8 = 67;
+/// The tag of `Op::Absence` (task T513).
+const ABSENCE: u8 = 68;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 

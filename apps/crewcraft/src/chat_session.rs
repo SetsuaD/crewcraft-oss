@@ -23,7 +23,7 @@ use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::{CodecError, MAX_NAME};
 use crewcraft_proto::new_room::FoundPeople;
 use crewcraft_proto::polls::{Answer, NewPoll};
-use crewcraft_proto::presence::{Choice, MAX_STATUS_MINUTES, Presence, valid_text};
+use crewcraft_proto::presence::{Absence, Choice, MAX_STATUS_MINUTES, Presence, valid_text};
 use crewcraft_proto::receipts::Receipts;
 use crewcraft_proto::reports::{Handle, Reports};
 use crewcraft_proto::request::{
@@ -1130,6 +1130,19 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             return Err(ChatError::Unsupported);
         }
         self.request(Request::SetStatus { choice, text: text.to_owned(), minutes }, 0, 0, deadline).map(|_| ())
+    }
+
+    /// Whether the server says who is out of office (`more::ABSENCE`, task T513).
+    pub fn absences(&self) -> bool {
+        self.presence() && self.more & crewcraft_proto::more::ABSENCE != 0
+    }
+
+    /// Say when the person is out of office, or that they are not (task T513).
+    pub fn set_absence(&mut self, absence: Option<Absence>, deadline: Instant) -> Result<(), ChatError> {
+        if !self.absences() {
+            return Err(ChatError::Unsupported);
+        }
+        self.request(Request::SetAbsence { absence }, 0, 0, deadline).map(|_| ())
     }
 
     /// Whether the server lets moderators look into rooms they are not in (`more::LOOK_INTO`, task T495).

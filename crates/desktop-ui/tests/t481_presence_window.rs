@@ -41,7 +41,7 @@ fn shown(state: State, text: &str, until_ms: u64) -> Shown {
 
 fn told(h: &mut Harnessed, choice: Choice, own: Shown) {
     let people = vec![("Bo@example.org".to_owned(), shown(State::Busy, "Back at two", NOW + HOUR))];
-    h.state_mut().apply(Update::Presence(Some(Presence { choice, own, people })));
+    h.state_mut().apply(Update::Presence(Some(Presence { choice, own, people, absence: None, absent: Vec::new() })));
     h.run();
 }
 

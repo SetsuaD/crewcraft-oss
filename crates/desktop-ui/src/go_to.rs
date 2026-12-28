@@ -69,6 +69,7 @@ enum Do {
     Waiting,
     Poll,
     Status,
+    Away,
     SignOut,
 }
 
@@ -166,6 +167,7 @@ impl Do {
             Self::About => "Show the version and the open-source licenses",
             Self::OwnDevices => "Show your devices, to sign one out or remove it",
             Self::Status => "Set your status",
+            Self::Away => "Say when you are out of office",
             Self::Poll => "Ask a poll",
             Self::Waiting => "Show your messages waiting to be sent",
             Self::Reports => "Show the messages people reported",
@@ -316,6 +318,7 @@ impl Window {
             can.push(Do::Quiet);
         }
         can.extend(self.status_known().then_some(Do::Status));
+        can.extend(self.absence_known().then_some(Do::Away));
         can.extend(self.colors_offered().then_some(Do::Colors));
         can.extend(self.own_devices.offered.then_some(Do::OwnDevices));
         can.extend(self.reports_listed().then_some(Do::Reports));
@@ -504,6 +507,10 @@ impl Window {
             Do::Status => {
                 let opener = self.go_to.before.take();
                 self.open_status(opener);
+            }
+            Do::Away => {
+                let opener = self.go_to.before.take();
+                self.open_absence(opener);
             }
             Do::SignOut => self.actions.push(Action::SignOut),
         }

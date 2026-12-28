@@ -124,6 +124,8 @@ under `tasks/`.
 - See who is there, busy, away or in a call, and say it of yourself with a line of your own, until a time you choose.
   Do not disturb keeps every device of yours quiet. You are away once you have not used your computer for 5 minutes,
   whatever program you use there; CrewCraft reads how long ago the last input was and nothing else about it.
+- Say when you are out of office: from when until when, and what to tell people. Whoever writes to you or mentions you
+  reads it above their message box before they send.
 - See who is writing a message in the room you have open.
 - What arrives in the room you are reading is read at once, on all your devices.
 - See who has read your messages, in direct messages and in rooms of up to 20 people. Who turns this off shows nothing

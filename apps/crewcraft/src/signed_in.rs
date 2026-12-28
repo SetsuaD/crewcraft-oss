@@ -28,7 +28,7 @@ use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::MAX_NAME;
 use crewcraft_proto::new_room::{FoundPeople, MAX_ROOM_NAME, MAX_ROOM_PEOPLE};
 use crewcraft_proto::polls::{Answer, NewPoll};
-use crewcraft_proto::presence::{Choice, Presence};
+use crewcraft_proto::presence::{Absence, Choice, Presence};
 use crewcraft_proto::push::AttachedFile;
 use crewcraft_proto::receipts::Receipts;
 use crewcraft_proto::reports::{Handle, MAX_REASON, Reports};
@@ -50,6 +50,8 @@ const FRAME_TIMEOUT: Duration = Duration::from_secs(3);
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
 /// Feedback is answered once another service has taken it, for which the server waits longer.
 const FEEDBACK_TIMEOUT: Duration = Duration::from_secs(40);
+/// The server does not take a text or a time (`crewcraft_server_core::dispatch::E_BAD_TEXT`).
+pub(crate) const E_BAD_TEXT: u16 = 4;
 /// The server has a newer version of what was to be changed (`crewcraft_server_core::dispatch::E_CONFLICT`).
 pub(crate) const E_CONFLICT: u16 = 13;
 /// The person has no such device, or may not end this one (`crewcraft_server_core::dispatch`, task T469).
@@ -484,6 +486,16 @@ impl SignedInSession {
     /// Choose what others see of the person, for `minutes` or, with 0, until they change it (task T481).
     pub fn set_status(&mut self, choice: Choice, text: &str, minutes: u32) -> Result<(), LabError> {
         self.chat.set_status(choice, text, minutes, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server says who is out of office (task T513).
+    pub fn absences_offered(&self) -> bool {
+        self.chat.absences()
+    }
+
+    /// Say when the person is out of office, or that they are not (task T513).
+    pub fn set_absence(&mut self, absence: Option<Absence>) -> Result<(), LabError> {
+        self.chat.set_absence(absence, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether the server lets moderators look into rooms they are not in (task T495).
