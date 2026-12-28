@@ -146,6 +146,8 @@ under `tasks/`.
   that room in the app that is already running. The Windows part is built but has not been tried on a Windows desktop
   yet, and a Wayland desktop that does not say which window has the keyboard may notify for the room you are reading.
   Not on macOS yet.
+- Whoever moderates the server gets a system notification when a message is reported, on Linux and Windows. It does not say
+  what was reported; choosing it opens the reports.
 - A call rings for 30 seconds: a bar says who calls and in which room, with Join and Not now, a system notification says
   it too, and a computer plays a tone on the speaker you chose for calls. A room set to notify you of nothing, and quiet
   hours, keep it silent. "Play a tone when someone calls" is with the choice of speaker, and `crewcraft sound tone
