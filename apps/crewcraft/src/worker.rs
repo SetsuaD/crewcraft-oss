@@ -2430,8 +2430,9 @@ impl Run {
             return self.emit(Event::Failed(Problem::MeetingsNotOffered));
         }
         let now_ms = wall_ms();
-        // The app reads no time zone yet: the week and its times are UTC (docs/MEETINGS.md, slice T370b).
-        let Some((from_ms, to_ms)) = crewcraft_client_core::calendar::work_week_at(now_ms, 0, weeks) else {
+        // The week where this computer or phone is (task T511).
+        let offset = crate::local_clock::clock().offset_seconds;
+        let Some((from_ms, to_ms)) = crewcraft_client_core::calendar::work_week_here(now_ms, offset, weeks) else {
             return self.emit(Event::Failed(Problem::InvalidRequest));
         };
         match session.meeting_list(from_ms, to_ms) {

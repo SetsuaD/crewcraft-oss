@@ -7,7 +7,7 @@ use crewcraft_ui_model::guest::{GuestCommand, GuestDecision, GuestLobby, GuestSt
 use egui::{Button, Ui};
 use zeroize::Zeroizing;
 
-use crate::{Action, Screen, Window, utc_time};
+use crate::{Action, Clock, Screen, Window, dated_time};
 
 #[derive(Default)]
 pub(crate) struct LobbyUi {
@@ -136,7 +136,7 @@ impl Panel {
         None
     }
 
-    fn ui(&mut self, ui: &mut Ui) -> Option<Pick> {
+    fn ui(&mut self, ui: &mut Ui, clock: Option<Clock>) -> Option<Pick> {
         let back = ui.button("Back to calendar");
         if std::mem::take(&mut self.focus) {
             back.request_focus();
@@ -173,7 +173,7 @@ impl Panel {
             }
             return None;
         };
-        ui.label(format!("Link expires {}", utc_time(snapshot.expires_ms)));
+        ui.label(format!("Link expires {}", dated_time(clock, snapshot.expires_ms)));
         if snapshot.closed {
             ui.label("Guest link closed");
         } else if snapshot.lobby {
@@ -329,7 +329,8 @@ impl Window {
     }
 
     pub(crate) fn guest_lobby_ui(&mut self, ui: &mut Ui) {
-        match self.guest_lobby.panel.as_mut().and_then(|panel| panel.ui(ui)) {
+        let clock = self.clock;
+        match self.guest_lobby.panel.as_mut().and_then(|panel| panel.ui(ui, clock)) {
             Some(Pick::Back) => self.close_guest_lobby(),
             Some(Pick::Send(command)) => self.actions.push(Action::Room(Command::GuestLobby(command))),
             None => {}

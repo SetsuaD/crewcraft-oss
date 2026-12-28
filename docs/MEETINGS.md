@@ -245,11 +245,12 @@ application data. A local browser check can reuse the owned browser runner when 
    rooms, from `calendar::work_week_at` with the app's clock, with Previous week, This week and Next week
    (`crates/desktop-ui/src/calendar.rs`; the worker in `apps/crewcraft/src/worker.rs`). Cancelled meetings are marked
    "(cancelled)" and offer nothing; Edit and Cancel are offered only before a meeting's first call, and Cancel asks
-   first. The form takes the start as `YYYY-MM-DD HH:MM` in UTC and checks every field before sending. A refused save
+   first. The form takes the start as `YYYY-MM-DD HH:MM` and checks every field before sending. A refused save
    keeps what was typed; a conflict disables Save until Reload, which shows the meeting as it is now. Start now
-   schedules a meeting that starts now and joins it. Not yet: the app reads no time zone, so the week and every time
-   are UTC (the area says so); since T370b2 the open calendar reads its week again when a meeting line arrives in a room
-   the app follows, and meeting lines show in the room between messages, like call lines.
+   schedules a meeting that starts now and joins it. Since T511 the week and every time are in the time zone of the
+   person's computer or phone (`calendar::work_week_here`); a window without a clock shows UTC and says so. Since
+   T370b2 the open calendar reads its week again when a meeting line arrives in a room the app follows, and meeting
+   lines show in the room between messages, like call lines.
 3. **T370c, guest meetings and the lobby.** Staff requests, lobby counts, journal replay, in-process guest
    entrance and staff client-core API. Test expiry, waiting and direct admission, decline, media isolation and
    removal, link closure, staff-only privacy and restart. Browser ingress, live guest media transport and export
@@ -276,5 +277,6 @@ application data. A local browser check can reuse the owned browser runner when 
 1. Who may edit or cancel: this design says the owner, room admins and room owners. Should any member who may post?
 2. A meeting can be joined any time before it is cancelled, days early or long after its end. Should joining open only
    near the start (for example 15 minutes before) and close some time after the end?
-3. System lines show times in UTC, because the server has no time zone database. Is that acceptable until lines carry
-   the time as data for each client to show in its own zone?
+3. System lines are written in UTC, because the server has no time zone database. The app puts the start in the
+   person's own zone when it shows the line (T511, `local_clock::meeting_line`). Should lines carry the time as data
+   instead?

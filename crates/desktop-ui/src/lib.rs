@@ -64,10 +64,10 @@ mod writing;
 
 pub use access::AccessEnds;
 pub use app_update::NewerApp;
-pub use calendar::parse_start;
+pub use calendar::{parse_start, read_start};
 pub use call_bar::{camera_problem, no_room_problem, problems as call_problems};
 pub use calls_page::{call_when, call_words};
-pub use clock::{Clock, shown_time};
+pub use clock::{Clock, dated_time, shown_time};
 pub use notifications::Notification;
 pub use share::screen_problem;
 pub use status::{choice_words, shown_words, state_words};
@@ -4847,7 +4847,7 @@ pub fn decode_preview(bytes: &[u8]) -> Option<egui::ColorImage> {
     Some(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
 }
 
-/// A time as `2024-03-05 14:07 UTC` (T350d2), for a window without a clock and the calendar.
+/// A time as `2024-03-05 14:07 UTC` (T350d2), for a window without a clock.
 pub fn utc_time(ms: u64) -> String {
     /// Days in 400 Gregorian years, after which the calendar repeats.
     const CYCLE_DAYS: u64 = 146_097;

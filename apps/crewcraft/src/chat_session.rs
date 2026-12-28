@@ -1940,7 +1940,8 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         for event in &events {
             match event {
                 // A meeting's system line is kept for its room, as call lines are (task T370b2).
-                ClientEvent::MeetingLine { room, cursor, author, text, .. } => {
+                ClientEvent::MeetingLine { room, cursor, author, text, change, .. } => {
+                    let text = crate::local_clock::meeting_line(crate::local_clock::clock(), *change, text);
                     let lines = self.meeting_lines.entry(room.clone()).or_default();
                     if lines.insert(*cursor, format!("{author} {text}")).is_none() {
                         self.meeting_changes += 1;

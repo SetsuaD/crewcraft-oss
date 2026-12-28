@@ -1,0 +1,31 @@
+{
+  "id": "T511-calendar-zone",
+  "title": "The calendar in the person's own time zone",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/tests/t511_meeting_zone.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/local_clock.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/calendar.rs",
+    "crates/desktop-ui/src/calendar.rs",
+    "crates/desktop-ui/src/clock.rs",
+    "crates/desktop-ui/src/guest_lobby.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "docs/MEETINGS.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t511_calendar_zone.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t511_calendar_zone",
+  "depends_on": [
+    "T370b-calendar-app",
+    "T370b2-meeting-lines"
+  ],
+  "spec": "The calendar shows the work week as it is where the person's computer or phone is, from Monday 00:00 to Saturday 00:00 by the offset of the zone there and then, and every meeting and guest link with its day and time in that zone. The form shows and takes the start in it, and offers the next full hour. A start that was not changed is sent as it was, because an hour that the clocks show twice does not say which one it is. The server goes on writing its lines in UTC; the app puts the start of a scheduled or edited meeting in the person's zone when it shows the line. A window without a clock shows UTC and says so.",
+  "status": "done",
+  "context": [
+    "docs/MEETINGS.md",
+    "crates/desktop-ui/src/clock.rs",
+    "apps/crewcraft/src/local_clock.rs"
+  ]
+}

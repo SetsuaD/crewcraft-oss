@@ -162,8 +162,8 @@ under `tasks/`.
   uses the camera you choose, and a phone its front or back one. On a computer a screen or a single window can be shared with the call.
 - In a call, raise a hand, react, and see who did. Whoever started the call or called the meeting, and the room's admins
   and owners, can mute everybody else, take hands down and put one person in the spotlight. People unmute themselves.
-- A calendar showing a work week of meetings: schedule, edit, cancel and join, with conflict handling and changes made
-  by others shown as they happen.
+- A calendar showing a work week of meetings, in your own time zone: schedule, edit, cancel and join, with conflict
+  handling and changes made by others shown as they happen.
 - Guest meetings on the server: an expiring guest link, a lobby, admit, decline and remove. Guests cannot join from a
   browser yet.
 
