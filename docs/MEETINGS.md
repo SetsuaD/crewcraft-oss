@@ -241,14 +241,14 @@ application data. A local browser check can reuse the owned browser runner when 
    `audit.log` and the app are not part of it.
 2. **T370b, the calendar in the app.** The work-week agenda, the schedule and edit form (unsaved edits kept on a failed
    save, the conflict notice with an explicit reload), join buttons, start now.
-   **Built (T370b).** The app bar's Calendar (and a Calendar button on the phone) shows a work week's meetings in my
-   rooms, from `calendar::work_week_at` with the app's clock, with Previous week, This week and Next week
-   (`crates/desktop-ui/src/calendar.rs`; the worker in `apps/crewcraft/src/worker.rs`). Cancelled meetings are marked
+   **Built (T370b).** The app bar's Calendar (and a Calendar button on the phone) shows a week's meetings in my
+   rooms, Monday to Sunday, so that a meeting at the weekend is found too, with Previous week, This week and Next
+   week (`crates/desktop-ui/src/calendar.rs`; the worker in `apps/crewcraft/src/worker.rs`). Cancelled meetings are marked
    "(cancelled)" and offer nothing; Edit and Cancel are offered only before a meeting's first call, and Cancel asks
    first. The form takes the start as `YYYY-MM-DD HH:MM` and checks every field before sending. A refused save
    keeps what was typed; a conflict disables Save until Reload, which shows the meeting as it is now. Start now
    schedules a meeting that starts now and joins it. Since T511 the week and every time are in the time zone of the
-   person's computer or phone (`calendar::work_week_here`); a window without a clock shows UTC and says so. Since
+   person's computer or phone (`calendar::week_here`); a window without a clock shows UTC and says so. Since
    T370b2 the open calendar reads its week again when a meeting line arrives in a room the app follows, and meeting
    lines show in the room between messages, like call lines.
 3. **T370c, guest meetings and the lobby.** Staff requests, lobby counts, journal replay, in-process guest

@@ -2348,7 +2348,7 @@ impl Window {
                 if app_bar_button(ui, 40.0, in_chat, &chat).clicked() {
                     self.show_chat();
                 }
-                // The Calendar area (T370b): the work week's meetings in my rooms. Closing it from inside brings focus back here.
+                // The Calendar area (T370b): the week's meetings in my rooms. Closing it from inside brings focus back here.
                 let calendar = app_bar_button(ui, 40.0, self.calendar.open, "Calendar");
                 if std::mem::take(&mut self.calendar.focus_button) {
                     calendar.request_focus();

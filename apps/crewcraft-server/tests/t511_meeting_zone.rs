@@ -1,5 +1,5 @@
 //! T511: meetings in the time zone of the computer. The line in the room says when the meeting starts here, and the
-//! calendar asks the server for the week as it is here. The test runs itself again where local time is nine hours
+//! calendar asks the server for the week as it is here, with its weekend. The test runs itself again where local time is nine hours
 //! behind UTC, because the zone of a program cannot be changed while it runs.
 //! Real parts and the origin of the fixture: as in `t511_meeting_lines.rs`, from which it comes.
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -21,7 +21,7 @@ use crewcraft::server_endpoint::ServerEndpoint;
 use crewcraft::signed_in::{Credentials, MeetingSave, SignedInSession};
 use crewcraft::worker::{Event, Worker, WorkerConfig};
 use crewcraft_bootstrap::Environment;
-use crewcraft_client_core::calendar::work_week_here;
+use crewcraft_client_core::calendar::week_here;
 use crewcraft_desktop_ui::dated_time;
 use crewcraft_enroll::EnrollmentCode;
 use crewcraft_enroll::server_trust::RootFingerprint;
@@ -221,9 +221,12 @@ fn meetings_are_shown_in_the_time_zone_of_the_computer() {
     let code = people[0].code_at(clock_now(&running.clock));
     let credentials = Credentials::new(ALICE, PASSWORD, &code).unwrap();
     let mut alice: SignedInSession = endpoint(&running, &root_der).sign_in(devices[0].clone(), &credentials).unwrap();
-    let start_ms = work_week_here(wall_ms(), clock.offset_seconds, 1).unwrap().0 + 34 * HOUR;
-    let (title, agenda) = ("Weekly review".to_owned(), String::new());
-    alice.meeting_save(MeetingSave { room: room.clone(), meeting: 0, version: 0, start_ms, duration: 30, title, agenda }).unwrap();
+    let start_ms = week_here(wall_ms(), clock.offset_seconds, 1).unwrap().0 + 34 * HOUR;
+    let sunday = start_ms + 5 * 24 * HOUR;
+    for (title, start_ms) in [("Weekly review", start_ms), ("On call", sunday)] {
+        let (title, agenda) = (title.to_owned(), String::new());
+        alice.meeting_save(MeetingSave { room: room.clone(), meeting: 0, version: 0, start_ms, duration: 30, title, agenda }).unwrap();
+    }
 
     let config =
         WorkerConfig { poll_interval: Duration::from_millis(50), first_retry: Duration::from_millis(50), max_retry: Duration::from_millis(200) };
@@ -236,14 +239,15 @@ fn meetings_are_shown_in_the_time_zone_of_the_computer() {
     let line = format!("scheduled a meeting: Weekly review, {}, 30 min", dated_time(Some(clock), start_ms));
     wait_for(&events, "the line with the time here", |event| has_line(event, &room, &line));
 
-    // The week begins and ends at midnight here, a Monday and a Saturday.
+    // The week begins and ends at midnight here, and holds what is on its Sunday.
     assert!(worker.send(Command::ListMeetings { weeks: 1 }));
     wait_for(&events, "the week as it is here", |event| {
         let Event::Meetings { from_ms, to_ms, meetings, .. } = event else { return false };
         let here = |ms: u64| dated_time(Some(clock), ms);
         assert!(here(*from_ms).ends_with(" 00:00") && here(*to_ms).ends_with(" 00:00"), "{} to {}", here(*from_ms), here(*to_ms));
         assert!(*from_ms <= start_ms - 24 * HOUR && start_ms < from_ms + 48 * HOUR, "Tuesday is the second day");
-        meetings.iter().any(|meeting| meeting.start_ms == start_ms)
+        assert_eq!(meetings.iter().map(|meeting| meeting.start_ms).collect::<Vec<_>>(), [start_ms, sunday]);
+        true
     });
     drop(worker);
     drop(alice);

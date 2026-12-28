@@ -2,7 +2,7 @@
 //! `Request::MeetingList` asks for. The server keeps times in UTC and has no time zone database, so the client, which
 //! knows its own zone, makes the window. The calendar math is chrono's (Craft time standard).
 //!
-//! Owns: `work_week`, `work_week_at`, `work_week_here`. Called by: the apps' calendar views.
+//! Owns: `work_week`, `work_week_at`, `week_here`. Called by: the apps' calendar views.
 
 use chrono::{DateTime, Datelike, Days, NaiveDate};
 
@@ -32,11 +32,13 @@ pub fn work_week_at(now_ms: u64, utc_offset_minutes: i32, weeks: i64) -> Option<
     work_week(day, utc_offset_minutes)
 }
 
-/// `work_week_at` where the clocks change (task T511): `offset_seconds` tells how far local time is ahead of UTC at an
-/// instant. The week begins and ends at local midnight by the offset there, whatever it is now.
-pub fn work_week_here(now_ms: u64, offset_seconds: impl Fn(u64) -> i32, weeks: i64) -> Option<(u64, u64)> {
+/// The whole week that the app's calendar shows, from Monday 00:00 to the next Monday 00:00, so a meeting at the weekend is
+/// in it: `weeks` after the one that holds `now_ms`. `offset_seconds` tells how far local time is ahead of UTC at an
+/// instant (task T511): the week begins and ends at local midnight by the offset there, whatever it is now.
+pub fn week_here(now_ms: u64, offset_seconds: impl Fn(u64) -> i32, weeks: i64) -> Option<(u64, u64)> {
     let now = offset_seconds(now_ms);
-    let (from, to) = work_week_at(now_ms, now / 60, weeks)?;
+    let monday = |weeks| Some(work_week_at(now_ms, now / 60, weeks)?.0);
+    let (from, to) = (monday(weeks)?, monday(weeks.checked_add(1)?)?);
     let at = |ms: u64| ms.checked_add_signed(i64::from(now - offset_seconds(ms)) * 1000);
     Some((at(from)?, at(to)?))
 }
@@ -68,10 +70,12 @@ mod tests {
         let change = 1_805_011_200_000;
         let offset = |ms: u64| if ms < change { -6 * 3600 } else { -5 * 3600 };
         let friday = change - 40 * HOUR;
-        let (from, to) = work_week_here(friday, offset, 0).unwrap_or_default();
-        assert_eq!((change - 8 * HOUR - 6 * 24 * HOUR + 6 * HOUR, 5 * 24 * HOUR), (from, to - from));
-        assert_eq!(work_week_here(friday, offset, 1), Some((from + 7 * 24 * HOUR - HOUR, to + 7 * 24 * HOUR - HOUR)));
+        let (from, to) = week_here(friday, offset, 0).unwrap_or_default();
+        // The change is on this week's Sunday, which is an hour shorter.
+        assert_eq!((change - 8 * HOUR - 6 * 24 * HOUR + 6 * HOUR, 7 * 24 * HOUR - HOUR), (from, to - from));
+        assert_eq!(week_here(friday, offset, 1), Some((to, to + 7 * 24 * HOUR)), "one week ends where the next begins");
         // And back, from the week after.
-        assert_eq!(work_week_here(change + 40 * HOUR, offset, -1), Some((from, to)));
+        assert_eq!(week_here(change + 40 * HOUR, offset, -1), Some((from, to)));
+        assert_eq!(week_here(change - 1, offset, 0), Some((from, to)), "Sunday is the end of a week");
     }
 }

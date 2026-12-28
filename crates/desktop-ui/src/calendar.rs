@@ -1,4 +1,4 @@
-//! The Calendar area (docs/MEETINGS.md slice T370b): the work week's meetings in my rooms, a form to schedule or edit
+//! The Calendar area (docs/MEETINGS.md slice T370b): the week's meetings in my rooms, a form to schedule or edit
 //! one, Cancel with a confirmation, Join, and Start now.
 //!
 //! Owns: `Calendar` (the area's state) and the `Window` methods that draw and update it. Called by: `Window` (the app

@@ -236,7 +236,7 @@ pub enum Command {
     },
     /// Give `room` the name or the topic `text`; an empty topic removes it (task T319c).
     DescribeRoom { room: String, what: crewcraft_client_core::client::Detail, text: String },
-    /// Show the calendar's work week `weeks` after this one (negative: before it), and keep it current after each
+    /// Show the calendar's week `weeks` after this one (negative: before it), and keep it current after each
     /// change (task T370b).
     ListMeetings { weeks: i64 },
     /// Schedule a meeting in `room` (`meeting` and `version` 0) or save an edit of meeting `meeting` last seen at

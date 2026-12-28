@@ -525,7 +525,7 @@ pub enum Event {
         room: String,
         lines: Vec<(u64, String, String)>,
     },
-    /// The calendar's work week (task T370b): its UTC window, when the worker read it, and the meetings in my rooms
+    /// The calendar's week (task T370b): its UTC window, when the worker read it, and the meetings in my rooms
     /// that overlap it, cancelled ones included; `more` when the server had more than it sent.
     Meetings {
         from_ms: u64,
@@ -2432,7 +2432,7 @@ impl Run {
         let now_ms = wall_ms();
         // The week where this computer or phone is (task T511).
         let offset = crate::local_clock::clock().offset_seconds;
-        let Some((from_ms, to_ms)) = crewcraft_client_core::calendar::work_week_here(now_ms, offset, weeks) else {
+        let Some((from_ms, to_ms)) = crewcraft_client_core::calendar::week_here(now_ms, offset, weeks) else {
             return self.emit(Event::Failed(Problem::InvalidRequest));
         };
         match session.meeting_list(from_ms, to_ms) {
