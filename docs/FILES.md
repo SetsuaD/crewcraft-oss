@@ -75,6 +75,8 @@ is turned.
   a track of its own. To send a photo with its notes on purpose, put it in a ZIP file.
 - `crates/client-core/src/camera_notes.rs` lists what goes, format by format.
 
+One part (256 KiB) may take 30 seconds each way, so files get through a connection of about 70 kbit/s (T525).
+
 ## Later
 
 The file browser across rooms (REQUIREMENTS 2.4), quotas and storage use, team files (2.14), and imported media

@@ -2027,6 +2027,11 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.meeting_changes
     }
 
+    /// Allow each frame `frame_timeout` from now on, within the time of its operation.
+    pub(crate) fn set_frame_timeout(&mut self, frame_timeout: Duration) {
+        self.frame_timeout = frame_timeout;
+    }
+
     fn prepare_frame(&mut self, deadline: Instant) -> Result<(), ChatError> {
         let now = Instant::now();
         if deadline <= now || self.frame_timeout.is_zero() {

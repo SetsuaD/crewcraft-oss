@@ -47,8 +47,15 @@ use crate::chat_session::{ChatError, ChatSession, Negotiation};
 use crate::connect::Transport;
 use crate::lab_client::LabError;
 
-const FRAME_TIMEOUT: Duration = Duration::from_secs(3);
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the app waits for one frame, unless an operation needs longer: then the connection counts as lost.
+const FRAME_TIMEOUT: Duration = OPERATION_TIMEOUT;
+/// The server checks a password slowly on purpose, and asks the organization's sign-in service, which may be slow too.
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(30);
+/// A part of a file is one frame of up to `MAX_CHUNK` bytes. This lets it through a connection of 70 kbit/s.
+const FILE_PART_TIMEOUT: Duration = Duration::from_secs(30);
+/// A room that has been busy comes in many frames. As long as they keep coming, the app goes on.
+const SYNC_TIMEOUT: Duration = Duration::from_secs(120);
 /// Feedback is answered once another service has taken it, for which the server waits longer.
 const FEEDBACK_TIMEOUT: Duration = Duration::from_secs(40);
 /// The server does not take a text or a time (`crewcraft_server_core::dispatch::E_BAD_TEXT`).
@@ -206,13 +213,15 @@ pub(crate) fn sign_in(stream: Transport, credentials: &SignIn<'_>, client: &str)
     let hello = Hello { min_version: 1, max_version: 1, features: FEATURES, client: client.into() };
     let settings = Settings::new(credentials.email);
     let set_deadline: SetDeadline = |stream, deadline| stream.get_mut().set_deadline(deadline);
-    let deadline = Instant::now() + OPERATION_TIMEOUT;
-    let chat = ChatSession::connect(stream, set_deadline, credentials, hello, settings, FRAME_TIMEOUT, deadline).map_err(LabError::Chat)?;
+    let deadline = Instant::now() + SIGN_IN_TIMEOUT;
+    let mut chat = ChatSession::connect(stream, set_deadline, credentials, hello, settings, SIGN_IN_TIMEOUT, deadline).map_err(LabError::Chat)?;
+    chat.set_frame_timeout(FRAME_TIMEOUT);
     Ok(SignedInSession { chat, email: credentials.email.to_owned() })
 }
 
 /// As `sign_in`, reopening the session `ticket` names instead (task T240). A ticket the server no longer accepts is
-/// `LabError::Chat(ChatError::SignInRefused)`.
+/// `LabError::Chat(ChatError::SignInRefused)`. It waits no longer than for any other answer: this is how the app comes back
+/// after a network change, when a connection may already be dead again.
 pub(crate) fn resume(stream: Transport, ticket: &ResumeTicket, client: &str) -> Result<SignedInSession, LabError> {
     let hello = Hello { min_version: 1, max_version: 1, features: FEATURES, client: client.into() };
     let settings = Settings::new(ticket.email());
@@ -243,9 +252,10 @@ pub(crate) fn finish_external(
     let hello = Hello { min_version: 1, max_version: 1, features: FEATURES, client: client.into() };
     let settings = Settings::new(email);
     let set_deadline: SetDeadline = |stream, deadline| stream.get_mut().set_deadline(deadline);
-    let deadline = Instant::now() + OPERATION_TIMEOUT;
-    let negotiation = Negotiation { hello, settings, frame_timeout: FRAME_TIMEOUT, deadline };
-    let chat = ChatSession::finish_external(stream, set_deadline, email, code, verifier, redirect_uri, negotiation).map_err(LabError::Chat)?;
+    let deadline = Instant::now() + SIGN_IN_TIMEOUT;
+    let negotiation = Negotiation { hello, settings, frame_timeout: SIGN_IN_TIMEOUT, deadline };
+    let mut chat = ChatSession::finish_external(stream, set_deadline, email, code, verifier, redirect_uri, negotiation).map_err(LabError::Chat)?;
+    chat.set_frame_timeout(FRAME_TIMEOUT);
     Ok(SignedInSession { chat, email: email.to_owned() })
 }
 
@@ -337,12 +347,20 @@ impl SignedInSession {
             if n == 0 {
                 break;
             }
-            self.chat.upload_chunk(upload, offset, buffer[..n].to_vec(), 0, Instant::now() + OPERATION_TIMEOUT).map_err(lab)?;
+            self.patiently(FILE_PART_TIMEOUT, |chat, deadline| chat.upload_chunk(upload, offset, buffer[..n].to_vec(), 0, deadline)).map_err(lab)?;
             offset += n as u64;
             progress(offset, size);
         }
         let file = self.chat.upload_finish(upload, 0, Instant::now() + OPERATION_TIMEOUT).map_err(lab)?;
         Ok(Uploaded { file, name, size })
+    }
+
+    /// Do `act`, whose answer may take as long as `limit` (task T525).
+    fn patiently<T>(&mut self, limit: Duration, act: impl FnOnce(&mut ChatSession<Transport, SetDeadline>, Instant) -> T) -> T {
+        self.chat.set_frame_timeout(limit);
+        let result = act(&mut self.chat, Instant::now() + limit);
+        self.chat.set_frame_timeout(FRAME_TIMEOUT);
+        result
     }
 
     /// Post `text` with `files` to `room` (task T330e). `text` may be empty.
@@ -363,8 +381,7 @@ impl SignedInSession {
             while offset < size {
                 let length = u32::try_from((size - offset).min(MAX_CHUNK as u64)).unwrap_or(MAX_CHUNK as u32);
                 let data = self
-                    .chat
-                    .download(file, offset, length, 0, Instant::now() + OPERATION_TIMEOUT)
+                    .patiently(FILE_PART_TIMEOUT, |chat, deadline| chat.download(file, offset, length, 0, deadline))
                     .map_err(|e| FileOpError::Lab(LabError::Chat(e)))?;
                 if data.is_empty() {
                     return Err(FileOpError::Lab(LabError::Chat(ChatError::UnexpectedResponse)));
@@ -389,8 +406,9 @@ impl SignedInSession {
         let mut offset = 0u64;
         while offset < size {
             let length = u32::try_from((size - offset).min(MAX_CHUNK as u64)).unwrap_or(MAX_CHUNK as u32);
-            let data =
-                self.chat.download(file, offset, length, 0, Instant::now() + OPERATION_TIMEOUT).map_err(|e| FileOpError::Lab(LabError::Chat(e)))?;
+            let data = self
+                .patiently(FILE_PART_TIMEOUT, |chat, deadline| chat.download(file, offset, length, 0, deadline))
+                .map_err(|e| FileOpError::Lab(LabError::Chat(e)))?;
             if data.is_empty() {
                 return Err(FileOpError::Lab(LabError::Chat(ChatError::UnexpectedResponse)));
             }
@@ -629,7 +647,7 @@ impl SignedInSession {
 
     /// Send what the person says about the app, and hear what became of it (task T506).
     pub fn send_feedback(&mut self, feedback: &Feedback) -> Result<feedback::Answer, LabError> {
-        self.chat.send_feedback(feedback, Instant::now() + FEEDBACK_TIMEOUT).map_err(LabError::Chat)
+        self.patiently(FEEDBACK_TIMEOUT, |chat, deadline| chat.send_feedback(feedback, deadline)).map_err(LabError::Chat)
     }
 
     /// Whether the server says who has read how far (task T485).
@@ -1302,7 +1320,7 @@ impl SignedInSession {
             return Err(LabError::Usage);
         }
         let direct = self.chat.direct_people().contains_key(room);
-        let head = self.chat.sync(room, direct, 0, 0, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)?;
+        let head = self.chat.sync(room, direct, 0, 0, Instant::now() + SYNC_TIMEOUT).map_err(LabError::Chat)?;
         let lines = self.chat.view(room).ok_or(LabError::MissingTimeline)?.shown();
         Ok((head, lines))
     }

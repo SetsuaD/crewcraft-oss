@@ -1,0 +1,26 @@
+{
+  "id": "T525-slow-link",
+  "title": "A slow connection and a slow answer are not a lost connection",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/tests/t303_connection_worker.rs",
+    "tasks/T303-connection-worker/test.rs",
+    "apps/crewcraft-server/tests/t506_feedback.rs",
+    "tasks/T506-feedback/test.rs",
+    "docs/FILES.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t525_slow_link.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t525_slow_link",
+  "depends_on": [
+    "T354-more-rooms",
+    "T506-feedback"
+  ],
+  "spec": "The app gave up on a connection when any one frame took longer than 3 seconds, whatever the time of the operation. A part of a file is one frame of 256 KiB, so below about 700 kbit/s no larger file ever arrived; a sign-in the server took longer to answer failed; and feedback, which has 40 seconds, had 3. Now one frame may take 10 seconds. A sign-in and one part of a file may take 30, feedback its 40. A room that is loaded may take 2 minutes as long as its frames keep coming. Taking up a session again keeps to 10 seconds: it is how the app comes back after a network change.",
+  "status": "done",
+  "context": [
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/chat_session.rs"
+  ]
+}
