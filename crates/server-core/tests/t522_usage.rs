@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use crewcraft_proto::new_room::FoundPeople;
 use crewcraft_server_core::durable::DurableServer;
 use crewcraft_server_core::file_store::FileStore;
+use crewcraft_server_core::import::{Bundle, BundleMessage, BundleRoom, RoomKind};
 use crewcraft_server_core::new_room::People;
 use crewcraft_server_core::room::Role;
 use crewcraft_server_core::usage::{Counts, MAX_DAYS};
@@ -101,6 +102,17 @@ fn what_is_gone_and_what_nobody_may_know_of_is_not_counted() {
     server.delete(&room, ANA, gone).unwrap();
     let notes = server.open_direct(ANA, ANA, &Everyone, MIDNIGHT).unwrap();
     server.post(&notes, ANA, "remember the keys", MIDNIGHT).unwrap();
+    let message = BundleMessage {
+        room: "team".into(),
+        key: "m1".into(),
+        author: ANA.into(),
+        sent_ms: MIDNIGHT,
+        text: "long ago".into(),
+        ..BundleMessage::default()
+    };
+    let team = BundleRoom { key: "team".into(), kind: RoomKind::Group, name: "Team".into(), members: vec![ANA.into()] };
+    let imported = server.import(&Bundle { source: "test".into(), rooms: vec![team], messages: vec![message] }, &|_| true, false).unwrap();
+    assert!(imported.ok() && server.found(ANA, "long ago").len() == 1);
     assert_eq!(server.usage(MIDNIGHT, 30).1, Counts::default());
 }
 
