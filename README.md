@@ -148,6 +148,8 @@ under `tasks/`.
   Not on macOS yet.
 - Whoever moderates the server gets a system notification when a message is reported, on Linux and Windows. It does not say
   what was reported; choosing it opens the reports.
+- When a guest waits to be let into a meeting, the staff of its room get a system notification, on Linux and Windows;
+  choosing it opens the lobby.
 - A call rings for 30 seconds: a bar says who calls and in which room, with Join and Not now, a system notification says
   it too, and a computer plays a tone on the speaker you chose for calls. A room set to notify you of nothing, and quiet
   hours, keep it silent. "Play a tone when someone calls" is with the choice of speaker, and `crewcraft sound tone

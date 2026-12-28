@@ -2050,7 +2050,6 @@ impl Window {
             self.announcement = None;
         }
         if screen == Screen::Chat && !gate {
-            self.lobby_attention(ui);
             self.watch_focus(ui);
             self.say_in_use(ui);
             // The status line: the last problem or hint, and the last change away from focus. Both are live regions,

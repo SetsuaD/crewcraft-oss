@@ -1,0 +1,32 @@
+{
+  "id": "T518-guest-notification",
+  "title": "A system notification when a guest waits to be let into a meeting",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "crates/desktop-ui/src/calendar.rs",
+    "crates/desktop-ui/src/guest_lobby.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/notifications.rs",
+    "crates/desktop-ui/tests/t518_guest_notification.rs",
+    "docs/ACCESSIBILITY.md",
+    "tasks/T518-guest-notification/task.json",
+    "tasks/T518-guest-notification/test.rs"
+  ],
+  "test_path": "crates/desktop-ui/tests/t518_guest_notification.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t518_guest_notification",
+  "depends_on": [
+    "T348-notifications",
+    "T349-attention",
+    "T370d-staff-guest-lobby",
+    "T444-quiet-hours",
+    "T517-report-notification"
+  ],
+  "spec": "REQUIREMENTS 2.4 (guest meetings): staff in the room get a notification when a guest waits. When the count of waiting guests of a room grows, the window asks for a system notification titled with the room, unless the person looks at that room's lobby, the room is muted or hidden, or it is quiet. It is filed under `guests/<room>`, beside the notification for the room's messages. It goes when the lobby is looked at, when nobody waits, when the link is closed, when the room is muted or hidden, when the person may let no guests in any more, and at sign-out; a cut connection leaves it. Choosing it opens the calendar on this week and, once its meetings are read, the lobby of the room's meeting with guests that is closest to now. A meeting that is being written stays. The flash of the taskbar entry goes through the same path as for messages. Nothing changes on the wire.",
+  "status": "done",
+  "context": [
+    "crates/desktop-ui/src/notifications.rs",
+    "crates/desktop-ui/src/guest_lobby.rs",
+    "crates/desktop-ui/src/calendar.rs"
+  ]
+}

@@ -227,7 +227,10 @@ impl Window {
     pub(crate) fn apply_calendar(&mut self, update: Update) {
         let clock = self.clock;
         match update {
-            Update::Meetings { from_ms, now_ms, meetings, more, .. } => {
+            Update::Meetings { from_ms, to_ms, now_ms, meetings, more } => {
+                if (from_ms..to_ms).contains(&now_ms) {
+                    self.open_wanted_lobby(&meetings, now_ms);
+                }
                 if let Some(form) = self.calendar.form.as_mut().filter(|form| form.reloading) {
                     match meetings.iter().find(|meeting| meeting.id == form.meeting) {
                         Some(meeting) if meeting.state == MeetingState::Scheduled => *form = Form::of(meeting, clock),
@@ -627,6 +630,17 @@ impl Window {
 }
 
 impl Calendar {
+    /// Whether a meeting is being written or changed.
+    pub(crate) fn writing(&self) -> bool {
+        self.form.is_some()
+    }
+
+    /// Show this week. Its meetings are still to be asked for.
+    pub(crate) fn this_week(&mut self) {
+        self.weeks = 0;
+        self.confirm_cancel = None;
+    }
+
     /// Close the form; focus goes back to the control that opened it, if the area is still showing.
     fn close_form(&mut self) {
         self.form = None;

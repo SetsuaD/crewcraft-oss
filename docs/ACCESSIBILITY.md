@@ -109,7 +109,9 @@ standard egui widgets that should work this way, with no test that proves it. "N
   depends on seeing the notification. Choosing one opens the room with real focus on its entry in the room list and
   the status line says which room was opened. A notification has the room's name and the sender's line, never a
   control of its own. A moderator's notification of a new report names no message and no person; choosing it opens the
-  reports with the focus on Done, and closing them puts it on the Reports button (T517). Where the system has no notifications to give, the status line says so once. Not tried with a
+  reports with the focus on Done, and closing them puts it on the Reports button (T517).
+  The one for a waiting guest opens the meeting's lobby with the focus on Back to calendar, and leaving the lobby puts it
+  on that meeting's Lobby button (T518). Where the system has no notifications to give, the status line says so once. Not tried with a
   screen reader on either system.
 - **Attention in the taskbar or dock is never the only signal.** For a new message or a ringing call while the window
   is in the background the app asks the system for attention (T349), which the system shows its own way: a flashing
