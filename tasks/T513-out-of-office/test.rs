@@ -218,6 +218,8 @@ fn on_a_phone_the_dialog_and_the_notice_fit() {
     press(&mut h, "Account");
     press(&mut h, "Status: Available");
     press(&mut h, "Out of office...");
+    let field = h.get_by_label("What to tell them, such as who helps meanwhile").rect();
+    assert!(field.left() >= 0.0 && field.right() <= 390.0, "{field}");
     for label in ["Save", "Cancel", "Tomorrow at 08:00"] {
         let button = h.get_by_label(label).rect();
         assert!(button.height() >= 44.0 && button.right() <= 390.0 && button.bottom() <= 700.0, "{label} {button}");
