@@ -1185,6 +1185,16 @@ impl SignedInSession {
         self.chat.archived_rooms()
     }
 
+    /// Whether a room can say who writes in it (task T521).
+    pub fn sets_posting(&self) -> bool {
+        self.chat.sets_posting()
+    }
+
+    /// The rooms of the last room list where not everyone can write (task T521).
+    pub fn posting(&self) -> &std::collections::BTreeMap<String, crewcraft_proto::posting::Rule> {
+        self.chat.posting()
+    }
+
     /// Give `room` the name or the topic `text`; an empty topic removes it (task T319c). Returns the cursor of the line
     /// the change wrote.
     pub fn describe_room(&mut self, room: &str, what: crewcraft_proto::room_details::Detail, text: &str) -> Result<u64, LabError> {

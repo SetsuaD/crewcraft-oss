@@ -34,6 +34,8 @@ pub enum ClientEvent {
     Directs { id: u32, directs: Vec<crewcraft_proto::direct::Direct> },
     /// The name and topic of each room of the list answering `ListRooms` request `id`, after `Rooms` (task T319c).
     RoomDetails { id: u32, rooms: Vec<crewcraft_proto::room_details::RoomDetail> },
+    /// The listed rooms where not everyone can write, after the details that answer `ListRooms` request `id` (task T521).
+    Posting { id: u32, rooms: Vec<(String, crewcraft_proto::posting::Rule)> },
     /// The listed rooms that somebody archived, after the details that answer `ListRooms` request `id` (task T509).
     ArchivedRooms { id: u32, rooms: Vec<String> },
     /// This device's new certificate, answering `RenewCertificate` request `id` (task T242).
@@ -269,6 +271,9 @@ impl Client {
             } else if first == crewcraft_proto::room_details::DETAILS_TAG {
                 let (id, rooms) = crewcraft_proto::room_details::decode_details(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::RoomDetails { id, rooms });
+            } else if first == crewcraft_proto::posting::POSTING_TAG {
+                let (id, rooms) = crewcraft_proto::posting::decode_posting(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Posting { id, rooms });
             } else if first == crewcraft_proto::room_details::ARCHIVED_ROOMS_TAG {
                 let (id, rooms) = crewcraft_proto::room_details::decode_archived(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::ArchivedRooms { id, rooms });

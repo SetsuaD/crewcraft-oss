@@ -14,6 +14,8 @@
 //!   and an archived-rooms frame follows every details frame, with the same id: `u8 tag (171) | u32 id | u16 n | n × str
 //!   room`, the listed rooms that somebody archived, strictly ordered. Imported archives are not among them.
 //!
+//! - with `more::POSTING` (task T521), `what` 4 says who can write in the room; see `posting`, which has its frame.
+//!
 //! A room's short name, the one every other request uses, never changes.
 
 use crate::message::{CodecError, MAX_NAME};
@@ -65,6 +67,8 @@ pub enum Detail {
     Topic,
     /// Whether it is archived: read-only for everyone until it is restored (task T509).
     Archived,
+    /// Who can write in it (`posting::Posting`, task T521).
+    Posting,
 }
 
 impl Detail {
@@ -74,12 +78,13 @@ impl Detail {
             Self::Name => 1,
             Self::Topic => 2,
             Self::Archived => 3,
+            Self::Posting => 4,
         }
     }
 
     /// What a byte stands for.
     pub fn from_code(code: u8) -> Option<Self> {
-        [Self::Name, Self::Topic, Self::Archived].into_iter().find(|detail| detail.code() == code)
+        [Self::Name, Self::Topic, Self::Archived, Self::Posting].into_iter().find(|detail| detail.code() == code)
     }
 
     /// The fewest and the most bytes its text has on the wire.
@@ -88,6 +93,7 @@ impl Detail {
             Self::Name => (1, MAX_ROOM_NAME),
             Self::Topic => (0, MAX_ROOM_TOPIC),
             Self::Archived => (0, ARCHIVED.len()),
+            Self::Posting => (0, crate::posting::Posting::Replies.text().len()),
         }
     }
 }
@@ -264,8 +270,8 @@ mod tests {
         assert_eq!(decode_request(&long_name), Err(CodecError::FieldLength));
         let mut unknown = describe(Detail::Topic, "x".into())?;
         let what = unknown.len() - 4;
-        unknown[what] = 4;
-        assert_eq!(decode_request(&unknown), Err(CodecError::BadKind(4)));
+        unknown[what] = 5;
+        assert_eq!(decode_request(&unknown), Err(CodecError::BadKind(5)));
         assert!(encode_details(9, &[detail("a", "", "")]).is_err());
         Ok(())
     }

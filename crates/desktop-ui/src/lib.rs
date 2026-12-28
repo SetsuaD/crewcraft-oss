@@ -639,8 +639,13 @@ pub enum Update {
         offered: bool,
         rooms: std::collections::BTreeSet<String>,
     },
+    /// Whether a room can say who writes in it, and the person's rooms where not everyone can (task T521).
+    Posting {
+        offered: bool,
+        rules: std::collections::BTreeMap<String, crewcraft_proto::posting::Rule>,
+    },
     /// The room's name or topic was changed as the person asked; `RoomDetails` came first with it (task T319c), or
-    /// `ArchivedRooms` with a room that was archived or restored.
+    /// `ArchivedRooms` with a room that was archived or restored, or `Posting` with who can write in it.
     RoomDescribed {
         room: String,
         what: crewcraft_proto::room_details::Detail,
@@ -861,6 +866,7 @@ impl fmt::Debug for Update {
             Self::RoomNotMade { reason } => f.debug_struct("RoomNotMade").field("reason", reason).finish(),
             Self::Directs { offered, labels } => f.debug_struct("Directs").field("offered", offered).field("labels", &labels.len()).finish(),
             Self::RoomDetails { offered, details } => f.debug_struct("RoomDetails").field("offered", offered).field("rooms", &details.len()).finish(),
+            Self::Posting { offered, rules } => f.debug_struct("Posting").field("offered", offered).field("rules", &rules.len()).finish(),
             Self::ArchivedRooms { offered, rooms } => f.debug_struct("ArchivedRooms").field("offered", offered).field("rooms", &rooms.len()).finish(),
             Self::RoomDescribed { room, what } => f.debug_struct("RoomDescribed").field("room", room).field("what", what).finish(),
             Self::RoomNotDescribed { room, what, reason } => {
@@ -1382,6 +1388,9 @@ struct Bubbles<'a> {
     thread: bool,
     /// An archive room (T350d2): nothing can be selected, replied to or reacted to.
     read_only: bool,
+    /// Whether the person can start a post here, so also quote and pin, and whether they can reply in a thread (T521).
+    starts: bool,
+    answers: bool,
     clock: Option<Clock>,
     /// When each message was sent, by cursor (T439); an imported one, first sent (T350d2).
     times: &'a std::collections::BTreeMap<u64, u64>,
@@ -1874,6 +1883,7 @@ impl Window {
             Update::Directs { offered, labels } => self.directs(offered, labels),
             Update::RoomDetails { offered, details } => self.room_details(offered, details),
             Update::ArchivedRooms { offered, rooms } => self.archived_rooms(offered, rooms),
+            Update::Posting { offered, rules } => self.posting(offered, rules),
             Update::RoomDescribed { room, what } => self.room_described(&room, what),
             Update::RoomNotDescribed { room, what, reason } => self.room_not_described(&room, what, reason),
             Update::DirectOpened { room } => self.direct_opened(&room),
@@ -2537,6 +2547,7 @@ impl Window {
         let focus = self.focus.as_ref().filter(|(r, _)| *r == room).map(|(_, cursor)| *cursor);
         let mut focus_found = false;
         let read_only = self.archived.contains(&room);
+        let (starts, answers) = (self.takes_posts(&room), self.takes_replies(&room));
         let threads = self.threads.get(&room).cloned().unwrap_or_default();
         let present = self.message_cursors(&room);
         let call_lines = self.system_lines(&room);
@@ -2563,6 +2574,8 @@ impl Window {
             pinned: self.pins.get(&room).map(|pin| pin.target),
             saved: &saved,
             read_only,
+            starts,
+            answers,
             clock: self.clock,
             times: &times,
             polls: &polls,
@@ -2635,7 +2648,7 @@ impl Window {
         if focus_found {
             self.focus_scrolled = true;
         }
-        if !self.archived.contains(&room) {
+        if self.takes_posts(&room) {
             self.take_dropped_files(ui, &room);
         }
     }
@@ -2810,6 +2823,7 @@ impl Window {
                 let focus = self.focus.as_ref().filter(|(r, _)| *r == room).map(|(_, cursor)| *cursor);
                 let mut focus_found = false;
                 let read_only = self.archived.contains(&room);
+                let (starts, answers) = (self.takes_posts(&room), self.takes_replies(&room));
                 let threads = self.threads.get(&room).cloned().unwrap_or_default();
                 let present = self.message_cursors(&room);
                 let call_lines = self.system_lines(&room);
@@ -2836,6 +2850,8 @@ impl Window {
                     pinned: self.pins.get(&room).map(|pin| pin.target),
                     saved: &saved,
                     read_only,
+                    starts,
+                    answers,
                     clock: self.clock,
                     times: &times,
                     polls: &polls,
@@ -3626,7 +3642,7 @@ impl Window {
         let mut unpin = false;
         ui.horizontal_wrapped(|ui| {
             open = ui.add(egui::Button::new(format!("Pinned: {preview}")).wrap()).clicked();
-            if !self.archived.contains(room) {
+            if self.takes_posts(room) {
                 unpin = ui.small_button("Unpin").clicked();
             }
         });
@@ -3876,12 +3892,14 @@ impl Window {
             .filter(|row| matches!(row, FeedRow::Message { cursor, .. } if *cursor == parent || threads.get(cursor) == Some(&parent)))
             .cloned()
             .collect();
-        ui.horizontal(|ui| {
+        let close = ui.horizontal(|ui| {
             ui.strong("Thread");
-            if ui.button("Close thread").clicked() {
-                self.close_thread();
-            }
+            ui.button("Close thread")
         });
+        let close = close.inner;
+        if close.clicked() {
+            self.close_thread();
+        }
         if !rows.iter().any(|row| matches!(row, FeedRow::Message { cursor, .. } if *cursor == parent)) {
             ui.label("The original message is unavailable in this view.");
         }
@@ -3902,6 +3920,7 @@ impl Window {
         let seen = Default::default();
         let polls = self.polls_in(room).in_thread();
         let read_only = self.archived.contains(room);
+        let (starts, answers) = (self.takes_posts(room), self.takes_replies(room));
         let groups = self.mentions.mine.clone();
         let look = Bubbles {
             me: &me,
@@ -3925,6 +3944,8 @@ impl Window {
             pinned: self.pins.get(room).map(|pin| pin.target),
             saved: &saved,
             read_only,
+            starts,
+            answers,
             clock: self.clock,
             times: &times,
             polls: &polls,
@@ -3949,6 +3970,15 @@ impl Window {
         self.thread_action(room, parent, action);
         if self.archived.contains(room) {
             ui.weak(self.archive_words(room));
+            return;
+        }
+        // Other words for a reply they wrote before are still theirs to give (T521).
+        if !self.takes_replies(room) && self.thread_edit.is_none() {
+            ui.weak("Only admins can write in this room.");
+            // The box went with the end of an edit.
+            if self.focus_to.take_if(|to| *to == Return::ThreadReply).is_some() {
+                close.request_focus();
+            }
             return;
         }
         let mut cancel = false;
@@ -4148,6 +4178,16 @@ impl Window {
             }
         }
         let editing = self.editing.as_ref().filter(|(edited_room, _)| edited_room == room).map(|(_, cursor)| *cursor);
+        if let Some(words) = self.posting_words(room).filter(|_| editing.is_none()) {
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new(words).weak()).wrap());
+            ui.add_space(6.0);
+            // Whatever would give the keyboard to the message box gives it to the room in the list.
+            if self.focus_to.take_if(|to| *to == Return::Composer).is_some() && !phone {
+                self.focus_room = Some(room.to_owned());
+            }
+            return;
+        }
         if editing.is_some() {
             ui.horizontal(|ui| {
                 ui.label("Editing your message");
@@ -4757,7 +4797,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
                         action = Some(MessageAction::Versions(cursor, button.id));
                     }
                 }
-                if !look.read_only {
+                if look.starts {
                     let pinned = look.pinned == Some(cursor);
                     if ui.add(small(ui, if pinned { "Unpin message" } else { "Pin message" })).clicked() {
                         action = Some(MessageAction::Pin(cursor, !pinned));
@@ -4835,10 +4875,10 @@ fn answer_ui(ui: &mut Ui, cursor: u64, look: &Bubbles<'_>, action: &mut Option<M
     if look.thread {
         return;
     }
-    if ui.button("Reply").clicked() {
+    if look.answers && ui.button("Reply").clicked() {
         *action = Some(MessageAction::OpenThread(cursor, Return::Message(cursor)));
     }
-    if look.can_quote && ui.button("Quote").clicked() {
+    if look.can_quote && look.starts && ui.button("Quote").clicked() {
         *action = Some(MessageAction::Quote(cursor));
     }
 }

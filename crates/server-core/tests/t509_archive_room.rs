@@ -222,9 +222,10 @@ fn an_app_that_knows_of_it_reads_which_rooms_are_archived_after_their_names() {
     let refusal = |id, code| answer(id, &Response::Error { code, detail: String::new() });
     let ask = |room: &str, text: &str| Request::DescribeRoom { room: room.to_owned(), what: Archived, text: text.to_owned() };
     let mut ana = Connection::with_features(ANA, FEATURE_ROOM_DETAILS | FEATURE_MORE);
-    asked(&mut ana, &mut server, 1, &Request::MoreFeatures { features: more::ALL });
+    // Who can write (T521) comes in a frame of its own, which is not what this is about.
+    asked(&mut ana, &mut server, 1, &Request::MoreFeatures { features: more::ALL & !more::POSTING });
     let mut old = Connection::with_features(ANA, FEATURE_ROOM_DETAILS | FEATURE_MORE);
-    asked(&mut old, &mut server, 1, &Request::MoreFeatures { features: more::ALL & !more::ARCHIVING });
+    asked(&mut old, &mut server, 1, &Request::MoreFeatures { features: more::ALL & !more::ARCHIVING & !more::POSTING });
 
     assert_eq!(asked(&mut old, &mut server, 2, &ask(&room, ARCHIVED)), refusal(2, E_NOT_ALLOWED));
     let head = server.server().room(&room).unwrap().head();

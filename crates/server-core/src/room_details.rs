@@ -1,5 +1,5 @@
-//! A room's name and topic, and whether it is archived (T509): changing them, and what they are for the rooms a person lists (T319c, REQUIREMENTS 2.2
-//! "Group rooms").
+//! A room's name and topic, whether it is archived (T509) and who can write in it (T521): changing them, and what they are
+//! for the rooms a person lists (T319c, REQUIREMENTS 2.2 "Group rooms").
 //!
 //! Owns: `DurableServer::describe_room`, the replay of its record (`replay`, called by `DurableServer::open`), the
 //! words of the line a change writes in the room, the topic's own rules (`clean_topic`; the name's are `room_name`'s),
@@ -12,6 +12,7 @@
 
 use crewcraft_proto::members::Changes;
 use crewcraft_proto::new_room::MAX_ROOM_NAME;
+use crewcraft_proto::posting::{Posting, Rule};
 use crewcraft_proto::room_details::{ARCHIVED, Detail, MAX_ROOM_TOPIC, RoomDetail, hidden};
 
 use crate::durable::{DurableError, DurableServer};
@@ -61,6 +62,7 @@ fn cleaned(what: Detail, text: &str) -> Option<String> {
         Detail::Name => crate::room_name::validate(text).ok(),
         Detail::Topic => clean_topic(text),
         Detail::Archived => (text.is_empty() || text == ARCHIVED).then(|| text.to_owned()),
+        Detail::Posting => Posting::from_text(text).map(|rule| rule.text().to_owned()),
     }
 }
 
@@ -70,6 +72,11 @@ fn line(actor: &str, what: Detail, text: &str) -> String {
         Detail::Name => format!("{actor} renamed the room to {text}."),
         Detail::Archived if text.is_empty() => format!("{actor} restored the room."),
         Detail::Archived => format!("{actor} archived the room."),
+        Detail::Posting => match Posting::from_text(text).unwrap_or_default() {
+            Posting::Everyone => format!("{actor} let everyone write in this room."),
+            Posting::Replies => format!("{actor} let only admins start posts in this room. Everyone can reply."),
+            Posting::Admins => format!("{actor} let only admins write in this room."),
+        },
         Detail::Topic if text.is_empty() => format!("{actor} removed the topic."),
         Detail::Topic => format!("{actor} changed the topic to {text}."),
     }
@@ -110,11 +117,17 @@ pub fn archived(server: &Server, listed: &[String]) -> Vec<String> {
     listed.iter().filter(|room| server.room(room).is_ok_and(|room| room.is_put_away())).cloned().collect()
 }
 
+/// Which of the `listed` rooms do not let everyone write, in their order, for `person` (task T521).
+pub fn posting(server: &Server, listed: &[String], person: &str) -> Vec<(String, Rule)> {
+    let rule = |slug: &String| Some((slug.clone(), server.room(slug).ok()?.rule_for(person)));
+    listed.iter().filter_map(rule).filter(|(_, rule)| rule.posting != Posting::Everyone).collect()
+}
+
 impl DurableServer {
-    /// Give the room `slug` the name or the topic `text`, archive it or restore it, as `actor`, and return the cursor of
+    /// Give the room `slug` the name or the topic `text`, archive it or restore it, or say who can write in it, as `actor`, and return the cursor of
     /// the line that says so, or the room's head when the room already has it. Checks, in order: `actor` is in the room (`NoSuchRoom`
     /// otherwise, exactly as for a room that does not exist); the room is not a direct message, someone's notes or an
-    /// archive, nor, to archive it, one that was a direct message; `actor` is an admin or an owner; the text, cleaned, is one a room may have; a room that is archived has
+    /// archive, nor, to archive it or to say who writes, one that was a direct message; `actor` is an admin or an owner; the text, cleaned, is one a room may have; a room that is archived has
     /// no call open; and `actor`'s message bucket, which is asked last and only for a change the rest allows.
     pub fn describe_room(&mut self, actor: &str, slug: &str, what: Detail, text: &str, now_ms: u64) -> Result<u64, DescribeError> {
         self.check_alive().map_err(DescribeError::Durable)?;
@@ -124,7 +137,7 @@ impl DurableServer {
         let mine = room.role(actor).ok_or(DescribeError::NoSuchRoom)?;
         // What was a direct message can become one again, where nobody could restore it.
         let changes = crate::members::changes_of(&self.server, slug);
-        if changes == Changes::Fixed || what == Detail::Archived && changes != Changes::Any {
+        if changes == Changes::Fixed || matches!(what, Detail::Archived | Detail::Posting) && changes != Changes::Any {
             return Err(DescribeError::Fixed);
         }
         if mine < Role::Admin {
@@ -135,6 +148,7 @@ impl DurableServer {
             Detail::Name => self.server.room_name(slug).unwrap_or_default(),
             Detail::Topic => self.server.room_topic(slug),
             Detail::Archived => ["", ARCHIVED][usize::from(room.is_put_away())],
+            Detail::Posting => room.rule_for(actor).posting.text(),
         };
         if has == text {
             return Ok(room.head());

@@ -507,8 +507,14 @@ pub enum Event {
         offered: bool,
         rooms: BTreeSet<String>,
     },
+    /// Whether a room can say who writes in it, and the followed rooms where not everyone can. Before every `SignedIn`,
+    /// and whenever it changes (task T521).
+    Posting {
+        offered: bool,
+        rules: BTreeMap<String, crewcraft_proto::posting::Rule>,
+    },
     /// The room's name or topic was changed as the person asked (task T319c). `RoomDetails` has it already, and
-    /// `ArchivedRooms` that it was archived or restored.
+    /// `ArchivedRooms` that it was archived or restored, or `Posting` who can write in it.
     RoomDescribed {
         room: String,
         what: Detail,
@@ -998,6 +1004,8 @@ fn describe_refusal(code: u16, what: Detail) -> &'static str {
         (E_RATE_LIMITED, _) => "Too many changes at once. Try again in a moment.",
         (E_NOT_ALLOWED, Detail::Archived) => "Only an admin or an owner of this room can archive or restore it.",
         (E_CONFLICT, Detail::Archived) => "There is a call in this room. Archive it when the call is over.",
+        (E_NOT_ALLOWED, Detail::Posting) => "Only an admin or an owner of this room can say who writes in it.",
+        (E_FIXED_ROOM, Detail::Posting) => "Everyone in this conversation can always write in it.",
         (E_FIXED_ROOM, Detail::Archived) => "This conversation cannot be archived. You can hide it from your list.",
         (E_NOT_ALLOWED, _) => "Only an admin or an owner of this room can change its name or topic.",
         (E_FIXED_ROOM, _) => "This conversation is named for its people. Its name and topic cannot be changed.",
@@ -1292,6 +1300,7 @@ impl Worker {
             directs_sent: None,
             details_sent: None,
             archived_sent: None,
+            posting_sent: None,
             saved_sent: None,
             saved_requested: false,
             activity_filter: None,
@@ -1555,6 +1564,8 @@ struct Run {
     details_sent: Option<BTreeMap<String, (String, String)>>,
     /// What the last `ArchivedRooms` said, on this connection (task T509).
     archived_sent: Option<BTreeSet<String>>,
+    /// What the last `Posting` said, on this connection (task T521).
+    posting_sent: Option<BTreeMap<String, crewcraft_proto::posting::Rule>>,
     saved_sent: Option<Vec<crewcraft_proto::request::SavedMessage>>,
     /// Refresh personal bookmarks after the window first opens or changes the saved list (T343).
     saved_requested: bool,
@@ -1910,6 +1921,7 @@ impl Run {
         self.directs_sent = None;
         self.details_sent = None;
         self.archived_sent = None;
+        self.posting_sent = None;
         self.read_states_sent.clear();
         self.caught_up.clear();
         self.gaps_sent.clear();
@@ -2851,11 +2863,14 @@ impl Run {
         }
     }
 
-    /// Say each followed room's name and topic, and which are archived, as the last room list had them, if that changed
-    /// (tasks T319c, T509).
+    /// Say each followed room's name and topic, which are archived and who can write in them, as the last room list had
+    /// them, if that changed (tasks T319c, T509, T521).
     fn publish_details(&mut self) {
         let Some(session) = self.session.as_ref() else { return };
         let (offered, archives) = (session.describes_rooms(), session.archives_rooms());
+        let sets_posting = session.sets_posting();
+        let mut rules = session.posting().clone();
+        rules.retain(|room, _| self.followed.contains(room));
         let archived: BTreeSet<String> = session.archived_rooms().intersection(&self.followed).cloned().collect();
         let details: BTreeMap<String, (String, String)> = session
             .room_details()
@@ -2871,15 +2886,20 @@ impl Run {
             self.archived_sent = Some(archived.clone());
             self.emit(Event::ArchivedRooms { offered: archives, rooms: archived });
         }
+        if self.posting_sent.as_ref() != Some(&rules) {
+            self.posting_sent = Some(rules.clone());
+            self.emit(Event::Posting { offered: sets_posting, rules });
+        }
     }
 
-    /// Give `room` another name or topic (task T319c), archive or restore it (task T509). The window always gets one answer; a change that may or may not
-    /// have been made is never sent again.
+    /// Give `room` another name or topic (task T319c), archive or restore it (task T509), or say who writes in it (task
+    /// T521). The window always gets one answer; a change that may or may not have been made is never sent again.
     fn describe_room(&mut self, room: String, what: Detail, text: &str) {
         let reason = match self.session.as_mut() {
             None => "The app is not connected to the server right now, so nothing was changed. Try again once it is.".to_owned(),
             Some(session) if !session.describes_rooms() => "This server does not let the app change a room's name or topic.".to_owned(),
             Some(session) if what == Detail::Archived && !session.archives_rooms() => "This server does not archive rooms.".to_owned(),
+            Some(session) if what == Detail::Posting && !session.sets_posting() => "On this server everyone can write in every room.".to_owned(),
             Some(session) => match session.describe_room(&room, what, text) {
                 Ok(_) => {
                     // The window shows what the server stored, so the list is read before it is told.

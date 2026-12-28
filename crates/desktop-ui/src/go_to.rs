@@ -276,12 +276,12 @@ impl Window {
         }
         if let Some(room) = self.room_shown() {
             let settings = self.rooms.settings(room);
-            let archive = self.archived.contains(room);
+            let writes = self.has_message_box(room);
             can.push(Do::RoomsOrMessage);
-            if !archive && self.editing.is_none() && !self.phone_files.offered {
+            if writes && self.editing.is_none() && !self.phone_files.offered {
                 can.push(Do::Attach);
             }
-            if !archive {
+            if writes {
                 can.push(Do::Format);
             }
             if self.members.offered {
@@ -303,7 +303,7 @@ impl Window {
                 can.push(Do::Set(RoomSetting::Muted, !settings.muted));
             }
             match self.open_calls.get(room) {
-                _ if archive => {}
+                _ if self.archived.contains(room) => {}
                 Some(open) if self.in_call.as_ref().is_some_and(|(of, call)| of == room && *call == open.call) => can.push(Do::LeaveCall),
                 Some(_) => can.push(Do::JoinCall),
                 None => can.extend([Do::Call { video: false }, Do::Call { video: true }]),
@@ -328,7 +328,7 @@ impl Window {
         can.extend(self.reports_listed().then_some(Do::Reports));
         can.extend(self.looks_into().then_some(Do::LookInto));
         can.extend(self.sends_later().then_some(Do::Waiting));
-        can.extend((self.polls.offered && self.rooms.selected().is_some_and(|room| !self.archived.contains(room))).then_some(Do::Poll));
+        can.extend((self.polls.offered && self.rooms.selected().is_some_and(|room| self.takes_posts(room))).then_some(Do::Poll));
         if let Some(opens) = self.saved_file_offers() {
             can.extend(opens.then_some(Do::OpenSaved));
             can.push(Do::ShowSaved);
@@ -391,10 +391,10 @@ impl Window {
                 return false;
             }
             Do::RoomsOrMessage => {
-                let archive = shown.as_ref().is_some_and(|room| self.archived.contains(room));
-                if wide && (self.go_to.in_composer || archive) {
+                let writes = shown.as_ref().is_none_or(|room| self.has_message_box(room));
+                if wide && (self.go_to.in_composer || !writes) {
                     self.focus_room = shown;
-                } else if !archive {
+                } else if writes {
                     self.focus_to = Some(Return::Composer);
                 }
             }
@@ -653,10 +653,10 @@ impl Window {
             Choice::Room(room) => {
                 self.list_all_rooms();
                 self.go_to_room(&room);
-                if self.archived.contains(&room) {
-                    self.focus_room = Some(room);
-                } else {
+                if self.has_message_box(&room) {
                     self.focus_to = Some(Return::Composer);
+                } else {
+                    self.focus_room = Some(room);
                 }
             }
         }

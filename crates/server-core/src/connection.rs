@@ -398,6 +398,7 @@ impl Connection {
             let room_settings = self.features & crewcraft_proto::request::FEATURE_ROOM_SETTINGS != 0;
             let mentions_only = self.more & crewcraft_proto::more::MENTIONS_ONLY != 0;
             let call_acts_on = self.more & crewcraft_proto::more::CALL_ACTS != 0;
+            let posting_on = self.more & crewcraft_proto::more::POSTING != 0;
             let archiving_on = self.more & crewcraft_proto::more::ARCHIVING != 0;
             let sections_on = self.more & crewcraft_proto::more::SECTIONS != 0;
             let versions_on = self.more & crewcraft_proto::more::VERSIONS != 0;
@@ -464,6 +465,7 @@ impl Connection {
                 || (matches!(request, Request::ListMembers { .. } | Request::ChangeMember { .. }) && !members_on)
                 || (matches!(request, Request::DescribeRoom { .. }) && !details_on)
                 || (matches!(request, Request::DescribeRoom { what: crewcraft_proto::room_details::Detail::Archived, .. }) && !archiving_on)
+                || (matches!(request, Request::DescribeRoom { what: crewcraft_proto::room_details::Detail::Posting, .. }) && !posting_on)
                 || (matches!(request, Request::ListVersions { .. }) && !versions_on)
                 || (matches!(request, Request::ListCalls { .. }) && !call_history_on)
                 || (matches!(request, Request::CallAct { .. }) && !call_acts_on)
@@ -745,6 +747,7 @@ impl Connection {
                 out.extend_from_slice(&encode(&rooms).map_err(ConnError::Frame)?);
                 let details = details_on.then(|| crate::room_details::of(server.server(), &listed));
                 let archived = (details_on && archiving_on).then(|| crate::room_details::archived(server.server(), &listed));
+                let posting = (details_on && posting_on).then(|| crate::room_details::posting(server.server(), &listed, &self.user));
                 if directs {
                     let among = crate::direct::among(server.server(), &self.user, listed);
                     let frame = crewcraft_proto::direct::encode_directs(id, &among).map_err(ConnError::Request)?;
@@ -756,6 +759,10 @@ impl Connection {
                 }
                 if let Some(archived) = archived {
                     let frame = crewcraft_proto::room_details::encode_archived(id, &archived).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                if let Some(posting) = posting {
+                    let frame = crewcraft_proto::posting::encode_posting(id, &posting).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
             }

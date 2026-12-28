@@ -256,7 +256,7 @@ impl Window {
     }
 
     pub(crate) fn new_poll(&mut self) {
-        if let Some(room) = self.rooms.selected().filter(|room| !self.archived.contains(*room)) {
+        if let Some(room) = self.rooms.selected().filter(|room| self.takes_posts(room)) {
             let choices = vec![String::new(); MIN_CHOICES];
             let form = Form {
                 room: room.to_owned(),

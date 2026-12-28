@@ -24,7 +24,7 @@
 //! - tag 45 `Member` (T319a): `u64 now_ms | str slug | str actor | str person | u8 change` (1 added as a member, 2
 //!   removed, or left when `actor` is `person`, 3 made a member, 4 made an admin, 5 made an owner), one change to who
 //!   is in a room, with the line that says so
-//! - tag 46 `Describe` (T319c): `u64 now_ms | str slug | str actor | u8 what (1 name, 2 topic, 3 archived) | str text`, the room's
+//! - tag 46 `Describe` (T319c): `u64 now_ms | str slug | str actor | u8 what (1 name, 2 topic, 3 archived, 4 who can write (T521)) | str text`, the room's
 //!   new name or topic (empty: none), with the line that says so
 //! - tag 47 `ServicePost` (T620f): `str slug | str author | str key | str text | u64 now_ms`, a service account's
 //!   post and the key it was made for, in one record

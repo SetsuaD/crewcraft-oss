@@ -293,6 +293,9 @@ impl Server {
                 self.room_names.insert(slug.to_owned(), text.to_owned());
             }
             Detail::Archived => service.put_away(!text.is_empty()),
+            Detail::Posting => {
+                service.set_posting(crewcraft_proto::posting::Posting::from_text(text).ok_or(ServerError::Service(ServiceError::NotAllowed))?)
+            }
             Detail::Topic if text.is_empty() => {
                 self.room_topics.remove(slug);
             }
@@ -340,13 +343,28 @@ impl Server {
     /// then one token is taken from `author`'s bucket at `now_ms` (`RateLimited` if there is none); then
     /// `RoomService::post`. A member's post the room refuses has still used its token.
     pub fn post(&mut self, slug: &str, author: &str, text: &str, now_ms: u64) -> Result<u64, ServerError> {
+        self.write(slug, author, now_ms, |service| service.post(author, text))
+    }
+
+    /// As `post`, for `RoomService::reply` (task T521).
+    pub(crate) fn reply(&mut self, slug: &str, author: &str, text: &str, now_ms: u64) -> Result<u64, ServerError> {
+        self.write(slug, author, now_ms, |service| service.reply(author, text))
+    }
+
+    fn write(
+        &mut self,
+        slug: &str,
+        author: &str,
+        now_ms: u64,
+        make: impl FnOnce(&mut RoomService) -> Result<u64, ServiceError>,
+    ) -> Result<u64, ServerError> {
         self.require_member(slug, author)?;
         let key = author.to_string();
         if !self.limiter.check(&key, now_ms) {
             return Err(ServerError::RateLimited);
         }
         let service = self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?;
-        let cursor = service.post(author, text).map_err(ServerError::Service)?;
+        let cursor = make(service).map_err(ServerError::Service)?;
         service.keep_sent(cursor, now_ms);
         Ok(cursor)
     }

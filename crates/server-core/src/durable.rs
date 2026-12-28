@@ -483,7 +483,7 @@ impl DurableServer {
                 {
                     return Err(DurableError::Corrupt { index });
                 }
-                let cursor = server.post(&slug, &author, &text, now_ms).map_err(|_| DurableError::Corrupt { index })?;
+                let cursor = server.reply(&slug, &author, &text, now_ms).map_err(|_| DurableError::Corrupt { index })?;
                 activity.replayed(
                     activity_op.as_ref(),
                     ActivityView { server: &server, messages: &previews, parents: &parents, calls: &calls, guests: &guests },
@@ -749,13 +749,13 @@ impl DurableServer {
 
     /// Reply to the message at `parent` in `slug`, in its thread (task T340a). The parent must be a live, top-level
     /// message in current state (`NoParent` otherwise: missing, deleted, or itself a reply); the reply is then
-    /// posted as `post` would, and recorded with its parent in ONE record.
+    /// posted as `post` would, where the room lets the author reply (task T521), and recorded with its parent in ONE record.
     pub fn reply(&mut self, slug: &str, author: &str, parent: u64, text: &str, now_ms: u64) -> Result<u64, ReplyError> {
         self.check_alive().map_err(ReplyError::Durable)?;
         if !self.is_live_post(slug, author, parent) || self.parents.contains_key(&(slug.to_owned(), parent)) {
             return Err(ReplyError::NoParent);
         }
-        let cursor = self.server.post(slug, author, text, now_ms).map_err(|error| ReplyError::Durable(DurableError::Server(error)))?;
+        let cursor = self.server.reply(slug, author, text, now_ms).map_err(|error| ReplyError::Durable(DurableError::Server(error)))?;
         let op = Op::Reply { slug: slug.to_owned(), author: author.to_owned(), parent, text: text.to_owned(), now_ms };
         self.record(&op).map_err(ReplyError::Durable)?;
         index_event_with_source(&self.server, &mut self.search, &mut self.previews, slug, author, cursor, Some(text));

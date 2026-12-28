@@ -388,6 +388,14 @@ delete a reported message, so archiving a room keeps nothing from them. A room w
 conversation that is or was a direct message is not either: with two people left in it, nobody could restore it. Only a
 person's own app is told which of their rooms are archived.
 
+Who can write in a room (T521). A room's admins and owners say it, in the same journal record and with a line in the
+room: everyone, only admins with replies by everyone, or only admins. The server holds a member to it when they post,
+quote, forward, attach, ask a poll, pin, or have a message sent later, which is checked again at its time; replies follow
+the second and third rule. Admins and owners are free of it, and so is a service, which is in a room only to post there.
+Changing or deleting what one wrote before, reactions, votes, calls and meetings are not posts and stay as they were. A
+conversation that is or was a direct message takes no such rule. An app from before this feature is not told the rule and
+its posts are refused.
+
 ## 8. Standalone accounts, and a shared 2FA for mail clients (proposal)
 
 CrewCraft owns its accounts. It needs no outside identity system to run; the OIDC and authorizer plug-ins (SPEC.md

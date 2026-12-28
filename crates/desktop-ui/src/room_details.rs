@@ -11,11 +11,15 @@
 //! Below the fields the same people archive the room and restore it (T509), when the server does that. Which rooms are
 //! archived is what the server lists (`ArchivedRooms`); an imported archive is not among them and cannot be restored.
 //!
+//! There they also say who can write in the room (T521), when the server keeps that. `Window::takes_posts`, `takes_replies`
+//! and `has_message_box` are what the rest of the window asks before it offers to write.
+//!
 //! Keyboard focus: a change sent from its button moves focus to that button's field, because the button is disabled
 //! until the server answers and would drop it. Enter in a field sends and stays there.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crewcraft_proto::posting::{Posting, Rule};
 use crewcraft_proto::room_details::{ARCHIVED, Detail};
 use crewcraft_ui_model::Command;
 use egui::{Button, Key, Label, RichText, TextEdit, Ui};
@@ -47,6 +51,10 @@ pub(crate) struct RoomDetails {
     pub(crate) archives: bool,
     /// The rooms somebody archived.
     archived: BTreeSet<String>,
+    /// A room can say who writes in it (T521).
+    pub(crate) sets_posting: bool,
+    /// The rooms where not everyone can write.
+    rules: BTreeMap<String, Rule>,
     /// The person pressed Archive room, and is asked whether they mean it.
     asking: bool,
     focus_archive: Option<ArchiveFocus>,
@@ -100,12 +108,37 @@ impl RoomDetails {
             Detail::Name => listed.map_or("", |(name, _)| name),
             Detail::Topic => listed.map_or("", |(_, topic)| topic),
             Detail::Archived => ["", ARCHIVED][usize::from(self.archived.contains(room))],
+            Detail::Posting => self.rule(room).posting.text(),
         }
     }
 
     /// The name people gave each room, by room, for the room list.
     pub(crate) fn names(&self) -> BTreeMap<String, String> {
         self.listed.iter().map(|(room, (name, _))| (room.clone(), name.clone())).collect()
+    }
+
+    fn rule(&self, room: &str) -> Rule {
+        self.rules.get(room).copied().unwrap_or_default()
+    }
+
+    /// Who can write in the room: one of three. Returns the one the person chose instead of the present one. The choices can
+    /// be pressed while the server answers, and do nothing then: a disabled one would drop the keyboard's place.
+    fn posting_ui(&self, ui: &mut Ui, room: &str, waiting: bool) -> Option<Posting> {
+        let now = self.rule(room).posting;
+        ui.add_space(8.0);
+        ui.label("Who can write here");
+        let mut chosen = None;
+        for rule in Posting::ALL {
+            let says = match rule {
+                Posting::Everyone => "Everyone can write",
+                Posting::Replies => "Admins start posts, everyone can reply",
+                Posting::Admins => "Only admins can write",
+            };
+            if ui.radio(rule == now, says).clicked() && rule != now && !waiting {
+                chosen = Some(rule);
+            }
+        }
+        chosen
     }
 
     /// Archive room with its question, or Restore room. Returns whether the person asked for it.
@@ -163,8 +196,8 @@ impl RoomDetails {
         asked
     }
 
-    /// The two fields, for `room`, whose name and topic the person may change, and Archive room, for
-    /// a room (shown as `archive`) that can be. What they send goes into `commands`.
+    /// The two fields, for `room`, whose name and topic the person may change, and who can write in it and Archive room,
+    /// for a room (shown as `archive`) that can be archived. What they send goes into `commands`.
     pub(crate) fn fields_ui(&mut self, ui: &mut Ui, room: &str, archive: Option<&str>, commands: &mut Vec<Command>) {
         if self.of.as_deref() != Some(room) {
             self.of = Some(room.to_owned());
@@ -184,6 +217,12 @@ impl RoomDetails {
         if field(ui, Detail::Topic, &mut self.topic, &topic, waiting, &mut self.focus_to) {
             send = Some((Detail::Topic, clean(&self.topic)));
         }
+        if archive.is_some()
+            && self.sets_posting
+            && let Some(rule) = self.posting_ui(ui, room, waiting)
+        {
+            send = Some((Detail::Posting, rule.text().to_owned()));
+        }
         if let Some(label) = archive.filter(|_| self.archives)
             && self.archive_ui(ui, room, label, waiting)
         {
@@ -198,6 +237,9 @@ impl RoomDetails {
         match (&self.sending, &self.said) {
             (Some((_, Detail::Name, _)), _) => live_label(ui, "crewcraft-room-details-said", RichText::new("Renaming the room...")),
             (Some((_, Detail::Topic, _)), _) => live_label(ui, "crewcraft-room-details-said", RichText::new("Changing the topic...")),
+            (Some((_, Detail::Posting, _)), _) => {
+                live_label(ui, "crewcraft-room-details-said", RichText::new("Changing who can write..."));
+            }
             (Some((_, Detail::Archived, to)), _) => {
                 live_label(
                     ui,
@@ -253,6 +295,50 @@ impl Window {
         }
     }
 
+    /// Who can write in the person's rooms, and whether the server keeps that at all (T521).
+    pub(crate) fn posting(&mut self, offered: bool, rules: BTreeMap<String, Rule>) {
+        self.details.sets_posting = offered;
+        let open = self.rooms.selected().map(str::to_owned);
+        let before = open.as_ref().map(|room| (self.details.rule(room), self.has_message_box(room)));
+        self.details.rules = rules;
+        let (Some(room), Some((before, had_box))) = (open, before) else { return };
+        let now = self.details.rule(&room);
+        if self.archived.contains(&room) || (now.may_start(), now.may_reply()) == (before.may_start(), before.may_reply()) {
+            return;
+        }
+        // Whoever has the room open is told, because the message box comes or goes.
+        self.announce(self.posting_words(&room).unwrap_or("You can write in this room now.").to_owned());
+        if had_box && !self.has_message_box(&room) && self.go_to.in_composer {
+            self.focus_room = Some(room);
+        }
+    }
+
+    /// Whether the person can start a post in `room`: it is no archive, and its rule lets them.
+    pub(crate) fn takes_posts(&self, room: &str) -> bool {
+        !self.archived.contains(room) && self.details.rule(room).may_start()
+    }
+
+    /// Whether the person can reply in a thread of `room`.
+    pub(crate) fn takes_replies(&self, room: &str) -> bool {
+        !self.archived.contains(room) && self.details.rule(room).may_reply()
+    }
+
+    /// Whether `room` shows the message box: for a post, or for other words for one the person wrote before.
+    pub(crate) fn has_message_box(&self, room: &str) -> bool {
+        let editing = self.editing.as_ref().is_some_and(|(edited, _)| edited == room);
+        self.takes_posts(room) || (editing && !self.archived.contains(room))
+    }
+
+    /// What stands where the message box would be, for a person who cannot start a post in `room`.
+    pub(crate) fn posting_words(&self, room: &str) -> Option<&'static str> {
+        let rule = self.details.rule(room);
+        match (rule.may_start(), rule.may_reply()) {
+            (true, _) => None,
+            (false, true) => Some("Only admins start posts here. You can reply to a message in its thread."),
+            (false, false) => Some("Only admins can write in this room."),
+        }
+    }
+
     /// What stands where the message box would be, in a room nobody can write in.
     pub(crate) fn archive_words(&self, room: &str) -> &'static str {
         if self.details.archived.contains(room) { "This room is archived. Nobody can write in it." } else { "Archive: read only" }
@@ -289,6 +375,12 @@ impl Window {
             Detail::Name => format!("The room is now called {has}."),
             Detail::Topic if has.is_empty() => "The topic was removed.".to_owned(),
             Detail::Topic => format!("The topic is now: {has}"),
+            Detail::Posting => match Posting::from_text(&has).unwrap_or_default() {
+                Posting::Everyone => "Everyone can write in this room now.",
+                Posting::Replies => "Only admins can start posts in this room now. Everyone can reply.",
+                Posting::Admins => "Only admins can write in this room now.",
+            }
+            .to_owned(),
             Detail::Archived if has.is_empty() => "The room is restored. People can write in it again.".to_owned(),
             Detail::Archived => "The room is archived. Nobody can write in it until it is restored.".to_owned(),
         };
@@ -298,7 +390,7 @@ impl Window {
             let field = match what {
                 Detail::Name => Some(&mut form.name),
                 Detail::Topic => Some(&mut form.topic),
-                Detail::Archived => None,
+                Detail::Archived | Detail::Posting => None,
             };
             if let Some(field) = field.filter(|field| clean(field) == has) {
                 *field = has;

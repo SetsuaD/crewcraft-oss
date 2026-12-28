@@ -67,6 +67,9 @@ pub const ABSENCE: u64 = 262_144;
 /// Named groups of people that a message can mention: `people_groups` (task T520).
 pub const GROUPS: u64 = 524_288;
 
+/// Who can write in a room, and setting it: `posting` (task T521).
+pub const POSTING: u64 = 1_048_576;
+
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
     | SECTIONS
@@ -87,4 +90,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | ARCHIVING
     | CALL_ACTS
     | ABSENCE
-    | GROUPS;
+    | GROUPS
+    | POSTING;

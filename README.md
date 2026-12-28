@@ -79,6 +79,9 @@ under `tasks/`.
   people.
 - They also archive a room and restore it, in the Members pane or on the command line (`archive`, `restore`). Everyone
   still reads and searches an archived room, listed under Archive, and nobody writes in it until it is restored.
+- And they say who can write in a room: everyone, only admins with replies by everyone, or only admins. That makes a room
+  for announcements. It is in the Members pane, or `posting everyone|replies|admins` on the command line; whoever cannot
+  start a post there reads why in place of the message box.
 - Every room you are in, hundreds if need be, with unread counts kept across your devices, and recovery of the
   current state after a gap in history.
 - Every message says when it was sent, in your own time zone: the time today, with the date on any other day.

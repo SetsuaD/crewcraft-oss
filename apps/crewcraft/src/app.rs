@@ -1028,6 +1028,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::Directs { offered, labels } => vec![Update::Directs { offered, labels }],
         Event::RoomDetails { offered, details } => vec![Update::RoomDetails { offered, details }],
         Event::ArchivedRooms { offered, rooms } => vec![Update::ArchivedRooms { offered, rooms }],
+        Event::Posting { offered, rules } => vec![Update::Posting { offered, rules }],
         Event::RoomDescribed { room, what } => vec![Update::RoomDescribed { room, what }],
         Event::RoomNotDescribed { room, what, reason } => vec![Update::RoomNotDescribed { room, what, reason }],
         Event::DirectOpened { room } => vec![Update::DirectOpened { room }],

@@ -37,6 +37,7 @@ use crewcraft_enroll::EnrollmentCode;
 use crewcraft_enroll::server_trust::RootFingerprint;
 use crewcraft_proto::members::{Changes, MemberChange, MemberRole};
 use crewcraft_proto::message::MAX_BODY;
+use crewcraft_proto::posting::Posting;
 use crewcraft_proto::room_details::{ARCHIVED, Detail};
 use crewcraft_proto::signin::{MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES};
 use zeroize::Zeroizing;
@@ -594,6 +595,11 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
                 describe_command(active, room, Detail::Archived, ARCHIVED);
             } else if command == "restore" {
                 describe_command(active, room, Detail::Archived, "");
+            } else if let Some(who) = command.strip_prefix("posting ") {
+                match POSTING.iter().find(|(word, _, _)| *word == who.trim()) {
+                    Some((_, rule, _)) => describe_command(active, room, Detail::Posting, rule.text()),
+                    None => eprintln!("Use posting everyone, posting replies (admins start posts, everyone replies) or posting admins."),
+                }
             } else if let Some(answer) = room_commands::run(active, room, command).or_else(|| device_commands::run(active, command)) {
                 match answer {
                     Ok(said) => println!("{said}"),
@@ -613,7 +619,13 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
 }
 
 const MEMBER_COMMANDS: &str = "members, member add|remove|member|admin|owner <email>";
-const ROOM_COMMANDS: &str = "room, rename <name>, topic [<text>], archive, restore";
+const ROOM_COMMANDS: &str = "room, rename <name>, topic [<text>], archive, restore, posting everyone|replies|admins";
+/// Who can write in a room (T521): the word for it, the rule, and what `room` says of it.
+const POSTING: [(&str, Posting, &str); 3] = [
+    ("everyone", Posting::Everyone, ""),
+    ("replies", Posting::Replies, " Only admins start posts; everyone can reply."),
+    ("admins", Posting::Admins, " Only admins write in it."),
+];
 
 /// `important <message>` or `urgent <message>`: a marked message (T441).
 fn marked_message(command: &str) -> Option<(Importance, &str)> {
@@ -636,7 +648,7 @@ fn forward_command(active: &mut LabSession, room: &str, arguments: &str) {
     }
 }
 
-/// `room`: the room's name and topic, and whether it is archived, as the server lists them now.
+/// `room`: the room's name and topic, whether it is archived and who can write in it, as the server lists them now.
 fn room_command(active: &mut LabSession, room: &str) {
     if !active.describes_rooms() {
         return eprintln!("This server does not name rooms or keep topics.");
@@ -645,15 +657,17 @@ fn room_command(active: &mut LabSession, room: &str) {
         return eprintln!("Room failed ({error:?}).");
     }
     let archived = if active.archived_rooms().contains(room) { " The room is archived." } else { "" };
+    let posting = active.posting().get(room).map_or(Posting::Everyone, |rule| rule.posting);
+    let writes = POSTING.iter().find(|(_, rule, _)| *rule == posting).map_or("", |(_, _, says)| says);
     match active.room_details().get(room) {
-        Some((name, topic)) if topic.is_empty() => println!("Name: {}. No topic.{archived}", printable(name)),
-        Some((name, topic)) => println!("Name: {}. Topic: {}{archived}", printable(name), printable(topic)),
+        Some((name, topic)) if topic.is_empty() => println!("Name: {}. No topic.{archived}{writes}", printable(name)),
+        Some((name, topic)) => println!("Name: {}. Topic: {}{archived}{writes}", printable(name), printable(topic)),
         None => eprintln!("You are not in {room}."),
     }
 }
 
 /// `rename <name>` and `topic [<text>]`: give the room another name or topic; `topic` alone removes it. `archive` and
-/// `restore` (T509).
+/// `restore` (T509), and `posting` (T521).
 fn describe_command(active: &mut LabSession, room: &str, what: Detail, text: &str) {
     match active.describe_room(room, what, text) {
         Ok(cursor) => println!("Done at {cursor}."),
