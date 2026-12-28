@@ -1004,6 +1004,8 @@ pub fn worker_update(event: Event) -> Vec<Update> {
                 })
                 .collect(),
         }],
+        Event::NotAdded { room } => vec![Update::NotAdded { room }],
+        Event::Transfers(transfers) => vec![Update::Transfers(transfers)],
         Event::Saved { path, .. } => vec![Update::Done(format!("Saved to {}", path.display()))],
         Event::QuotesOffered(offered) => vec![Update::QuotesOffered(offered)],
         Event::MentionsOffered(offered) => vec![Update::MentionsOffered(offered)],

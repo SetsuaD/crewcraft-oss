@@ -62,7 +62,9 @@ up to a size cap. CrewCraft opens nothing a server sends by itself; the person c
 ## The app (T330e)
 
 An attach button and dropping a file onto the composer (desktop), the file chips on a message (name, size; an
-image's preview), and Save. How far a file has come is not shown yet, and it cannot be cancelled.
+image's preview), and Save. A file that takes longer than a second shows above the conversation how much of it is through,
+with Cancel (T528). A cancelled upload is taken off the server, a cancelled save off the disk. A message waits for the files
+being added to it.
 
 **Files go a part at a time (T527).** Between the parts the app does everything else: it sends and fetches messages, and
 keeps the call going. A part is 16 to 256 KiB, larger while parts pass quickly and smaller while they pass slowly, so a

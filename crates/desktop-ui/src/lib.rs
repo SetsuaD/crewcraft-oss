@@ -63,6 +63,7 @@ mod sound;
 mod status;
 pub mod text;
 mod thread;
+mod transfers;
 mod versions;
 mod writing;
 
@@ -297,7 +298,7 @@ pub enum Update {
     OrganizationSignIn(bool),
     /// The app can show the phone's own pickers for photos and files (task T429); sent once, at the start.
     PicksFiles,
-    /// `files` picked on the phone for `room` are on their way to the server: an `Uploaded` or a `Failed` follows for
+    /// `files` picked on the phone for `room` are on their way to the server: an `Uploaded` or a `NotAdded` follows for
     /// each (task T429).
     Adding {
         room: String,
@@ -313,6 +314,12 @@ pub enum Update {
         room: String,
         file: FileChip,
     },
+    /// A file for `room` will not be uploaded: it failed, or was cancelled (task T528).
+    NotAdded {
+        room: String,
+    },
+    /// The files being sent or saved that take a while, whenever that changes (task T528).
+    Transfers(Vec<crewcraft_ui_model::Transfer>),
     /// The files each message of `room` carries, by cursor (task T330e).
     Attachments {
         room: String,
@@ -774,6 +781,8 @@ impl fmt::Debug for Update {
             Self::Adding { room, files } => f.debug_struct("Adding").field("room", room).field("files", files).finish(),
             Self::SearchResults { query, results } => f.debug_struct("SearchResults").field("query", query).field("results", &results.len()).finish(),
             Self::Uploaded { room, file } => f.debug_struct("Uploaded").field("room", room).field("name", &file.name).finish(),
+            Self::NotAdded { room } => f.debug_struct("NotAdded").field("room", room).finish(),
+            Self::Transfers(transfers) => f.debug_tuple("Transfers").field(transfers).finish(),
             Self::Attachments { room, files } => f.debug_struct("Attachments").field("room", room).field("messages", &files.len()).finish(),
             Self::AppVersion(newer) => f.debug_tuple("AppVersion").field(newer).finish(),
             Self::Access(ends) => f.debug_tuple("Access").field(ends).finish(),
@@ -1056,6 +1065,8 @@ pub struct Window {
     status: status::Status,
     absences: absence::Absences,
     saved_file: Option<saved_file::Saved>,
+    /// The files being sent or saved (T528).
+    transfers: Vec<crewcraft_ui_model::Transfer>,
     writing: writing::Writing,
     receipts: receipts::Receipts,
     reports: reports::Reports,
@@ -1700,9 +1711,11 @@ impl Window {
                 self.show_chat();
             }
             Update::Uploaded { room, file } => {
-                self.phone_files.one_done();
+                self.phone_files.one_done(&room);
                 self.pending_files.entry(room).or_default().push(file);
             }
+            Update::NotAdded { room } => self.phone_files.one_done(&room),
+            Update::Transfers(transfers) => self.transfers = transfers,
             Update::PicksFiles => self.phone_files.offered = true,
             Update::Adding { room, files } => self.phone_files.adding(room, files),
             Update::Attachments { room, files } => {
@@ -1955,7 +1968,6 @@ impl Window {
             Update::InvitationLink(_) | Update::WaitingForBrowser => {}
             Update::Failed(text) => {
                 self.app_update.failed();
-                self.phone_files.one_done();
                 self.sections.failed(&text);
                 self.notice = Some(text);
             }
@@ -1985,6 +1997,7 @@ impl Window {
                 self.status = self.status.signed_out();
                 self.absences = absence::Absences::default();
                 self.saved_file = None;
+                self.transfers.clear();
                 self.writing = writing::Writing::default();
                 self.receipts = receipts::Receipts::default();
                 self.reports = reports::Reports::default();
@@ -2093,6 +2106,7 @@ impl Window {
                 });
             }
             self.saved_file_ui(ui);
+            self.transfers_ui(ui);
             if self.tells_of_newer_app() {
                 egui::Panel::top("crewcraft-newer-app-panel").show(ui, |ui| self.newer_app_ui(ui));
             }
@@ -2695,6 +2709,7 @@ impl Window {
             let path = file.path().to_path_buf();
             // A file dropped on the web has only its name; the desktop app uploads from a real path.
             if path.is_absolute() {
+                self.phone_files.adding(room.to_owned(), 1);
                 self.actions.push(Action::Room(Command::Attach { room: room.to_owned(), path }));
             }
         }
@@ -4403,6 +4418,7 @@ impl Window {
                 match attach_path(&typed) {
                     Ok(path) => {
                         self.notice = None;
+                        self.phone_files.adding(room.to_owned(), 1);
                         self.actions.push(Action::Room(Command::Attach { room: room.to_owned(), path }));
                         close = true;
                     }

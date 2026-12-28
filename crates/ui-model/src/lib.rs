@@ -181,6 +181,8 @@ pub enum Command {
     ListFiles,
     /// Fetch an image file's bytes to show it under its message (task T333); at most `MAX_PREVIEW_BYTES`.
     Preview { file: [u8; 16], size: u64 },
+    /// Give up the `Transfer` with this `id` (task T528).
+    StopTransfer { transfer: u64 },
     /// Start a call in `room` (with video or not), or join its open one (task T360a2).
     CallStart { room: String, video: bool },
     /// Join the open call `call` of `room` (task T360a2).
@@ -301,6 +303,17 @@ pub type MessageReactions = Vec<(u8, Vec<String>)>;
 
 /// Who reacted to the messages of a room (task T341b), by cursor.
 pub type RoomReactions = Vec<(u64, MessageReactions)>;
+
+/// A file being sent to the server or saved from it (task T528).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Transfer {
+    pub id: u64,
+    pub name: String,
+    /// Whether it is saved on this device; else it is sent.
+    pub saving: bool,
+    /// How much of it is through, in percent. None while it waits for its turn.
+    pub percent: Option<u8>,
+}
 
 /// The largest image file shown as a preview (task T333): 8 MiB. Larger images stay file chips.
 pub const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;

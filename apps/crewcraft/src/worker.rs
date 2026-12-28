@@ -62,7 +62,7 @@ use crewcraft_proto::receipts::Receipts;
 use crewcraft_proto::reports::{Handle, Reports};
 use crewcraft_proto::room_details::Detail;
 use crewcraft_ui_model::guest::{GuestCommand, GuestMeetingChange, GuestUpdate};
-use crewcraft_ui_model::{CallPicturesState, CallSoundState, Command, DeviceTrouble, ScreensOffered, SoundLink};
+use crewcraft_ui_model::{CallPicturesState, CallSoundState, Command, DeviceTrouble, ScreensOffered, SoundLink, Transfer};
 use rand_core::{OsRng, RngCore};
 use rustls::client::ResolvesClientCert;
 
@@ -229,6 +229,12 @@ pub enum Event {
         name: String,
         size: u64,
     },
+    /// A file to attach in `room` will not be uploaded: it failed, or was cancelled (task T528).
+    NotAdded {
+        room: String,
+    },
+    /// The files being sent or saved that take a while, whenever that changes (task T528).
+    Transfers(Vec<Transfer>),
     /// The files each message of `room` carries, by cursor, whenever they change (task T330e).
     Attachments {
         room: String,
@@ -1644,6 +1650,9 @@ impl Run {
     fn run(mut self, inputs: &Receiver<Input>) {
         self.certificate_ends(true);
         while !self.gone && !self.shared.stopped() {
+            if let Some(transfers) = self.transfers.news() {
+                self.emit(Event::Transfers(transfers));
+            }
             let moving = self.session.is_some() && !self.transfers.is_empty();
             let due = match self.session {
                 Some(_) if moving => Some(Instant::now()),
@@ -1737,6 +1746,7 @@ impl Run {
                         self.emit(Event::Preview { file, bytes: Vec::new() });
                     }
                 }
+                Some(Input::Command(Command::StopTransfer { transfer })) => self.stop_transfer(transfer),
                 Some(Input::Command(Command::Attach { room, path })) => self.attach(room, From::Path(path)),
                 Some(Input::AttachCopy { room, path }) => self.attach(room, From::Copy(OwnCopy(path))),
                 Some(Input::AttachPicture { room, name, picture }) => self.attach(room, From::Picture(name, picture)),
@@ -1802,7 +1812,7 @@ impl Run {
                 Some(Input::SignOut) => {
                     self.retry = None;
                     self.members_open = None;
-                    self.transfers = Transfers::default();
+                    self.transfers.give_up();
                     let was_signed_in = self.session.is_some();
                     self.hang_up();
                     self.end_session();
@@ -2032,7 +2042,7 @@ impl Run {
         }
         let same_person = self.me == email;
         if !same_person {
-            self.transfers = Transfers::default();
+            self.transfers.give_up();
             self.left.clear();
             self.synced.clear();
             self.followed.clear();
@@ -2188,7 +2198,7 @@ impl Run {
         // The sound goes on while only this connection is lost. With the session itself gone nobody would end it.
         if !resumable {
             self.out_of_call();
-            self.transfers = Transfers::default();
+            self.transfers.give_up();
         }
         if was_signed_in && !resumable {
             // The window starts again from the sign-in: no pane is open.
@@ -2240,7 +2250,7 @@ impl Run {
                             // The server refused the ticket, or it is too old to resume. Retrying will not help: forget
                             // the ticket and sign in again.
                             self.not_resumed = 0;
-                            self.transfers = Transfers::default();
+                            self.transfers.give_up();
                             self.ticket = None;
                             self.keeper.clear();
                             self.shared.set_socket(None);
@@ -3574,13 +3584,21 @@ impl Run {
 
     /// Upload a file to attach (task T330e): `Uploaded`, or `Failed`.
     fn attach(&mut self, room: String, from: From) {
-        if self.session.is_none() {
-            return self.emit(Event::Failed(Problem::NotSignedIn));
+        let problem = if self.session.is_none() {
+            Problem::NotSignedIn
+        } else if !valid_room(&room) {
+            Problem::InvalidRoom
+        } else {
+            return self.transfers.upload(room, from);
+        };
+        self.emit(Event::Failed(problem));
+        self.emit(Event::NotAdded { room });
+    }
+
+    fn stop_transfer(&mut self, transfer: u64) {
+        if let Some(room) = self.transfers.stop(transfer, self.session.as_mut()) {
+            self.emit(Event::NotAdded { room });
         }
-        if !valid_room(&room) {
-            return self.emit(Event::Failed(Problem::InvalidRoom));
-        }
-        self.transfers.upload(room, from);
     }
 
     /// One part of a file on its way (task T527).
@@ -3593,10 +3611,17 @@ impl Run {
                 self.emit(Event::Saved { path, opens });
             }
             Outcome::Preview { file, bytes } => self.emit(Event::Preview { file, bytes }),
-            Outcome::Failed(FileOpError::Local(kind)) => self.emit(Event::Failed(Problem::LocalFile(kind))),
-            Outcome::Failed(FileOpError::Lab(LabError::Chat(ChatError::Unsupported))) => self.emit(Event::Failed(Problem::FilesNotOffered)),
-            Outcome::Failed(FileOpError::Lab(error)) => {
-                self.request_failed(error);
+            Outcome::Failed { error, not_added } => {
+                match error {
+                    FileOpError::Local(kind) => self.emit(Event::Failed(Problem::LocalFile(kind))),
+                    FileOpError::Lab(LabError::Chat(ChatError::Unsupported)) => self.emit(Event::Failed(Problem::FilesNotOffered)),
+                    FileOpError::Lab(error) => {
+                        self.request_failed(error);
+                    }
+                }
+                if let Some(room) = not_added {
+                    self.emit(Event::NotAdded { room });
+                }
             }
         }
     }
