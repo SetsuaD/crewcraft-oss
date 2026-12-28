@@ -1,0 +1,19 @@
+{
+  "id": "T524-phone-form",
+  "title": "The enrollment and sign-in forms on a phone are large enough for a finger",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "crates/desktop-ui/src/lib.rs",
+    "docs/ACCESSIBILITY.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t524_phone_form.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t524_phone_form",
+  "depends_on": [
+    "T523-sign-in-way"
+  ],
+  "spec": "In a window narrower than `PHONE_MAX_WIDTH`, every box and button of the forms before the chat (enrollment, authenticator, sign-in, both ways of it, and the one that asks for a newer app) is at least `TOUCH_TARGET` high and wide, and none lies over another. On a computer the forms stay compact. The boxes of a form are all as wide as the form.",
+  "status": "done",
+  "context": [
+    "crates/desktop-ui/src/lib.rs"
+  ]
+}

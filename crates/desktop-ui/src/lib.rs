@@ -2147,6 +2147,9 @@ impl Window {
                         ui.set_width(ui.available_width().min(FORM_WIDTH - 48.0));
                         ui.with_layout(Layout::top_down(Align::Min), |ui| {
                             ui.spacing_mut().item_spacing.y = 8.0;
+                            if ui.ctx().content_rect().width() < PHONE_MAX_WIDTH {
+                                ui.spacing_mut().interact_size.y = TOUCH_TARGET;
+                            }
                             if let Some(notice) = &self.notice {
                                 live_label(ui, "crewcraft-notice-text", RichText::new(notice).color(ui.visuals().warn_fg_color));
                             }
@@ -2257,7 +2260,7 @@ impl Window {
             // The entry is read-only, but it takes focus so it can be read and copied; its label names it.
             let mut uri = self.otpauth_uri.as_str();
             let label = ui.label("Authenticator entry");
-            ui.add(TextEdit::singleline(&mut uri).desired_width(f32::INFINITY)).labelled_by(label.id);
+            form_field(ui, TextEdit::singleline(&mut uri)).labelled_by(label.id);
             if ui.button("Copy entry").clicked() {
                 ui.ctx().copy_text(self.otpauth_uri.clone());
             }
@@ -2289,7 +2292,7 @@ impl Window {
         }
         ui.scope(|ui| self.access_sign_in_ui(ui));
         let label = ui.label("Email");
-        let email_field = ui.add(TextEdit::singleline(&mut self.email)).labelled_by(label.id);
+        let email_field = form_field(ui, TextEdit::singleline(&mut self.email)).labelled_by(label.id);
         if self.by_organization && !self.password_instead {
             self.organization_sign_in_ui(ui, Some(email_field));
             ui.separator();
@@ -5066,10 +5069,15 @@ fn screen_heading(ui: &mut Ui, text: &str) {
     live_label(ui, "crewcraft-screen-heading", RichText::new(text).heading());
 }
 
+/// A box of a form: as wide as the form, with its text in the middle where a phone makes it higher.
+fn form_field(ui: &mut Ui, field: TextEdit<'_>) -> egui::Response {
+    ui.add(field.desired_width(f32::INFINITY).align(egui::Align2::LEFT_CENTER))
+}
+
 /// A labelled one-line field whose text is zeroed when dropped. `hidden` draws it as a password field.
 fn secret_field(ui: &mut Ui, label: &str, value: &mut Zeroizing<String>, hidden: bool) -> egui::Response {
     let label = ui.label(label);
-    ui.add(TextEdit::singleline(&mut **value).password(hidden).desired_width(f32::INFINITY)).labelled_by(label.id)
+    form_field(ui, TextEdit::singleline(&mut **value).password(hidden)).labelled_by(label.id)
 }
 
 /// Enter in one of a form's one-line fields submits the form when it is ready, as its button does. When it is not
