@@ -22,7 +22,7 @@ use crewcraft::saved_file::View;
 use crewcraft::server_endpoint::ServerEndpoint;
 use crewcraft::worker::{Browser, WorkerConfig};
 use crewcraft_bootstrap::{Environment, ExternalEnrollment};
-use crewcraft_desktop_ui::{Action, Update};
+use crewcraft_desktop_ui::{Action, FileChip, Update};
 use crewcraft_enroll::EnrollmentCode;
 use crewcraft_enroll::server_trust::RootFingerprint;
 use crewcraft_oidc::{Key, parse_jwks};
@@ -212,6 +212,11 @@ fn no_wake() -> Wake {
     Arc::new(|| {})
 }
 
+/// The file that was uploaded, whatever else the app told in the same turn.
+fn uploaded(updates: &[Update]) -> Option<FileChip> {
+    updates.iter().find_map(|update| if let Update::Uploaded { file, .. } = update { Some(file.clone()) } else { None })
+}
+
 fn poll_until(controller: &mut Controller, what: &str, want: impl Fn(&Update) -> bool) -> Vec<Update> {
     let deadline = Instant::now() + WAIT;
     let mut seen = Vec::new();
@@ -292,7 +297,7 @@ fn the_file_saved_last_is_opened() {
         fs::write(&source, name).unwrap();
         assert!(alice.act(Action::Room(Command::Attach { room: room.clone(), path: source })).is_empty());
         let updates = poll_until(&mut alice, "the upload", |update| matches!(update, Update::Uploaded { .. }));
-        let Some(Update::Uploaded { file: chip, .. }) = updates.last().cloned() else { panic!("no upload") };
+        let Some(chip) = uploaded(&updates) else { panic!("no upload") };
         assert!(alice.act(Action::Room(Command::PostFiles { room: room.clone(), text: String::new(), files: vec![chip.file] })).is_empty());
         poll_until(
             &mut alice,
