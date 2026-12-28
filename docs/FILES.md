@@ -62,7 +62,13 @@ up to a size cap. CrewCraft opens nothing a server sends by itself; the person c
 ## The app (T330e)
 
 An attach button and dropping a file onto the composer (desktop), the file chips on a message (name, size; an
-image's preview), and Save. Uploads show progress and can be cancelled.
+image's preview), and Save. How far a file has come is not shown yet, and it cannot be cancelled.
+
+**Files go a part at a time (T527).** Between the parts the app does everything else: it sends and fetches messages, and
+keeps the call going. A part is 16 to 256 KiB, larger while parts pass quickly and smaller while they pass slowly, so a
+message usually waits about a second at most on a slow connection. Uploads, saves and previews take turns; files of one kind go in
+the order they were asked for. A transfer whose connection is lost goes on where it was once the session is back; signing
+out gives it up, and removes the part of a file already saved.
 
 **Photos and videos go without the camera's notes (T432).** A phone writes the place, the time and its own model into
 every photo. The app leaves that out as it reads the file for the upload, so neither the room nor the server ever has it;

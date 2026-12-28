@@ -7,12 +7,10 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek, Write};
+use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crewcraft_client_core::camera_notes::WithoutNotes;
 use crewcraft_client_core::notify::Settings;
 use crewcraft_client_core::room_view::{GuestLobbyState, Importance, Shown, Unloaded};
 use crewcraft_client_core::sections::{self, Edit, Section};
@@ -40,12 +38,12 @@ use crewcraft_proto::request::{
 };
 use crewcraft_proto::signin::{CODE_LEN, MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES, SignIn, TOKEN_LEN};
 use crewcraft_proto::versions::EarlierVersion;
-use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::chat_session::{ChatError, ChatSession, Negotiation};
 use crate::connect::Transport;
 use crate::lab_client::LabError;
+use crate::transfers::{Download, Save, Upload};
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the app waits for one frame, unless an operation needs longer: then the connection counts as lost.
@@ -81,6 +79,10 @@ pub struct Uploaded {
 pub enum FileOpError {
     Local(io::ErrorKind),
     Lab(LabError),
+}
+
+fn refused(error: ChatError) -> FileOpError {
+    FileOpError::Lab(LabError::Chat(error))
 }
 
 /// The person's email, password and a current authenticator code, for exactly one sign-in. The password and code are
@@ -304,10 +306,8 @@ impl SignedInSession {
         if !valid_room(room) {
             return Err(FileOpError::Lab(LabError::Usage));
         }
-        let name = path.file_name().and_then(|name| name.to_str()).map(str::to_owned).ok_or(FileOpError::Local(io::ErrorKind::InvalidInput))?;
-        let local = |error: io::Error| FileOpError::Local(error.kind());
-        let file = File::open(path).and_then(WithoutNotes::new).map_err(local)?;
-        self.upload_from(room, name, file, progress)
+        let mut upload = Upload::begin_at(self, room, path)?;
+        self.upload_whole(&mut upload, progress)
     }
 
     /// Upload `file`, held in memory only, to `room` as `name` (task T472).
@@ -315,44 +315,35 @@ impl SignedInSession {
         if !valid_room(room) {
             return Err(FileOpError::Lab(LabError::Usage));
         }
-        let file = WithoutNotes::new(io::Cursor::new(file)).map_err(|error| FileOpError::Local(error.kind()))?;
-        self.upload_from(room, name.to_owned(), file, &mut |_, _| {})
+        let mut upload = Upload::begin(self, room, name.to_owned(), Box::new(io::Cursor::new(file.to_vec())))?;
+        self.upload_whole(&mut upload, &mut |_, _| {})
     }
 
-    fn upload_from(
-        &mut self,
-        room: &str,
-        name: String,
-        mut file: WithoutNotes<impl Read + Seek>,
-        progress: &mut dyn FnMut(u64, u64),
-    ) -> Result<Uploaded, FileOpError> {
-        let local = |error: io::Error| FileOpError::Local(error.kind());
-        let size = file.size();
-        let mut hasher = Sha256::new();
-        let mut buffer = vec![0u8; MAX_CHUNK];
+    fn upload_whole(&mut self, upload: &mut Upload, progress: &mut dyn FnMut(u64, u64)) -> Result<Uploaded, FileOpError> {
         loop {
-            let n = file.read(&mut buffer).map_err(local)?;
-            if n == 0 {
-                break;
+            if let Some(uploaded) = upload.part(self, MAX_CHUNK)? {
+                return Ok(uploaded);
             }
-            hasher.update(&buffer[..n]);
+            let (sent, size) = upload.progress();
+            progress(sent, size);
         }
-        let sha256: [u8; 32] = hasher.finalize().into();
-        let lab = |error: ChatError| FileOpError::Lab(LabError::Chat(error));
-        let upload = self.chat.upload_begin(room, &name, size, sha256, 0, Instant::now() + OPERATION_TIMEOUT).map_err(lab)?;
-        file.rewind();
-        let mut offset = 0u64;
-        loop {
-            let n = file.read(&mut buffer).map_err(local)?;
-            if n == 0 {
-                break;
-            }
-            self.patiently(FILE_PART_TIMEOUT, |chat, deadline| chat.upload_chunk(upload, offset, buffer[..n].to_vec(), 0, deadline)).map_err(lab)?;
-            offset += n as u64;
-            progress(offset, size);
-        }
-        let file = self.chat.upload_finish(upload, 0, Instant::now() + OPERATION_TIMEOUT).map_err(lab)?;
-        Ok(Uploaded { file, name, size })
+    }
+
+    pub(crate) fn upload_begin(&mut self, room: &str, name: &str, size: u64, sha256: [u8; 32]) -> Result<[u8; 16], FileOpError> {
+        self.chat.upload_begin(room, name, size, sha256, 0, Instant::now() + OPERATION_TIMEOUT).map_err(refused)
+    }
+
+    pub(crate) fn upload_part(&mut self, upload: [u8; 16], offset: u64, part: &[u8]) -> Result<(), FileOpError> {
+        self.patiently(FILE_PART_TIMEOUT, |chat, deadline| chat.upload_chunk(upload, offset, part.to_vec(), 0, deadline)).map_err(refused)?;
+        Ok(())
+    }
+
+    pub(crate) fn upload_finish(&mut self, upload: [u8; 16]) -> Result<[u8; 16], FileOpError> {
+        self.chat.upload_finish(upload, 0, Instant::now() + OPERATION_TIMEOUT).map_err(refused)
+    }
+
+    pub(crate) fn download_part(&mut self, file: [u8; 16], offset: u64, length: u32) -> Result<Vec<u8>, FileOpError> {
+        self.patiently(FILE_PART_TIMEOUT, |chat, deadline| chat.download(file, offset, length, 0, deadline)).map_err(refused)
     }
 
     /// Do `act`, whose answer may take as long as `limit` (task T525).
@@ -374,27 +365,9 @@ impl SignedInSession {
     /// Download file `file` (`size` bytes) to a new file at `to` (task T330e). `to` must not exist; a failed download
     /// removes what it wrote.
     pub fn download_to(&mut self, file: [u8; 16], size: u64, to: &Path) -> Result<(), FileOpError> {
-        let local = |error: io::Error| FileOpError::Local(error.kind());
-        let mut out = OpenOptions::new().write(true).create_new(true).open(to).map_err(local)?;
-        let result = (|| {
-            let mut offset = 0u64;
-            while offset < size {
-                let length = u32::try_from((size - offset).min(MAX_CHUNK as u64)).unwrap_or(MAX_CHUNK as u32);
-                let data = self
-                    .patiently(FILE_PART_TIMEOUT, |chat, deadline| chat.download(file, offset, length, 0, deadline))
-                    .map_err(|e| FileOpError::Lab(LabError::Chat(e)))?;
-                if data.is_empty() {
-                    return Err(FileOpError::Lab(LabError::Chat(ChatError::UnexpectedResponse)));
-                }
-                out.write_all(&data).map_err(local)?;
-                offset += data.len() as u64;
-            }
-            out.sync_all().map_err(local)
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(to);
-        }
-        result
+        let mut save = Save::begin(file, size, to)?;
+        while save.part(self, MAX_CHUNK)?.is_none() {}
+        Ok(())
     }
 
     /// The bytes of `file` (`size` bytes, at most `cap`), in memory, for a preview (task T333).
@@ -402,20 +375,9 @@ impl SignedInSession {
         if size == 0 || size > cap {
             return Err(FileOpError::Lab(LabError::Usage));
         }
-        let mut out = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
-        let mut offset = 0u64;
-        while offset < size {
-            let length = u32::try_from((size - offset).min(MAX_CHUNK as u64)).unwrap_or(MAX_CHUNK as u32);
-            let data = self
-                .patiently(FILE_PART_TIMEOUT, |chat, deadline| chat.download(file, offset, length, 0, deadline))
-                .map_err(|e| FileOpError::Lab(LabError::Chat(e)))?;
-            if data.is_empty() {
-                return Err(FileOpError::Lab(LabError::Chat(ChatError::UnexpectedResponse)));
-            }
-            out.extend_from_slice(&data);
-            offset += data.len() as u64;
-        }
-        Ok(out)
+        let mut download = Download::new(file, size, Vec::new());
+        while !download.part(self, MAX_CHUNK)? {}
+        Ok(download.out)
     }
 
     /// Reply to the message at `parent` in `room`, in its thread (task T340b).

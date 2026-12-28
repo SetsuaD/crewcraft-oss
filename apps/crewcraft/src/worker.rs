@@ -74,8 +74,9 @@ use crate::lab_client::LabError;
 use crate::loopback::LoopbackError;
 use crate::server_endpoint::ServerEndpoint;
 use crate::signed_in::{
-    Credentials, E_BAD_TEXT, E_CONFLICT, E_NO_SUCH_DEVICE, E_NOT_ALLOWED, MeetingSave, ResumeTicket, SignedInSession, valid_room,
+    Credentials, E_BAD_TEXT, E_CONFLICT, E_NO_SUCH_DEVICE, E_NOT_ALLOWED, FileOpError, MeetingSave, ResumeTicket, SignedInSession, valid_room,
 };
+use crate::transfers::{From, Outcome, OwnCopy, Transfers};
 
 /// The most rooms one worker follows on a server that cannot say which rooms changed (task T354): each of them is
 /// asked for in every poll. On a server that can, the worker follows every room the server lists
@@ -1333,6 +1334,8 @@ impl Worker {
             polls: 0,
             retry,
             not_resumed: 0,
+            transfers: Transfers::default(),
+            call_had_turn: false,
             keeper,
             ticket,
             browser,
@@ -1587,6 +1590,9 @@ struct Run {
     ticket: Option<ResumeTicket>,
     /// How often in a row the server closed the connection instead of answering the ticket.
     not_resumed: u32,
+    /// Files on their way (task T527), and whether the call had the last turn between their parts.
+    transfers: Transfers,
+    call_had_turn: bool,
     browser: Browser,
     /// The device's certificate renewal, and when the worker next looks whether one is due (task T242b).
     certificates: Box<dyn CertificateKeeper>,
@@ -1638,7 +1644,9 @@ impl Run {
     fn run(mut self, inputs: &Receiver<Input>) {
         self.certificate_ends(true);
         while !self.gone && !self.shared.stopped() {
+            let moving = self.session.is_some() && !self.transfers.is_empty();
             let due = match self.session {
+                Some(_) if moving => Some(Instant::now()),
                 Some(_) if self.in_call.is_some() => Some(self.next_poll.min(self.next_call_turn)),
                 Some(_) => Some(self.next_poll),
                 None => self.retry.as_ref().map(|retry| retry.at),
@@ -1722,20 +1730,16 @@ impl Run {
                 Some(Input::Command(Command::Pin { room, target, on })) => self.pin_message(room, target, on),
                 Some(Input::Command(Command::SaveMessage { room, target, on })) => self.save_message(room, target, on),
                 Some(Input::Command(Command::Preview { file, size })) => {
-                    // A preview that cannot be fetched is shown as the file chip it already is.
-                    let bytes = self
-                        .session
-                        .as_mut()
-                        .and_then(|session| session.download_bytes(file, size, crewcraft_ui_model::MAX_PREVIEW_BYTES).ok())
-                        .unwrap_or_default();
-                    self.emit(Event::Preview { file, bytes });
+                    if self.session.is_some() && (1..=crewcraft_ui_model::MAX_PREVIEW_BYTES).contains(&size) {
+                        self.transfers.preview(file, size);
+                    } else {
+                        // It is shown as the file chip it already is.
+                        self.emit(Event::Preview { file, bytes: Vec::new() });
+                    }
                 }
-                Some(Input::Command(Command::Attach { room, path })) => self.attach(room, &path),
-                Some(Input::AttachCopy { room, path }) => {
-                    self.attach(room, &path);
-                    crate::phone_files::remove_copy(&path);
-                }
-                Some(Input::AttachPicture { room, name, picture }) => self.attach_picture(room, &name, &picture),
+                Some(Input::Command(Command::Attach { room, path })) => self.attach(room, From::Path(path)),
+                Some(Input::AttachCopy { room, path }) => self.attach(room, From::Copy(OwnCopy(path))),
+                Some(Input::AttachPicture { room, name, picture }) => self.attach(room, From::Picture(name, picture)),
                 Some(Input::Feedback { feedback, picture }) => self.send_feedback(feedback, picture.as_deref()),
                 Some(Input::Command(Command::Reply { room, parent, text })) => self.reply(room, parent, text),
                 Some(Input::Command(Command::Quote { room, quoted, text, files })) => self.quote(room, quoted, text, files),
@@ -1768,7 +1772,7 @@ impl Run {
                     self.change(room, |session, room| session.react(room, target, reaction, on));
                 }
                 Some(Input::Command(Command::PostFiles { room, text, files })) => self.post_files(room, text, files),
-                Some(Input::Command(Command::Save { file, size, name, to })) => self.save(file, size, &name, to),
+                Some(Input::Command(Command::Save { file, size, name, to })) => self.save(file, size, name, to),
                 Some(Input::Command(Command::Continue { archive })) => self.continue_archive(archive),
                 Some(Input::Command(Command::FindPeople { query })) => self.find_people(query),
                 Some(Input::Command(Command::CreateRoom { name, people })) => self.create_room(&name, &people),
@@ -1798,6 +1802,7 @@ impl Run {
                 Some(Input::SignOut) => {
                     self.retry = None;
                     self.members_open = None;
+                    self.transfers = Transfers::default();
                     let was_signed_in = self.session.is_some();
                     self.hang_up();
                     self.end_session();
@@ -1809,7 +1814,16 @@ impl Run {
                         self.emit(Event::SignedOut);
                     }
                 }
-                None if self.session.is_some() && Instant::now() < self.next_poll => self.call_turn(),
+                None if self.session.is_some() && Instant::now() < self.next_poll => {
+                    // Over a slow connection both take long: they take turns.
+                    if moving && (self.call_had_turn || self.in_call.is_none() || Instant::now() < self.next_call_turn) {
+                        self.call_had_turn = false;
+                        self.transfer();
+                    } else {
+                        self.call_had_turn = true;
+                        self.call_turn();
+                    }
+                }
                 None if self.session.is_some() => {
                     self.poll(false);
                     if let Some(problem) = self.check_app() {
@@ -2018,6 +2032,7 @@ impl Run {
         }
         let same_person = self.me == email;
         if !same_person {
+            self.transfers = Transfers::default();
             self.left.clear();
             self.synced.clear();
             self.followed.clear();
@@ -2173,6 +2188,7 @@ impl Run {
         // The sound goes on while only this connection is lost. With the session itself gone nobody would end it.
         if !resumable {
             self.out_of_call();
+            self.transfers = Transfers::default();
         }
         if was_signed_in && !resumable {
             // The window starts again from the sign-in: no pane is open.
@@ -2224,6 +2240,7 @@ impl Run {
                             // The server refused the ticket, or it is too old to resume. Retrying will not help: forget
                             // the ticket and sign in again.
                             self.not_resumed = 0;
+                            self.transfers = Transfers::default();
                             self.ticket = None;
                             self.keeper.clear();
                             self.shared.set_socket(None);
@@ -3556,31 +3573,29 @@ impl Run {
     }
 
     /// Upload a file to attach (task T330e): `Uploaded`, or `Failed`.
-    fn attach(&mut self, room: String, path: &std::path::Path) {
-        let Some(session) = self.session.as_mut() else {
+    fn attach(&mut self, room: String, from: From) {
+        if self.session.is_none() {
             return self.emit(Event::Failed(Problem::NotSignedIn));
-        };
-        let result = session.upload(&room, path, &mut |_, _| {});
-        self.uploaded(room, result);
+        }
+        if !valid_room(&room) {
+            return self.emit(Event::Failed(Problem::InvalidRoom));
+        }
+        self.transfers.upload(room, from);
     }
 
-    fn attach_picture(&mut self, room: String, name: &str, picture: &ColorImage) {
-        let Some(session) = self.session.as_mut() else {
-            return self.emit(Event::Failed(Problem::NotSignedIn));
-        };
-        let result = match crewcraft_desktop_ui::pasted::png(picture) {
-            Some(file) => session.upload_bytes(&room, name, &file),
-            None => Err(crate::signed_in::FileOpError::Local(io::ErrorKind::InvalidData)),
-        };
-        self.uploaded(room, result);
-    }
-
-    fn uploaded(&mut self, room: String, result: Result<crate::signed_in::Uploaded, crate::signed_in::FileOpError>) {
-        match result {
-            Ok(uploaded) => self.emit(Event::Uploaded { room, file: uploaded.file, name: uploaded.name, size: uploaded.size }),
-            Err(crate::signed_in::FileOpError::Local(kind)) => self.emit(Event::Failed(Problem::LocalFile(kind))),
-            Err(crate::signed_in::FileOpError::Lab(LabError::Chat(ChatError::Unsupported))) => self.emit(Event::Failed(Problem::FilesNotOffered)),
-            Err(crate::signed_in::FileOpError::Lab(error)) => {
+    /// One part of a file on its way (task T527).
+    fn transfer(&mut self) {
+        let Some(outcome) = self.session.as_mut().and_then(|session| self.transfers.step(session)) else { return };
+        match outcome {
+            Outcome::Uploaded { room, file } => self.emit(Event::Uploaded { room, file: file.file, name: file.name, size: file.size }),
+            Outcome::Saved(path) => {
+                let opens = crate::saved_file::mark(&path) && crate::saved_file::opens(&path);
+                self.emit(Event::Saved { path, opens });
+            }
+            Outcome::Preview { file, bytes } => self.emit(Event::Preview { file, bytes }),
+            Outcome::Failed(FileOpError::Local(kind)) => self.emit(Event::Failed(Problem::LocalFile(kind))),
+            Outcome::Failed(FileOpError::Lab(LabError::Chat(ChatError::Unsupported))) => self.emit(Event::Failed(Problem::FilesNotOffered)),
+            Outcome::Failed(FileOpError::Lab(error)) => {
                 self.request_failed(error);
             }
         }
@@ -4040,23 +4055,11 @@ impl Run {
     }
 
     /// Save a file (task T330e): `Saved`, or `Failed`. With no `to`, a new file in the Downloads folder.
-    fn save(&mut self, file: [u8; 16], size: u64, name: &str, to: Option<std::path::PathBuf>) {
-        let Some(session) = self.session.as_mut() else {
+    fn save(&mut self, file: [u8; 16], size: u64, name: String, to: Option<std::path::PathBuf>) {
+        if self.session.is_none() {
             return self.emit(Event::Failed(Problem::NotSignedIn));
-        };
-        let Some(path) = to.or_else(|| downloads_path(name)) else {
-            return self.emit(Event::Failed(Problem::LocalFile(io::ErrorKind::NotFound)));
-        };
-        match session.download_to(file, size, &path) {
-            Ok(()) => {
-                let opens = crate::saved_file::mark(&path) && crate::saved_file::opens(&path);
-                self.emit(Event::Saved { path, opens });
-            }
-            Err(crate::signed_in::FileOpError::Local(kind)) => self.emit(Event::Failed(Problem::LocalFile(kind))),
-            Err(crate::signed_in::FileOpError::Lab(error)) => {
-                self.request_failed(error);
-            }
         }
+        self.transfers.save(file, size, name, to);
     }
 
     /// A message search (task T320c): `SearchResults`, or `Failed` (`SearchNotOffered` from a server without search).

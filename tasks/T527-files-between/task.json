@@ -1,0 +1,26 @@
+{
+  "id": "T527-files-between",
+  "title": "Messages and calls go on while files are on their way",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/transfers.rs",
+    "apps/crewcraft/src/worker.rs",
+    "docs/FILES.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t527_files_between.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t527_files_between",
+  "depends_on": [
+    "T330e-files-app",
+    "T525-slow-link",
+    "T526-broken-resume"
+  ],
+  "spec": "The app's connection worker sent or fetched a whole file inside one command. Until it was through, no message was sent or fetched, and a call got no heartbeat, for which the server takes a person out of the call after 75 seconds. Now a transfer is a job of the worker, which moves one part at a time and serves commands, polls and the call between the parts. Parts are 16 to 256 KiB, sized by how long the last one took. Uploads, saves and previews take turns; within a kind the order stays. A lost connection keeps the jobs, and the same part is sent again after the session is back, at most three times in a row without progress. Signing out, another person signing in, or a session that is over gives them up: a half-saved file and a copy made for an upload are removed.",
+  "status": "done",
+  "context": [
+    "apps/crewcraft/src/worker.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "docs/FILES.md"
+  ]
+}
