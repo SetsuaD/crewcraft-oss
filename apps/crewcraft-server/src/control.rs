@@ -23,8 +23,10 @@
 //! - `[VERSION, "room", owner, name]` is answered `["ok", slug]`;
 //! - `[VERSION, "remove-member", room, owner, member]` is answered `["ok", "changed"]` or `["ok", "already so"]`, and `[VERSION,
 //!   "list", which, of, after]` `["list", lines, "more" or "all"]`, the lines of a `room_admin::List` after the one that starts
-//!   with `after`, at most `DEVICE_LINES_BYTES` of them: `which` is `people`, `rooms`, `rooms-direct` or `room-members`, and
-//!   `of` a person, a room or empty (task T507);
+//!   with `after`, at most `DEVICE_LINES_BYTES` of them: `which` is `people`, `rooms`, `rooms-direct`, `room-members`,
+//!   `groups` or `group`, and `of` a person, a room, a group or empty (tasks T507, T520);
+//! - `[VERSION, "group", "add" or "remove", group, person]` is answered `["ok", "changed"]` or `["ok", "already so"]` (task
+//!   T520);
 //! - `[VERSION, "add-member", room, owner, member]` is answered `["ok"]`;
 //! - `[VERSION, "health"]` is answered `["health", report, refusals, not-shown]`: the server's checks as JSON
 //!   (`health::Report`), and service accounts' refused requests as JSON with the number of services that did not fit
@@ -70,6 +72,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::audit_file::Audit;
+use crate::group_admin;
 use crate::health::{HealthProbe, Report};
 use crate::lab_admin::{self, AdminError, DisplayFailed, InviteReceipt, IssuedCode, ProtectedDisplay};
 use crate::person_admin::{self, Farewell};
@@ -281,6 +284,12 @@ fn answer(
             }),
             None => Err("the running server does not know that list".to_owned()),
         },
+        [VERSION, "group", what @ ("add" | "remove"), name, person] => {
+            let change = |accounts: &mut AccountStore, rooms: &mut DurableServer| {
+                group_admin::change(accounts, rooms, record, name, &canonical(person)?, *what == "add")
+            };
+            both(accounts, rooms, change).map(|changed| vec!["ok".to_owned(), if changed { "changed" } else { "already so" }.to_owned()])
+        }
         [VERSION, "person-left", email, successor, how @ ("do" | "try")] => {
             let change = |accounts: &mut AccountStore, rooms: &mut DurableServer| {
                 let successor = Some(*successor).filter(|successor| !successor.is_empty()).map(canonical).transpose()?;
@@ -326,6 +335,8 @@ fn list_of<'a>(which: &str, of: &'a str) -> Option<List<'a>> {
         "people" => Some(List::People),
         "rooms" | "rooms-direct" => Some(List::Rooms { of: Some(of).filter(|of| !of.is_empty()), direct: which == "rooms-direct" }),
         "room-members" => Some(List::Members { room: of }),
+        "groups" => Some(List::Groups),
+        "group" => Some(List::Group { name: of }),
         _ => None,
     }
 }
@@ -335,6 +346,8 @@ fn list_words(list: List<'_>) -> (&'static str, &str) {
         List::People => ("people", ""),
         List::Rooms { of, direct } => (if direct { "rooms-direct" } else { "rooms" }, of.unwrap_or_default()),
         List::Members { room } => ("room-members", room),
+        List::Groups => ("groups", ""),
+        List::Group { name } => ("group", name),
     }
 }
 
@@ -550,6 +563,11 @@ impl ControlClient {
     /// Make the person `email` a moderator, or no longer (task T486); `false` when they were that already.
     pub fn person_moderator(self, email: &str, on: bool) -> io::Result<bool> {
         self.changed(&[VERSION, "person-moderator", email, if on { "on" } else { "off" }])
+    }
+
+    /// Put `person` in the group `name`, or take them out; `false` when it was so already (task T520).
+    pub fn group(self, name: &str, person: &str, on: bool) -> io::Result<bool> {
+        self.changed(&[VERSION, "group", if on { "add" } else { "remove" }, name, person])
     }
 
     /// Name the person `email` before their first sign-in (task T497); `false` when they were named already.

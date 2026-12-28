@@ -436,6 +436,11 @@ pub enum Update {
         offered: bool,
         sections: Vec<crewcraft_client_core::sections::Section>,
     },
+    /// The groups a message in `room` can mention, and with them all the person is in (task T520).
+    Groups {
+        room: String,
+        groups: Vec<crewcraft_proto::people_groups::Group>,
+    },
     /// Who is in `room`, after `Command::ListMentionable` (task T442).
     Mentionable {
         room: String,
@@ -813,6 +818,7 @@ impl fmt::Debug for Update {
             Self::OwnDevices(devices) => f.debug_tuple("OwnDevices").field(&devices.len()).finish(),
             Self::OwnDevicesFailed(reason) => f.debug_tuple("OwnDevicesFailed").field(reason).finish(),
             Self::Sections { offered, sections } => f.debug_struct("Sections").field("offered", offered).field("sections", &sections.len()).finish(),
+            Self::Groups { room, groups } => f.debug_struct("Groups").field("room", room).field("groups", &groups.len()).finish(),
             Self::Mentionable { room, members } => f.debug_struct("Mentionable").field("room", room).field("people", &members.people.len()).finish(),
             Self::MarksOffered(offered) => f.debug_tuple("MarksOffered").field(offered).finish(),
             Self::Marks { room, marks } => f.debug_struct("Marks").field("room", room).field("marks", &marks.len()).finish(),
@@ -1343,6 +1349,8 @@ fn focus_if<C: PartialEq>(focus_to: &mut Option<C>, control: C, response: &egui:
 /// the reply counts of the room.
 struct Bubbles<'a> {
     me: &'a str,
+    /// The names of the groups the reader is in (T520).
+    groups: &'a std::collections::BTreeSet<String>,
     colors: Option<appearance::BubbleColors>,
     selected: Option<u64>,
     confirming: bool,
@@ -1745,6 +1753,7 @@ impl Window {
             Update::OwnDevicesOffered(offered) => self.own_devices.offered = offered,
             Update::OwnDevices(devices) => self.own_devices.told(devices),
             Update::OwnDevicesFailed(reason) => self.own_devices.failed(reason),
+            Update::Groups { room, groups } => self.mentions.grouped(room, groups),
             Update::Mentionable { room, members } => self.mentions.listed(room, members),
             Update::MarksOffered(offered) => self.marks.offered = offered,
             Update::Marks { room, marks } => {
@@ -2531,8 +2540,10 @@ impl Window {
         let threads = self.threads.get(&room).cloned().unwrap_or_default();
         let present = self.message_cursors(&room);
         let call_lines = self.system_lines(&room);
+        let groups = self.mentions.mine.clone();
         let look = Bubbles {
             me: &me,
+            groups: &groups,
             colors: self.bubbles,
             selected: self.chosen(false),
             confirming: self.confirm_delete,
@@ -2802,8 +2813,10 @@ impl Window {
                 let threads = self.threads.get(&room).cloned().unwrap_or_default();
                 let present = self.message_cursors(&room);
                 let call_lines = self.system_lines(&room);
+                let groups = self.mentions.mine.clone();
                 let look = Bubbles {
                     me: &me,
+                    groups: &groups,
                     colors: self.bubbles,
                     selected: self.chosen(false),
                     confirming: self.confirm_delete,
@@ -3889,8 +3902,10 @@ impl Window {
         let seen = Default::default();
         let polls = self.polls_in(room).in_thread();
         let read_only = self.archived.contains(room);
+        let groups = self.mentions.mine.clone();
         let look = Bubbles {
             me: &me,
+            groups: &groups,
             colors: self.bubbles,
             selected: self.chosen(true),
             confirming: self.confirm_delete,
@@ -4599,7 +4614,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
                         if let Some(origin) = message_cursor.and_then(|cursor| look.origins.get(&cursor)) {
                             ui.label(RichText::new(forward::origin_line(look.clock, origin)).small().italics());
                         }
-                        let named = if pending { Vec::new() } else { mentions::named(&words, me) };
+                        let named = if pending { Vec::new() } else { mentions::named(&words, me, look.groups) };
                         let (response, did) = if rich_text::is_plain(&words, &named) {
                             let rich = RichText::new(words.text);
                             let rich = if failed {

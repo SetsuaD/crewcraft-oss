@@ -94,7 +94,8 @@ under `tasks/`.
   and reacted to like any message; quote replies; reactions; pinned messages and a Saved list.
 - Forward a message, with its files, to another room or person. The server makes the copy, so it says who wrote the
   message and when, whoever sent it on. The command-line chat does the same (`forward <cursor> <room>`).
-- Mention a person, or everyone in the room: type `@` and pick from the people offered, or write the name yourself.
+- Mention a person, a group such as `@on-call`, or everyone in the room: type `@` and pick from what is offered, or write
+  the name yourself. Whoever runs the server says who is in a group.
 - Choose what each room notifies you of: all messages, mentions only, or nothing. The choice follows you to all your
   devices. In the command-line chat: `notify all`, `notify mentions`, `notify nothing`.
 - Quiet hours on a computer, every day or as a pause for an hour or until tomorrow: no notifications and no flashing

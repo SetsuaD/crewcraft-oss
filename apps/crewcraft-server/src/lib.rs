@@ -10,6 +10,7 @@ pub mod device_session;
 pub mod export_teams;
 pub mod external_signin;
 pub mod feedback;
+pub mod group_admin;
 pub mod guest_lab;
 pub mod health;
 pub mod identity_config;

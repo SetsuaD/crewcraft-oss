@@ -3,7 +3,7 @@
 //! Owns: `DurableServer::leave_every_room`: which rooms that means, and who owns a room after its last owner left. Called
 //! by the server program's `person_admin`, which ends the person's sign-in first. The changes themselves are those of
 //! `members`: the same records, lines and call and guest link rules, written in the person's own name, since every member
-//! may leave.
+//! may leave. They are also taken out of the named groups (`people_groups`).
 
 use crewcraft_proto::members::{Changes, MemberChange};
 
@@ -74,6 +74,7 @@ impl DurableServer {
         if !dry_run {
             // Out of the calls of those rooms, and of a direct message that stays.
             self.drop_from_calls(person, now_ms)?;
+            self.take_out_of_groups(person)?;
         }
         Ok(left)
     }

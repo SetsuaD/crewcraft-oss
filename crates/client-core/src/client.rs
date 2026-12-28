@@ -58,6 +58,8 @@ pub enum ClientEvent {
     Sections { id: u32, revision: u64, sections: Vec<crewcraft_proto::sections::Section> },
     /// The person's own devices, answering `ListDevices` request `id` (T469).
     Devices { id: u32, devices: Vec<crewcraft_proto::devices::OwnDevice> },
+    /// The groups with people in a room, answering `ListGroups` request `id` (T520).
+    Groups { id: u32, groups: Vec<crewcraft_proto::people_groups::Group> },
     /// Earlier versions of a message, answering `ListVersions` request `id`: newest first, and the number of the first (T479).
     Versions { id: u32, first: u32, versions: Vec<crewcraft_proto::versions::EarlierVersion> },
     /// Who is there, answering `Here` request `id` (T481).
@@ -300,6 +302,9 @@ impl Client {
             } else if first == crewcraft_proto::versions::VERSIONS_TAG {
                 let (id, first, versions) = crewcraft_proto::versions::decode_versions(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Versions { id, first, versions });
+            } else if first == crewcraft_proto::people_groups::GROUPS_TAG {
+                let (id, groups) = crewcraft_proto::people_groups::decode_groups(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Groups { id, groups });
             } else if first == crewcraft_proto::presence::PRESENCE_TAG {
                 let (id, presence) = crewcraft_proto::presence::decode_presence(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Presence { id, presence });

@@ -69,6 +69,8 @@ pub struct Server {
     pub(crate) later: crate::later::Later,
     /// The messages reported to the moderators (task T486).
     pub(crate) reports: crate::reports::Open,
+    /// The named groups of people (task T520). Every room has the same, to know whom a message there mentions.
+    groups: std::sync::Arc<crewcraft_proto::mention::Groups>,
 }
 
 impl Default for Server {
@@ -96,6 +98,7 @@ impl Server {
             reports: Default::default(),
             later: Default::default(),
             polls: Default::default(),
+            groups: Default::default(),
         }
     }
 
@@ -135,8 +138,23 @@ impl Server {
     }
 
     fn insert_room(&mut self, slug: &str, owner: &str, name: String) {
-        self.rooms.insert(slug.to_owned(), RoomService::new(owner, ROOM_LOG_CAPACITY));
+        let mut room = RoomService::new(owner, ROOM_LOG_CAPACITY);
+        room.set_groups(self.groups.clone());
+        self.rooms.insert(slug.to_owned(), room);
         self.room_names.insert(slug.to_owned(), name);
+    }
+
+    /// The named groups of people (task T520).
+    pub fn groups(&self) -> &crewcraft_proto::mention::Groups {
+        &self.groups
+    }
+
+    /// Put `person` in the group `name`, or take them out (task T520, `people_groups`).
+    pub(crate) fn change_group(&mut self, name: &str, person: &str, on: bool) {
+        crate::people_groups::apply(std::sync::Arc::make_mut(&mut self.groups), name, person, on);
+        for room in self.rooms.values_mut() {
+            room.set_groups(self.groups.clone());
+        }
     }
 
     /// Create an archive room named `name` (task T350a): owned by `ARCHIVE_OWNER`, which no account can be, and

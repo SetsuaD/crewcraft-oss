@@ -64,6 +64,8 @@
 //!   owned by the first of them, if there was none
 //! - tag 68 `Absence` (T513): `str user | u64 from_ms | u64 until_ms | str text`: when this person is out of office; all 0 and
 //!   empty: they are not
+//! - tag 69 `PeopleGroup` (T520): `str name | str person | u8 on (0 or 1)`: this person is in the group of that name, which
+//!   is made with its first person and gone with its last, or no longer
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -383,6 +385,12 @@ pub enum Op {
         user: String,
         absence: Option<crewcraft_proto::presence::Absence>,
     },
+    /// A person is in a named group, or no longer (task T520).
+    PeopleGroup {
+        name: String,
+        person: String,
+        on: bool,
+    },
     /// `post`, a `Post`, asks `poll` (task T488).
     Poll {
         poll: crewcraft_proto::polls::NewPoll,
@@ -547,6 +555,12 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             out.push(ABSENCE);
             encode_str(&mut out, user)?;
             crewcraft_proto::presence::write_absence(&mut out, absence.as_ref())?;
+        }
+        Op::PeopleGroup { name, person, on } => {
+            out.push(PEOPLE_GROUP);
+            encode_str(&mut out, name)?;
+            encode_str(&mut out, person)?;
+            out.push(u8::from(*on));
         }
         Op::Later { number, kept: crate::later::Kept { author, draft, stopped } } => {
             let count = u8::try_from(draft.files.len()).map_err(|_| CodecError::FieldLength)?;
@@ -1012,6 +1026,17 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
                 return Err(CodecError::TrailingBytes);
             }
             Ok(Op::Absence { user, absence })
+        }
+        PEOPLE_GROUP => {
+            let (name, person) = (decode_str(bytes, &mut pos)?, decode_str(bytes, &mut pos)?);
+            let on = match bytes.get(pos..) {
+                Some([]) | None => return Err(CodecError::Truncated),
+                Some([0]) => false,
+                Some([1]) => true,
+                Some([other]) => return Err(CodecError::BadKind(*other)),
+                Some(_) => return Err(CodecError::TrailingBytes),
+            };
+            Ok(Op::PeopleGroup { name, person, on })
         }
         LATER => {
             let number = decode_u64(bytes, &mut pos)?;
@@ -1586,6 +1611,8 @@ const CLOSE_POLL: u8 = 66;
 const LINKED_ROOM: u8 = 67;
 /// The tag of `Op::Absence` (task T513).
 const ABSENCE: u8 = 68;
+/// The tag of `Op::PeopleGroup` (task T520).
+const PEOPLE_GROUP: u8 = 69;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 

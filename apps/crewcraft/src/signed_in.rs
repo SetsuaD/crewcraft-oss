@@ -27,6 +27,7 @@ use crewcraft_proto::later::{Act, Draft, Waiting};
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::MAX_NAME;
 use crewcraft_proto::new_room::{FoundPeople, MAX_ROOM_NAME, MAX_ROOM_PEOPLE};
+use crewcraft_proto::people_groups::Group;
 use crewcraft_proto::polls::{Answer, NewPoll};
 use crewcraft_proto::presence::{Absence, Choice, Presence};
 use crewcraft_proto::push::AttachedFile;
@@ -436,6 +437,19 @@ impl SignedInSession {
     /// Whether the app can offer people to mention (task T442).
     pub fn mentions_offered(&self) -> bool {
         self.chat.offers_mentions()
+    }
+
+    /// Whether messages can mention named groups of people (task T520).
+    pub fn groups_offered(&self) -> bool {
+        self.chat.groups_offered()
+    }
+
+    /// The groups that have people in `room`, all those of the person among them (task T520).
+    pub fn list_groups(&mut self, room: &str) -> Result<Vec<Group>, LabError> {
+        if !valid_room(room) {
+            return Err(LabError::Usage);
+        }
+        self.chat.list_groups(room, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether a room can notify only of what mentions the person (task T443).

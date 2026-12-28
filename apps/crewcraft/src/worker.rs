@@ -56,6 +56,7 @@ use crewcraft_proto::find::Ask;
 use crewcraft_proto::later::{Act, Draft, MAX_WAITING, Waiting};
 use crewcraft_proto::members::{Changes, MemberChange, MemberRole, Members};
 use crewcraft_proto::new_room::FoundPeople;
+use crewcraft_proto::people_groups::Group;
 use crewcraft_proto::polls::{NewPoll, Polls};
 use crewcraft_proto::receipts::Receipts;
 use crewcraft_proto::reports::{Handle, Reports};
@@ -370,6 +371,12 @@ pub enum Event {
     OwnDevices(Vec<OwnDevice>),
     /// They could not be listed, or the change was not made: why. The list follows it when it can be read.
     OwnDevicesFailed(String),
+    /// The groups a message in `room` can mention, all those of the person among them, when the room is opened and before
+    /// `Mentionable` (task T520).
+    Groups {
+        room: String,
+        groups: Vec<Group>,
+    },
     /// Who is in `room`, after `ListMentionable`; nothing comes when it could not be read (task T442).
     Mentionable {
         room: String,
@@ -2330,6 +2337,8 @@ impl Run {
         if self.session.is_none() {
             return self.emit(Event::Failed(Problem::NotSignedIn));
         }
+        // Before the messages, which show the words that name the person.
+        self.list_groups(&room);
         // First, so that a poll never shows as the text of its message (T488).
         self.polls_known = None;
         self.ask_polls();
@@ -2777,9 +2786,22 @@ impl Run {
     /// Say who can be mentioned in `room` (task T442). Without an answer the window offers nobody, and a mention can still
     /// be written out.
     fn list_mentionable(&mut self, room: String) {
+        self.list_groups(&room);
         let Some(session) = self.session.as_mut().filter(|session| session.mentions_offered()) else { return };
         match session.list_members(&room) {
             Ok(members) => self.emit(Event::Mentionable { room, members }),
+            Err(error) => {
+                self.request_failed(error);
+            }
+        }
+    }
+
+    /// Say which groups a message in `room` can mention, where the server has groups (task T520). Without an answer the window
+    /// keeps what it knew.
+    fn list_groups(&mut self, room: &str) {
+        let Some(session) = self.session.as_mut().filter(|session| session.groups_offered()) else { return };
+        match session.list_groups(room) {
+            Ok(groups) => self.emit(Event::Groups { room: room.to_owned(), groups }),
             Err(error) => {
                 self.request_failed(error);
             }

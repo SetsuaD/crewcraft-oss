@@ -991,6 +991,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::OwnDevicesOffered(offered) => vec![Update::OwnDevicesOffered(offered)],
         Event::OwnDevices(devices) => vec![Update::OwnDevices(devices)],
         Event::OwnDevicesFailed(reason) => vec![Update::OwnDevicesFailed(reason)],
+        Event::Groups { room, groups } => vec![Update::Groups { room, groups }],
         Event::Mentionable { room, members } => vec![Update::Mentionable { room, members }],
         Event::MarksOffered(offered) => vec![Update::MarksOffered(offered)],
         Event::Marks { room, marks } => vec![Update::Marks { room, marks }],

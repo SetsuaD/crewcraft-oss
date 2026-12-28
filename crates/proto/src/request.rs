@@ -90,6 +90,8 @@
 //! - tag 96 `CallAct` (task T510), announced by `more::CALL_ACTS`: a raised hand, a reaction and more in a call. See
 //!   `call_acts` for its fields and the frame that follows its answer (172).
 //! - tag 97 `SetAbsence` (task T513), announced by `more::ABSENCE`: when the person is out of office. See `presence`.
+//! - tag 98 `ListGroups` (task T520), announced by `more::GROUPS`: the groups of people a message can mention. See
+//!   `people_groups` for its field and the frame that follows its answer (173).
 //! - tag 92 `FindFiles` (task T493), announced by `more::FILE_PAGES`: the files of all rooms page after page. See `file_pages`
 //!   for its fields and the page frame (167).
 //! - tag 57 `OpenDirect` (task T318), announced by `FEATURE_DIRECT`: find or make the direct message with one person.
@@ -402,6 +404,8 @@ pub const FEEDBACK: u8 = 95;
 pub const CALL_ACT: u8 = 96;
 /// `SetAbsence` (task T513).
 pub const SET_ABSENCE: u8 = 97;
+/// `ListGroups` (task T520).
+pub const LIST_GROUPS: u8 = 98;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -501,6 +505,10 @@ pub enum Request {
     /// When the asking person is out of office, or that they are not (task T513; `presence`).
     SetAbsence {
         absence: Option<crate::presence::Absence>,
+    },
+    /// The groups that have people in `room` (task T520; `people_groups`).
+    ListGroups {
+        room: String,
     },
     /// Who else writes a message in `room` now; with `writing`, the asking person does (task T483; `writing`).
     Writing {
@@ -1271,6 +1279,11 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.extend_from_slice(&id.to_be_bytes());
             crate::presence::write_absence(&mut out, absence.as_ref())?;
         }
+        Request::ListGroups { room } => {
+            out.push(LIST_GROUPS);
+            out.extend_from_slice(&id.to_be_bytes());
+            write_str(&mut out, room, 1, MAX_NAME)?;
+        }
         Request::RoomStamps => {
             out.push(ROOM_STAMPS);
             out.extend_from_slice(&id.to_be_bytes());
@@ -1615,6 +1628,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != FEEDBACK
         && tag != CALL_ACT
         && tag != SET_ABSENCE
+        && tag != LIST_GROUPS
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -1753,6 +1767,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             let (choice, text) = crate::presence::read_choice(bytes, &mut pos)?;
             Request::SetStatus { choice, text, minutes: read_u32(bytes, &mut pos)? }
         }
+        LIST_GROUPS => Request::ListGroups { room: read_string(bytes, &mut pos, 1, MAX_NAME)? },
         SET_ABSENCE => Request::SetAbsence { absence: crate::presence::read_absence(bytes, &mut pos)? },
         WRITING => Request::Writing { room: read_string(bytes, &mut pos, 1, MAX_NAME)?, writing: read_bool(bytes, &mut pos)? },
         RECEIPTS => {
@@ -2693,7 +2708,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 98, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 99, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

@@ -22,6 +22,7 @@ use crewcraft_proto::meeting::{Meeting, MeetingPage};
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::{CodecError, MAX_NAME};
 use crewcraft_proto::new_room::FoundPeople;
+use crewcraft_proto::people_groups::Group;
 use crewcraft_proto::polls::{Answer, NewPoll};
 use crewcraft_proto::presence::{Absence, Choice, MAX_STATUS_MINUTES, Presence, valid_text};
 use crewcraft_proto::receipts::Receipts;
@@ -1067,6 +1068,31 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     && answered == id
                 {
                     return Ok((first, versions));
+                }
+            }
+        }
+    }
+
+    /// Whether messages can mention named groups of people (`more::GROUPS`, task T520).
+    pub fn groups_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::GROUPS != 0
+    }
+
+    /// The groups that have people in `room`, all those of the person among them (task T520).
+    pub fn list_groups(&mut self, room: &str, deadline: Instant) -> Result<Vec<Group>, ChatError> {
+        if !self.groups_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = match self.exchange(Request::ListGroups { room: room.to_owned() }, 0, 0, deadline)? {
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Groups { id: answered, groups } = event
+                    && answered == id
+                {
+                    return Ok(groups);
                 }
             }
         }

@@ -168,6 +168,21 @@ taking somebody out in the app: the room says so, and a call they are in ends fo
 
 ### Reading the archive
 
+A message can mention a group of people by one name, such as `@on-call`. You say who is in it:
+
+```sh
+sudo -u crewcraft crewcraft-server group-add /var/lib/crewcraft on-call person@example.org
+sudo -u crewcraft crewcraft-server group-remove /var/lib/crewcraft on-call person@example.org
+sudo -u crewcraft crewcraft-server groups /var/lib/crewcraft            # each group and how many people it has
+sudo -u crewcraft crewcraft-server groups /var/lib/crewcraft on-call    # who is in one
+```
+
+Whoever writes in a room can mention every group, and it tells those of its people who are in that room; it puts nobody
+in one. The app offers the groups that have people in the room, with how many. A name is up to 32 characters of `a-z`,
+`0-9`, `-` and `_`, starting with a letter. It cannot be `everyone`, or what already mentions somebody: with
+`ana@example.org` here, no group is `ana`. `person-left` takes the person out of every group. A server from before this
+command cannot open data in which there was ever a group.
+
 After an [import](IMPORT.md) people find the conversations they were in. A new colleague can be put in all of them:
 
 ```sh

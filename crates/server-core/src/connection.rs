@@ -335,6 +335,7 @@ impl Connection {
                 .or_else(|| describe(s, user, request, now))
                 .or_else(|| versions(s, user, request))
                 .or_else(|| past_calls(s, user, request))
+                .or_else(|| groups(s, user, request))
                 .or_else(|| find(s, user, request))
                 .or_else(|| find_files(s, user, request))
                 .or_else(|| look_into(s, people, user, request))
@@ -401,6 +402,7 @@ impl Connection {
             let sections_on = self.more & crewcraft_proto::more::SECTIONS != 0;
             let versions_on = self.more & crewcraft_proto::more::VERSIONS != 0;
             let presence_on = self.more & crewcraft_proto::more::PRESENCE != 0;
+            let groups_on = self.more & crewcraft_proto::more::GROUPS != 0;
             let absence_on = self.more & crewcraft_proto::more::ABSENCE != 0;
             let writing_on = self.more & crewcraft_proto::more::WRITING != 0;
             let receipts_on = self.more & crewcraft_proto::more::RECEIPTS != 0;
@@ -470,6 +472,7 @@ impl Connection {
                 || (matches!(request, Request::LookInto(_)) && !look_into_on)
                 || (matches!(request, Request::Here { .. } | Request::SetStatus { .. }) && !presence_on)
                 || (matches!(request, Request::SetAbsence { .. }) && !absence_on)
+                || (matches!(request, Request::ListGroups { .. }) && !groups_on)
                 || (matches!(request, Request::Writing { .. }) && !writing_on)
                 || (matches!(request, Request::Receipts { .. }) && !receipts_on)
                 || (matches!(request, Request::PostPoll { .. } | Request::Polls { .. } | Request::Vote { .. } | Request::ClosePoll { .. })
@@ -567,6 +570,10 @@ impl Connection {
                 Some(Follow::Versions(page)) => {
                     let first = if page.versions.is_empty() { 0 } else { page.count };
                     let frame = crewcraft_proto::versions::encode_versions(id, first, &page.versions).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::Groups(groups)) => {
+                    let frame = crewcraft_proto::people_groups::encode_groups(id, &groups).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Presence(presence)) => {
@@ -1238,6 +1245,15 @@ fn versions(s: &mut DurableServer, user: &str, request: &Request) -> Option<Resu
     }))
 }
 
+/// Answer `ListGroups` (task T520): `None` for any other request.
+fn groups(s: &mut DurableServer, user: &str, request: &Request) -> Option<Result<Answered, DurableConnError>> {
+    let Request::ListGroups { room } = request else { return None };
+    Some(Ok(match s.groups_in(user, room) {
+        Ok(groups) => (Response::Ok { cursor: groups.len() as u64 }, Some(Follow::Groups(groups))),
+        Err(error) => (refusal_of(crate::dispatch::error_code(error)), None),
+    }))
+}
+
 /// Answer `Writing` (task T483): `None` for any other request.
 fn writing(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
     let Request::Writing { room, writing } = request else { return None };
@@ -1701,6 +1717,8 @@ enum Follow {
     Members(crewcraft_proto::members::Members),
     /// The versions frame answering `ListVersions` (task T479).
     Versions(crate::versions::VersionsPage),
+    /// The groups frame answering `ListGroups` (task T520).
+    Groups(Vec<crewcraft_proto::people_groups::Group>),
     /// The presence frame answering `Here` (task T481).
     Presence(crewcraft_proto::presence::Presence),
     /// The frame answering `Polls` (task T488).

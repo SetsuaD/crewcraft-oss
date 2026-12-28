@@ -74,6 +74,10 @@ pub enum List<'a> {
     Rooms { of: Option<&'a str>, direct: bool },
     /// `address TAB owner, admin, member or guest`.
     Members { room: &'a str },
+    /// `group TAB how many people`, of the groups a message can mention (task T520).
+    Groups,
+    /// The addresses in one group.
+    Group { name: &'a str },
 }
 
 /// The lines of `list`, in order.
@@ -90,6 +94,11 @@ pub fn lines<L: AppendLog>(accounts: &AccountStore<L>, rooms: &DurableServer, li
             let found = rooms.server().room(room).map_err(|_| format!("there is no room {room}"))?;
             let people = found.members().into_iter().filter(|(member, _)| member != ARCHIVE_OWNER);
             people.map(|(member, role)| format!("{member}\t{}", role_word(role))).collect()
+        }
+        List::Groups => rooms.server().groups().iter().map(|(name, people)| format!("{name}\t{}", people.len())).collect(),
+        List::Group { name } => {
+            let people = rooms.server().groups().get(&name.to_lowercase()).ok_or_else(|| format!("there is no group {name}"))?;
+            people.iter().cloned().collect()
         }
     };
     lines.sort_unstable();

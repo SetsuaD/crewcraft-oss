@@ -64,6 +64,9 @@ pub const CALL_ACTS: u64 = 131_072;
 /// Who is out of office, in the presence frame and set by a person: `presence::Absence` (task T513).
 pub const ABSENCE: u64 = 262_144;
 
+/// Named groups of people that a message can mention: `people_groups` (task T520).
+pub const GROUPS: u64 = 524_288;
+
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
     | SECTIONS
@@ -83,4 +86,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | FEEDBACK
     | ARCHIVING
     | CALL_ACTS
-    | ABSENCE;
+    | ABSENCE
+    | GROUPS;

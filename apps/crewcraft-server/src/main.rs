@@ -32,6 +32,7 @@ use crewcraft_server::audit_file::{Audit, operator_name};
 use crewcraft_server::backup::{self, Damage};
 #[cfg(unix)]
 use crewcraft_server::control::{self, ControlClient, ControlSocket};
+use crewcraft_server::group_admin;
 use crewcraft_server::guest_lab;
 #[cfg(unix)]
 use crewcraft_server::health::{self, Report};
@@ -110,6 +111,12 @@ crewcraft-server rooms <data-directory> [<email>] [--direct]
     name. With --direct also direct messages and archived one-to-one conversations; never anybody's own notes.
 crewcraft-server room-members <data-directory> <room>
     List who is in a room: address, and owner, admin, member or guest.
+crewcraft-server group-add <data-directory> <group> <person>
+crewcraft-server group-remove <data-directory> <group> <person>
+    Put a person in a named group, or take them out. @group in a message tells those of its people who are in the room.
+    A group is there from its first person to its last, and gives nobody access to anything.
+crewcraft-server groups <data-directory> [<group>]
+    List the groups and how many people each has, or the people in one.
 crewcraft-server room <data-directory> <owner> <name>
 crewcraft-server add-member <data-directory> <room> <owner> <member>
 crewcraft-server remove-member <data-directory> <room> <owner> <member>
@@ -217,6 +224,11 @@ fn run(args: &[OsString]) -> io::Result<()> {
             };
             show_list(Path::new(data), List::Rooms { of: of.as_deref(), direct: !direct.is_empty() }, "No rooms.")?
         }
+        [command, data, name, person] if command == "group-add" || command == "group-remove" => {
+            change_group(Path::new(data), text_arg(name)?, &lab_email(person)?, command == "group-add")?
+        }
+        [command, data] if command == "groups" => show_list(Path::new(data), List::Groups, "No groups.")?,
+        [command, data, name] if command == "groups" => show_list(Path::new(data), List::Group { name: text_arg(name)? }, "Nobody is in it.")?,
         [command, data, room] if command == "room-members" => {
             show_list(Path::new(data), List::Members { room: text_arg(room)? }, "Nobody is in it.")?
         }
@@ -1060,7 +1072,24 @@ fn remove_member(data: &Path, room: &str, owner: &str, member: &str) -> io::Resu
     Ok(())
 }
 
-/// `people`, `rooms` and `room-members` (task T507). A running server is asked page by page; `nothing` is said of an empty
+/// `group-add` and `group-remove` (task T520).
+fn change_group(data: &Path, name: &str, person: &str, on: bool) -> io::Result<()> {
+    let changed = ask_or_open!(data, running => running.group(name, person, on)?, {
+        let (mut installation, _) = open_offline(data)?;
+        let (accounts, rooms) = (&installation.accounts, &mut installation.rooms);
+        group_admin::change(accounts, rooms, now_in(&Audit::open(data)), name, person, on).map_err(io::Error::other)?
+    });
+    let now = match (on, changed) {
+        (true, true) => "is in",
+        (true, false) => "was in",
+        (false, true) => "is out of",
+        (false, false) => "was not in",
+    };
+    println!("{person} {now} the group {name}.");
+    Ok(())
+}
+
+/// `people`, `rooms`, `room-members` (task T507) and `groups` (T520). A running server is asked page by page; `nothing` is said of an empty
 /// list.
 fn show_list(data: &Path, list: List<'_>, nothing: &str) -> io::Result<()> {
     #[cfg(unix)]

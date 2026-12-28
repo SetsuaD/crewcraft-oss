@@ -1271,6 +1271,10 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
             server.statuses.be_absent(&user, absence);
             Ok(0)
         }
+        Op::PeopleGroup { name, person, on } => {
+            server.change_group(&name, &person, on);
+            Ok(0)
+        }
         Op::Receipts { user, on } => {
             server.set_receipts(&user, on);
             Ok(0)

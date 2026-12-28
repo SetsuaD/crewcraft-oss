@@ -9,7 +9,7 @@ use crate::render::render;
 use crate::room::{Role, Room, RoomError};
 use crate::unread::ReadMarkers;
 use crewcraft_proto::members::MemberChange;
-use crewcraft_proto::mention::{EVERYONE, resolve};
+use crewcraft_proto::mention::{EVERYONE, Groups, resolve_in};
 use crewcraft_proto::room_settings::{RoomSetting, RoomSettings};
 
 /// Longest message, in chars after trimming.
@@ -122,6 +122,8 @@ pub struct RoomService {
     put_away: bool,
     /// Each member's own pin, mute and hide settings and their revision (task T346).
     settings: HashMap<String, (RoomSettings, u64)>,
+    /// The named groups of the server (task T520).
+    groups: std::sync::Arc<Groups>,
 }
 
 impl RoomService {
@@ -140,7 +142,13 @@ impl RoomService {
             read_only: false,
             put_away: false,
             settings: HashMap::new(),
+            groups: Default::default(),
         }
+    }
+
+    /// The named groups a message here can mention, the server's (task T520).
+    pub(crate) fn set_groups(&mut self, groups: std::sync::Arc<Groups>) {
+        self.groups = groups;
     }
 
     /// `Room::add`, then a `Joined { user, role }` event by `actor`. Returns its cursor.
@@ -220,7 +228,7 @@ impl RoomService {
         let everyone = self.room.role(EVERYONE).is_none() && names.iter().any(|name| name == EVERYONE);
         names.retain(|name| !everyone || name != EVERYONE);
         let members: Vec<String> = self.room.members().into_iter().map(|(member, _)| member).collect();
-        let named = resolve(names, &members).into_iter().filter(|member| *member != author);
+        let named = resolve_in(names, &members, &self.groups).into_iter().filter(|member| *member != author);
         everyone.then_some(EVERYONE).into_iter().chain(named).map(str::to_owned).collect()
     }
 

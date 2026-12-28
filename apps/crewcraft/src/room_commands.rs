@@ -8,6 +8,7 @@ use crewcraft_client_core::sections::Edit;
 use crewcraft_proto::feedback::{Feedback, Kind, MAX_DETAILS, MAX_TITLE, Severity};
 use crewcraft_proto::find::{Ask, Scope};
 use crewcraft_proto::later::{Act, Draft, Waiting};
+use crewcraft_proto::people_groups::Group;
 use crewcraft_proto::polls::{MAX_CHOICES, NewPoll, Polls};
 use crewcraft_proto::presence::{
     Absence, Choice, MAX_ABSENCE_CHARS, MAX_STATUS_CHARS, MAX_STATUS_MINUTES, NOT_HERE, Shown, valid_absence_text, valid_text,
@@ -19,7 +20,7 @@ use crate::lab_client::LabError;
 use crate::signed_in::SignedInSession;
 
 /// The commands, for the chat's help.
-pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], search [--active|--archive|--here] [--every] <words>, files [--images|--documents] [--here] [--every] [<words>], every-room [<words>], look <room> [<cursor>], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], out-of-office [off|[from <YYYY-MM-DD HH:MM>] until <YYYY-MM-DD HH:MM> [<message>]], writing, seen, receipts [on|off], report <cursor> [<why>], reports [close|delete <number>], feedback idea|problem [--little|--stops-me|--stops-all] <title> | <details>, later <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>], poll [--several] [--named] <question> | <choice> | <choice>..., polls [<cursor>], vote <cursor> <number>...|none, poll-close <cursor>";
+pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], search [--active|--archive|--here] [--every] <words>, files [--images|--documents] [--here] [--every] [<words>], every-room [<words>], look <room> [<cursor>], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], out-of-office [off|[from <YYYY-MM-DD HH:MM>] until <YYYY-MM-DD HH:MM> [<message>]], writing, seen, receipts [on|off], groups, report <cursor> [<why>], reports [close|delete <number>], feedback idea|problem [--little|--stops-me|--stops-all] <title> | <details>, later <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>], poll [--several] [--named] <question> | <choice> | <choice>..., polls [<cursor>], vote <cursor> <number>...|none, poll-close <cursor>";
 
 const NO_POLLS: &str = "This server has no polls.";
 const NO_LATER: &str = "This server does not send messages later.";
@@ -45,6 +46,7 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
         "writing" if rest.is_empty() => writing(session, room),
         "seen" if rest.is_empty() => seen(session, room),
         "receipts" => receipts(session, rest),
+        "groups" if rest.is_empty() => groups(session, room),
         "poll" => ask(session, room, rest),
         "polls" => polls(session, room, rest),
         "vote" => vote(session, room, rest),
@@ -349,6 +351,16 @@ fn receipts(session: &mut SignedInSession, rest: &str) -> Result<String, String>
         "Read receipts are off, for you and for others."
     }
     .into())
+}
+
+/// `groups`: the groups of people a message in the room can mention, one a line (task T520).
+fn groups(session: &mut SignedInSession, room: &str) -> Result<String, String> {
+    if !session.groups_offered() {
+        return Err("This server has no groups of people.".into());
+    }
+    let groups = session.list_groups(room).map_err(failed("Asking for the groups"))?;
+    let line = |group: &Group| format!("@{}  {} in this room{}", group.name, group.here, if group.mine { ", you too" } else { "" });
+    Ok(if groups.is_empty() { "No group has people in this room.".into() } else { groups.iter().map(line).collect::<Vec<_>>().join("\n") })
 }
 
 /// `writing`: who writes a message in the room now.
