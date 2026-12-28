@@ -45,6 +45,11 @@ carries the attachments (file id, name, size, image size), and so does its push,
 message. A body may be empty only when files are attached. Redacting a message detaches its files: they are then not
 found.
 
+A file that no message carries for 7 days is removed, its record and its bytes, and no longer counts against the
+person's storage (T530, `server-core::unposted`). It is left when somebody gives up a message after the upload, or loses
+the connection in between. A file of a message that waits to be sent (T487) is one that a message carries. The time starts
+again when the server restarts.
+
 ## Download (T330d)
 
 `Download { file, offset, length }` (up to 256 KiB per request) answers with the bytes. Membership in the file's

@@ -4,8 +4,9 @@
 //! restoring is the same copy the other way, and copying a backup is also how an old one is checked.
 //! Called by: `main.rs`. Calls: `LabInstallation::open` on the copy, never on the source.
 //!
-//! The server may go on running. What it keeps only ever grows: journals and the audit log are appended to, and a
-//! finished file is stored before the record that names it and never changes. So the copy takes the rooms first, then
+//! The server may go on running. What messages need only ever grows: journals and the audit log are appended to, and a
+//! finished file is stored before the record that names it and never changes. Only a file no message carries is ever
+//! removed (T530), and the copy is not checked for those. So the copy takes the rooms first, then
 //! the accounts, then the rest, and the files last: nothing in the copy can refer to something that is not in it. What
 //! was being written at the end of a journal at that moment was not yet confirmed to anyone, and is left out.
 //!
@@ -127,7 +128,7 @@ fn fill(from: &Path, to: &Path, damage: Damage, now_ms: u64) -> io::Result<Copie
     let root = server_install::root_sha256(to)?;
     let opened = LabInstallation::open(to, root, now_ms).map_err(|error| invalid(format!("the copy does not open: {error:?}")))?;
     copied.rooms = opened.rooms.room_count();
-    let mut files: Vec<[u8; 32]> = opened.rooms.referenced_hashes().into_iter().collect();
+    let mut files: Vec<[u8; 32]> = opened.rooms.needed_hashes().into_iter().collect();
     files.sort_unstable();
     copied.files = files.len();
     drop(opened);

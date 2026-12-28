@@ -71,6 +71,8 @@ pub struct DurableServer {
     uploads: HashMap<[u8; 16], Upload>,
     /// The storage each person's files may take (task T332a).
     quota: u64,
+    /// Since when files wait for a message (task T530).
+    pub(crate) unposted: crate::unposted::Unposted,
     /// The files each message carries, by room and message cursor (task T330c).
     pub(crate) attachments: HashMap<(String, u64), Vec<[u8; 16]>>,
     /// Which message each attached file is on.
@@ -435,6 +437,12 @@ impl DurableServer {
                 files.insert(file, StoredFile { room: slug, uploader, sha256, size, name, image });
                 continue;
             }
+            if let Op::DropFile { file } = op {
+                if attached.contains_key(&file) || files.remove(&file).is_none() {
+                    return Err(DurableError::Corrupt { index });
+                }
+                continue;
+            }
             // A forwarded message (task T440) is nobody's news: activity does not hear of it.
             if let Op::Forward { slug, author, .. } = &op {
                 let places = crate::forward::Places {
@@ -544,6 +552,7 @@ impl DurableServer {
             store: None,
             uploads: HashMap::new(),
             quota: DEFAULT_QUOTA,
+            unposted: crate::unposted::Unposted::default(),
             attachments,
             attached,
             detached,
@@ -1320,6 +1329,7 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         }
         // Handled before `replay` is called: a file record changes no room, and a post with files needs the records.
         Op::FileStored { .. }
+        | Op::DropFile { .. }
         | Op::PostFiles { .. }
         | Op::Reply { .. }
         | Op::Quote { .. }

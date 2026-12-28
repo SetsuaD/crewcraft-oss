@@ -1,0 +1,29 @@
+{
+  "id": "T530-unposted-files",
+  "title": "Remove uploaded files nobody posted",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "apps/crewcraft-server/src/backup.rs",
+    "apps/crewcraft-server/src/later.rs",
+    "apps/crewcraft-server/tests/t530_unposted_files_server.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/file_store.rs",
+    "crates/server-core/src/later.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/src/unposted.rs",
+    "docs/FILES.md"
+  ],
+  "test_path": "crates/server-core/tests/t530_unposted_files.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t530_unposted_files",
+  "depends_on": [
+    "T487-send-later",
+    "T489-backup"
+  ],
+  "spec": "A file that was uploaded and that no message carries for 7 days is removed: its record (journal tag 70, `DropFile`) and its bytes, unless another file has the same. A file on a posted or deleted message, on one that waits to be sent, or from an import is not touched. The running server looks every hour. The time starts again when the server restarts. A backup made while such a file goes is whole.",
+  "status": "done",
+  "context": [
+    "crates/server-core/src/durable.rs",
+    "docs/FILES.md"
+  ]
+}

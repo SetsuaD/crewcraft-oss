@@ -66,6 +66,7 @@
 //!   empty: they are not
 //! - tag 69 `PeopleGroup` (T520): `str name | str person | u8 on (0 or 1)`: this person is in the group of that name, which
 //!   is made with its first person and gone with its last, or no longer
+//! - tag 70 `DropFile` (T530): `16 file id`: this uploaded file, which no message carries, is gone
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -414,6 +415,10 @@ pub enum Op {
         number: u64,
         kept: crate::later::Kept,
     },
+    /// An uploaded file that no message carries is gone (task T530).
+    DropFile {
+        file: [u8; 16],
+    },
     /// A waiting message is not sent.
     LaterEnded {
         number: u64,
@@ -600,6 +605,10 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             encode_str(&mut out, slug)?;
             encode_str(&mut out, user)?;
             out.extend_from_slice(&cursor.to_be_bytes());
+        }
+        Op::DropFile { file } => {
+            out.push(DROP_FILE);
+            out.extend_from_slice(file);
         }
         Op::LaterEnded { number } => {
             out.push(LATER_ENDED);
@@ -1086,6 +1095,13 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
                 return Err(CodecError::TrailingBytes);
             }
             Ok(Op::ClosePoll { slug, user, cursor })
+        }
+        DROP_FILE => {
+            let file = decode_array::<16>(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::DropFile { file })
         }
         LATER_ENDED => {
             let number = decode_u64(bytes, &mut pos)?;
@@ -1613,6 +1629,8 @@ const LINKED_ROOM: u8 = 67;
 const ABSENCE: u8 = 68;
 /// The tag of `Op::PeopleGroup` (task T520).
 const PEOPLE_GROUP: u8 = 69;
+/// The tag of `Op::DropFile` (task T530).
+const DROP_FILE: u8 = 70;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 
@@ -2085,7 +2103,8 @@ mod new_room_tests {
             people: vec!["ana@example.org".into(), "bo@example.org".into()],
             now_ms: 9,
         };
-        for op in [group, direct, service_post, notice_room, linked_room, quote, service_reads, service_reply] {
+        let drop_file = Op::DropFile { file: [7; 16] };
+        for op in [group, direct, drop_file, service_post, notice_room, linked_room, quote, service_reads, service_reply] {
             let mut bytes = encode_op(&op)?;
             assert_eq!(decode_op(&bytes)?, op);
             assert!((0..bytes.len()).all(|end| decode_op(&bytes[..end]).is_err()));
