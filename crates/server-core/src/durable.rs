@@ -263,10 +263,15 @@ pub fn valid_file_name(name: &str) -> bool {
 pub const MAX_SEARCH_HITS: usize = 100;
 
 impl DurableServer {
+    /// How many bytes of a last record that was not written to its end `open` cut off the journal.
+    pub fn cut_at_open(&self) -> u64 {
+        self.journal.cut_at_open()
+    }
+
     /// Open the journal at `path` (as `Journal::open`, creating it if missing) and replay its records in order into a
     /// fresh `Server`: `CreateRoom`, `AddMember`, `RemoveMember`, `Post`, `Edit`, `Delete`, `MarkRead` and `MarkUnread` call the
     /// matching `Server` method with the recorded fields. Any record that does not decode, or that the server refuses,
-    /// is `Corrupt { index }`.
+    /// is `Corrupt { index }`. A journal that is damaged before its last record is `JournalError::Damaged`, unchanged.
     pub fn open(path: &Path) -> Result<Self, DurableError> {
         let (journal, records) = Journal::open(path).map_err(DurableError::Journal)?;
         let mut server = Server::new();

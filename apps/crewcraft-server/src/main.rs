@@ -29,7 +29,7 @@ use crewcraft_proto::request::{
 };
 use crewcraft_server::app_releases::AppReleases;
 use crewcraft_server::audit_file::{Audit, operator_name};
-use crewcraft_server::backup;
+use crewcraft_server::backup::{self, Damage};
 #[cfg(unix)]
 use crewcraft_server::control::{self, ControlClient, ControlSocket};
 use crewcraft_server::guest_lab;
@@ -72,6 +72,9 @@ crewcraft-server backup <data-directory> <new-directory>
     there is no backup, and also when there is one but an uploaded file was already damaged or missing.
 crewcraft-server restore <backup-directory> <new-data-directory>
     Copy a backup into a new data directory, with the same check, to serve from it. The backup stays as it is.
+crewcraft-server restore <data-directory> <new-data-directory> --up-to-damage
+    Without a backup to go back to: copy a data directory whose rooms.journal is damaged, without everything that was
+    written to the rooms from the damaged place on. The damaged directory stays as it is.
 crewcraft-server invite <data-directory> <email> [--invitation-file <new-file>]
     Invite a person; shows the code and link in a private interactive terminal, or writes them to a new owner-only
     file.
@@ -182,8 +185,11 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [flag] if flag == "--help" || flag == "help" => print!("{USAGE}"),
         [command, data, rest @ ..] if command == "first-run" => first_run(Path::new(data), rest)?,
         [command, data] if command == "serve" => serve(Path::new(data))?,
-        [command, data, new] if command == "backup" => copy_data("Backup", Path::new(data), Path::new(new))?,
-        [command, backup, new] if command == "restore" => copy_data("Restored", Path::new(backup), Path::new(new))?,
+        [command, data, new] if command == "backup" => copy_data("Backup", Path::new(data), Path::new(new), Damage::Refuse)?,
+        [command, backup, new] if command == "restore" => copy_data("Restored", Path::new(backup), Path::new(new), Damage::Refuse)?,
+        [command, data, new, flag] if command == "restore" && flag == "--up-to-damage" => {
+            copy_data("Restored", Path::new(data), Path::new(new), Damage::LeaveOut)?;
+        }
         [command, data] if command == "health" => check_health(Path::new(data))?,
         [command, data, email] if command == "invite" => invite(Path::new(data), text_arg(email)?, None)?,
         [command, data, email, flag, path] if command == "invite" && flag == "--invitation-file" => {
@@ -448,12 +454,15 @@ fn warn_if_control_socket_too_long(data: &Path) {
 }
 
 /// `backup` and `restore` (task T489): a checked copy of a data directory, whose server may be running.
-fn copy_data(what: &str, from: &Path, to: &Path) -> io::Result<()> {
-    let copied = backup::copy(from, to, now_ms())?;
-    let backup::Copied { rooms, files, bytes, unfinished, damaged } = copied;
+fn copy_data(what: &str, from: &Path, to: &Path, damage: Damage) -> io::Result<()> {
+    let copied = backup::copy(from, to, damage, now_ms())?;
+    let backup::Copied { rooms, files, bytes, unfinished, from_damage, damaged } = copied;
     println!("{what} to {}: {rooms} rooms, {files} uploaded files, {bytes} bytes. The copy opens.", to.display());
     for (name, bytes) in &unfinished {
         println!("  left out: the last {bytes} bytes of {name}, a record that was not written to its end");
+    }
+    if let Some((at, bytes)) = from_damage {
+        println!("  left out: {bytes} bytes of rooms.journal, everything from byte {at} on, where it is damaged");
     }
     if damaged.is_empty() {
         return Ok(());
@@ -1074,6 +1083,9 @@ const IN_USE: &str = "the data directory is in use by the running server; on Win
 
 fn serve(data: &Path) -> io::Result<()> {
     let (installation, config) = server_install::open(data, now_ms())?;
+    if installation.rooms.cut_at_open() > 0 {
+        println!("Left out the last {} bytes of rooms.journal, a record that was not written to its end", installation.rooms.cut_at_open());
+    }
     // identity.toml, if present, adds sign-in through an external identity provider (task T611f). A file that does not
     // check out stops the server with the reason, rather than serving without the sign-in it asks for.
     let external = identity_config::load(data)?;

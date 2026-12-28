@@ -1,14 +1,17 @@
 //! Open the lab issuer, account store and room journal under one state-directory lock. Task T224.
 
+use std::fmt;
 use std::fs;
 #[cfg(unix)]
 use std::fs::File;
 use std::io;
 use std::path::Path;
 
+use crewcraft_server_core::account_journal::OpenError;
 use crewcraft_server_core::account_store::{AccountStore, StoreError};
 use crewcraft_server_core::durable::{DurableError, DurableServer};
 use crewcraft_server_core::file_store::FileStore;
+use crewcraft_server_core::journal::JournalError;
 use crewcraft_server_core::seal::{KeyFileError, ServiceKey};
 
 use crate::issuer_custody::{IssuerCustodyError, LabIssuer};
@@ -28,6 +31,24 @@ pub enum InstallationError {
     Issuer(IssuerCustodyError),
     Accounts(StoreError),
     Rooms(DurableError),
+}
+
+impl fmt::Display for InstallationError {
+    /// In words where the operator can do something about it (task T508), otherwise as it is.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Rooms(DurableError::Journal(JournalError::Damaged { at, size })) => write!(
+                f,
+                "{ROOMS} is damaged at byte {at} of {size}, and there are records after that place. Nothing was changed. \
+                 Put the last backup back, or make a copy with everything before the damage: \
+                 crewcraft-server restore <data-directory> <new-data-directory> --up-to-damage"
+            ),
+            Self::Accounts(StoreError::Open(OpenError::Corrupt { frame })) => {
+                write!(f, "{ACCOUNTS} is damaged at record {}. Nothing was changed. Put the last backup back.", frame + 1)
+            }
+            other => write!(f, "lab installation: {other:?}"),
+        }
+    }
 }
 
 impl From<io::Error> for InstallationError {

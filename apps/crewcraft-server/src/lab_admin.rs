@@ -53,7 +53,7 @@ pub enum AdminError {
 impl fmt::Display for AdminError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            AdminError::Installation(e) => write!(f, "lab installation: {e:?}"),
+            AdminError::Installation(e) => write!(f, "{e}"),
             AdminError::BadEmail => f.write_str("not an email address"),
             AdminError::BadServiceName => f.write_str("not a service name"),
             AdminError::BadTtl => write!(f, "an invitation lasts between 1 ms and {MAX_INVITE_TTL_MS} ms"),

@@ -553,9 +553,9 @@ date. The folder it goes into must exist and be writable by the server's account
 
 - **Run it every day** (cron or a systemd timer) and look at the exit status: zero only when all is well. When an
   uploaded file was already damaged or missing, the backup is made, the command names the file, and it fails. When a
-  journal is damaged, there is no backup, and the command says where the damage starts. Do not restart the server then:
-  it would cut the journal off at that place. Copy the data folder by hand first. A last record that was not written to
-  its end is no damage: the server had not confirmed it to anyone, and the command says that it left it out.
+  journal is damaged, there is no backup, and the command says where the damage starts: see "A damaged journal" below.
+  A last record that was not written to its end is no damage: the server had not confirmed it to anyone, and the command
+  says that it left it out.
 - **Keep a copy on another machine.** A backup is an ordinary folder. Whoever has it has every message and the server's
   keys, and can pose as your server, so encrypt it and keep it as private as the data folder. Each backup is a full
   copy, and old ones are yours to remove.
@@ -585,6 +585,22 @@ people:
 - People and devices that joined after the backup have to be invited again.
 - Apps that were open go on with the restored rooms by themselves. A service that reads a room may get code 17 (section
   4).
+
+### A damaged journal
+
+`rooms.journal` and `accounts.journal` hold everything that was said and everyone who may sign in. Each record in them
+carries a checksum. When a record is damaged (a failing disk, or something else that wrote to the file), the server does
+not start, and it leaves the file as it is and names the place.
+
+- Put the last backup back, as above, and look at the disk.
+- If there is no backup, or it is too old, save what comes before the damage in `rooms.journal`:
+  `crewcraft-server restore /var/lib/crewcraft-before /var/lib/crewcraft-restore/data --up-to-damage`. Everything written
+  to the rooms from the damaged place on is missing from that copy, also what is whole, because later records build on
+  earlier ones. The command says how many bytes that is. Keep the damaged folder.
+- For `accounts.journal` there is only the backup. A part of it could let somebody in again who was removed.
+
+A last record that is not whole is something else. That is what a power cut leaves, nobody was told that it was saved, and
+the server leaves it out and goes on. It says so when it starts.
 
 ## 7. Check that it is dark
 
