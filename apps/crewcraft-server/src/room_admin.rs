@@ -69,7 +69,7 @@ pub enum List<'a> {
     /// `address TAB active, added or no device TAB devices that work TAB moderator or -`. Added: named before their first
     /// sign-in. Active says nothing of what an external authorizer decides.
     People,
-    /// `room TAB room, archive or direct TAB people TAB its first owner TAB name`, of one person or of the server.
+    /// `room TAB room, archived, archive or direct TAB people TAB its first owner TAB name`, of one person or of the server.
     /// Direct messages and archived one-to-one conversations are in it only when `direct` is set, and notes never.
     Rooms { of: Option<&'a str>, direct: bool },
     /// `address TAB owner, admin, member or guest`.
@@ -120,7 +120,11 @@ fn rooms_of(rooms: &DurableServer, of: Option<&str>, direct: bool) -> Vec<String
         if (about.one_to_one && !direct) || of.is_some_and(|email| !about.members.iter().any(|(member, _)| member == email)) {
             continue;
         }
-        let kind = if about.archive { "archive" } else { ["room", "direct"][usize::from(about.one_to_one)] };
+        let kind = match (about.archive, about.put_away, about.one_to_one) {
+            (true, ..) => "archive",
+            (_, true, _) => "archived",
+            (_, _, one_to_one) => ["room", "direct"][usize::from(one_to_one)],
+        };
         let people = about.members.iter().filter(|(member, _)| member != ARCHIVE_OWNER);
         let owner = people.clone().find(|(_, role)| *role == Role::Owner).map_or("-", |(member, _)| member);
         lines.push(format!("{}\t{kind}\t{}\t{owner}\t{}", about.slug, people.clone().count(), about.name));

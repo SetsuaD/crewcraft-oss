@@ -26,7 +26,7 @@ impl DurableServer {
         self.check_alive()?;
         let mut of = ArchivesOf::default();
         let mut missing = Vec::new();
-        for (slug, room) in self.server.every_room().filter(|(_, room)| room.is_read_only()) {
+        for (slug, room) in self.server.every_room().filter(|(_, room)| room.is_imported()) {
             if room.role(person).is_some() {
                 of.already += 1;
             } else if !one_to_one && self.was_one_to_one(slug) {

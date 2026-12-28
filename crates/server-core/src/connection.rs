@@ -395,6 +395,7 @@ impl Connection {
             let details_on = self.features & crewcraft_proto::request::FEATURE_ROOM_DETAILS != 0;
             let room_settings = self.features & crewcraft_proto::request::FEATURE_ROOM_SETTINGS != 0;
             let mentions_only = self.more & crewcraft_proto::more::MENTIONS_ONLY != 0;
+            let archiving_on = self.more & crewcraft_proto::more::ARCHIVING != 0;
             let sections_on = self.more & crewcraft_proto::more::SECTIONS != 0;
             let versions_on = self.more & crewcraft_proto::more::VERSIONS != 0;
             let presence_on = self.more & crewcraft_proto::more::PRESENCE != 0;
@@ -457,6 +458,7 @@ impl Connection {
                 || (matches!(request, Request::OpenDirect { .. }) && !directs)
                 || (matches!(request, Request::ListMembers { .. } | Request::ChangeMember { .. }) && !members_on)
                 || (matches!(request, Request::DescribeRoom { .. }) && !details_on)
+                || (matches!(request, Request::DescribeRoom { what: crewcraft_proto::room_details::Detail::Archived, .. }) && !archiving_on)
                 || (matches!(request, Request::ListVersions { .. }) && !versions_on)
                 || (matches!(request, Request::ListCalls { .. }) && !call_history_on)
                 || (matches!(request, Request::Find(_)) && !find_on)
@@ -628,7 +630,7 @@ impl Connection {
                     }
                 }
                 // An archive room says so before its events (task T350d1).
-                if archive && service.is_read_only() {
+                if archive && service.is_imported() {
                     let archived = encode_push(&Push::Archived { room: room.clone(), cursor: 0 }).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&archived).map_err(ConnError::Frame)?);
                 }
@@ -726,6 +728,7 @@ impl Connection {
                 let rooms = encode_rooms(id, &listed).map_err(ConnError::Request)?;
                 out.extend_from_slice(&encode(&rooms).map_err(ConnError::Frame)?);
                 let details = details_on.then(|| crate::room_details::of(server.server(), &listed));
+                let archived = (details_on && archiving_on).then(|| crate::room_details::archived(server.server(), &listed));
                 if directs {
                     let among = crate::direct::among(server.server(), &self.user, listed);
                     let frame = crewcraft_proto::direct::encode_directs(id, &among).map_err(ConnError::Request)?;
@@ -733,6 +736,10 @@ impl Connection {
                 }
                 if let Some(details) = details {
                     let frame = crewcraft_proto::room_details::encode_details(id, &details).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                if let Some(archived) = archived {
+                    let frame = crewcraft_proto::room_details::encode_archived(id, &archived).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
             }
@@ -1391,6 +1398,7 @@ fn describe(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -
         Err(DescribeError::Fixed) => refused(code::E_FIXED_ROOM),
         Err(DescribeError::NotAllowed) => refused(code::E_NOT_ALLOWED),
         Err(DescribeError::BadText) => refused(code::E_BAD_NAME),
+        Err(DescribeError::InCall) => refused(code::E_CONFLICT),
         Err(DescribeError::RateLimited) => refused(code::E_RATE_LIMITED),
         Err(DescribeError::Durable(DurableError::Server(error))) => refused(code::error_code(error)),
         Err(DescribeError::Durable(error)) => Err(DurableConnError::Storage(error)),

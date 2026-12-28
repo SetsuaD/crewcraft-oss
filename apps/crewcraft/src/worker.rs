@@ -486,7 +486,14 @@ pub enum Event {
         offered: bool,
         details: BTreeMap<String, (String, String)>,
     },
-    /// The room's name or topic was changed as the person asked (task T319c). `RoomDetails` has it already.
+    /// Whether rooms can be archived and restored, and the followed rooms that somebody archived. Before every
+    /// `SignedIn`, and whenever it changes (task T509).
+    ArchivedRooms {
+        offered: bool,
+        rooms: BTreeSet<String>,
+    },
+    /// The room's name or topic was changed as the person asked (task T319c). `RoomDetails` has it already, and
+    /// `ArchivedRooms` that it was archived or restored.
     RoomDescribed {
         room: String,
         what: Detail,
@@ -967,6 +974,9 @@ fn describe_refusal(code: u16, what: Detail) -> &'static str {
     match (code, what) {
         (E_NO_SUCH_ROOM, _) => "You are no longer in this room.",
         (E_RATE_LIMITED, _) => "Too many changes at once. Try again in a moment.",
+        (E_NOT_ALLOWED, Detail::Archived) => "Only an admin or an owner of this room can archive or restore it.",
+        (E_CONFLICT, Detail::Archived) => "There is a call in this room. Archive it when the call is over.",
+        (E_FIXED_ROOM, Detail::Archived) => "This conversation cannot be archived. You can hide it from your list.",
         (E_NOT_ALLOWED, _) => "Only an admin or an owner of this room can change its name or topic.",
         (E_FIXED_ROOM, _) => "This conversation is named for its people. Its name and topic cannot be changed.",
         (E_BAD_NAME, Detail::Name) => "A room name is 1 to 64 characters on one line, none of them invisible. The room was not renamed.",
@@ -1259,6 +1269,7 @@ impl Worker {
             caught_up: BTreeMap::new(),
             directs_sent: None,
             details_sent: None,
+            archived_sent: None,
             saved_sent: None,
             saved_requested: false,
             activity_filter: None,
@@ -1517,6 +1528,8 @@ struct Run {
     directs_sent: Option<BTreeMap<String, String>>,
     /// What the last `RoomDetails` said, on this connection (task T319c).
     details_sent: Option<BTreeMap<String, (String, String)>>,
+    /// What the last `ArchivedRooms` said, on this connection (task T509).
+    archived_sent: Option<BTreeSet<String>>,
     saved_sent: Option<Vec<crewcraft_proto::request::SavedMessage>>,
     /// Refresh personal bookmarks after the window first opens or changes the saved list (T343).
     saved_requested: bool,
@@ -1874,6 +1887,7 @@ impl Run {
         self.room_settings_sent.clear();
         self.directs_sent = None;
         self.details_sent = None;
+        self.archived_sent = None;
         self.read_states_sent.clear();
         self.caught_up.clear();
         self.gaps_sent.clear();
@@ -2797,10 +2811,12 @@ impl Run {
         }
     }
 
-    /// Say each followed room's name and topic, as the last room list had them, if that changed (task T319c).
+    /// Say each followed room's name and topic, and which are archived, as the last room list had them, if that changed
+    /// (tasks T319c, T509).
     fn publish_details(&mut self) {
         let Some(session) = self.session.as_ref() else { return };
-        let offered = session.describes_rooms();
+        let (offered, archives) = (session.describes_rooms(), session.archives_rooms());
+        let archived: BTreeSet<String> = session.archived_rooms().intersection(&self.followed).cloned().collect();
         let details: BTreeMap<String, (String, String)> = session
             .room_details()
             .iter()
@@ -2811,14 +2827,19 @@ impl Run {
             self.details_sent = Some(details.clone());
             self.emit(Event::RoomDetails { offered, details });
         }
+        if self.archived_sent.as_ref() != Some(&archived) {
+            self.archived_sent = Some(archived.clone());
+            self.emit(Event::ArchivedRooms { offered: archives, rooms: archived });
+        }
     }
 
-    /// Give `room` another name or topic (task T319c). The window always gets one answer; a change that may or may not
+    /// Give `room` another name or topic (task T319c), archive or restore it (task T509). The window always gets one answer; a change that may or may not
     /// have been made is never sent again.
     fn describe_room(&mut self, room: String, what: Detail, text: &str) {
         let reason = match self.session.as_mut() {
             None => "The app is not connected to the server right now, so nothing was changed. Try again once it is.".to_owned(),
             Some(session) if !session.describes_rooms() => "This server does not let the app change a room's name or topic.".to_owned(),
+            Some(session) if what == Detail::Archived && !session.archives_rooms() => "This server does not archive rooms.".to_owned(),
             Some(session) => match session.describe_room(&room, what, text) {
                 Ok(_) => {
                     // The window shows what the server stored, so the list is read before it is told.

@@ -454,6 +454,9 @@ impl Window {
     pub(crate) fn members_escape(&mut self) {
         let me = &self.email;
         let pane = &mut self.members;
+        if self.details.unask(pane.room.as_deref()) {
+            return;
+        }
         if let Some((person, change)) = pane.asking.take() {
             pane.focus_to = Some(if pane.choosing.is_some() {
                 Return::Choice
@@ -510,7 +513,7 @@ impl Window {
             // An admin or an owner gives the room another name or topic here (T319c): a direct message, someone's
             // notes and an archive are named for their people.
             if details.offered && list.mine >= MemberRole::Admin && list.changes != Changes::Fixed {
-                part(ui, ("members-details", ""), |ui| details.fields_ui(ui, room, &mut commands));
+                part(ui, ("members-details", ""), |ui| details.fields_ui(ui, room, (list.changes == Changes::Any).then_some(&*label), &mut commands));
             }
             if adds {
                 ui.add_space(8.0);

@@ -10,7 +10,10 @@ use crate::room::Role;
 pub struct AboutRoom {
     pub slug: String,
     pub name: String,
+    /// An imported archive.
     pub archive: bool,
+    /// Archived by its people (task T509).
+    pub put_away: bool,
     /// A direct message, or an archived one-to-one conversation.
     pub one_to_one: bool,
     pub members: Vec<(String, Role)>,
@@ -24,8 +27,9 @@ impl DurableServer {
             .map(|(slug, room)| AboutRoom {
                 slug: slug.to_owned(),
                 name: self.server.room_name(slug).unwrap_or_default().to_owned(),
-                archive: room.is_read_only(),
-                one_to_one: self.is_direct(slug) || room.is_read_only() && self.was_one_to_one(slug),
+                archive: room.is_imported(),
+                put_away: room.is_put_away(),
+                one_to_one: self.is_direct(slug) || room.is_imported() && self.was_one_to_one(slug),
                 members: room.members(),
             })
             .collect()

@@ -118,6 +118,8 @@ pub struct RoomService {
     pin_body: Option<(String, String, bool)>,
     /// An archive room (docs/IMPORT.md, task T350a): it never accepts writes again.
     read_only: bool,
+    /// Archived by its people (task T509): it accepts no writes until they restore it.
+    put_away: bool,
     /// Each member's own pin, mute and hide settings and their revision (task T346).
     settings: HashMap<String, (RoomSettings, u64)>,
 }
@@ -136,6 +138,7 @@ impl RoomService {
             pinned: None,
             pin_body: None,
             read_only: false,
+            put_away: false,
             settings: HashMap::new(),
         }
     }
@@ -182,7 +185,7 @@ impl RoomService {
         if self.room.role(author).is_none() {
             return Err(ServiceError::Room(RoomError::NotMember));
         }
-        if !self.room.can_post(author) || self.read_only {
+        if !self.room.can_post(author) || self.is_read_only() {
             return Err(ServiceError::NotAllowed);
         }
         Ok(())
@@ -234,9 +237,24 @@ impl RoomService {
         self.read_only = true;
     }
 
-    /// Whether this is an archive room (task T350a).
+    /// Whether nobody can write here: an imported archive room (task T350a), or one that its people archived (T509).
     pub fn is_read_only(&self) -> bool {
+        self.read_only || self.put_away
+    }
+
+    /// Whether this is an archive room made by an import (task T350a), which can never be written in.
+    pub fn is_imported(&self) -> bool {
         self.read_only
+    }
+
+    /// Whether the room's people archived it (task T509).
+    pub fn is_put_away(&self) -> bool {
+        self.put_away
+    }
+
+    /// Archive the room, or restore it (task T509). `room_details` decides who may.
+    pub(crate) fn put_away(&mut self, away: bool) {
+        self.put_away = away;
     }
 
     /// Add an imported message by `author` (task T350a), who need not be a member or have an account. Only in an
@@ -311,7 +329,7 @@ impl RoomService {
         if self.room.role(actor).is_none() {
             return Err(ServiceError::Room(RoomError::NotMember));
         }
-        if author != actor || self.read_only {
+        if author != actor || self.is_read_only() {
             return Err(ServiceError::NotAllowed);
         }
         let trimmed = Self::check_text(text)?;
@@ -342,7 +360,7 @@ impl RoomService {
             Some(r) => r,
             None => return Err(ServiceError::Room(RoomError::NotMember)),
         };
-        if (author != actor && role < Role::Admin) || self.read_only {
+        if (author != actor && role < Role::Admin) || self.is_read_only() {
             return Err(ServiceError::NotAllowed);
         }
         Ok(self.redact(actor, target))
@@ -350,6 +368,7 @@ impl RoomService {
 
     /// The server decided that `moderator`, who may not be in the room, deletes the message at `target` (task T486).
     pub(crate) fn delete_reported(&mut self, moderator: &str, target: u64) -> Result<u64, ServiceError> {
+        // A room that was archived is no place to keep what moderators delete (task T509).
         if self.read_only {
             return Err(ServiceError::NotAllowed);
         }
@@ -414,7 +433,7 @@ impl RoomService {
         if self.room.role(actor).is_none() {
             return Err(ServiceError::Room(RoomError::NotMember));
         }
-        if !self.room.can_post(actor) || self.read_only {
+        if !self.room.can_post(actor) || self.is_read_only() {
             return Err(ServiceError::NotAllowed);
         }
         if crewcraft_proto::push::reaction_name(reaction).is_none() {
@@ -581,7 +600,7 @@ impl RoomService {
         if self.room.role(actor).is_none() {
             return Err(ServiceError::Room(RoomError::NotMember));
         }
-        if !self.room.can_post(actor) || self.read_only {
+        if !self.room.can_post(actor) || self.is_read_only() {
             return Err(ServiceError::NotAllowed);
         }
         Ok(())
@@ -721,7 +740,7 @@ impl RoomService {
             return Err(ServiceError::Room(RoomError::NotMember));
         }
         // An archive room never counts towards unread totals (task T350a).
-        if self.read_only {
+        if self.is_read_only() {
             return Ok(0);
         }
         let all = self.all_events();

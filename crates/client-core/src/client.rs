@@ -34,6 +34,8 @@ pub enum ClientEvent {
     Directs { id: u32, directs: Vec<crewcraft_proto::direct::Direct> },
     /// The name and topic of each room of the list answering `ListRooms` request `id`, after `Rooms` (task T319c).
     RoomDetails { id: u32, rooms: Vec<crewcraft_proto::room_details::RoomDetail> },
+    /// The listed rooms that somebody archived, after the details that answer `ListRooms` request `id` (task T509).
+    ArchivedRooms { id: u32, rooms: Vec<String> },
     /// This device's new certificate, answering `RenewCertificate` request `id` (task T242).
     Renewed { id: u32, renewed: crewcraft_proto::renewal::Renewed },
     /// A newer version of the app, answering `AppUpdate` request `id` (task T413a).
@@ -263,6 +265,9 @@ impl Client {
             } else if first == crewcraft_proto::room_details::DETAILS_TAG {
                 let (id, rooms) = crewcraft_proto::room_details::decode_details(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::RoomDetails { id, rooms });
+            } else if first == crewcraft_proto::room_details::ARCHIVED_ROOMS_TAG {
+                let (id, rooms) = crewcraft_proto::room_details::decode_archived(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::ArchivedRooms { id, rooms });
             } else if first == crewcraft_proto::renewal::RENEWED_TAG {
                 let (id, renewed) = crewcraft_proto::renewal::decode_renewed(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Renewed { id, renewed });

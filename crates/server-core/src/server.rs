@@ -274,6 +274,7 @@ impl Server {
             Detail::Name => {
                 self.room_names.insert(slug.to_owned(), text.to_owned());
             }
+            Detail::Archived => service.put_away(!text.is_empty()),
             Detail::Topic if text.is_empty() => {
                 self.room_topics.remove(slug);
             }

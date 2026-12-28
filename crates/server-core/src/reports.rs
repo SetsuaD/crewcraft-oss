@@ -143,7 +143,7 @@ impl DurableServer {
             Report {
                 number: *number,
                 room: start_of(name, MAX_ROOM_NAME).to_owned(),
-                deletable: there && self.server.room(slug).is_ok_and(|room| !room.is_read_only()),
+                deletable: there && self.server.room(slug).is_ok_and(|room| !room.is_imported()),
                 author: report.author.clone(),
                 reporter: report.reporter.clone(),
                 reported_ms: report.at_ms,

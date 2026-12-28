@@ -160,7 +160,8 @@ sudo -u crewcraft crewcraft-server room-members /var/lib/crewcraft <room>       
 sudo -u crewcraft crewcraft-server remove-member /var/lib/crewcraft <room> admin@example.org person@example.org
 ```
 
-One line each, with tabs in between, so a spreadsheet opens them. `active` means that the person has a device that works; what
+One line each, with tabs in between, so a spreadsheet opens them. A room's kind is `room`, `archived` (its people archived
+it and can restore it), `archive` (it was imported) or, with `--direct`, `direct`. `active` means that the person has a device that works; what
 your organization's sign-in or authorizer says about them is not in it. `rooms` leaves out direct messages and archived
 one-to-one conversations unless you add `--direct`, and never lists somebody's own notes. `remove-member` works as an owner
 taking somebody out in the app: the room says so, and a call they are in ends for them.

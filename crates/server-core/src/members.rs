@@ -72,7 +72,7 @@ fn role_given(change: MemberChange) -> Option<Role> {
 /// who was in the conversation. A room that was a direct message and has someone else in it by now takes nobody new and
 /// keeps its roles, so neither of the two can show their conversation to more people.
 pub(crate) fn changes_of(server: &Server, slug: &str) -> Changes {
-    if server.room(slug).is_ok_and(|room| room.is_read_only()) {
+    if server.room(slug).is_ok_and(|room| room.is_imported()) {
         return Changes::Fixed;
     }
     match direct::made_direct(server, slug) {
@@ -151,7 +151,7 @@ impl DurableServer {
         self.check_alive().map_err(MemberError::Durable)?;
         let room = self.server.room(slug).map_err(|_| MemberError::NoSuchRoom)?;
         let mine = wire(room.role(user).ok_or(MemberError::NoSuchRoom)?);
-        let stand_in = |member: &str| room.is_read_only() && member == ARCHIVE_OWNER;
+        let stand_in = |member: &str| room.is_imported() && member == ARCHIVE_OWNER;
         let mut people: Vec<(String, MemberRole)> =
             room.members().into_iter().filter(|(member, _)| !stand_in(member)).map(|(member, role)| (member, wire(role))).collect();
         let more = people.len() > MAX_LISTED_MEMBERS;

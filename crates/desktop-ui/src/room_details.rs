@@ -8,12 +8,15 @@
 //! window shows a new name or topic only once the server's list has it. What it says of a change it sent is the text
 //! it sent, which is what the server stored, so the words are right even when the list could not be read after.
 //!
+//! Below the fields the same people archive the room and restore it (T509), when the server does that. Which rooms are
+//! archived is what the server lists (`ArchivedRooms`); an imported archive is not among them and cannot be restored.
+//!
 //! Keyboard focus: a change sent from its button moves focus to that button's field, because the button is disabled
 //! until the server answers and would drop it. Enter in a field sends and stays there.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crewcraft_proto::room_details::Detail;
+use crewcraft_proto::room_details::{ARCHIVED, Detail};
 use crewcraft_ui_model::Command;
 use egui::{Button, Key, Label, RichText, TextEdit, Ui};
 
@@ -40,6 +43,22 @@ pub(crate) struct RoomDetails {
     said: Option<(String, bool)>,
     /// The field that takes keyboard focus when it is next drawn.
     focus_to: Option<Detail>,
+    /// The server archives rooms and restores them (T509).
+    pub(crate) archives: bool,
+    /// The rooms somebody archived.
+    archived: BTreeSet<String>,
+    /// The person pressed Archive room, and is asked whether they mean it.
+    asking: bool,
+    focus_archive: Option<ArchiveFocus>,
+}
+
+/// What of the archive part takes keyboard focus when it is next drawn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArchiveFocus {
+    /// The question's safe answer.
+    Cancel,
+    /// Archive room or Restore room, once it can be pressed, unless the person has moved on.
+    Button,
 }
 
 /// The text as the server stores it: every run of whitespace one space, none at either end.
@@ -52,7 +71,7 @@ fn field(ui: &mut Ui, what: Detail, text: &mut String, has: &str, waiting: bool,
     let (title, most, button) = match what {
         Detail::Name => ("Room name", MAX_NAME_CHARS, "Rename"),
         Detail::Topic if text.trim().is_empty() && !has.is_empty() => ("Topic", MAX_TOPIC_CHARS, "Remove topic"),
-        Detail::Topic => ("Topic", MAX_TOPIC_CHARS, "Set topic"),
+        _ => ("Topic", MAX_TOPIC_CHARS, "Set topic"),
     };
     let cleaned = clean(text);
     // Nothing to send when the room has it already, and a room is never without a name.
@@ -76,10 +95,12 @@ fn field(ui: &mut Ui, what: Detail, text: &mut String, has: &str, waiting: bool,
 impl RoomDetails {
     /// The room's name or topic as the server last listed it; empty for a topic it does not have, or a room not listed.
     fn has(&self, room: &str, what: Detail) -> &str {
-        self.listed.get(room).map_or("", |(name, topic)| match what {
-            Detail::Name => name,
-            Detail::Topic => topic,
-        })
+        let listed = self.listed.get(room);
+        match what {
+            Detail::Name => listed.map_or("", |(name, _)| name),
+            Detail::Topic => listed.map_or("", |(_, topic)| topic),
+            Detail::Archived => ["", ARCHIVED][usize::from(self.archived.contains(room))],
+        }
     }
 
     /// The name people gave each room, by room, for the room list.
@@ -87,13 +108,71 @@ impl RoomDetails {
         self.listed.iter().map(|(room, (name, _))| (room.clone(), name.clone())).collect()
     }
 
-    /// The two fields, for `room`, whose name and topic the person may change. What they send goes into `commands`.
-    pub(crate) fn fields_ui(&mut self, ui: &mut Ui, room: &str, commands: &mut Vec<Command>) {
+    /// Archive room with its question, or Restore room. Returns whether the person asked for it.
+    fn archive_ui(&mut self, ui: &mut Ui, room: &str, label: &str, waiting: bool) -> bool {
+        let away = self.archived.contains(room);
+        let mut wanted = false;
+        ui.add_space(8.0);
+        // Somebody else archived it meanwhile: there is nothing left to ask.
+        if self.asking && away {
+            self.asking = false;
+            self.focus_archive = Some(ArchiveFocus::Button);
+        }
+        if self.asking {
+            let asked = format!("Archive {label}? Everyone can still read and search it, but nobody can write in it until it is restored.");
+            live_label(ui, "crewcraft-room-archive-question", RichText::new(asked));
+            ui.horizontal_wrapped(|ui| {
+                let cancel = ui.button("Cancel");
+                if self.focus_archive.take_if(|to| *to == ArchiveFocus::Cancel).is_some() {
+                    cancel.request_focus();
+                }
+                let archive = ui.add_enabled(!waiting, Button::new("Archive"));
+                if cancel.clicked() || archive.clicked() {
+                    self.asking = false;
+                    self.focus_archive = Some(ArchiveFocus::Button);
+                    // The button goes: focus leaves it now, so that Archive room finds it free.
+                    ui.memory_mut(|memory| memory.surrender_focus(if cancel.clicked() { cancel.id } else { archive.id }));
+                }
+                wanted = archive.clicked();
+            });
+            return wanted;
+        }
+        let button = ui.add_enabled(!waiting, Button::new(if away { "Restore room" } else { "Archive room" }));
+        if !waiting && self.focus_archive.take_if(|to| *to == ArchiveFocus::Button).is_some() && ui.memory(|memory| memory.focused().is_none()) {
+            button.request_focus();
+        }
+        if button.clicked() {
+            if away {
+                self.focus_archive = Some(ArchiveFocus::Button);
+                ui.memory_mut(|memory| memory.surrender_focus(button.id));
+                wanted = true;
+            } else {
+                self.asking = true;
+                self.focus_archive = Some(ArchiveFocus::Cancel);
+            }
+        }
+        wanted
+    }
+
+    /// Esc in the pane that shows `room`: put the question away, if it is asked there. Whether it was.
+    pub(crate) fn unask(&mut self, room: Option<&str>) -> bool {
+        let asked = std::mem::take(&mut self.asking) && self.of.as_deref() == room;
+        if asked {
+            self.focus_archive = Some(ArchiveFocus::Button);
+        }
+        asked
+    }
+
+    /// The two fields, for `room`, whose name and topic the person may change, and Archive room, for
+    /// a room (shown as `archive`) that can be. What they send goes into `commands`.
+    pub(crate) fn fields_ui(&mut self, ui: &mut Ui, room: &str, archive: Option<&str>, commands: &mut Vec<Command>) {
         if self.of.as_deref() != Some(room) {
             self.of = Some(room.to_owned());
             self.name = self.has(room, Detail::Name).to_owned();
             self.topic = self.has(room, Detail::Topic).to_owned();
             self.said = None;
+            self.asking = false;
+            self.focus_archive = None;
         }
         let waiting = self.sending.is_some();
         let (name, topic) = (self.has(room, Detail::Name).to_owned(), self.has(room, Detail::Topic).to_owned());
@@ -105,6 +184,11 @@ impl RoomDetails {
         if field(ui, Detail::Topic, &mut self.topic, &topic, waiting, &mut self.focus_to) {
             send = Some((Detail::Topic, clean(&self.topic)));
         }
+        if let Some(label) = archive.filter(|_| self.archives)
+            && self.archive_ui(ui, room, label, waiting)
+        {
+            send = Some((Detail::Archived, if self.archived.contains(room) { String::new() } else { ARCHIVED.to_owned() }));
+        }
         if let Some((what, text)) = send {
             self.sending = Some((room.to_owned(), what, text.clone()));
             self.said = None;
@@ -114,6 +198,13 @@ impl RoomDetails {
         match (&self.sending, &self.said) {
             (Some((_, Detail::Name, _)), _) => live_label(ui, "crewcraft-room-details-said", RichText::new("Renaming the room...")),
             (Some((_, Detail::Topic, _)), _) => live_label(ui, "crewcraft-room-details-said", RichText::new("Changing the topic...")),
+            (Some((_, Detail::Archived, to)), _) => {
+                live_label(
+                    ui,
+                    "crewcraft-room-details-said",
+                    RichText::new(if to.is_empty() { "Restoring the room..." } else { "Archiving the room..." }),
+                );
+            }
             (None, Some((said, true))) => live_label(ui, "crewcraft-room-details-said", RichText::new(said).color(warn)),
             (None, Some((said, false))) => live_label(ui, "crewcraft-room-details-said", RichText::new(said)),
             (None, None) => {}
@@ -138,6 +229,38 @@ impl Window {
         }
         form.listed = details;
         self.rooms.set_names(form.names());
+    }
+
+    /// Which rooms somebody archived, and whether the server does that at all (T509).
+    pub(crate) fn archived_rooms(&mut self, offered: bool, rooms: BTreeSet<String>) {
+        self.details.archives = offered;
+        let before = std::mem::replace(&mut self.details.archived, rooms);
+        let now = &self.details.archived;
+        self.archived.retain(|room| !before.contains(room) || now.contains(room));
+        self.archived.extend(now.iter().cloned());
+        // Whoever has the room open and did not do it themselves is told, because the message box comes or goes.
+        let Some(room) = self.rooms.selected().map(str::to_owned) else { return };
+        let away = now.contains(&room);
+        if away == before.contains(&room) {
+            return;
+        }
+        if !self.details.sending.as_ref().is_some_and(|(of, what, _)| *of == room && *what == Detail::Archived) {
+            let said = if away { "This room was archived. Nobody can write in it." } else { "This room was restored. You can write in it again." };
+            self.announce(said.to_owned());
+        }
+        if away && self.go_to.in_composer {
+            self.focus_room = Some(room);
+        }
+    }
+
+    /// What stands where the message box would be, in a room nobody can write in.
+    pub(crate) fn archive_words(&self, room: &str) -> &'static str {
+        if self.details.archived.contains(room) { "This room is archived. Nobody can write in it." } else { "Archive: read only" }
+    }
+
+    /// Whether `room` was archived by its people, so that it can be restored.
+    pub(crate) fn put_away(&self, room: &str) -> bool {
+        self.details.archived.contains(room)
     }
 
     /// The room's topic, when it has one: one line under its heading. What does not fit shows on hover, and a screen
@@ -166,15 +289,18 @@ impl Window {
             Detail::Name => format!("The room is now called {has}."),
             Detail::Topic if has.is_empty() => "The topic was removed.".to_owned(),
             Detail::Topic => format!("The topic is now: {has}"),
+            Detail::Archived if has.is_empty() => "The room is restored. People can write in it again.".to_owned(),
+            Detail::Archived => "The room is archived. Nobody can write in it until it is restored.".to_owned(),
         };
         if form.of.as_deref() == Some(room) {
             // The field shows what the server stored, which may be tidier than what was typed. What the person typed
             // after they sent it stays theirs.
             let field = match what {
-                Detail::Name => &mut form.name,
-                Detail::Topic => &mut form.topic,
+                Detail::Name => Some(&mut form.name),
+                Detail::Topic => Some(&mut form.topic),
+                Detail::Archived => None,
             };
-            if clean(field) == has {
+            if let Some(field) = field.filter(|field| clean(field) == has) {
                 *field = has;
             }
             form.said = Some((said.clone(), false));

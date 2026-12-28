@@ -103,6 +103,7 @@ pub struct ChatSession<S, D> {
     answer: Option<(u32, String)>,
     /// The name and the topic of each room last listed (task T319c).
     room_details: std::collections::BTreeMap<String, (String, String)>,
+    archived_rooms: std::collections::BTreeSet<String>,
     /// The second set of features both sides know (task T443; `crewcraft_proto::more`).
     more: u64,
 }
@@ -169,6 +170,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             media: None,
             answer: None,
             room_details: std::collections::BTreeMap::new(),
+            archived_rooms: std::collections::BTreeSet::new(),
             more: 0,
         };
         chat.token = chat.authenticate(opening, deadline)?;
@@ -220,7 +222,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     /// the server did not agree to `FEATURE_LIST_ROOMS`. The answer announces how many rooms follow; a room list of
     /// another length is `UnexpectedResponse` and closes the session. Where direct messages were agreed on, which of them
     /// are such rooms follows, and `direct_people` has it (task T318). Where room details were agreed on, each room's
-    /// name and topic follow, and `room_details` has them (task T319c).
+    /// name and topic follow, and `room_details` has them (task T319c); `archived_rooms` likewise (task T509).
     pub fn list_rooms(&mut self, now_ms: u64, deadline: Instant) -> Result<Vec<String>, ChatError> {
         if !self.lists_rooms() {
             return Err(ChatError::Unsupported);
@@ -232,6 +234,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         let mut listed = None;
         let mut among = (!self.directs()).then(Vec::new);
         let mut details = (!self.describes_rooms()).then(Vec::new);
+        let mut archived = (!self.archives_rooms()).then(Vec::new);
         loop {
             for event in self.receive(now_ms, 0, deadline)? {
                 match event {
@@ -244,10 +247,12 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     }
                     ClientEvent::Directs { id: answered, directs } if answered == id => among = Some(directs),
                     ClientEvent::RoomDetails { id: answered, rooms } if answered == id => details = Some(rooms),
+                    ClientEvent::ArchivedRooms { id: answered, rooms } if answered == id => archived = Some(rooms),
                     _ => {}
                 }
             }
-            if listed.is_some() && among.is_some() && details.is_some() {
+            if listed.is_some() && among.is_some() && details.is_some() && archived.is_some() {
+                self.archived_rooms = archived.unwrap_or_default().into_iter().collect();
                 self.direct_people = among.unwrap_or_default().into_iter().map(|direct| (direct.room, direct.person)).collect();
                 self.room_details = details.unwrap_or_default().into_iter().map(|detail| (detail.room, (detail.name, detail.topic))).collect();
                 return Ok(listed.unwrap_or_default());
@@ -836,6 +841,17 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.meeting_lines.remove(room);
         self.direct_people.remove(room);
         self.room_details.remove(room);
+        self.archived_rooms.remove(room);
+    }
+
+    /// Whether a room can be archived and restored (`more::ARCHIVING`, task T509).
+    pub fn archives_rooms(&self) -> bool {
+        self.describes_rooms() && self.more & crewcraft_proto::more::ARCHIVING != 0
+    }
+
+    /// The rooms of the last room list that somebody archived; imported archives are not among them.
+    pub fn archived_rooms(&self) -> &std::collections::BTreeSet<String> {
+        &self.archived_rooms
     }
 
     /// Whether the server agreed to room names and topics (`request::FEATURE_ROOM_DETAILS`, task T319c).
@@ -857,7 +873,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         text: &str,
         deadline: Instant,
     ) -> Result<u64, ChatError> {
-        if !self.describes_rooms() {
+        if !self.describes_rooms() || what == crewcraft_proto::room_details::Detail::Archived && !self.archives_rooms() {
             return Err(ChatError::Unsupported);
         }
         self.request(Request::DescribeRoom { room: room.to_owned(), what, text: text.to_owned() }, 0, 0, deadline)

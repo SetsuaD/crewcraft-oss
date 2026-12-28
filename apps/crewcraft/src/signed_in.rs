@@ -1138,6 +1138,16 @@ impl SignedInSession {
         self.chat.room_details()
     }
 
+    /// Whether a room can be archived and restored (task T509).
+    pub fn archives_rooms(&self) -> bool {
+        self.chat.archives_rooms()
+    }
+
+    /// The rooms of the last room list that somebody archived (task T509).
+    pub fn archived_rooms(&self) -> &std::collections::BTreeSet<String> {
+        self.chat.archived_rooms()
+    }
+
     /// Give `room` the name or the topic `text`; an empty topic removes it (task T319c). Returns the cursor of the line
     /// the change wrote.
     pub fn describe_room(&mut self, room: &str, what: crewcraft_proto::room_details::Detail, text: &str) -> Result<u64, LabError> {

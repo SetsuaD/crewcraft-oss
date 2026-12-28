@@ -49,7 +49,7 @@ pub enum ContinueError {
 pub(crate) fn replay(server: &mut Server, state: &mut Continuations, op: Op) -> Result<Option<Op>, ()> {
     match op {
         Op::ArchiveDirect { slug } => {
-            if !server.room(&slug).is_ok_and(|room| room.is_read_only()) {
+            if !server.room(&slug).is_ok_and(|room| room.is_imported()) {
                 return Err(());
             }
             state.direct.insert(slug);
@@ -132,7 +132,7 @@ impl DurableServer {
         if service.role(actor).is_none() {
             return Err(ContinueError::NotReadable);
         }
-        if !service.is_read_only() {
+        if !service.is_imported() {
             return Err(ContinueError::NotArchive);
         }
         let linked: Vec<String> = service.members().into_iter().map(|(member, _)| member).filter(|member| member != ARCHIVE_OWNER).collect();

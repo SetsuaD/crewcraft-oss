@@ -380,6 +380,14 @@ that shape letters and emoji are kept. Look-alike letters of another alphabet ar
 different text and look the same. Only a room's admins and owners name it and only its people see the name, so such a
 name reaches the people its author already shares that room with.
 
+An archived room (T509). A room's admins and owners archive it and restore it; the same journal record and the same line
+in the room say so, and the same refusals come first. Until it is restored nobody posts, edits, deletes, reacts, pins,
+uploads, calls or schedules in it, whatever their role: the server refuses it with the check that protects imported
+archives. Reading, searching, reporting a message, and who is in the room go on as before, and a moderator can still
+delete a reported message, so archiving a room keeps nothing from them. A room with a call open is not archived. A
+conversation that is or was a direct message is not either: with two people left in it, nobody could restore it. Only a
+person's own app is told which of their rooms are archived.
+
 ## 8. Standalone accounts, and a shared 2FA for mail clients (proposal)
 
 CrewCraft owns its accounts. It needs no outside identity system to run; the OIDC and authorizer plug-ins (SPEC.md

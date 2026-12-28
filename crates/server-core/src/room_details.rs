@@ -1,4 +1,4 @@
-//! A room's name and topic: changing them, and what they are for the rooms a person lists (T319c, REQUIREMENTS 2.2
+//! A room's name and topic, and whether it is archived (T509): changing them, and what they are for the rooms a person lists (T319c, REQUIREMENTS 2.2
 //! "Group rooms").
 //!
 //! Owns: `DurableServer::describe_room`, the replay of its record (`replay`, called by `DurableServer::open`), the
@@ -12,7 +12,7 @@
 
 use crewcraft_proto::members::Changes;
 use crewcraft_proto::new_room::MAX_ROOM_NAME;
-use crewcraft_proto::room_details::{Detail, MAX_ROOM_TOPIC, RoomDetail, hidden};
+use crewcraft_proto::room_details::{ARCHIVED, Detail, MAX_ROOM_TOPIC, RoomDetail, hidden};
 
 use crate::durable::{DurableError, DurableServer};
 use crate::op::Op;
@@ -33,6 +33,8 @@ pub enum DescribeError {
     NotAllowed,
     /// The name or the topic is not one a room may have.
     BadText,
+    /// There is a call in the room, which cannot be archived until it is over (task T509).
+    InCall,
     /// The asker's message bucket is empty.
     RateLimited,
     /// The journal failed (the server is then poisoned), or the room refused what the checks let through.
@@ -58,6 +60,7 @@ fn cleaned(what: Detail, text: &str) -> Option<String> {
     match what {
         Detail::Name => crate::room_name::validate(text).ok(),
         Detail::Topic => clean_topic(text),
+        Detail::Archived => (text.is_empty() || text == ARCHIVED).then(|| text.to_owned()),
     }
 }
 
@@ -65,6 +68,8 @@ fn cleaned(what: Detail, text: &str) -> Option<String> {
 fn line(actor: &str, what: Detail, text: &str) -> String {
     match what {
         Detail::Name => format!("{actor} renamed the room to {text}."),
+        Detail::Archived if text.is_empty() => format!("{actor} restored the room."),
+        Detail::Archived => format!("{actor} archived the room."),
         Detail::Topic if text.is_empty() => format!("{actor} removed the topic."),
         Detail::Topic => format!("{actor} changed the topic to {text}."),
     }
@@ -100,17 +105,26 @@ pub fn of(server: &Server, listed: &[String]) -> Vec<RoomDetail> {
     listed.iter().map(detail).collect()
 }
 
+/// Which of the `listed` rooms their people archived, in their order (task T509).
+pub fn archived(server: &Server, listed: &[String]) -> Vec<String> {
+    listed.iter().filter(|room| server.room(room).is_ok_and(|room| room.is_put_away())).cloned().collect()
+}
+
 impl DurableServer {
-    /// Give the room `slug` the name or the topic `text` as `actor`, and return the cursor of the line that says so,
-    /// or the room's head when the room already has it. Checks, in order: `actor` is in the room (`NoSuchRoom`
+    /// Give the room `slug` the name or the topic `text`, archive it or restore it, as `actor`, and return the cursor of
+    /// the line that says so, or the room's head when the room already has it. Checks, in order: `actor` is in the room (`NoSuchRoom`
     /// otherwise, exactly as for a room that does not exist); the room is not a direct message, someone's notes or an
-    /// archive; `actor` is an admin or an owner; the text, cleaned, is one a room may have; and `actor`'s message
-    /// bucket, which is asked last and only for a change the rest allows.
+    /// archive, nor, to archive it, one that was a direct message; `actor` is an admin or an owner; the text, cleaned, is one a room may have; a room that is archived has
+    /// no call open; and `actor`'s message bucket, which is asked last and only for a change the rest allows.
     pub fn describe_room(&mut self, actor: &str, slug: &str, what: Detail, text: &str, now_ms: u64) -> Result<u64, DescribeError> {
         self.check_alive().map_err(DescribeError::Durable)?;
+        // A call everyone has left is over before it can be in the way.
+        self.sweep_calls(now_ms).map_err(DescribeError::Durable)?;
         let room = self.server.room(slug).map_err(|_| DescribeError::NoSuchRoom)?;
         let mine = room.role(actor).ok_or(DescribeError::NoSuchRoom)?;
-        if crate::members::changes_of(&self.server, slug) == Changes::Fixed {
+        // What was a direct message can become one again, where nobody could restore it.
+        let changes = crate::members::changes_of(&self.server, slug);
+        if changes == Changes::Fixed || what == Detail::Archived && changes != Changes::Any {
             return Err(DescribeError::Fixed);
         }
         if mine < Role::Admin {
@@ -120,9 +134,13 @@ impl DurableServer {
         let has = match what {
             Detail::Name => self.server.room_name(slug).unwrap_or_default(),
             Detail::Topic => self.server.room_topic(slug),
+            Detail::Archived => ["", ARCHIVED][usize::from(room.is_put_away())],
         };
         if has == text {
             return Ok(room.head());
+        }
+        if what == Detail::Archived && !text.is_empty() && self.open_call(slug).is_some() {
+            return Err(DescribeError::InCall);
         }
         if !self.server.take_token(actor, now_ms) {
             return Err(DescribeError::RateLimited);

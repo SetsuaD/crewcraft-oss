@@ -611,7 +611,13 @@ pub enum Update {
         offered: bool,
         details: std::collections::BTreeMap<String, (String, String)>,
     },
-    /// The room's name or topic was changed as the person asked; `RoomDetails` came first with it (task T319c).
+    /// Whether rooms can be archived and restored, and the person's rooms that somebody archived (task T509).
+    ArchivedRooms {
+        offered: bool,
+        rooms: std::collections::BTreeSet<String>,
+    },
+    /// The room's name or topic was changed as the person asked; `RoomDetails` came first with it (task T319c), or
+    /// `ArchivedRooms` with a room that was archived or restored.
     RoomDescribed {
         room: String,
         what: crewcraft_proto::room_details::Detail,
@@ -823,6 +829,7 @@ impl fmt::Debug for Update {
             Self::RoomNotMade { reason } => f.debug_struct("RoomNotMade").field("reason", reason).finish(),
             Self::Directs { offered, labels } => f.debug_struct("Directs").field("offered", offered).field("labels", &labels.len()).finish(),
             Self::RoomDetails { offered, details } => f.debug_struct("RoomDetails").field("offered", offered).field("rooms", &details.len()).finish(),
+            Self::ArchivedRooms { offered, rooms } => f.debug_struct("ArchivedRooms").field("offered", offered).field("rooms", &rooms.len()).finish(),
             Self::RoomDescribed { room, what } => f.debug_struct("RoomDescribed").field("room", room).field("what", what).finish(),
             Self::RoomNotDescribed { room, what, reason } => {
                 f.debug_struct("RoomNotDescribed").field("room", room).field("what", what).field("reason", reason).finish()
@@ -1114,7 +1121,7 @@ pub struct Window {
     pictures: call_stage::Pictures,
     /// Whose sender keys reached this app in the call it is in (T360d3).
     call_security: Option<(u64, Vec<String>)>,
-    /// Archive rooms (T350d2): listed under Archive, read-only.
+    /// Rooms nobody can write in: imported archives (T350d2) and rooms somebody archived (T509). Listed under Archive.
     archived: std::collections::HashSet<String>,
     /// The rooms in which the person may delete what others wrote (T477).
     moderates: std::collections::HashSet<String>,
@@ -1813,6 +1820,7 @@ impl Window {
             }
             Update::Directs { offered, labels } => self.directs(offered, labels),
             Update::RoomDetails { offered, details } => self.room_details(offered, details),
+            Update::ArchivedRooms { offered, rooms } => self.archived_rooms(offered, rooms),
             Update::RoomDescribed { room, what } => self.room_described(&room, what),
             Update::RoomNotDescribed { room, what, reason } => self.room_not_described(&room, what, reason),
             Update::DirectOpened { room } => self.direct_opened(&room),
@@ -3862,7 +3870,7 @@ impl Window {
         });
         self.message_action(room, action);
         if self.archived.contains(room) {
-            ui.weak("Archive: read only");
+            ui.weak(self.archive_words(room));
             return;
         }
         let label = ui.label("Reply in thread");
@@ -4018,12 +4026,12 @@ impl Window {
     }
 
     fn composer_ui(&mut self, ui: &mut Ui, room: &str, phone: bool) {
-        // An archive room takes no messages (T350d2); it can be continued as an active conversation (T352).
+        // An archive room takes no messages (T350d2); an imported one can be continued as an active conversation (T352).
         if self.archived.contains(room) {
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.weak("Archive: read only");
-                if ui.button("Continue this conversation").clicked() {
+            ui.horizontal_wrapped(|ui| {
+                ui.weak(self.archive_words(room));
+                if !self.put_away(room) && ui.button("Continue this conversation").clicked() {
                     self.actions.push(Action::Room(Command::Continue { archive: room.to_owned() }));
                 }
             });

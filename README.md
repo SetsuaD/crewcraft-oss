@@ -77,6 +77,8 @@ under `tasks/`.
   `rename <name>`, `topic [<text>]`). The room list and the room's heading show the name, the topic is under the
   heading, and the room says each change in a line. A direct message, your notes and an archive are named for their
   people.
+- They also archive a room and restore it, in the Members pane or on the command line (`archive`, `restore`). Everyone
+  still reads and searches an archived room, listed under Archive, and nobody writes in it until it is restored.
 - Every room you are in, hundreds if need be, with unread counts kept across your devices, and recovery of the
   current state after a gap in history.
 - Every message says when it was sent, in your own time zone: the time today, with the date on any other day.
