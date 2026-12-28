@@ -24,7 +24,7 @@
 //! - `[VERSION, "remove-member", room, owner, member]` is answered `["ok", "changed"]` or `["ok", "already so"]`, and `[VERSION,
 //!   "list", which, of, after]` `["list", lines, "more" or "all"]`, the lines of a `room_admin::List` after the one that starts
 //!   with `after`, at most `DEVICE_LINES_BYTES` of them: `which` is `people`, `rooms`, `rooms-direct`, `room-members`,
-//!   `groups` or `group`, and `of` a person, a room, a group or empty (tasks T507, T520);
+//!   `groups`, `group` or `usage`, and `of` a person, a room, a group, a number of days or empty (tasks T507, T520, T522);
 //! - `[VERSION, "group", "add" or "remove", group, person]` is answered `["ok", "changed"]` or `["ok", "already so"]` (task
 //!   T520);
 //! - `[VERSION, "add-member", room, owner, member]` is answered `["ok"]`;
@@ -277,7 +277,7 @@ fn answer(
             };
             both(accounts, rooms, change).map(changed_reply)
         }
-        [VERSION, "list", which, of, after] => match list_of(which, of) {
+        [VERSION, "list", which, of, after] => match list_of(which, of, record.now_ms) {
             Some(list) => both(accounts, rooms, |accounts, rooms| room_admin::lines(accounts, rooms, list)).map(|lines| {
                 let (shown, more) = room_admin::page(&lines, after, DEVICE_LINES_BYTES);
                 vec!["list".to_owned(), shown.join("\n"), if more { "more" } else { "all" }.to_owned()]
@@ -330,13 +330,14 @@ fn changed_reply(changed: bool) -> Vec<String> {
 }
 
 /// The list a `list` request names, and the other way round `list_words`.
-fn list_of<'a>(which: &str, of: &'a str) -> Option<List<'a>> {
+fn list_of<'a>(which: &str, of: &'a str, now_ms: u64) -> Option<List<'a>> {
     match which {
         "people" => Some(List::People),
         "rooms" | "rooms-direct" => Some(List::Rooms { of: Some(of).filter(|of| !of.is_empty()), direct: which == "rooms-direct" }),
         "room-members" => Some(List::Members { room: of }),
         "groups" => Some(List::Groups),
         "group" => Some(List::Group { name: of }),
+        "usage" => Some(List::Usage { days: of, now_ms }),
         _ => None,
     }
 }
@@ -348,6 +349,7 @@ fn list_words(list: List<'_>) -> (&'static str, &str) {
         List::Members { room } => ("room-members", room),
         List::Groups => ("groups", ""),
         List::Group { name } => ("group", name),
+        List::Usage { days, .. } => ("usage", days),
     }
 }
 

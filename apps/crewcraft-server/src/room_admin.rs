@@ -19,6 +19,7 @@ use crewcraft_server_core::members::{Asked, MemberError};
 use crewcraft_server_core::new_room::Accounts;
 use crewcraft_server_core::room::Role;
 use crewcraft_server_core::service;
+use crewcraft_server_core::usage::{Counts, MAX_DAYS};
 
 use crate::service_admin::Record;
 
@@ -78,7 +79,13 @@ pub enum List<'a> {
     Groups,
     /// The addresses in one group.
     Group { name: &'a str },
+    /// `USAGE_HEAD`, a line with those numbers for each of the last `days` days up to `now_ms`, and one that starts with
+    /// `all` for them together (task T522).
+    Usage { days: &'a str, now_ms: u64 },
 }
+
+/// What the numbers of `List::Usage` are. It starts with what sorts before every day.
+pub const USAGE_HEAD: &str = "#day\tpeople\tmessages\tby services\tfiles\tcalls\tunanswered\tcall minutes";
 
 /// The lines of `list`, in order.
 pub fn lines<L: AppendLog>(accounts: &AccountStore<L>, rooms: &DurableServer, list: List<'_>) -> Result<Vec<String>, String> {
@@ -100,9 +107,22 @@ pub fn lines<L: AppendLog>(accounts: &AccountStore<L>, rooms: &DurableServer, li
             let people = rooms.server().groups().get(&name.to_lowercase()).ok_or_else(|| format!("there is no group {name}"))?;
             people.iter().cloned().collect()
         }
+        List::Usage { days, now_ms } => {
+            let days = days.parse().ok().filter(|days| (1..=MAX_DAYS).contains(days));
+            let days = days.ok_or_else(|| format!("say for how many days, from 1 to {MAX_DAYS}"))?;
+            let (each, all) = rooms.usage(now_ms, days);
+            each.iter().map(|(day, counts)| usage_line(&day.to_string(), counts)).chain([USAGE_HEAD.to_owned(), usage_line("all", &all)]).collect()
+        }
     };
     lines.sort_unstable();
     Ok(lines)
+}
+
+fn usage_line(day: &str, counts: &Counts) -> String {
+    let Counts { people, messages, by_services, files, calls, unanswered, call_ms } = counts;
+    // A call of a few seconds is not no call.
+    let minutes = call_ms.div_ceil(60_000);
+    format!("{day}\t{people}\t{messages}\t{by_services}\t{files}\t{calls}\t{unanswered}\t{minutes}")
 }
 
 fn role_word(role: Role) -> &'static str {

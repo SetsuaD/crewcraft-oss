@@ -117,6 +117,10 @@ crewcraft-server group-remove <data-directory> <group> <person>
     A group is there from its first person to its last, and gives nobody access to anything.
 crewcraft-server groups <data-directory> [<group>]
     List the groups and how many people each has, or the people in one.
+crewcraft-server usage <data-directory> [<days>]
+    How much the server is used, for each of the last 30 days or as many as you say, and for all of them together:
+    people who wrote or called, messages, messages of services, files, calls, calls nobody else joined, and minutes of
+    calls. Only counts, with tabs between them; the days are in UTC. Imported history and own notes are not counted.
 crewcraft-server room <data-directory> <owner> <name>
 crewcraft-server add-member <data-directory> <room> <owner> <member>
 crewcraft-server remove-member <data-directory> <room> <owner> <member>
@@ -228,6 +232,8 @@ fn run(args: &[OsString]) -> io::Result<()> {
             change_group(Path::new(data), text_arg(name)?, &lab_email(person)?, command == "group-add")?
         }
         [command, data] if command == "groups" => show_list(Path::new(data), List::Groups, "No groups.")?,
+        [command, data] if command == "usage" => show_list(Path::new(data), List::Usage { days: "30", now_ms: now_ms() }, "")?,
+        [command, data, days] if command == "usage" => show_list(Path::new(data), List::Usage { days: text_arg(days)?, now_ms: now_ms() }, "")?,
         [command, data, name] if command == "groups" => show_list(Path::new(data), List::Group { name: text_arg(name)? }, "Nobody is in it.")?,
         [command, data, room] if command == "room-members" => {
             show_list(Path::new(data), List::Members { room: text_arg(room)? }, "Nobody is in it.")?

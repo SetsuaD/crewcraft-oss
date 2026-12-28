@@ -166,6 +166,20 @@ your organization's sign-in or authorizer says about them is not in it. `rooms` 
 one-to-one conversations unless you add `--direct`, and never lists somebody's own notes. `remove-member` works as an owner
 taking somebody out in the app: the room says so, and a call they are in ends for them.
 
+### How much it is used
+
+```sh
+sudo -u crewcraft crewcraft-server usage /var/lib/crewcraft      # the last 30 days
+sudo -u crewcraft crewcraft-server usage /var/lib/crewcraft 90   # up to 366
+```
+
+A line for each day and one, `all`, for them together, with tabs in between: people who wrote or were in a call, messages,
+messages of service accounts, files, calls, calls nobody else joined, and the minutes all calls took. `people` in the
+last line counts each person once. These are only counts: the command names nobody and no room. Days are in UTC, and a call
+counts for the day it started. Deleted messages, imported history and people's own notes are left out. Nothing is recorded
+for this, so it also covers the time before you installed this version. How well a call sounded is not in it: the server
+does not know.
+
 ### Reading the archive
 
 A message can mention a group of people by one name, such as `@on-call`. You say who is in it:

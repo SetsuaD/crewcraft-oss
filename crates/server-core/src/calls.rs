@@ -94,6 +94,11 @@ impl Calls {
         self.open.values().filter_map(|call| self.calls.get(call)).flat_map(|call| call.present.keys().map(String::as_str)).collect()
     }
 
+    /// Every call there was, oldest first.
+    pub(crate) fn every(&self) -> impl Iterator<Item = &Call> {
+        self.calls.values()
+    }
+
     pub(crate) fn get(&self, call: u64) -> Option<&Call> {
         self.calls.get(&call)
     }

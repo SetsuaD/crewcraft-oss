@@ -75,5 +75,6 @@ pub mod session;
 pub mod status;
 pub mod unread;
 pub mod upload;
+pub mod usage;
 pub mod versions;
 pub mod writing;
