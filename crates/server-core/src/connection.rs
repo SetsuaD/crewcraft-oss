@@ -395,6 +395,7 @@ impl Connection {
             let details_on = self.features & crewcraft_proto::request::FEATURE_ROOM_DETAILS != 0;
             let room_settings = self.features & crewcraft_proto::request::FEATURE_ROOM_SETTINGS != 0;
             let mentions_only = self.more & crewcraft_proto::more::MENTIONS_ONLY != 0;
+            let call_acts_on = self.more & crewcraft_proto::more::CALL_ACTS != 0;
             let archiving_on = self.more & crewcraft_proto::more::ARCHIVING != 0;
             let sections_on = self.more & crewcraft_proto::more::SECTIONS != 0;
             let versions_on = self.more & crewcraft_proto::more::VERSIONS != 0;
@@ -461,6 +462,7 @@ impl Connection {
                 || (matches!(request, Request::DescribeRoom { what: crewcraft_proto::room_details::Detail::Archived, .. }) && !archiving_on)
                 || (matches!(request, Request::ListVersions { .. }) && !versions_on)
                 || (matches!(request, Request::ListCalls { .. }) && !call_history_on)
+                || (matches!(request, Request::CallAct { .. }) && !call_acts_on)
                 || (matches!(request, Request::Find(_)) && !find_on)
                 || (matches!(request, Request::FindFiles(_)) && !file_pages_on)
                 || (matches!(request, Request::LookInto(_)) && !look_into_on)
@@ -594,6 +596,10 @@ impl Connection {
                 }
                 Some(Follow::Receipts(receipts)) => {
                     let frame = crewcraft_proto::receipts::encode_receipts(id, &receipts).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::CallNow(now)) => {
+                    let frame = crewcraft_proto::call_acts::encode_call_now(id, &now).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Writing(people)) => {
@@ -1040,7 +1046,8 @@ fn calls(
             | Request::CallHeartbeat { room, call }
             | Request::CallKey { room, call, .. }
             | Request::CallSeal { room, call, .. }
-            | Request::CallOffer { room, call, .. } => Some((room, *call)),
+            | Request::CallOffer { room, call, .. }
+            | Request::CallAct { room, call, .. } => Some((room, *call)),
             _ => None,
         };
         // Another device signed in as the same person must still negotiate guest calls before using them.
@@ -1052,7 +1059,12 @@ fn calls(
             return Some(Ok((refusal_of(crate::dispatch::E_NO_SUCH_CALL), None)));
         }
     }
+    let mut now = None;
     let answer = match request {
+        Request::CallAct { room, call, act } => server.call_act(room, user, *call, act, now_ms).map(|is| {
+            now = Some(Follow::CallNow(is));
+            *call
+        }),
         Request::CallStart { room, video } => server.call_start(room, user, *video, now_ms),
         Request::CallJoin { room, call } => server.call_join(room, user, *call, now_ms).map(|()| *call),
         Request::CallHeartbeat { room, call } => server.call_heartbeat(room, user, *call, now_ms).map(|()| *call),
@@ -1075,7 +1087,7 @@ fn calls(
                 (_, Request::CallOffer { credential, offer, .. }) => {
                     Some(Follow::Relay { call, credential: credential.clone(), offer: offer.clone() })
                 }
-                _ => None,
+                _ => now,
             };
             Ok((Response::Ok { cursor: call }, follow))
         }
@@ -1679,6 +1691,8 @@ enum Follow {
     Reports(crewcraft_proto::reports::Reports),
     /// The frame answering `Receipts` (task T485).
     Receipts(crewcraft_proto::receipts::Receipts),
+    /// The frame answering `CallAct` (task T510).
+    CallNow(crewcraft_proto::call_acts::CallNow),
     /// The frame answering `Writing` (task T483).
     Writing(Vec<String>),
     /// The frame answering `LookInto` (task T495).

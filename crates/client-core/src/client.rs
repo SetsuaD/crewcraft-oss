@@ -82,6 +82,8 @@ pub enum ClientEvent {
     Receipts { id: u32, receipts: crewcraft_proto::receipts::Receipts },
     /// Calls the person had or missed, answering `ListCalls` request `id`: newest first, and whether there are older ones (T480).
     PastCalls { id: u32, more: bool, calls: Vec<crewcraft_proto::call_history::PastCall> },
+    /// How the call is that `CallAct` request `id` was about (T510).
+    CallNow { id: u32, now: crewcraft_proto::call_acts::CallNow },
     /// Explicit missing event history, sent after this Sync's other metadata (T345).
     Gap { room: String, head: u64, after: u64, oldest: u64 },
     /// The upload or file id that follows the `Ok` answering an upload request `id` (task T330e).
@@ -328,6 +330,9 @@ impl Client {
             } else if first == crewcraft_proto::writing::WRITING_TAG {
                 let (id, people) = crewcraft_proto::writing::decode_writing(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Writing { id, people });
+            } else if first == crewcraft_proto::call_acts::CALL_NOW_TAG {
+                let (id, now) = crewcraft_proto::call_acts::decode_call_now(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::CallNow { id, now });
             } else if first == crewcraft_proto::call_history::CALLS_TAG {
                 let (id, more, calls) = crewcraft_proto::call_history::decode_calls(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::PastCalls { id, more, calls });

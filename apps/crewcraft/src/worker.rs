@@ -40,6 +40,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crewcraft_client_core::call_acts::{CallAct, CallNow};
 use crewcraft_client_core::call_history::PastCall;
 use crewcraft_client_core::devices::{EndDevice, OwnDevice};
 use crewcraft_client_core::guest::GuestReply;
@@ -582,6 +583,9 @@ pub enum Event {
     CallSound(CallSoundState),
     /// Which pictures there are in the call this app is in, when that changed (task T458).
     CallPictures(CallPicturesState),
+    /// Whose hand is up in the call this app is in, and the rest of `call_acts`, first after `InCall` and then when that
+    /// changed (task T510). Never from a server that does not know them.
+    CallNow(CallNow),
     /// This app left its call in `room`; `reason` says why when it did not choose to (task T360a2).
     LeftCall {
         room: String,
@@ -774,6 +778,8 @@ pub enum Problem {
     NotInRoom,
     /// The server does not take quote replies (task T342b).
     QuotesNotOffered,
+    /// The server does not know raised hands, reactions and the like in a call (task T510).
+    CallActsNotOffered,
     /// The server does not mark messages, or the person sent all the urgent ones they can for now (task T441).
     MarksNotOffered,
     TooManyUrgent,
@@ -836,6 +842,7 @@ impl std::fmt::Display for Problem {
             Self::NotInRoom => "You are no longer in this room.",
             Self::QuotesNotOffered => "This server does not offer quoting messages.",
             Self::QuotedGone => "The message it quotes was deleted.",
+            Self::CallActsNotOffered => "This server does not know raised hands and reactions in a call.",
             Self::MarksNotOffered => "This server does not offer important and urgent messages.",
             Self::TooManyUrgent => "You have sent as many urgent messages as you can in an hour. Mark it important instead, or send it later.",
             Self::MeetingsNotOffered => "This server does not offer meetings.",
@@ -877,6 +884,7 @@ impl Problem {
                 | Self::NotInRoom
                 | Self::QuotesNotOffered
                 | Self::QuotedGone
+                | Self::CallActsNotOffered
                 | Self::MarksNotOffered
                 | Self::TooManyUrgent
                 | Self::MeetingsNotOffered
@@ -1297,6 +1305,7 @@ impl Worker {
             crypto: None,
             security_sent: None,
             calls_sent: BTreeMap::new(),
+            call_now: None,
             next_poll: Instant::now(),
             polls: 0,
             retry,
@@ -1478,6 +1487,8 @@ struct Run {
     /// This app's keys for the call it is in, and what was last said about them (task T360d3).
     crypto: Option<crate::call_crypto::CallCrypto>,
     security_sent: Option<(u64, u64, Vec<String>)>,
+    /// The last `Event::CallNow` of the call this app is in (task T510).
+    call_now: Option<CallNow>,
     /// The last calls state sent, per room (task T360a2).
     calls_sent: BTreeMap<String, RoomCalls>,
     /// The last archive times sent, per archive room (task T350d2).
@@ -1700,12 +1711,8 @@ impl Run {
                 Some(Input::Command(Command::CallStart { room, video })) => self.call_start(room, video),
                 Some(Input::Command(Command::CallJoin { room, call })) => self.call_join(room, call),
                 Some(Input::Command(Command::CallLeave { room, call })) => self.call_leave(room, call),
-                Some(Input::Command(Command::CallMute { on })) => {
-                    self.muted = on;
-                    if let Some(sound) = &self.sound {
-                        sound.order(Order::Mute(on));
-                    }
-                }
+                Some(Input::Command(Command::CallMute { on })) => self.mute(on),
+                Some(Input::Command(Command::CallAct { act })) => self.call_act(act),
                 Some(Input::Command(Command::CallCamera { on })) => {
                     if let Some(sound) = &self.sound {
                         sound.order(Order::Camera(on));
@@ -3509,6 +3516,7 @@ impl Run {
                 self.emit(Event::InCall { room: room.clone(), call });
                 self.sync_room(&room, false);
                 if anew {
+                    self.call_act(CallAct::Look);
                     self.connect_sound();
                 }
             }
@@ -3564,6 +3572,7 @@ impl Run {
         self.next_sound = None;
         self.sound_wait = SOUND_RETRY;
         self.muted = false;
+        self.call_now = None;
         // What the sound still reported is for no call.
         self.calls_entered += 1;
         room
@@ -3586,6 +3595,51 @@ impl Run {
         }
         if let Some((room, _)) = self.in_call.clone() {
             self.sync_room(&room, false);
+            self.call_act(CallAct::Look);
+        }
+    }
+
+    fn mute(&mut self, on: bool) {
+        self.muted = on;
+        if let Some(sound) = &self.sound {
+            sound.order(Order::Mute(on));
+        }
+    }
+
+    /// Do `act` in the call this app is in, and hear how the call is then (task T510). When somebody muted everybody else
+    /// since the last answer, this app mutes its microphone; what was before it entered is over.
+    fn call_act(&mut self, act: CallAct) {
+        let Some((room, call)) = self.in_call.clone() else { return };
+        let asked = act != CallAct::Look;
+        // The connection may be coming back: what was asked for is not done, and says so.
+        let Some(session) = self.session.as_mut() else {
+            if asked {
+                self.emit(Event::Failed(Problem::NotSignedIn));
+            }
+            return;
+        };
+        if !session.call_acts_offered() {
+            if asked {
+                self.emit(Event::Failed(Problem::CallActsNotOffered));
+            }
+            return;
+        }
+        match session.call_act(&room, call, act) {
+            Ok(now) => {
+                let muted = self.call_now.as_ref().is_some_and(|before| now.muted_ms > before.muted_ms) && now.muted_by != self.me;
+                if self.call_now.as_ref() != Some(&now) {
+                    self.call_now = Some(now.clone());
+                    self.emit(Event::CallNow(now));
+                }
+                if muted {
+                    self.mute(true);
+                }
+            }
+            // The call ended, or they left the room, a moment ago: the heartbeat finds that out.
+            Err(LabError::Chat(ChatError::Rejected(_))) if !asked => {}
+            Err(error) => {
+                self.request_failed(error);
+            }
         }
     }
 

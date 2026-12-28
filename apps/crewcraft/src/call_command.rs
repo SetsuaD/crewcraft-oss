@@ -1,18 +1,21 @@
 //! A call from the command line (task T454): `crewcraft lab call` signs in, starts the room's call or joins the one
-//! there is, and reads `mute`, `unmute`, `camera on`, `camera off`, `screen on`, `screen off`, `who` and `leave` until the call is over. The call itself is the worker's, the
-//! same as in the window. `main.rs` reads the lines and prints; here is everything between, so a test can drive it.
+//! there is, and reads `mute`, `unmute`, `camera on`, `camera off`, `screen on`, `screen off`, `hand up`, `react` and the rest of
+//! `COMMANDS` until the call is over. The call itself is the worker's, the same as in the window. `main.rs` reads the lines and prints; here is everything between, so a test can drive it.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
+use crewcraft_client_core::call_acts::{CallAct, CallNow};
 use crewcraft_desktop_ui::{call_problems, camera_problem, no_room_problem, screen_problem};
+use crewcraft_proto::push::{REACTIONS, reaction_name};
 use crewcraft_ui_model::{CallPicture, CallPicturesState, CallSoundState, Command, ScreenChoice, ScreenSource, ScreensOffered, SoundLink};
 
 use crate::room_commands::printable;
 use crate::signed_in::Credentials;
 use crate::worker::{Event, Worker};
 
-pub const COMMANDS: &str = "mute, unmute, camera on, camera off, screen on, screen off, who, leave";
+pub const COMMANDS: &str = "mute, unmute, camera on, camera off, screen on, screen off, hand up, hand down [PERSON], react NAME, mute others, \
+                            hands down, spotlight PERSON, spotlight off, who, leave";
 /// How often the typed lines are looked at.
 const TURN: Duration = Duration::from_millis(50);
 /// How long the server has to answer the leaving; the call is left on this side either way.
@@ -28,6 +31,8 @@ struct Now {
     /// What `screen on` listed, for the number after it.
     screens: Vec<ScreenSource>,
     leaving: Option<Instant>,
+    /// Raised hands and the like, once the server told of them.
+    acts: Option<CallNow>,
 }
 
 /// Be in `room`'s call until the person leaves it (or `lines` ends), and tell what happens with `say`, a line each. The
@@ -102,14 +107,28 @@ fn typed(worker: &Worker, now: &mut Now, room: &str, call: u64, line: &str, say:
             let speaking = now.sound.as_ref().map(|sound| sound.speaking.clone()).unwrap_or_default();
             let people = now.people.iter().map(|person| {
                 let is = |shows| now.pictures.shown.contains(&(person.clone(), shows));
-                let says =
-                    [(speaking.contains(person), "speaking"), (is(CallPicture::Camera), "camera on"), (is(CallPicture::Screen), "sharing a screen")];
+                let acts = now.acts.as_ref();
+                let says = [
+                    (speaking.contains(person), "speaking"),
+                    (is(CallPicture::Camera), "camera on"),
+                    (is(CallPicture::Screen), "sharing a screen"),
+                    (acts.is_some_and(|acts| acts.hands.contains(person)), "hand up"),
+                    (acts.is_some_and(|acts| acts.spotlight.as_ref() == Some(person)), "in the spotlight"),
+                ];
                 let says: Vec<_> = says.into_iter().filter_map(|(so, says)| so.then_some(says)).collect();
                 printable(person) + &if says.is_empty() { String::new() } else { format!(" ({})", says.join(", ")) }
             });
             say(&format!("In the call: {}.", people.collect::<Vec<_>>().join(", ")));
         }
         _ => {
+            match act(line) {
+                Some(Ok(act)) => {
+                    worker.send(Command::CallAct { act });
+                    return;
+                }
+                Some(Err(why)) => return say(&why),
+                None => {}
+            }
             let number = line.strip_prefix("screen on ").and_then(|number| number.trim().parse::<usize>().ok());
             match (number.and_then(|number| now.screens.get(number.checked_sub(1)?)), number) {
                 (Some(screen), _) => {
@@ -120,6 +139,29 @@ fn typed(worker: &Worker, now: &mut Now, room: &str, call: u64, line: &str, say:
             }
         }
     }
+}
+
+/// What `line` asks to do in the call besides speaking; `None` when it is something else, and why it cannot be.
+fn act(line: &str) -> Option<Result<CallAct, String>> {
+    let act = match line {
+        "hand up" => CallAct::RaiseHand,
+        "hand down" => CallAct::LowerHand,
+        "hands down" => CallAct::LowerHands,
+        "mute others" => CallAct::MuteOthers,
+        "spotlight off" => CallAct::EndSpotlight,
+        _ => {
+            if let Some(name) = line.strip_prefix("react") {
+                let code = REACTIONS.iter().zip(1..).find(|(known, _)| known.eq_ignore_ascii_case(name.trim())).map(|(_, code)| code);
+                return Some(code.map(CallAct::React).ok_or_else(|| format!("Use react and one of {}.", REACTIONS.join(", "))));
+            }
+            if let Some(person) = line.strip_prefix("hand down ") {
+                return Some(Ok(CallAct::LowerHandOf(person.trim().to_owned())));
+            }
+            let person = line.strip_prefix("spotlight ")?;
+            CallAct::Spotlight(person.trim().to_owned())
+        }
+    };
+    Some(Ok(act))
 }
 
 /// What `event` changes; the result once the call is over.
@@ -135,6 +177,7 @@ fn happened(worker: &Worker, now: &mut Now, room: &str, event: Event, say: &mut 
         Event::Calls { room: at, open: Some(open), .. } if at == room => now.people = open.participants,
         Event::CallSound(sound) => sounds(now, sound, say),
         Event::CallPictures(pictures) => shows(now, pictures, say),
+        Event::CallNow(acts) => acted(now, acts, say),
         Event::LeftCall { reason, .. } if now.call.is_some() => {
             return Some(match reason {
                 Some(reason) if now.leaving.is_none() => Err(reason),
@@ -147,6 +190,30 @@ fn happened(worker: &Worker, now: &mut Now, room: &str, event: Event, say: &mut 
         _ => {}
     }
     None
+}
+
+/// Say what is new of the hands, reactions, muting and spotlight, and at first what is there already.
+fn acted(now: &mut Now, acts: CallNow, say: &mut dyn FnMut(&str)) {
+    let first = now.acts.is_none();
+    let before = now.acts.replace(acts.clone()).unwrap_or_default();
+    for person in acts.hands.iter().filter(|person| !before.hands.contains(person)) {
+        say(&format!("{}: hand up.", printable(person)));
+    }
+    for person in before.hands.iter().filter(|person| !acts.hands.contains(person)) {
+        say(&format!("{}: hand down.", printable(person)));
+    }
+    let last = before.reactions.iter().map(|reaction| reaction.number).max().unwrap_or(0);
+    for reaction in acts.reactions.iter().filter(|reaction| reaction.number > last) {
+        say(&format!("{}: {}.", printable(&reaction.person), reaction_name(reaction.reaction).unwrap_or_default()));
+    }
+    if acts.muted_ms > before.muted_ms && !first {
+        say(&format!("{} muted everybody else.", printable(&acts.muted_by)));
+    }
+    match &acts.spotlight {
+        Some(person) if acts.spotlight != before.spotlight => say(&format!("{} is in the spotlight.", printable(person))),
+        None if before.spotlight.is_some() => say("Nobody is in the spotlight any more."),
+        _ => {}
+    }
 }
 
 /// Say how the call sounds, only what is new of it. Who speaks changes all the time: `who` says that.

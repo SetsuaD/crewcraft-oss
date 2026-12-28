@@ -13,6 +13,7 @@ pub mod activity;
 pub mod admin;
 pub mod archive_people;
 pub mod audit;
+pub mod call_acts;
 pub mod calls;
 pub mod cert_policy;
 pub mod connection;

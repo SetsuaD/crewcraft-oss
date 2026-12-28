@@ -16,6 +16,7 @@ use crewcraft_client_core::camera_notes::WithoutNotes;
 use crewcraft_client_core::notify::Settings;
 use crewcraft_client_core::room_view::{GuestLobbyState, Importance, Shown, Unloaded};
 use crewcraft_client_core::sections::{self, Edit, Section};
+use crewcraft_proto::call_acts::{CallAct, CallNow};
 use crewcraft_proto::call_history::PastCall;
 use crewcraft_proto::devices::{EndDevice, OwnDevice};
 use crewcraft_proto::feedback::{self, Feedback};
@@ -619,6 +620,16 @@ impl SignedInSession {
     /// Whether the server lists the calls the person had or missed (task T480).
     pub fn call_history_offered(&self) -> bool {
         self.chat.call_history()
+    }
+
+    /// Whether the server knows raised hands and reactions in a call (task T510).
+    pub fn call_acts_offered(&self) -> bool {
+        self.chat.call_acts()
+    }
+
+    /// Do `act` in call `call` of `room`; returns how the call is then (task T510).
+    pub fn call_act(&mut self, room: &str, call: u64, act: CallAct) -> Result<CallNow, LabError> {
+        self.chat.call_act(room, call, act, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// The calls the person had or missed, or only the missed ones, that started before call `before` (0: the newest), newest

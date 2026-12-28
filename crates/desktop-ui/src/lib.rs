@@ -16,6 +16,7 @@ mod access;
 mod app_update;
 pub mod appearance;
 mod calendar;
+mod call_acts;
 mod call_bar;
 mod call_stage;
 mod calls_page;
@@ -502,6 +503,8 @@ pub enum Update {
     CallSound(crewcraft_ui_model::CallSoundState),
     /// Which pictures there are in the call this app is in, when that changed (T459).
     CallPictures(crewcraft_ui_model::CallPicturesState),
+    /// Whose hand is up in the call this app is in, who reacts, and the rest of it, when that changed (T510).
+    CallNow(crewcraft_client_core::call_acts::CallNow),
     /// This app's call in `room` is end-to-end encrypted under key id `kid`, with the sender keys of `from` received
     /// (task T360d3).
     CallSecurity {
@@ -814,6 +817,7 @@ impl fmt::Debug for Update {
             }
             Self::SoundDevices(found) => f.debug_tuple("SoundDevices").field(found).finish(),
             Self::Screens(found) => f.debug_tuple("Screens").field(found).finish(),
+            Self::CallNow(now) => f.debug_struct("CallNow").field("hands", &now.hands.len()).finish_non_exhaustive(),
             Self::CallPictures(pictures) => f.debug_struct("CallPictures").field("shown", &pictures.shown.len()).finish_non_exhaustive(),
             Self::CallSound(sound) => {
                 f.debug_struct("CallSound").field("link", &sound.link).field("muted", &sound.muted).field("speaking", &sound.speaking.len()).finish()
@@ -1119,6 +1123,8 @@ pub struct Window {
     call_sound: Option<crewcraft_ui_model::CallSoundState>,
     /// The pictures of the call this app is in (T459).
     pictures: call_stage::Pictures,
+    /// Raised hands and reactions in it (T510).
+    acts: call_acts::Acts,
     /// Whose sender keys reached this app in the call it is in (T360d3).
     call_security: Option<(u64, Vec<String>)>,
     /// Rooms nobody can write in: imported archives (T350d2) and rooms somebody archived (T509). Listed under Archive.
@@ -1760,6 +1766,7 @@ impl Window {
             }
             Update::CallSound(sound) => self.call_sounds(sound),
             Update::CallPictures(pictures) => self.call_pictures(pictures),
+            Update::CallNow(now) => self.call_now(now),
             Update::SoundDevices(found) => self.sound_found(found),
             Update::Screens(found) => self.screens_found(found),
             Update::InCall { room, call, reason } => {
@@ -1773,6 +1780,7 @@ impl Window {
                     self.call_sound = None;
                     self.forget_call_said();
                     self.call_pictures_anew();
+                    self.call_acts_anew();
                 }
                 if let Some(reason) = reason {
                     self.notice = Some(reason);

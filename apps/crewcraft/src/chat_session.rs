@@ -10,6 +10,7 @@ use crewcraft_client_core::requests::Reply as RequestReply;
 use crewcraft_client_core::room_view::{CurrentWindow, GuestLobbyState, Importance, RoomView, Unloaded};
 use crewcraft_client_core::session::{ClientSession, Phase, SessionError};
 use crewcraft_proto::activity::{ActivityFilter, ActivityKind, ActivitySnapshot};
+use crewcraft_proto::call_acts::{CallAct, CallNow};
 use crewcraft_proto::call_history::PastCall;
 use crewcraft_proto::devices::{EndDevice, OwnDevice};
 use crewcraft_proto::find::{Ask, Found};
@@ -1388,6 +1389,28 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     && answered == id
                 {
                     return Ok(receipts);
+                }
+            }
+        }
+    }
+
+    /// Whether the server knows raised hands and the rest of `call_acts` (`more::CALL_ACTS`, task T510).
+    pub fn call_acts(&self) -> bool {
+        self.more & crewcraft_proto::more::CALL_ACTS != 0
+    }
+
+    /// Do `act` in call `call` of `room`, which this person is in; returns how the call is then (task T510).
+    pub fn call_act(&mut self, room: &str, call: u64, act: CallAct, deadline: Instant) -> Result<CallNow, ChatError> {
+        if !self.call_acts() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = self.accepted(Request::CallAct { room: room.to_owned(), call, act }, deadline)?;
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::CallNow { id: answered, now } = event
+                    && answered == id
+                {
+                    return Ok(now);
                 }
             }
         }

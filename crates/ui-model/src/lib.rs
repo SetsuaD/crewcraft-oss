@@ -193,6 +193,8 @@ pub enum Command {
     CallOtherCamera,
     /// Share this screen or window with the call this app is in, or stop (task T460).
     CallScreen { share: Option<ScreenChoice> },
+    /// Raise a hand, react and the like in the call this app is in (task T510).
+    CallAct { act: crewcraft_client_core::call_acts::CallAct },
     /// Add (`on`) or take back the reaction with code `reaction` (see `crewcraft_proto::push::REACTIONS`) on the message
     /// at `target` in `room` (task T341b).
     React { room: String, target: u64, reaction: u8, on: bool },

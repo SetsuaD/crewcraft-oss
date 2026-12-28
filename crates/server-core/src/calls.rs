@@ -41,6 +41,8 @@ pub struct Call {
     pub keys: BTreeMap<String, [u8; 32]>,
     /// Sealed sender keys waiting for their recipient, by (recipient, sender, kid) (task T360d2).
     pub sealed: BTreeMap<(String, String, u64), Vec<u8>>,
+    /// Raised hands and what else people do in it (task T510). Not journaled either.
+    pub acts: crate::call_acts::Acts,
 }
 
 /// The most key ids a sender keeps sealed for one recipient: older ones are dropped as new ones arrive (rotation).
@@ -111,6 +113,7 @@ impl Calls {
             present: BTreeMap::from([(actor.to_owned(), now_ms)]),
             keys: BTreeMap::new(),
             sealed: BTreeMap::new(),
+            acts: Default::default(),
         };
         self.calls.insert(id, call);
         self.open.insert(room.to_owned(), id);
@@ -125,7 +128,7 @@ impl Calls {
         self.open.contains_key(room)
     }
 
-    fn open_in_mut(&mut self, room: &str, call: u64) -> Option<&mut Call> {
+    pub(crate) fn open_in_mut(&mut self, room: &str, call: u64) -> Option<&mut Call> {
         let id = *self.open.get(room).filter(|id| **id == call)?;
         self.calls.get_mut(&id)
     }
@@ -136,6 +139,7 @@ impl Calls {
             record.present.clear();
             record.keys.clear();
             record.sealed.clear();
+            record.acts = Default::default();
             self.open.remove(&record.room);
         }
     }
@@ -160,6 +164,7 @@ fn end_line(call: &Call, ended_ms: u64) -> String {
 fn forget(call: &mut Call, person: &str) {
     call.present.remove(person);
     call.keys.remove(person);
+    call.acts.forget(person);
     call.sealed.retain(|(to, from, _), _| to != person && from != person);
 }
 

@@ -87,6 +87,8 @@
 //!   `look_into` for its fields and its frame (169).
 //! - tag 95 `Feedback` (task T506), announced by `more::FEEDBACK`: what a person says about the app. See `feedback` for its
 //!   fields and the frame that follows its answer (170).
+//! - tag 96 `CallAct` (task T510), announced by `more::CALL_ACTS`: a raised hand, a reaction and more in a call. See
+//!   `call_acts` for its fields and the frame that follows its answer (172).
 //! - tag 92 `FindFiles` (task T493), announced by `more::FILE_PAGES`: the files of all rooms page after page. See `file_pages`
 //!   for its fields and the page frame (167).
 //! - tag 57 `OpenDirect` (task T318), announced by `FEATURE_DIRECT`: find or make the direct message with one person.
@@ -395,6 +397,8 @@ pub const SERVICE_ROOM: u8 = 93;
 pub const LOOK_INTO: u8 = 94;
 /// `Feedback` (task T506).
 pub const FEEDBACK: u8 = 95;
+/// `CallAct` (task T510).
+pub const CALL_ACT: u8 = 96;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -542,6 +546,12 @@ pub enum Request {
     LookInto(crate::look_into::Ask),
     /// What the person says about the app, for whoever the server passes that on to (task T506; `feedback`).
     Feedback(crate::feedback::Feedback),
+    /// Do something in call `call` of `room` besides speaking, and hear how the call is (task T510; `call_acts`).
+    CallAct {
+        room: String,
+        call: u64,
+        act: crate::call_acts::CallAct,
+    },
     /// Send a message at a time to come (task T487; `later`).
     Later {
         draft: crate::later::Draft,
@@ -1207,6 +1217,13 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.extend_from_slice(&id.to_be_bytes());
             crate::feedback::write_feedback(&mut out, feedback)?;
         }
+        Request::CallAct { room, call, act } => {
+            out.push(CALL_ACT);
+            out.extend_from_slice(&id.to_be_bytes());
+            write_str(&mut out, room, 1, MAX_NAME)?;
+            out.extend_from_slice(&call.to_be_bytes());
+            crate::call_acts::write_act(&mut out, act)?;
+        }
         Request::Later { draft } => {
             out.push(LATER);
             out.extend_from_slice(&id.to_be_bytes());
@@ -1584,6 +1601,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != SERVICE_ROOM
         && tag != LOOK_INTO
         && tag != FEEDBACK
+        && tag != CALL_ACT
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -1752,6 +1770,11 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         FIND_FILES => Request::FindFiles(crate::file_pages::read_ask(bytes, &mut pos)?),
         LOOK_INTO => Request::LookInto(crate::look_into::read_ask(bytes, &mut pos)?),
         FEEDBACK => Request::Feedback(crate::feedback::read_feedback(bytes, &mut pos)?),
+        CALL_ACT => Request::CallAct {
+            room: read_string(bytes, &mut pos, 1, MAX_NAME)?,
+            call: read_u64(bytes, &mut pos)?,
+            act: crate::call_acts::read_act(bytes, &mut pos)?,
+        },
         LATER => Request::Later { draft: crate::later::read_draft(bytes, &mut pos)? },
         WAITING => {
             let [what] = read_array::<1>(bytes, &mut pos)?;
@@ -2656,7 +2679,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 96, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 97, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

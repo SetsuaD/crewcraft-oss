@@ -48,6 +48,8 @@ enum Do {
     LeaveCall,
     Mute,
     Camera,
+    Hand,
+    MuteOthers,
     Share,
     StopSharing,
     Sound,
@@ -74,7 +76,7 @@ const COMMAND_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
 const ALT_SHIFT: Modifiers = Modifiers::ALT.plus(Modifiers::SHIFT);
 
 /// The keys, in the order the list shows them.
-const KEYS: [(Modifiers, Key, Do); 19] = [
+const KEYS: [(Modifiers, Key, Do); 20] = [
     (Modifiers::COMMAND, Key::K, Do::Find),
     (Modifiers::NONE, Key::F1, Do::Keys),
     (Modifiers::COMMAND, Key::Num1, Do::Activity),
@@ -94,6 +96,7 @@ const KEYS: [(Modifiers, Key, Do); 19] = [
     (COMMAND_SHIFT, Key::M, Do::Members),
     (Modifiers::COMMAND, Key::D, Do::Mute),
     (COMMAND_SHIFT, Key::D, Do::Camera),
+    (COMMAND_SHIFT, Key::H, Do::Hand),
 ];
 
 /// Keys that belong to the control they are pressed in, which the list names too.
@@ -147,6 +150,8 @@ impl Do {
             Self::LeaveCall => "Leave the call",
             Self::Mute => "Mute or unmute your microphone in the call",
             Self::Camera => "Turn your camera on or off in the call",
+            Self::Hand => "Raise your hand in the call, or lower it",
+            Self::MuteOthers => "Mute everybody else in the call",
             Self::Share => "Share your screen with the call",
             Self::StopSharing => "Stop sharing your screen",
             Self::Sound => "Choose the microphone and speaker for calls",
@@ -300,6 +305,8 @@ impl Window {
         }
         can.extend(self.call_muted().map(|_| Do::Mute));
         can.extend(self.camera_on().map(|_| Do::Camera));
+        can.extend(self.hand_up().map(|_| Do::Hand));
+        can.extend(self.leads_call().then_some(Do::MuteOthers));
         can.extend(self.screen_on().map(|on| if on { Do::StopSharing } else { Do::Share }));
         can.extend(self.sound_offered().then_some(if self.pictures.has_camera { Do::Devices } else { Do::Sound }));
         can.extend(self.tone_on().map(|_| Do::Tone));
@@ -431,6 +438,14 @@ impl Window {
             }
             Do::Camera => {
                 self.toggle_camera();
+                return false;
+            }
+            Do::Hand => {
+                self.toggle_hand();
+                return false;
+            }
+            Do::MuteOthers => {
+                self.call_act(crewcraft_client_core::call_acts::CallAct::MuteOthers);
                 return false;
             }
             Do::Share | Do::StopSharing => {

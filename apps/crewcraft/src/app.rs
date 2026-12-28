@@ -1002,6 +1002,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::InCall { room, call } => vec![Update::InCall { room, call: Some(call), reason: None }],
         Event::LeftCall { room, reason } => vec![Update::InCall { room, call: None, reason }],
         Event::CallSound(sound) => vec![Update::CallSound(sound)],
+        Event::CallNow(now) => vec![Update::CallNow(now)],
         Event::CallPictures(pictures) => vec![Update::CallPictures(pictures)],
         Event::CallSecurity { room, call, kid, from } => vec![Update::CallSecurity { room, call, kid, from }],
         Event::SearchResults { query, hits } => vec![Update::SearchResults {

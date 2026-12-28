@@ -58,6 +58,9 @@ pub const FEEDBACK: u64 = 32768;
 /// Archiving a room and restoring it, and which rooms are archived: `room_details::Detail::Archived` (task T509).
 pub const ARCHIVING: u64 = 65536;
 
+/// Raised hands, reactions, muting everybody else and the spotlight in a call: `call_acts` (task T510).
+pub const CALL_ACTS: u64 = 131_072;
+
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
     | SECTIONS
@@ -75,4 +78,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | LOOK_INTO
     | NOT_YET
     | FEEDBACK
-    | ARCHIVING;
+    | ARCHIVING
+    | CALL_ACTS;
