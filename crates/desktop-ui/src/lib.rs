@@ -62,6 +62,7 @@ mod share;
 mod sound;
 mod status;
 pub mod text;
+mod thread;
 mod versions;
 mod writing;
 
@@ -1017,6 +1018,10 @@ pub struct Window {
     bubbles: Option<appearance::BubbleColors>,
     /// The person's own message they clicked, by cursor: its Edit and Delete show under it (T316).
     selected_message: Option<u64>,
+    /// The thread it was chosen in, as in `open_thread`; `None` for the conversation (T516).
+    selected_thread: Option<(String, u64)>,
+    /// A message that gets other words in the thread's box (T516).
+    thread_edit: Option<thread::Edit>,
     /// Return real keyboard focus to the room after a confirmed unread action closes its conversation (T344).
     focus_room: Option<String>,
     /// The person's own room settings as the worker last reported them, kept across a new room list (T346).
@@ -1365,8 +1370,8 @@ struct Bubbles<'a> {
     reactions: &'a std::collections::BTreeMap<u64, crewcraft_ui_model::MessageReactions>,
     pinned: Option<u64>,
     saved: &'a std::collections::BTreeSet<u64>,
-    /// Whether reply, edit and delete controls are offered here (not inside the thread pane).
-    actions: bool,
+    /// In the thread pane: its box is for the reply, and a reply carries no quote.
+    thread: bool,
     /// An archive room (T350d2): nothing can be selected, replied to or reacted to.
     read_only: bool,
     clock: Option<Clock>,
@@ -2004,6 +2009,7 @@ impl Window {
                 self.room_labels.clear();
                 self.in_call = None;
                 self.open_thread = None;
+                self.thread_edit = None;
                 self.thread_draft.clear();
                 self.feeds.clear();
                 self.stale.clear();
@@ -2033,6 +2039,7 @@ impl Window {
             ui.memory_mut(|memory| memory.stop_text_input());
         }
         self.drawn = Some((screen, gate));
+        self.threads_end();
         if back_pressed(ui) && !self.go_back(ui) {
             self.leaving = true;
         }
@@ -2528,7 +2535,7 @@ impl Window {
         let look = Bubbles {
             me: &me,
             colors: self.bubbles,
-            selected: self.selected_message,
+            selected: self.chosen(false),
             confirming: self.confirm_delete,
             files: &files,
             previews: &previews,
@@ -2550,7 +2557,7 @@ impl Window {
             times: &times,
             polls: &polls,
             seen: &seen,
-            actions: true,
+            thread: false,
             focus,
             scroll: !self.focus_scrolled,
         };
@@ -2611,6 +2618,9 @@ impl Window {
         });
         self.focus_to = focus_to.or(self.focus_to.take());
         self.note_place(&room, &place);
+        if matches!(action, Some(MessageAction::Select(_))) && self.selected_thread.take().is_some() {
+            self.selected_message = None;
+        }
         self.message_action(&room, action);
         if focus_found {
             self.focus_scrolled = true;
@@ -2796,7 +2806,7 @@ impl Window {
                 let look = Bubbles {
                     me: &me,
                     colors: self.bubbles,
-                    selected: self.selected_message,
+                    selected: self.chosen(false),
                     confirming: self.confirm_delete,
                     files: &files,
                     previews: &previews,
@@ -2818,7 +2828,7 @@ impl Window {
                     times: &times,
                     polls: &polls,
                     seen: &seen,
-                    actions: true,
+                    thread: false,
                     focus,
                     scroll: !self.focus_scrolled,
                 };
@@ -3132,7 +3142,12 @@ impl Window {
         } else if let Some(room) = selected.as_deref().filter(|room| self.quoting(room).is_some()) {
             self.cancel_quote(room);
         } else if self.open_thread.as_ref().is_some_and(|(room, _)| Some(room) == selected.as_ref()) {
-            self.close_thread();
+            if self.thread_edit.is_some() {
+                self.end_thread_edit();
+                self.focus_to = Some(Return::ThreadReply);
+            } else {
+                self.close_thread();
+            }
         } else {
             return false;
         }
@@ -3873,13 +3888,13 @@ impl Window {
         let saved = self.saved_in(room);
         let times = self.sent_times.get(room).cloned().unwrap_or_default();
         let seen = Default::default();
-        let polls = polls::Shown::default();
+        let polls = self.polls_in(room).in_thread();
         let read_only = self.archived.contains(room);
         let look = Bubbles {
             me: &me,
             colors: self.bubbles,
-            selected: self.selected_message,
-            confirming: false,
+            selected: self.chosen(true),
+            confirming: self.confirm_delete,
             files: &files,
             previews: &previews,
             replies: &replies,
@@ -3900,38 +3915,61 @@ impl Window {
             times: &times,
             polls: &polls,
             seen: &seen,
-            actions: false,
+            thread: true,
             focus: None,
             scroll: false,
         };
         let mut action = None;
-        let below = 90.0 + self.mentions.height(mentions::Field::Thread);
+        // A button is under the box, and one is beside the line over it while a message gets other words.
+        let buttons = if self.thread_edit.is_some() { 2.0 } else { 1.0 };
+        let below = 72.0 + buttons * ui.spacing().interact_size.y + self.mentions.height(mentions::Field::Thread);
         ScrollArea::vertical().id_salt(("thread", room, parent)).max_height(ui.available_height() - below).auto_shrink(false).show(ui, |ui| {
-            // The thread's copies of its messages take no returning focus: that goes to the conversation.
+            // The message is in the conversation too, and there it takes the returning focus unless it was chosen here.
+            let mut elsewhere = None;
+            let focus_to = if self.selected_thread.is_some() { &mut self.focus_to } else { &mut elsewhere };
             for row in &rows {
                 author_ui(ui, row, &me);
-                action = bubble_ui(ui, row, &look, &mut None).or(action.take());
+                action = bubble_ui(ui, row, &look, focus_to).or(action.take());
             }
         });
-        self.message_action(room, action);
+        self.thread_action(room, parent, action);
         if self.archived.contains(room) {
             ui.weak(self.archive_words(room));
             return;
         }
-        let label = ui.label("Reply in thread");
+        let mut cancel = false;
+        let editing = self.thread_edit.is_some();
+        let label = if editing {
+            ui.horizontal(|ui| {
+                let label = ui.label("Editing your message");
+                cancel = ui.button("Cancel editing").clicked();
+                label
+            })
+            .inner
+        } else {
+            ui.label("Reply in thread")
+        };
         let id = ui.make_persistent_id("crewcraft-thread-reply");
         self.format_keys(ui, mentions::Field::Thread, id);
         self.mention_ui(ui, room, mentions::Field::Thread, id, phone);
         let edit = TextEdit::multiline(&mut self.thread_draft).id(id).desired_rows(2).desired_width(f32::INFINITY);
         let reply = ui.add(edit).labelled_by(label.id);
         focus_if(&mut self.focus_to, Return::ThreadReply, &reply);
-        if ui.button("Send reply").clicked() {
+        if cancel {
+            self.end_thread_edit();
+            self.focus_to = Some(Return::ThreadReply);
+        } else if ui.button(if editing { "Save" } else { "Send reply" }).clicked() {
             let text = self.thread_draft.trim().to_owned();
             if text.chars().count() > crewcraft_ui_model::MAX_DRAFT_CHARS {
                 self.notice = Some(format!("Messages can be up to {} characters.", crewcraft_ui_model::MAX_DRAFT_CHARS));
             } else if !text.is_empty() {
                 self.thread_draft.clear();
-                self.actions.push(Action::Room(Command::Reply { room: room.to_owned(), parent, text }));
+                let room = room.to_owned();
+                self.actions.push(Action::Room(match self.thread_edit.as_ref().map(|edit| edit.cursor) {
+                    Some(target) => Command::Edit { room, target, text },
+                    None => Command::Reply { room, parent, text },
+                }));
+                self.end_thread_edit();
             }
         }
     }
@@ -4485,8 +4523,8 @@ fn author_text(author: &str) -> Cow<'_, str> {
 }
 
 /// One feed row as a bubble (T315): the person's own on the right, everyone else's on the left. Selected messages
-/// offer personal bookmarks, room pins and the message's allowed editing/reply actions. Where actions are offered (the
-/// conversation, not the thread pane), the control `focus_to` names takes keyboard focus when it is drawn (T407).
+/// offer personal bookmarks, room pins and the message's allowed editing/reply actions. The control `focus_to` names takes
+/// keyboard focus when it is drawn (T407).
 fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Option<Return>) -> Option<MessageAction> {
     let (me, colors, selected, confirming, files) = (look.me, look.colors, look.selected, look.confirming, look.files);
     let mine = side(row, me) == Side::Mine;
@@ -4580,7 +4618,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
                         } else {
                             rich_text::words_ui(ui, &words, &named, fill)
                         };
-                        if let Some(cursor) = selectable.filter(|_| look.actions) {
+                        if let Some(cursor) = selectable {
                             focus_if(focus_to, Return::Message(cursor), &response);
                             // A message focus moves to comes into view.
                             if response.gained_focus() {
@@ -4593,7 +4631,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
                             _ => {}
                         }
                         if let Some(poll) = poll {
-                            action = look.polls.ui(ui, poll.cursor, look.actions && !look.read_only, focus_to).or(action.take());
+                            action = look.polls.ui(ui, poll.cursor, !look.read_only, focus_to).or(action.take());
                         }
                     });
                 });
@@ -4664,7 +4702,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
         });
     }
     // The reactions to choose from, for a selected message (T341b).
-    if let Some(cursor) = selectable.filter(|cursor| Some(*cursor) == selected && look.actions && !look.read_only) {
+    if let Some(cursor) = selectable.filter(|cursor| Some(*cursor) == selected && !look.read_only) {
         let yours = |code: u8| {
             look.reactions
                 .get(&cursor)
@@ -4721,9 +4759,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
         under(ui, layout, |ui| {
             let text = if count == 1 { "1 reply".to_owned() } else { format!("{count} replies") };
             let replies = ui.add(small(ui, text));
-            if look.actions {
-                focus_if(focus_to, Return::Replies(cursor), &replies);
-            }
+            focus_if(focus_to, Return::Replies(cursor), &replies);
             if replies.clicked() {
                 action = Some(MessageAction::OpenThread(cursor, Return::Replies(cursor)));
             }
@@ -4732,8 +4768,8 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
     // Reply, for any selected message (T340b).
     if let Some(cursor) = selectable.filter(|cursor| Some(*cursor) == selected)
         && own_message.is_none()
-        && look.actions
         && !look.read_only
+        && (!look.thread || look.can_report || look.moderates)
     {
         // Reply goes away with the selection, so focus comes back to the message itself when the thread closes.
         under(ui, layout, |ui| {
@@ -4741,12 +4777,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
                 confirm_delete_ui(ui, cursor, "Delete this message for everyone?", focus_to, &mut action);
                 return;
             }
-            if ui.button("Reply").clicked() {
-                action = Some(MessageAction::OpenThread(cursor, Return::Message(cursor)));
-            }
-            if look.can_quote && ui.button("Quote").clicked() {
-                action = Some(MessageAction::Quote(cursor));
-            }
+            answer_ui(ui, cursor, look, &mut action);
             if look.can_report {
                 let report = ui.button("Report");
                 if report.clicked() {
@@ -4763,7 +4794,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
             }
         });
     }
-    if let Some((cursor, text)) = own_message.filter(|(cursor, _)| Some(*cursor) == selected && look.actions && !look.read_only) {
+    if let Some((cursor, text)) = own_message.filter(|(cursor, _)| Some(*cursor) == selected && !look.read_only) {
         under(ui, layout, |ui| {
             if confirming {
                 confirm_delete_ui(ui, cursor, "Delete this message?", focus_to, &mut action);
@@ -4777,17 +4808,25 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
                 if !look.origins.contains_key(&cursor) && look.polls.at(cursor).is_none() && ui.button("Edit").clicked() {
                     action = Some(MessageAction::Edit(cursor, text));
                 }
-                if ui.button("Reply").clicked() {
-                    action = Some(MessageAction::OpenThread(cursor, Return::Message(cursor)));
-                }
-                if look.can_quote && ui.button("Quote").clicked() {
-                    action = Some(MessageAction::Quote(cursor));
-                }
+                answer_ui(ui, cursor, look, &mut action);
             }
         });
     }
     ui.add_space(2.0);
     action
+}
+
+/// The buttons that answer the message at `cursor`: in its thread, or with a quote of it.
+fn answer_ui(ui: &mut Ui, cursor: u64, look: &Bubbles<'_>, action: &mut Option<MessageAction>) {
+    if look.thread {
+        return;
+    }
+    if ui.button("Reply").clicked() {
+        *action = Some(MessageAction::OpenThread(cursor, Return::Message(cursor)));
+    }
+    if look.can_quote && ui.button("Quote").clicked() {
+        *action = Some(MessageAction::Quote(cursor));
+    }
 }
 
 /// A row of buttons under a message, on the side of `layout`: side by side in line, whatever their heights are.

@@ -144,6 +144,9 @@ impl Window {
         if !self.thread_draft.trim().is_empty() {
             texts.push(&self.thread_draft);
         }
+        if let Some(edit) = self.thread_edit.as_ref().filter(|edit| !edit.waiting.trim().is_empty()) {
+            texts.push(&edit.waiting);
+        }
         texts.join("\n\n")
     }
 }
