@@ -42,7 +42,9 @@
 //!   `["ok"]` (task T620e);
 //! - `[VERSION, "service-read", name, room, owner, "on" or "off"]` is answered `["ok", "changed"]` or `["ok", "already so"]`,
 //!   and `[VERSION, "service-rooms", name]` `["rooms", lines]`, one line per room as `service_admin::rooms_of` writes them,
-//!   at most `DEVICE_LINES_BYTES` of them (task T622b).
+//!   at most `DEVICE_LINES_BYTES` of them (task T622b);
+//! - `[VERSION, "service-notice-room", name, person, room name, "pin" or "leave"]` is answered `["ok", sentence]`, what the
+//!   command prints (task T519).
 //!
 //! - `[VERSION, "person-devices", email]` is answered as `service-devices` is, and `[VERSION, "person-revoke", email,
 //!   number]` as `service-revoke`; `[VERSION, "person-reset", email]` is answered `["ok", devices]`, the number of
@@ -228,6 +230,12 @@ fn answer(
                 service_admin::reading(accounts, rooms, record, name, room, &canonical(owner)?, *on == "on")
             };
             both(accounts, rooms, change).map(|changed| vec!["ok".to_owned(), if changed { "changed" } else { "already so" }.to_owned()])
+        }
+        [VERSION, "service-notice-room", name, person, room_name, pin @ ("pin" | "leave")] => {
+            let change = |accounts: &mut AccountStore, rooms: &mut DurableServer| {
+                service_admin::notice_room(accounts, rooms, record, name, &canonical(person)?, room_name, *pin == "pin")
+            };
+            both(accounts, rooms, change).map(|says| vec!["ok".to_owned(), says])
         }
         [VERSION, "service-rooms", name] => {
             both(accounts, rooms, |accounts, rooms| service_admin::rooms_of(accounts, rooms, name, DEVICE_LINES_BYTES))
@@ -624,6 +632,17 @@ impl ControlClient {
         match reply.as_slice() {
             [ok, done] if ok == "ok" && done == "changed" => Ok(true),
             [ok, done] if ok == "ok" && done == "already so" => Ok(false),
+            other => Err(refused(other)),
+        }
+    }
+
+    /// Make the room for the notices of the service `name` to `person` ahead of the first, and `pin` it (task T519). Returns
+    /// what `service_admin::notice_room` says.
+    pub fn service_notice_room(mut self, name: &str, person: &str, room_name: &str, pin: bool) -> io::Result<String> {
+        write_message(&mut self.0, &[VERSION, "service-notice-room", name, person, room_name, if pin { "pin" } else { "leave" }])?;
+        let reply = read_message(&mut self.0)?;
+        match reply.as_slice() {
+            [ok, says] if ok == "ok" => Ok(says.clone()),
             other => Err(refused(other)),
         }
     }

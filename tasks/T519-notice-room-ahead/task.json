@@ -1,0 +1,29 @@
+{
+  "id": "T519-notice-room-ahead",
+  "title": "Make and pin a person's notice room before the first notice",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft-server/src/control.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/service_admin.rs",
+    "apps/crewcraft-server/tests/t519_notice_room_ahead.rs",
+    "crates/server-core/src/service_notice.rs",
+    "docs/SERVER.md",
+    "tasks/T519-notice-room-ahead/task.json",
+    "tasks/T519-notice-room-ahead/test.rs"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t519_notice_room_ahead.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t519_notice_room_ahead",
+  "depends_on": [
+    "T621-service-notice",
+    "T346-room-settings",
+    "T497-person-add"
+  ],
+  "spec": "REQUIREMENTS 2.11, service integrations: the room in which a service posts its notices for a person (T621) can be there before the first notice. Operator command crewcraft-server service-notice-room <data> <service> <person> <room-name> [--pin], through a running server's control socket or on a stopped server's data folder. It makes the room service notify would make, so the first notice goes there, or finds the one in use. With --pin it is pinned in the person's list, unless they ever changed one of their own settings for that room. Running it again changes nothing. Refused: a service that is not there or was removed, a person who has no account they can use and was not named with person-add, a name no room can have, and a ninth name. When the person has left the room, nothing is made and the command says so. Each change leaves a line service.notice-room <service> <room> for <person> [pinned] in the audit log. Uses the records Op::NoticeRoom and Op::RoomSetting; nothing changes on the wire.",
+  "status": "done",
+  "context": [
+    "crates/server-core/src/service_notice.rs",
+    "apps/crewcraft-server/src/service_admin.rs",
+    "docs/SERVER.md"
+  ]
+}

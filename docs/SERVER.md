@@ -289,9 +289,19 @@ refused. If the person leaves the room, the next notice makes them a new one, be
 A service has its own rooms: two services that use one name for one person make two rooms. It can make 8 for each
 person, so do not put a date or a number in the room's name.
 
-The command exits with an error and posts nothing when nobody with that address has an account they can use (someone who
-was invited and has not enrolled a device yet has none), when the person took the service out of the room, or for a
-reason `service post` is refused.
+```sh
+sudo -u crewcraft crewcraft-server service-notice-room /var/lib/crewcraft billing ana@example.org "After Action" --pin
+```
+
+The operator can have that room there before the first notice, so that the person can find it, or write in it. With
+`--pin` it also goes to the top of their list, unless they changed a setting of that room themselves, such as unpinning
+it: that stays. So it is safe to run again, for one person or for all of them in a loop. The person must have an account
+or be named with `person-add`. If they have left the room, nothing is made. The audit log says for whom a room was made
+or pinned.
+
+`service notify` exits with an error and posts nothing when nobody with that address has an account they can use
+(someone who was invited and has not enrolled a device yet has none), when the person took the service out of the room,
+or for a reason `service post` is refused.
 
 ```sh
 crewcraft service room /var/lib/tickets/crewcraft ticket-118 "Ticket 118: no heat" ana@example.org bo@example.org

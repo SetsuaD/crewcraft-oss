@@ -136,6 +136,9 @@ crewcraft-server service-read <data-directory> <service-name> <room> <owner> on|
     room's owners. The room gets a line that says so. Without it a service can only post.
 crewcraft-server service-rooms <data-directory> <service-name>
     List the rooms a service is in: short name, reads or posts (only posts), one of the owners, and the room's name.
+crewcraft-server service-notice-room <data-directory> <service-name> <person> <room-name> [--pin]
+    Make the room in which a service posts its notices for a person (service notify) before the first one. With --pin it
+    goes to the top of their list, unless they changed a setting of that room themselves. Safe to run again.
 crewcraft-server import <data-directory> --bundle <bundle-directory> [--map-domain <old>=<new>]... [--dry-run]
     Import history from another system as read-only archive rooms (docs/IMPORT.md), with the server stopped. Safe to
     run again: a second run adds nothing, a later export adds what is new. Writes import-report.json into the bundle
@@ -241,6 +244,9 @@ fn run(args: &[OsString]) -> io::Result<()> {
                 _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "say on or off")),
             };
             service_read(Path::new(data), text_arg(name)?, text_arg(room)?, &lab_email(owner)?, on)?
+        }
+        [command, data, name, person, room_name, pin @ ..] if command == "service-notice-room" && (pin.is_empty() || pin == ["--pin"]) => {
+            service_notice_room(Path::new(data), text_arg(name)?, &lab_email(person)?, text_arg(room_name)?, !pin.is_empty())?
         }
         [command, data, name] if command == "service-rooms" => service_rooms(Path::new(data), text_arg(name)?)?,
         [command, data, name, room, owner] if command == "service-leave" => {
@@ -748,6 +754,17 @@ fn service_read(data: &Path, name: &str, room: &str, owner: &str, on: bool) -> i
         (false, true) => println!("Service {name} may no longer read {room}. The room was told."),
         (false, false) => println!("Service {name} was not reading {room}."),
     }
+    Ok(())
+}
+
+/// `service-notice-room` (task T519): the room for a person's notices is there, before the first one.
+fn service_notice_room(data: &Path, name: &str, person: &str, room_name: &str, pin: bool) -> io::Result<()> {
+    let says = ask_or_open!(data, running => running.service_notice_room(name, person, room_name, pin)?, {
+        let (mut installation, _) = open_offline(data)?;
+        let (accounts, rooms) = (&installation.accounts, &mut installation.rooms);
+        service_admin::notice_room(accounts, rooms, now_in(&Audit::open(data)), name, person, room_name, pin).map_err(io::Error::other)?
+    });
+    println!("{says}");
     Ok(())
 }
 
