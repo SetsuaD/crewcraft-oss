@@ -9,8 +9,8 @@
 //! resume (task T240): a sign-in returns a resume ticket, which the worker keeps (and hands to its `TicketKeeper` to
 //! keep between runs), and which reopens the same session from this device without a code for up to 12 hours. After a
 //! lost connection it reports `Failed`, retries the mutual TLS connection with exponential backoff and, holding a
-//! ticket, resumes and reports `SignedIn` again; the window stays where it was. Without a ticket, or when the server
-//! refuses it (`SessionEnded`), it reports `Disconnected`, then `Connected` once the server answers; the window then
+//! ticket, resumes and reports `SignedIn` again; the window stays where it was. If that attempt breaks too, it tries again
+//! with the same ticket (T526). Without a ticket, or when the server refuses it (`SessionEnded`), it reports `Disconnected`, then `Connected` once the server answers; the window then
 //! asks for a new code and calls `sign_in`. Signing out asks the server to end the session and forgets the ticket.
 //!
 //! Live updates: the server answers requests and does not push between them, so the worker polls each followed room
@@ -1332,6 +1332,7 @@ impl Worker {
             next_poll: Instant::now(),
             polls: 0,
             retry,
+            not_resumed: 0,
             keeper,
             ticket,
             browser,
@@ -1426,6 +1427,10 @@ impl Drop for Worker {
         }
     }
 }
+
+/// How often in a row the server may close the connection, or answer with something else, when asked to reopen a session,
+/// before the app takes it for a server that cannot. One that is just stopping or starting does it once or twice.
+const RESUME_TRIES: u32 = 3;
 
 struct Retry {
     at: Instant,
@@ -1580,6 +1585,8 @@ struct Run {
     keeper: Box<dyn TicketKeeper>,
     /// The current session's resume ticket (task T240).
     ticket: Option<ResumeTicket>,
+    /// How often in a row the server closed the connection instead of answering the ticket.
+    not_resumed: u32,
     browser: Browser,
     /// The device's certificate renewal, and when the worker next looks whether one is due (task T242b).
     certificates: Box<dyn CertificateKeeper>,
@@ -2205,11 +2212,18 @@ impl Run {
             Ok(connection) => {
                 if let Some(ticket) = self.ticket.clone() {
                     match self.endpoint.resume_over(connection.transport, &ticket) {
-                        Ok(session) => return self.start_session(session, ticket.email()),
+                        Ok(session) => {
+                            self.not_resumed = 0;
+                            return self.start_session(session, ticket.email());
+                        }
+                        Err(error) if self.may_resume_later(&error) => {
+                            self.shared.set_socket(None);
+                            return self.try_later(&retry);
+                        }
                         Err(_) => {
-                            // The server answered the TLS handshake but did not reopen the session: it refused the
-                            // ticket, or it is too old to resume and closed the connection. Either way retrying will
-                            // not help: forget the ticket and sign in again with a code.
+                            // The server refused the ticket, or it is too old to resume. Retrying will not help: forget
+                            // the ticket and sign in again.
+                            self.not_resumed = 0;
                             self.ticket = None;
                             self.keeper.clear();
                             self.shared.set_socket(None);
@@ -2225,11 +2239,28 @@ impl Run {
                 self.shared.set_socket(None);
                 self.emit(Event::Connected);
             }
-            Err(problem) if problem.retryable() => {
-                let wait = retry.wait.saturating_mul(2).min(self.config.max_retry);
-                self.retry = Some(Retry { at: Instant::now() + wait, wait });
-            }
+            Err(problem) if problem.retryable() => self.try_later(&retry),
             Err(problem) => self.emit(Event::Failed(problem)),
+        }
+    }
+
+    /// Try to connect again, after twice the last wait.
+    fn try_later(&mut self, last: &Retry) {
+        let wait = last.wait.saturating_mul(2).min(self.config.max_retry);
+        self.retry = Some(Retry { at: Instant::now() + wait, wait });
+    }
+
+    /// Whether the session may still be there although reopening it ended in `error` (task T526). A refusal is the
+    /// server's word that it is over. A connection that broke or went silent says nothing about it: the network may have
+    /// changed once more.
+    fn may_resume_later(&mut self, error: &LabError) -> bool {
+        match error {
+            LabError::Chat(ChatError::SignInRefused) => false,
+            LabError::Chat(ChatError::Io(kind)) if *kind != io::ErrorKind::UnexpectedEof => true,
+            _ => {
+                self.not_resumed += 1;
+                self.not_resumed < RESUME_TRIES
+            }
         }
     }
 
