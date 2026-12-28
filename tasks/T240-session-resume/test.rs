@@ -299,7 +299,7 @@ fn a_device_resumes_its_session_without_a_new_code_for_twelve_hours() {
     let (mut alice_app, _) = Controller::start_with_vault(Some(alice_dir.clone()), alice_vault.opener(), join_for(&alice), no_wake(), quick());
     let seen = poll_until(&mut alice_app, "the ended session", |update| matches!(update, Update::Failed(_)));
     assert!(seen.contains(&Update::SignedOut), "{seen:?}");
-    assert!(seen.contains(&Update::Failed("Your session has ended. Sign in again with a new code.".to_owned())), "{seen:?}");
+    assert!(seen.contains(&Update::Failed("Your session has ended. Sign in again.".to_owned())), "{seen:?}");
     wait_for_file(&ticket_path, false);
     // ... and a new sign-in with a code still works.
     sign_in(&mut alice_app, &alice, &clock);

@@ -739,10 +739,10 @@ mod tests {
         assert!(status.needs_attention());
         status.set_unread(1);
         assert_eq!(status.tooltip(), "CrewCraft: signed in as a@example.org · 1 unread");
-        assert!(status.observe(&Update::Failed("The connection was lost. Sign in again with a new code.".to_owned())));
+        assert!(status.observe(&Update::Failed("The connection was lost. Sign in again.".to_owned())));
         assert!(status.observe(&Update::SignedOut));
         status.set_unread(0);
-        assert_eq!(status.tooltip(), "CrewCraft: signed out · The connection was lost. Sign in again with a new code.");
+        assert_eq!(status.tooltip(), "CrewCraft: signed out · The connection was lost. Sign in again.");
         assert!(status.needs_attention(), "the problem stays until the next sign-in");
         assert!(status.observe(&Update::SignedIn { email: "a@example.org".to_owned(), rooms: Vec::new() }));
         assert_eq!(status.tooltip(), "CrewCraft: signed in as a@example.org");

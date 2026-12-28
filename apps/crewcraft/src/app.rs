@@ -142,7 +142,23 @@ pub fn read_last_email(dir: &std::path::Path) -> Option<String> {
 
 /// Remember `email` in `dir` for the next start. Best effort: a failure only means the form starts empty.
 pub fn write_last_email(dir: &std::path::Path, email: &str) {
-    let path = dir.join(LAST_EMAIL_FILE);
+    write_note(&dir.join(LAST_EMAIL_FILE), email);
+}
+
+/// The file in the data folder that says that the person signs in through their organization (T523). Without it they sign in
+/// with a password, or nobody has signed in here yet.
+pub const SIGN_IN_WAY_FILE: &str = "sign-in-way";
+const BY_ORGANIZATION: &str = "organization";
+
+fn signs_in_by_organization(dir: &std::path::Path) -> bool {
+    use std::io::Read;
+    let mut text = String::new();
+    let file = std::fs::File::open(dir.join(SIGN_IN_WAY_FILE));
+    file.is_ok_and(|file| file.take(MAX_EMAIL_FILE).read_to_string(&mut text).is_ok()) && text.trim() == BY_ORGANIZATION
+}
+
+/// Write a small file that is not secret but nobody else's business. Best effort.
+fn write_note(path: &std::path::Path, text: &str) {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -152,7 +168,7 @@ pub fn write_last_email(dir: &std::path::Path, email: &str) {
     }
     if let Ok(mut file) = options.open(path) {
         use std::io::Write;
-        let _ = file.write_all(email.as_bytes());
+        let _ = file.write_all(text.as_bytes());
     }
 }
 
@@ -271,6 +287,12 @@ pub struct Controller {
     unsent: Option<UnsentFile>,
     person: Option<String>,
     pace: Pace,
+    /// The person signs in through their organization (T523), as the window was told and the file says.
+    by_organization: bool,
+    /// How the enrollment that runs, and the sign-in that was last tried, are done. A session that is taken up again by its
+    /// ticket says nothing about the way.
+    enrolls_by_organization: bool,
+    tries_organization: Option<bool>,
 }
 
 /// What a phone gives the app.
@@ -405,8 +427,13 @@ impl Controller {
             unsent: None,
             person: None,
             pace: Pace::default(),
+            by_organization: false,
+            enrolls_by_organization: false,
+            tries_organization: None,
         };
         controller.wake_on_pictures();
+        controller.by_organization = controller.dir.as_deref().is_some_and(signs_in_by_organization);
+        updates.extend(controller.by_organization.then_some(Update::OrganizationSignIn(true)));
         let saved = controller.store.as_ref().map(|store| store.load(PROFILE));
         match saved {
             Some(Ok(device)) => {
@@ -546,6 +573,7 @@ impl Controller {
     pub fn act(&mut self, action: Action) -> Vec<Update> {
         match action {
             Action::EnrollExternal { link } => {
+                self.enrolls_by_organization = true;
                 let (key, browser) = (self.key_source(), self.browser.clone());
                 self.join_then(link, move |endpoint, code, wake| {
                     Enrollment::start_external(endpoint, code, &device_name(), key, browser, move || wake())
@@ -553,6 +581,7 @@ impl Controller {
                 })
             }
             Action::Enroll { link, password } => {
+                self.enrolls_by_organization = false;
                 let key = self.key_source();
                 self.join_then(link, move |endpoint, code, wake| {
                     Enrollment::start_with_key(endpoint, code, &device_name(), &password, MAX_CONFIRMATION_WINDOW, key, move || wake())
@@ -568,6 +597,7 @@ impl Controller {
                 let Some(credentials) = Credentials::new(&email, &password, code.trim()) else {
                     return vec![Update::Failed("Check the email address, the password and the six-digit code.".to_owned())];
                 };
+                self.tries_organization = Some(false);
                 match &self.worker {
                     Some((worker, _)) if worker.sign_in(credentials) => Vec::new(),
                     _ => vec![Update::Failed("The connection to the server has stopped. Restart CrewCraft.".to_owned())],
@@ -578,6 +608,7 @@ impl Controller {
                 if !valid_email(email) {
                     return vec![Update::Failed("Type the email address this device is enrolled for.".to_owned())];
                 }
+                self.tries_organization = Some(true);
                 match &self.worker {
                     Some((worker, _)) if worker.sign_in_external(email) => Vec::new(),
                     _ => vec![Update::Failed("The connection to the server has stopped. Restart CrewCraft.".to_owned())],
@@ -735,10 +766,12 @@ impl Controller {
                 }
                 updates.push(Update::LastEmail(person));
             }
+            updates.extend(self.signs_in(self.enrolls_by_organization));
             updates.extend(self.use_device(&device));
         }
         // While a device that is enrolled already enrolls again, what its present connection reports waits: a session
         // that resumes or ends must not take the person off the enrollment (T417). A new enrollment replaces it.
+        let mut way_worked = false;
         let enrolling = self.joining.is_some() || self.enrollment.is_some();
         if let Some((_, events)) = self.worker.as_ref().filter(|_| !enrolling) {
             loop {
@@ -791,6 +824,7 @@ impl Controller {
                             self.saved = Some(path);
                         }
                         if let Some(person) = signed_in {
+                            way_worked = true;
                             let drafts = self.unsent.as_ref().map(|unsent| unsent.load(&person)).unwrap_or_default();
                             self.person = Some(person);
                             if !drafts.is_empty() {
@@ -807,6 +841,9 @@ impl Controller {
                     }
                 }
             }
+        }
+        if way_worked && let Some(way) = self.tries_organization.take() {
+            updates.extend(self.signs_in(way));
         }
         let steps = self.files.as_mut().map(FileDesk::poll).unwrap_or_default();
         updates.extend(self.take_file_steps(steps));
@@ -860,6 +897,23 @@ impl Controller {
             }
             Err(wait) => Some(wait),
         }
+    }
+
+    /// The person got in by this way: the form offers it from now on, also after a restart (T523).
+    fn signs_in(&mut self, by_organization: bool) -> Option<Update> {
+        if by_organization == self.by_organization {
+            return None;
+        }
+        self.by_organization = by_organization;
+        if let Some(dir) = self.store.as_ref().and(self.dir.as_deref()) {
+            let path = dir.join(SIGN_IN_WAY_FILE);
+            if by_organization {
+                write_note(&path, BY_ORGANIZATION);
+            } else {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        Some(Update::OrganizationSignIn(by_organization))
     }
 
     /// Start the worker for an enrolled device and show its sign-in screen.
@@ -1080,8 +1134,8 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         }
         Event::Failed(problem) => vec![Update::Failed(problem.to_string())],
         Event::SignedOut => vec![Update::SignedOut],
-        Event::Disconnected => vec![Update::SignedOut, Update::Failed("The connection was lost. Sign in again with a new code.".to_owned())],
-        Event::SessionEnded => vec![Update::SignedOut, Update::Failed("Your session has ended. Sign in again with a new code.".to_owned())],
+        Event::Disconnected => vec![Update::SignedOut, Update::Failed("The connection was lost. Sign in again.".to_owned())],
+        Event::SessionEnded => vec![Update::SignedOut, Update::Failed("Your session has ended. Sign in again.".to_owned())],
     }
 }
 

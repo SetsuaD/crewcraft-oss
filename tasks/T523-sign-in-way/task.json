@@ -1,0 +1,37 @@
+{
+  "id": "T523-sign-in-way",
+  "title": "Who signs in through their organization is not asked for a password",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/tests/t240_session_resume.rs",
+    "apps/crewcraft-server/tests/t523_organization_sign_in.rs",
+    "apps/crewcraft-server/tests/t523_password_sign_in.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/tray.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/tests/a11y_announcements.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/SECURITY-DESIGN.md",
+    "tasks/T240-session-resume/test.rs"
+  ],
+  "test_path": "crates/desktop-ui/tests/t523_sign_in_way.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t523_sign_in_way",
+  "depends_on": [
+    "T417-enroll-again",
+    "T428-enroll-form",
+    "T611h-signin-button",
+    "T611i-app",
+    "T611i-bootstrap",
+    "T611i-enroll-wire",
+    "T611i-server",
+    "T611i-store"
+  ],
+  "spec": "The app remembers that a person enrolled or signed in through their organization, also after a restart. Their sign-in form then holds the email address, the button of the organization, which Enter in the address presses too, and `Use a password instead`, which shows the password form for this time and moves focus to its first box. An enrollment or a sign-in with a password makes the form the full one again; a session taken up again by its ticket changes nothing. The two sentences that said to sign in again with a new code no longer speak of a code.",
+  "status": "done",
+  "context": [
+    "apps/crewcraft/src/app.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "docs/SECURITY-DESIGN.md"
+  ]
+}

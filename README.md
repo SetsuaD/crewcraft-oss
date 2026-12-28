@@ -62,7 +62,8 @@ under `tasks/`.
 **Joining and signing in**
 - Enroll a device from an invitation link. The app checks the server against the fingerprint in the link, and the
   device key stays in the system key store.
-- An authenticator code at every sign-in, or sign-in through your organization's OpenID Connect provider.
+- An authenticator code at every sign-in, or sign-in through your organization's OpenID Connect provider. Who signs in
+  that way is asked for the email address only.
 - Resume on the same device for up to 12 hours without a new code.
 
 **Chat**

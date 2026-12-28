@@ -584,7 +584,9 @@ On an `oidc` server, `Redeem` (password and authenticator) is refused, and on an
 refused (`ERR_WRONG_PATH`), so a server has exactly one way in. The app's enrollment screen offers both ("Enroll this
 device" with a password, "Enroll with your organization" with only the link) and says which one the server wants when
 the other is tried; the server, not the app, decides. Signing in afterwards is the flow above. An account enrolled this
-way has no CrewCraft password or code, so it cannot be signed in to any other way. A server with a provider keeps each
+way has no CrewCraft password or code, so it cannot be signed in to any other way. The app remembers in its data folder, in
+the file `sign-in-way`, that the person got in through their organization, and then asks for the email address only, with a
+button for a password instead (T523); this says nothing to the server. A server with a provider keeps each
 bootstrap connection open for up to 330 seconds (the app's window), so the person has five minutes in the browser.
 
 **While signed in.** The session layer re-checks the authorizer by the T600 rules (10 minutes, 60-second retry, at most

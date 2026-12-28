@@ -85,8 +85,8 @@ fn losing_and_regaining_the_connection_is_announced() {
 
     // Without a way to resume, the person is signed out and the sign-in screen says why, also as a live region.
     h.state_mut().apply(Update::SignedOut);
-    h.state_mut().apply(Update::Failed("The connection was lost. Sign in again with a new code.".into()));
+    h.state_mut().apply(Update::Failed("The connection was lost. Sign in again.".into()));
     h.run();
-    announced(&h, "The connection was lost. Sign in again with a new code.");
+    announced(&h, "The connection was lost. Sign in again.");
     assert_eq!(h.state().announcement(), None);
 }

@@ -293,6 +293,8 @@ pub enum Update {
     /// The email address last used to sign in on this device, or the one it was just enrolled for (sent before
     /// `Enrolled`), to fill in the sign-in form.
     LastEmail(String),
+    /// Whether the person last signed in through their organization, so that the sign-in form asks for no password (T523).
+    OrganizationSignIn(bool),
     /// The app can show the phone's own pickers for photos and files (task T429); sent once, at the start.
     PicksFiles,
     /// `files` picked on the phone for `room` are on their way to the server: an `Uploaded` or a `Failed` follows for
@@ -767,6 +769,7 @@ impl fmt::Debug for Update {
             }
             Self::MarkedUnread { room } => f.debug_struct("MarkedUnread").field("room", room).finish(),
             Self::LastEmail(email) => f.debug_tuple("LastEmail").field(email).finish(),
+            Self::OrganizationSignIn(on) => f.debug_tuple("OrganizationSignIn").field(on).finish(),
             Self::PicksFiles => f.write_str("PicksFiles"),
             Self::Adding { room, files } => f.debug_struct("Adding").field("room", room).field("files", files).finish(),
             Self::SearchResults { query, results } => f.debug_struct("SearchResults").field("query", query).field("results", &results.len()).finish(),
@@ -1012,6 +1015,11 @@ pub struct Window {
     busy: bool,
     /// An external sign-in is waiting for the person to finish in the browser (T611h).
     waiting_for_browser: bool,
+    /// The person signs in through their organization (T523): the form asks for a password only when they say so.
+    by_organization: bool,
+    password_instead: bool,
+    /// Focus goes to the password box, which took the place of the button that showed it.
+    focus_password: Option<()>,
     actions: Vec<Action>,
     /// Which pane a phone-width window shows (one at a time, T402).
     phone_pane: PhonePane,
@@ -1937,6 +1945,7 @@ impl Window {
                 self.activity_failed = false;
             }
             Update::GuestLobby(update) => self.apply_guest_lobby(update),
+            Update::OrganizationSignIn(on) => self.by_organization = on,
             Update::LastEmail(email) => {
                 // What the person has typed on the sign-in form stays; a new enrollment may be for someone else (T428).
                 if self.email.is_empty() || self.screen() != Screen::SignIn {
@@ -2182,6 +2191,7 @@ impl Window {
 
     fn go(&mut self, screen: Screen) {
         self.screen = Some(screen);
+        self.password_instead = false;
         self.notice = None;
         self.code = Zeroizing::default();
     }
@@ -2280,7 +2290,32 @@ impl Window {
         ui.scope(|ui| self.access_sign_in_ui(ui));
         let label = ui.label("Email");
         let email_field = ui.add(TextEdit::singleline(&mut self.email)).labelled_by(label.id);
+        if self.by_organization && !self.password_instead {
+            self.organization_sign_in_ui(ui, Some(email_field));
+            ui.separator();
+            if !self.waiting_for_browser && ui.add_enabled(!self.busy, egui::Button::new("Use a password instead")).clicked() {
+                self.password_instead = true;
+                self.focus_password = Some(());
+                ui.ctx().request_repaint();
+            }
+        } else {
+            self.password_sign_in_ui(ui, email_field);
+            ui.separator();
+            self.organization_sign_in_ui(ui, None);
+            ui.separator();
+        }
+        // The way out for a device the server no longer lets in: revoked, or its certificate ran out (T417). Only the
+        // person goes there: a link opened here is ignored, because any web page can open one, and the form asks for a
+        // password for the server the link names.
+        if ui.add_enabled(!self.busy, egui::Button::new("Use a new invitation link")).clicked() {
+            self.go(Screen::Enroll);
+        }
+    }
+
+    /// Sign-in with a password and the authenticator's code. `email_field` is the box above it.
+    fn password_sign_in_ui(&mut self, ui: &mut Ui, email_field: egui::Response) {
         let password_field = secret_field(ui, "Password", &mut self.password, true);
+        focus_if(&mut self.focus_password, (), &password_field);
         let code_field = secret_field(ui, "Authenticator code", &mut self.code, false);
         let ready = !self.busy && !self.email.trim().is_empty() && !self.password.is_empty() && is_code(&self.code);
         let enter = entered(ui, &[email_field, password_field, code_field], ready);
@@ -2290,24 +2325,21 @@ impl Window {
             self.busy = true;
             self.actions.push(Action::SignIn { email: self.email.trim().to_owned(), password, code });
         }
-        // Sign-in through the organization's own page (T611h): only the email is needed here; the password and any
-        // second factor are typed on that page, in the browser, never in CrewCraft.
-        ui.separator();
+    }
+
+    /// Sign-in through the organization's own page (T611h): only the email is needed here; the password and any second
+    /// factor are typed on that page, in the browser, never in CrewCraft. Enter in `email_field` presses the button, where
+    /// this is the one way shown.
+    fn organization_sign_in_ui(&mut self, ui: &mut Ui, email_field: Option<egui::Response>) {
         if self.waiting_for_browser {
             self.browser_wait_ui(ui);
-        } else {
-            let ready = !self.busy && !self.email.trim().is_empty();
-            if ui.add_enabled(ready, egui::Button::new("Sign in with your organization")).clicked() {
-                self.busy = true;
-                self.actions.push(Action::SignInExternal { email: self.email.trim().to_owned() });
-            }
+            return;
         }
-        // The way out for a device the server no longer lets in: revoked, or its certificate ran out (T417). Only the
-        // person goes there: a link opened here is ignored, because any web page can open one, and the form asks for a
-        // password for the server the link names.
-        ui.separator();
-        if ui.add_enabled(!self.busy, egui::Button::new("Use a new invitation link")).clicked() {
-            self.go(Screen::Enroll);
+        let ready = !self.busy && !self.email.trim().is_empty();
+        let enter = email_field.is_some_and(|field| entered(ui, &[field], ready));
+        if ui.add_enabled(ready, egui::Button::new("Sign in with your organization")).clicked() || enter {
+            self.busy = true;
+            self.actions.push(Action::SignInExternal { email: self.email.trim().to_owned() });
         }
     }
 
