@@ -127,6 +127,7 @@ the commands open the data folder themselves, as before. Run them as any other a
 sudo -u crewcraft crewcraft-server person-devices /var/lib/crewcraft person@example.org       # number, live or revoked, name
 sudo -u crewcraft crewcraft-server person-revoke /var/lib/crewcraft person@example.org 3
 sudo -u crewcraft crewcraft-server person-reset /var/lib/crewcraft person@example.org
+sudo -u crewcraft crewcraft-server person-left /var/lib/crewcraft person@example.org --to colleague@example.org --dry-run
 ```
 
 - **A lost phone or computer:** the person can remove it themselves on another of their devices, under "Your devices". When
@@ -134,7 +135,11 @@ sudo -u crewcraft crewcraft-server person-reset /var/lib/crewcraft person@exampl
   devices go on working.
 - **A lost authenticator, or a forgotten password:** `person-reset`, then `invite` again. With the new invitation the person
   chooses a new password and sets up a new authenticator, as they did the first time.
-- **Someone who leaves:** `person-reset`, and no new invitation.
+- **Someone who leaves:** `person-left`, and no new invitation. It does what `person-reset` does, and takes them out of every
+  room. A room they own alone gets another owner: the colleague after `--to` when they are in it, otherwise an admin of the
+  room, otherwise a member, the first by address. Each room says who left and who owns it now. Direct messages, archives and
+  what they wrote stay. It names the rooms that are still theirs because nobody else there can become the owner: put
+  somebody in with `add-member`, let them sign in, and run it again. With `--dry-run` it only says all this.
 - **An invitation that went to a wrong address:** `person-reset` with that address withdraws it.
 
 `person-reset` stops every device of the person, ends their sign-ins, withdraws their unused invitation and forgets their
@@ -144,6 +149,21 @@ reason, do not invite somebody else at an address that belonged to another perso
 direct messages. Check that the request really comes from the person before you reset and invite: whoever gets the new
 invitation is that person from then on. Both changes are in the audit log (`crewcraft-server audit`). A server from before
 these commands cannot open data in which someone was reset.
+
+### Who and what there is
+
+```sh
+sudo -u crewcraft crewcraft-server people /var/lib/crewcraft                    # address, state, devices that work, moderator
+sudo -u crewcraft crewcraft-server rooms /var/lib/crewcraft                     # short name, kind, people, an owner, name
+sudo -u crewcraft crewcraft-server rooms /var/lib/crewcraft person@example.org  # the rooms of one person
+sudo -u crewcraft crewcraft-server room-members /var/lib/crewcraft <room>       # address and role
+sudo -u crewcraft crewcraft-server remove-member /var/lib/crewcraft <room> admin@example.org person@example.org
+```
+
+One line each, with tabs in between, so a spreadsheet opens them. `active` means that the person has a device that works; what
+your organization's sign-in or authorizer says about them is not in it. `rooms` leaves out direct messages and archived
+one-to-one conversations unless you add `--direct`, and never lists somebody's own notes. `remove-member` works as an owner
+taking somebody out in the app: the room says so, and a call they are in ends for them.
 
 ### Reading the archive
 
@@ -391,7 +411,8 @@ message (its number in the room) and who wrote it, never what it said. Deleting 
 Reading what someone else's message said before it was edited is recorded the same way, as `message.versions`.
 
 A post is not in the log (the message is the record), and neither is a request the server refused (section 5 counts
-those). Invitations for people, and rooms and members you add with `room` and `add-member`, are not recorded yet.
+those). Invitations for people
+(`person.invite`), and rooms and members you change with `room`, `add-member` and `remove-member`, are in it since T507.
 
 On Windows the server has no control socket yet: stop the service, run the commands, and start it again. Otherwise they
 say the folder is in use. The same message on Linux or macOS means the server could not open its control socket (it

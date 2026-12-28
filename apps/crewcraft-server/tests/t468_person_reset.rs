@@ -267,5 +267,9 @@ fn someone_who_lost_their_authenticator_starts_over() {
     let told: Vec<&str> = audit.lines().filter_map(|line| line.split_once(": ")).map(|(_, action)| action).collect();
     let reset = format!("person.reset {PERSON}");
     let revoke = format!("device.revoke {PERSON} 2");
-    assert_eq!(told, [reset.as_str(), &revoke, "person.reset wrong@example.org", &reset]);
+    let invite = format!("person.invite {PERSON}");
+    let added = format!("room.add pilot {PERSON} by admin@example.org");
+    let wrong = ["person.invite wrong@example.org", "person.reset wrong@example.org"];
+    let room = "room.create pilot by admin@example.org";
+    assert_eq!(told, [invite.as_str(), room, &added, &reset, &invite, &revoke, wrong[0], wrong[1], &reset]);
 }

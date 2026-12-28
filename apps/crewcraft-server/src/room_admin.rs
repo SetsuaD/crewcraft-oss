@@ -1,0 +1,146 @@
+//! The operator's operations on rooms, and the lists of who and what there is (task T507): make a room, put a person in
+//! it or take them out, and list the server's people, its rooms and the people in one room.
+//!
+//! Owns: these operations on open stores, their lines in the audit log, the sentence an operator reads when taking
+//! somebody out is refused, the lines of the lists, and how a long list is asked for in pages.
+//! Called by: the commands in `main` when no server runs, and by `control` for a running server, so both answer alike.
+//! Does not own: the rules (`members`, `room`), or a service's place in a room (`service_admin`).
+//!
+//! Each change leaves one line in the audit log, a refusal or a change that was made before none:
+//! - `room.create <room> by <owner>`
+//! - `room.add <room> <member> by <owner>`
+//! - `room.remove <room> <member> by <owner>`
+
+use crewcraft_proto::members::{MemberChange, MemberRole};
+use crewcraft_server_core::account_store::{AccountStore, AppendLog};
+use crewcraft_server_core::durable::DurableServer;
+use crewcraft_server_core::import::ARCHIVE_OWNER;
+use crewcraft_server_core::members::{Asked, MemberError};
+use crewcraft_server_core::new_room::Accounts;
+use crewcraft_server_core::room::Role;
+use crewcraft_server_core::service;
+
+use crate::service_admin::Record;
+
+/// Make a room owned by `owner`, and return its short name.
+pub fn create(rooms: &mut DurableServer, record: Record<'_>, owner: &str, name: &str) -> Result<String, String> {
+    let room = rooms.create_room(owner, name).map_err(|error| format!("{error:?}"))?;
+    record.operator(&format!("the room {room} is made"), &["room.create", &room, "by", owner])?;
+    Ok(room)
+}
+
+/// Put `member` in `room`, in the name of its owner `owner`.
+pub fn add(rooms: &mut DurableServer, record: Record<'_>, room: &str, owner: &str, member: &str) -> Result<(), String> {
+    rooms.add_member(room, owner, member, Role::Member).map_err(|error| format!("{error:?}"))?;
+    record.operator(&format!("{member} is in {room}"), &["room.add", room, member, "by", owner])
+}
+
+/// Take `member` out of `room`, in the name of `owner`, as the app does: the room gets the line, their call and the guest
+/// links of the meetings they made there end. `Ok(false)` when they were not in it.
+pub fn remove<L: AppendLog>(
+    accounts: &AccountStore<L>,
+    rooms: &mut DurableServer,
+    record: Record<'_>,
+    room: &str,
+    owner: &str,
+    member: &str,
+) -> Result<bool, String> {
+    if service::name_of(member).is_some() {
+        return Err(format!("{member} is a service; use service-leave"));
+    }
+    let was_in = rooms.server().room(room).is_ok_and(|room| room.role(member).is_some());
+    let asked = Asked { room, person: member, change: MemberChange::Remove, seen: MemberRole::Member };
+    rooms.change_member(owner, &asked, &Accounts { store: accounts, authorizer: true }, record.now_ms).map_err(|error| match error {
+        MemberError::NoSuchRoom => format!("there is no room {room}, or {owner} is not in it"),
+        MemberError::Fixed => format!("who is in {room} never changes: it is a direct message, somebody's notes or an archive"),
+        MemberError::NotAllowed => format!("{owner} may not take {member} out of {room}"),
+        MemberError::LastOwner => format!("{member} is the only owner of {room} who can sign in"),
+        other => format!("the room store refused: {other:?}"),
+    })?;
+    if was_in {
+        record.operator(&format!("{member} is out of {room}"), &["room.remove", room, member, "by", owner])?;
+    }
+    Ok(was_in)
+}
+
+/// A list an operator can ask for. The lines of each start with what is unique in it, and are in that order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum List<'a> {
+    /// `address TAB active, added or no device TAB devices that work TAB moderator or -`. Added: named before their first
+    /// sign-in. Active says nothing of what an external authorizer decides.
+    People,
+    /// `room TAB room, archive or direct TAB people TAB its first owner TAB name`, of one person or of the server.
+    /// Direct messages and archived one-to-one conversations are in it only when `direct` is set, and notes never.
+    Rooms { of: Option<&'a str>, direct: bool },
+    /// `address TAB owner, admin, member or guest`.
+    Members { room: &'a str },
+}
+
+/// The lines of `list`, in order.
+pub fn lines<L: AppendLog>(accounts: &AccountStore<L>, rooms: &DurableServer, list: List<'_>) -> Result<Vec<String>, String> {
+    let mut lines = match list {
+        List::People => people(accounts),
+        List::Rooms { of, direct } => {
+            if let Some(email) = of.filter(|email| !accounts.knows(email) && rooms.server().rooms_of(email).is_empty()) {
+                return Err(format!("no one has an account as {email}, and no room has them"));
+            }
+            rooms_of(rooms, of, direct)
+        }
+        List::Members { room } => {
+            let found = rooms.server().room(room).map_err(|_| format!("there is no room {room}"))?;
+            let people = found.members().into_iter().filter(|(member, _)| member != ARCHIVE_OWNER);
+            people.map(|(member, role)| format!("{member}\t{}", role_word(role))).collect()
+        }
+    };
+    lines.sort_unstable();
+    Ok(lines)
+}
+
+fn role_word(role: Role) -> &'static str {
+    match role {
+        Role::Guest => "guest",
+        Role::Member => "member",
+        Role::Admin => "admin",
+        Role::Owner => "owner",
+    }
+}
+
+fn people<L: AppendLog>(accounts: &AccountStore<L>) -> Vec<String> {
+    let line = |email: &str| {
+        let devices = accounts.devices_of(email).iter().filter(|device| !device.revoked).count();
+        let state = if accounts.expects(email) { "added" } else { ["active", "no device"][usize::from(devices == 0)] };
+        format!("{email}\t{state}\t{devices}\t{}", if accounts.moderates(email, false) { "moderator" } else { "-" })
+    };
+    accounts.emails().chain(accounts.expected()).map(line).collect()
+}
+
+fn rooms_of(rooms: &DurableServer, of: Option<&str>, direct: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    for about in rooms.about_rooms() {
+        if (about.one_to_one && !direct) || of.is_some_and(|email| !about.members.iter().any(|(member, _)| member == email)) {
+            continue;
+        }
+        let kind = if about.archive { "archive" } else { ["room", "direct"][usize::from(about.one_to_one)] };
+        let people = about.members.iter().filter(|(member, _)| member != ARCHIVE_OWNER);
+        let owner = people.clone().find(|(_, role)| *role == Role::Owner).map_or("-", |(member, _)| member);
+        lines.push(format!("{}\t{kind}\t{}\t{owner}\t{}", about.slug, people.clone().count(), about.name));
+    }
+    lines
+}
+
+/// The lines after the one that starts with `after`, as many as fit in `budget` bytes but at least one, and whether there
+/// are more. Asked again with the start of the last line, it goes on there, whatever came or went in between.
+pub fn page<'a>(lines: &'a [String], after: &str, budget: usize) -> (Vec<&'a str>, bool) {
+    let mut rest = lines.iter().map(String::as_str).filter(|line| start(line) > after).peekable();
+    let (mut shown, mut bytes) = (Vec::new(), 0);
+    while let Some(line) = rest.next_if(|line| shown.is_empty() || bytes + line.len() < budget) {
+        bytes += line.len() + 1;
+        shown.push(line);
+    }
+    (shown, rest.peek().is_some())
+}
+
+/// What a line starts with: the address or the room's short name.
+pub fn start(line: &str) -> &str {
+    line.split('\t').next().unwrap_or_default()
+}

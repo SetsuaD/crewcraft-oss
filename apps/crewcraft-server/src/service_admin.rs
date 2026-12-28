@@ -254,7 +254,7 @@ pub fn device_lines(devices: &[ServiceDevice], budget: usize) -> String {
 }
 
 /// As many of `lines` as fit in `budget` bytes, and then how many did not.
-fn fitting(lines: &[String], budget: usize) -> String {
+pub(crate) fn fitting(lines: &[String], budget: usize) -> String {
     let mut text = String::new();
     for (shown, line) in lines.iter().enumerate() {
         if text.len() + line.len() > budget {

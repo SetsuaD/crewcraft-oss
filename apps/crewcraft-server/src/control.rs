@@ -21,6 +21,10 @@
 //! field is `VERSION`. One exchange per connection, inside `EXCHANGE_TIMEOUT`:
 //!
 //! - `[VERSION, "room", owner, name]` is answered `["ok", slug]`;
+//! - `[VERSION, "remove-member", room, owner, member]` is answered `["ok", "changed"]` or `["ok", "already so"]`, and `[VERSION,
+//!   "list", which, of, after]` `["list", lines, "more" or "all"]`, the lines of a `room_admin::List` after the one that starts
+//!   with `after`, at most `DEVICE_LINES_BYTES` of them: `which` is `people`, `rooms`, `rooms-direct` or `room-members`, and
+//!   `of` a person, a room or empty (task T507);
 //! - `[VERSION, "add-member", room, owner, member]` is answered `["ok"]`;
 //! - `[VERSION, "health"]` is answered `["health", report, refusals, not-shown]`: the server's checks as JSON
 //!   (`health::Report`), and service accounts' refused requests as JSON with the number of services that did not fit
@@ -45,7 +49,9 @@
 //!   devices that stopped working (task T468). `[VERSION, "person-moderator", email, "on" or "off"]` is answered
 //!   `["ok", "changed"]` or `["ok", "already so"]` (task T486). `[VERSION, "person-archives", email, "all" or "no-direct",
 //!   "do" or "try"]` is answered `["ok", added, already, left out]`, three numbers of rooms (task T496). `[VERSION, "person-add",
-//!   email]` is answered as `person-moderator` is (task T497).
+//!   email]` is answered as `person-moderator` is (task T497). `[VERSION, "person-left", email, successor or empty, "do" or
+//!   "try"]` is answered `["left", devices, rooms, conversations, handed, kept]`: three numbers, `room TAB new owner` a line, and
+//!   the rooms the person still owns, a line each, both at most half of `DEVICE_LINES_BYTES` (task T507).
 //!
 //! Any request the server cannot carry out is answered `["error", text]`, with the text the offline command prints.
 //!
@@ -61,18 +67,17 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::audit_file::Audit;
+use crate::health::{HealthProbe, Report};
+use crate::lab_admin::{self, AdminError, DisplayFailed, InviteReceipt, IssuedCode, ProtectedDisplay};
+use crate::person_admin::{self, Farewell};
+use crate::room_admin::{self, List};
+use crate::service_admin::{self, Record};
+use crate::service_refusals::Shown;
 use crewcraft_accounts::identity::normalize_email;
 use crewcraft_server_core::account_store::AccountStore;
 use crewcraft_server_core::archive_people::ArchivesOf;
 use crewcraft_server_core::durable::DurableServer;
-use crewcraft_server_core::room::Role;
-
-use crate::audit_file::Audit;
-use crate::health::{HealthProbe, Report};
-use crate::lab_admin::{self, AdminError, DisplayFailed, InviteReceipt, IssuedCode, ProtectedDisplay};
-use crate::person_admin;
-use crate::service_admin::{self, Record};
-use crate::service_refusals::Shown;
 
 /// The control socket's name in the data directory.
 pub const SOCKET_FILE: &str = "control.sock";
@@ -193,7 +198,8 @@ fn answer(
             let issue = |accounts: &mut AccountStore, display: &mut dyn ProtectedDisplay| {
                 lab_admin::invite(accounts, email, None, now, display).map_err(debug_text)
             };
-            return invite(&mut peer, accounts, issue, || Ok(()));
+            // The address the store has: `invite` canonicalises it too.
+            return invite(&mut peer, accounts, issue, || person_admin::code_shown(record, &canonical(email)?));
         }
         [VERSION, "service-code", name] => {
             let issue = |accounts: &mut AccountStore, display: &mut dyn ProtectedDisplay| {
@@ -249,11 +255,37 @@ fn answer(
         [VERSION, "person-reset", email] => accounts_change(accounts, |accounts| person_admin::reset(accounts, record, &canonical(email)?))
             .map(|devices| vec!["ok".to_owned(), devices.to_string()]),
         [VERSION, "room", owner, name] => {
-            rooms_change(rooms, |rooms| rooms.create_room(&canonical(owner)?, name).map_err(debug_text)).map(|slug| vec!["ok".to_owned(), slug])
+            rooms_change(rooms, |rooms| room_admin::create(rooms, record, &canonical(owner)?, name)).map(|slug| vec!["ok".to_owned(), slug])
         }
         [VERSION, "add-member", room, owner, member] => {
-            rooms_change(rooms, |rooms| rooms.add_member(room, &canonical(owner)?, &canonical(member)?, Role::Member).map_err(debug_text))
-                .map(|_| vec!["ok".to_owned()])
+            rooms_change(rooms, |rooms| room_admin::add(rooms, record, room, &canonical(owner)?, &canonical(member)?)).map(|()| ok())
+        }
+        [VERSION, "remove-member", room, owner, member] => {
+            let change = |accounts: &mut AccountStore, rooms: &mut DurableServer| {
+                room_admin::remove(accounts, rooms, record, room, &canonical(owner)?, &canonical(member)?)
+            };
+            both(accounts, rooms, change).map(changed_reply)
+        }
+        [VERSION, "list", which, of, after] => match list_of(which, of) {
+            Some(list) => both(accounts, rooms, |accounts, rooms| room_admin::lines(accounts, rooms, list)).map(|lines| {
+                let (shown, more) = room_admin::page(&lines, after, DEVICE_LINES_BYTES);
+                vec!["list".to_owned(), shown.join("\n"), if more { "more" } else { "all" }.to_owned()]
+            }),
+            None => Err("the running server does not know that list".to_owned()),
+        },
+        [VERSION, "person-left", email, successor, how @ ("do" | "try")] => {
+            let change = |accounts: &mut AccountStore, rooms: &mut DurableServer| {
+                let successor = Some(*successor).filter(|successor| !successor.is_empty()).map(canonical).transpose()?;
+                person_admin::left(accounts, rooms, record, &canonical(email)?, successor.as_deref(), *how == "try")
+            };
+            both(accounts, rooms, change).map(|left| {
+                let lines = |lines: &[String]| {
+                    let lines: Vec<String> = lines.iter().map(|line| format!("{line}\n")).collect();
+                    service_admin::fitting(&lines, DEVICE_LINES_BYTES / 2)
+                };
+                let numbers = [left.devices, left.rooms, left.conversations].map(|number| number.to_string());
+                [vec!["left".to_owned()], numbers.to_vec(), vec![lines(&left.handed), lines(&left.kept)]].concat()
+            })
         }
         [VERSION, "health"] => {
             let report = health.run(accounts, rooms, now_ms());
@@ -274,6 +306,28 @@ fn answer(
 
 fn ok() -> Vec<String> {
     vec!["ok".to_owned()]
+}
+
+fn changed_reply(changed: bool) -> Vec<String> {
+    vec!["ok".to_owned(), if changed { "changed" } else { "already so" }.to_owned()]
+}
+
+/// The list a `list` request names, and the other way round `list_words`.
+fn list_of<'a>(which: &str, of: &'a str) -> Option<List<'a>> {
+    match which {
+        "people" => Some(List::People),
+        "rooms" | "rooms-direct" => Some(List::Rooms { of: Some(of).filter(|of| !of.is_empty()), direct: which == "rooms-direct" }),
+        "room-members" => Some(List::Members { room: of }),
+        _ => None,
+    }
+}
+
+fn list_words(list: List<'_>) -> (&'static str, &str) {
+    match list {
+        List::People => ("people", ""),
+        List::Rooms { of, direct } => (if direct { "rooms-direct" } else { "rooms" }, of.unwrap_or_default()),
+        List::Members { room } => ("room-members", room),
+    }
 }
 
 fn accounts_change<T>(accounts: &Mutex<AccountStore>, change: impl FnOnce(&mut AccountStore) -> Result<T, String>) -> Result<T, String> {
@@ -387,6 +441,36 @@ impl ControlClient {
     pub fn add_member(mut self, room: &str, owner: &str, member: &str) -> io::Result<()> {
         write_message(&mut self.0, &[VERSION, "add-member", room, owner, member])?;
         finished(read_message(&mut self.0)?)
+    }
+
+    /// Take `member` out of `room` on behalf of `owner` (task T507); `false` when they were not in it.
+    pub fn remove_member(self, room: &str, owner: &str, member: &str) -> io::Result<bool> {
+        self.changed(&[VERSION, "remove-member", room, owner, member])
+    }
+
+    /// The lines of `list` after the one that starts with `after`, and whether there are more (task T507).
+    pub fn list(mut self, list: List<'_>, after: &str) -> io::Result<(String, bool)> {
+        let (which, of) = list_words(list);
+        write_message(&mut self.0, &[VERSION, "list", which, of, after])?;
+        let reply = read_message(&mut self.0)?;
+        match reply.as_slice() {
+            [tag, lines, more] if tag == "list" => Ok((lines.clone(), more == "more")),
+            other => Err(refused(other)),
+        }
+    }
+
+    /// End the place of the person `email`, who left (task T507), or with `dry_run` only say what that means.
+    pub fn person_left(mut self, email: &str, successor: Option<&str>, dry_run: bool) -> io::Result<Farewell> {
+        write_message(&mut self.0, &[VERSION, "person-left", email, successor.unwrap_or_default(), if dry_run { "try" } else { "do" }])?;
+        let reply = read_message(&mut self.0)?;
+        match reply.as_slice() {
+            [tag, devices, rooms, conversations, handed, kept] if tag == "left" => {
+                let number = |text: &str| text.parse().map_err(|_| invalid("the running server sent an unexpected control reply"));
+                let [handed, kept] = [handed, kept].map(|lines| lines.lines().map(str::to_owned).collect());
+                Ok(Farewell { devices: number(devices)?, rooms: number(rooms)?, conversations: number(conversations)?, handed, kept })
+            }
+            other => Err(refused(other)),
+        }
     }
 
     /// Ask the server to check what it depends on (task T241).
