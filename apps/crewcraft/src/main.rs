@@ -24,6 +24,7 @@ use crewcraft::device_commands;
 use crewcraft::enroll_client::{FirstTotpCode, TotpSetup};
 use crewcraft::lab_client::LabSession;
 use crewcraft::lab_device::{LabDevice, LabDeviceKey};
+use crewcraft::meeting_commands;
 use crewcraft::room_commands::{self, printable};
 use crewcraft::second_start;
 #[cfg(not(target_os = "ios"))]
@@ -80,7 +81,10 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [word, choice] if word == "start-with-system" && (choice == "on" || choice == "off") => start_with_system(Some(choice == "on"))?,
         [word] if word == "sound" => sound(None)?,
         [word, kind, which] if word == "sound" => sound(Some((text_arg(kind)?, text_arg(which)?)))?,
-        [lab, what, address, root_path, fingerprint, email, room] if lab == "lab" && (what == "chat" || what == "call") => {
+        [lab, what, address, root_path, fingerprint, email, room, meeting @ ..]
+            if lab == "lab" && (what == "chat" && meeting.is_empty() || what == "call" && meeting.len() <= 1) =>
+        {
+            let meeting = meeting.first().map(|number| position(text_arg(number)?)).transpose()?;
             if !io::stdin().is_terminal() || !io::stdout().is_terminal() || !io::stderr().is_terminal() {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, "use a private interactive terminal"));
             }
@@ -112,7 +116,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
                 chat_loop(&device, email, room)?;
             } else {
                 let server = ServerEndpoint::new(address, "localhost", pin, &root_der).map_err(lab_error)?;
-                call(server, &device, email, room)?;
+                call(server, &device, email, room, meeting)?;
             }
         }
         [service, enroll, invitation, store, name] if service == "service" && enroll == "enroll" => {
@@ -182,9 +186,9 @@ fn run(args: &[OsString]) -> io::Result<()> {
             eprintln!("    Post the text on standard input in a room the service may read, as an answer to that message, once for");
             eprintln!("    the key. Prints what service post prints.");
             eprintln!("crewcraft lab chat <loopback-address> <root.der> <root-sha256> <email> <room>");
-            eprintln!("crewcraft lab call <loopback-address> <root.der> <root-sha256> <email> <room>");
-            eprintln!("    Start the call of a room or join the one there is, with this computer's microphone and speaker");
-            eprintln!("    (crewcraft sound). In the call: {}.", crewcraft::call_command::COMMANDS);
+            eprintln!("crewcraft lab call <loopback-address> <root.der> <root-sha256> <email> <room> [<meeting>]");
+            eprintln!("    Start the call of a room or join the one there is, or join a meeting by its number, with this computer's");
+            eprintln!("    microphone and speaker (crewcraft sound). In the call: {}.", crewcraft::call_command::COMMANDS);
             return Err(invalid("unknown command"));
         }
     }
@@ -469,7 +473,7 @@ fn typed_code(deadline: Instant) -> Option<FirstTotpCode> {
 }
 
 /// `lab call` (task T454): a call with the devices chosen for this computer, for the lab device just enrolled.
-fn call(server: ServerEndpoint, device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> {
+fn call(server: ServerEndpoint, device: &LabDevice<'_>, email: &str, room: &str, meeting: Option<u64>) -> io::Result<()> {
     let choice = crewcraft::app::data_dir().as_deref().map_or_else(|| Ok(Default::default()), crewcraft::sound_file::load);
     let choice = choice.map_err(io::Error::other)?;
     let desk = CallDesk::new(crewcraft::call_sound::system_devices(), choice);
@@ -481,7 +485,7 @@ fn call(server: ServerEndpoint, device: &LabDevice<'_>, email: &str, room: &str)
     let (typed, lines) = mpsc::channel();
     // It ends with the program: a read of the terminal cannot be stopped.
     std::thread::spawn(move || io::stdin().lines().map_while(Result::ok).all(|line| typed.send(line).is_ok()));
-    crewcraft::call_command::run(&worker, credentials, room, &lines, &mut |line| println!("{line}")).map_err(io::Error::other)
+    crewcraft::call_command::join(&worker, credentials, room, meeting, &lines, &mut |line| println!("{line}")).map_err(io::Error::other)
 }
 
 fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> {
@@ -508,8 +512,9 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
                     session = Some(open);
                     println!("Signed in.");
                     println!(
-                        "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {}, quit.",
-                        room_commands::COMMANDS
+                        "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {}, {}, quit.",
+                        room_commands::COMMANDS,
+                        meeting_commands::COMMANDS
                     );
                 }
                 Err(error) => eprintln!("Sign-in failed ({error:?}). Try a fresh code."),
@@ -575,15 +580,19 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
                     Some((_, rule, _)) => describe_command(active, room, Detail::Posting, rule.text()),
                     None => eprintln!("Use posting everyone, posting replies (admins start posts, everyone replies) or posting admins."),
                 }
-            } else if let Some(answer) = room_commands::run(active, room, command).or_else(|| device_commands::run(active, command)) {
+            } else if let Some(answer) = room_commands::run(active, room, command)
+                .or_else(|| meeting_commands::run(active, room, command))
+                .or_else(|| device_commands::run(active, command))
+            {
                 match answer {
                     Ok(said) => println!("{said}"),
                     Err(why) => eprintln!("{why}"),
                 }
             } else {
                 println!(
-                    "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {}, {}, signin, quit.",
+                    "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {}, {}, {}, signin, quit.",
                     room_commands::COMMANDS,
+                    meeting_commands::COMMANDS,
                     device_commands::COMMANDS
                 );
             }

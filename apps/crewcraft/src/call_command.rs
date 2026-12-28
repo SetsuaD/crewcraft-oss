@@ -1,4 +1,5 @@
-//! A call from the command line (task T454): `crewcraft lab call` signs in, starts the room's call or joins the one
+//! A call from the command line (task T454): `crewcraft lab call` signs in, joins the meeting that is named (T531), or else
+//! starts the room's call or joins the one
 //! there is, and reads `mute`, `unmute`, `camera on`, `camera off`, `screen on`, `screen off`, `hand up`, `react` and the rest of
 //! `COMMANDS` until the call is over. The call itself is the worker's, the same as in the window. `main.rs` reads the lines and prints; here is everything between, so a test can drive it.
 
@@ -24,6 +25,8 @@ const LEAVING: Duration = Duration::from_secs(5);
 /// Where the call is.
 #[derive(Default)]
 struct Now {
+    /// The meeting to join, when it is not just the room's call.
+    meeting: Option<u64>,
     call: Option<u64>,
     people: Vec<String>,
     sound: Option<CallSoundState>,
@@ -38,9 +41,22 @@ struct Now {
 /// Be in `room`'s call until the person leaves it (or `lines` ends), and tell what happens with `say`, a line each. The
 /// error says why there was no call, or why it ended without them.
 pub fn run(
+    started: &(Worker, Receiver<Event>),
+    credentials: Credentials,
+    room: &str,
+    lines: &Receiver<String>,
+    say: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    join(started, credentials, room, None, lines, say)
+}
+
+/// As `run`, in the call of `meeting`, a number that `meetings` of the command-line chat shows. A meeting with guests is only
+/// joined this way (docs/MEETINGS.md).
+pub fn join(
     (worker, events): &(Worker, Receiver<Event>),
     credentials: Credentials,
     room: &str,
+    meeting: Option<u64>,
     lines: &Receiver<String>,
     say: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
@@ -48,7 +64,7 @@ pub fn run(
     if !worker.sign_in(credentials) {
         return Err(STOPPED.into());
     }
-    let mut now = Now::default();
+    let mut now = Now { meeting, ..Now::default() };
     loop {
         match events.recv_timeout(TURN) {
             Ok(event) => {
@@ -168,7 +184,11 @@ fn act(line: &str) -> Option<Result<CallAct, String>> {
 fn happened(worker: &Worker, now: &mut Now, room: &str, event: Event, say: &mut dyn FnMut(&str)) -> Option<Result<(), String>> {
     match event {
         Event::SignedIn { .. } if now.call.is_none() => {
-            worker.send(Command::CallStart { room: room.to_owned(), video: false });
+            let room = room.to_owned();
+            worker.send(match now.meeting {
+                Some(meeting) => Command::JoinMeeting { room, meeting },
+                None => Command::CallStart { room, video: false },
+            });
         }
         Event::InCall { call, .. } if now.call.is_none() => {
             now.call = Some(call);

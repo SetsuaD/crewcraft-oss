@@ -272,6 +272,22 @@ application data. A local browser check can reuse the owned browser runner when 
    unfocused desktop window where supported. The count can combine several arrivals into one notice. Browser
    guest entry and audible ringing are separate work.
 
+## From the command line (T531)
+
+The development client `crewcraft lab chat` does what the calendar and the lobby do (`apps/crewcraft/src/meeting_commands.rs`).
+Starts are written and shown as `YYYY-MM-DD HH:MM` in the time zone of the computer.
+
+- `meetings` lists this week's meetings in all the person's rooms, and `meetings 1` or `meetings -1` those of the next week
+  or the one before. A meeting is shown as `<number>.<version>`.
+- `meeting new <start> <minutes> <title> | <agenda>` schedules one in the room. `meeting change <number.version>` and the
+  same words gives every field anew, so a change without an agenda takes the agenda away. `meeting cancel <number.version>`
+  cancels. The version is the one the person saw: a change of a meeting that somebody changed since is refused.
+- `meeting guests <start> <minutes> <days> <name> | <title> | <agenda>` schedules a meeting with guests, whose link works that
+  many days, and prints its code. The code is not shown again.
+- `lobby <meeting>` shows the guests by number. After it, `admit`, `decline` or `remove` and a number decide about one,
+  `off anyone` lets new guests enter directly, `on` brings the lobby back, and `close` closes the link.
+- `crewcraft lab call` with a meeting's number after the room joins that meeting.
+
 ## Open questions for the owner
 
 1. Who may edit or cancel: this design says the owner, room admins and room owners. Should any member who may post?

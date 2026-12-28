@@ -1,0 +1,217 @@
+//! The commands of the command-line chat about meetings (task T531): the week's meetings in all the person's rooms,
+//! schedule, change and cancel one, and the lobby of a meeting with guests. `main.rs` reads the line and prints the answer; here each
+//! runs on a signed-in session, so a test can drive it. Joining a meeting is `crewcraft lab call` (`call_command`).
+//!
+//! A meeting is named as `meetings` shows it, `<number>.<version>`: a change of a meeting that somebody changed since is
+//! refused, as in the window.
+
+use crewcraft_client_core::calendar::week_here;
+use crewcraft_desktop_ui::{dated_time, read_start};
+use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestMeetingDraft, GuestReply, GuestState};
+use crewcraft_proto::meeting::{Audience, Meeting, MeetingState};
+
+use crate::chat_session::ChatError;
+use crate::lab_client::LabError;
+use crate::local_clock::clock;
+use crate::room_commands::printable;
+use crate::signed_in::{MeetingSave, SignedInSession};
+use crate::worker::{guest_refusal, meeting_refusal};
+
+/// The commands, for the chat's help.
+pub const COMMANDS: &str = "meetings [<weeks from this one>], meeting new <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting change \
+                            <number.version> <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting cancel <number.version>, meeting guests \
+                            <YYYY-MM-DD HH:MM> <minutes> <days the link works> <your name for guests> | <title> [| <agenda>], lobby <meeting> \
+                            [admit|decline|remove <guest>|on|off|close]";
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+const NO_MEETINGS: &str = "This server does not offer meetings.";
+const NO_GUESTS: &str = "This server does not offer meetings with guests.";
+
+/// Run `command` for `room` if it is one of these: what to say, or why it was not done. `None` for any other command.
+pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<Result<String, String>> {
+    let (word, rest) = command.split_once(' ').unwrap_or((command, ""));
+    let act = match word {
+        "meetings" => list,
+        "meeting" => meeting,
+        "lobby" => lobby,
+        _ => return None,
+    };
+    Some(if session.meetings() { act(session, room, rest.trim()) } else { Err(NO_MEETINGS.into()) })
+}
+
+fn failed(error: LabError, refusal: fn(u16) -> &'static str) -> String {
+    match error {
+        LabError::Chat(ChatError::Rejected(code)) => refusal(code).to_owned(),
+        // What is too long, or empty, is not even sent.
+        LabError::Chat(ChatError::Request(_)) => refusal(4).to_owned(),
+        LabError::Chat(ChatError::Unsupported) => NO_GUESTS.to_owned(),
+        error => format!("The meeting failed ({error:?})."),
+    }
+}
+
+/// `meetings [<weeks>]`: the meetings of a week, Monday to Sunday, in all rooms.
+fn list(session: &mut SignedInSession, _room: &str, rest: &str) -> Result<String, String> {
+    const USE: &str = "Use meetings, or meetings and how many weeks from this one, such as 1 or -1.";
+    let weeks = if rest.is_empty() { 0 } else { rest.parse().map_err(|_| USE)? };
+    let clock = clock();
+    let (from_ms, to_ms) = week_here((clock.now_ms)(), clock.offset_seconds, weeks).ok_or(USE)?;
+    let page = session.meeting_list(from_ms, to_ms).map_err(|error| failed(error, meeting_refusal))?;
+    let mut lines: Vec<_> = page.meetings.iter().map(shown).collect();
+    if lines.is_empty() {
+        lines.push("No meetings that week.".to_owned());
+    }
+    if page.more {
+        lines.push("There are more, which are not shown.".to_owned());
+    }
+    Ok(lines.join("\n"))
+}
+
+/// `12.1 2026-12-30 14:00, 30 min, plans: Budget (ana@example.org, with guests)`, and the agenda below it.
+fn shown(meeting: &Meeting) -> String {
+    let guests = if meeting.audience == Audience::Guests { ", with guests" } else { "" };
+    let state = match meeting.state {
+        MeetingState::Scheduled => "",
+        MeetingState::InProgress => ", in progress",
+        MeetingState::Held => ", held",
+        MeetingState::Cancelled => ", cancelled",
+    };
+    let Meeting { id, version, duration, .. } = meeting;
+    let (start, room, title) = (dated_time(Some(clock()), meeting.start_ms), printable(&meeting.room), printable(&meeting.title));
+    let mut text = format!("{id}.{version} {start}, {duration} min, {room}: {title} ({}{guests}{state})", printable(&meeting.owner));
+    for line in meeting.agenda.lines() {
+        text = format!("{text}\n  {}", printable(line));
+    }
+    text
+}
+
+/// The next word of `rest`, and what is after it.
+fn word(rest: &str) -> (&str, &str) {
+    let rest = rest.trim_start();
+    rest.split_once(' ').unwrap_or((rest, ""))
+}
+
+/// A start in this computer's time zone and a length in minutes, and what is after them.
+fn when(rest: &str) -> Result<(u64, u16, &str), String> {
+    let (date, rest) = word(rest);
+    let (time, rest) = word(rest);
+    let start = read_start(Some(clock()), &format!("{date} {time}")).ok_or("Write the start as YYYY-MM-DD HH:MM, in your own time.")?;
+    let (minutes, rest) = word(rest);
+    let minutes = minutes.parse().map_err(|_| "After the start comes how many minutes the meeting lasts.")?;
+    Ok((start, minutes, rest))
+}
+
+/// `<title> [| <agenda>]`
+fn about(rest: &str) -> (String, String) {
+    let (title, agenda) = rest.split_once('|').unwrap_or((rest, ""));
+    (title.trim().to_owned(), agenda.trim().to_owned())
+}
+
+/// `<number>.<version>`, as `meetings` shows a meeting.
+fn named(name: &str) -> Result<(u64, u64), String> {
+    let name = name.split_once('.').and_then(|(meeting, version)| Some((meeting.parse().ok()?, version.parse().ok()?)));
+    name.filter(|(meeting, _)| *meeting != 0).ok_or_else(|| "Name the meeting as meetings shows it, such as 12.1.".to_owned())
+}
+
+fn meeting(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String, String> {
+    let (what, rest) = word(rest);
+    let ((id, version), rest) = match what {
+        "new" => ((0, 0), rest),
+        "change" => {
+            let (name, rest) = word(rest);
+            (named(name)?, rest)
+        }
+        "cancel" => {
+            let (id, version) = named(rest.trim())?;
+            session.meeting_cancel(room, id, version).map_err(|error| failed(error, meeting_refusal))?;
+            return Ok("The meeting is cancelled.".into());
+        }
+        "guests" => return with_guests(session, room, rest),
+        _ => return Err(format!("Use {COMMANDS}.")),
+    };
+    let (start_ms, duration, rest) = when(rest)?;
+    let (title, agenda) = about(rest);
+    let save = MeetingSave { room: room.to_owned(), meeting: id, version, start_ms, duration, title, agenda };
+    let saved = session.meeting_save(save).map_err(|error| failed(error, meeting_refusal))?;
+    Ok(shown(&saved))
+}
+
+/// `meeting guests <start> <minutes> <days> <name> | <title> [| <agenda>]`: the code of the link is said once, here.
+fn with_guests(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String, String> {
+    let (start_ms, duration, rest) = when(rest)?;
+    let (days, rest) = word(rest);
+    let days: u64 = days.parse().map_err(|_| "After the minutes comes how many days the guests' link works, up to 30.")?;
+    let (host, rest) = rest.split_once('|').ok_or("Write the name guests see, then | and the title.")?;
+    let (title, agenda) = about(rest);
+    let expires_ms = days.checked_mul(DAY_MS).and_then(|days| (clock().now_ms)().checked_add(days)).ok_or(guest_refusal(4))?;
+    let (room, host_name) = (room.to_owned(), host.trim().to_owned());
+    let draft = GuestMeetingDraft { room, start_ms, duration, title, agenda, host_name, expires_ms, lobby: true, confirm_direct: false };
+    match session.guest_save(GuestMeetingChange::Create(draft)).map_err(|error| failed(error, guest_refusal))? {
+        GuestReply::Created { lobby, code } => Ok(format!(
+            "The meeting is scheduled, as number {}. The code for guests, which is not shown again: {}\n{}",
+            lobby.meeting,
+            printable(&code.0),
+            guests(&lobby)
+        )),
+        GuestReply::Lobby(_) => Err(guest_refusal(0).into()),
+    }
+}
+
+/// `lobby <meeting>` and what to do in it.
+fn lobby(session: &mut SignedInSession, _room: &str, rest: &str) -> Result<String, String> {
+    const USE: &str = "Use lobby <meeting>, with admit, decline or remove and a guest's number, or with on, off or close.";
+    if !session.guest_meetings_offered() {
+        return Err(NO_GUESTS.into());
+    }
+    let (id, rest) = word(rest);
+    // The version, if it is there as `meetings` shows it, says nothing about the lobby.
+    let meeting = id.split('.').next().and_then(|id| id.parse::<u64>().ok()).filter(|id| *id != 0).ok_or(USE)?;
+    let words: Vec<_> = rest.split_whitespace().collect();
+    let now = session.guest_list(meeting).map_err(|error| failed(error, guest_refusal))?;
+    let revision = now.revision;
+    let set = |lobby| GuestMeetingChange::SetLobby { meeting, revision, lobby, confirm_direct: !lobby };
+    let then = match words[..] {
+        [] => Ok(now),
+        ["on"] | ["off", "anyone"] => session.guest_save(set(words[0] == "on")).and_then(|reply| match reply {
+            GuestReply::Lobby(lobby) => Ok(lobby),
+            GuestReply::Created { .. } => Err(LabError::Chat(ChatError::UnexpectedResponse)),
+        }),
+        ["off"] => {
+            let warning = "New guests will enter directly. Anyone already waiting still needs a decision.";
+            return Err(format!("{warning} If that is right, write lobby {meeting} off anyone."));
+        }
+        ["close"] => session.guest_close(meeting, revision),
+        [what @ ("admit" | "decline" | "remove"), guest] => {
+            let guest = guest.parse::<u64>().map_err(|_| USE)?;
+            let decision = match what {
+                "admit" => GuestDecision::Admit,
+                "decline" => GuestDecision::Decline,
+                _ => GuestDecision::Remove,
+            };
+            session.guest_decide(meeting, guest, revision, decision)
+        }
+        _ => return Err(USE.into()),
+    };
+    then.map(|lobby| guests(&lobby)).map_err(|error| failed(error, guest_refusal))
+}
+
+/// How the lobby stands, and who is in it.
+fn guests(lobby: &GuestLobby) -> String {
+    let until = dated_time(Some(clock()), lobby.expires_ms);
+    let mut lines = vec![match (lobby.closed, lobby.lobby) {
+        (true, _) => "The guests' link is closed.".to_owned(),
+        (false, true) => format!("Guests wait in the lobby until somebody admits them. Their link works until {until}."),
+        (false, false) => format!("Guests enter directly. Their link works until {until}."),
+    }];
+    lines.extend(lobby.entries.iter().map(|entry| {
+        let state = match entry.state {
+            GuestState::Waiting => "waiting",
+            GuestState::Admitted => "admitted",
+            GuestState::Declined => "declined",
+            GuestState::Removed => "removed",
+        };
+        format!("{} {} ({state})", entry.guest, printable(&entry.name))
+    }));
+    if lobby.entries.is_empty() {
+        lines.push("No guests have asked to join.".to_owned());
+    }
+    lines.join("\n")
+}

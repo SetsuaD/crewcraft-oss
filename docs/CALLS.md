@@ -343,7 +343,7 @@ with the sound. A server without a media server, and an app that cannot use the 
 Not yet: a level meter.
 
 **From the command line, built (T454).** `crewcraft lab call`, beside the development client `lab chat` and like it only
-for a server on the same computer, enrolls a device, signs in, and starts the call of a room or joins the one there is.
+for a server on the same computer, enrolls a device, signs in, and starts the call of a room or joins the one there is. With a meeting's number it joins that meeting (T531).
 It uses the microphone, speaker and camera of `crewcraft sound`, takes `mute`, `unmute`, `camera on`, `camera off`,
 `screen on`, `screen off`, the commands for hands and reactions below, `who` and `leave`, and prints what the call
 bar would say. A terminal that closes leaves the call. The call is the window's own: `apps/crewcraft/src/call_command.rs`

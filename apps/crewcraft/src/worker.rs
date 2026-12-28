@@ -1023,7 +1023,7 @@ fn describe_refusal(code: u16, what: Detail) -> &'static str {
 }
 
 /// What to tell the person when the server refuses a meeting change with `code` (docs/MEETINGS.md "Wire").
-fn meeting_refusal(code: u16) -> &'static str {
+pub(crate) fn meeting_refusal(code: u16) -> &'static str {
     match code {
         E_CONFLICT => "Someone changed this meeting since you opened it.",
         1 => "That room was not found.",
@@ -1031,6 +1031,18 @@ fn meeting_refusal(code: u16) -> &'static str {
         4 => "Check the title, start, length and agenda: the meeting must not end in the past.",
         14 => "That meeting was not found.",
         _ => "The server refused that change.",
+    }
+}
+
+/// Why the server refused something about a meeting's guests.
+pub(crate) fn guest_refusal(code: u16) -> &'static str {
+    match code {
+        E_CONFLICT => "The lobby changed. Reload it before trying again.",
+        19 => "This guest link has closed.",
+        4 => "Check the meeting details and the guest link expiry.",
+        3 => "You cannot make that change to this lobby.",
+        14 | 18 => "That guest or meeting is unavailable.",
+        _ => "The guest lobby could not be opened or changed.",
     }
 }
 
@@ -2673,15 +2685,7 @@ impl Run {
     fn guest_refused(&mut self, meeting: Option<u64>, error: LabError, listing: bool) {
         let (reason, conflict, access_lost, panel_unavailable) = match error {
             LabError::Chat(ChatError::Rejected(code)) => {
-                let reason = match code {
-                    E_CONFLICT => "The lobby changed. Reload it before trying again.",
-                    19 => "This guest link has closed.",
-                    4 => "Check the meeting details and the guest link expiry.",
-                    3 => "You cannot make that change to this lobby.",
-                    14 | 18 => "That guest or meeting is unavailable.",
-                    _ => "The guest lobby could not be opened or changed.",
-                };
-                (reason.to_owned(), code == E_CONFLICT || code == 19, code == 1 || listing && code == 3, matches!(code, 14 | 18))
+                (guest_refusal(code).to_owned(), code == E_CONFLICT || code == 19, code == 1 || listing && code == 3, matches!(code, 14 | 18))
             }
             error => (self.request_failed(error).to_string(), false, false, false),
         };

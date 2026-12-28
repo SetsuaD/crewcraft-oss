@@ -179,7 +179,7 @@ under `tasks/`.
 - In a call, raise a hand, react, and see who did. Whoever started the call or called the meeting, and the room's admins
   and owners, can mute everybody else, take hands down and put one person in the spotlight. People unmute themselves.
 - A calendar showing a week of meetings, in your own time zone: schedule, edit, cancel and join, with conflict
-  handling and changes made by others shown as they happen.
+  handling and changes made by others shown as they happen. The command-line chat does all of it too, the lobby included.
 - Guest meetings on the server: an expiring guest link, a lobby, admit, decline and remove. Guests cannot join from a
   browser yet.
 
