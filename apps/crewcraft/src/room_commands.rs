@@ -1,9 +1,14 @@
-//! The commands of the command-line chat about one person's own view of a room: read and unread, at the top of their
+//! The commands of the command-line chat about a room's messages with their files (task T529) and one person's own view
+//! of it: read and unread, at the top of their
 //! list or out of it, what it notifies of, and their sections (tasks T443, T447, T448); what a message said before it
 //! was edited (task T479); the calls the person had or missed (task
 //! T480); a search over all their messages (task T492) and files (T493); and who is there, with what the person shows themself (task T481). `main.rs` reads the line and
 //! prints the answer; here each command runs on a signed-in session, so a test can drive it.
 
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use crewcraft_client_core::room_view::{Importance, Shown as Entry};
 use crewcraft_client_core::sections::Edit;
 use crewcraft_proto::feedback::{Feedback, Kind, MAX_DETAILS, MAX_TITLE, Severity};
 use crewcraft_proto::find::{Ask, Scope};
@@ -16,11 +21,13 @@ use crewcraft_proto::presence::{
 use crewcraft_proto::reports::{Handle, Report};
 use crewcraft_proto::room_settings::RoomSetting;
 
+use crate::chat_session::ChatError;
 use crate::lab_client::LabError;
-use crate::signed_in::SignedInSession;
+use crate::signed_in::{FileOpError, SignedInSession};
+use crate::worker::{downloads_path, path_in};
 
 /// The commands, for the chat's help.
-pub const COMMANDS: &str = "read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], search [--active|--archive|--here] [--every] <words>, files [--images|--documents] [--here] [--every] [<words>], every-room [<words>], look <room> [<cursor>], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], out-of-office [off|[from <YYYY-MM-DD HH:MM>] until <YYYY-MM-DD HH:MM> [<message>]], writing, seen, receipts [on|off], groups, report <cursor> [<why>], reports [close|delete <number>], feedback idea|problem [--little|--stops-me|--stops-all] <title> | <details>, later <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>], poll [--several] [--named] <question> | <choice> | <choice>..., polls [<cursor>], vote <cursor> <number>...|none, poll-close <cursor>";
+pub const COMMANDS: &str = "sync, send <file> [| <message>], save <cursor> [<folder>], read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], search [--active|--archive|--here] [--every] <words>, files [--images|--documents] [--here] [--every] [<words>], every-room [<words>], look <room> [<cursor>], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], out-of-office [off|[from <YYYY-MM-DD HH:MM>] until <YYYY-MM-DD HH:MM> [<message>]], writing, seen, receipts [on|off], groups, report <cursor> [<why>], reports [close|delete <number>], feedback idea|problem [--little|--stops-me|--stops-all] <title> | <details>, later <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>], poll [--several] [--named] <question> | <choice> | <choice>..., polls [<cursor>], vote <cursor> <number>...|none, poll-close <cursor>";
 
 const NO_POLLS: &str = "This server has no polls.";
 const NO_LATER: &str = "This server does not send messages later.";
@@ -34,6 +41,9 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
     let (word, rest) = command.split_once(' ').unwrap_or((command, ""));
     let rest = rest.trim();
     Some(match word {
+        "sync" if rest.is_empty() => sync(session, room),
+        "send" => send(session, room, rest),
+        "save" => save(session, room, rest),
         "read" | "unread" => read(session, room, word == "read", rest),
         "pin" | "unpin" if rest.is_empty() => set(session, room, RoomSetting::Pinned, word == "pin"),
         "hide" | "unhide" if rest.is_empty() => set(session, room, RoomSetting::Hidden, word == "hide"),
@@ -72,6 +82,72 @@ pub fn printable(text: &str) -> String {
 
 fn failed(what: &str) -> impl Fn(LabError) -> String {
     move |error| format!("{what} failed ({error:?}).")
+}
+
+/// `sync`: the room's messages, each with when it was sent (T439), its mark (T441), who wrote a forwarded one (T440), what
+/// it says and the files it carries.
+fn sync(session: &mut SignedInSession, room: &str) -> Result<String, String> {
+    let (head, shown) = session.sync(room).map_err(failed("Sync"))?;
+    let times: BTreeMap<_, _> = session.sent_times(room).into_iter().collect();
+    let origins: BTreeMap<_, _> = session.origins(room).into_iter().collect();
+    let marks: BTreeMap<_, _> = session.marks_in(room).into_iter().collect();
+    let files = session.attachments(room);
+    let clock = Some(crate::local_clock::clock());
+    let mut lines = Vec::new();
+    for entry in shown {
+        let Entry::Line(line) = entry else { continue };
+        let sent = times.get(&line.cursor).map_or(String::new(), |ms| format!("{} ", crewcraft_desktop_ui::shown_time(clock, *ms)));
+        let mark = marks.get(&line.cursor).map_or("", |mark| if *mark == Importance::Urgent { "(urgent) " } else { "(important) " });
+        let origin = origins.get(&line.cursor).map_or(String::new(), |origin| format!("(from {}) ", printable(&origin.author)));
+        let text = crewcraft_desktop_ui::text::source(&line.html).lines().map(printable).collect::<Vec<_>>().join("\n  ");
+        lines.push(format!("{} {sent}{} {mark}{origin}{text}", line.cursor, printable(&line.author)));
+        let carried = files.get(&line.cursor).into_iter().flatten();
+        lines.extend(carried.map(|file| format!("  file: {} ({})", printable(&file.name), crewcraft_desktop_ui::short_size(file.size))));
+    }
+    lines.push(format!("History through {head}."));
+    Ok(lines.join("\n"))
+}
+
+/// Why a file was not sent or saved.
+fn file_failed(what: &str, error: FileOpError) -> String {
+    match error {
+        FileOpError::Local(kind) => format!("{what} failed: this computer could not read or write it ({kind})."),
+        FileOpError::Lab(LabError::Chat(ChatError::Unsupported)) => "This server does not keep files.".into(),
+        FileOpError::Lab(error) => failed(what)(error),
+    }
+}
+
+/// `send <file> [| <message>]`: a file of this computer, with a message or alone.
+fn send(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String, String> {
+    let (path, text) = rest.split_once('|').unwrap_or((rest, ""));
+    if path.trim().is_empty() {
+        return Err("Use send <file> [| <message>].".into());
+    }
+    let file = session.upload(room, Path::new(path.trim()), &mut |_, _| {}).map_err(|error| file_failed("Sending the file", error))?;
+    let cursor = session.post_files(room, text.trim(), vec![file.file]).map_err(failed("Post"))?;
+    Ok(format!("Sent {} at {cursor}.", printable(&file.name)))
+}
+
+/// `save <cursor> [<folder>]`: the files of the message there, into Downloads or another folder. A file that is there
+/// already is never written over.
+fn save(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String, String> {
+    let (cursor, folder) = rest.split_once(' ').unwrap_or((rest, ""));
+    let cursor = cursor.parse::<u64>().ok().filter(|cursor| *cursor != 0).ok_or("Use save <cursor> [<folder>].")?;
+    session.sync(room).map_err(failed("Sync"))?;
+    let files = session.attachments(room).remove(&cursor).ok_or_else(|| format!("No files at {cursor}."))?;
+    let mut lines = Vec::new();
+    for file in files {
+        let to = if folder.trim().is_empty() { downloads_path(&file.name) } else { path_in(Path::new(folder.trim()), &file.name) };
+        let to = to.ok_or("There is no place for the file.")?;
+        if let Err(error) = session.download_to(file.file, file.size, &to) {
+            lines.push(file_failed(&format!("Saving {}", printable(&file.name)), error));
+            return Err(lines.join("\n"));
+        }
+        // As the window does: the system takes care with what came from somebody else.
+        let marked = if crate::saved_file::mark(&to) { "" } else { " It could not be marked as received from somebody else." };
+        lines.push(format!("Saved {}.{marked}", printable(&to.display().to_string())));
+    }
+    Ok(lines.join("\n"))
 }
 
 /// `read` marks the room read, or read through a message; `unread` marks it unread from the newest message of somebody

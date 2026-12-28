@@ -126,7 +126,7 @@ under `tasks/`.
   hit opens its room on the message, however old it is.
 - Files: attach them (also from the keyboard), paste a screenshot into a message, download them, image previews, a Files area for every file in your
   rooms, by kind, room and words, and per-person storage quotas. On a computer, open what you saved or show it in its
-  folder.
+  folder. In the command-line chat: `send <file> | <message>`, `save <cursor> [<folder>]`; `sync` names the files.
 - Personal room settings shared across your devices: pin a room to the top, mute it, hide it.
 - An activity feed of mentions, replies, reactions and missed calls.
 - See who is there, busy, away or in a call, and say it of yourself with a line of your own, until a time you choose.

@@ -4666,12 +4666,17 @@ impl Run {
     }
 }
 
-/// A new file named `name` in the person's Downloads folder (task T330e): `name`, or `name (2)`, `name (3)`... when it
-/// is taken. `None` when the system names no home folder.
+/// A new file named `name` in the person's Downloads folder (task T330e), as `path_in` names it. `None` when the system
+/// names no home folder.
 pub fn downloads_path(name: &str) -> Option<std::path::PathBuf> {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).filter(|home| !home.is_empty())?;
     let dir = std::path::PathBuf::from(home).join("Downloads");
     let _ = std::fs::create_dir_all(&dir);
+    path_in(&dir, name)
+}
+
+/// A new file named `name` in `dir`: `name`, or `name (2)`, `name (3)`... when it is taken.
+pub fn path_in(dir: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
     let safe: String = name.chars().map(|c| if c == '/' || c == '\\' || c.is_control() { '_' } else { c }).collect();
     let (stem, extension) = match safe.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => (stem.to_owned(), format!(".{extension}")),

@@ -65,6 +65,7 @@ An attach button and dropping a file onto the composer (desktop), the file chips
 image's preview), and Save. A file that takes longer than a second shows above the conversation how much of it is through,
 with Cancel (T528). A cancelled upload is taken off the server, a cancelled save off the disk. A message waits for the files
 being added to it.
+The command-line chat sends a file with `send`, names the files of each message in `sync`, and saves them with `save` (T529).
 
 **Files go a part at a time (T527).** Between the parts the app does everything else: it sends and fetches messages, and
 keeps the call going. A part is 16 to 256 KiB, larger while parts pass quickly and smaller while they pass slowly, so a

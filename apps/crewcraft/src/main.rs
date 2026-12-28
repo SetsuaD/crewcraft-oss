@@ -31,8 +31,7 @@ use crewcraft::second_start::Start;
 use crewcraft::server_endpoint::ServerEndpoint;
 use crewcraft::signed_in::Credentials;
 use crewcraft::worker::{Installed, Worker, WorkerConfig};
-use crewcraft_client_core::room_view::{Importance, Shown};
-use crewcraft_desktop_ui::shown_time;
+use crewcraft_client_core::room_view::Importance;
 use crewcraft_enroll::EnrollmentCode;
 use crewcraft_enroll::server_trust::RootFingerprint;
 use crewcraft_proto::members::{Changes, MemberChange, MemberRole};
@@ -509,7 +508,7 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
                     session = Some(open);
                     println!("Signed in.");
                     println!(
-                        "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, sync, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {}, quit.",
+                        "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {}, quit.",
                         room_commands::COMMANDS
                     );
                 }
@@ -548,30 +547,6 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
                 }
             } else if let Some(arguments) = command.strip_prefix("forward ") {
                 forward_command(active, room, arguments);
-            } else if command == "sync" {
-                match active.sync(room) {
-                    Ok((head, lines)) => {
-                        // Each message with when it was sent, from a server that says (T439).
-                        let times: std::collections::BTreeMap<u64, u64> = active.sent_times(room).into_iter().collect();
-                        let origins: std::collections::BTreeMap<_, _> = active.origins(room).into_iter().collect();
-                        let marks: std::collections::BTreeMap<_, _> = active.marks_in(room).into_iter().collect();
-                        for entry in lines {
-                            if let Shown::Line(line) = entry {
-                                let clock = Some(crewcraft::local_clock::clock());
-                                let sent = times.get(&line.cursor).map_or(String::new(), |ms| format!("{} ", shown_time(clock, *ms)));
-                                // And that it is important or urgent (T441).
-                                let mark =
-                                    marks.get(&line.cursor).map_or("", |mark| if *mark == Importance::Urgent { "(urgent) " } else { "(important) " });
-                                // And who wrote a forwarded one (T440).
-                                let origin =
-                                    origins.get(&line.cursor).map_or(String::new(), |origin| format!("(from {}) ", printable(&origin.author)));
-                                println!("{} {sent}{} {mark}{origin}{}", line.cursor, printable(&line.author), printable(&line.html));
-                            }
-                        }
-                        println!("History through {head}.");
-                    }
-                    Err(error) => eprintln!("Sync failed ({error:?})."),
-                }
             } else if command == "members" {
                 match active.list_members(room) {
                     Ok(members) => {
@@ -607,7 +582,7 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
                 }
             } else {
                 println!(
-                    "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, sync, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {}, {}, signin, quit.",
+                    "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {}, {}, signin, quit.",
                     room_commands::COMMANDS,
                     device_commands::COMMANDS
                 );

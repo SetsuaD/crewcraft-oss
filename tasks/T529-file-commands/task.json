@@ -1,0 +1,23 @@
+{
+  "id": "T529-file-commands",
+  "title": "Send, see and save files from the command line",
+  "crate": "crewcraft-server",
+  "files": [
+    "README.md",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/room_commands.rs",
+    "apps/crewcraft/src/worker.rs",
+    "docs/FILES.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t529_file_commands.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t529_file_commands",
+  "depends_on": [
+    "T493-file-pages"
+  ],
+  "spec": "`send <file> [| <message>]` uploads a file of this computer and posts it. `save <cursor> [<folder>]` saves the files of a message into Downloads or the folder, under a free name, marked as received from somebody else. `sync` moves to `room_commands.rs`, where a test can drive it, names the files of each message, and prints a message as its author typed it instead of as HTML. A file that cannot be read or written says so.",
+  "status": "done",
+  "context": [
+    "apps/crewcraft/src/room_commands.rs",
+    "docs/FILES.md"
+  ]
+}
