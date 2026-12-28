@@ -40,6 +40,7 @@ use crate::phone_files::{FileDesk, PhoneFiles, Step, remove_copy};
 use crate::phone_sound::{PhoneDevices, PhoneSound};
 use crate::renewal::{SavedCertificate, access_ends};
 use crate::ringer::Ringer;
+use crate::saved_file::{View, Viewer};
 use crate::server_endpoint::ServerEndpoint;
 use crate::signed_in::{Credentials, valid_email};
 use crate::ticket_file::TicketFile;
@@ -248,6 +249,10 @@ pub struct Controller {
     browser: Browser,
     /// Opens the links of messages (task T473): on a computer also `http` ones, else as `browser`.
     links: Browser,
+    /// Opens a saved file or its folder, on a computer (task T514); phones have their own way of keeping one.
+    viewer: Option<Viewer>,
+    /// The file saved last.
+    saved: Option<PathBuf>,
     /// The microphone and speaker for calls (T451, T452): the system's, or a test's own.
     call_desk: Arc<CallDesk>,
     /// Someone looks for the devices there are.
@@ -358,6 +363,7 @@ impl Controller {
         };
         let remembered = store.as_ref().and(dir.as_deref()).and_then(read_last_email);
         let links = phone.as_ref().map_or_else(|| Arc::new(crate::loopback::open_link) as Browser, |phone| phone.browser.clone());
+        let viewer = phone.is_none().then(|| Arc::new(crate::saved_file::view) as Viewer);
         let (hardware, browser, files, sound) = match phone {
             Some(phone) => (Some(phone.keys), phone.browser, phone.files.map(FileDesk::new), phone.sound),
             None => (None, Arc::new(crate::loopback::open_browser) as Browser, None, None),
@@ -386,6 +392,8 @@ impl Controller {
             hardware,
             browser,
             links,
+            viewer,
+            saved: None,
             call_desk,
             looking: Vec::new(),
             ringer: None,
@@ -428,6 +436,22 @@ impl Controller {
     pub fn set_browser(&mut self, browser: Browser) {
         self.links = browser.clone();
         self.browser = browser;
+    }
+
+    /// Open saved files with `viewer` from now on (tests).
+    pub fn set_viewer(&mut self, viewer: Viewer) {
+        self.viewer = Some(viewer);
+    }
+
+    /// Open the file saved last, or its folder; what to say when that did not work.
+    fn view_saved(&self, view: View) -> Vec<Update> {
+        let (Some(path), Some(viewer)) = (&self.saved, &self.viewer) else { return Vec::new() };
+        let why = match viewer(path, view) {
+            Ok(()) => return Vec::new(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !path.exists() => "It is no longer where it was saved",
+            Err(_) => "It could not be opened",
+        };
+        vec![Update::Failed(format!("{why}: {}", path.display()))]
     }
 
     /// Use `devices` in the calls of a device enrolled after this call (tests).
@@ -588,6 +612,8 @@ impl Controller {
                 }
                 Err(_) => vec![Update::Failed(format!("The link could not be opened. It goes to {address}"))],
             },
+            Action::OpenSaved => self.view_saved(View::Open),
+            Action::ShowSaved => self.view_saved(View::Folder),
             Action::GetApp { link } => match (self.browser)(&link) {
                 Ok(()) => Vec::new(),
                 Err(_) => vec![Update::Failed(format!("The page could not be opened. Get the new version of CrewCraft at {link}"))],
@@ -624,6 +650,7 @@ impl Controller {
                 }
                 // Someone who signs out leaves nothing they wrote behind on this device.
                 self.person = None;
+                self.saved = None;
                 if let Some(unsent) = &self.unsent {
                     unsent.clear();
                 }
@@ -735,11 +762,15 @@ impl Controller {
                             updates.push(Update::AppVersion(newer_app(self.version.as_deref(), offer)));
                             continue;
                         }
-                        if let Event::Saved { path } = &event
+                        if let Event::Saved { path, .. } = &event
                             && self.files.as_mut().is_some_and(|files| files.arrived(path))
                         {
                             continue;
                         }
+                        let saved = match (&event, &self.viewer) {
+                            (Event::Saved { path, opens }, Some(_)) => Some((path.clone(), *opens)),
+                            _ => None,
+                        };
                         let signed_in = if let Event::SignedIn { email, .. } = &event { Some(email.clone()) } else { None };
                         let given_back = given_back(&event);
                         // The sentences made here that name a room.
@@ -755,6 +786,10 @@ impl Controller {
                             event => event,
                         }));
                         updates.extend(given_back);
+                        if let Some((path, opens)) = saved {
+                            updates.push(Update::FileSaved { name: file_name(&path), opens });
+                            self.saved = Some(path);
+                        }
                         if let Some(person) = signed_in {
                             let drafts = self.unsent.as_ref().map(|unsent| unsent.load(&person)).unwrap_or_default();
                             self.person = Some(person);
@@ -893,6 +928,11 @@ pub fn given_back(event: &Event) -> Option<Update> {
     (!text.is_empty()).then(|| Update::GivenBack { room: room.clone(), parent, text: text.clone(), may_have_arrived })
 }
 
+/// The name of a saved file, as the person sees it.
+fn file_name(path: &Path) -> String {
+    path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
 /// The window update for one worker event, if any.
 pub fn worker_update(event: Event) -> Vec<Update> {
     match event {
@@ -910,7 +950,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
                 })
                 .collect(),
         }],
-        Event::Saved { path } => vec![Update::Done(format!("Saved to {}", path.display()))],
+        Event::Saved { path, .. } => vec![Update::Done(format!("Saved to {}", path.display()))],
         Event::QuotesOffered(offered) => vec![Update::QuotesOffered(offered)],
         Event::MentionsOffered(offered) => vec![Update::MentionsOffered(offered)],
         Event::MentionsOnlyOffered(offered) => vec![Update::MentionsOnlyOffered(offered)],

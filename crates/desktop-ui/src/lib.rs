@@ -55,6 +55,7 @@ mod ring;
 mod room_details;
 mod room_gone;
 mod room_list;
+mod saved_file;
 mod sections;
 mod share;
 mod sound;
@@ -171,6 +172,10 @@ pub enum Action {
     OpenLink {
         address: String,
     },
+    /// Open the file saved last with the system's own program (task T514).
+    OpenSaved,
+    /// Show the file saved last in its folder (task T514).
+    ShowSaved,
     /// A room action for the connection worker.
     Room(Command),
     SignOut,
@@ -199,6 +204,8 @@ impl fmt::Debug for Action {
             Self::UseSoundDevices(choice) => f.debug_tuple("UseSoundDevices").field(choice).finish(),
             Self::GetApp { link } => f.debug_struct("GetApp").field("link", link).finish(),
             Self::OpenLink { .. } => f.write_str("OpenLink { .. }"),
+            Self::OpenSaved => f.write_str("OpenSaved"),
+            Self::ShowSaved => f.write_str("ShowSaved"),
             Self::Room(command) => f.debug_tuple("Room").field(command).finish(),
             Self::SignOut => f.write_str("SignOut"),
         }
@@ -717,6 +724,11 @@ pub enum Update {
     Failed(String),
     /// Something the person asked for is done (task T433); shown as written, and what failed before is over.
     Done(String),
+    /// A file was saved on this computer under `name`; `opens` when the app opens files of its kind (task T514).
+    FileSaved {
+        name: String,
+        opens: bool,
+    },
     SignedOut,
 }
 
@@ -896,6 +908,7 @@ impl fmt::Debug for Update {
             Self::WaitingForBrowser => f.write_str("WaitingForBrowser"),
             Self::Failed(text) => f.debug_tuple("Failed").field(text).finish(),
             Self::Done(text) => f.debug_tuple("Done").field(text).finish(),
+            Self::FileSaved { name, opens } => f.debug_struct("FileSaved").field("name", name).field("opens", opens).finish(),
             Self::SignedOut => f.write_str("SignedOut"),
         }
     }
@@ -1015,6 +1028,7 @@ pub struct Window {
     own_devices: own_devices::OwnDevices,
     status: status::Status,
     absences: absence::Absences,
+    saved_file: Option<saved_file::Saved>,
     writing: writing::Writing,
     receipts: receipts::Receipts,
     reports: reports::Reports,
@@ -1906,6 +1920,7 @@ impl Window {
                 self.sections.failed(&text);
                 self.notice = Some(text);
             }
+            Update::FileSaved { name, opens } => self.file_saved(name, opens),
             Update::Done(text) => {
                 self.notice = None;
                 self.announce(text);
@@ -1930,6 +1945,7 @@ impl Window {
                 self.own_devices = own_devices::OwnDevices::default();
                 self.status = self.status.signed_out();
                 self.absences = absence::Absences::default();
+                self.saved_file = None;
                 self.writing = writing::Writing::default();
                 self.receipts = receipts::Receipts::default();
                 self.reports = reports::Reports::default();
@@ -2036,6 +2052,7 @@ impl Window {
                     }
                 });
             }
+            self.saved_file_ui(ui);
             if self.tells_of_newer_app() {
                 egui::Panel::top("crewcraft-newer-app-panel").show(ui, |ui| self.newer_app_ui(ui));
             }
@@ -4277,6 +4294,7 @@ impl Window {
             self.announcement = None;
             self.close_calendar();
             self.put_forms_away();
+            self.put_saved_file_away();
         }
         // Who is in another room is not what the person is looking at any more.
         if !self.members.shows(room) {

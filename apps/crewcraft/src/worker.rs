@@ -232,9 +232,10 @@ pub enum Event {
         room: String,
         files: Vec<(u64, Vec<crewcraft_proto::push::AttachedFile>)>,
     },
-    /// A file was saved at `path` (task T330e).
+    /// A file was saved at `path` (task T330e); `opens` when the app offers to open it (task T514).
     Saved {
         path: std::path::PathBuf,
+        opens: bool,
     },
     /// Each reply's parent in `room`, by the reply's cursor, whenever they change (task T340b).
     Threads {
@@ -3974,7 +3975,10 @@ impl Run {
             return self.emit(Event::Failed(Problem::LocalFile(io::ErrorKind::NotFound)));
         };
         match session.download_to(file, size, &path) {
-            Ok(()) => self.emit(Event::Saved { path }),
+            Ok(()) => {
+                let opens = crate::saved_file::mark(&path) && crate::saved_file::opens(&path);
+                self.emit(Event::Saved { path, opens });
+            }
             Err(crate::signed_in::FileOpError::Local(kind)) => self.emit(Event::Failed(Problem::LocalFile(kind))),
             Err(crate::signed_in::FileOpError::Lab(error)) => {
                 self.request_failed(error);

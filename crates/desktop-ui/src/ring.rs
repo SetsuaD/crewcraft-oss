@@ -107,13 +107,18 @@ impl Window {
         }
         if not_now {
             self.rings.retain(|ring| ring.call != call);
-            // The button is gone: the keyboard goes on in the message box, or in the room list where there is none.
-            let archive = self.rooms.selected().is_some_and(|room| self.archived.contains(room));
-            if self.conversation_drawn && !archive && !self.go_to.narrow {
-                self.focus_to = Some(crate::Return::Composer);
-            } else if !self.go_to.narrow {
-                self.focus_room = self.rooms.selected().map(str::to_owned);
-            }
+            self.focus_after_bar();
+        }
+    }
+
+    /// The button of a bar at the top is gone: the keyboard goes on in the message box, or in the room list where there is
+    /// none.
+    pub(crate) fn focus_after_bar(&mut self) {
+        let archive = self.rooms.selected().is_some_and(|room| self.archived.contains(room));
+        if self.conversation_drawn && !archive && !self.go_to.narrow {
+            self.focus_to = Some(crate::Return::Composer);
+        } else if !self.go_to.narrow {
+            self.focus_room = self.rooms.selected().map(str::to_owned);
         }
     }
 }

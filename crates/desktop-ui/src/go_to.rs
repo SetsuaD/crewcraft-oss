@@ -70,6 +70,8 @@ enum Do {
     Poll,
     Status,
     Away,
+    OpenSaved,
+    ShowSaved,
     SignOut,
 }
 
@@ -168,6 +170,8 @@ impl Do {
             Self::OwnDevices => "Show your devices, to sign one out or remove it",
             Self::Status => "Set your status",
             Self::Away => "Say when you are out of office",
+            Self::OpenSaved => "Open the file you saved last",
+            Self::ShowSaved => "Show the file you saved last in its folder",
             Self::Poll => "Ask a poll",
             Self::Waiting => "Show your messages waiting to be sent",
             Self::Reports => "Show the messages people reported",
@@ -325,6 +329,10 @@ impl Window {
         can.extend(self.looks_into().then_some(Do::LookInto));
         can.extend(self.sends_later().then_some(Do::Waiting));
         can.extend((self.polls.offered && self.rooms.selected().is_some_and(|room| !self.archived.contains(room))).then_some(Do::Poll));
+        if let Some(opens) = self.saved_file_offers() {
+            can.extend(opens.then_some(Do::OpenSaved));
+            can.push(Do::ShowSaved);
+        }
         can.extend(self.feedback.offered.then_some(Do::Feedback));
         can.extend(self.about_offered().then_some(Do::About));
         can.extend([Do::Keys, Do::SignOut]);
@@ -511,6 +519,10 @@ impl Window {
             Do::Away => {
                 let opener = self.go_to.before.take();
                 self.open_absence(opener);
+            }
+            Do::OpenSaved | Do::ShowSaved => {
+                self.actions.push(if what == Do::OpenSaved { Action::OpenSaved } else { Action::ShowSaved });
+                return false;
             }
             Do::SignOut => self.actions.push(Action::SignOut),
         }
