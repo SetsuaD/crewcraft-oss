@@ -4,11 +4,12 @@
 //! it. `ui_model::RoomList` holds the rooms and the person's settings; `lib.rs` draws the panel around the list. The
 //! keys that go from room to room (`go_to.rs`) follow the same list.
 
-use egui::{Button, RichText, ScrollArea, Ui, vec2};
+use egui::{Button, Response, RichText, ScrollArea, Ui, vec2};
 
 use crewcraft_ui_model::RoomRow;
 
 use super::new_room::part;
+use super::section_drag::Part;
 use super::{Window, live_label, room_button, room_label, visible_rooms};
 
 /// What the list is narrowed to. It is this window's, not saved, and stays until another is chosen or the person signs
@@ -42,8 +43,7 @@ impl Show {
 /// Rooms that are listed together, under their heading if they have one.
 pub(crate) struct Group {
     heading: Option<String>,
-    /// One of the person's own sections, whose rooms they can fold away.
-    section: bool,
+    part: Part,
     pub(crate) folded: bool,
     pub(crate) rooms: Vec<RoomRow>,
 }
@@ -72,9 +72,9 @@ impl Window {
         rows.retain(shown);
         let mut hidden = if typed.is_empty() { Vec::new() } else { visible_rooms(self.rooms.hidden_rows(), typed) };
         hidden.retain(shown);
-        let of = |heading: Option<&str>, rooms| Group { heading: heading.map(str::to_owned), section: false, folded: false, rooms };
+        let of = |part, heading: Option<&str>, rooms| Group { heading: heading.map(str::to_owned), part, folded: false, rooms };
         let (pinned, mut rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| self.rooms.settings(&row.name).pinned);
-        let mut groups = vec![of(None, pinned)];
+        let mut groups = vec![of(Part::Pinned, None, pinned)];
         // What was looked for is listed wherever it is, without the sections that have none of it.
         let everything = typed.is_empty() && self.show_rooms == Show::All;
         for section in &self.sections.list {
@@ -83,13 +83,15 @@ impl Window {
             rooms.sort_by_key(place);
             if everything || !rooms.is_empty() {
                 let folded = everything && self.sections.folded.contains(&section.name);
-                groups.push(Group { heading: Some(section.name.clone()), section: true, folded, rooms });
+                groups.push(Group { heading: Some(section.name.clone()), part: Part::Section(section.name.clone()), folded, rooms });
             }
         }
         let (archive, others): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| self.archived.contains(&row.name));
-        groups.push(of((groups.len() > 1).then_some("Other rooms"), others));
-        groups.push(of(Some("Archive"), archive));
-        groups.retain(|group| group.section || !group.rooms.is_empty());
+        groups.push(of(Part::Others, (groups.len() > 1).then_some("Other rooms"), others));
+        groups.push(of(Part::Archive, Some("Archive"), archive));
+        // Also without rooms while there is one to put there with the mouse (T515).
+        let kept = |part: &Part| matches!(part, Part::Section(_)) || (*part == Part::Others && self.drags_out());
+        groups.retain(|group| kept(&group.part) || !group.rooms.is_empty());
         Listed { groups, hidden }
     }
 
@@ -122,21 +124,27 @@ impl Window {
         }
         let mut open = None;
         ScrollArea::vertical().id_salt("rooms").auto_shrink(false).show(ui, |ui| {
+            self.drag_begins();
             for group in groups {
-                if group.section {
-                    self.section_heading(ui, height, &group);
+                if matches!(group.part, Part::Section(_)) {
+                    let heading = self.section_heading(ui, height, &group);
+                    self.drag_line(ui, &heading, narrow, group.part.clone(), None);
                 } else if let Some(heading) = &group.heading {
                     ui.add_space(10.0);
-                    ui.strong(heading);
+                    let heading = ui.strong(heading);
+                    self.drag_line(ui, &heading, narrow, group.part.clone(), None);
                 }
                 for row in group.rooms.into_iter().filter(|_| !group.folded) {
                     let settings = self.rooms.settings(&row.name);
                     let text = self.lobby_room_label(&row.name, room_label(&row, settings, self.shows_unsent(&row, narrow)));
                     let strong = !narrow && row.unread > 0 && !settings.muted;
                     let text = if strong { RichText::new(text).strong() } else { RichText::new(text) };
-                    self.room_row(ui, height, row, text, &mut open);
+                    let name = row.name.clone();
+                    let row = self.room_row(ui, height, row, text, &mut open);
+                    self.drag_line(ui, &row, narrow, group.part.clone(), Some(&name));
                 }
             }
+            self.drag_ui(ui);
             if !hidden.is_empty() {
                 ui.add_space(10.0);
                 ui.strong("Hidden");
@@ -156,13 +164,14 @@ impl Window {
     }
 
     /// The section's name, which folds its rooms away and lists them again, and how many of them are unread meanwhile.
-    fn section_heading(&mut self, ui: &mut Ui, height: f32, group: &Group) {
+    /// It can be dragged by that, but not by the note under it.
+    fn section_heading(&mut self, ui: &mut Ui, height: f32, group: &Group) -> Response {
         let name = group.heading.as_deref().unwrap_or_default();
         let unread = group.rooms.iter().filter(|row| row.unread > 0 && !self.rooms.settings(&row.name).muted).count();
         let label = if group.folded && unread > 0 { format!("{name}, {unread} unread") } else { name.to_owned() };
         let does = if group.folded { "Show" } else { "Hide" };
         ui.add_space(6.0);
-        part(ui, ("heading", name), |ui| {
+        let heading = part(ui, ("heading", name), |ui| {
             let button = Button::new(RichText::new(&label).strong()).truncate().frame_when_inactive(false).right_text(RichText::new(does).weak());
             let button = ui.add_sized([ui.available_width(), height], button);
             ui.ctx().accesskit_node_builder(button.id, |node| {
@@ -172,13 +181,15 @@ impl Window {
             if button.clicked() && !self.sections.folded.remove(name) {
                 self.sections.folded.insert(name.to_owned());
             }
+            button
         });
         if group.rooms.is_empty() {
             ui.weak("No rooms here yet");
         }
+        heading
     }
 
-    fn room_row(&mut self, ui: &mut Ui, height: f32, row: RoomRow, text: RichText, open: &mut Option<String>) {
+    fn room_row(&mut self, ui: &mut Ui, height: f32, row: RoomRow, text: RichText, open: &mut Option<String>) -> Response {
         let state = self.shown_in(&row.name).map(|shown| shown.state);
         let away = if self.other_away(&row.name) { ", out of office" } else { "" };
         let name = state.map(|state| format!("{}, {}{away}", text.text(), super::status::state_words(state).to_lowercase()));
@@ -193,6 +204,7 @@ impl Window {
         if response.clicked() {
             *open = Some(row.name);
         }
+        response
     }
 
     /// Whether the row says that something in the room is not sent. The room being written in shows that itself.

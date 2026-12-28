@@ -56,6 +56,7 @@ mod room_details;
 mod room_gone;
 mod room_list;
 mod saved_file;
+mod section_drag;
 mod sections;
 mod share;
 mod sound;
@@ -1024,6 +1025,7 @@ pub struct Window {
     mentions_only_offered: bool,
     /// The person's own sections of the room list (T447).
     sections: sections::Sections,
+    drag: section_drag::Drag,
     /// The person's own devices (T469).
     own_devices: own_devices::OwnDevices,
     status: status::Status,
@@ -1685,7 +1687,11 @@ impl Window {
             Update::Quotes { room, quotes } => self.quotes.set(room, quotes),
             Update::MentionsOffered(offered) => self.mentions.offered = offered,
             Update::MentionsOnlyOffered(offered) => self.mentions_only_offered = offered,
-            Update::Sections { offered, sections } => self.sections.told(offered, sections),
+            Update::Sections { offered, sections } => {
+                if let Some(done) = self.sections.told(offered, sections) {
+                    self.announce(done);
+                }
+            }
             Update::VersionsOffered(offered) => self.versions.offered = offered,
             Update::FilePagesOffered(offered) => {
                 // The area as another server showed it is of no use.

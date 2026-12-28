@@ -108,7 +108,8 @@ under `tasks/`.
   minutes at most, and a person can send five an hour. In the command-line chat: `important <message>`, `urgent <message>`.
 - Narrow the room list to what is unread, to direct messages or to rooms.
 - Put your rooms under headings of your own, in your order, and fold away the ones you do not need now. Your sections are
-  the same on all your devices.
+  the same on all your devices. With a mouse, drag a room into a section or beside another room, and a section by its
+  heading; Esc gives up.
 - The command-line chat also marks a room read or unread, keeps it at the top of your list, hides it and changes your
   sections (`read`, `unread`, `pin`, `unpin`, `hide`, `unhide`, `sections`, `section ...`).
 - See your own devices, sign out one you left signed in, or all others, and remove one that is lost. In the command-line

@@ -46,18 +46,23 @@ pub(crate) struct Sections {
 }
 
 impl Sections {
-    /// The server's sections now.
-    pub(crate) fn told(&mut self, offered: bool, list: Vec<Section>) {
+    /// The server's sections now. Returns what to announce: a change that was made with the mouse (T515), without the
+    /// dialog, which says its own.
+    pub(crate) fn told(&mut self, offered: bool, list: Vec<Section>) -> Option<String> {
         self.offered = offered;
         self.folded.retain(|name| list.iter().any(|section| section.name == *name));
         if self.list == list {
-            return;
+            return None;
         }
         self.list = list;
         if let Some((says, focus)) = self.sent.take() {
+            if !self.open {
+                return Some(says);
+            }
             self.says = says;
             self.focus_to = focus.or(self.focus_to.take());
         }
+        None
     }
 
     /// Something went wrong. While a change is on its way it is that: the dialog says it too, as it covers the window.
@@ -113,6 +118,11 @@ impl Window {
                 self.actions.push(Action::Room(Command::EditSections { edit }));
             }
         }
+    }
+
+    /// What was dragged was let go where it makes this change (T515).
+    pub(crate) fn drag_ends(&mut self, edit: Edit, done: String) {
+        self.edit_sections(edit, done, None);
     }
 
     /// The dialog, over whatever the window shows. Esc closes it, or a question or name in it first.

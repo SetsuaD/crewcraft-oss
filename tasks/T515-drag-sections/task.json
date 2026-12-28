@@ -1,0 +1,31 @@
+{
+  "id": "T515-drag-sections",
+  "title": "Drag rooms and sections in the room list",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "crates/client-core/src/sections.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/new_room.rs",
+    "crates/desktop-ui/src/room_list.rs",
+    "crates/desktop-ui/src/section_drag.rs",
+    "crates/desktop-ui/src/sections.rs",
+    "crates/desktop-ui/tests/t515_drag_window.rs",
+    "docs/ACCESSIBILITY.md",
+    "tasks/T515-drag-sections/task.json",
+    "tasks/T515-drag-sections/test.rs"
+  ],
+  "test_path": "crates/desktop-ui/tests/t515_drag_window.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t515_drag_window",
+  "depends_on": [
+    "T447-own-sections",
+    "T509-archive-room"
+  ],
+  "spec": "With a mouse, a person who has sections drags a room into a section, beside another room there, or among the other rooms (out of its section), and a section by its heading before or after another one. A line or frame shows where it would land and words beside the pointer say what letting go does; Esc gives up, and so does letting go outside the list or where nothing would change. Near the edge the list scrolls. Two new edits in `client_core::sections`, `PutBeside` and `MoveBeside`, name the neighbour rather than a number, as another device may have changed the list; nothing changes on the wire, as the whole list is sent. Pinned rooms are not dragged, the archive takes no room that is not in it, a finger scrolls, and the phone layout has none of this. The dialog and the commands of T447 stay the way by keyboard. The change is announced once the server has it.",
+  "status": "done",
+  "context": [
+    "crates/client-core/src/sections.rs",
+    "crates/desktop-ui/src/sections.rs",
+    "crates/desktop-ui/src/room_list.rs"
+  ]
+}
