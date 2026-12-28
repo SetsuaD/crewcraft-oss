@@ -79,6 +79,36 @@ fn every_package_finds_all_its_texts() {
     }
 }
 
+/// What the linker adds has no crate that names it.
+#[test]
+fn the_parts_of_the_linkers_toolchain_are_named_where_they_are() {
+    let root = workspace_root().unwrap();
+    let file = |package: &str, targets: &[&str]| String::from_utf8(notices::for_targets(&root, package, targets).unwrap()).unwrap();
+    let text_of = |file: &str, name: &str| {
+        let part = file.split("\nText ").find(|part| part.lines().next().unwrap().ends_with(&format!(": {name}")));
+        part.unwrap_or_else(|| panic!("no text for {name}")).to_owned()
+    };
+    let named = |file: &str| -> Vec<String> {
+        let ours = ["MinGW-w64 runtime", "GCC runtime library", "LLVM libunwind", "Android start file"];
+        ours.iter().filter(|name| entries(file).iter().any(|(entry, _)| entry == *name)).map(|name| (*name).to_owned()).collect()
+    };
+    for package in ["crewcraft", "crewcraft-server"] {
+        let windows = file(package, &["x86_64-pc-windows-gnu"]);
+        assert_eq!(named(&windows), ["MinGW-w64 runtime", "GCC runtime library"], "{package}");
+        assert!(text_of(&windows, "MinGW-w64 runtime").contains("the mingw-w64 project"));
+        assert!(text_of(&windows, "GCC runtime library").contains("under terms of your choice"));
+    }
+    // Both kinds of phone in one bundle have the same parts, once.
+    let phones = file("crewcraft-android", &["aarch64-linux-android", "x86_64-linux-android"]);
+    assert_eq!(named(&phones), ["LLVM libunwind", "Android start file"]);
+    assert_eq!(phones.matches("\nLLVM libunwind\n").count(), 1);
+    assert!(text_of(&phones, "LLVM libunwind").contains("LLVM Exceptions to the Apache 2.0 License"));
+    assert!(text_of(&phones, "Android start file").contains("The Android Open Source Project"));
+    for target in [LINUX, "aarch64-apple-darwin", "aarch64-apple-ios"] {
+        assert!(named(&file("crewcraft", &[target])).is_empty(), "{target}");
+    }
+}
+
 fn krate(base: &Path, name: &str, license: &str, repository: &str, files: &[(&str, &str)]) -> Linked {
     let dir = base.join(name);
     fs::create_dir_all(&dir).unwrap();
