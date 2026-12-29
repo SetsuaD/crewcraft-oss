@@ -45,6 +45,8 @@ use zeroize::Zeroizing;
 const MAX_ROOT_DER: u64 = 16 * 1024;
 /// Entries the lab command accepts at the confirmation prompt before it gives up.
 const CONFIRM_ATTEMPTS: u32 = 3;
+/// The name in the certificate of a lab server.
+const LAB_SERVER: &str = "localhost";
 /// How long `service enroll` waits for the server, for its root and then for the enrollment, and `service check` for
 /// its answer.
 const SERVICE_ENROLL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -100,7 +102,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
             if root_der.is_empty() || root_der.len() as u64 > MAX_ROOT_DER {
                 return Err(invalid("invalid trusted root certificate size"));
             }
-            let endpoint = BootstrapEndpoint::new(address, "localhost", pin, &root_der).map_err(lab_error)?;
+            let endpoint = BootstrapEndpoint::new(address, LAB_SERVER, pin, &root_der).map_err(lab_error)?;
             let code = read_secret("Invitation code: ", 80)?;
             let invitation = EnrollmentCode::parse(&code).map_err(|_| invalid("invalid invitation code"))?;
             drop(code);
@@ -113,9 +115,9 @@ fn run(args: &[OsString]) -> io::Result<()> {
             println!("Enrollment complete. Use a newer authenticator code for the first sign-in.");
             println!("Keep this client open to retain its lab device key across server restarts.");
             if what == "chat" {
-                chat_loop(&device, email, room)?;
+                chat_loop(&device, LAB_SERVER, email, room)?;
             } else {
-                let server = ServerEndpoint::new(address, "localhost", pin, &root_der).map_err(lab_error)?;
+                let server = ServerEndpoint::new(address, LAB_SERVER, pin, &root_der).map_err(lab_error)?;
                 call(server, &device, email, room, meeting)?;
             }
         }
@@ -488,7 +490,7 @@ fn call(server: ServerEndpoint, device: &LabDevice<'_>, email: &str, room: &str,
     crewcraft::call_command::join(&worker, credentials, room, meeting, &lines, &mut |line| println!("{line}")).map_err(io::Error::other)
 }
 
-fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> {
+fn chat_loop(device: &LabDevice<'_>, server: &str, email: &str, room: &str) -> io::Result<()> {
     let mut session = None;
     println!("Type signin to connect.");
     loop {
@@ -581,6 +583,7 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
                     None => eprintln!("Use posting everyone, posting replies (admins start posts, everyone replies) or posting admins."),
                 }
             } else if let Some(answer) = room_commands::run(active, room, command)
+                .or_else(|| meeting_commands::run_file(active, server, command))
                 .or_else(|| meeting_commands::run(active, room, command))
                 .or_else(|| device_commands::run(active, command))
             {

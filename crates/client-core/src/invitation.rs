@@ -1,10 +1,11 @@
 //! Inviting guests to a meeting: the link they join with, the calendar file, and the email that carries both
-//! (docs/plans/EXTERNAL-MEETINGS.md sections 3.1 and 4). Tasks T370j, T370h, T370i.
+//! (docs/plans/EXTERNAL-MEETINGS.md sections 3.1 and 4). Tasks T370j, T370h, T370i. Also a meeting as a file for a member's own
+//! calendar (T532).
 //!
 //! Owns: [`Invitation`], what an invitation says, and the checks that keep what people typed from adding lines to a
 //! calendar file or headers to an email. `ics` writes the calendar file, `message` the email, `link` the link.
 //!
-//! Called by: nothing yet (the app's Invite guests, T370r). Calls: `crewcraft_proto::meeting`.
+//! Called by: the app's `meeting_file` (`entry`, `file_name`); the rest by nothing yet (the app's Invite guests, T370r). Calls: `crewcraft_proto::meeting`.
 
 mod ics;
 pub mod link;
@@ -13,7 +14,7 @@ mod message;
 use chrono::{DateTime, Utc};
 use crewcraft_proto::meeting::Meeting;
 
-pub use ics::ics;
+pub use ics::{entry, file_name, ics};
 pub use message::message;
 
 /// The longest address a mail server has to take.
@@ -61,7 +62,7 @@ pub struct Invitation {
     pub stamp_ms: u64,
 }
 
-/// The parts of an invitation that both the calendar file and the email need read.
+/// The times of a meeting and of what is written about it.
 struct Checked {
     start: DateTime<Utc>,
     end: DateTime<Utc>,
@@ -79,9 +80,13 @@ impl Invitation {
         if self.link.contains(|c: char| c.is_whitespace() || c.is_control()) {
             return Err(InvitationError::BadLink);
         }
-        let end_ms = self.meeting.start_ms.checked_add(u64::from(self.meeting.duration) * 60_000).ok_or(InvitationError::BadTime)?;
-        Ok(Checked { start: time(self.meeting.start_ms)?, end: time(end_ms)?, stamp: time(self.stamp_ms)? })
+        times(&self.meeting, self.stamp_ms)
     }
+}
+
+fn times(meeting: &Meeting, stamp_ms: u64) -> Result<Checked, InvitationError> {
+    let end_ms = meeting.start_ms.checked_add(u64::from(meeting.duration) * 60_000).ok_or(InvitationError::BadTime)?;
+    Ok(Checked { start: time(meeting.start_ms)?, end: time(end_ms)?, stamp: time(stamp_ms)? })
 }
 
 /// A time a calendar file and an email can write: their years have four digits.

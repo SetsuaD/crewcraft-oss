@@ -1,20 +1,24 @@
 //! The calendar file of an invitation (RFC 5545), which a guest's calendar shows as a meeting to accept or decline.
-//! Task T370h.
+//! Task T370h. And the calendar file a member puts in a calendar of their own (T532).
 //!
-//! Owns: writing it: one event, whose id stays the same while its sequence number follows the meeting's version, so that
+//! Owns: writing them: one event, whose id stays the same while its sequence number follows the meeting's version, so that
 //! a change or a cancellation replaces the entry the guest already has. Times are in UTC and every calendar shows them in
 //! its reader's own zone.
 //!
-//! Called by: `message`, and later the app's Invite guests. Calls: `invitation` for the checks.
+//! Called by: `message`, the app's `meeting_file`, and later its Invite guests. Calls: `invitation` for the checks.
 
 use std::fmt::Write;
 
 use chrono::{DateTime, Datelike, Timelike, Utc};
 
-use super::{Invitation, InvitationError, Method, Person, one_line};
+use crewcraft_proto::meeting::Meeting;
+
+use super::{Checked, Invitation, InvitationError, Method, Person, link, one_line, times};
 
 /// The longest line, in bytes, without its line end.
 const MAX_LINE: usize = 75;
+/// The most characters of a title in a file's name.
+const MAX_TITLE_IN_NAME: usize = 50;
 
 /// The calendar file that invites to the meeting, or cancels it.
 pub fn ics(invitation: &Invitation, method: Method) -> Result<String, InvitationError> {
@@ -24,28 +28,60 @@ pub fn ics(invitation: &Invitation, method: Method) -> Result<String, Invitation
         Method::Request => ("REQUEST", "CONFIRMED"),
         Method::Cancel => ("CANCEL", "CANCELLED"),
     };
-    let mut out = String::new();
-    for line in ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//CrewCraft//CrewCraft//EN"] {
-        push(&mut out, line);
-    }
-    push(&mut out, &format!("METHOD:{method}"));
-    push(&mut out, "BEGIN:VEVENT");
-    push(&mut out, &format!("UID:meeting-{}@{}", meeting.id, invitation.uid_domain));
-    push(&mut out, &format!("SEQUENCE:{}", meeting.version));
-    push(&mut out, &format!("STATUS:{status}"));
-    push(&mut out, &format!("DTSTAMP:{}", utc(times.stamp)));
-    push(&mut out, &format!("DTSTART:{}", utc(times.start)));
-    push(&mut out, &format!("DTEND:{}", utc(times.end)));
-    push(&mut out, &format!("SUMMARY:{}", escape(&meeting.title)));
+    let mut out = begin(meeting, &invitation.uid_domain, &times, method, status);
     push(&mut out, &format!("DESCRIPTION:{}", escape(&format!("{}\n\n{}", invitation.message, invitation.link))));
     push(&mut out, &format!("URL:{}", invitation.link));
     push(&mut out, &format!("ORGANIZER{}", person(&invitation.organizer)));
     for guest in &invitation.guests {
         push(&mut out, &format!("ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE{}", person(guest)));
     }
+    Ok(end(out))
+}
+
+/// The calendar file with which a member puts a meeting of `place`, their room, in a calendar of their own: an entry that
+/// asks nobody for an answer. The agenda is in it, for the member can read it; who else is in the room is not, and no way in
+/// for guests is. `uid_domain` is the server's DNS name.
+pub fn entry(meeting: &Meeting, place: &str, uid_domain: &str, stamp_ms: u64) -> Result<String, InvitationError> {
+    if !link::is_host(uid_domain) {
+        return Err(InvitationError::BadDomain);
+    }
+    let mut out = begin(meeting, uid_domain, &times(meeting, stamp_ms)?, "PUBLISH", "CONFIRMED");
+    push(&mut out, &format!("LOCATION:{}", escape(&format!("CrewCraft, {place}"))));
+    let about = [meeting.agenda.trim(), "Join from the Calendar in CrewCraft."];
+    let about: Vec<&str> = about.into_iter().filter(|text| !text.is_empty()).collect();
+    push(&mut out, &format!("DESCRIPTION:{}", escape(&about.join("\n\n"))));
+    Ok(end(out))
+}
+
+/// A name for the calendar file of a meeting with this title, which every system takes.
+pub fn file_name(title: &str) -> String {
+    let keep = |c: char| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' };
+    let title: String = title.chars().take(MAX_TITLE_IN_NAME).map(keep).collect();
+    format!("Meeting {}.ics", title.trim())
+}
+
+/// The file up to what differs between an invitation and an entry of one's own.
+fn begin(meeting: &Meeting, uid_domain: &str, times: &Checked, method: &str, status: &str) -> String {
+    let mut out = String::new();
+    for line in ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//CrewCraft//CrewCraft//EN"] {
+        push(&mut out, line);
+    }
+    push(&mut out, &format!("METHOD:{method}"));
+    push(&mut out, "BEGIN:VEVENT");
+    push(&mut out, &format!("UID:meeting-{}@{uid_domain}", meeting.id));
+    push(&mut out, &format!("SEQUENCE:{}", meeting.version));
+    push(&mut out, &format!("STATUS:{status}"));
+    push(&mut out, &format!("DTSTAMP:{}", utc(times.stamp)));
+    push(&mut out, &format!("DTSTART:{}", utc(times.start)));
+    push(&mut out, &format!("DTEND:{}", utc(times.end)));
+    push(&mut out, &format!("SUMMARY:{}", escape(&meeting.title)));
+    out
+}
+
+fn end(mut out: String) -> String {
     push(&mut out, "END:VEVENT");
     push(&mut out, "END:VCALENDAR");
-    Ok(out)
+    out
 }
 
 /// Add a content line, folded: a line that starts with a space goes on with the one before it.

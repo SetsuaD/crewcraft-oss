@@ -268,7 +268,7 @@ pub struct Controller {
     /// Opens a saved file or its folder, on a computer (task T514); phones have their own way of keeping one.
     viewer: Option<Viewer>,
     /// The file saved last.
-    saved: Option<PathBuf>,
+    saved: Option<(PathBuf, View)>,
     /// The microphone and speaker for calls (T451, T452): the system's, or a test's own.
     call_desk: Arc<CallDesk>,
     /// Someone looks for the devices there are.
@@ -472,8 +472,8 @@ impl Controller {
 
     /// Open the file saved last, or its folder; what to say when that did not work.
     fn view_saved(&self, view: View) -> Vec<Update> {
-        let (Some(path), Some(viewer)) = (&self.saved, &self.viewer) else { return Vec::new() };
-        let why = match viewer(path, view) {
+        let (Some((path, open)), Some(viewer)) = (&self.saved, &self.viewer) else { return Vec::new() };
+        let why = match viewer(path, if view == View::Open { *open } else { view }) {
             Ok(()) => return Vec::new(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound && !path.exists() => "It is no longer where it was saved",
             Err(_) => "It could not be opened",
@@ -671,6 +671,12 @@ impl Controller {
                     _ => vec![Update::Failed("The phone has no room to save the file.".to_owned())],
                 }
             }
+            Action::Room(Command::MeetingFile { meeting, place, to: None }) if self.files.is_some() => {
+                match self.files.as_mut().map(|files| files.place(&crewcraft_client_core::invitation::file_name(&meeting.title))) {
+                    Some(Ok(to)) => self.act(Action::Room(Command::MeetingFile { meeting, place, to: Some(to) })),
+                    _ => vec![Update::Failed("The phone has no room to save the file.".to_owned())],
+                }
+            }
             Action::Room(command) => match &self.worker {
                 Some((worker, _)) if worker.send(command) => Vec::new(),
                 _ => vec![Update::SignedOut],
@@ -795,13 +801,14 @@ impl Controller {
                             updates.push(Update::AppVersion(newer_app(self.version.as_deref(), offer)));
                             continue;
                         }
-                        if let Event::Saved { path, .. } = &event
+                        if let Event::Saved { path, .. } | Event::MeetingFile { path } = &event
                             && self.files.as_mut().is_some_and(|files| files.arrived(path))
                         {
                             continue;
                         }
                         let saved = match (&event, &self.viewer) {
-                            (Event::Saved { path, opens }, Some(_)) => Some((path.clone(), *opens)),
+                            (Event::Saved { path, opens }, Some(_)) => Some((path.clone(), *opens, View::Open)),
+                            (Event::MeetingFile { path }, Some(_)) => Some((path.clone(), true, View::OpenOwn)),
                             _ => None,
                         };
                         let signed_in = if let Event::SignedIn { email, .. } = &event { Some(email.clone()) } else { None };
@@ -819,9 +826,9 @@ impl Controller {
                             event => event,
                         }));
                         updates.extend(given_back);
-                        if let Some((path, opens)) = saved {
+                        if let Some((path, opens, open)) = saved {
                             updates.push(Update::FileSaved { name: file_name(&path), opens });
-                            self.saved = Some(path);
+                            self.saved = Some((path, open));
                         }
                         if let Some(person) = signed_in {
                             way_worked = true;
@@ -1007,6 +1014,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::NotAdded { room } => vec![Update::NotAdded { room }],
         Event::Transfers(transfers) => vec![Update::Transfers(transfers)],
         Event::Saved { path, .. } => vec![Update::Done(format!("Saved to {}", path.display()))],
+        Event::MeetingFile { path } => vec![Update::Done(format!("Saved to {}. It does not change when the meeting does.", path.display()))],
         Event::QuotesOffered(offered) => vec![Update::QuotesOffered(offered)],
         Event::MentionsOffered(offered) => vec![Update::MentionsOffered(offered)],
         Event::MentionsOnlyOffered(offered) => vec![Update::MentionsOnlyOffered(offered)],

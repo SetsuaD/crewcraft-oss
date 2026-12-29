@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crewcraft::call_command;
 use crewcraft::enroll_client::{EnrollmentRequest, FirstTotpCode};
 use crewcraft::local_clock::clock;
-use crewcraft::meeting_commands::run;
+use crewcraft::meeting_commands::{run, run_file};
 use crewcraft::server_endpoint::ServerEndpoint;
 use crewcraft::signed_in::{Credentials, SignedInSession};
 use crewcraft::worker::{Installed, Worker, WorkerConfig};
@@ -352,6 +352,46 @@ fn the_lobby_is_run_from_the_command_line() {
         let said = refused(&mut alice, &room, command);
         assert!(said.starts_with(why), "{command}: {said}");
     }
+    drop(alice);
+    running.stop();
+}
+
+/// T532.
+#[test]
+fn a_meeting_is_saved_as_a_calendar_file() {
+    let (fixture, running) = Fixture::new(OFFERED);
+    let mut alice = fixture.sign_in(&running, 0);
+    let room = alice.create_room("Plans", &[]).unwrap();
+    let start = next_wednesday();
+    for title in ["Budget", "Other"] {
+        done(&mut alice, &room, &format!("meeting new {start} 45 {title}"));
+    }
+    done(&mut alice, &room, "meeting cancel 2.1");
+    let folder = fixture.directory.0.join("my files");
+    fs::create_dir(&folder).unwrap();
+    let mut save = |what: &str| run_file(&mut alice, "chat.example.org", &format!("meeting file {what}")).unwrap();
+
+    // Twice: the second does not write over the first.
+    for name in ["Meeting Budget.ics", "Meeting Budget (2).ics"] {
+        let to = folder.join(name);
+        let said = format!("Saved {}. It does not change when the meeting does.", to.display());
+        assert_eq!(save(&format!("1.1 1 {}", folder.display())), Ok(said));
+        let text = fs::read_to_string(to).unwrap();
+        assert!(text.contains("SUMMARY:Budget\r\n") && text.contains("UID:meeting-1@chat.example.org\r\n"), "{text}");
+    }
+    let folder = folder.display();
+    for (what, why) in [
+        (format!("1.1 0 {folder}"), "That meeting is not in that week"),
+        (format!("1.2 1 {folder}"), "That meeting is not in that week"),
+        (format!("2.2 1 {folder}"), "That meeting is cancelled."),
+        (format!("1.1 1 {folder}/nowhere"), "The file could not be written"),
+        ("1".into(), "Name the meeting as meetings shows it"),
+        (String::new(), "Name the meeting as meetings shows it"),
+    ] {
+        let said = save(&what).unwrap_err();
+        assert!(said.starts_with(why), "{what}: {said}");
+    }
+    assert!(run_file(&mut alice, "chat.example.org", "meeting files").is_none());
     drop(alice);
     running.stop();
 }

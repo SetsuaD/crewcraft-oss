@@ -1,5 +1,5 @@
 //! The Calendar area (docs/MEETINGS.md slice T370b): the week's meetings in my rooms, a form to schedule or edit
-//! one, Cancel with a confirmation, Join, and Start now.
+//! one, Cancel with a confirmation, Join, Start now, and a meeting as a file for the person's own calendar (T532).
 //!
 //! Owns: `Calendar` (the area's state) and the `Window` methods that draw and update it. Called by: `Window` (the app
 //! bar's Calendar button, the phone's Calendar button, `Window::apply`). Calls: `crewcraft-ui-model` commands, which the
@@ -135,6 +135,7 @@ struct Checked {
 enum Pick {
     Join(String, u64),
     Lobby(String, u64, String),
+    File(Meeting),
     Edit(Meeting),
     AskCancel(u64),
     Cancel(String, u64, u64),
@@ -447,6 +448,11 @@ impl Window {
                             pick = Some(Pick::Lobby(meeting.room.clone(), meeting.id, meeting.title.clone()));
                         }
                     }
+                    if matches!(meeting.state, MeetingState::Scheduled | MeetingState::InProgress)
+                        && ui.button(format!("Save {} as a calendar file", meeting.title)).clicked()
+                    {
+                        pick = Some(Pick::File(meeting.clone()));
+                    }
                     if meeting.state == MeetingState::Scheduled {
                         let edit = ui.button(format!("Edit {}", meeting.title));
                         focus_if(&mut self.calendar.focus_to, Return::Edit(meeting.id), &edit);
@@ -549,6 +555,10 @@ impl Window {
         match pick {
             Pick::Join(room, meeting) => self.actions.push(Action::Room(Command::JoinMeeting { room, meeting })),
             Pick::Lobby(room, meeting, title) => self.open_guest_lobby(room, meeting, title),
+            Pick::File(meeting) => {
+                let place = self.label(&meeting.room);
+                self.actions.push(Action::Room(Command::MeetingFile { meeting, place, to: None }));
+            }
             Pick::Edit(meeting) => {
                 self.calendar.opener = Some(Return::Edit(meeting.id));
                 self.calendar.form = Some(Form::of(&meeting, self.clock));
