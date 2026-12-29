@@ -245,6 +245,10 @@ pub enum Event {
         path: std::path::PathBuf,
         opens: bool,
     },
+    /// A meeting was written as a calendar file at `path` (task T532).
+    MeetingFile {
+        path: std::path::PathBuf,
+    },
     /// Each reply's parent in `room`, by the reply's cursor, whenever they change (task T340b).
     Threads {
         room: String,
@@ -1811,6 +1815,13 @@ impl Run {
                     self.save_meeting(MeetingSave { room, meeting, version, start_ms, duration, title, agenda }, false);
                 }
                 Some(Input::Command(Command::CancelMeeting { room, meeting, version })) => self.cancel_meeting(&room, meeting, version),
+                Some(Input::Command(Command::MeetingFile { meeting, place, to })) => {
+                    let to = to.or_else(|| downloads_path(&crewcraft_client_core::invitation::file_name(&meeting.title)));
+                    self.emit(match crate::meeting_file::write(&meeting, &place, self.endpoint.server_name(), to) {
+                        Ok(path) => Event::MeetingFile { path },
+                        Err(error) => Event::Failed(Problem::LocalFile(error.kind())),
+                    });
+                }
                 Some(Input::Command(Command::JoinMeeting { room, meeting })) => {
                     let result = self.session.as_mut().map(|session| session.meeting_join(meeting));
                     self.entered_call(room, result);

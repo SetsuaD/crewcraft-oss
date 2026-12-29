@@ -1,25 +1,30 @@
 //! The commands of the command-line chat about meetings (task T531): the week's meetings in all the person's rooms,
-//! schedule, change and cancel one, and the lobby of a meeting with guests. `main.rs` reads the line and prints the answer; here each
+//! schedule, change and cancel one, save one as a calendar file (T532), and the lobby of a meeting with guests. `main.rs` reads the line and prints the answer; here each
 //! runs on a signed-in session, so a test can drive it. Joining a meeting is `crewcraft lab call` (`call_command`).
 //!
 //! A meeting is named as `meetings` shows it, `<number>.<version>`: a change of a meeting that somebody changed since is
 //! refused, as in the window.
 
+use std::path::Path;
+
 use crewcraft_client_core::calendar::week_here;
+use crewcraft_client_core::invitation::file_name;
 use crewcraft_desktop_ui::{dated_time, read_start};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestMeetingDraft, GuestReply, GuestState};
-use crewcraft_proto::meeting::{Audience, Meeting, MeetingState};
+use crewcraft_proto::meeting::{Audience, Meeting, MeetingPage, MeetingState};
 
 use crate::chat_session::ChatError;
 use crate::lab_client::LabError;
 use crate::local_clock::clock;
+use crate::meeting_file;
 use crate::room_commands::printable;
 use crate::signed_in::{MeetingSave, SignedInSession};
-use crate::worker::{guest_refusal, meeting_refusal};
+use crate::worker::{downloads_path, guest_refusal, meeting_refusal, path_in};
 
 /// The commands, for the chat's help.
 pub const COMMANDS: &str = "meetings [<weeks from this one>], meeting new <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting change \
-                            <number.version> <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting cancel <number.version>, meeting guests \
+                            <number.version> <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting cancel <number.version>, meeting file <number.version> \
+                            [<weeks from this one> [<folder>]], meeting guests \
                             <YYYY-MM-DD HH:MM> <minutes> <days the link works> <your name for guests> | <title> [| <agenda>], lobby <meeting> \
                             [admit|decline|remove <guest>|on|off|close]";
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
@@ -38,6 +43,29 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
     Some(if session.meetings() { act(session, room, rest.trim()) } else { Err(NO_MEETINGS.into()) })
 }
 
+/// `meeting file <number>.<version> [<weeks> [<folder>]]`: a meeting of that week as a calendar file, in Downloads or another
+/// folder. `server` is the server's DNS name. `None` for any other command.
+pub fn run_file(session: &mut SignedInSession, server: &str, command: &str) -> Option<Result<String, String>> {
+    let rest = command.strip_prefix("meeting file").filter(|rest| rest.is_empty() || rest.starts_with(' '))?;
+    Some(if session.meetings() { file(session, server, rest) } else { Err(NO_MEETINGS.into()) })
+}
+
+fn file(session: &mut SignedInSession, server: &str, rest: &str) -> Result<String, String> {
+    let (name, rest) = word(rest);
+    let named = named(name)?;
+    let (weeks, folder) = word(rest);
+    let page = week(session, weeks)?;
+    let meeting = page.meetings.iter().find(|meeting| (meeting.id, meeting.version) == named);
+    let meeting = meeting.ok_or("That meeting is not in that week, or it was changed. See meetings, and after the number say which week.")?;
+    if meeting.state == MeetingState::Cancelled {
+        return Err("That meeting is cancelled.".into());
+    }
+    let (folder, name) = (folder.trim(), file_name(&meeting.title));
+    let to = if folder.is_empty() { downloads_path(&name) } else { path_in(Path::new(folder), &name) };
+    let saved = meeting_file::write(meeting, &meeting.room, server, to).map_err(|error| format!("The file could not be written ({error})."))?;
+    Ok(format!("Saved {}. It does not change when the meeting does.", printable(&saved.display().to_string())))
+}
+
 fn failed(error: LabError, refusal: fn(u16) -> &'static str) -> String {
     match error {
         LabError::Chat(ChatError::Rejected(code)) => refusal(code).to_owned(),
@@ -50,11 +78,7 @@ fn failed(error: LabError, refusal: fn(u16) -> &'static str) -> String {
 
 /// `meetings [<weeks>]`: the meetings of a week, Monday to Sunday, in all rooms.
 fn list(session: &mut SignedInSession, _room: &str, rest: &str) -> Result<String, String> {
-    const USE: &str = "Use meetings, or meetings and how many weeks from this one, such as 1 or -1.";
-    let weeks = if rest.is_empty() { 0 } else { rest.parse().map_err(|_| USE)? };
-    let clock = clock();
-    let (from_ms, to_ms) = week_here((clock.now_ms)(), clock.offset_seconds, weeks).ok_or(USE)?;
-    let page = session.meeting_list(from_ms, to_ms).map_err(|error| failed(error, meeting_refusal))?;
+    let page = week(session, rest)?;
     let mut lines: Vec<_> = page.meetings.iter().map(shown).collect();
     if lines.is_empty() {
         lines.push("No meetings that week.".to_owned());
@@ -63,6 +87,15 @@ fn list(session: &mut SignedInSession, _room: &str, rest: &str) -> Result<String
         lines.push("There are more, which are not shown.".to_owned());
     }
     Ok(lines.join("\n"))
+}
+
+/// The meetings of the week that is `weeks` from this one; of this one when it is empty.
+fn week(session: &mut SignedInSession, weeks: &str) -> Result<MeetingPage, String> {
+    const USE: &str = "Use meetings, or meetings and how many weeks from this one, such as 1 or -1.";
+    let weeks = if weeks.is_empty() { 0 } else { weeks.parse().map_err(|_| USE)? };
+    let clock = clock();
+    let (from_ms, to_ms) = week_here((clock.now_ms)(), clock.offset_seconds, weeks).ok_or(USE)?;
+    session.meeting_list(from_ms, to_ms).map_err(|error| failed(error, meeting_refusal))
 }
 
 /// `12.1 2026-12-30 14:00, 30 min, plans: Budget (ana@example.org, with guests)`, and the agenda below it.

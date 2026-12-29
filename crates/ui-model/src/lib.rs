@@ -252,6 +252,9 @@ pub enum Command {
     JoinMeeting { room: String, meeting: u64 },
     /// Schedule a meeting in `room` that starts now, then join it (task T370b).
     StartMeetingNow { room: String, title: String, duration: u16, agenda: String },
+    /// Write a meeting as a calendar file, for a calendar of the person's own (task T532): to `to`, or, with `None`, to a new file
+    /// in their Downloads folder. `place` is the room as they know it.
+    MeetingFile { meeting: crewcraft_client_core::meeting::Meeting, place: String, to: Option<std::path::PathBuf> },
     /// Manage a guest meeting through the signed-in staff session (T370d).
     GuestLobby(guest::GuestCommand),
     /// Save file `file` (`size` bytes, named `name`) to `to`, or, with `None`, to a new file in the person's

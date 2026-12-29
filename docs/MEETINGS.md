@@ -272,6 +272,22 @@ application data. A local browser check can reuse the owned browser runner when 
    unfocused desktop window where supported. The count can combine several arrivals into one notice. Browser
    guest entry and audible ringing are separate work.
 
+## A meeting in another calendar (T532)
+
+**Built.** Save as a calendar file, at a meeting that is still to come or in progress, writes an iCalendar file (RFC 5545)
+for a calendar the person keeps elsewhere: on a computer a new file in their Downloads folder, which the app offers to open
+or to show in its folder; on a phone the file goes to the phone's own way of keeping or sharing one. It has the title, the
+start and end in UTC, the room's name as the place, and the agenda, which the member can read anyway. It names nobody, asks
+nobody for an answer, and holds no guest link or code.
+
+The file is a copy. When the meeting changes, the copy does not; on a computer the app says so when it saves one. A new file of the
+same meeting has the same id and a higher sequence number, by which a calendar can tell that it replaces the entry it has.
+
+`crewcraft_client_core::invitation::entry` writes the text and `apps/crewcraft/src/meeting_file.rs` the file. Files of this
+kind that somebody sent in a room are still not opened by the app; only one it wrote itself is (`View::OpenOwn`).
+
+Reading calendar files, subscriptions and CalDAV are not built.
+
 ## From the command line (T531)
 
 The development client `crewcraft lab chat` does what the calendar and the lobby do (`apps/crewcraft/src/meeting_commands.rs`).
@@ -282,6 +298,8 @@ Starts are written and shown as `YYYY-MM-DD HH:MM` in the time zone of the compu
 - `meeting new <start> <minutes> <title> | <agenda>` schedules one in the room. `meeting change <number.version>` and the
   same words gives every field anew, so a change without an agenda takes the agenda away. `meeting cancel <number.version>`
   cancels. The version is the one the person saw: a change of a meeting that somebody changed since is refused.
+- `meeting file <number.version> <weeks> <folder>` saves a meeting as a calendar file (T532). `<weeks>` says which week it
+  is in, as for `meetings`; without it that is this week, and without a folder the file goes to Downloads.
 - `meeting guests <start> <minutes> <days> <name> | <title> | <agenda>` schedules a meeting with guests, whose link works that
   many days, and prints its code. The code is not shown again.
 - `lobby <meeting>` shows the guests by number. After it, `admit`, `decline` or `remove` and a number decide about one,

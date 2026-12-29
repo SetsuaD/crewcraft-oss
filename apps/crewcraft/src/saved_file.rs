@@ -48,6 +48,8 @@ pub fn mark(path: &Path) -> bool {
 pub enum View {
     /// Open it with the program the system has for it.
     Open,
+    /// Open it though `opens` refuses its kind: CrewCraft wrote it itself (a meeting's calendar file, T532).
+    OpenOwn,
     /// Show the folder it is in, with the file chosen where the system can do that.
     Folder,
 }
@@ -71,7 +73,7 @@ pub fn view(path: &Path, view: View) -> io::Result<()> {
 fn command(path: &Path, view: View) -> Command {
     use std::os::windows::process::CommandExt;
     match view {
-        View::Open => {
+        View::Open | View::OpenOwn => {
             let mut command = Command::new("rundll32.exe");
             command.arg("url.dll,FileProtocolHandler").arg(path);
             command
@@ -92,7 +94,7 @@ fn command(path: &Path, view: View) -> Command {
 fn command(path: &Path, view: View) -> Command {
     let mut command = Command::new(if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" });
     match view {
-        View::Open => command.arg(path),
+        View::Open | View::OpenOwn => command.arg(path),
         View::Folder if cfg!(target_os = "macos") => command.arg("-R").arg(path),
         View::Folder => command.arg(path.parent().unwrap_or(path)),
     };

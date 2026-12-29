@@ -28,6 +28,7 @@ pub mod license_files;
 pub mod local_clock;
 pub mod loopback;
 pub mod meeting_commands;
+pub mod meeting_file;
 mod notices;
 pub mod phone_files;
 pub mod phone_sound;
