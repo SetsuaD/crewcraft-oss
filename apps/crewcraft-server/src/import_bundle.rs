@@ -6,12 +6,13 @@
 
 use std::fs;
 use std::io;
-use std::path::{Component, Path};
+use std::path::{Path, PathBuf};
 
 use crewcraft_accounts::identity::normalize_email;
 use crewcraft_proto::push::REACTIONS;
 use crewcraft_server_core::import::{Bundle, BundleFile, BundleMessage, BundleRoom, Report, RoomKind};
 use crewcraft_server_core::import_details::BundleReaction;
+use crewcraft_server_core::inside::{self, Outside};
 use serde_json::{Map, Value, json};
 
 /// The only bundle format this server reads.
@@ -22,8 +23,8 @@ pub const MAX_BUNDLE_BYTES: u64 = 512 * 1024 * 1024;
 pub const REPORT_FILE: &str = "import-report.json";
 
 /// Read `dir/bundle.json`. Every address is normalized as account addresses are (an address that does not normalize
-/// is kept as written, and the engine refuses its part). A file's `path` must stay inside `dir/files/`; a file is
-/// captured only when that path is a regular file there.
+/// is kept as written, and the engine refuses its part). A file's `path` must stay inside `dir/files/`, with no link on
+/// the way; a file is captured only when that path is a regular file there.
 pub fn read_bundle(dir: &Path) -> io::Result<Bundle> {
     let path = dir.join("bundle.json");
     let size = fs::metadata(&path)?.len();
@@ -36,6 +37,7 @@ pub fn read_bundle(dir: &Path) -> io::Result<Bundle> {
         return Err(invalid(format!("the bundle's format is not {FORMAT:?}")));
     }
     let source = string(top, "source", "the bundle")?.to_owned();
+    let base = fs::canonicalize(dir)?;
     let mut rooms = Vec::new();
     for (index, room) in array(top, "rooms", "the bundle")?.iter().enumerate() {
         let at = format!("room {index}");
@@ -99,10 +101,7 @@ pub fn read_bundle(dir: &Path) -> io::Result<Bundle> {
                 let file = object(file, &file_at, &["name", "size"], &["sha256", "path"])?;
                 let source = match file.get("path") {
                     None | Some(Value::Null) => None,
-                    Some(Value::String(path)) => {
-                        let found = captured(dir, path).map_err(|reason| invalid(format!("{file_at}: {reason}")))?;
-                        found.then(|| dir.join("files").join(path))
-                    }
+                    Some(Value::String(path)) => captured(&base, path).map_err(|reason| invalid(format!("{file_at}: {reason}")))?,
                     Some(_) => return Err(invalid(format!("{file_at}: path is not a string"))),
                 };
                 let sha256 = match file.get("sha256") {
@@ -223,13 +222,15 @@ fn address(raw: &str) -> String {
     normalize_email(raw).unwrap_or_else(|_| raw.to_owned())
 }
 
-/// Whether `path` names a regular file under `dir/files/`. A path that could leave that folder is refused.
-fn captured(dir: &Path, path: &str) -> Result<bool, &'static str> {
-    let relative = Path::new(path);
-    if path.is_empty() || !relative.components().all(|part| matches!(part, Component::Normal(_))) {
+/// The regular file `path` names under `base/files/`, if there is one. A path that could leave that folder is refused.
+fn captured(base: &Path, path: &str) -> Result<Option<PathBuf>, &'static str> {
+    if path.is_empty() {
         return Err("path must be a plain relative path inside files/");
     }
-    Ok(fs::symlink_metadata(dir.join("files").join(relative)).is_ok_and(|meta| meta.is_file()))
+    inside::find(base, &Path::new("files").join(path)).map_err(|outside| match outside {
+        Outside::NotPlain => "path must be a plain relative path inside files/",
+        Outside::LinkedFolder => "a folder on its path is a link; put the files themselves inside files/",
+    })
 }
 
 fn invalid(message: String) -> io::Error {

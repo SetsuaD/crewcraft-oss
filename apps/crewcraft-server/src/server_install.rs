@@ -134,6 +134,7 @@ impl ServerConfig {
                     | crewcraft_proto::request::FEATURE_IMPORTANCE
                     | crewcraft_proto::request::FEATURE_MENTIONS
                     | crewcraft_proto::request::FEATURE_MORE
+                    | crewcraft_proto::request::FEATURE_LONG_ADDRESSES
                     | FEATURE_ACTIVITY,
                 name: "CrewCraft".into(),
             },

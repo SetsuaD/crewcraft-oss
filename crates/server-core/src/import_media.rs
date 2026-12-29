@@ -5,9 +5,8 @@
 //!
 //! Owns: `ImportedFile`, storing one captured file (`DurableServer::store_imported_file`), and the attachments of an
 //! imported message (`DurableServer::imported_attachments`). Called by `import` (the engine) and by
-//! `DurableServer::attachments`; calls `file_store` and `DurableServer::record_file`.
+//! `DurableServer::attachments`; calls `inside`, `file_store` and `DurableServer::record_file`.
 
-use std::fs::File;
 use std::io::Read;
 
 use rand_core::{OsRng, RngCore};
@@ -39,7 +38,7 @@ impl DurableServer {
         if !valid_file_name(&file.name) {
             return Ok(Err("its name is not a file name"));
         }
-        let Ok(mut source) = File::open(path) else { return Ok(Err("its bytes cannot be read")) };
+        let Ok(mut source) = crate::inside::open(path) else { return Ok(Err("its bytes cannot be read")) };
         let Ok(size) = source.metadata().map(|meta| meta.len()) else { return Ok(Err("its bytes cannot be read")) };
         if size == 0 || size > MAX_FILE_SIZE {
             return Ok(Err("it is empty or larger than 100 MB"));

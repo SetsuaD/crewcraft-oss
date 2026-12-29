@@ -4461,13 +4461,37 @@ impl Run {
     }
 }
 
+/// `name`, which another person chose, as a name for one file in one folder here: no separator, nothing that hides or turns
+/// the text around it. On Windows also nothing with a meaning of its own there: a drive (`C:notes.txt` would leave the
+/// folder), a stream (`a.exe:b.pdf`), a device (`NUL.txt`), or an end that Windows drops (`a.exe.`).
+fn local_name(name: &str, windows: bool) -> String {
+    let bad = |c: char| {
+        matches!(c, '/' | '\\')
+            || c.is_control()
+            || crewcraft_proto::room_details::hidden(c)
+            || (windows && matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+    };
+    let mut safe: String = name.chars().map(|c| if bad(c) { '_' } else { c }).collect();
+    if windows {
+        safe.truncate(safe.trim_end_matches(['.', ' ']).len());
+        let stem = safe.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+        let numbered = |port: &str| {
+            stem.strip_prefix(port).is_some_and(|rest| rest.chars().count() == 1 && rest.chars().all(|c| "0123456789\u{b9}\u{b2}\u{b3}".contains(c)))
+        };
+        if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") || numbered("COM") || numbered("LPT") {
+            safe.insert(0, '_');
+        }
+    }
+    if safe.chars().all(|c| c == '.') { "file".to_owned() } else { safe }
+}
+
 /// A new file named `name` in the person's Downloads folder (task T330e): `name`, or `name (2)`, `name (3)`... when it
 /// is taken. `None` when the system names no home folder.
 pub fn downloads_path(name: &str) -> Option<std::path::PathBuf> {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).filter(|home| !home.is_empty())?;
     let dir = std::path::PathBuf::from(home).join("Downloads");
     let _ = std::fs::create_dir_all(&dir);
-    let safe: String = name.chars().map(|c| if c == '/' || c == '\\' || c.is_control() { '_' } else { c }).collect();
+    let safe = local_name(name, cfg!(windows));
     let (stem, extension) = match safe.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => (stem.to_owned(), format!(".{extension}")),
         _ => (safe.clone(), String::new()),
@@ -4508,5 +4532,42 @@ mod guest_notice_tests {
         assert!(!guest_waiting_increased(Some(more), snapshot(6, 2), false));
         assert!(!guest_waiting_increased(Some(more), snapshot(7, 0), false));
         assert!(!guest_waiting_increased(None, more, false));
+    }
+}
+
+#[cfg(test)]
+mod saved_name_tests {
+    use super::*;
+
+    #[test]
+    fn a_name_somebody_else_chose_stays_one_file_in_the_folder() {
+        for (name, here, on_windows) in [
+            ("plan v2.pdf", "plan v2.pdf", "plan v2.pdf"),
+            ("Gr\u{fc}\u{df}e 12:30?.pdf", "Gr\u{fc}\u{df}e 12:30?.pdf", "Gr\u{fc}\u{df}e 12_30_.pdf"),
+            ("C:evil.dll", "C:evil.dll", "C_evil.dll"),
+            ("a.exe:b.pdf", "a.exe:b.pdf", "a.exe_b.pdf"),
+            ("a.exe. .", "a.exe. .", "a.exe"),
+            ("nul.txt", "nul.txt", "_nul.txt"),
+            ("COM1", "COM1", "_COM1"),
+            ("com\u{b2}.a.b", "com\u{b2}.a.b", "_com\u{b2}.a.b"),
+            ("commit.txt", "commit.txt", "commit.txt"),
+            ("..", "file", "file"),
+            ("", "file", "file"),
+            ("..\\..\\a/b", ".._.._a_b", ".._.._a_b"),
+            ("plan\u{202e}fdp.exe", "plan_fdp.exe", "plan_fdp.exe"),
+        ] {
+            assert_eq!(local_name(name, false), here);
+            assert_eq!(local_name(name, true), on_windows);
+        }
+    }
+
+    #[test]
+    fn it_is_saved_in_downloads_and_nowhere_else() {
+        let folder = downloads_path("plan.pdf").unwrap().parent().unwrap().to_owned();
+        for name in ["C:evil.dll", "a.exe:b.pdf", "NUL", "..", "/etc/x", "\\\\server\\share\\x"] {
+            let path = downloads_path(name).unwrap();
+            assert_eq!(path.parent(), Some(folder.as_path()), "{name}");
+            assert!(!cfg!(windows) || !path.file_name().unwrap().to_string_lossy().contains(':'), "{name}");
+        }
     }
 }

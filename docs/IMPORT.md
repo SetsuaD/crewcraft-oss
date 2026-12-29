@@ -29,7 +29,7 @@ A bundle is a directory:
     `laugh`, `surprised`, `sad` or `angry` (at most 500 a message; a reader turns any other into the nearest); `deleted`
     true for a message the source deleted (it is kept as redacted, with no text); `files` a list of `{ name, size,
     sha256, path }`, where `path` is optional: a file the export captured lives at `files/<path>` inside the bundle, and
-    one it did not capture has no path.
+    one it did not capture has no path. No folder on that path may be a link: the bundle is refused.
 - `files/`: the captured media, if any.
 
 The bundle is the contract between a reader and the server. It is plain, inspectable and editable by hand (workspace
@@ -212,6 +212,9 @@ announced by `FEATURE_CONTINUE`; `crates/server-core/src/continuation.rs`).
   people's next direct message is a new one.
 - Anything else continues in **one new group room** with exactly the linked people. Someone linked later (by a later,
   larger import) who continues it is added to that same room.
+- Nobody is ever added to a direct message this way. When a later import links a third person to a conversation that
+  already continues in the direct message of two (one of the two under another address, for example), the third
+  person's Continue makes a group room for the people outside that pair, and the two keep theirs.
 - The room gets one line, built by the server, that links back to each archive it continues; the app shows it between
   the messages with **Open the archive**. The archive itself stays read-only.
 - Continuing again answers the same room and changes nothing. Each change is a journal record, so a restart rebuilds

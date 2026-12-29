@@ -14,6 +14,7 @@ use crewcraft_proto::handshake::ServerSide;
 use crewcraft_proto::signin::SignIn;
 use crewcraft_server_core::durable::DurableServer;
 use crewcraft_server_core::new_room::People;
+use crewcraft_tls::places::Place;
 use crewcraft_tls::{DeadlineSocket, Identity};
 use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
 
@@ -164,13 +165,14 @@ impl LabServer {
         bootstrap: impl Fn([u8; 32], &mut BootstrapStream) + Send + Sync + 'static,
     ) -> io::Result<()> {
         let Self { listener, timeouts, protocol, config, admission, rooms, relay } = self;
-        listener.serve(shutdown, move |tcp: TcpStream| {
+        listener.serve_admitting(shutdown, move |tcp: TcpStream, place: &mut Place| {
             // From the socket, before admission: nothing the peer sends can choose the address its limits count against.
             let Ok(peer) = tcp.peer_addr() else { return };
             let peer = peer.ip().to_canonical();
             let now_secs = || (now_ms() / 1000) as i64;
             let Ok(admitted) = admit(tcp, config.clone(), timeouts.handshake, &*admission, now_secs()) else { return };
-            if admitted.recheck(&*admission, now_secs()).is_err() {
+            // An enrolled device or a live invitation from here on: only these use up the listener's capacity.
+            if admitted.recheck(&*admission, now_secs()).is_err() || !place.claim() {
                 return;
             }
             match admitted.class {

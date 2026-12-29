@@ -9,9 +9,9 @@
 //! `Ok { cursor: 0 }` and one frame: `u8 tag (163) | u32 id | u32 open | u8 n | n × report`, the oldest first. A report is
 //! `u64 number | str room | u8 deletable (0 or 1) | str author | str reporter | u64 reported_ms | str text | str reason`.
 
-use crate::message::{CodecError, MAX_NAME};
+use crate::message::CodecError;
 use crate::new_room::MAX_ROOM_NAME;
-use crate::request::{read_array, read_bool, read_string, read_u32, read_u64, write_str};
+use crate::request::{MAX_AUTHOR, read_array, read_bool, read_string, read_u32, read_u64, write_str};
 
 /// The first byte of the frame that answers.
 pub const REPORTS_TAG: u8 = 163;
@@ -71,8 +71,8 @@ pub fn encode_reports(id: u32, reports: &Reports) -> Result<Vec<u8>, CodecError>
         out.extend_from_slice(&report.number.to_be_bytes());
         write_str(&mut out, &report.room, 0, MAX_ROOM_NAME)?;
         out.push(u8::from(report.deletable));
-        write_str(&mut out, &report.author, 1, MAX_NAME)?;
-        write_str(&mut out, &report.reporter, 1, MAX_NAME)?;
+        write_str(&mut out, &report.author, 1, MAX_AUTHOR)?;
+        write_str(&mut out, &report.reporter, 1, MAX_AUTHOR)?;
         out.extend_from_slice(&report.reported_ms.to_be_bytes());
         write_str(&mut out, &report.text, 0, MAX_REPORTED)?;
         write_str(&mut out, &report.reason, 0, MAX_REASON)?;
@@ -97,8 +97,8 @@ pub fn decode_reports(bytes: &[u8]) -> Result<(u32, Reports), CodecError> {
             number: read_u64(bytes, &mut pos)?,
             room: read_string(bytes, &mut pos, 0, MAX_ROOM_NAME)?,
             deletable: read_bool(bytes, &mut pos)?,
-            author: read_string(bytes, &mut pos, 1, MAX_NAME)?,
-            reporter: read_string(bytes, &mut pos, 1, MAX_NAME)?,
+            author: read_string(bytes, &mut pos, 1, MAX_AUTHOR)?,
+            reporter: read_string(bytes, &mut pos, 1, MAX_AUTHOR)?,
             reported_ms: read_u64(bytes, &mut pos)?,
             text: read_string(bytes, &mut pos, 0, MAX_REPORTED)?,
             reason: read_string(bytes, &mut pos, 0, MAX_REASON)?,

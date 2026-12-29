@@ -16,8 +16,8 @@
 //!
 //! The cursor only says whether anything is another than before. It is no position in a log.
 
-use crate::message::{CodecError, MAX_NAME};
-use crate::request::{read_array, read_string, read_u32, read_u64, write_str};
+use crate::message::CodecError;
+use crate::request::{MAX_AUTHOR, read_array, read_string, read_u32, read_u64, write_str};
 
 /// The first byte of a presence frame.
 pub const PRESENCE_TAG: u8 = 160;
@@ -162,7 +162,7 @@ pub fn encode_presence(id: u32, presence: &Presence) -> Result<Vec<u8>, CodecErr
     write_shown(&mut out, &presence.own)?;
     out.extend_from_slice(&(presence.people.len() as u16).to_be_bytes());
     for (person, shown) in &presence.people {
-        write_str(&mut out, person, 1, MAX_NAME)?;
+        write_str(&mut out, person, 1, MAX_AUTHOR)?;
         write_shown(&mut out, shown)?;
     }
     Ok(out)
@@ -183,7 +183,7 @@ pub fn decode_presence(bytes: &[u8]) -> Result<(u32, Presence), CodecError> {
         return Err(CodecError::FieldLength);
     }
     let people =
-        (0..count).map(|_| Ok((read_string(bytes, &mut pos, 1, MAX_NAME)?, read_shown(bytes, &mut pos)?))).collect::<Result<_, CodecError>>()?;
+        (0..count).map(|_| Ok((read_string(bytes, &mut pos, 1, MAX_AUTHOR)?, read_shown(bytes, &mut pos)?))).collect::<Result<_, CodecError>>()?;
     if pos != bytes.len() {
         return Err(CodecError::TrailingBytes);
     }

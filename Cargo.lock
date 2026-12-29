@@ -1507,6 +1507,7 @@ dependencies = [
  "crewcraft-totp",
  "hmac 0.12.1",
  "rand_core 0.6.4",
+ "rustix 1.1.6",
  "sha2 0.10.9",
  "str0m",
  "subtle",

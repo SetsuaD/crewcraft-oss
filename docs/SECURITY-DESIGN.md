@@ -173,6 +173,9 @@ The enrollment code is the bootstrap credential while its invitation is unexpire
 3. For a device, the verifier requires the exact active client-authentication certificate from the enrolled-device
    record and a valid chain. For bootstrap, it requires a valid self-signed certificate and proof of possession of the
    public key that matches a live invitation. Other connections fail the TLS handshake before any application reply.
+   A connection uses up one of the listener's places only after this check. Until then it waits, for 10 seconds at
+   most, in places of its own; when those are full, a newcomer takes the oldest one of the busiest address. So peers
+   without a certificate cannot keep staff out.
 4. A bootstrap connection can reach exactly two calls. The first stages the verified certificate signing request
    and password setup, then returns the authenticator setup URI. The same connection confirms the first TOTP code
    against that staged request. Every other request on the connection is closed without a response.

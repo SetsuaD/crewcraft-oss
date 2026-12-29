@@ -7,8 +7,8 @@
 //! `Ok { cursor: 0 }` and one frame: `u8 tag (162) | u32 id | u8 on (0 or 1) | u8 n | n × (str person | u64 cursor)`, the
 //! others in the room, by name, and the cursor each has read up to.
 
-use crate::message::{CodecError, MAX_NAME};
-use crate::request::{read_array, read_bool, read_string, read_u32, read_u64, write_str};
+use crate::message::CodecError;
+use crate::request::{MAX_AUTHOR, read_array, read_bool, read_string, read_u32, read_u64, write_str};
 
 /// The first byte of the frame that answers.
 pub const RECEIPTS_TAG: u8 = 162;
@@ -29,7 +29,7 @@ pub fn encode_receipts(id: u32, receipts: &Receipts) -> Result<Vec<u8>, CodecErr
     out.extend_from_slice(&id.to_be_bytes());
     out.extend_from_slice(&[u8::from(receipts.on), count]);
     for (person, cursor) in &receipts.people {
-        write_str(&mut out, person, 1, MAX_NAME)?;
+        write_str(&mut out, person, 1, MAX_AUTHOR)?;
         out.extend_from_slice(&cursor.to_be_bytes());
     }
     Ok(out)
@@ -47,7 +47,7 @@ pub fn decode_receipts(bytes: &[u8]) -> Result<(u32, Receipts), CodecError> {
     if usize::from(count) >= MAX_PEOPLE {
         return Err(CodecError::FieldLength);
     }
-    let person = |_| Ok((read_string(bytes, &mut pos, 1, MAX_NAME)?, read_u64(bytes, &mut pos)?));
+    let person = |_| Ok((read_string(bytes, &mut pos, 1, MAX_AUTHOR)?, read_u64(bytes, &mut pos)?));
     let people = (0..count).map(person).collect::<Result<_, CodecError>>()?;
     if pos != bytes.len() {
         return Err(CodecError::TrailingBytes);

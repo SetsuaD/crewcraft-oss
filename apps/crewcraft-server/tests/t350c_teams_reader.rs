@@ -178,3 +178,18 @@ fn unknown_senders_are_left_out_and_fail_the_command() {
     // The output directory must be new.
     assert!(!run(&clean.join("export"), &clean.join("bundle")).status.success());
 }
+
+/// A message's folder in `files/` that is a link would copy files from outside the export into the bundle.
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_does_not_lead_outside_the_export() {
+    let dir = scratch("linked");
+    let export = export(&dir, false);
+    let private = dir.join("private");
+    fs::rename(export.join("files").join("1001"), &private).unwrap();
+    std::os::unix::fs::symlink(&private, export.join("files").join("1001")).unwrap();
+    let out = dir.join("bundle");
+    let error = read_teams(&export, &out).unwrap_err().to_string();
+    assert!(error.contains("files/1001/plan.pdf: a folder on its path is a link"), "{error}");
+    assert!(!out.join("files").join("1001").exists());
+}

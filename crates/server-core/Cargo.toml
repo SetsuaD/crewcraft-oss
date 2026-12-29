@@ -26,6 +26,10 @@ sha2.workspace = true
 subtle.workspace = true
 zeroize.workspace = true
 
+# Opening an imported file without following links (`inside`); already in the tree through other crates.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", default-features = false, features = ["fs", "std"] }
+
 [dev-dependencies]
 crewcraft-client-core.workspace = true
 # The real seal and SFrame, to prove call keys end to end (T360d2).
