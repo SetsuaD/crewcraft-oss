@@ -74,6 +74,7 @@ pub mod service_post;
 pub mod service_reads;
 pub mod session;
 pub mod status;
+pub mod teams;
 pub mod unposted;
 pub mod unread;
 pub mod upload;

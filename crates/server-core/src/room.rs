@@ -120,6 +120,13 @@ impl Room {
         Ok(())
     }
 
+    /// Make `people`, with their roles, the members of this channel in place of those it has, but for the ones `apart`
+    /// stay in it (task T533). No role is asked: they are the people of the team, whose own room has the rules.
+    pub(crate) fn copy(&mut self, people: &BTreeMap<String, Role>, apart: impl Fn(&str) -> bool) {
+        self.members.retain(|member, _| apart(member));
+        self.members.extend(people.iter().map(|(person, role)| (person.clone(), *role)));
+    }
+
     fn owner_count(&self) -> usize {
         self.members.values().filter(|r| **r == Role::Owner).count()
     }

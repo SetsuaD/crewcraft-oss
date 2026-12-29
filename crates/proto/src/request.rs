@@ -92,6 +92,8 @@
 //! - tag 97 `SetAbsence` (task T513), announced by `more::ABSENCE`: when the person is out of office. See `presence`.
 //! - tag 98 `ListGroups` (task T520), announced by `more::GROUPS`: the groups of people a message can mention. See
 //!   `people_groups` for its field and the frame that follows its answer (173).
+//! - tags 99 `CREATE_TEAM`, 100 `ADD_CHANNEL` and 101 `RENAME_TEAM` (task T533), announced by `more::TEAMS`: `Team`. See
+//!   `teams` for their fields and the frame that then follows every room list (175).
 //! - tag 92 `FindFiles` (task T493), announced by `more::FILE_PAGES`: the files of all rooms page after page. See `file_pages`
 //!   for its fields and the page frame (167).
 //! - tag 57 `OpenDirect` (task T318), announced by `FEATURE_DIRECT`: find or make the direct message with one person.
@@ -180,6 +182,7 @@
 use crate::activity::ActivityFilter;
 use crate::guest::{GuestDecision, GuestMeetingChange, GuestMeetingDraft, MAX_GUEST_NAME_BYTES};
 use crate::message::{CodecError, MAX_BODY, MAX_NAME};
+use crate::teams::TeamAsk;
 
 pub const MAX_DETAIL: usize = 256;
 /// The most rooms one room-list frame carries.
@@ -408,6 +411,10 @@ pub const CALL_ACT: u8 = 96;
 pub const SET_ABSENCE: u8 = 97;
 /// `ListGroups` (task T520).
 pub const LIST_GROUPS: u8 = 98;
+/// `Team` (task T533).
+pub const CREATE_TEAM: u8 = 99;
+pub const ADD_CHANNEL: u8 = 100;
+pub const RENAME_TEAM: u8 = 101;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -512,6 +519,8 @@ pub enum Request {
     ListGroups {
         room: String,
     },
+    /// Make a team, or add a channel to one, or rename one (task T533; `teams`).
+    Team(TeamAsk),
     /// Who else writes a message in `room` now; with `writing`, the asking person does (task T483; `writing`).
     Writing {
         room: String,
@@ -1286,6 +1295,15 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.extend_from_slice(&id.to_be_bytes());
             write_str(&mut out, room, 1, MAX_NAME)?;
         }
+        Request::Team(ask) => {
+            out.push(match ask {
+                TeamAsk::Create { .. } => CREATE_TEAM,
+                TeamAsk::AddChannel { .. } => ADD_CHANNEL,
+                TeamAsk::Rename { .. } => RENAME_TEAM,
+            });
+            out.extend_from_slice(&id.to_be_bytes());
+            ask.write(&mut out)?;
+        }
         Request::RoomStamps => {
             out.push(ROOM_STAMPS);
             out.extend_from_slice(&id.to_be_bytes());
@@ -1631,6 +1649,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != CALL_ACT
         && tag != SET_ABSENCE
         && tag != LIST_GROUPS
+        && !(CREATE_TEAM..=RENAME_TEAM).contains(&tag)
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -1770,6 +1789,11 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             Request::SetStatus { choice, text, minutes: read_u32(bytes, &mut pos)? }
         }
         LIST_GROUPS => Request::ListGroups { room: read_string(bytes, &mut pos, 1, MAX_NAME)? },
+        CREATE_TEAM => Request::Team(TeamAsk::read_create(bytes, &mut pos)?),
+        ADD_CHANNEL | RENAME_TEAM => {
+            let (team, name) = TeamAsk::read_names(bytes, &mut pos)?;
+            Request::Team(if tag == ADD_CHANNEL { TeamAsk::AddChannel { team, name } } else { TeamAsk::Rename { team, name } })
+        }
         SET_ABSENCE => Request::SetAbsence { absence: crate::presence::read_absence(bytes, &mut pos)? },
         WRITING => Request::Writing { room: read_string(bytes, &mut pos, 1, MAX_NAME)?, writing: read_bool(bytes, &mut pos)? },
         RECEIPTS => {
@@ -2710,7 +2734,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 99, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 102, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

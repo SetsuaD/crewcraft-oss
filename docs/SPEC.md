@@ -86,6 +86,9 @@ CrewCraft implements REQUIREMENTS.md sections 2.1 to 2.7 and 2.9 to 2.21 as writ
   512 room names, as `Sync`'s events follow its answer. The server lists only the caller's own memberships. It is an addition to protocol version 1 announced by handshake feature bit 1
   (`FEATURE_LIST_ROOMS`): a client sends it only to a server that agreed to the bit, so older servers keep working,
   and the client then keeps the rooms it already follows. Wire details: `crates/proto/src/request.rs`.
+- **A person's teams.** A client that agreed to `more::TEAMS` gets one more frame, the last that answers `ListRooms`: the
+  teams the person is in and which of the listed rooms are their channels. Any other client gets each channel's name with
+  its team's before it. Wire details: `crates/proto/src/teams.rs`.
 - **Server-side sessions and authorization state**, never in a cookie or token alone (principles 3 and 15).
 - **Every security-relevant write is read back** after commit before the request reports success (principle 4).
 - **One documented lock order** for membership changes, with tests that observe the lock (principle 5).

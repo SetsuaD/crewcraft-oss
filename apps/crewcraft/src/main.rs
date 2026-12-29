@@ -31,6 +31,7 @@ use crewcraft::second_start;
 use crewcraft::second_start::Start;
 use crewcraft::server_endpoint::ServerEndpoint;
 use crewcraft::signed_in::Credentials;
+use crewcraft::team_commands::{self, COMMANDS as TEAM_COMMANDS};
 use crewcraft::worker::{Installed, Worker, WorkerConfig};
 use crewcraft_client_core::room_view::Importance;
 use crewcraft_enroll::EnrollmentCode;
@@ -514,7 +515,7 @@ fn chat_loop(device: &LabDevice<'_>, server: &str, email: &str, room: &str) -> i
                     session = Some(open);
                     println!("Signed in.");
                     println!(
-                        "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {}, {}, quit.",
+                        "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {TEAM_COMMANDS}, {}, {}, quit.",
                         room_commands::COMMANDS,
                         meeting_commands::COMMANDS
                     );
@@ -561,7 +562,7 @@ fn chat_loop(device: &LabDevice<'_>, server: &str, email: &str, room: &str) -> i
                             println!("{} {}", role_word(*role), printable(person));
                         }
                         let more = if members.more { ", and more" } else { "" };
-                        println!("{} people{more}. {}", members.people.len(), changes_sentence(members.changes));
+                        println!("{} people{more}. {}", members.people.len(), changes_sentence(active, room, members.changes));
                     }
                     Err(error) => eprintln!("Members failed ({error:?})."),
                 }
@@ -583,6 +584,7 @@ fn chat_loop(device: &LabDevice<'_>, server: &str, email: &str, room: &str) -> i
                     None => eprintln!("Use posting everyone, posting replies (admins start posts, everyone replies) or posting admins."),
                 }
             } else if let Some(answer) = room_commands::run(active, room, command)
+                .or_else(|| team_commands::run(active, room, command))
                 .or_else(|| meeting_commands::run_file(active, server, command))
                 .or_else(|| meeting_commands::run(active, room, command))
                 .or_else(|| device_commands::run(active, command))
@@ -593,7 +595,7 @@ fn chat_loop(device: &LabDevice<'_>, server: &str, email: &str, room: &str) -> i
                 }
             } else {
                 println!(
-                    "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {}, {}, {}, signin, quit.",
+                    "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {TEAM_COMMANDS}, {}, {}, {}, signin, quit.",
                     room_commands::COMMANDS,
                     meeting_commands::COMMANDS,
                     device_commands::COMMANDS
@@ -671,8 +673,11 @@ fn role_word(role: MemberRole) -> &'static str {
     }
 }
 
-fn changes_sentence(changes: Changes) -> &'static str {
+fn changes_sentence(active: &mut LabSession, room: &str, changes: Changes) -> &'static str {
     match changes {
+        Changes::Fixed if active.list_rooms().is_ok() && active.channel_kind(room).is_some() => {
+            "They are the people of the team, and are changed in its General channel."
+        }
         Changes::Any => "Admins and owners can add, remove and change people.",
         Changes::RemovalOnly => "Nobody can be added here; people can leave or be removed.",
         Changes::Fixed => "Who is in this conversation cannot be changed.",

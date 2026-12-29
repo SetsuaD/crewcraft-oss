@@ -1176,6 +1176,37 @@ impl SignedInSession {
         self.chat.posting()
     }
 
+    /// Whether the server has teams (task T533).
+    pub fn teams_offered(&self) -> bool {
+        self.chat.has_teams()
+    }
+
+    /// The teams the person is in, with their channels, as the last room list had them (task T533).
+    pub fn teams(&self) -> &[crewcraft_proto::teams::Team] {
+        self.chat.teams()
+    }
+
+    /// How `room` stands in a team, as the last room list had it: `None` for a room of no team (task T533).
+    pub fn channel_kind(&self, room: &str) -> Option<crewcraft_proto::teams::ChannelKind> {
+        self.team_of(room)?.channels.iter().find(|(channel, _)| channel == room).map(|(_, kind)| *kind)
+    }
+
+    /// The team that `room` is a channel of, as the last room list had it (task T533).
+    pub fn team_of(&self, room: &str) -> Option<&crewcraft_proto::teams::Team> {
+        self.teams().iter().find(|team| team.channels.iter().any(|(channel, _)| channel == room))
+    }
+
+    /// Make a team or a channel, or rename a team: the room that was made, if one was (task T533).
+    pub fn team(&mut self, ask: &crewcraft_proto::teams::TeamAsk) -> Result<Option<String>, LabError> {
+        use crewcraft_proto::teams::TeamAsk;
+        let (TeamAsk::Create { name, .. } | TeamAsk::AddChannel { name, .. } | TeamAsk::Rename { name, .. }) = ask;
+        let people = if let TeamAsk::Create { people, .. } = ask { people.len() } else { 0 };
+        if name.is_empty() || name.len() > MAX_ROOM_NAME || people > MAX_ROOM_PEOPLE {
+            return Err(LabError::Usage);
+        }
+        self.chat.team(ask, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
     /// Give `room` the name or the topic `text`; an empty topic removes it (task T319c). Returns the cursor of the line
     /// the change wrote.
     pub fn describe_room(&mut self, room: &str, what: crewcraft_proto::room_details::Detail, text: &str) -> Result<u64, LabError> {

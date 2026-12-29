@@ -67,6 +67,11 @@
 //! - tag 69 `PeopleGroup` (T520): `str name | str person | u8 on (0 or 1)`: this person is in the group of that name, which
 //!   is made with its first person and gone with its last, or no longer
 //! - tag 70 `DropFile` (T530): `16 file id`: this uploaded file, which no message carries, is gone
+//! - tag 71 `Team` (T533): `u64 now_ms | str owner | str name | u32 count | count x str person`: a team with its General
+//!   room and its people
+//! - tag 72 `TeamChannel` (T533): `u64 now_ms | str team | str actor | str name`: `actor` added a channel to the team with
+//!   this short name
+//! - tag 73 `TeamName` (T533): the same fields: `actor` gave the team this name
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -115,6 +120,27 @@ pub enum Op {
         owner: String,
         name: String,
         people: Vec<String>,
+        now_ms: u64,
+    },
+    /// A team made with its first people, in one record (task T533, `teams`).
+    Team {
+        owner: String,
+        name: String,
+        people: Vec<String>,
+        now_ms: u64,
+    },
+    /// `actor` added the channel `name` to the team whose short name is `team`.
+    TeamChannel {
+        team: String,
+        actor: String,
+        name: String,
+        now_ms: u64,
+    },
+    /// `actor` gave the team the name `name`.
+    TeamName {
+        team: String,
+        actor: String,
+        name: String,
         now_ms: u64,
     },
     /// `actor` opened their direct message with `person`, which is made if the two have none (task T318).
@@ -815,14 +841,21 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             out.push(u8::try_from(files.len()).map_err(|_| CodecError::FieldLength)?);
             files.iter().for_each(|(file, source)| out.extend_from_slice(&[*file, *source].concat()));
         }
-        Op::CreateGroup { owner, name, people, now_ms } => {
-            out.push(CREATE_GROUP);
+        Op::CreateGroup { owner, name, people, now_ms } | Op::Team { owner, name, people, now_ms } => {
+            out.push(if matches!(op, Op::Team { .. }) { TEAM } else { CREATE_GROUP });
             out.extend_from_slice(&now_ms.to_be_bytes());
             encode_str(&mut out, owner)?;
             encode_str(&mut out, name)?;
             out.extend_from_slice(&u32::try_from(people.len()).map_err(|_| CodecError::FieldLength)?.to_be_bytes());
             for person in people {
                 encode_str(&mut out, person)?;
+            }
+        }
+        Op::TeamChannel { team, actor, name, now_ms } | Op::TeamName { team, actor, name, now_ms } => {
+            out.push(if matches!(op, Op::TeamName { .. }) { TEAM_NAME } else { TEAM_CHANNEL });
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            for text in [team, actor, name] {
+                encode_str(&mut out, text)?;
             }
         }
         Op::Direct { actor, person, now_ms } => {
@@ -1416,7 +1449,7 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(Op::ImportDetails { slug, key, quoted, reactions })
         }
-        CREATE_GROUP => {
+        CREATE_GROUP | TEAM => {
             let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
             let owner = decode_str(bytes, &mut pos)?;
             let name = decode_str(bytes, &mut pos)?;
@@ -1429,7 +1462,15 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             if pos != bytes.len() {
                 return Err(CodecError::TrailingBytes);
             }
-            Ok(Op::CreateGroup { owner, name, people, now_ms })
+            Ok(if tag == TEAM { Op::Team { owner, name, people, now_ms } } else { Op::CreateGroup { owner, name, people, now_ms } })
+        }
+        TEAM_CHANNEL | TEAM_NAME => {
+            let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            let (team, actor, name) = (decode_str(bytes, &mut pos)?, decode_str(bytes, &mut pos)?, decode_str(bytes, &mut pos)?);
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(if tag == TEAM_NAME { Op::TeamName { team, actor, name, now_ms } } else { Op::TeamChannel { team, actor, name, now_ms } })
         }
         DIRECT => {
             let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
@@ -1633,6 +1674,10 @@ const ABSENCE: u8 = 68;
 const PEOPLE_GROUP: u8 = 69;
 /// The tag of `Op::DropFile` (task T530).
 const DROP_FILE: u8 = 70;
+/// The tags of `Op::Team`, `Op::TeamChannel` and `Op::TeamName` (task T533).
+const TEAM: u8 = 71;
+const TEAM_CHANNEL: u8 = 72;
+const TEAM_NAME: u8 = 73;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 
@@ -2076,6 +2121,9 @@ mod new_room_tests {
     fn records_of_new_rooms_round_trip_and_refuse_partial_and_trailing_bytes() -> Result<(), CodecError> {
         let people = vec!["bo@example.org".into(), "cy@example.org".into()];
         let group = Op::CreateGroup { owner: "ana@example.org".into(), name: "Plans".into(), people, now_ms: 7 };
+        let team = Op::Team { owner: "ana@example.org".into(), name: "Crew".into(), people: vec!["bo@example.org".into()], now_ms: 7 };
+        let channel = Op::TeamChannel { team: "crew".into(), actor: "ana@example.org".into(), name: "Site".into(), now_ms: 7 };
+        let named = Op::TeamName { team: "crew".into(), actor: "ana@example.org".into(), name: "Field crew".into(), now_ms: 7 };
         let direct = Op::Direct { actor: "bo@example.org".into(), person: "ana@example.org".into(), now_ms: 7 };
         let service_post =
             Op::ServicePost { slug: "invoices".into(), author: "service:billing".into(), key: "inv-1".into(), text: "Invoice 1".into(), now_ms: 9 };
@@ -2106,7 +2154,7 @@ mod new_room_tests {
             now_ms: 9,
         };
         let drop_file = Op::DropFile { file: [7; 16] };
-        for op in [group, direct, drop_file, service_post, notice_room, linked_room, quote, service_reads, service_reply] {
+        for op in [group, team, channel, named, direct, drop_file, service_post, notice_room, linked_room, quote, service_reads, service_reply] {
             let mut bytes = encode_op(&op)?;
             assert_eq!(decode_op(&bytes)?, op);
             assert!((0..bytes.len()).all(|end| decode_op(&bytes[..end]).is_err()));

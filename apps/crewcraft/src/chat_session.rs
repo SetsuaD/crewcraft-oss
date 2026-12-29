@@ -108,6 +108,8 @@ pub struct ChatSession<S, D> {
     archived_rooms: std::collections::BTreeSet<String>,
     /// The rooms last listed where not everyone can write (task T521).
     posting: std::collections::BTreeMap<String, crewcraft_proto::posting::Rule>,
+    /// The person's teams (task T533).
+    teams: Vec<crewcraft_proto::teams::Team>,
     /// The second set of features both sides know (task T443; `crewcraft_proto::more`).
     more: u64,
 }
@@ -176,6 +178,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             room_details: std::collections::BTreeMap::new(),
             archived_rooms: std::collections::BTreeSet::new(),
             posting: std::collections::BTreeMap::new(),
+            teams: Vec::new(),
             more: 0,
         };
         chat.token = chat.authenticate(opening, deadline)?;
@@ -228,7 +231,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     /// another length is `UnexpectedResponse` and closes the session. Where direct messages were agreed on, which of them
     /// are such rooms follows, and `direct_people` has it (task T318). Where room details were agreed on, each room's
     /// name and topic follow, and `room_details` has them (task T319c); `archived_rooms` (task T509) and
-    /// `posting` (task T521) likewise.
+    /// `posting` (task T521) and `teams` (task T533) likewise.
     pub fn list_rooms(&mut self, now_ms: u64, deadline: Instant) -> Result<Vec<String>, ChatError> {
         if !self.lists_rooms() {
             return Err(ChatError::Unsupported);
@@ -242,6 +245,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         let mut details = (!self.describes_rooms()).then(Vec::new);
         let mut archived = (!self.archives_rooms()).then(Vec::new);
         let mut posting = (!self.sets_posting()).then(Vec::new);
+        let mut teams = (!self.has_teams()).then(Vec::new);
         loop {
             for event in self.receive(now_ms, 0, deadline)? {
                 match event {
@@ -256,10 +260,12 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     ClientEvent::RoomDetails { id: answered, rooms } if answered == id => details = Some(rooms),
                     ClientEvent::ArchivedRooms { id: answered, rooms } if answered == id => archived = Some(rooms),
                     ClientEvent::Posting { id: answered, rooms } if answered == id => posting = Some(rooms),
+                    ClientEvent::Teams { id: answered, teams: listed } if answered == id => teams = Some(listed),
                     _ => {}
                 }
             }
-            if listed.is_some() && among.is_some() && details.is_some() && archived.is_some() && posting.is_some() {
+            if listed.is_some() && among.is_some() && details.is_some() && archived.is_some() && posting.is_some() && teams.is_some() {
+                self.teams = teams.unwrap_or_default();
                 self.posting = posting.unwrap_or_default().into_iter().collect();
                 self.archived_rooms = archived.unwrap_or_default().into_iter().collect();
                 self.direct_people = among.unwrap_or_default().into_iter().map(|direct| (direct.room, direct.person)).collect();
@@ -852,6 +858,8 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.room_details.remove(room);
         self.archived_rooms.remove(room);
         self.posting.remove(room);
+        self.teams.iter_mut().for_each(|team| team.channels.retain(|(channel, _)| channel != room));
+        self.teams.retain(|team| !team.channels.is_empty());
     }
 
     /// Whether a room can be archived and restored (`more::ARCHIVING`, task T509).
@@ -872,6 +880,29 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     /// The rooms of the last room list where not everyone can write, with their rules.
     pub fn posting(&self) -> &std::collections::BTreeMap<String, crewcraft_proto::posting::Rule> {
         &self.posting
+    }
+
+    /// Whether the server has teams (`more::TEAMS`, task T533). Making one is answered like making a room.
+    pub fn has_teams(&self) -> bool {
+        self.more & crewcraft_proto::more::TEAMS != 0
+    }
+
+    /// The teams the person is in, with their channels, as the last room list had them.
+    pub fn teams(&self) -> &[crewcraft_proto::teams::Team] {
+        &self.teams
+    }
+
+    /// Make a team or a channel, or rename a team (task T533): the room that was made, if one was. `Unsupported`, with
+    /// nothing sent, without the feature.
+    pub fn team(&mut self, ask: &crewcraft_proto::teams::TeamAsk, deadline: Instant) -> Result<Option<String>, ChatError> {
+        if !self.has_teams() {
+            return Err(ChatError::Unsupported);
+        }
+        let request = Request::Team(ask.clone());
+        if matches!(ask, crewcraft_proto::teams::TeamAsk::Rename { .. }) {
+            return self.request(request, 0, 0, deadline).map(|_| None);
+        }
+        self.room_made(request, deadline).map(Some)
     }
 
     /// Whether the server agreed to room names and topics (`request::FEATURE_ROOM_DETAILS`, task T319c).

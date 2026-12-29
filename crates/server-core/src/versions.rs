@@ -29,7 +29,7 @@ impl DurableServer {
         let author = message.author.clone();
         if author != user {
             let role = self.server.room(slug)?.role(user);
-            if role < Some(Role::Admin) || crate::members::changes_of(&self.server, slug) != Changes::Any {
+            if role < Some(Role::Admin) || crate::members::own_changes(&self.server, slug) != Changes::Any {
                 return Err(ServerError::Service(ServiceError::NotAllowed));
             }
         }

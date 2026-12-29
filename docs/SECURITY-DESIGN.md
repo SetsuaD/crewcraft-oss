@@ -399,6 +399,16 @@ Changing or deleting what one wrote before, reactions, votes, calls and meetings
 conversation that is or was a direct message takes no such rule. An app from before this feature is not told the rule and
 its posts are refused.
 
+Teams and channels (T533). A team is a set of rooms, and its people are the people of one of them, General. There is no
+second list that could disagree: whether somebody may read or write in a channel is still asked of that channel's own
+members, and every change to who is in General makes the other channels' members equal to General's in the same step and
+the same journal record, live and on replay. So whoever is taken out of a team, leaves it or loses their account is out
+of every channel at once, with their calls and the guest links they made there. Nobody is added to or taken out of a
+single channel, by an app or by the operator, but for a service, which is put in one room at a time and follows no team.
+A team's owners and admins add channels, and name the team and its channels; to anyone who is not in the team it
+does not exist. One person makes 200 channels a day at most, and a team has 100. As with a room, the short name of a new
+team or channel tells who makes it whether that name was taken.
+
 ## 8. Standalone accounts, and a shared 2FA for mail clients (proposal)
 
 CrewCraft owns its accounts. It needs no outside identity system to run; the OIDC and authorizer plug-ins (SPEC.md

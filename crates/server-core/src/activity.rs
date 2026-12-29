@@ -114,9 +114,10 @@ impl Activity {
                 self.edited_mentions(&view, MessageEvent { slug, actor, target: *target, parent: None, quoted: None, text, at_ms: *now_ms });
             }
             Op::React { .. } => self.reaction(&view, op, was_reacting),
-            Op::RemoveMember { slug, user, .. } | Op::Member { slug, person: user, change: MemberChange::Remove, .. } => {
+            // Whoever leaves a team's General room is out of its other channels too (task T533).
+            Op::RemoveMember { user, .. } | Op::Member { person: user, change: MemberChange::Remove, .. } => {
                 if let Some(person) = self.people.get_mut(user) {
-                    person.items.retain(|item| &item.room != slug);
+                    person.items.retain(|item| view.server.room(&item.room).is_ok_and(|room| room.role(user).is_some()));
                 }
             }
             Op::Delete { slug, target, .. } | Op::DeleteReported { slug, target, .. } => {

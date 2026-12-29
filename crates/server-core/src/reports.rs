@@ -138,11 +138,11 @@ impl DurableServer {
         let open = &self.server.reports.reports;
         let listed = open.iter().take(MAX_LISTED_REPORTS).map(|(number, report)| {
             let slug = &report.slug;
-            let name = if crate::direct::is_direct(&self.server, slug) { "" } else { self.server.room_name(slug).unwrap_or(slug) };
+            let name = crate::teams::full_name(&self.server, slug).filter(|_| !crate::direct::is_direct(&self.server, slug)).unwrap_or_default();
             let there = self.previews.get(slug).is_some_and(|messages| messages.contains_key(&report.target));
             Report {
                 number: *number,
-                room: start_of(name, MAX_ROOM_NAME).to_owned(),
+                room: start_of(&name, MAX_ROOM_NAME).to_owned(),
                 deletable: there && self.server.room(slug).is_ok_and(|room| !room.is_imported()),
                 author: report.author.clone(),
                 reporter: report.reporter.clone(),

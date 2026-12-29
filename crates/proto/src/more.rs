@@ -70,6 +70,9 @@ pub const GROUPS: u64 = 524_288;
 /// Who can write in a room, and setting it: `posting` (task T521).
 pub const POSTING: u64 = 1_048_576;
 
+/// Teams and their channels: `teams` (task T533).
+pub const TEAMS: u64 = 2_097_152;
+
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
     | SECTIONS
@@ -91,4 +94,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | CALL_ACTS
     | ABSENCE
     | GROUPS
-    | POSTING;
+    | POSTING
+    | TEAMS;

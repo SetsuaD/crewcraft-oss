@@ -1,0 +1,214 @@
+//! Teams and their channels (task T533, REQUIREMENTS 2.2 "Teams and channels"). Announced by `more::TEAMS`.
+//!
+//! Owns: the three requests' fields, the teams frame and its limits. Used by the server's `teams` and `connection`, and by
+//! the client's session.
+//!
+//! A channel is a room, and everything a room can do goes by the requests for rooms. The people of a team are the people
+//! of its General room: `members::ListMembers` and `ChangeMember` of that room are the team's, and the server gives every
+//! other channel the same people.
+//!
+//! Wire (integers big-endian; `str` is a `u16` byte length then UTF-8):
+//! - request `Team` with `TeamAsk::Create` (`request::CREATE_TEAM`, tag 99): `str name | u16 n | n × str address`, the
+//!   fields of a `CreateRoom`. Answered `Ok { cursor: 0 }` and then the room frame of `new_room`: the team's General room.
+//! - request `Team` with `TeamAsk::AddChannel` (`request::ADD_CHANNEL`, tag 100): `str team | str name`, answered in the
+//!   same way: the new channel.
+//! - request `Team` with `TeamAsk::Rename` (`request::RENAME_TEAM`, tag 101): `str team | str name`, answered `Ok {
+//!   cursor }`: the line in General that says so, or its head when the team has that name.
+//! - teams frame: `u8 tag (175) | u32 id | u16 n | n × (str team | str name | u8 role | u16 k | k × (str room | u8 kind))`,
+//!   the last of the frames after a room list, with its id: the teams the person is in, strictly ordered by `team`, their
+//!   role there (`members::MemberRole`), and those of the listed rooms that are its channels, in the order to show them.
+//!   `kind` is 0 for General and 1 for a channel of the whole team.
+
+use std::collections::BTreeSet;
+
+use crate::members::MemberRole;
+use crate::message::{CodecError, MAX_NAME};
+use crate::new_room::{MAX_ROOM_NAME, MAX_ROOM_PEOPLE, read_people, write_people};
+use crate::request::{MAX_ROOMS, read_array, read_string, read_u32, write_str};
+
+/// The first byte of a teams frame.
+pub const TEAMS_TAG: u8 = 175;
+
+/// What a person asks of teams.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TeamAsk {
+    /// Make a team with these people. The one who asks owns it.
+    Create {
+        name: String,
+        people: Vec<String>,
+    },
+    AddChannel {
+        team: String,
+        name: String,
+    },
+    Rename {
+        team: String,
+        name: String,
+    },
+}
+
+/// Which of a team's channels one is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelKind {
+    /// The one every team has. Its people are the team's.
+    General,
+    /// Everyone in the team is in it.
+    Whole,
+}
+
+/// One team, as a person in it is told of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Team {
+    /// Its short name, which never changes.
+    pub team: String,
+    pub name: String,
+    pub role: MemberRole,
+    pub channels: Vec<(String, ChannelKind)>,
+}
+
+impl TeamAsk {
+    /// Append the fields after the tag and the id.
+    pub(crate) fn write(&self, out: &mut Vec<u8>) -> Result<(), CodecError> {
+        match self {
+            Self::Create { name, people } => {
+                if people.len() > MAX_ROOM_PEOPLE {
+                    return Err(CodecError::FieldLength);
+                }
+                write_str(out, name, 1, MAX_ROOM_NAME)?;
+                write_people(out, people)
+            }
+            Self::AddChannel { team, name } | Self::Rename { team, name } => {
+                write_str(out, team, 1, MAX_NAME)?;
+                write_str(out, name, 1, MAX_ROOM_NAME)
+            }
+        }
+    }
+
+    pub(crate) fn read_create(bytes: &[u8], pos: &mut usize) -> Result<Self, CodecError> {
+        Ok(Self::Create { name: read_string(bytes, pos, 1, MAX_ROOM_NAME)?, people: read_people(bytes, pos, MAX_ROOM_PEOPLE)? })
+    }
+
+    /// The team and the name of an `AddChannel` or a `Rename`.
+    pub(crate) fn read_names(bytes: &[u8], pos: &mut usize) -> Result<(String, String), CodecError> {
+        Ok((read_string(bytes, pos, 1, MAX_NAME)?, read_string(bytes, pos, 1, MAX_ROOM_NAME)?))
+    }
+}
+
+/// Encode the teams frame with the id of the `ListRooms` it follows. `FieldLength` for more than `MAX_ROOMS` teams or
+/// channels, or a name outside its length; `BadKind(TEAMS_TAG)` for teams not strictly ordered, or a channel listed twice.
+pub fn encode_teams(id: u32, teams: &[Team]) -> Result<Vec<u8>, CodecError> {
+    check(teams)?;
+    let count = |count: usize| u16::try_from(count).map(u16::to_be_bytes).map_err(|_| CodecError::FieldLength);
+    let mut out = vec![TEAMS_TAG];
+    out.extend_from_slice(&id.to_be_bytes());
+    out.extend_from_slice(&count(teams.len())?);
+    for team in teams {
+        write_str(&mut out, &team.team, 1, MAX_NAME)?;
+        write_str(&mut out, &team.name, 1, MAX_ROOM_NAME)?;
+        out.push(team.role.code());
+        out.extend_from_slice(&count(team.channels.len())?);
+        for (room, kind) in &team.channels {
+            write_str(&mut out, room, 1, MAX_NAME)?;
+            out.push(u8::from(*kind == ChannelKind::Whole));
+        }
+    }
+    Ok(out)
+}
+
+/// Decode exactly one teams frame: its request id and the teams.
+pub fn decode_teams(bytes: &[u8]) -> Result<(u32, Vec<Team>), CodecError> {
+    let mut pos = 0;
+    let [tag] = read_array(bytes, &mut pos)?;
+    if tag != TEAMS_TAG {
+        return Err(CodecError::BadKind(tag));
+    }
+    let id = read_u32(bytes, &mut pos)?;
+    let count = |pos: &mut usize| match usize::from(u16::from_be_bytes(read_array(bytes, pos)?)) {
+        count if count > MAX_ROOMS => Err(CodecError::FieldLength),
+        count => Ok(count),
+    };
+    let mut teams = Vec::new();
+    for _ in 0..count(&mut pos)? {
+        let team = read_string(bytes, &mut pos, 1, MAX_NAME)?;
+        let name = read_string(bytes, &mut pos, 1, MAX_ROOM_NAME)?;
+        let [role] = read_array(bytes, &mut pos)?;
+        let role = MemberRole::from_code(role).ok_or(CodecError::BadKind(role))?;
+        let mut channels = Vec::new();
+        for _ in 0..count(&mut pos)? {
+            let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
+            let kind = match read_array(bytes, &mut pos)? {
+                [0] => ChannelKind::General,
+                [1] => ChannelKind::Whole,
+                [other] => return Err(CodecError::BadKind(other)),
+            };
+            channels.push((room, kind));
+        }
+        teams.push(Team { team, name, role, channels });
+    }
+    if pos != bytes.len() {
+        return Err(CodecError::TrailingBytes);
+    }
+    check(&teams)?;
+    Ok((id, teams))
+}
+
+fn check(teams: &[Team]) -> Result<(), CodecError> {
+    let mut rooms = BTreeSet::new();
+    if teams.len() > MAX_ROOMS || teams.iter().map(|team| team.channels.len()).sum::<usize>() > MAX_ROOMS {
+        return Err(CodecError::FieldLength);
+    }
+    let ordered = teams.is_sorted_by(|a, b| a.team < b.team);
+    let once = teams.iter().flat_map(|team| &team.channels).all(|(room, _)| rooms.insert(room));
+    if ordered && once { Ok(()) } else { Err(CodecError::BadKind(TEAMS_TAG)) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::request::{Request, decode_request, encode_request};
+
+    fn team(team: &str, channels: &[(&str, ChannelKind)]) -> Team {
+        let channels = channels.iter().map(|(room, kind)| ((*room).to_owned(), *kind)).collect();
+        Team { team: team.to_owned(), name: "Field crew".to_owned(), role: MemberRole::Owner, channels }
+    }
+
+    #[test]
+    fn the_requests_and_the_frame_round_trip_and_refuse_cuts_and_extra_bytes() -> Result<(), CodecError> {
+        for ask in [
+            TeamAsk::Create { name: "Field crew".into(), people: vec!["bo@example.org".into()] },
+            TeamAsk::AddChannel { team: "field-crew".into(), name: "Site visits".into() },
+            TeamAsk::Rename { team: "field-crew".into(), name: "Crew".into() },
+        ] {
+            let request = Request::Team(ask);
+            let bytes = encode_request(3, &request)?;
+            assert_eq!(decode_request(&bytes)?, (3, request));
+            assert!((0..bytes.len()).all(|end| decode_request(&bytes[..end]).is_err()));
+            assert_eq!(decode_request(&[bytes, vec![0]].concat()), Err(CodecError::TrailingBytes));
+        }
+        let teams = vec![team("a", &[("a-general", ChannelKind::General), ("a-site", ChannelKind::Whole)]), team("b", &[])];
+        let bytes = encode_teams(4, &teams)?;
+        assert_eq!(decode_teams(&bytes)?, (4, teams));
+        assert!((0..bytes.len()).all(|end| decode_teams(&bytes[..end]).is_err()));
+        assert_eq!(decode_teams(&[bytes, vec![0]].concat()), Err(CodecError::TrailingBytes));
+        Ok(())
+    }
+
+    #[test]
+    fn a_team_or_a_channel_twice_and_more_than_a_person_can_have_are_refused() {
+        let twice = Err(CodecError::BadKind(TEAMS_TAG));
+        assert_eq!(encode_teams(1, &[team("a", &[]), team("a", &[])]), twice);
+        assert_eq!(encode_teams(1, &[team("a", &[("x", ChannelKind::General)]), team("b", &[("x", ChannelKind::Whole)])]), twice);
+        let many: Vec<_> = (0..=MAX_ROOMS).map(|at| team(&format!("t{at:04}"), &[])).collect();
+        assert!(encode_teams(1, &many[1..]).is_ok());
+        assert_eq!(encode_teams(1, &many), Err(CodecError::FieldLength));
+    }
+
+    #[test]
+    fn the_most_there_can_be_fits_a_frame() -> Result<(), CodecError> {
+        let long = |at: usize| format!("{at:0>MAX_NAME$}");
+        let full = |at: usize| Team { name: "n".repeat(MAX_ROOM_NAME), ..team(&long(at), &[(&long(at), ChannelKind::General)]) };
+        let teams: Vec<_> = (0..MAX_ROOMS).map(full).collect();
+        assert!(encode_teams(1, &teams)?.len() < crate::frame::MAX_FRAME);
+        Ok(())
+    }
+}

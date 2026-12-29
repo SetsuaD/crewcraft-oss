@@ -27,6 +27,17 @@ pub fn validate(name: &str) -> Result<String, NameError> {
     Ok(cleaned)
 }
 
+/// `base` when it is not `taken`, else with `-2` after it, else with `-3`, and so on: the first one free.
+pub(crate) fn first_free(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut slug = base.to_owned();
+    let mut number = 2u32;
+    while taken(&slug) {
+        slug = format!("{base}-{number}");
+        number += 1;
+    }
+    slug
+}
+
 /// A URL slug: ASCII letters (lowercased) and digits are kept, every run of any other characters becomes one `-`, with
 /// no `-` at either end. Cut to at most 48 characters, trimming a `-` the cut leaves at the end. Empty becomes `room`.
 pub fn slug(name: &str) -> String {

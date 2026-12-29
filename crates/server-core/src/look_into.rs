@@ -59,7 +59,7 @@ impl DurableServer {
             let called = people.join(" and ");
             return (people, called);
         }
-        (Vec::new(), clip(self.server.room_name(slug).unwrap_or(slug), MAX_ROOM_NAME))
+        (Vec::new(), clip(&crate::teams::full_name(&self.server, slug).unwrap_or_else(|| slug.to_owned()), MAX_ROOM_NAME))
     }
 
     /// The words of the message at `cursor`, then the names of its files.

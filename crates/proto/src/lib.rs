@@ -50,5 +50,6 @@ pub mod service;
 pub mod service_post;
 pub mod service_read;
 pub mod signin;
+pub mod teams;
 pub mod versions;
 pub mod writing;

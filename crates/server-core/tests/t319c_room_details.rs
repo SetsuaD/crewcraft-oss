@@ -206,7 +206,7 @@ fn a_direct_message_notes_and_an_archive_are_named_for_their_people() {
 
     // Once it is the two of them again, no field would take the topic away, so their apps are not told it.
     server.describe_room(ANA, &direct, Topic, "while Cy was here", NOW).unwrap();
-    let listed = |server: &DurableServer| of(server.server(), std::slice::from_ref(&direct)).remove(0).topic;
+    let listed = |server: &DurableServer| of(server.server(), std::slice::from_ref(&direct), true).remove(0).topic;
     assert_eq!(listed(&server), "while Cy was here");
     server.remove_member(&direct, ANA, CY).unwrap();
     refused(&mut server, ANA, &direct, Topic, "", DescribeError::Fixed);

@@ -6,17 +6,19 @@
 //! may leave. They are also taken out of the named groups (`people_groups`).
 
 use crewcraft_proto::members::{Changes, MemberChange};
+use crewcraft_proto::teams::ChannelKind;
 
 use crate::durable::{DurableError, DurableServer};
 use crate::members::{self, changes_of};
 use crate::new_room::People;
 use crate::op::Op;
 use crate::room::Role;
+use crate::teams;
 
 /// What `leave_every_room` did, or would do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Left {
-    /// Rooms the person was taken out of.
+    /// Rooms the person was taken out of. A team is one of them, whatever its channels.
     pub rooms: usize,
     /// Of those, the rooms that got another owner, with that person's address.
     pub handed: Vec<(String, String)>,
@@ -41,6 +43,10 @@ impl DurableServer {
         self.check_alive()?;
         let mut left = Left::default();
         for slug in self.server.rooms_of(person).into_iter().map(|room| room.slug) {
+            // A channel has the people of its team's General room, which is one of these rooms too (task T533).
+            if teams::kind_of(&self.server, &slug) == Some(ChannelKind::Whole) {
+                continue;
+            }
             let changes = changes_of(&self.server, &slug);
             if changes == Changes::Fixed {
                 left.conversations += 1;
@@ -63,7 +69,7 @@ impl DurableServer {
             }
             left.rooms += 1;
             if !dry_run {
-                self.close_guest_links_of(&slug, person, person, now_ms)?;
+                self.close_guest_links_with(&slug, person, person, now_ms)?;
                 if let Some(next) = &next {
                     self.change_and_record(&slug, person, next, MemberChange::MakeOwner, now_ms)?;
                 }

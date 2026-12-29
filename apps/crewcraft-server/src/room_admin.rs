@@ -19,6 +19,7 @@ use crewcraft_server_core::members::{Asked, MemberError};
 use crewcraft_server_core::new_room::Accounts;
 use crewcraft_server_core::room::Role;
 use crewcraft_server_core::service;
+use crewcraft_server_core::teams;
 use crewcraft_server_core::usage::{Counts, MAX_DAYS};
 
 use crate::service_admin::Record;
@@ -32,8 +33,17 @@ pub fn create(rooms: &mut DurableServer, record: Record<'_>, owner: &str, name: 
 
 /// Put `member` in `room`, in the name of its owner `owner`.
 pub fn add(rooms: &mut DurableServer, record: Record<'_>, room: &str, owner: &str, member: &str) -> Result<(), String> {
+    of_the_team(rooms, room, member)?;
     rooms.add_member(room, owner, member, Role::Member).map_err(|error| format!("{error:?}"))?;
     record.operator(&format!("{member} is in {room}"), &["room.add", room, member, "by", owner])
+}
+
+/// Refuse a person in a channel that has the people of its team, and say where they are changed (task T533).
+fn of_the_team(rooms: &DurableServer, room: &str, member: &str) -> Result<(), String> {
+    match teams::general_of(rooms.server(), room).filter(|_| service::name_of(member).is_none()) {
+        Some(general) => Err(format!("{room} is a channel, with the people of its team: add them to {general} or take them out of it")),
+        None => Ok(()),
+    }
 }
 
 /// Take `member` out of `room`, in the name of `owner`, as the app does: the room gets the line, their call and the guest
@@ -49,6 +59,7 @@ pub fn remove<L: AppendLog>(
     if service::name_of(member).is_some() {
         return Err(format!("{member} is a service; use service-leave"));
     }
+    of_the_team(rooms, room, member)?;
     let was_in = rooms.server().room(room).is_ok_and(|room| room.role(member).is_some());
     let asked = Asked { room, person: member, change: MemberChange::Remove, seen: MemberRole::Member };
     rooms.change_member(owner, &asked, &Accounts { store: accounts, authorizer: true }, record.now_ms).map_err(|error| match error {

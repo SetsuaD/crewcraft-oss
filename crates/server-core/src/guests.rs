@@ -575,6 +575,11 @@ impl DurableServer {
         Ok(())
     }
 
+    /// `close_guest_links_of` for `room` and the channels that have its people (task T533): `owner` leaves them all.
+    pub(crate) fn close_guest_links_with(&mut self, room: &str, owner: &str, actor: &str, now_ms: u64) -> Result<(), DurableError> {
+        crate::teams::with_followers(&self.server, room).iter().try_for_each(|room| self.close_guest_links_of(room, owner, actor, now_ms))
+    }
+
     pub fn guest_lobby(&mut self, user: &str, meeting: u64, now_ms: u64) -> Result<GuestLobby, GuestError> {
         self.check_alive().map_err(GuestError::Durable)?;
         self.sweep_guest_links(now_ms).map_err(GuestError::Durable)?;

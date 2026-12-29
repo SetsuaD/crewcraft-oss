@@ -143,6 +143,12 @@ pub(crate) fn count_in_last_day(made: &mut HashMap<String, Vec<u64>>, person: &s
     times.len()
 }
 
+/// `people` in order, each once and without `owner`; `NoSuchPerson` when one is not among `known`.
+pub(crate) fn others(owner: &str, people: &[String], known: &dyn People) -> Result<Vec<String>, NewRoomError> {
+    let people: BTreeSet<&String> = people.iter().filter(|person| *person != owner).collect();
+    if people.iter().all(|person| known.includes(person)) { Ok(people.into_iter().cloned().collect()) } else { Err(NewRoomError::NoSuchPerson) }
+}
+
 impl DurableServer {
     /// Make a group room named `name`, owned by `owner`, with `people` as members, and return its slug. Repeated people
     /// and `owner` count once. Checks, in order: the name, that everyone is one of `known`, and how many rooms `owner`
@@ -154,14 +160,10 @@ impl DurableServer {
             return Err(NewRoomError::BadName(NameError::ControlCharacter));
         }
         let name = room_name::validate(name).map_err(NewRoomError::BadName)?;
-        let people: BTreeSet<&String> = people.iter().filter(|person| *person != owner).collect();
-        if !people.iter().all(|person| known.includes(person)) {
-            return Err(NewRoomError::NoSuchPerson);
-        }
+        let people = others(owner, people, known)?;
         if count_in_last_day(&mut self.server.rooms_made, owner, now_ms) >= MAX_ROOMS_A_DAY {
             return Err(NewRoomError::TooMany);
         }
-        let people: Vec<String> = people.into_iter().cloned().collect();
         let room = apply(&mut self.server, owner, &name, &people, now_ms).map_err(|error| NewRoomError::Durable(DurableError::Server(error)))?;
         self.record(&Op::CreateGroup { owner: owner.to_owned(), name, people, now_ms }).map_err(NewRoomError::Durable)?;
         Ok(room)

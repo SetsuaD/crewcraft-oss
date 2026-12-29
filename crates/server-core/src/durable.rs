@@ -389,6 +389,12 @@ impl DurableServer {
                 Ok(Some(op)) => op,
                 Err(()) => return Err(DurableError::Corrupt { index }),
             };
+            // And a team, its channels and its name (task T533).
+            let op = match crate::teams::replay(&mut server, op) {
+                Ok(None) => continue,
+                Ok(Some(op)) => op,
+                Err(()) => return Err(DurableError::Corrupt { index }),
+            };
             // And a change to who is in a room (task T319a).
             let op = match crate::members::replay(&mut server, op) {
                 Ok(None) => {
@@ -961,8 +967,11 @@ impl DurableServer {
         Ok(slug)
     }
 
+    /// `Server::add_member`, recorded. A person is added to a team in its General room, never to one other channel
+    /// (`NotAllowed`, task T533); a service account is.
     pub fn add_member(&mut self, slug: &str, actor: &str, user: &str, role: Role) -> Result<u64, DurableError> {
         self.check_alive()?;
+        self.check_own_people(slug, user)?;
         let cursor = self.server.add_member(slug, actor, user, role).map_err(DurableError::Server)?;
         self.record(&Op::AddMember { slug: slug.to_string(), actor: actor.to_string(), user: user.to_string(), role })?;
         Ok(cursor)
@@ -975,8 +984,19 @@ impl DurableServer {
         crate::direct::is_direct(&self.server, room)
     }
 
+    /// `NotAllowed` for a person in a channel that has the people of its team (task T533).
+    fn check_own_people(&self, slug: &str, user: &str) -> Result<(), DurableError> {
+        let follows = crate::teams::kind_of(&self.server, slug) == Some(crewcraft_proto::teams::ChannelKind::Whole);
+        if follows && crate::service::name_of(user).is_none() {
+            return Err(DurableError::Server(ServerError::Service(ServiceError::NotAllowed)));
+        }
+        Ok(())
+    }
+
+    /// `Server::remove_member`, recorded, with the rule of `add_member`.
     pub fn remove_member(&mut self, slug: &str, actor: &str, user: &str) -> Result<u64, DurableError> {
         self.check_alive()?;
+        self.check_own_people(slug, user)?;
         let cursor = self.server.remove_member(slug, actor, user).map_err(DurableError::Server)?;
         self.record(&Op::RemoveMember { slug: slug.to_string(), actor: actor.to_string(), user: user.to_string() })?;
         // Removed means removed: out of the room's call at once, at their last heartbeat (task T360a1).
@@ -1022,7 +1042,7 @@ impl DurableServer {
     pub fn delete(&mut self, slug: &str, actor: &str, target: u64) -> Result<u64, DurableError> {
         self.check_alive()?;
         let author = live_message(&self.server, &self.previews, slug, actor, target).map_err(DurableError::Server)?.author.clone();
-        if author != actor && crate::members::changes_of(&self.server, slug) != crewcraft_proto::members::Changes::Any {
+        if author != actor && crate::members::own_changes(&self.server, slug) != crewcraft_proto::members::Changes::Any {
             return Err(DurableError::Server(ServerError::Service(ServiceError::NotAllowed)));
         }
         let cursor = self.server.delete_validated(slug, actor, target, &author).map_err(DurableError::Server)?;
@@ -1350,6 +1370,8 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         Op::ArchiveDirect { .. } | Op::Continue { .. } => Ok(0),
         // Handled by `new_room::replay` (task T317).
         Op::CreateGroup { .. } => Ok(0),
+        // Handled by `teams::replay` (task T533).
+        Op::Team { .. } | Op::TeamChannel { .. } | Op::TeamName { .. } => Ok(0),
         // Handled by `direct::replay` (task T318).
         Op::Direct { .. } => Ok(0),
         // Handled by `members::replay` (task T319a).

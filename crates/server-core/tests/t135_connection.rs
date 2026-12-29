@@ -157,12 +157,12 @@ fn receive_returns_frame_error_when_header_announces_oversize() {
 fn receive_returns_request_error_for_unknown_tag() {
     let mut conn = Connection::new("alice");
     let mut server = Server::new();
-    // Payload: tag 99 (not 1–6) | u32 id 1
-    let payload = vec![99u8, 0, 0, 0, 1];
+    // Payload: tag 255 (not 1–6) | u32 id 1
+    let payload = vec![255u8, 0, 0, 0, 1];
     let frame = encode(&payload).unwrap();
 
     let result = conn.receive(&mut server, &frame, 1_000);
-    assert_eq!(result, Err(ConnError::Request(CodecError::BadKind(99))));
+    assert_eq!(result, Err(ConnError::Request(CodecError::BadKind(255))));
 }
 
 #[test]
@@ -186,14 +186,14 @@ fn fatal_error_discards_earlier_successful_responses() {
     // Frame 1: valid Ping (would produce Ok { cursor: 0 }).
     let good = framed_request(1, &Request::Ping);
     // Frame 2: invalid tag → fatal.
-    let bad_payload = vec![99u8, 0, 0, 0, 1];
+    let bad_payload = vec![255u8, 0, 0, 0, 1];
     let bad = encode(&bad_payload).unwrap();
 
     let combined: Vec<u8> = good.iter().chain(bad.iter()).copied().collect();
     let result = conn.receive(&mut server, &combined, 1_000);
 
     // Only the error is returned; the earlier Ok response is NOT included.
-    assert_eq!(result, Err(ConnError::Request(CodecError::BadKind(99))));
+    assert_eq!(result, Err(ConnError::Request(CodecError::BadKind(255))));
 }
 
 // --- Sync: the response, then the room's events as pushes (added in review) ---

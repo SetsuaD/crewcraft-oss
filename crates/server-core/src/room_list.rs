@@ -26,7 +26,7 @@ impl DurableServer {
         rooms
             .map(|(slug, room)| AboutRoom {
                 slug: slug.to_owned(),
-                name: self.server.room_name(slug).unwrap_or_default().to_owned(),
+                name: crate::teams::full_name(&self.server, slug).unwrap_or_default(),
                 archive: room.is_imported(),
                 put_away: room.is_put_away(),
                 one_to_one: self.is_direct(slug) || room.is_imported() && self.was_one_to_one(slug),

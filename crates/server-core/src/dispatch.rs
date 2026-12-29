@@ -74,6 +74,8 @@ pub const E_TOO_MANY_WAITING: u16 = 29;
 /// The poll is closed, or as many polls of the room are open as can be (task T488).
 pub const E_POLL_CLOSED: u16 = 30;
 pub const E_TOO_MANY_POLLS: u16 = 31;
+/// Another channel of the team has this name (task T533).
+pub const E_NAME_TAKEN: u16 = 32;
 /// Anything else (`AlreadyMember`, `LastOwner`, `BadName`).
 pub const E_OTHER: u16 = 99;
 
@@ -283,6 +285,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::SetStatus { .. }
         | Request::SetAbsence { .. }
         | Request::ListGroups { .. }
+        | Request::Team(_)
         | Request::Writing { .. }
         | Request::Receipts { .. }
         | Request::Report { .. }

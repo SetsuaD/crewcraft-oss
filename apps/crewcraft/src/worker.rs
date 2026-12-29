@@ -969,6 +969,8 @@ const E_TOO_MANY_ROOMS: u16 = 22;
 const E_FIXED_ROOM: u16 = 23;
 const E_LAST_OWNER: u16 = 24;
 const E_ROOM_FULL: u16 = 25;
+/// Another channel of the team has the name (task T533).
+const E_NAME_TAKEN: u16 = 32;
 
 /// The person sent all the urgent messages they can for now (task T441).
 const E_TOO_MANY_URGENT: u16 = 27;
@@ -1021,6 +1023,7 @@ fn describe_refusal(code: u16, what: Detail) -> &'static str {
         (E_NOT_ALLOWED, _) => "Only an admin or an owner of this room can change its name or topic.",
         (E_FIXED_ROOM, _) => "This conversation is named for its people. Its name and topic cannot be changed.",
         (E_BAD_NAME, Detail::Name) => "A room name is 1 to 64 characters on one line, none of them invisible. The room was not renamed.",
+        (E_NAME_TAKEN, _) => "Another channel of this team has that name. The channel was not renamed.",
         (E_BAD_NAME, Detail::Topic) => "A topic is at most 200 characters on one line, none of them invisible. The topic was not changed.",
         _ => "The server did not make the change.",
     }
@@ -2936,7 +2939,7 @@ impl Run {
         }
     }
 
-    /// Say each followed room's name and topic, which are archived and who can write in them, as the last room list had
+    /// Say each followed room's name (a channel's with its team's before it, task T533) and topic, which are archived and who can write in them, as the last room list had
     /// them, if that changed (tasks T319c, T509, T521).
     fn publish_details(&mut self) {
         let Some(session) = self.session.as_ref() else { return };
@@ -2949,7 +2952,9 @@ impl Run {
             .room_details()
             .iter()
             .filter(|(room, _)| self.followed.contains(*room))
-            .map(|(room, detail)| (room.clone(), detail.clone()))
+            .map(|(room, (name, topic))| {
+                (room.clone(), (session.team_of(room).map_or_else(|| name.clone(), |team| format!("{} / {name}", team.name)), topic.clone()))
+            })
             .collect();
         if self.details_sent.as_ref() != Some(&details) {
             self.details_sent = Some(details.clone());
@@ -2983,6 +2988,9 @@ impl Run {
                 Err(LabError::Chat(ChatError::Rejected(E_NO_SUCH_ROOM))) if self.synced.contains(&room) => {
                     self.emit(Event::RoomNotDescribed { room: room.clone(), what, reason: describe_refusal(E_NO_SUCH_ROOM, what).to_owned() });
                     return self.drop_room(&room);
+                }
+                Err(LabError::Chat(ChatError::Rejected(E_FIXED_ROOM))) if session.channel_kind(&room).is_some() => {
+                    "The General channel of a team keeps its name and is not archived.".to_owned()
                 }
                 Err(LabError::Chat(ChatError::Rejected(code))) => describe_refusal(code, what).to_owned(),
                 Err(error) => {

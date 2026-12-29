@@ -14,6 +14,7 @@ use crewcraft_proto::members::Changes;
 use crewcraft_proto::new_room::MAX_ROOM_NAME;
 use crewcraft_proto::posting::{Posting, Rule};
 use crewcraft_proto::room_details::{ARCHIVED, Detail, MAX_ROOM_TOPIC, RoomDetail, hidden};
+use crewcraft_proto::teams::ChannelKind;
 
 use crate::durable::{DurableError, DurableServer};
 use crate::op::Op;
@@ -34,6 +35,8 @@ pub enum DescribeError {
     NotAllowed,
     /// The name or the topic is not one a room may have.
     BadText,
+    /// Another channel of the room's team has this name (task T533).
+    NameTaken,
     /// There is a call in the room, which cannot be archived until it is over (task T509).
     InCall,
     /// The asker's message bucket is empty.
@@ -101,13 +104,16 @@ fn apply(server: &mut Server, slug: &str, actor: &str, what: Detail, text: &str)
 /// (none is stored by a live request) is left as the short name, or as no topic, so one room never costs a person their
 /// whole list. A room whose details are fixed lists no topic: one it was given while they were not has no field that
 /// would remove it.
-pub fn of(server: &Server, listed: &[String]) -> Vec<RoomDetail> {
+///
+/// Without `teams`, which the person's app then does not show, a channel's name has its team's before it (task T533).
+pub fn of(server: &Server, listed: &[String], teams: bool) -> Vec<RoomDetail> {
     let detail = |room: &String| {
         let fits = |text: &&str, least: usize, most: usize| (least..=most).contains(&text.len());
-        let name = server.room_name(room).filter(|name| fits(name, 1, MAX_ROOM_NAME)).unwrap_or(room.as_str());
-        let fixed = crate::members::changes_of(server, room) == Changes::Fixed;
+        let name = if teams { server.room_name(room).map(str::to_owned) } else { crate::teams::full_name(server, room) };
+        let name = name.filter(|name| fits(&name.as_str(), 1, MAX_ROOM_NAME)).unwrap_or_else(|| room.clone());
+        let fixed = crate::members::own_changes(server, room) == Changes::Fixed;
         let topic = Some(server.room_topic(room)).filter(|topic| !fixed && fits(topic, 0, MAX_ROOM_TOPIC)).unwrap_or_default();
-        RoomDetail { room: room.clone(), name: name.to_owned(), topic: topic.to_owned() }
+        RoomDetail { room: room.clone(), name, topic: topic.to_owned() }
     };
     listed.iter().map(detail).collect()
 }
@@ -136,14 +142,23 @@ impl DurableServer {
         let room = self.server.room(slug).map_err(|_| DescribeError::NoSuchRoom)?;
         let mine = room.role(actor).ok_or(DescribeError::NoSuchRoom)?;
         // What was a direct message can become one again, where nobody could restore it.
-        let changes = crate::members::changes_of(&self.server, slug);
+        let changes = crate::members::own_changes(&self.server, slug);
+        // The General channel of a team keeps its name, and is there as long as the team is (task T533).
+        let general = crate::teams::kind_of(&self.server, slug) == Some(ChannelKind::General);
+        if general && matches!(what, Detail::Name | Detail::Archived) {
+            return Err(DescribeError::Fixed);
+        }
         if changes == Changes::Fixed || matches!(what, Detail::Archived | Detail::Posting) && changes != Changes::Any {
             return Err(DescribeError::Fixed);
         }
         if mine < Role::Admin {
             return Err(DescribeError::NotAllowed);
         }
+        let text = if what == Detail::Name { crate::teams::own_name(&self.server, slug, text) } else { text };
         let text = cleaned(what, text).ok_or(DescribeError::BadText)?;
+        if what == Detail::Name && crate::teams::name_taken(&self.server, slug, &text) {
+            return Err(DescribeError::NameTaken);
+        }
         let has = match what {
             Detail::Name => self.server.room_name(slug).unwrap_or_default(),
             Detail::Topic => self.server.room_topic(slug),
@@ -185,11 +200,11 @@ mod tests {
         let room = server.create_room("ana@example.org", "Plans")?;
         let listed = vec![room.clone()];
         apply(&mut server, &room, "ana@example.org", Detail::Topic, "May")?;
-        assert_eq!(of(&server, &listed), [RoomDetail { room: room.clone(), name: "Plans".into(), topic: "May".into() }]);
+        assert_eq!(of(&server, &listed, true), [RoomDetail { room: room.clone(), name: "Plans".into(), topic: "May".into() }]);
         // As a journal from a server with other limits would replay them.
         apply(&mut server, &room, "ana@example.org", Detail::Name, &"n".repeat(MAX_ROOM_NAME + 1))?;
         apply(&mut server, &room, "ana@example.org", Detail::Topic, &"t".repeat(MAX_ROOM_TOPIC + 1))?;
-        let details = of(&server, &listed);
+        let details = of(&server, &listed, true);
         assert_eq!(details, [RoomDetail { room: room.clone(), name: room, topic: String::new() }]);
         assert!(crewcraft_proto::room_details::encode_details(1, &details).is_ok());
         Ok(())

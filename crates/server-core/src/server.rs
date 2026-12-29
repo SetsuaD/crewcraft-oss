@@ -71,6 +71,8 @@ pub struct Server {
     pub(crate) reports: crate::reports::Open,
     /// The named groups of people (task T520). Every room has the same, to know whom a message there mentions.
     groups: std::sync::Arc<crewcraft_proto::mention::Groups>,
+    /// Which rooms are channels of which team (task T533, `teams`).
+    pub(crate) teams: crate::teams::Teams,
 }
 
 impl Default for Server {
@@ -99,6 +101,7 @@ impl Server {
             later: Default::default(),
             polls: Default::default(),
             groups: Default::default(),
+            teams: Default::default(),
         }
     }
 
@@ -108,23 +111,14 @@ impl Server {
     /// 48 characters). Returns the slug.
     pub fn create_room(&mut self, owner: &str, name: &str) -> Result<String, ServerError> {
         let cleaned = room_name::validate(name).map_err(ServerError::BadName)?;
-        let base_slug = room_name::slug(&cleaned);
-
-        let slug = if !self.rooms.contains_key(&base_slug) {
-            base_slug
-        } else {
-            let mut i = 2u32;
-            loop {
-                let candidate = format!("{}-{}", base_slug, i);
-                if !self.rooms.contains_key(&candidate) {
-                    break candidate;
-                }
-                i += 1;
-            }
-        };
-
+        let slug = self.free_slug(&room_name::slug(&cleaned));
         self.insert_room(&slug, owner, cleaned);
         Ok(slug)
+    }
+
+    /// `base`, or the first of `base-2`, `base-3` and so on that no room has.
+    pub(crate) fn free_slug(&self, base: &str) -> String {
+        room_name::first_free(base, |slug| self.rooms.contains_key(slug))
     }
 
     /// `create_room` with the slug given, which must be free (`NoSuchRoom` otherwise; task T318).
@@ -253,7 +247,15 @@ impl Server {
         let service = self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?;
         let cursor = service.add_member(actor, user, role).map_err(ServerError::Service)?;
         crate::members::put_back(&mut self.taken_out, slug, user);
+        crate::teams::follow(self, slug);
         Ok(cursor)
+    }
+
+    /// Give the room the `people` of its team (task T533).
+    pub(crate) fn copy_people(&mut self, slug: &str, people: &std::collections::BTreeMap<String, Role>) {
+        if let Some(room) = self.rooms.get_mut(slug) {
+            room.copy_people(people);
+        }
     }
 
     /// `RoomService::change_member` in the room (task T319a). `NoSuchRoom` first. No rate limit: `take_token` is the
@@ -267,7 +269,9 @@ impl Server {
         text: &str,
     ) -> Result<u64, ServerError> {
         let service = self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?;
-        service.change_member(actor, person, change, text).map_err(ServerError::Service)
+        let cursor = service.change_member(actor, person, change, text).map_err(ServerError::Service)?;
+        crate::teams::follow(self, slug);
+        Ok(cursor)
     }
 
     /// Append a line by `actor` to the room `slug`, whose words are `text`, and return its cursor (task T622a).
@@ -319,7 +323,9 @@ impl Server {
     /// `RoomService::remove_member` in the room. `NoSuchRoom` first. No rate limit.
     pub fn remove_member(&mut self, slug: &str, actor: &str, user: &str) -> Result<u64, ServerError> {
         let service = self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?;
-        service.remove_member(actor, user).map_err(ServerError::Service)
+        let cursor = service.remove_member(actor, user).map_err(ServerError::Service)?;
+        crate::teams::follow(self, slug);
+        Ok(cursor)
     }
 
     /// Whether `author` has a post left in their rate limit at `now_ms`. Takes nothing from it.

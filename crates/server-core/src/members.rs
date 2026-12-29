@@ -13,6 +13,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crewcraft_proto::members::{Changes, MAX_LISTED_MEMBERS, MemberChange, MemberRole, Members};
+use crewcraft_proto::teams::ChannelKind;
 
 use crate::direct;
 use crate::durable::{DurableError, DurableServer};
@@ -71,7 +72,18 @@ fn role_given(change: MemberChange) -> Option<Role> {
 /// What `slug` allows to be changed, whoever asks. A direct message and someone's notes are their people; an archive is
 /// who was in the conversation. A room that was a direct message and has someone else in it by now takes nobody new and
 /// keeps its roles, so neither of the two can show their conversation to more people.
+///
+/// A channel other than General has the people of its team, who are changed in General (task T533).
 pub(crate) fn changes_of(server: &Server, slug: &str) -> Changes {
+    match crate::teams::kind_of(server, slug) {
+        Some(ChannelKind::Whole) => Changes::Fixed,
+        Some(ChannelKind::General) | None => own_changes(server, slug),
+    }
+}
+
+/// `changes_of` were the room in no team: whether it is a room with roles of its own, in which admins and owners do more
+/// than others, or a conversation of the people in it.
+pub(crate) fn own_changes(server: &Server, slug: &str) -> Changes {
     if server.room(slug).is_ok_and(|room| room.is_imported()) {
         return Changes::Fixed;
     }
@@ -228,7 +240,7 @@ impl DurableServer {
             return Err(MemberError::RateLimited);
         }
         if change == MemberChange::Remove {
-            self.close_guest_links_of(slug, person, actor, now_ms).map_err(MemberError::Durable)?;
+            self.close_guest_links_with(slug, person, actor, now_ms).map_err(MemberError::Durable)?;
         }
         let cursor = apply(&mut self.server, slug, actor, person, change).map_err(|error| MemberError::Durable(DurableError::Server(error)))?;
         let record = Op::Member { slug: slug.to_owned(), actor: actor.to_owned(), person: person.to_owned(), change, now_ms };

@@ -1,0 +1,97 @@
+//! Commands of the text interface about teams and their channels (task T533).
+//!
+//! Owns: the words, what they print, and what a refusal means. Called by `main`; calls `signed_in`. The people of a team
+//! are those of its General room, so `members` and `member` there are the commands for them.
+
+use crewcraft_proto::members::MemberRole;
+use crewcraft_proto::teams::{Team, TeamAsk};
+
+use crate::chat_session::ChatError;
+use crate::lab_client::LabError;
+use crate::room_commands::printable;
+use crate::signed_in::SignedInSession;
+
+/// What the command list says of these.
+pub const COMMANDS: &str = "teams, team new <name>, team rename <name>, channel new <name>";
+
+const E_NO_SUCH_ROOM: u16 = 1;
+const E_NOT_ALLOWED: u16 = 3;
+const E_BAD_NAME: u16 = 21;
+const E_TOO_MANY_ROOMS: u16 = 22;
+const E_NAME_TAKEN: u16 = 32;
+
+/// Run `command` in `room` if it is one of these: what to say, or why it was not done. `None` for any other command.
+pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<Result<String, String>> {
+    let (word, rest) = command.split_once(' ').unwrap_or((command, ""));
+    let (what, name) = rest.trim().split_once(' ').map_or((rest.trim(), ""), |(what, name)| (what, name.trim()));
+    let asked = matches!((word, what), ("teams", "") | ("team" | "channel", _));
+    if !asked {
+        return None;
+    }
+    if !session.teams_offered() {
+        return Some(Err("This server has no teams.".into()));
+    }
+    Some(match (word, what) {
+        ("teams", _) => teams(session),
+        ("team", "new") if !name.is_empty() => made(session.team(&TeamAsk::Create { name: name.into(), people: Vec::new() }), "The team"),
+        ("team", "rename") if !name.is_empty() => match team_of(session, room) {
+            Ok(team) => match session.team(&TeamAsk::Rename { team, name: name.into() }) {
+                Ok(_) => Ok("Done.".into()),
+                Err(error) => Err(why(&error)),
+            },
+            Err(why) => Err(why),
+        },
+        ("channel", "new") if !name.is_empty() => {
+            team_of(session, room).and_then(|team| made(session.team(&TeamAsk::AddChannel { team, name: name.into() }), "The channel"))
+        }
+        _ => Err(format!("Use {COMMANDS}.")),
+    })
+}
+
+/// `teams`: each team with the person's role there, and its channels: the room to give to `--room`, and its name.
+fn teams(session: &mut SignedInSession) -> Result<String, String> {
+    session.list_rooms().map_err(|error| why(&error))?;
+    let name = |room: &str| printable(session.room_details().get(room).map_or(room, |(name, _)| name.as_str()));
+    let lines = |team: &Team| {
+        let channels = team.channels.iter().map(|(room, _)| format!("\n  {room}  {}", name(room)));
+        format!("{} ({}){}", printable(&team.name), role(team.role), channels.collect::<String>())
+    };
+    let teams: Vec<String> = session.teams().iter().map(lines).collect();
+    Ok(if teams.is_empty() { "You are in no team.".into() } else { teams.join("\n") })
+}
+
+fn role(role: MemberRole) -> &'static str {
+    match role {
+        MemberRole::Guest => "guest",
+        MemberRole::Member => "member",
+        MemberRole::Admin => "admin",
+        MemberRole::Owner => "owner",
+    }
+}
+
+/// The team that `room` is a channel of, as the server lists it now.
+fn team_of(session: &mut SignedInSession, room: &str) -> Result<String, String> {
+    session.list_rooms().map_err(|error| why(&error))?;
+    session.team_of(room).map(|team| team.team.clone()).ok_or_else(|| "This room is in no team.".into())
+}
+
+fn made(answer: Result<Option<String>, LabError>, what: &str) -> Result<String, String> {
+    match answer {
+        Ok(Some(room)) => Ok(format!("{what} is made. Its room is {room}.")),
+        Ok(None) => Ok("Done.".into()),
+        Err(error) => Err(why(&error)),
+    }
+}
+
+fn why(error: &LabError) -> String {
+    match error {
+        LabError::Chat(ChatError::Rejected(E_NO_SUCH_ROOM)) => "There is no such team, or you are not in it.".into(),
+        LabError::Chat(ChatError::Rejected(E_NOT_ALLOWED)) => "Only the team's owners and admins can do that.".into(),
+        LabError::Chat(ChatError::Rejected(E_BAD_NAME)) => "That name cannot be used: it is too long, or has characters that do not show.".into(),
+        LabError::Chat(ChatError::Rejected(E_TOO_MANY_ROOMS)) => {
+            "There are as many of them as there can be, or you made as many today as one person can.".into()
+        }
+        LabError::Chat(ChatError::Rejected(E_NAME_TAKEN)) => "The team has a channel with that name.".into(),
+        other => format!("That failed ({other:?})."),
+    }
+}

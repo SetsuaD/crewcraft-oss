@@ -331,6 +331,7 @@ impl Connection {
                 .or_else(|| service_reads(s, user, request, now))
                 .or_else(|| service_room(s, people, user, request, now))
                 .or_else(|| new_room(s, people, user, request, now))
+                .or_else(|| teams(s, people, user, request, now))
                 .or_else(|| members(s, people, user, request, now))
                 .or_else(|| describe(s, user, request, now))
                 .or_else(|| versions(s, user, request))
@@ -404,6 +405,7 @@ impl Connection {
             let versions_on = self.more & crewcraft_proto::more::VERSIONS != 0;
             let presence_on = self.more & crewcraft_proto::more::PRESENCE != 0;
             let groups_on = self.more & crewcraft_proto::more::GROUPS != 0;
+            let teams_on = self.more & crewcraft_proto::more::TEAMS != 0;
             let absence_on = self.more & crewcraft_proto::more::ABSENCE != 0;
             let writing_on = self.more & crewcraft_proto::more::WRITING != 0;
             let receipts_on = self.more & crewcraft_proto::more::RECEIPTS != 0;
@@ -475,6 +477,7 @@ impl Connection {
                 || (matches!(request, Request::Here { .. } | Request::SetStatus { .. }) && !presence_on)
                 || (matches!(request, Request::SetAbsence { .. }) && !absence_on)
                 || (matches!(request, Request::ListGroups { .. }) && !groups_on)
+                || (matches!(request, Request::Team(_)) && !teams_on)
                 || (matches!(request, Request::Writing { .. }) && !writing_on)
                 || (matches!(request, Request::Receipts { .. }) && !receipts_on)
                 || (matches!(request, Request::PostPoll { .. } | Request::Polls { .. } | Request::Vote { .. } | Request::ClosePoll { .. })
@@ -752,7 +755,8 @@ impl Connection {
                 let listed = listed_rooms(server.server(), &self.user);
                 let rooms = encode_rooms(id, &listed).map_err(ConnError::Request)?;
                 out.extend_from_slice(&encode(&rooms).map_err(ConnError::Frame)?);
-                let details = details_on.then(|| crate::room_details::of(server.server(), &listed));
+                let details = details_on.then(|| crate::room_details::of(server.server(), &listed, teams_on));
+                let teams = teams_on.then(|| crate::teams::of(server.server(), &self.user, &listed));
                 let archived = (details_on && archiving_on).then(|| crate::room_details::archived(server.server(), &listed));
                 let posting = (details_on && posting_on).then(|| crate::room_details::posting(server.server(), &listed, &self.user));
                 if directs {
@@ -770,6 +774,10 @@ impl Connection {
                 }
                 if let Some(posting) = posting {
                     let frame = crewcraft_proto::posting::encode_posting(id, &posting).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                if let Some(teams) = teams {
+                    let frame = crewcraft_proto::teams::encode_teams(id, &teams).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
             }
@@ -1250,6 +1258,27 @@ fn new_room(s: &mut DurableServer, people: &dyn People, user: &str, request: &Re
     })
 }
 
+/// Answer `Team` (task T533) over a durable server: `None` for any other request. A storage failure is fatal.
+fn teams(s: &mut DurableServer, people: &dyn People, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+    use crate::dispatch as code;
+    use crate::teams::{Done, TeamError};
+    let Request::Team(ask) = request else { return None };
+    let refused = |code: u16| Ok((refusal_of(code), None));
+    Some(match s.team(user, ask, people, now_ms) {
+        Ok(Done::Made(room)) => Ok((Response::Ok { cursor: 0 }, Some(Follow::Room(room)))),
+        Ok(Done::At(cursor)) => Ok((Response::Ok { cursor }, None)),
+        Err(TeamError::NoSuchTeam) => refused(code::E_NO_SUCH_ROOM),
+        Err(TeamError::NotAllowed) => refused(code::E_NOT_ALLOWED),
+        Err(TeamError::BadName(_)) => refused(code::E_BAD_NAME),
+        Err(TeamError::NameTaken) => refused(code::E_NAME_TAKEN),
+        Err(TeamError::NoSuchPerson) => refused(code::E_NO_SUCH_PERSON),
+        Err(TeamError::TooMany) => refused(code::E_TOO_MANY_ROOMS),
+        Err(TeamError::RateLimited) => refused(code::E_RATE_LIMITED),
+        Err(TeamError::Durable(DurableError::Server(error))) => refused(code::error_code(error)),
+        Err(TeamError::Durable(error)) => Err(DurableConnError::Storage(error)),
+    })
+}
+
 /// Answer `ListVersions` (task T479): `None` for any other request.
 fn versions(s: &mut DurableServer, user: &str, request: &Request) -> Option<Result<Answered, DurableConnError>> {
     let Request::ListVersions { room, target, before } = request else { return None };
@@ -1460,6 +1489,7 @@ fn describe(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -
         Err(DescribeError::Fixed) => refused(code::E_FIXED_ROOM),
         Err(DescribeError::NotAllowed) => refused(code::E_NOT_ALLOWED),
         Err(DescribeError::BadText) => refused(code::E_BAD_NAME),
+        Err(DescribeError::NameTaken) => refused(code::E_NAME_TAKEN),
         Err(DescribeError::InCall) => refused(code::E_CONFLICT),
         Err(DescribeError::RateLimited) => refused(code::E_RATE_LIMITED),
         Err(DescribeError::Durable(DurableError::Server(error))) => refused(code::error_code(error)),

@@ -606,6 +606,23 @@ impl RoomService {
         Ok(cursor)
     }
 
+    /// Give this channel the `people` of its team (task T533): whoever is not among them is out of it, but for service
+    /// accounts. The room says nothing of it, as the team's General room does. Someone new to it joins at its head, and is
+    /// shown it if they had hidden it.
+    pub(crate) fn copy_people(&mut self, people: &BTreeMap<String, Role>) {
+        self.room.copy(people, |member| crate::service::name_of(member).is_some());
+        self.joined.retain(|person, _| self.room.role(person).is_some());
+        let head = self.log.head();
+        for person in people.keys().filter(|person| !self.joined.contains_key(*person)).cloned().collect::<Vec<_>>() {
+            if let Some((settings, revision)) = self.settings.get_mut(&person) {
+                let shown = settings.with(RoomSetting::Hidden, false);
+                *revision = revision.saturating_add(u64::from(shown != *settings));
+                *settings = shown;
+            }
+            self.joined.insert(person, head);
+        }
+    }
+
     /// Who reacted to the message at `target` (task T341a); empty when no one has.
     pub fn reactions(&self, target: u64) -> Reactions {
         self.reactions.get(&target).cloned().unwrap_or_default()
