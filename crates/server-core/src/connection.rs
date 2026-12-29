@@ -8,7 +8,7 @@ use crewcraft_proto::frame::{Decoder, FrameError, encode};
 use crewcraft_proto::guest::{GuestReply, encode_guest};
 use crewcraft_proto::meeting::MeetingChange;
 use crewcraft_proto::message::CodecError;
-use crewcraft_proto::push::{MAX_MENTIONS, Push, encode_push};
+use crewcraft_proto::push::{MAX_MENTIONS, Push, encode_push, shorten_addresses};
 use crewcraft_proto::request::{Request, Response, SearchHit, decode_request, encode_bytes, encode_hits, encode_id, encode_response, encode_rooms};
 use crewcraft_proto::room_settings::RoomSetting;
 
@@ -621,9 +621,13 @@ impl Connection {
             {
                 let archive = self.features & crewcraft_proto::request::FEATURE_ARCHIVE != 0;
                 let calls_on = self.features & crewcraft_proto::request::FEATURE_CALLS != 0;
+                let long_addresses = self.features & crewcraft_proto::request::FEATURE_LONG_ADDRESSES != 0;
                 // The room's open call, before its events (task T360a1).
                 if calls_on {
-                    for state in server.call_state(room, &self.user, guests_on) {
+                    for mut state in server.call_state(room, &self.user, guests_on) {
+                        if !long_addresses {
+                            shorten_addresses(&mut state);
+                        }
                         out.extend_from_slice(&encode(&encode_push(&state).map_err(ConnError::Request)?).map_err(ConnError::Frame)?);
                     }
                 }
@@ -663,6 +667,9 @@ impl Connection {
                     // A deleted reply's thread is told too, so that the client knows where it was (task T478).
                     let was_posted = matches!(ev.kind, EventKind::Posted);
                     let times_on = self.features & crewcraft_proto::request::FEATURE_MESSAGE_TIMES != 0;
+                    if !long_addresses {
+                        shorten_addresses(&mut push);
+                    }
                     let push_bytes = encode_push(&push).map_err(ConnError::Request)?;
                     let framed_push = encode(&push_bytes).map_err(ConnError::Frame)?;
                     out.extend_from_slice(&framed_push);

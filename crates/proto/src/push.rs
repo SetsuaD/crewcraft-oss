@@ -68,10 +68,12 @@
 //! - tag 91 `Marked` (task T441): `u8 importance`, that the message at `cursor` is important (1) or urgent (2). It follows
 //!   the message's `Posted` and advances nothing. Only a client that agreed to `request::FEATURE_IMPORTANCE` is sent it.
 //!
-//! `room`, `author` and each mention are 1 to `message::MAX_NAME` bytes; `html` is 0 to `MAX_HTML` bytes; at most
-//! `MAX_MENTIONS` mentions.
+//! `room` is 1 to `message::MAX_NAME` bytes; `author`, each mention and every other person's address are 1 to
+//! `request::MAX_AUTHOR` bytes; `html` is 0 to `MAX_HTML` bytes; at most `MAX_MENTIONS` mentions. A client that did not
+//! agree to `request::FEATURE_LONG_ADDRESSES` refuses an address over `MAX_NAME` bytes: `shorten_addresses` first.
 
 use crate::message::{CodecError, MAX_NAME};
+use crate::request::MAX_AUTHOR;
 
 /// Below `u16::MAX`, the largest length a `str` prefix can carry. A rendered 4,000-character message is at most about
 /// 24 KB even when every character is escaped.
@@ -370,6 +372,44 @@ fn read_u8(bytes: &[u8], pos: &mut usize) -> Result<u8, CodecError> {
     Ok(value)
 }
 
+/// Cut every person's address in `push` to the `MAX_NAME` bytes that a client without `request::FEATURE_LONG_ADDRESSES`
+/// reads. Such a client shows the shorter address, where the whole one would end its session.
+pub fn shorten_addresses(push: &mut Push) {
+    let cut = |address: &mut String| address.truncate(address.floor_char_boundary(MAX_NAME));
+    match push {
+        Push::Posted { author, mentions, .. } => {
+            cut(author);
+            mentions.iter_mut().for_each(cut);
+        }
+        Push::Edited { mentions, .. } => mentions.iter_mut().for_each(cut),
+        Push::Reacted { author, .. } | Push::Continued { author, .. } | Push::CallLine { author, .. } | Push::MeetingLine { author, .. } => {
+            cut(author)
+        }
+        Push::CallKeys { keys, .. } => keys.iter_mut().for_each(|(person, _)| cut(person)),
+        Push::CallSealed { from, .. } => cut(from),
+        Push::CallState { started_by, participants, .. } => {
+            cut(started_by);
+            participants.iter_mut().for_each(cut);
+        }
+        // `Pinned`, `Quoted` and `Forwarded` have carried whole addresses since they exist; the others carry none.
+        Push::Pinned { .. }
+        | Push::Quoted { .. }
+        | Push::RoomLine { .. }
+        | Push::Gap { .. }
+        | Push::RoomSettings { .. }
+        | Push::ReadState { .. }
+        | Push::Deleted { .. }
+        | Push::Other { .. }
+        | Push::Archived { .. }
+        | Push::GuestLobbyState { .. }
+        | Push::Sent { .. }
+        | Push::Threaded { .. }
+        | Push::Marked { .. }
+        | Push::Forwarded { .. }
+        | Push::Attached { .. } => {}
+    }
+}
+
 /// `FieldLength` if a field is outside its range or there are more than `MAX_MENTIONS` mentions.
 pub fn encode_push(push: &Push) -> Result<Vec<u8>, CodecError> {
     let mut out = Vec::new();
@@ -405,7 +445,7 @@ pub fn encode_push(push: &Push) -> Result<Vec<u8>, CodecError> {
             write_str(&mut out, room, 1, MAX_NAME)?;
             out.extend_from_slice(&cursor.to_be_bytes());
             out.extend_from_slice(&target.to_be_bytes());
-            write_str(&mut out, author, 0, crate::request::MAX_AUTHOR)?;
+            write_str(&mut out, author, 0, MAX_AUTHOR)?;
             write_str(&mut out, html, 0, MAX_HTML)?;
             out.push(u8::from(*edited));
         }
@@ -416,11 +456,11 @@ pub fn encode_push(push: &Push) -> Result<Vec<u8>, CodecError> {
             out.push(64);
             write_str(&mut out, room, 1, MAX_NAME)?;
             out.extend_from_slice(&cursor.to_be_bytes());
-            write_str(&mut out, author, 1, MAX_NAME)?;
+            write_str(&mut out, author, 1, MAX_AUTHOR)?;
             write_str(&mut out, html, 0, MAX_HTML)?;
             out.push(mentions.len() as u8);
             for m in mentions {
-                write_str(&mut out, m, 1, MAX_NAME)?;
+                write_str(&mut out, m, 1, MAX_AUTHOR)?;
             }
         }
         Push::Edited { room, cursor, target, html, mentions } => {
@@ -434,7 +474,7 @@ pub fn encode_push(push: &Push) -> Result<Vec<u8>, CodecError> {
             write_str(&mut out, html, 0, MAX_HTML)?;
             out.push(mentions.len() as u8);
             for m in mentions {
-                write_str(&mut out, m, 1, MAX_NAME)?;
+                write_str(&mut out, m, 1, MAX_AUTHOR)?;
             }
         }
         Push::Deleted { room, cursor, target } => {
@@ -456,7 +496,7 @@ pub fn encode_push(push: &Push) -> Result<Vec<u8>, CodecError> {
             write_str(&mut out, room, 1, MAX_NAME)?;
             out.extend_from_slice(&cursor.to_be_bytes());
             out.extend_from_slice(&target.to_be_bytes());
-            write_str(&mut out, author, 1, MAX_NAME)?;
+            write_str(&mut out, author, 1, MAX_AUTHOR)?;
             out.push(*reaction);
             out.push(u8::from(*on));
         }
@@ -470,7 +510,7 @@ pub fn encode_push(push: &Push) -> Result<Vec<u8>, CodecError> {
             write_str(&mut out, room, 1, MAX_NAME)?;
             out.extend_from_slice(&cursor.to_be_bytes());
             write_str(&mut out, archive, 1, MAX_NAME)?;
-            write_str(&mut out, author, 1, MAX_NAME)?;
+            write_str(&mut out, author, 1, MAX_AUTHOR)?;
             write_str(&mut out, text, 0, MAX_HTML)?;
         }
         Push::RoomLine { room, cursor, text } => {
@@ -485,7 +525,7 @@ pub fn encode_push(push: &Push) -> Result<Vec<u8>, CodecError> {
             out.extend_from_slice(&cursor.to_be_bytes());
             out.extend_from_slice(&call.to_be_bytes());
             out.push(u8::from(*ended));
-            write_str(&mut out, author, 1, MAX_NAME)?;
+            write_str(&mut out, author, 1, MAX_AUTHOR)?;
             write_str(&mut out, text, 0, MAX_HTML)?;
         }
         Push::CallKeys { room, cursor, call, keys } => {
@@ -498,7 +538,7 @@ pub fn encode_push(push: &Push) -> Result<Vec<u8>, CodecError> {
             out.extend_from_slice(&call.to_be_bytes());
             out.push(keys.len() as u8);
             for (person, key) in keys {
-                write_str(&mut out, person, 1, MAX_NAME)?;
+                write_str(&mut out, person, 1, MAX_AUTHOR)?;
                 out.extend_from_slice(key);
             }
         }
@@ -510,7 +550,7 @@ pub fn encode_push(push: &Push) -> Result<Vec<u8>, CodecError> {
             write_str(&mut out, room, 1, MAX_NAME)?;
             out.extend_from_slice(&cursor.to_be_bytes());
             out.extend_from_slice(&call.to_be_bytes());
-            write_str(&mut out, from, 1, MAX_NAME)?;
+            write_str(&mut out, from, 1, MAX_AUTHOR)?;
             out.extend_from_slice(&kid.to_be_bytes());
             out.extend_from_slice(&(sealed.len() as u16).to_be_bytes());
             out.extend_from_slice(sealed);
@@ -524,11 +564,11 @@ pub fn encode_push(push: &Push) -> Result<Vec<u8>, CodecError> {
             out.extend_from_slice(&cursor.to_be_bytes());
             out.extend_from_slice(&call.to_be_bytes());
             out.push(u8::from(*video));
-            write_str(&mut out, started_by, 1, MAX_NAME)?;
+            write_str(&mut out, started_by, 1, MAX_AUTHOR)?;
             out.extend_from_slice(&started_ms.to_be_bytes());
             out.push(participants.len() as u8);
             for person in participants {
-                write_str(&mut out, person, 1, MAX_NAME)?;
+                write_str(&mut out, person, 1, MAX_AUTHOR)?;
             }
         }
         Push::MeetingLine { room, cursor, meeting, change, version, author, text } => {
@@ -538,7 +578,7 @@ pub fn encode_push(push: &Push) -> Result<Vec<u8>, CodecError> {
             out.extend_from_slice(&meeting.to_be_bytes());
             out.push(change.code());
             out.extend_from_slice(&version.to_be_bytes());
-            write_str(&mut out, author, 1, MAX_NAME)?;
+            write_str(&mut out, author, 1, MAX_AUTHOR)?;
             write_str(&mut out, text, 0, MAX_HTML)?;
         }
         Push::GuestLobbyState { room, cursor, revision, waiting } => {
@@ -661,7 +701,7 @@ pub fn decode_push(bytes: &[u8]) -> Result<Push, CodecError> {
         }
         PINNED => {
             let target = read_u64(bytes, &mut pos)?;
-            let author = read_string(bytes, &mut pos, 0, crate::request::MAX_AUTHOR)?;
+            let author = read_string(bytes, &mut pos, 0, MAX_AUTHOR)?;
             let html = read_string(bytes, &mut pos, 0, MAX_HTML)?;
             let edited = match read_u8(bytes, &mut pos)? {
                 0 => false,
@@ -674,7 +714,7 @@ pub fn decode_push(bytes: &[u8]) -> Result<Push, CodecError> {
             Push::Pinned { room, cursor, target, author, html, edited }
         }
         64 => {
-            let author = read_string(bytes, &mut pos, 1, MAX_NAME)?;
+            let author = read_string(bytes, &mut pos, 1, MAX_AUTHOR)?;
             let html = read_string(bytes, &mut pos, 0, MAX_HTML)?;
             let count = read_u8(bytes, &mut pos)? as usize;
             if count > MAX_MENTIONS {
@@ -682,7 +722,7 @@ pub fn decode_push(bytes: &[u8]) -> Result<Push, CodecError> {
             }
             let mut mentions = Vec::with_capacity(count);
             for _ in 0..count {
-                mentions.push(read_string(bytes, &mut pos, 1, MAX_NAME)?);
+                mentions.push(read_string(bytes, &mut pos, 1, MAX_AUTHOR)?);
             }
             Push::Posted { room, cursor, author, html, mentions }
         }
@@ -695,7 +735,7 @@ pub fn decode_push(bytes: &[u8]) -> Result<Push, CodecError> {
             }
             let mut mentions = Vec::with_capacity(count);
             for _ in 0..count {
-                mentions.push(read_string(bytes, &mut pos, 1, MAX_NAME)?);
+                mentions.push(read_string(bytes, &mut pos, 1, MAX_AUTHOR)?);
             }
             Push::Edited { room, cursor, target, html, mentions }
         }
@@ -717,7 +757,7 @@ pub fn decode_push(bytes: &[u8]) -> Result<Push, CodecError> {
         ROOM_LINE => Push::RoomLine { room, cursor, text: read_string(bytes, &mut pos, 0, MAX_HTML)? },
         CONTINUED => {
             let archive = read_string(bytes, &mut pos, 1, MAX_NAME)?;
-            let author = read_string(bytes, &mut pos, 1, MAX_NAME)?;
+            let author = read_string(bytes, &mut pos, 1, MAX_AUTHOR)?;
             let text = read_string(bytes, &mut pos, 0, MAX_HTML)?;
             Push::Continued { room, cursor, archive, author, text }
         }
@@ -728,7 +768,7 @@ pub fn decode_push(bytes: &[u8]) -> Result<Push, CodecError> {
                 1 => true,
                 other => return Err(CodecError::BadKind(other)),
             };
-            let author = read_string(bytes, &mut pos, 1, MAX_NAME)?;
+            let author = read_string(bytes, &mut pos, 1, MAX_AUTHOR)?;
             let text = read_string(bytes, &mut pos, 0, MAX_HTML)?;
             Push::CallLine { room, cursor, call, ended, author, text }
         }
@@ -737,7 +777,7 @@ pub fn decode_push(bytes: &[u8]) -> Result<Push, CodecError> {
             let code = read_u8(bytes, &mut pos)?;
             let change = crate::meeting::MeetingChange::from_code(code).ok_or(CodecError::BadKind(code))?;
             let version = read_u64(bytes, &mut pos)?;
-            let author = read_string(bytes, &mut pos, 1, MAX_NAME)?;
+            let author = read_string(bytes, &mut pos, 1, MAX_AUTHOR)?;
             let text = read_string(bytes, &mut pos, 0, MAX_HTML)?;
             Push::MeetingLine { room, cursor, meeting, change, version, author, text }
         }
@@ -751,7 +791,7 @@ pub fn decode_push(bytes: &[u8]) -> Result<Push, CodecError> {
             let count = usize::from(read_u8(bytes, &mut pos)?);
             let mut keys = Vec::with_capacity(count);
             for _ in 0..count {
-                let person = read_string(bytes, &mut pos, 1, MAX_NAME)?;
+                let person = read_string(bytes, &mut pos, 1, MAX_AUTHOR)?;
                 let end = pos.checked_add(32).filter(|end| *end <= bytes.len()).ok_or(CodecError::Truncated)?;
                 let mut key = [0u8; 32];
                 key.copy_from_slice(&bytes[pos..end]);
@@ -762,7 +802,7 @@ pub fn decode_push(bytes: &[u8]) -> Result<Push, CodecError> {
         }
         CALL_SEALED => {
             let call = read_u64(bytes, &mut pos)?;
-            let from = read_string(bytes, &mut pos, 1, MAX_NAME)?;
+            let from = read_string(bytes, &mut pos, 1, MAX_AUTHOR)?;
             let kid = read_u64(bytes, &mut pos)?;
             let len = (usize::from(read_u8(bytes, &mut pos)?) << 8) | usize::from(read_u8(bytes, &mut pos)?);
             if len == 0 || len > crate::request::MAX_SEALED {
@@ -780,18 +820,18 @@ pub fn decode_push(bytes: &[u8]) -> Result<Push, CodecError> {
                 1 => true,
                 other => return Err(CodecError::BadKind(other)),
             };
-            let started_by = read_string(bytes, &mut pos, 1, MAX_NAME)?;
+            let started_by = read_string(bytes, &mut pos, 1, MAX_AUTHOR)?;
             let started_ms = read_u64(bytes, &mut pos)?;
             let count = usize::from(read_u8(bytes, &mut pos)?);
             let mut participants = Vec::with_capacity(count);
             for _ in 0..count {
-                participants.push(read_string(bytes, &mut pos, 1, MAX_NAME)?);
+                participants.push(read_string(bytes, &mut pos, 1, MAX_AUTHOR)?);
             }
             Push::CallState { room, cursor, call, video, started_by, started_ms, participants }
         }
         REACTED => {
             let target = read_u64(bytes, &mut pos)?;
-            let author = read_string(bytes, &mut pos, 1, MAX_NAME)?;
+            let author = read_string(bytes, &mut pos, 1, MAX_AUTHOR)?;
             let reaction = read_u8(bytes, &mut pos)?;
             if reaction_name(reaction).is_none() {
                 return Err(CodecError::BadKind(reaction));

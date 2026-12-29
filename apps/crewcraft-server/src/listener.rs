@@ -1,5 +1,6 @@
 //! A TCP listener with a bounded number of active handlers: loopback-only for the lab (`bind`), any address for a
-//! network server (`bind_network`, task T230).
+//! network server (`bind_network`, task T230). Peers that have not proven who they are yet are counted apart from the
+//! rest (`serve_admitting`, `crewcraft_tls::places`), so they cannot keep staff out.
 
 use std::io;
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -9,7 +10,11 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use crewcraft_tls::places::{Place, Places};
+
 const IDLE_POLL: Duration = Duration::from_millis(10);
+/// At least this many connections may be waiting to be admitted, however small the listener's capacity is.
+const MIN_WAITING: usize = 16;
 
 pub struct Listener {
     socket: TcpListener,
@@ -48,9 +53,26 @@ impl Listener {
     where
         F: Fn(TcpStream) + Send + Sync + 'static,
     {
+        self.run(shutdown, true, move |peer, _place: &mut Place| handler(peer))
+    }
+
+    /// As `serve`, but the capacity is for admitted peers only. The handler gets the connection's place and calls
+    /// `Place::claim` once the peer has proven who it is; until then the connection only waits, and a newer one may
+    /// take its place when too many wait.
+    pub fn serve_admitting<F>(self, shutdown: &AtomicBool, handler: F) -> io::Result<()>
+    where
+        F: Fn(TcpStream, &mut Place) + Send + Sync + 'static,
+    {
+        self.run(shutdown, false, handler)
+    }
+
+    fn run<F>(self, shutdown: &AtomicBool, at_once: bool, handler: F) -> io::Result<()>
+    where
+        F: Fn(TcpStream, &mut Place) + Send + Sync + 'static,
+    {
         let handler = Arc::new(handler);
         let mut workers = Vec::new();
-        let outcome = self.accept_until(shutdown, &handler, &mut workers);
+        let outcome = self.accept_until(shutdown, at_once, &handler, &mut workers);
         drop(self.socket);
         for worker in &workers {
             if let Ok(held) = worker.peer.lock()
@@ -65,15 +87,20 @@ impl Listener {
         outcome
     }
 
-    fn accept_until<F>(&self, shutdown: &AtomicBool, handler: &Arc<F>, workers: &mut Vec<Worker>) -> io::Result<()>
+    fn accept_until<F>(&self, shutdown: &AtomicBool, at_once: bool, handler: &Arc<F>, workers: &mut Vec<Worker>) -> io::Result<()>
     where
-        F: Fn(TcpStream) + Send + Sync + 'static,
+        F: Fn(TcpStream, &mut Place) + Send + Sync + 'static,
     {
+        let places = Places::new(self.capacity.get(), self.capacity.get().max(MIN_WAITING));
         while !shutdown.load(Ordering::Acquire) {
             match self.socket.accept() {
                 Ok((peer, _)) => {
                     reap_finished(workers);
-                    if workers.len() == self.capacity.get() || shutdown.load(Ordering::Acquire) {
+                    if shutdown.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    let Some(mut place) = places.enter(&peer) else { continue };
+                    if at_once && !place.claim() {
                         continue;
                     }
                     let handler = Arc::clone(handler);
@@ -82,8 +109,9 @@ impl Listener {
                     let thread = thread::Builder::new().spawn(move || {
                         // Let go of the second handle when the handler ends (or panics), so its socket closes then.
                         let _release = release;
+                        let mut place = place;
                         if peer.set_nonblocking(false).is_ok() {
-                            handler(peer);
+                            handler(peer, &mut place);
                         }
                     })?;
                     workers.push(Worker { thread, peer: watch });

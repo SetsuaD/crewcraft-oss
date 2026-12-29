@@ -35,6 +35,7 @@ pub mod import;
 pub mod import_details;
 pub mod import_media;
 pub mod importance;
+pub mod inside;
 pub mod invites;
 pub mod journal;
 pub mod later;

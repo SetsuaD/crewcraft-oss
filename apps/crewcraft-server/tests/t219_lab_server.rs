@@ -198,3 +198,65 @@ fn verified_classes_route_to_different_handlers_and_refusals_never_fall_back() {
     run.stop.store(true, Ordering::Release);
     run.worker.take().unwrap().join().unwrap().unwrap();
 }
+
+/// Someone who only opens connections and never finishes a handshake cannot keep an enrolled device out, nor push out
+/// one that is already in.
+#[test]
+fn unfinished_handshakes_do_not_keep_an_enrolled_device_out() {
+    let now = now_ms();
+    let root = Authority::create_root("Test Root", now).unwrap();
+    let mut issuer = root.create_issuing("Test Issuing", now).unwrap();
+    let server_id = issuer.server_certificate("localhost", now).unwrap();
+    let mut roots = RootCertStore::empty();
+    roots.add(CertificateDer::from(root.certificate().to_vec())).unwrap();
+    let device_key = KeyPair::generate().unwrap();
+    let csr = CertificateParams::new(Vec::<String>::new()).unwrap().serialize_request(&device_key).unwrap();
+    let device = issuer.issue_device(csr.der(), &Claims { person: "reader@example.org", device_id: 1 }, now).unwrap();
+    let client = client_config(roots.clone(), Some(identity(device.chain, device_key.serialize_der()))).unwrap();
+
+    let capacity = NonZeroUsize::new(4).unwrap();
+    let name = format!("crewcraft-t219-flood-{}-{}.journal", std::process::id(), elapsed_since_epoch().as_nanos());
+    let journal = JournalPath(std::env::temp_dir().join(name));
+    let long = Duration::from_secs(60); // the unfinished handshakes must not simply expire during the test
+    let options = LabOptions {
+        address: "127.0.0.1:0".parse().unwrap(),
+        capacity,
+        timeouts: Timeouts { handshake: long, sign_in: long, signed_in_frame: long, bootstrap: long },
+        protocol: ServerSide { min_version: 1, max_version: 1, features: 0, name: "test server".into() },
+    };
+    let known = Arc::new(KnownPeers { device: device.certificate, bootstrap_key: [0; 32] });
+    let rooms = DurableServer::open(&journal.0).unwrap();
+    let server = LabServer::bind(options, identity(server_id.chain, server_id.key_pkcs8), roots, known, rooms).unwrap();
+    let address = server.local_addr().unwrap();
+    let (admitted, admissions) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let shutdown = stop.clone();
+    let worker = thread::spawn(move || {
+        server.serve(
+            &shutdown,
+            now_ms,
+            move |_, _| {
+                let _ = admitted.send(());
+                Ok(RejectCredentials)
+            },
+            |_, _| {},
+        )
+    });
+    let mut run = Run { stop, worker: Some(worker) };
+    let sign_in = signin::encode_request(&SignIn { email: "reader@example.org", password: "test password", code: "123456" }).unwrap();
+    let idle = |count: usize| -> Vec<TcpStream> { (0..count).map(|_| TcpStream::connect_timeout(&address, WAIT).unwrap()).collect() };
+
+    // Many times the capacity, all waiting for a handshake that never comes.
+    let before = idle(capacity.get() * 10);
+    let mut enrolled = dial(address, client);
+    enrolled.conn.complete_io(&mut enrolled.sock).unwrap();
+    admissions.recv_timeout(WAIT).expect("the enrolled device was not let in");
+    let after = idle(capacity.get() * 10);
+    enrolled.write_all(&frame::encode(&sign_in).unwrap()).unwrap();
+    let reply = frame::read_frame(&mut enrolled, 64).unwrap().unwrap();
+    assert_eq!(signin::decode_reply(reply.payload()), Ok(Reply::Refused), "the server still answers the device it let in");
+
+    drop((before, after, enrolled));
+    run.stop.store(true, Ordering::Release);
+    run.worker.take().unwrap().join().unwrap().unwrap();
+}

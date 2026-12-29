@@ -17,7 +17,7 @@ use crewcraft_media::{config, intake, serve};
 use crewcraft_media_auth::Issuer;
 use crewcraft_media_server::control::{ControlListener, tls_config};
 use crewcraft_proto::frame::{Decoder, encode, read_frame};
-use crewcraft_proto::media_control::{ControlMessage, MAX_CONTROL_MESSAGE, encode_control};
+use crewcraft_proto::media_control::{ControlMessage, MAX_CONTROL_MESSAGE, decode_control, encode_control};
 use crewcraft_proto::request::{FEATURE_CALLS, FEATURE_MEDIA, MEDIA_TAG, Request, Response, decode_media, decode_response, encode_request};
 use crewcraft_server::media_link;
 use crewcraft_server_core::connection::Connection;
@@ -355,4 +355,56 @@ fn the_binary_refuses_bad_settings() {
     assert_eq!(refused.status.code(), Some(1));
     let message = String::from_utf8_lossy(&refused.stderr);
     assert!(message.contains("colour"), "the error names the bad key: {message}");
+}
+
+/// Peers that open a control connection and never prove who they are cannot keep the chat server out, nor push out the
+/// connection it already has.
+#[test]
+fn unfinished_handshakes_do_not_keep_the_chat_server_out() {
+    let files = Scratch::new("flood");
+    let media_ca = ca("Media CA");
+    let chat_ca = ca("Chat CA");
+    let (media_cert, media_key) = leaf(&media_ca, vec![MEDIA.to_owned()], ExtendedKeyUsagePurpose::ServerAuth);
+    let (chat_cert, chat_key) = leaf(&chat_ca, Vec::new(), ExtendedKeyUsagePurpose::ClientAuth);
+    let public = Issuer::from_pkcs8(&Issuer::generate().unwrap()).unwrap().public_key();
+    files.write("media/chat-server.key", format!("{}\n", hex(&public)).as_bytes(), 0o600);
+    files.write("media/media.pem", media_cert.as_bytes(), 0o644);
+    files.write("media/media-key.pem", media_key.as_bytes(), 0o600);
+    files.write("media/chat-ca.pem", chat_ca.pem.as_bytes(), 0o644);
+    let settings = format!(
+        "[media]\nserver-name = \"{MEDIA}\"\nlisten = \"127.0.0.1:0\"\nchat-server-key = \"chat-server.key\"\n\n[control]\nlisten = \"127.0.0.1:0\"\ncertificate = \"media.pem\"\nkey = \"media-key.pem\"\nchat-server-ca = \"chat-ca.pem\"\n"
+    );
+    let media_config = config::load(&files.write("media/media.toml", settings.as_bytes(), 0o644)).unwrap();
+    let control = media_config.settings.control.clone().unwrap();
+    let (socket, server) = serve::bind(&media_config).unwrap();
+    let (handle, mut requests) = intake::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let listener = ControlListener::start(control.listen, tls_config(&files.path("media"), &control).unwrap(), handle, stop.clone()).unwrap();
+    let address = listener.local_addr();
+    let flag = stop.clone();
+    let serving = std::thread::spawn(move || serve::run(&socket, server, &mut requests, &flag).map_err(|e| e.to_string()));
+
+    let idle = || -> Vec<TcpStream> { (0..40).map(|_| TcpStream::connect(address).unwrap()).collect() };
+    let before = idle();
+    let roots = crewcraft_tls::pem::roots(media_ca.pem.as_bytes()).unwrap();
+    let identity = crewcraft_tls::pem::identity(chat_cert.as_bytes(), chat_key.as_bytes()).unwrap();
+    let tcp = TcpStream::connect(address).unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let tls = crewcraft_tls::client_config(roots, Some(identity)).unwrap();
+    let mut chat = crewcraft_tls::connect(tcp, tls, MEDIA.try_into().unwrap()).unwrap();
+    // A made-up credential is refused, but it is answered.
+    let mut ask = |seq: u64| {
+        let join = encode_control(&ControlMessage::Join { seq, call: 1, credential: vec![1], offer: "v=0".to_owned() }).unwrap();
+        chat.write_all(&encode(&join).unwrap()).and_then(|()| chat.flush()).expect("the chat server was not let in");
+        let answer = read_frame(&mut chat, MAX_CONTROL_MESSAGE).expect("the chat server was not let in").expect("the connection was closed");
+        assert!(matches!(decode_control(answer.payload()), Ok(ControlMessage::JoinRefused { seq: answered, .. }) if answered == seq));
+    };
+    ask(1);
+    let after = idle();
+    ask(2);
+
+    drop((before, after));
+    stop.store(true, Ordering::Release);
+    assert_eq!(serving.join().unwrap(), Ok(()));
+    listener.join();
 }

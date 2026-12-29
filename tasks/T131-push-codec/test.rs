@@ -2,6 +2,7 @@
 
 use crewcraft_proto::message::{CodecError, MAX_NAME};
 use crewcraft_proto::push::{MAX_HTML, MAX_MENTIONS, Push, decode_push, encode_push};
+use crewcraft_proto::request::MAX_AUTHOR;
 
 // --- helpers to build wire bytes by hand ---
 
@@ -333,11 +334,11 @@ fn encode_room_exceeds_max_name_is_field_length() {
     assert_eq!(encode_push(&push), Err(CodecError::FieldLength));
 }
 
-// --- 29. Encode: author exceeding MAX_NAME is FieldLength ---
+// --- 29. Encode: author exceeding MAX_AUTHOR is FieldLength ---
 
 #[test]
-fn encode_posted_author_exceeds_max_name_is_field_length() {
-    let author = "x".repeat(MAX_NAME + 1);
+fn encode_posted_author_exceeds_max_author_is_field_length() {
+    let author = "x".repeat(MAX_AUTHOR + 1);
     let push = Push::Posted { room: "r".into(), cursor: 0, author, html: "h".into(), mentions: vec!["m".into()] };
     assert_eq!(encode_push(&push), Err(CodecError::FieldLength));
 }

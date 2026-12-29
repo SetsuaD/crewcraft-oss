@@ -188,6 +188,7 @@ const FEATURES: u32 = FEATURE_LIST_ROOMS
     | crewcraft_proto::request::FEATURE_ROOM_DETAILS
     | crewcraft_proto::request::FEATURE_ROOM_STAMPS
     | crewcraft_proto::request::FEATURE_RENEWAL
+    | crewcraft_proto::request::FEATURE_LONG_ADDRESSES
     | crewcraft_proto::request::FEATURE_QUOTES
     | crewcraft_proto::request::FEATURE_APP_UPDATE
     | crewcraft_proto::request::FEATURE_MESSAGE_TIMES

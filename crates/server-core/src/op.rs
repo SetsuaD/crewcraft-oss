@@ -80,7 +80,8 @@
 //!   × (u8 reaction | str person)`, the message an imported one quotes and everyone who reacted to it
 //! - tag 34, continuing archives (task T352), then `u8 kind`: kind 1 `ArchiveDirect`: `str slug`, an archive room that
 //!   was a one-to-one conversation in its source; kind 2 `Continue`: `str archive | str actor | u8 direct (0 or 1) |
-//!   u32 count | count × str person | u64 now_ms`, the archive continued by `actor` and who it makes sure are members
+//!   u32 count | count × str person | u64 now_ms`, the archive continued by `actor` and who it makes sure are members;
+//!   `direct` with one person puts them in the group room of the people outside the pair
 
 use crewcraft_proto::message::CodecError;
 
@@ -447,7 +448,8 @@ pub enum Op {
         slug: String,
     },
     /// `actor` continued the archive room `archive` (task T352): in the direct message of the two `people` when
-    /// `direct`, otherwise in the archive's own continuation room, making sure `people` are members of it.
+    /// `direct`, otherwise in the archive's own continuation room, making sure `people` are members of it. `direct`
+    /// with one person: they are outside the pair, and go to a group room apart from the pair's.
     Continue {
         archive: String,
         actor: String,

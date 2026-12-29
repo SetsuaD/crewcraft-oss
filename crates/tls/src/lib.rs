@@ -2,7 +2,8 @@
 //!
 //! Owns: the rustls server and client configuration (TLS 1.3 only, the `ring` crypto provider, a client
 //! certificate required) and `accept`, a handshake that is bounded in time and writes nothing to a client that
-//! fails it. Holds no sockets of its own and no account, device or invitation logic: `crewcraft-server-core` decides
+//! fails it. `places` limits how many connections a listener holds, apart for peers that have not proven who they
+//! are yet. No account, device or invitation logic: `crewcraft-server-core` decides
 //! who a certificate belongs to, this crate only proves the peer holds the key for a certificate the server trusts.
 //! Called by: the server binary (the listener) and the client binaries (`client_config`).
 //!
@@ -25,6 +26,7 @@ use rustls::{ClientConfig, ClientConnection, RootCertStore, ServerConfig, Server
 
 mod deadline;
 pub mod pem;
+pub mod places;
 pub use deadline::DeadlineSocket;
 
 /// A certificate chain (leaf first) and the private key of its leaf.

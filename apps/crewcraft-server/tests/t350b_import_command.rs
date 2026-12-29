@@ -153,3 +153,58 @@ fn domain_maps_and_options_are_checked() {
     assert!(moved.status.success(), "{}", String::from_utf8_lossy(&moved.stderr));
     assert_eq!(report(&bundle)["people_skipped"]["ch1"], json!(["ana@example.com", "bo@example.com"]));
 }
+
+/// A folder inside `files/` that is a link would lead the import out of the bundle, to any file the server can read.
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_does_not_lead_outside_the_bundle() {
+    use std::os::unix::fs::symlink;
+
+    let dir = scratch("linked");
+    let private = dir.join("private");
+    fs::create_dir_all(&private).unwrap();
+    fs::write(private.join("plan.pdf"), b"not in the bundle").unwrap();
+    let mut value = bundle_json();
+    value["messages"][2]["files"][0] = json!({"name": "plan.pdf", "size": 0, "path": "photos/plan.pdf"});
+
+    let bundle = bundle_directory(&dir, "folder", &value);
+    symlink(&private, bundle.join("files").join("photos")).unwrap();
+    let error = read_bundle(&bundle).unwrap_err().to_string();
+    assert!(error.contains("message 2 file 0: a folder on its path is a link"), "{error}");
+    let data = data_directory(&dir);
+    assert!(!server(&["import", path(&data), "--bundle", path(&bundle)]).status.success());
+
+    // `files` itself as well.
+    let bundle = bundle_directory(&dir, "root", &bundle_json());
+    fs::rename(bundle.join("files"), dir.join("elsewhere")).unwrap();
+    symlink(dir.join("elsewhere"), bundle.join("files")).unwrap();
+    assert!(read_bundle(&bundle).is_err());
+}
+
+/// The bytes are read some time after the bundle: a folder swapped for a link by then is not followed either.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_swapped_for_a_link_after_the_check_is_not_followed() {
+    use crewcraft_server_core::durable::DurableServer;
+    use crewcraft_server_core::file_store::FileStore;
+
+    let dir = scratch("swapped");
+    let private = dir.join("private");
+    fs::create_dir_all(&private).unwrap();
+    fs::write(private.join("plan.pdf"), b"not in the bundle").unwrap();
+    let mut value = bundle_json();
+    value["messages"][2]["files"] = json!([{"name": "plan.pdf", "size": 0, "path": "photos/plan.pdf"}]);
+    let bundle = bundle_directory(&dir, "export", &value);
+    let photos = bundle.join("files").join("photos");
+    fs::create_dir_all(&photos).unwrap();
+    fs::write(photos.join("plan.pdf"), b"pdf").unwrap();
+    let read = read_bundle(&bundle).unwrap();
+    assert!(read.messages[2].files[0].captured);
+
+    fs::rename(&photos, bundle.join("files").join("moved")).unwrap();
+    std::os::unix::fs::symlink(&private, &photos).unwrap();
+    let mut store = DurableServer::open(&dir.join("rooms.journal")).unwrap().with_files(FileStore::open(&dir.join("store")).unwrap()).unwrap();
+    let report = store.import(&read, &|_| true, false).unwrap();
+    assert_eq!(report.files_stored, 0, "bytes from outside the bundle were stored");
+    assert!(report.refusals.iter().any(|refusal| refusal.reason.contains("cannot be read")), "{:?}", report.refusals);
+}

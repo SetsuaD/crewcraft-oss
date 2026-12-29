@@ -11,7 +11,7 @@ use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -23,6 +23,7 @@ use crewcraft_proto::media_control::{
     ControlMessage, MAX_CONTROL_MESSAGE, REFUSED_CALL_FULL, REFUSED_CREDENTIAL, REFUSED_OFFER, REFUSED_STOPPED, REFUSED_WRONG_CALL, decode_control,
     encode_control,
 };
+use crewcraft_tls::places::{Place, Places};
 use rustls::ServerConfig;
 
 /// The largest certificate or key file read.
@@ -31,8 +32,10 @@ const MAX_PEM_BYTES: u64 = 1024 * 1024;
 const HANDSHAKE: Duration = Duration::from_secs(10);
 /// How often an idle listener or connection looks at the stop flag.
 const TICK: Duration = Duration::from_millis(50);
-/// Control connections open at once (the chat server keeps one; a reconnect may briefly overlap).
+/// Chat-server connections open at once (it keeps one; a reconnect may briefly overlap).
 const MAX_CONNECTIONS: usize = 4;
+/// Connections that may be in their handshake at once. They never take one of the places above.
+const MAX_HANDSHAKES: usize = 16;
 
 /// The TLS configuration `[control]` describes: this server's certificate and key, and the chat-server CA every client
 /// certificate must chain to. Files are read next to `media.toml` (`dir`); the key must be owner-only.
@@ -73,23 +76,16 @@ impl ControlListener {
 }
 
 fn listen_until(listener: &TcpListener, config: &Arc<ServerConfig>, handle: &Handle, stop: &Arc<AtomicBool>) {
-    let open = Arc::new(AtomicUsize::new(0));
+    let places = Places::new(MAX_CONNECTIONS, MAX_HANDSHAKES);
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((tcp, _)) => {
-                if open.load(Ordering::Acquire) >= MAX_CONNECTIONS {
-                    continue; // dropped unanswered
-                }
-                open.fetch_add(1, Ordering::AcqRel);
-                let (config, handle, stop, done) = (config.clone(), handle.clone(), stop.clone(), open.clone());
-                let spawned = thread::Builder::new().name("control-connection".into()).spawn(move || {
-                    // A connection that fails its handshake or breaks is simply closed; the chat server reconnects.
-                    let _ = serve_connection(tcp, config, &handle, &stop);
-                    done.fetch_sub(1, Ordering::AcqRel);
-                });
-                if spawned.is_err() {
-                    open.fetch_sub(1, Ordering::AcqRel);
-                }
+                let Some(mut place) = places.enter(&tcp) else { continue }; // dropped unanswered
+                let (config, handle, stop) = (config.clone(), handle.clone(), stop.clone());
+                // A connection that fails its handshake or breaks is simply closed; the chat server reconnects. So is
+                // one whose thread cannot be started.
+                let _ =
+                    thread::Builder::new().name("control-connection".into()).spawn(move || serve_connection(tcp, config, &handle, &stop, &mut place));
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => thread::sleep(TICK),
             Err(_) => thread::sleep(TICK),
@@ -97,9 +93,13 @@ fn listen_until(listener: &TcpListener, config: &Arc<ServerConfig>, handle: &Han
     }
 }
 
-fn serve_connection(tcp: TcpStream, config: Arc<ServerConfig>, handle: &Handle, stop: &AtomicBool) -> io::Result<()> {
+fn serve_connection(tcp: TcpStream, config: Arc<ServerConfig>, handle: &Handle, stop: &AtomicBool, place: &mut Place) -> io::Result<()> {
     tcp.set_nonblocking(false)?;
     let accepted = crewcraft_tls::accept(tcp, config, HANDSHAKE).map_err(|e| io::Error::other(e.to_string()))?;
+    // The certificate chains to the chat server's CA: only now does it use up one of `MAX_CONNECTIONS`.
+    if !place.claim() {
+        return Ok(());
+    }
     let mut stream = accepted.stream;
     stream.sock.set_read_timeout(Some(TICK))?;
     let mut decoder = Decoder::new();

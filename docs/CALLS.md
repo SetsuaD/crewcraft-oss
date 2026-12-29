@@ -136,7 +136,8 @@ stopped heartbeat drops someone without waiting for traffic), takes the `DropPer
 over mutual TLS until the media server acknowledges it (`crewcraft_proto::media_control`); a broken connection is made
 again and the unacknowledged events sent again, which is safe because both are idempotent. The test runs both servers
 on loopback with two str0m clients over real UDP: removing one from the room closes their media session at once, the
-end of the call closes everyone, and a certificate from another CA cannot drop anyone. Joins still have no network
+end of the call closes everyone, and a certificate from another CA cannot drop anyone. Only a peer with a certificate
+from the chat server's CA uses up one of the four control places; unfinished handshakes have places of their own. Joins still have no network
 intake: how a client's offer reaches the media server (through the chat server, or straight to the media server) is
 the next decision.
 

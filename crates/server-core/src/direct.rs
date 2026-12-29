@@ -60,6 +60,11 @@ impl Directs {
         self.by_pair.get(&pair(a, b)).map(|kept| kept.room.as_str())
     }
 
+    /// Whether `room` was made as a direct message, whoever has joined or left it since.
+    pub(crate) fn made_as_direct(&self, room: &str) -> bool {
+        self.ever.contains(room)
+    }
+
     /// Remember that `room`, just made, is the direct message of `a` and `b`, in place of any they had.
     pub(crate) fn keep(&mut self, a: &str, b: &str, room: &str, opened_by: &str, empty_head: u64) {
         let pair = pair(a, b);

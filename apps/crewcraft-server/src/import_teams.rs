@@ -22,6 +22,7 @@ use std::io;
 use std::path::Path;
 
 use chrono::{NaiveDate, NaiveTime};
+use crewcraft_server_core::inside;
 use serde_json::{Value, json};
 
 /// What the reader did, for the terminal and for anyone checking the export.
@@ -61,6 +62,7 @@ fn text_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 /// Read the export in `export` and write a bundle into the new directory `out` (`bundle.json` and `files/`).
 pub fn read_teams(export: &Path, out: &Path) -> io::Result<TeamsReport> {
     let mut report = TeamsReport::default();
+    let base = fs::canonicalize(export)?;
     let mut users: HashMap<String, String> = HashMap::new();
     for user in page_items(&read_json(&export.join("users.json"))?) {
         if let Some(id) = text_of(user, "id")
@@ -136,13 +138,13 @@ pub fn read_teams(export: &Path, out: &Path) -> io::Result<TeamsReport> {
             let mut files = Vec::new();
             for attachment in message.get("attachments").and_then(Value::as_array).into_iter().flatten() {
                 let Some(name) = text_of(attachment, "name").filter(|n| safe_name(n)) else { continue };
-                let source = export.join("files").join(safe_dir(id)).join(name);
-                let bytes = fs::symlink_metadata(&source).ok().filter(|meta| meta.is_file()).map(|meta| meta.len());
-                match bytes {
-                    Some(size) => {
-                        let relative = format!("{}/{name}", safe_dir(id));
+                let relative = format!("{}/{name}", safe_dir(id));
+                let source = inside::find(&base, &Path::new("files").join(&relative))
+                    .map_err(|_| invalid(format!("files/{relative}: a folder on its path is a link; put the files themselves inside files/")))?;
+                match source {
+                    Some(source) => {
                         fs::create_dir_all(out.join("files").join(safe_dir(id)))?;
-                        fs::copy(&source, out.join("files").join(&relative))?;
+                        let size = io::copy(&mut inside::open(&source)?, &mut fs::File::create(out.join("files").join(&relative))?)?;
                         report.files_captured += 1;
                         files.push(json!({"name": name, "size": size, "path": relative}));
                     }

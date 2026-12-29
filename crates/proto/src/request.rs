@@ -238,10 +238,12 @@ pub const FEATURE_ROOM_STAMPS: u32 = 4_194_304;
 pub const FEATURE_RENEWAL: u32 = 8_388_608;
 /// Quote replies: `Quote`, the `Quoted` push, and quote records in current pages (task T342a).
 pub const FEATURE_QUOTES: u32 = 16_777_216;
+/// Pushes and `CallSeal` carry people's addresses of up to `MAX_AUTHOR` bytes instead of `message::MAX_NAME`.
+pub const FEATURE_LONG_ADDRESSES: u32 = 33_554_432;
 /// Asking for a newer version of the app: `AppUpdate` and its offer frame (task T413a).
 pub const FEATURE_APP_UPDATE: u32 = 67_108_864;
 /// When each message was sent: the `Sent` push after every new message and the time in every current-state record
-/// (task T439). Without it only an archive's imported messages carry their times. 33_554_432 is reserved.
+/// (task T439). Without it only an archive's imported messages carry their times.
 pub const FEATURE_MESSAGE_TIMES: u32 = 134_217_728;
 /// Forwarding: `Forward`, the `Forwarded` push, and origin records in current pages (task T440).
 pub const FEATURE_FORWARD: u32 = 268_435_456;
@@ -1395,7 +1397,7 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.extend_from_slice(&id.to_be_bytes());
             write_str(&mut out, room, 1, MAX_NAME)?;
             out.extend_from_slice(&call.to_be_bytes());
-            write_str(&mut out, to, 1, MAX_NAME)?;
+            write_str(&mut out, to, 1, MAX_AUTHOR)?;
             out.extend_from_slice(&kid.to_be_bytes());
             out.extend_from_slice(&(sealed.len() as u16).to_be_bytes());
             out.extend_from_slice(sealed);
@@ -1906,7 +1908,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         CALL_SEAL => {
             let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
             let call = read_u64(bytes, &mut pos)?;
-            let to = read_string(bytes, &mut pos, 1, MAX_NAME)?;
+            let to = read_string(bytes, &mut pos, 1, MAX_AUTHOR)?;
             let kid = read_u64(bytes, &mut pos)?;
             let [high, low] = read_array::<2>(bytes, &mut pos)?;
             let len = usize::from(u16::from_be_bytes([high, low]));
