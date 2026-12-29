@@ -300,14 +300,14 @@ fn the_app_says_why_a_channel_was_not_renamed() {
     drop(session);
     let (alice, sees) = fixture.app(&running, 0, Duration::from_millis(50));
     let names = next(&sees, "names", |event| if let Event::RoomDetails { details, .. } = event { Some(details) } else { None });
-    assert_eq!((names[&general].0.as_str(), names[&site].0.as_str()), ("Crew / General", "Crew / Site"));
+    assert_eq!((names[&general].0.as_str(), names[&site].0.as_str()), ("General", "Site"));
     next(&sees, "signed in", |event| matches!(event, Event::SignedIn { .. }).then_some(()));
-    let rename = |room: &str, name: &str| {
-        assert!(alice.send(Command::DescribeRoom { room: room.to_owned(), what: Detail::Name, text: name.to_owned() }));
+    let change = |room: &str, what: Detail, text: &str| {
+        assert!(alice.send(Command::DescribeRoom { room: room.to_owned(), what, text: text.to_owned() }));
         next(&sees, "refusal", |event| if let Event::RoomNotDescribed { reason, .. } = event { Some(reason) } else { None })
     };
-    assert_eq!(rename(&site, "general"), "Another channel of this team has that name. The channel was not renamed.");
-    assert_eq!(rename(&general, "All"), "The General channel of a team keeps its name and is not archived.");
+    assert_eq!(change(&site, Detail::Name, "general"), "Another channel of this team has that name. The channel was not renamed.");
+    assert_eq!(change(&general, Detail::Archived, "yes"), "The General channel of a team is not archived.");
     drop(alice);
     running.stop();
 

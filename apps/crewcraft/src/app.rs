@@ -259,6 +259,8 @@ pub struct Controller {
     labels: BTreeMap<String, String>,
     /// The name people gave each room, by its short name (task T319c).
     names: BTreeMap<String, String>,
+    /// The person's teams: a channel is called by its team's name and its own (task T534).
+    teams: Vec<crewcraft_proto::teams::Team>,
     /// The hardware key store new device keys are made in; `None` on the desktop (software keys, sealed records).
     hardware: Option<Arc<dyn HardwareKeys>>,
     /// Opens an organization's sign-in page (tasks T611h, T611i): the system browser, or a test's or a phone's own.
@@ -411,6 +413,7 @@ impl Controller {
             worker: None,
             labels: BTreeMap::new(),
             names: BTreeMap::new(),
+            teams: Vec::new(),
             hardware,
             browser,
             links,
@@ -468,6 +471,12 @@ impl Controller {
     /// Open saved files with `viewer` from now on (tests).
     pub fn set_viewer(&mut self, viewer: Viewer) {
         self.viewer = Some(viewer);
+    }
+
+    /// What the window calls `room`.
+    fn called(&self, room: String) -> String {
+        let named = || self.names.get(&room).map(|name| crewcraft_desktop_ui::full_name(&self.teams, &room, name));
+        self.labels.get(&room).cloned().or_else(named).unwrap_or(room)
     }
 
     /// Open the file saved last, or its folder; what to say when that did not work.
@@ -789,6 +798,9 @@ impl Controller {
                         if let Event::Directs { labels, .. } = &event {
                             self.labels.clone_from(labels);
                         }
+                        if let Event::Teams { teams, .. } = &event {
+                            self.teams.clone_from(teams);
+                        }
                         if let Event::RoomDetails { details, .. } = &event {
                             self.names = details.iter().map(|(room, (name, _))| (room.clone(), name.clone())).collect();
                         }
@@ -816,12 +828,10 @@ impl Controller {
                         // The sentences made here that name a room.
                         updates.extend(worker_update(match event {
                             Event::PostFailed { room, text, problem } if problem != Problem::NotInRoom => {
-                                let label = self.labels.get(&room).or_else(|| self.names.get(&room)).cloned();
-                                Event::PostFailed { room: label.unwrap_or(room), text, problem }
+                                Event::PostFailed { room: self.called(room), text, problem }
                             }
                             Event::ReplyFailed { room, parent, text, problem } => {
-                                let label = self.labels.get(&room).or_else(|| self.names.get(&room)).cloned();
-                                Event::ReplyFailed { room: label.unwrap_or(room), parent, text, problem }
+                                Event::ReplyFailed { room: self.called(room), parent, text, problem }
                             }
                             event => event,
                         }));
@@ -1090,6 +1100,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::MemberChanged { room, person, change } => vec![Update::MemberChanged { room, person, change }],
         Event::MemberNotChanged { room, person, change, reason } => vec![Update::MemberNotChanged { room, person, change, reason }],
         Event::Directs { offered, labels } => vec![Update::Directs { offered, labels }],
+        Event::Teams { offered, teams } => vec![Update::Teams { offered, teams }],
         Event::RoomDetails { offered, details } => vec![Update::RoomDetails { offered, details }],
         Event::ArchivedRooms { offered, rooms } => vec![Update::ArchivedRooms { offered, rooms }],
         Event::Posting { offered, rules } => vec![Update::Posting { offered, rules }],

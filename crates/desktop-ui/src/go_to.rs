@@ -8,7 +8,9 @@ use crewcraft_client_core::room_view::RoomSetting;
 use crewcraft_proto::activity::ActivityFilter;
 use crewcraft_ui_model::Command;
 
+use super::new_room::Making;
 use super::room_list::{Group, Listed, Show};
+use super::teams::leads;
 use super::{Action, PHONE_MAX_WIDTH, PhonePane, Return, Window, app_bar_button, format_bar, live_label, room_label};
 
 /// The most rooms the box lists; what is typed narrows them down.
@@ -28,6 +30,8 @@ enum Do {
     Search,
     Direct,
     NewRoom,
+    NewTeam,
+    NewChannel,
     PreviousRoom,
     NextRoom,
     NextUnread,
@@ -124,6 +128,8 @@ impl Do {
             Self::Search => "Search messages",
             Self::Direct => "Write a direct message",
             Self::NewRoom => "Make a new room",
+            Self::NewTeam => "Make a new team",
+            Self::NewChannel => "Add a channel to this team",
             Self::PreviousRoom => "Go to the previous room",
             Self::NextRoom => "Go to the next room",
             Self::NextUnread => "Go to the next unread room",
@@ -269,6 +275,8 @@ impl Window {
         if self.new_room.offered {
             can.push(Do::NewRoom);
         }
+        can.extend(self.teams.offered.then_some(Do::NewTeam));
+        can.extend(self.room_shown().and_then(|room| self.teams.of(room)).filter(|team| leads(team)).map(|_| Do::NewChannel));
         can.extend([Do::PreviousRoom, Do::NextRoom, Do::NextUnread]);
         can.extend(Show::ALL.into_iter().filter(|show| *show != self.show_rooms).map(Do::List));
         if self.sections.offered {
@@ -381,10 +389,17 @@ impl Window {
             }
             Do::Search if wide => self.focus_to = Some(Return::SearchBox),
             Do::Search => self.open_find(),
-            Do::Direct | Do::NewRoom => {
+            Do::Direct | Do::NewRoom | Do::NewTeam | Do::NewChannel => {
+                let team = self.room_shown().and_then(|room| self.teams.of(room));
+                let channel = team.map(|team| Making::Channel { team: team.team.clone(), name: team.name.clone() });
                 self.show_chat();
                 self.phone_pane = PhonePane::Chats;
-                if what == Do::Direct { self.open_direct(None) } else { self.open_new_room() }
+                match (what, channel) {
+                    (Do::Direct, _) => self.open_direct(None),
+                    (Do::NewChannel, Some(channel)) => self.open_form(channel),
+                    (Do::NewTeam, _) => self.open_form(Making::Team),
+                    _ => self.open_form(Making::Room),
+                }
             }
             Do::PreviousRoom | Do::NextRoom | Do::NextUnread => {
                 self.step_room(what);
@@ -555,7 +570,7 @@ impl Window {
     pub(crate) fn go_to_room(&mut self, room: &str) {
         self.show_chat();
         self.results = None;
-        self.sections.unfold(room);
+        self.unfold(room);
         self.open_room(room, true);
         self.phone_pane = PhonePane::Conversation;
         self.announce(format!("Opened {}.", self.label(room)));

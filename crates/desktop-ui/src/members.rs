@@ -18,10 +18,12 @@
 use std::sync::Arc;
 
 use crewcraft_proto::members::{Changes, MemberChange, MemberRole, Members};
+use crewcraft_proto::teams::ChannelKind;
 use crewcraft_ui_model::Command;
 use egui::{Button, Id, Key, Response, RichText, ScrollArea, TextEdit, Ui};
 
 use crate::new_room::{PeopleSearch, part};
+use crate::teams::general;
 use crate::{Action, MAX_SEARCH_BYTES, Window, live_label};
 
 /// The Members pane.
@@ -473,7 +475,13 @@ impl Window {
     }
 
     pub(crate) fn members_ui(&mut self, ui: &mut Ui, room: &str) {
-        let label = self.label(room);
+        let kind = self.teams.kind(room);
+        let team = self.teams.of(room).cloned();
+        // The people of General are the team's.
+        let general_of = team.as_ref().filter(|_| kind == Some(ChannelKind::General));
+        let label = general_of.map_or_else(|| self.label(room), |team| team.name.clone());
+        let leaves = if general_of.is_some() { "Leave team" } else { "Leave room" };
+        let mut open_team = false;
         self.members.drawn = true;
         let me = self.email.clone();
         let archive = self.archived.contains(room);
@@ -513,10 +521,17 @@ impl Window {
                 (None, None) => {}
             }
             let Some(list) = pane.list.clone() else { return };
+            if let Some(team) = general_of {
+                ui.label(format!("Everyone here is in every channel of {}.", team.name));
+            } else if let Some(team) = &team {
+                ui.label(format!("Everyone in {} is in this channel. People are added and removed for the whole team.", team.name));
+                open_team = ui.button(format!("Show the members of {}", team.name)).clicked();
+            }
             // An admin or an owner gives the room another name or topic here (T319c): a direct message, someone's
             // notes and an archive are named for their people.
-            if details.offered && list.mine >= MemberRole::Admin && list.changes != Changes::Fixed {
-                part(ui, ("members-details", ""), |ui| details.fields_ui(ui, room, (list.changes == Changes::Any).then_some(&*label), &mut commands));
+            if details.offered && list.mine >= MemberRole::Admin && (list.changes != Changes::Fixed || kind.is_some()) {
+                let archives = list.changes == Changes::Any || kind.is_some();
+                part(ui, ("members-details", ""), |ui| details.fields_ui(ui, room, archives.then_some(&*label), &mut commands));
             }
             if adds {
                 ui.add_space(8.0);
@@ -631,13 +646,14 @@ impl Window {
                 });
             }
             // Nobody else can read somebody's own notes.
-            let notes = list.changes == Changes::Fixed && list.people.len() == 1 && !archive;
+            let notes = list.changes == Changes::Fixed && list.people.len() == 1 && !archive && kind.is_none();
             if looked_into && !notes {
                 ui.add_space(8.0);
                 Self::look_into_note(ui);
             }
             ui.add_space(8.0);
             part(ui, ("members-leave", ""), |ui| match list.changes {
+                Changes::Fixed if kind.is_some() => {}
                 Changes::Fixed if archive => {
                     ui.label("This is an archive. Who is in it cannot be changed.");
                 }
@@ -651,8 +667,8 @@ impl Window {
                     if only_owner(&list) {
                         ui.label("You are the only owner. Make someone else an owner before you leave, or hide the room.");
                     } else if pane.asking.as_ref().is_some_and(|(person, change)| *person == me && *change == MemberChange::Remove) {
-                        let (text, safe, go) = question(&label, &me, MemberChange::Remove, true);
-                        match ask_ui(ui, (&text, safe, go), None, busy, &mut pane.focus_to, &mut focus_leave) {
+                        let (text, safe, _) = question(&label, &me, MemberChange::Remove, true);
+                        match ask_ui(ui, (&text, safe, leaves), None, busy, &mut pane.focus_to, &mut focus_leave) {
                             Answer::Safe => {
                                 pane.asking = None;
                                 pane.focus_to = Some(Return::Leave);
@@ -661,7 +677,7 @@ impl Window {
                             Answer::Waiting => {}
                         }
                     } else {
-                        let leave = ui.add_enabled(!busy, Button::new("Leave room"));
+                        let leave = ui.add_enabled(!busy, Button::new(leaves));
                         take_focus(&mut pane.focus_to, &Return::Leave, &leave);
                         focus_leave |= leave.has_focus();
                         if leave.clicked() {
@@ -699,6 +715,10 @@ impl Window {
         self.actions.extend(commands.into_iter().map(Action::Room));
         if close {
             self.close_members();
+        }
+        if let Some(general) = team.as_ref().and_then(general).filter(|_| open_team) {
+            self.go_to_room(general);
+            self.open_members(general);
         }
     }
 }

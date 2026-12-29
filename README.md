@@ -84,9 +84,9 @@ under `tasks/`.
   for announcements. It is in the Members pane, or `posting everyone|replies|admins` on the command line; whoever cannot
   start a post there reads why in place of the message box.
 - Teams, each with channels: a team has a General channel from the start, its owners and admins add others, and everyone
-  in the team is in all of them. People are added to the team or taken out of it in General, once for every channel. So
-  far teams are made and listed on the command line (`teams`, `team new <name>`, `team rename <name>`,
-  `channel new <name>`); the app shows a channel as a room, with its team's name before its own.
+  in the team is in all of them. People are added to the team or taken out of it in General, once for every channel. The
+  room list has each team with its channels under it, and New team and Add channel make them. On the command line:
+  `teams`, `team new <name>`, `team rename <name>` and `channel new <name>`.
 - Every room you are in, hundreds if need be, with unread counts kept across your devices, and recovery of the
   current state after a gap in history.
 - Every message says when it was sent, in your own time zone: the time today, with the date on any other day.

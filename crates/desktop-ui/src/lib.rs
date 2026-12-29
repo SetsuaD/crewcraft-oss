@@ -61,6 +61,7 @@ mod sections;
 mod share;
 mod sound;
 mod status;
+mod teams;
 pub mod text;
 mod thread;
 mod transfers;
@@ -77,6 +78,7 @@ pub use clock::{Clock, dated_time, shown_time};
 pub use notifications::Notification;
 pub use share::screen_problem;
 pub use status::{choice_words, shown_words, state_words};
+pub use teams::full_name;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -444,6 +446,12 @@ pub enum Update {
     Sections {
         offered: bool,
         sections: Vec<crewcraft_client_core::sections::Section>,
+    },
+    /// The teams the person is in with their channels, and whether the server has any (T534). Before `RoomDetails`, which
+    /// has each channel's own name.
+    Teams {
+        offered: bool,
+        teams: Vec<crewcraft_proto::teams::Team>,
     },
     /// The groups a message in `room` can mention, and with them all the person is in (task T520).
     Groups {
@@ -877,6 +885,7 @@ impl fmt::Debug for Update {
             Self::RoomMade { room } => f.debug_struct("RoomMade").field("room", room).finish(),
             Self::RoomNotMade { reason } => f.debug_struct("RoomNotMade").field("reason", reason).finish(),
             Self::Directs { offered, labels } => f.debug_struct("Directs").field("offered", offered).field("labels", &labels.len()).finish(),
+            Self::Teams { offered, teams } => f.debug_struct("Teams").field("offered", offered).field("teams", &teams.len()).finish(),
             Self::RoomDetails { offered, details } => f.debug_struct("RoomDetails").field("offered", offered).field("rooms", &details.len()).finish(),
             Self::Posting { offered, rules } => f.debug_struct("Posting").field("offered", offered).field("rules", &rules.len()).finish(),
             Self::ArchivedRooms { offered, rooms } => f.debug_struct("ArchivedRooms").field("offered", offered).field("rooms", &rooms.len()).finish(),
@@ -1059,6 +1068,8 @@ pub struct Window {
     mentions_only_offered: bool,
     /// The person's own sections of the room list (T447).
     sections: sections::Sections,
+    /// The teams the person is in (T534).
+    teams: teams::Teams,
     drag: section_drag::Drag,
     /// The person's own devices (T469).
     own_devices: own_devices::OwnDevices,
@@ -1610,7 +1621,7 @@ impl Window {
                 self.forms_reconnected();
                 self.rooms = RoomList::new();
                 self.rooms.set_labels(self.room_labels.clone());
-                self.rooms.set_names(self.details.names());
+                self.name_rooms();
                 for room in &rooms {
                     self.rooms.add(room);
                     if let Some(settings) = self.room_settings.get(room) {
@@ -1902,6 +1913,7 @@ impl Window {
                 self.rooms_added(&rooms);
             }
             Update::Directs { offered, labels } => self.directs(offered, labels),
+            Update::Teams { offered, teams } => self.teams_listed(offered, teams),
             Update::RoomDetails { offered, details } => self.room_details(offered, details),
             Update::ArchivedRooms { offered, rooms } => self.archived_rooms(offered, rooms),
             Update::Posting { offered, rules } => self.posting(offered, rules),
@@ -1993,6 +2005,7 @@ impl Window {
                 self.activity_failed = false;
                 self.show_rooms = Show::All;
                 self.sections = sections::Sections::default();
+                self.teams = teams::Teams::default();
                 self.own_devices = own_devices::OwnDevices::default();
                 self.status = self.status.signed_out();
                 self.absences = absence::Absences::default();
@@ -2522,6 +2535,7 @@ impl Window {
             ui.add_space(4.0);
             self.new_room_button(ui, 28.0);
             self.direct_button(ui, 28.0);
+            self.new_team_button(ui, 28.0);
             if let Some(room) = self.room_list_ui(ui, 28.0, false) {
                 self.find.open = false;
                 self.open_room(&room, true);
@@ -3022,6 +3036,7 @@ impl Window {
                     }
                     self.new_room_button(ui, TOUCH_TARGET);
                     self.direct_button(ui, TOUCH_TARGET);
+                    self.new_team_button(ui, TOUCH_TARGET);
                     if let Some(room) = self.room_list_ui(ui, TOUCH_TARGET, true) {
                         self.open_room(&room, true);
                         self.phone_pane = PhonePane::Conversation;

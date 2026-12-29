@@ -61,6 +61,7 @@ use crewcraft_proto::polls::{NewPoll, Polls};
 use crewcraft_proto::receipts::Receipts;
 use crewcraft_proto::reports::{Handle, Reports};
 use crewcraft_proto::room_details::Detail;
+use crewcraft_proto::teams::{ChannelKind, Team, TeamAsk};
 use crewcraft_ui_model::guest::{GuestCommand, GuestMeetingChange, GuestUpdate};
 use crewcraft_ui_model::{CallPicturesState, CallSoundState, Command, DeviceTrouble, ScreensOffered, SoundLink, Transfer};
 use rand_core::{OsRng, RngCore};
@@ -505,6 +506,12 @@ pub enum Event {
         person: String,
         change: MemberChange,
         reason: String,
+    },
+    /// Whether the server has teams, and those the person is in with their channels. Before every `SignedIn` and the
+    /// `RoomDetails` with it, and whenever it changes (task T534).
+    Teams {
+        offered: bool,
+        teams: Vec<Team>,
     },
     /// Whether the server names rooms and takes a new name or topic for one, and each followed room's name and topic
     /// (empty: none), by room. Before every `SignedIn`, and whenever it changes (task T319c).
@@ -1010,6 +1017,42 @@ fn member_refusal(code: u16, person: &str, change: MemberChange) -> String {
     }
 }
 
+/// What the person asked to make: the channel in this team.
+enum New {
+    Room,
+    Team,
+    Channel(String),
+}
+
+impl New {
+    fn word(&self) -> &'static str {
+        match self {
+            Self::Room => "room",
+            Self::Team => "team",
+            Self::Channel(_) => "channel",
+        }
+    }
+}
+
+/// Make it, and return the room: a team's is its General channel.
+fn make(session: &mut SignedInSession, what: &New, name: &str, people: &[String]) -> Result<String, LabError> {
+    let ask = match what {
+        New::Room => return session.create_room(name, people),
+        New::Team => TeamAsk::Create { name: name.to_owned(), people: people.to_vec() },
+        New::Channel(team) => TeamAsk::AddChannel { team: team.clone(), name: name.to_owned() },
+    };
+    session.team(&ask)?.ok_or(LabError::Chat(ChatError::UnexpectedResponse))
+}
+
+/// Give `room` what the person asked for. In a team's General channel the name is the team's (task T534).
+fn describe(session: &mut SignedInSession, room: &str, what: Detail, text: &str) -> Result<(), LabError> {
+    let team = session.team_of(room).filter(|_| what == Detail::Name && session.channel_kind(room) == Some(ChannelKind::General));
+    match team.map(|team| team.team.clone()) {
+        Some(team) => session.team(&TeamAsk::Rename { team, name: text.to_owned() }).map(drop),
+        None => session.describe_room(room, what, text).map(drop),
+    }
+}
+
 /// Why the server did not give a room another name or topic, in the person's words (task T319c).
 fn describe_refusal(code: u16, what: Detail) -> &'static str {
     match (code, what) {
@@ -1325,6 +1368,7 @@ impl Worker {
             caught_up: BTreeMap::new(),
             directs_sent: None,
             details_sent: None,
+            teams_sent: None,
             archived_sent: None,
             posting_sent: None,
             saved_sent: None,
@@ -1595,6 +1639,8 @@ struct Run {
     directs_sent: Option<BTreeMap<String, String>>,
     /// What the last `RoomDetails` said, on this connection (task T319c).
     details_sent: Option<BTreeMap<String, (String, String)>>,
+    /// What the last `Teams` said, on this connection (task T534).
+    teams_sent: Option<(bool, Vec<Team>)>,
     /// What the last `ArchivedRooms` said, on this connection (task T509).
     archived_sent: Option<BTreeSet<String>>,
     /// What the last `Posting` said, on this connection (task T521).
@@ -1804,7 +1850,9 @@ impl Run {
                 Some(Input::Command(Command::Save { file, size, name, to })) => self.save(file, size, name, to),
                 Some(Input::Command(Command::Continue { archive })) => self.continue_archive(archive),
                 Some(Input::Command(Command::FindPeople { query })) => self.find_people(query),
-                Some(Input::Command(Command::CreateRoom { name, people })) => self.create_room(&name, &people),
+                Some(Input::Command(Command::CreateRoom { name, people })) => self.create_room(&New::Room, &name, &people),
+                Some(Input::Command(Command::CreateTeam { name, people })) => self.create_room(&New::Team, &name, &people),
+                Some(Input::Command(Command::AddChannel { team, name })) => self.create_room(&New::Channel(team), &name, &[]),
                 Some(Input::Command(Command::OpenDirect { person })) => self.open_direct(&person),
                 Some(Input::Command(Command::ShowMembers { room })) => self.show_members(room),
                 Some(Input::Command(Command::ListMentionable { room })) => self.list_mentionable(room),
@@ -1977,6 +2025,7 @@ impl Run {
         self.room_settings_sent.clear();
         self.directs_sent = None;
         self.details_sent = None;
+        self.teams_sent = None;
         self.archived_sent = None;
         self.posting_sent = None;
         self.read_states_sent.clear();
@@ -2779,16 +2828,19 @@ impl Run {
         self.emit(Event::People { query, found });
     }
 
-    /// Make a group room (task T317), which is followed; the window opens it. One the app could not follow is not made.
-    fn create_room(&mut self, name: &str, people: &[String]) {
+    /// Make a group room (task T317), a team or a channel (task T534), which is followed; the window opens it. One the app
+    /// could not follow is not made.
+    fn create_room(&mut self, what: &New, name: &str, people: &[String]) {
         let limit = self.room_limit();
+        let word = what.word();
         let reason = match self.session.as_mut() {
-            None => "The app is not connected to the server right now, so no room was made. Try again once it is.".to_owned(),
-            Some(session) if !session.creates_rooms() => Problem::CreateRoomsNotOffered.to_string(),
+            None => format!("The app is not connected to the server right now, so no {word} was made. Try again once it is."),
+            Some(session) if matches!(what, New::Room) && !session.creates_rooms() => Problem::CreateRoomsNotOffered.to_string(),
+            Some(session) if !matches!(what, New::Room) && !session.teams_offered() => "This server has no teams.".to_owned(),
             Some(_) if self.followed.len() >= limit => {
-                format!("You are in {limit} rooms, the most this app can show, so no room was made.")
+                format!("You are in {limit} rooms, the most this app can show, so no {word} was made.")
             }
-            Some(session) => match session.create_room(name, people) {
+            Some(session) => match make(session, what, name, people) {
                 Ok(room) => match self.follow_own(&room) {
                     Ok(()) => {
                         // Named before the window opens it, without waiting for the next room list (task T319c).
@@ -2802,17 +2854,24 @@ impl Run {
                 Err(LabError::Chat(ChatError::Rejected(E_NO_SUCH_PERSON))) => {
                     let gone = |person: &&String| session.find_people(person).is_ok_and(|found| !found.people.contains(person));
                     let who = people.iter().find(gone).map_or("Someone you picked", String::as_str);
-                    format!("{who} cannot be put in a room any more, so no room was made. Take them out and try again.")
+                    format!("{who} cannot be put in a {word} any more, so no {word} was made. Take them out and try again.")
                 }
-                Err(LabError::Chat(ChatError::Rejected(code))) => match code {
-                    E_BAD_NAME => "A room name is 1 to 64 characters on one line, none of them invisible. No room was made.".to_owned(),
-                    E_TOO_MANY_ROOMS => "You have made as many rooms as one person can in a day, so no room was made.".to_owned(),
-                    _ => "The server did not make the room.".to_owned(),
+                Err(LabError::Chat(ChatError::Rejected(code))) => match (code, what) {
+                    (E_BAD_NAME, _) => format!("A {word} name is 1 to 64 characters on one line, none of them invisible. No {word} was made."),
+                    (E_TOO_MANY_ROOMS, New::Channel(_)) => {
+                        "This team has as many channels as it can, or you have made as many as one person can in a day. No channel was made."
+                            .to_owned()
+                    }
+                    (E_TOO_MANY_ROOMS, _) => format!("You have made as many rooms as one person can in a day, so no {word} was made."),
+                    (E_NAME_TAKEN, _) => "This team has a channel with that name. No channel was made.".to_owned(),
+                    (E_NOT_ALLOWED, New::Channel(_)) => "Only an admin or an owner of the team can add a channel.".to_owned(),
+                    (E_NO_SUCH_ROOM, New::Channel(_)) => "You are no longer in this team.".to_owned(),
+                    _ => format!("The server did not make the {word}."),
                 },
                 Err(error) => {
                     let problem = self.request_failed(error);
                     if problem.ends_session() {
-                        "The connection was lost before the server answered. Look for the room in your list before you try again.".to_owned()
+                        format!("The connection was lost before the server answered. Look for the {word} in your list before you try again.")
                     } else {
                         problem.to_string()
                     }
@@ -2939,8 +2998,8 @@ impl Run {
         }
     }
 
-    /// Say each followed room's name (a channel's with its team's before it, task T533) and topic, which are archived and who can write in them, as the last room list had
-    /// them, if that changed (tasks T319c, T509, T521).
+    /// Say the person's teams, and each followed room's name and topic, which are archived and who can write in them, as
+    /// the last room list had them, if that changed (tasks T319c, T509, T521, T534).
     fn publish_details(&mut self) {
         let Some(session) = self.session.as_ref() else { return };
         let (offered, archives) = (session.describes_rooms(), session.archives_rooms());
@@ -2952,10 +3011,13 @@ impl Run {
             .room_details()
             .iter()
             .filter(|(room, _)| self.followed.contains(*room))
-            .map(|(room, (name, topic))| {
-                (room.clone(), (session.team_of(room).map_or_else(|| name.clone(), |team| format!("{} / {name}", team.name)), topic.clone()))
-            })
+            .map(|(room, said)| (room.clone(), said.clone()))
             .collect();
+        let teams = (session.teams_offered(), session.teams().to_vec());
+        if self.teams_sent.as_ref() != Some(&teams) {
+            self.teams_sent = Some(teams.clone());
+            self.emit(Event::Teams { offered: teams.0, teams: teams.1 });
+        }
         if self.details_sent.as_ref() != Some(&details) {
             self.details_sent = Some(details.clone());
             self.emit(Event::RoomDetails { offered, details });
@@ -2978,11 +3040,17 @@ impl Run {
             Some(session) if !session.describes_rooms() => "This server does not let the app change a room's name or topic.".to_owned(),
             Some(session) if what == Detail::Archived && !session.archives_rooms() => "This server does not archive rooms.".to_owned(),
             Some(session) if what == Detail::Posting && !session.sets_posting() => "On this server everyone can write in every room.".to_owned(),
-            Some(session) => match session.describe_room(&room, what, text) {
-                Ok(_) => {
+            // The name of a team is changed where its people are.
+            Some(session) => match describe(session, &room, what, text) {
+                Ok(()) => {
                     // The window shows what the server stored, so the list is read before it is told.
                     self.follow_new_rooms();
                     return self.emit(Event::RoomDescribed { room, what });
+                }
+                Err(LabError::Usage | LabError::Chat(ChatError::Rejected(E_BAD_NAME)))
+                    if what == Detail::Name && session.channel_kind(&room) == Some(ChannelKind::General) =>
+                {
+                    "A team name is 1 to 64 characters on one line, none of them invisible. The team was not renamed.".to_owned()
                 }
                 Err(LabError::Usage) => describe_refusal(E_BAD_NAME, what).to_owned(),
                 Err(LabError::Chat(ChatError::Rejected(E_NO_SUCH_ROOM))) if self.synced.contains(&room) => {
@@ -2990,7 +3058,7 @@ impl Run {
                     return self.drop_room(&room);
                 }
                 Err(LabError::Chat(ChatError::Rejected(E_FIXED_ROOM))) if session.channel_kind(&room).is_some() => {
-                    "The General channel of a team keeps its name and is not archived.".to_owned()
+                    "The General channel of a team is not archived.".to_owned()
                 }
                 Err(LabError::Chat(ChatError::Rejected(code))) => describe_refusal(code, what).to_owned(),
                 Err(error) => {
