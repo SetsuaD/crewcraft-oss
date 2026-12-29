@@ -3,7 +3,8 @@
 //! room is made the first time, and the message is made once for the key, as `service_post` makes any.
 //!
 //! Owns: `NoticeRooms`, which room each service has for each person and name (rebuilt from the journal on every start),
-//! the replay of its record (`replay`, called by `DurableServer::open`) and `DurableServer::service_notify`. Calls
+//! the replay of its record (`replay`, called by `DurableServer::open`), `DurableServer::service_notify` and
+//! `DurableServer::notice_room_ahead`. Calls
 //! `service_post` (the key and the message) and `new_room::People` (who has an account here). Called by `connection`,
 //! for a service account's connection only.
 //!
@@ -12,10 +13,14 @@
 //! for the same person and name gets a room of its own, and learns nothing of the first. It is an ordinary room and no
 //! direct message: a direct message is one only while its two people are alone in it (`direct`).
 //!
+//! An operator can have the room made before the first notice, and pinned to the top of the person's list
+//! (`notice_room_ahead`, task T519).
+//!
 //! The room's short name has a `.`, which `room_name::slug` never makes, so no group can take it or learn of it.
 
 use std::collections::{BTreeMap, HashMap};
 
+use crewcraft_proto::room_settings::RoomSetting;
 use crewcraft_proto::service_post::valid_key;
 use sha2::{Digest, Sha256};
 
@@ -66,6 +71,15 @@ pub enum NoticeError {
     TakenOut,
     /// The message was refused, or the journal failed (the server is then poisoned).
     Post(ServicePostError),
+}
+
+/// What `notice_room_ahead` found or did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ahead {
+    pub room: String,
+    pub made: bool,
+    /// It was pinned now.
+    pub pinned: bool,
 }
 
 /// Apply a `NoticeRoom` record at start-up, as the change that wrote it did: `None` once applied, any other record
@@ -135,12 +149,50 @@ impl DurableServer {
         self.service_post(&room, service, key, text, now_ms).map_err(NoticeError::Post)
     }
 
+    /// Make the room in which `service` will post notices for `person` under `room_name`, before there is one (task T519).
+    /// With `pin` it goes to the top of the person's list, unless they ever changed one of their own settings for it:
+    /// then the place is their choice. `Ok(None)`: the person has left the room, so none is made until there is
+    /// something to tell them.
+    pub fn notice_room_ahead(
+        &mut self,
+        service: &str,
+        person: &str,
+        room_name: &str,
+        pin: bool,
+        known: &dyn People,
+    ) -> Result<Option<Ahead>, NoticeError> {
+        let durable = |error| NoticeError::Post(ServicePostError::Durable(error));
+        self.check_alive().map_err(durable)?;
+        let name = room_name::validate(room_name).map_err(NoticeError::BadName)?;
+        if !known.includes(person) {
+            return Err(NoticeError::NoSuchPerson);
+        }
+        let had = self.notice_rooms.of(service, person);
+        let (room, made) = match had.and_then(|rooms| rooms.get(&name)).and_then(|rooms| rooms.last()) {
+            Some(room) => (room.clone(), false),
+            None if had.is_some_and(|rooms| rooms.len() >= MAX_NOTICE_ROOMS) => return Err(NoticeError::TooManyRooms),
+            None => (self.record_notice_room(service, person, &name).map_err(durable)?, true),
+        };
+        let Ok((_, changes)) = self.server.room(&room).and_then(|room| room.room_settings(person).map_err(ServerError::Service)) else {
+            return Ok(None);
+        };
+        let pinned = pin && changes == 0;
+        if pinned {
+            self.set_room_setting(&room, person, RoomSetting::Pinned, true).map_err(durable)?;
+        }
+        Ok(Some(Ahead { room, made, pinned }))
+    }
+
     /// Make the person's room for a first message `text`, and record it.
     fn make_notice_room(&mut self, service: &str, person: &str, name: &str, text: &str, now_ms: u64) -> Result<String, DurableError> {
         RoomService::check_text(text).map_err(|error| DurableError::Server(ServerError::Service(error)))?;
         if !self.server.may_post_now(service, now_ms) {
             return Err(DurableError::Server(ServerError::RateLimited));
         }
+        self.record_notice_room(service, person, name)
+    }
+
+    fn record_notice_room(&mut self, service: &str, person: &str, name: &str) -> Result<String, DurableError> {
         let room = apply(&mut self.server, &mut self.notice_rooms, service, person, name).map_err(DurableError::Server)?;
         self.record(&Op::NoticeRoom { service: service.to_owned(), person: person.to_owned(), name: name.to_owned() })?;
         Ok(room)

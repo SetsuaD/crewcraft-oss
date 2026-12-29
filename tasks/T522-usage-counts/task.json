@@ -1,0 +1,28 @@
+{
+  "id": "T522-usage-counts",
+  "title": "How much the server is used, day by day",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/src/control.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/room_admin.rs",
+    "apps/crewcraft-server/tests/t522_usage_command.rs",
+    "crates/server-core/src/calls.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/usage.rs",
+    "docs/SERVER.md"
+  ],
+  "test_path": "crates/server-core/tests/t522_usage.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t522_usage",
+  "depends_on": [
+    "T507-room-admin"
+  ],
+  "spec": "`crewcraft-server usage <data> [<days>]` prints a line for each of the last 30 days, or as many as the operator says up to 366, and one for all of them together: people who wrote a message or were in a call, messages, messages of service accounts, files, calls, calls nobody else joined, and minutes of calls. Only counts, tabs between them, under a line that names them; no person and no room. Days are in UTC, a call counts for the day it started, and a person once in the sum. Deleted messages, imported history and people's own notes are left out. Everything is counted from what the server keeps anyway. It works on a running and on a stopped server.",
+  "status": "done",
+  "context": [
+    "crates/server-core/src/usage.rs",
+    "apps/crewcraft-server/src/room_admin.rs",
+    "docs/SERVER.md"
+  ]
+}

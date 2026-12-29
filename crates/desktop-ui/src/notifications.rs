@@ -22,7 +22,9 @@
 //! While it is quiet on this computer (`quiet.rs`, T444) or the person is not to be disturbed (`status.rs`, T481) nothing asks for a notification or for attention. What came then
 //! is not told later, except an urgent message that is still not read.
 //!
-//! A call that rings (`ring.rs`, T476) has a notification too.
+//! A call that rings (`ring.rs`, T476) has a notification too, and so has a message that was reported, for a moderator
+//! (`reports.rs`, T517): under `REPORTS` instead of a room, without the message's words or anybody's name. Guests who wait
+//! to be let into a meeting (`guest_lobby.rs`, T518) have one a room, beside that of its messages.
 //!
 //! An urgent message (T441) is told again every `URGENT_EVERY` until one of those things happens, at most `URGENT_TIMES`
 //! times. The app says which message that is (`Update::Urgent`); the window keeps the time.
@@ -46,6 +48,11 @@ const MAX_BODY_CHARS: usize = 120;
 /// How long until an urgent message is told again, in seconds, and how often it is told again (T441).
 const URGENT_EVERY: f64 = 120.0;
 const URGENT_TIMES: u8 = 10;
+
+/// Stands for a room in the notification of a new report. No room has a `/` in its name.
+const REPORTS: &str = "moderators/reports";
+/// Before the room, in the notification of the guests who wait for a meeting of it.
+const GUESTS: &str = "guests/";
 
 /// What the system should show, or stop showing. `Debug` never shows a room's label or a message's words.
 #[derive(Clone, PartialEq, Eq)]
@@ -264,6 +271,55 @@ impl Window {
         }
     }
 
+    /// Somebody reported a message, and the person is a moderator (T517): ask for a notification, unless they look at the
+    /// reports.
+    pub(crate) fn tell_report(&mut self) {
+        if self.reports_in_front() || self.held_back().is_some() {
+            return;
+        }
+        self.watch.up.insert(REPORTS.to_owned());
+        let (title, body) = ("Reported messages".to_owned(), "A message was reported to the moderators.".to_owned());
+        self.watch.queued.push(Notification::Show { room: REPORTS.to_owned(), title, body });
+        self.watch.want(Attention::Message);
+    }
+
+    /// Another guest waits to be let into a meeting of `room` (T518): ask for a notification, unless the person looks at
+    /// its lobby.
+    pub(crate) fn tell_guest(&mut self, room: &str) {
+        if self.lobby_in_front().as_deref() == Some(room) || self.held_back().is_some() {
+            return;
+        }
+        let (key, title) = (format!("{GUESTS}{room}"), self.label(room));
+        self.watch.up.insert(key.clone());
+        self.watch.queued.push(Notification::Show { room: key, title, body: "A guest is waiting to be let in.".to_owned() });
+        self.watch.want(Attention::Message);
+    }
+
+    /// Nobody waits to be let into a meeting of `room`, or it no longer is the person's to say (T518).
+    pub(crate) fn no_guest(&mut self, room: &str) {
+        self.watch.take_down(&format!("{GUESTS}{room}"));
+    }
+
+    /// The person may let no guests in any more (T518).
+    pub(crate) fn no_guests(&mut self) {
+        let up: Vec<_> = self.watch.up.iter().filter(|key| key.starts_with(GUESTS)).cloned().collect();
+        up.iter().for_each(|key| self.watch.take_down(key));
+    }
+
+    /// The room whose lobby the person has in front of them.
+    fn lobby_in_front(&self) -> Option<String> {
+        self.lobby_room().filter(|_| self.watch.focused && self.calendar.open).map(str::to_owned)
+    }
+
+    /// No report is open any more, or the person is no moderator any more (T517).
+    pub(crate) fn no_reports(&mut self) {
+        self.watch.take_down(REPORTS);
+    }
+
+    fn reports_in_front(&self) -> bool {
+        self.watch.focused && self.reports.list_open()
+    }
+
     /// `line` is the urgent message of `room` that the person has not read, or there is none (T441).
     pub(crate) fn watch_urgent(&mut self, room: &str, line: Option<Line>) {
         let Some(line) = line else { return self.watch.stop_ringing(room) };
@@ -334,6 +390,7 @@ impl Window {
     pub(crate) fn watch_settings(&mut self, room: &str, settings: RoomSettings) {
         if settings.muted || settings.hidden {
             self.watch.take_down(room);
+            self.no_guest(room);
         }
     }
 
@@ -343,6 +400,12 @@ impl Window {
         self.watch.focused = ui.input(|input| input.focused);
         if let Some(room) = self.rooms.selected().filter(|room| self.in_front(room)).map(str::to_owned) {
             self.watch.take_down(&room);
+        }
+        if self.reports_in_front() {
+            self.watch.take_down(REPORTS);
+        }
+        if let Some(room) = self.lobby_in_front() {
+            self.no_guest(&room);
         }
         self.ring_again(ui);
         // The taskbar or dock (T349). News that came while the window has the keyboard asks for nothing.
@@ -384,8 +447,14 @@ impl Window {
 
     /// The person chose the notification for `room`: open the room, as choosing it in the room list does, and say
     /// so. `false`, and nothing changes, when they are signed out or no longer have the room: a notification opens
-    /// nothing the room list would not.
+    /// nothing the room list would not. The one for a report opens the reports (T517), the one for a guest the lobby (T518).
     pub fn open_notified(&mut self, room: &str) -> bool {
+        if room == REPORTS {
+            return self.open_reports_notified();
+        }
+        if let Some(room) = room.strip_prefix(GUESTS) {
+            return self.open_lobby_notified(room);
+        }
         let listed = self.rooms.rows().iter().any(|row| row.name == room);
         if self.screen() != Screen::Chat || !listed {
             return false;

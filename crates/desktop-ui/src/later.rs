@@ -21,7 +21,7 @@ const MORNING: u32 = 8;
 const AS_WRITTEN: &str = "%Y-%m-%d %H:%M";
 
 /// `ms` as a person writes it and `read_time` reads it.
-fn written(clock: Clock, ms: u64) -> String {
+pub(crate) fn written(clock: Clock, ms: u64) -> String {
     let Some(at) = local(clock, ms) else { return String::new() };
     format!("{}-{:02}-{:02} {:02}:{:02}", at.year(), at.month(), at.day(), at.hour(), at.minute())
 }
@@ -48,7 +48,7 @@ pub fn stopped_words(why: Stopped) -> &'static str {
 }
 
 /// Times people often want, by name.
-fn offered_times(clock: Clock) -> Vec<(&'static str, u64)> {
+pub(crate) fn offered_times(clock: Clock) -> Vec<(&'static str, u64)> {
     let now = (clock.now_ms)();
     let morning = |days: u64| {
         let day = local(clock, now)?.date_naive().checked_add_days(Days::new(days))?;

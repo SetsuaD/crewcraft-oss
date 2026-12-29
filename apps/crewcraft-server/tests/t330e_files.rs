@@ -213,6 +213,11 @@ fn no_wake() -> Wake {
     Arc::new(|| {})
 }
 
+/// The file that was uploaded, whatever else the app told in the same turn.
+fn uploaded(updates: &[Update]) -> Option<FileChip> {
+    updates.iter().find_map(|update| if let Update::Uploaded { file, .. } = update { Some(file.clone()) } else { None })
+}
+
 fn poll_until(controller: &mut Controller, what: &str, want: impl Fn(&Update) -> bool) -> Vec<Update> {
     let deadline = Instant::now() + WAIT;
     let mut seen = Vec::new();
@@ -285,13 +290,7 @@ fn a_file_goes_from_one_person_to_another() {
     assert!(alice.act(Action::Room(Command::Sync { room: room.clone() })).is_empty());
     assert!(alice.act(Action::Room(Command::Attach { room: room.clone(), path: source })).is_empty());
     let updates = poll_until(&mut alice, "the upload", |update| matches!(update, Update::Uploaded { .. }));
-    let chip = updates
-        .iter()
-        .find_map(|update| match update {
-            Update::Uploaded { file, .. } => Some(file.clone()),
-            _ => None,
-        })
-        .unwrap();
+    let chip = uploaded(&updates).unwrap();
     assert_eq!((chip.name.as_str(), chip.size), ("quarterly report.bin", bytes.len() as u64));
     assert!(alice.act(Action::Room(Command::PostFiles { room: room.clone(), text: "the report".into(), files: vec![chip.file] })).is_empty());
 
@@ -328,7 +327,7 @@ fn a_file_goes_from_one_person_to_another() {
     fs::write(&photo, [start.as_slice(), notes, picture].concat()).unwrap();
     assert!(alice.act(Action::Room(Command::Attach { room: room.clone(), path: photo })).is_empty());
     let updates = poll_until(&mut alice, "the photo's upload", |update| matches!(update, Update::Uploaded { .. }));
-    let Some(Update::Uploaded { file: chip, .. }) = updates.last().cloned() else { panic!("no photo") };
+    let Some(chip) = uploaded(&updates) else { panic!("no photo") };
     let post = Command::PostFiles { room: room.clone(), text: String::new(), files: vec![chip.file] };
     assert!(alice.act(Action::Room(post)).is_empty());
     poll_until(
@@ -348,7 +347,7 @@ fn a_file_goes_from_one_person_to_another() {
     let name = "picture-2026-12-27-140705.png".to_owned();
     assert!(alice.act(Action::AttachPicture { room: room.clone(), name: name.clone(), picture: picture.clone() }).is_empty());
     let updates = poll_until(&mut alice, "the picture's upload", |update| matches!(update, Update::Uploaded { .. }));
-    let Some(Update::Uploaded { file: chip, .. }) = updates.last().cloned() else { panic!("no picture") };
+    let Some(chip) = uploaded(&updates) else { panic!("no picture") };
     assert_eq!(chip.name, name);
     let post = Command::PostFiles { room: room.clone(), text: String::new(), files: vec![chip.file] };
     assert!(alice.act(Action::Room(post)).is_empty());

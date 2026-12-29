@@ -72,7 +72,10 @@ impl Window {
         let before = self.call_muted();
         self.call_sound = Some(sound);
         match (before, self.call_muted()) {
-            (Some(false), Some(true)) => self.announce_of_call("Your microphone is muted.".to_owned()),
+            (Some(false), Some(true)) => {
+                let words = self.muted_words();
+                self.announce_of_call(words);
+            }
             (Some(true), Some(false)) => self.announce_of_call("Your microphone is on.".to_owned()),
             _ => {}
         }
@@ -142,6 +145,7 @@ impl Window {
                             self.toggle_screen(Some(share.id));
                         }
                     }
+                    self.act_buttons(ui, height);
                     if self.sound_offered() {
                         let text = if self.pictures.has_camera { "Devices" } else { "Sound" };
                         let sound = ui.add(Button::new(text).min_size(vec2(0.0, height)));
@@ -163,6 +167,7 @@ impl Window {
             if phone {
                 ui.add(Label::new(text.as_str()).truncate());
             }
+            self.act_rows(ui, height);
             let mut problems = self.call_sound.as_ref().map(problems).unwrap_or_default();
             problems.extend(camera_problem(&self.pictures.state));
             problems.extend(screen_problem(&self.pictures.state));

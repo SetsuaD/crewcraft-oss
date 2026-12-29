@@ -2,13 +2,14 @@
 //!
 //! Owns: the dialog that asks what is wrong with a message, and, for a moderator, the button and the dialog with the open
 //! reports. The app says that the person is a moderator by sending the reports (`Update::Reports`), whenever they changed.
+//! What the system shows when one comes is in `notifications.rs` (T517).
 
 use crewcraft_client_core::reports::{Handle, MAX_REASON, Report, Reports as Listed};
 use crewcraft_ui_model::Command;
 use egui::{Align2, Button, Id, Key, Label, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};
 
 use crate::new_room::part;
-use crate::{Action, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, app_bar_button, focus_if, live_label, shown_time};
+use crate::{Action, PHONE_MAX_WIDTH, Screen, TOUCH_TARGET, Window, app_bar_button, focus_if, live_label, shown_time};
 
 /// A character is at most four bytes.
 const MAX_REASON_CHARS: usize = MAX_REASON / 4;
@@ -45,6 +46,8 @@ pub(crate) struct Reports {
     newest: u64,
     open: bool,
     opener: Option<Id>,
+    /// The button that opens them, where it was drawn last.
+    button: Option<Id>,
     /// The report whose message is to be deleted, once the moderator says so again.
     deleting: Option<u64>,
     /// What the change that was sent does, until it is answered.
@@ -56,6 +59,11 @@ pub(crate) struct Reports {
 impl Reports {
     pub(crate) fn dialog_open(&self) -> bool {
         self.open || self.reporting.is_some()
+    }
+
+    /// Whether the moderator has the reports in front of them.
+    pub(crate) fn list_open(&self) -> bool {
+        self.open
     }
 
     pub(crate) fn failed(&mut self, why: String) {
@@ -75,10 +83,13 @@ impl Window {
         let form = &mut self.reports;
         // What was there when they signed in is on the button.
         let came = newest > form.newest && form.listed.is_some();
+        let from_others = |report: &Report| report.number > form.newest && !report.reporter.eq_ignore_ascii_case(&self.email);
+        let news = came && listed.iter().flat_map(|listed| &listed.listed).any(from_others);
         form.newest = form.newest.max(newest);
         if listed.is_none() {
             form.open = false;
         }
+        let none = listed.as_ref().is_none_or(|listed| listed.open == 0);
         form.listed = listed;
         if let Some(says) = form.sent.take() {
             form.says = says.to_owned();
@@ -87,6 +98,23 @@ impl Window {
         } else if came {
             self.announce("A message was reported to the moderators.".to_owned());
         }
+        if none {
+            self.no_reports();
+        } else if news {
+            self.tell_report();
+        }
+    }
+
+    /// The moderator chose the notification of a report (T517). `false` when they are none any more, or signed out.
+    /// What they were doing in another dialog stays: then the button in the app bar says that there are reports.
+    pub(crate) fn open_reports_notified(&mut self) -> bool {
+        if self.screen() != Screen::Chat || !self.reports_listed() {
+            return false;
+        }
+        if !self.dialog_open() && !self.go_to_open() {
+            self.open_reports(self.reports.button);
+        }
+        true
     }
 
     /// The button that opens the reports: in the app bar, or `wide` in a phone's Account pane.
@@ -98,6 +126,7 @@ impl Window {
         } else {
             app_bar_button(ui, 40.0, self.reports.open, &label)
         };
+        self.reports.button = Some(button.id);
         if button.clicked() {
             self.open_reports(Some(button.id));
         }

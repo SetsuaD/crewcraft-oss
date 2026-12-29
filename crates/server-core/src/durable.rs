@@ -71,6 +71,8 @@ pub struct DurableServer {
     uploads: HashMap<[u8; 16], Upload>,
     /// The storage each person's files may take (task T332a).
     quota: u64,
+    /// Since when files wait for a message (task T530).
+    pub(crate) unposted: crate::unposted::Unposted,
     /// The files each message carries, by room and message cursor (task T330c).
     pub(crate) attachments: HashMap<(String, u64), Vec<[u8; 16]>>,
     /// Which message each attached file is on.
@@ -263,10 +265,15 @@ pub fn valid_file_name(name: &str) -> bool {
 pub const MAX_SEARCH_HITS: usize = 100;
 
 impl DurableServer {
+    /// How many bytes of a last record that was not written to its end `open` cut off the journal.
+    pub fn cut_at_open(&self) -> u64 {
+        self.journal.cut_at_open()
+    }
+
     /// Open the journal at `path` (as `Journal::open`, creating it if missing) and replay its records in order into a
     /// fresh `Server`: `CreateRoom`, `AddMember`, `RemoveMember`, `Post`, `Edit`, `Delete`, `MarkRead` and `MarkUnread` call the
     /// matching `Server` method with the recorded fields. Any record that does not decode, or that the server refuses,
-    /// is `Corrupt { index }`.
+    /// is `Corrupt { index }`. A journal that is damaged before its last record is `JournalError::Damaged`, unchanged.
     pub fn open(path: &Path) -> Result<Self, DurableError> {
         let (journal, records) = Journal::open(path).map_err(DurableError::Journal)?;
         let mut server = Server::new();
@@ -430,6 +437,12 @@ impl DurableServer {
                 files.insert(file, StoredFile { room: slug, uploader, sha256, size, name, image });
                 continue;
             }
+            if let Op::DropFile { file } = op {
+                if attached.contains_key(&file) || files.remove(&file).is_none() {
+                    return Err(DurableError::Corrupt { index });
+                }
+                continue;
+            }
             // A forwarded message (task T440) is nobody's news: activity does not hear of it.
             if let Op::Forward { slug, author, .. } = &op {
                 let places = crate::forward::Places {
@@ -478,7 +491,7 @@ impl DurableServer {
                 {
                     return Err(DurableError::Corrupt { index });
                 }
-                let cursor = server.post(&slug, &author, &text, now_ms).map_err(|_| DurableError::Corrupt { index })?;
+                let cursor = server.reply(&slug, &author, &text, now_ms).map_err(|_| DurableError::Corrupt { index })?;
                 activity.replayed(
                     activity_op.as_ref(),
                     ActivityView { server: &server, messages: &previews, parents: &parents, calls: &calls, guests: &guests },
@@ -539,6 +552,7 @@ impl DurableServer {
             store: None,
             uploads: HashMap::new(),
             quota: DEFAULT_QUOTA,
+            unposted: crate::unposted::Unposted::default(),
             attachments,
             attached,
             detached,
@@ -744,13 +758,13 @@ impl DurableServer {
 
     /// Reply to the message at `parent` in `slug`, in its thread (task T340a). The parent must be a live, top-level
     /// message in current state (`NoParent` otherwise: missing, deleted, or itself a reply); the reply is then
-    /// posted as `post` would, and recorded with its parent in ONE record.
+    /// posted as `post` would, where the room lets the author reply (task T521), and recorded with its parent in ONE record.
     pub fn reply(&mut self, slug: &str, author: &str, parent: u64, text: &str, now_ms: u64) -> Result<u64, ReplyError> {
         self.check_alive().map_err(ReplyError::Durable)?;
         if !self.is_live_post(slug, author, parent) || self.parents.contains_key(&(slug.to_owned(), parent)) {
             return Err(ReplyError::NoParent);
         }
-        let cursor = self.server.post(slug, author, text, now_ms).map_err(|error| ReplyError::Durable(DurableError::Server(error)))?;
+        let cursor = self.server.reply(slug, author, text, now_ms).map_err(|error| ReplyError::Durable(DurableError::Server(error)))?;
         let op = Op::Reply { slug: slug.to_owned(), author: author.to_owned(), parent, text: text.to_owned(), now_ms };
         self.record(&op).map_err(ReplyError::Durable)?;
         index_event_with_source(&self.server, &mut self.search, &mut self.previews, slug, author, cursor, Some(text));
@@ -1262,6 +1276,14 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
             server.status_again(&user, choice, text, until_ms);
             Ok(0)
         }
+        Op::Absence { user, absence } => {
+            server.statuses.be_absent(&user, absence);
+            Ok(0)
+        }
+        Op::PeopleGroup { name, person, on } => {
+            server.change_group(&name, &person, on);
+            Ok(0)
+        }
         Op::Receipts { user, on } => {
             server.set_receipts(&user, on);
             Ok(0)
@@ -1307,6 +1329,7 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         }
         // Handled before `replay` is called: a file record changes no room, and a post with files needs the records.
         Op::FileStored { .. }
+        | Op::DropFile { .. }
         | Op::PostFiles { .. }
         | Op::Reply { .. }
         | Op::Quote { .. }

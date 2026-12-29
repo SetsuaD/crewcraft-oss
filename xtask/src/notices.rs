@@ -4,6 +4,8 @@
 //!
 //! `cargo tree` says what the program links, without what only runs during the build; `cargo metadata` says where each
 //! crate's files are. Metadata alone would name too much: it unites the features of the whole workspace.
+//!
+//! Neither knows what the linker adds from its own toolchain: that is [`TOOLCHAIN`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -24,6 +26,15 @@ usage: cargo xtask licenses --package <name> --target <triple>... --out <file>
 
 Writes the licenses of the software by others that a program of this workspace contains, for a package or an image
 built in another way than with the commands here. Those put the file into every package themselves.";
+
+/// What the linker puts into a program from its own toolchain: the end of the targets' names, the name of what is
+/// added, its license, its source, and its folder in `xtask/licenses`, where a README says how it was found.
+const TOOLCHAIN: &[(&str, &str, &str, &str, &str)] = &[
+    ("-windows-gnu", "MinGW-w64 runtime", "ZPL-2.1 and others", "http://mingw-w64.sourceforge.net", "mingw-w64"),
+    ("-windows-gnu", "GCC runtime library", "GPL-3.0-or-later WITH GCC-exception-3.1", "https://gcc.gnu.org", "gcc-runtime"),
+    ("-linux-android", "LLVM libunwind", "Apache-2.0 WITH LLVM-exception", "https://github.com/llvm/llvm-project", "llvm-libunwind"),
+    ("-linux-android", "Android start file", "BSD-2-Clause", "https://android.googlesource.com/platform/bionic", "android-start-file"),
+];
 
 /// The words a license file's name starts with.
 const NAMES: [&str; 9] = ["license", "licence", "copying", "copyright", "notice", "unlicense", "ofl", "third-party", "thirdparty"];
@@ -71,7 +82,7 @@ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ";
 
-/// A crate that is linked, as its manifest describes it.
+/// A crate that is linked, as its manifest describes it, or a part of the linker's toolchain, which has no version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Linked {
     pub name: String,
@@ -175,6 +186,20 @@ fn standard(linked: &Linked, apache: &str) -> Option<String> {
     }
 }
 
+/// The parts of the linker's toolchain in a program for `triple`.
+fn of_toolchain(root: &Path, triple: &str) -> Vec<Linked> {
+    let added = TOOLCHAIN.iter().filter(|(target, ..)| triple.ends_with(target));
+    let linked = added.map(|(_, name, license, source, folder)| Linked {
+        name: (*name).to_owned(),
+        version: String::new(),
+        license: (*license).to_owned(),
+        repository: (*source).to_owned(),
+        authors: Vec::new(),
+        dir: root.join("xtask/licenses").join(folder),
+    });
+    linked.collect()
+}
+
 /// The contents of [`FILE`]. `apache` is the text of the Apache License 2.0. A crate whose license has no text here
 /// is an error: a package must not leave without it.
 pub fn notices(program: &str, crates: &[Linked], apache: &str) -> Result<String> {
@@ -188,7 +213,7 @@ pub fn notices(program: &str, crates: &[Linked], apache: &str) -> Result<String>
     let mut numbers: BTreeMap<String, usize> = BTreeMap::new();
     let (mut kept, mut entries): (Vec<(String, Vec<String>)>, String) = (Vec::new(), String::new());
     for (linked, found) in crates.iter().zip(&own) {
-        let name = format!("{} {}", linked.name, linked.version);
+        let name = format!("{} {}", linked.name, linked.version).trim_end().to_owned();
         let mut remark = String::new();
         let mut found = found.clone();
         if found.is_empty() {
@@ -255,7 +280,7 @@ pub fn for_targets(root: &Path, package: &str, triples: &[&str]) -> Result<Vec<u
         let tree = ["tree", "--locked", "-p", package, "--target", triple, "-e", "normal,no-proc-macro", "--prefix", "none", "-f", "{p}"];
         let tree = tool(root, "CARGO", "cargo", &tree)?;
         let metadata = tool(root, "CARGO", "cargo", &["metadata", "--format-version", "1", "--locked", "--filter-platform", triple])?;
-        for found in linked(&String::from_utf8_lossy(&tree), &metadata)? {
+        for found in linked(&String::from_utf8_lossy(&tree), &metadata)?.into_iter().chain(of_toolchain(root, triple)) {
             if !crates.contains(&found) {
                 crates.push(found);
             }

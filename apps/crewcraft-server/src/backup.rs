@@ -4,8 +4,9 @@
 //! restoring is the same copy the other way, and copying a backup is also how an old one is checked.
 //! Called by: `main.rs`. Calls: `LabInstallation::open` on the copy, never on the source.
 //!
-//! The server may go on running. What it keeps only ever grows: journals and the audit log are appended to, and a
-//! finished file is stored before the record that names it and never changes. So the copy takes the rooms first, then
+//! The server may go on running. What messages need only ever grows: journals and the audit log are appended to, and a
+//! finished file is stored before the record that names it and never changes. Only a file no message carries is ever
+//! removed (T530), and the copy is not checked for those. So the copy takes the rooms first, then
 //! the accounts, then the rest, and the files last: nothing in the copy can refer to something that is not in it. What
 //! was being written at the end of a journal at that moment was not yet confirmed to anyone, and is left out.
 //!
@@ -42,8 +43,20 @@ pub struct Copied {
     pub bytes: u64,
     /// Journals whose last record was unfinished, and how many bytes of it were left out.
     pub unfinished: Vec<(String, usize)>,
+    /// Where the rooms' journal is damaged, and how many bytes from there on were left out (`Damage::LeaveOut`, T508).
+    pub from_damage: Option<(usize, usize)>,
     /// The uploaded files that are missing or damaged, by their path in the folder. Everything else is in the copy.
     pub damaged: Vec<String>,
+}
+
+/// What to do about a rooms' journal that is damaged. The accounts' journal is never taken in part: what is missing could
+/// be that somebody was removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Damage {
+    /// No copy.
+    Refuse,
+    /// Copy what comes before it.
+    LeaveOut,
 }
 
 fn invalid(message: String) -> io::Error {
@@ -56,7 +69,7 @@ fn named(what: &str, path: &Path, error: &io::Error) -> io::Error {
 
 /// Copy the data directory `from` to the new directory `to`, and check the copy. `to` appears only when the copy opened;
 /// after an error there is nothing of it left.
-pub fn copy(from: &Path, to: &Path, now_ms: u64) -> io::Result<Copied> {
+pub fn copy(from: &Path, to: &Path, damage: Damage, now_ms: u64) -> io::Result<Copied> {
     // Says first whether `from` is a server's data at all.
     server_install::read_config(from).map_err(|error| named("no server's data in", from, &error))?;
     let name = to.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the new folder needs a name"))?;
@@ -76,7 +89,7 @@ pub fn copy(from: &Path, to: &Path, now_ms: u64) -> io::Result<Copied> {
         }
     }
     create_dir(&part)?;
-    let copied = fill(from, &part, now_ms).and_then(|copied| {
+    let copied = fill(from, &part, damage, now_ms).and_then(|copied| {
         fs::rename(&part, &to)?;
         sync_dir(&parent)?;
         Ok(copied)
@@ -87,10 +100,10 @@ pub fn copy(from: &Path, to: &Path, now_ms: u64) -> io::Result<Copied> {
     copied
 }
 
-fn fill(from: &Path, to: &Path, now_ms: u64) -> io::Result<Copied> {
+fn fill(from: &Path, to: &Path, damage: Damage, now_ms: u64) -> io::Result<Copied> {
     let mut copied = Copied::default();
-    for name in [ROOMS, ACCOUNTS] {
-        copy_journal(name, &from.join(name), &to.join(name), &mut copied)?;
+    for (name, damage) in [(ROOMS, damage), (ACCOUNTS, Damage::Refuse)] {
+        copy_journal(name, &from.join(name), &to.join(name), damage, &mut copied)?;
     }
     let mut rest: Vec<PathBuf> = Vec::new();
     for entry in fs::read_dir(from)? {
@@ -115,7 +128,7 @@ fn fill(from: &Path, to: &Path, now_ms: u64) -> io::Result<Copied> {
     let root = server_install::root_sha256(to)?;
     let opened = LabInstallation::open(to, root, now_ms).map_err(|error| invalid(format!("the copy does not open: {error:?}")))?;
     copied.rooms = opened.rooms.room_count();
-    let mut files: Vec<[u8; 32]> = opened.rooms.referenced_hashes().into_iter().collect();
+    let mut files: Vec<[u8; 32]> = opened.rooms.needed_hashes().into_iter().collect();
     files.sort_unstable();
     copied.files = files.len();
     drop(opened);
@@ -130,12 +143,19 @@ fn fill(from: &Path, to: &Path, now_ms: u64) -> io::Result<Copied> {
 }
 
 /// Copy a journal up to its last whole record.
-fn copy_journal(name: &str, from: &Path, to: &Path, copied: &mut Copied) -> io::Result<()> {
+fn copy_journal(name: &str, from: &Path, to: &Path, damage: Damage, copied: &mut Copied) -> io::Result<()> {
     let bytes = fs::read(from).map_err(|error| named("cannot read", from, &error))?;
-    let whole = journal::whole_records(&bytes)
-        .map_err(|at| invalid(format!("{name} is damaged at byte {at} of {}: what was written after that cannot be read", bytes.len())))?;
+    let (whole, damaged) = match journal::whole_records(&bytes) {
+        Ok(whole) => (whole, false),
+        Err(at) if damage == Damage::LeaveOut => (at, true),
+        Err(at) => {
+            return Err(invalid(format!("{name} is damaged at byte {at} of {}: what was written after that cannot be read", bytes.len())));
+        }
+    };
     copied.bytes += whole as u64;
-    if whole < bytes.len() {
+    if damaged {
+        copied.from_damage = Some((whole, bytes.len() - whole));
+    } else if whole < bytes.len() {
         copied.unfinished.push((name.to_owned(), bytes.len() - whole));
     }
     write_new(to, &bytes[..whole])

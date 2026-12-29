@@ -1,0 +1,28 @@
+{
+  "id": "T531-meeting-commands",
+  "title": "Meetings and the guest lobby from the command line",
+  "crate": "crewcraft-server",
+  "files": [
+    "README.md",
+    "apps/crewcraft/src/call_command.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/meeting_commands.rs",
+    "apps/crewcraft/src/worker.rs",
+    "docs/CALLS.md",
+    "docs/MEETINGS.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t531_meeting_commands.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t531_meeting_commands",
+  "depends_on": [
+    "T370d-staff-guest-lobby",
+    "T454-call-command",
+    "T529-file-commands"
+  ],
+  "spec": "`meetings`, `meeting new|change|cancel|guests` and `lobby` in the command-line chat do what the calendar and the guest lobby of the window do, with the same words for a refusal. A meeting is named by number and version, so a change of a meeting that somebody changed since is refused. Letting guests in without a lobby takes a second word. `crewcraft lab call` with a meeting's number joins that meeting.",
+  "status": "done",
+  "context": [
+    "apps/crewcraft/src/meeting_commands.rs",
+    "docs/MEETINGS.md"
+  ]
+}

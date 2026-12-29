@@ -2,12 +2,13 @@
 
 use std::collections::HashMap;
 
+use crewcraft_proto::meeting::{Audience, Meeting, MeetingState};
 use crewcraft_ui_model::Command;
 use crewcraft_ui_model::guest::{GuestCommand, GuestDecision, GuestLobby, GuestState, GuestUpdate};
 use egui::{Button, Ui};
 use zeroize::Zeroizing;
 
-use crate::{Action, Screen, Window, utc_time};
+use crate::{Action, Clock, Screen, Window, dated_time};
 
 #[derive(Default)]
 pub(crate) struct LobbyUi {
@@ -16,7 +17,8 @@ pub(crate) struct LobbyUi {
     /// A second creation cannot use a tardy result of the first one, even if its form was discarded.
     pub(crate) creating: bool,
     waiting: HashMap<String, u32>,
-    attention: Option<String>,
+    /// The room whose lobby opens once this week's meetings are read (T518).
+    wanted: Option<String>,
 }
 
 pub(crate) struct Panel {
@@ -136,7 +138,7 @@ impl Panel {
         None
     }
 
-    fn ui(&mut self, ui: &mut Ui) -> Option<Pick> {
+    fn ui(&mut self, ui: &mut Ui, clock: Option<Clock>) -> Option<Pick> {
         let back = ui.button("Back to calendar");
         if std::mem::take(&mut self.focus) {
             back.request_focus();
@@ -173,7 +175,7 @@ impl Panel {
             }
             return None;
         };
-        ui.label(format!("Link expires {}", utc_time(snapshot.expires_ms)));
+        ui.label(format!("Link expires {}", dated_time(clock, snapshot.expires_ms)));
         if snapshot.closed {
             ui.label("Guest link closed");
         } else if snapshot.lobby {
@@ -313,6 +315,40 @@ impl Window {
         self.actions.push(Action::Room(Command::GuestLobby(GuestCommand::Open { room, meeting })));
     }
 
+    /// The room whose lobby is open.
+    pub(crate) fn lobby_room(&self) -> Option<&str> {
+        self.guest_lobby.panel.as_ref().map(|panel| panel.room.as_str())
+    }
+
+    /// The person chose the notification of a guest who waits in `room` (T518): the calendar, and there the lobby once the
+    /// meetings are read. A meeting they are writing stays. `false`: they are signed out, or may let no guests in.
+    pub(crate) fn open_lobby_notified(&mut self, room: &str) -> bool {
+        if !self.guest_lobby.available {
+            return false;
+        }
+        if !self.calendar.writing() && self.lobby_room() != Some(room) {
+            self.close_guest_lobby();
+            self.calendar.this_week();
+            self.guest_lobby.wanted = Some(room.to_owned());
+        }
+        if !self.calendar.open || self.guest_lobby.wanted.is_some() {
+            self.open_calendar();
+        }
+        true
+    }
+
+    /// This week's `meetings` are read: open the lobby that was asked for. The server says only in which room a guest
+    /// waits, so of several meetings with guests there it is the one closest to `now_ms`.
+    pub(crate) fn open_wanted_lobby(&mut self, meetings: &[Meeting], now_ms: u64) {
+        let Some(room) = self.guest_lobby.wanted.take() else { return };
+        let with_guests =
+            |meeting: &&Meeting| meeting.room == room && meeting.audience == Audience::Guests && meeting.state != MeetingState::Cancelled;
+        let closest = meetings.iter().filter(with_guests).min_by_key(|meeting| meeting.start_ms.abs_diff(now_ms));
+        if let Some(meeting) = closest.filter(|_| self.calendar.open && !self.calendar.writing() && self.guest_lobby.panel.is_none()) {
+            self.open_guest_lobby(room, meeting.id, meeting.title.clone());
+        }
+    }
+
     pub(crate) fn close_guest_lobby(&mut self) {
         if let Some(panel) = self.guest_lobby.panel.take() {
             self.clear_lobby_notice(panel.notice);
@@ -329,7 +365,8 @@ impl Window {
     }
 
     pub(crate) fn guest_lobby_ui(&mut self, ui: &mut Ui) {
-        match self.guest_lobby.panel.as_mut().and_then(|panel| panel.ui(ui)) {
+        let clock = self.clock;
+        match self.guest_lobby.panel.as_mut().and_then(|panel| panel.ui(ui, clock)) {
             Some(Pick::Back) => self.close_guest_lobby(),
             Some(Pick::Send(command)) => self.actions.push(Action::Room(Command::GuestLobby(command))),
             None => {}
@@ -342,7 +379,10 @@ impl Window {
         }
         match update {
             GuestUpdate::Available(true) => self.guest_lobby.available = true,
-            GuestUpdate::Available(false) => self.reset_guest_lobby(),
+            GuestUpdate::Available(false) => {
+                self.reset_guest_lobby();
+                self.no_guests();
+            }
             _ if !self.guest_lobby.available => {}
             GuestUpdate::Waiting { room, waiting, notify } => {
                 let before = self.guest_lobby.waiting.insert(room.clone(), waiting);
@@ -354,7 +394,10 @@ impl Window {
                 let settings = self.rooms.settings(&room);
                 if notify && before.is_some_and(|before| waiting > before) && !settings.muted && !settings.hidden {
                     self.announce(waiting_announcement(self.rooms.label(&room), waiting));
-                    self.guest_lobby.attention = Some(room);
+                    self.tell_guest(&room);
+                }
+                if waiting == 0 {
+                    self.no_guest(&room);
                 }
             }
             GuestUpdate::ClearRoom { room } => self.clear_guest_room(&room),
@@ -408,6 +451,7 @@ impl Window {
         if let Some(waiting) = self.guest_lobby.waiting.remove(room) {
             self.clear_waiting_announcement(room, waiting);
         }
+        self.no_guest(room);
         if self.guest_lobby.panel.as_ref().is_some_and(|panel| panel.room == room) {
             self.close_guest_lobby();
         }
@@ -417,24 +461,11 @@ impl Window {
         if self.announcement.as_deref() == Some(waiting_announcement(self.rooms.label(room), waiting).as_str()) {
             self.announcement = None;
         }
-        if self.guest_lobby.attention.as_deref() == Some(room) {
-            self.guest_lobby.attention = None;
-        }
     }
 
     fn clear_lobby_notice(&mut self, notice: Option<String>) {
         if notice.is_some() && self.notice == notice {
             self.notice = None;
-        }
-    }
-
-    pub(crate) fn lobby_attention(&mut self, ui: &Ui) {
-        if self.guest_lobby.attention.take().is_some()
-            && self.held_back().is_none()
-            && cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux"))
-            && ui.input(|input| !input.focused)
-        {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
         }
     }
 

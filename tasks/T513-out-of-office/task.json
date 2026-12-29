@@ -1,0 +1,51 @@
+{
+  "id": "T513-out-of-office",
+  "title": "Say when you are out of office",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/tests/t513_absence.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/room_commands.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/desktop-ui/src/absence.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/later.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/members.rs",
+    "crates/desktop-ui/src/room_list.rs",
+    "crates/desktop-ui/src/status.rs",
+    "crates/desktop-ui/tests/t481_presence_window.rs",
+    "crates/desktop-ui/tests/t485_receipts_window.rs",
+    "crates/desktop-ui/tests/t513_absence_window.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/presence.rs",
+    "crates/proto/src/request.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/src/status.rs",
+    "crates/server-core/tests/t513_absence.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/PARITY.md",
+    "tasks/T513-out-of-office/task.json",
+    "tasks/T513-out-of-office/test.rs"
+  ],
+  "test_path": "crates/desktop-ui/tests/t513_absence_window.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t513_absence_window",
+  "depends_on": [
+    "T481-presence"
+  ],
+  "spec": "A person says from when until when they are out of office and what to tell people (`SetAbsence`, request 97, `more::ABSENCE`; `u64 from_ms | u64 until_ms | str text`, all 0 and empty: not any more). The server takes one that ends after it begins, later than now and within a year, with one line of at most 200 characters; it keeps it as journal record 68 and drops it at its end. Whoever shares a room with the person is told while it lasts, at the end of the presence frame (160), which an app without the feature gets as before; the person is told of their own before it begins too. It changes no status and holds nothing back. In the app: a line above the message box of a direct message, and in a room when the message being written mentions them; words in the room list, in Members and on the status button; a dialog from the status dialog and Ctrl+K. On the command line: `out-of-office [off|[from <time>] until <time> [<message>]]`.",
+  "status": "done",
+  "context": [
+    "crates/proto/src/presence.rs",
+    "crates/server-core/src/status.rs",
+    "crates/desktop-ui/src/status.rs",
+    "crates/desktop-ui/src/later.rs"
+  ]
+}

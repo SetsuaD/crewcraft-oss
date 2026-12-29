@@ -24,6 +24,7 @@ use crewcraft::device_commands;
 use crewcraft::enroll_client::{FirstTotpCode, TotpSetup};
 use crewcraft::lab_client::LabSession;
 use crewcraft::lab_device::{LabDevice, LabDeviceKey};
+use crewcraft::meeting_commands;
 use crewcraft::room_commands::{self, printable};
 use crewcraft::second_start;
 #[cfg(not(target_os = "ios"))]
@@ -31,19 +32,21 @@ use crewcraft::second_start::Start;
 use crewcraft::server_endpoint::ServerEndpoint;
 use crewcraft::signed_in::Credentials;
 use crewcraft::worker::{Installed, Worker, WorkerConfig};
-use crewcraft_client_core::room_view::{Importance, Shown};
-use crewcraft_desktop_ui::shown_time;
+use crewcraft_client_core::room_view::Importance;
 use crewcraft_enroll::EnrollmentCode;
 use crewcraft_enroll::server_trust::RootFingerprint;
 use crewcraft_proto::members::{Changes, MemberChange, MemberRole};
 use crewcraft_proto::message::MAX_BODY;
-use crewcraft_proto::room_details::Detail;
+use crewcraft_proto::posting::Posting;
+use crewcraft_proto::room_details::{ARCHIVED, Detail};
 use crewcraft_proto::signin::{MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES};
 use zeroize::Zeroizing;
 
 const MAX_ROOT_DER: u64 = 16 * 1024;
 /// Entries the lab command accepts at the confirmation prompt before it gives up.
 const CONFIRM_ATTEMPTS: u32 = 3;
+/// The name in the certificate of a lab server.
+const LAB_SERVER: &str = "localhost";
 /// How long `service enroll` waits for the server, for its root and then for the enrollment, and `service check` for
 /// its answer.
 const SERVICE_ENROLL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -80,7 +83,10 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [word, choice] if word == "start-with-system" && (choice == "on" || choice == "off") => start_with_system(Some(choice == "on"))?,
         [word] if word == "sound" => sound(None)?,
         [word, kind, which] if word == "sound" => sound(Some((text_arg(kind)?, text_arg(which)?)))?,
-        [lab, what, address, root_path, fingerprint, email, room] if lab == "lab" && (what == "chat" || what == "call") => {
+        [lab, what, address, root_path, fingerprint, email, room, meeting @ ..]
+            if lab == "lab" && (what == "chat" && meeting.is_empty() || what == "call" && meeting.len() <= 1) =>
+        {
+            let meeting = meeting.first().map(|number| position(text_arg(number)?)).transpose()?;
             if !io::stdin().is_terminal() || !io::stdout().is_terminal() || !io::stderr().is_terminal() {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, "use a private interactive terminal"));
             }
@@ -96,7 +102,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
             if root_der.is_empty() || root_der.len() as u64 > MAX_ROOT_DER {
                 return Err(invalid("invalid trusted root certificate size"));
             }
-            let endpoint = BootstrapEndpoint::new(address, "localhost", pin, &root_der).map_err(lab_error)?;
+            let endpoint = BootstrapEndpoint::new(address, LAB_SERVER, pin, &root_der).map_err(lab_error)?;
             let code = read_secret("Invitation code: ", 80)?;
             let invitation = EnrollmentCode::parse(&code).map_err(|_| invalid("invalid invitation code"))?;
             drop(code);
@@ -109,10 +115,10 @@ fn run(args: &[OsString]) -> io::Result<()> {
             println!("Enrollment complete. Use a newer authenticator code for the first sign-in.");
             println!("Keep this client open to retain its lab device key across server restarts.");
             if what == "chat" {
-                chat_loop(&device, email, room)?;
+                chat_loop(&device, LAB_SERVER, email, room)?;
             } else {
-                let server = ServerEndpoint::new(address, "localhost", pin, &root_der).map_err(lab_error)?;
-                call(server, &device, email, room)?;
+                let server = ServerEndpoint::new(address, LAB_SERVER, pin, &root_der).map_err(lab_error)?;
+                call(server, &device, email, room, meeting)?;
             }
         }
         [service, enroll, invitation, store, name] if service == "service" && enroll == "enroll" => {
@@ -182,9 +188,9 @@ fn run(args: &[OsString]) -> io::Result<()> {
             eprintln!("    Post the text on standard input in a room the service may read, as an answer to that message, once for");
             eprintln!("    the key. Prints what service post prints.");
             eprintln!("crewcraft lab chat <loopback-address> <root.der> <root-sha256> <email> <room>");
-            eprintln!("crewcraft lab call <loopback-address> <root.der> <root-sha256> <email> <room>");
-            eprintln!("    Start the call of a room or join the one there is, with this computer's microphone and speaker");
-            eprintln!("    (crewcraft sound). In the call: {}.", crewcraft::call_command::COMMANDS);
+            eprintln!("crewcraft lab call <loopback-address> <root.der> <root-sha256> <email> <room> [<meeting>]");
+            eprintln!("    Start the call of a room or join the one there is, or join a meeting by its number, with this computer's");
+            eprintln!("    microphone and speaker (crewcraft sound). In the call: {}.", crewcraft::call_command::COMMANDS);
             return Err(invalid("unknown command"));
         }
     }
@@ -469,7 +475,7 @@ fn typed_code(deadline: Instant) -> Option<FirstTotpCode> {
 }
 
 /// `lab call` (task T454): a call with the devices chosen for this computer, for the lab device just enrolled.
-fn call(server: ServerEndpoint, device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> {
+fn call(server: ServerEndpoint, device: &LabDevice<'_>, email: &str, room: &str, meeting: Option<u64>) -> io::Result<()> {
     let choice = crewcraft::app::data_dir().as_deref().map_or_else(|| Ok(Default::default()), crewcraft::sound_file::load);
     let choice = choice.map_err(io::Error::other)?;
     let desk = CallDesk::new(crewcraft::call_sound::system_devices(), choice);
@@ -481,10 +487,10 @@ fn call(server: ServerEndpoint, device: &LabDevice<'_>, email: &str, room: &str)
     let (typed, lines) = mpsc::channel();
     // It ends with the program: a read of the terminal cannot be stopped.
     std::thread::spawn(move || io::stdin().lines().map_while(Result::ok).all(|line| typed.send(line).is_ok()));
-    crewcraft::call_command::run(&worker, credentials, room, &lines, &mut |line| println!("{line}")).map_err(io::Error::other)
+    crewcraft::call_command::join(&worker, credentials, room, meeting, &lines, &mut |line| println!("{line}")).map_err(io::Error::other)
 }
 
-fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> {
+fn chat_loop(device: &LabDevice<'_>, server: &str, email: &str, room: &str) -> io::Result<()> {
     let mut session = None;
     println!("Type signin to connect.");
     loop {
@@ -508,8 +514,9 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
                     session = Some(open);
                     println!("Signed in.");
                     println!(
-                        "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, sync, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {}, quit.",
-                        room_commands::COMMANDS
+                        "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {}, {}, quit.",
+                        room_commands::COMMANDS,
+                        meeting_commands::COMMANDS
                     );
                 }
                 Err(error) => eprintln!("Sign-in failed ({error:?}). Try a fresh code."),
@@ -547,30 +554,6 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
                 }
             } else if let Some(arguments) = command.strip_prefix("forward ") {
                 forward_command(active, room, arguments);
-            } else if command == "sync" {
-                match active.sync(room) {
-                    Ok((head, lines)) => {
-                        // Each message with when it was sent, from a server that says (T439).
-                        let times: std::collections::BTreeMap<u64, u64> = active.sent_times(room).into_iter().collect();
-                        let origins: std::collections::BTreeMap<_, _> = active.origins(room).into_iter().collect();
-                        let marks: std::collections::BTreeMap<_, _> = active.marks_in(room).into_iter().collect();
-                        for entry in lines {
-                            if let Shown::Line(line) = entry {
-                                let clock = Some(crewcraft::local_clock::clock());
-                                let sent = times.get(&line.cursor).map_or(String::new(), |ms| format!("{} ", shown_time(clock, *ms)));
-                                // And that it is important or urgent (T441).
-                                let mark =
-                                    marks.get(&line.cursor).map_or("", |mark| if *mark == Importance::Urgent { "(urgent) " } else { "(important) " });
-                                // And who wrote a forwarded one (T440).
-                                let origin =
-                                    origins.get(&line.cursor).map_or(String::new(), |origin| format!("(from {}) ", printable(&origin.author)));
-                                println!("{} {sent}{} {mark}{origin}{}", line.cursor, printable(&line.author), printable(&line.html));
-                            }
-                        }
-                        println!("History through {head}.");
-                    }
-                    Err(error) => eprintln!("Sync failed ({error:?})."),
-                }
             } else if command == "members" {
                 match active.list_members(room) {
                     Ok(members) => {
@@ -590,15 +573,29 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
                 describe_command(active, room, Detail::Name, name.trim());
             } else if let Some(topic) = command.strip_prefix("topic").filter(|rest| rest.is_empty() || rest.starts_with(' ')) {
                 describe_command(active, room, Detail::Topic, topic.trim());
-            } else if let Some(answer) = room_commands::run(active, room, command).or_else(|| device_commands::run(active, command)) {
+            } else if command == "archive" {
+                describe_command(active, room, Detail::Archived, ARCHIVED);
+            } else if command == "restore" {
+                describe_command(active, room, Detail::Archived, "");
+            } else if let Some(who) = command.strip_prefix("posting ") {
+                match POSTING.iter().find(|(word, _, _)| *word == who.trim()) {
+                    Some((_, rule, _)) => describe_command(active, room, Detail::Posting, rule.text()),
+                    None => eprintln!("Use posting everyone, posting replies (admins start posts, everyone replies) or posting admins."),
+                }
+            } else if let Some(answer) = room_commands::run(active, room, command)
+                .or_else(|| meeting_commands::run_file(active, server, command))
+                .or_else(|| meeting_commands::run(active, room, command))
+                .or_else(|| device_commands::run(active, command))
+            {
                 match answer {
                     Ok(said) => println!("{said}"),
                     Err(why) => eprintln!("{why}"),
                 }
             } else {
                 println!(
-                    "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, sync, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {}, {}, signin, quit.",
+                    "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {}, {}, {}, signin, quit.",
                     room_commands::COMMANDS,
+                    meeting_commands::COMMANDS,
                     device_commands::COMMANDS
                 );
             }
@@ -609,7 +606,13 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
 }
 
 const MEMBER_COMMANDS: &str = "members, member add|remove|member|admin|owner <email>";
-const ROOM_COMMANDS: &str = "room, rename <name>, topic [<text>]";
+const ROOM_COMMANDS: &str = "room, rename <name>, topic [<text>], archive, restore, posting everyone|replies|admins";
+/// Who can write in a room (T521): the word for it, the rule, and what `room` says of it.
+const POSTING: [(&str, Posting, &str); 3] = [
+    ("everyone", Posting::Everyone, ""),
+    ("replies", Posting::Replies, " Only admins start posts; everyone can reply."),
+    ("admins", Posting::Admins, " Only admins write in it."),
+];
 
 /// `important <message>` or `urgent <message>`: a marked message (T441).
 fn marked_message(command: &str) -> Option<(Importance, &str)> {
@@ -632,7 +635,7 @@ fn forward_command(active: &mut LabSession, room: &str, arguments: &str) {
     }
 }
 
-/// `room`: the room's name and topic, as the server lists them now.
+/// `room`: the room's name and topic, whether it is archived and who can write in it, as the server lists them now.
 fn room_command(active: &mut LabSession, room: &str) {
     if !active.describes_rooms() {
         return eprintln!("This server does not name rooms or keep topics.");
@@ -640,14 +643,18 @@ fn room_command(active: &mut LabSession, room: &str) {
     if let Err(error) = active.list_rooms() {
         return eprintln!("Room failed ({error:?}).");
     }
+    let archived = if active.archived_rooms().contains(room) { " The room is archived." } else { "" };
+    let posting = active.posting().get(room).map_or(Posting::Everyone, |rule| rule.posting);
+    let writes = POSTING.iter().find(|(_, rule, _)| *rule == posting).map_or("", |(_, _, says)| says);
     match active.room_details().get(room) {
-        Some((name, topic)) if topic.is_empty() => println!("Name: {}. No topic.", printable(name)),
-        Some((name, topic)) => println!("Name: {}. Topic: {}", printable(name), printable(topic)),
+        Some((name, topic)) if topic.is_empty() => println!("Name: {}. No topic.{archived}{writes}", printable(name)),
+        Some((name, topic)) => println!("Name: {}. Topic: {}{archived}{writes}", printable(name), printable(topic)),
         None => eprintln!("You are not in {room}."),
     }
 }
 
-/// `rename <name>` and `topic [<text>]`: give the room another name or topic; `topic` alone removes it.
+/// `rename <name>` and `topic [<text>]`: give the room another name or topic; `topic` alone removes it. `archive` and
+/// `restore` (T509), and `posting` (T521).
 fn describe_command(active: &mut LabSession, room: &str, what: Detail, text: &str) {
     match active.describe_room(room, what, text) {
         Ok(cursor) => println!("Done at {cursor}."),

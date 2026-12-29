@@ -9,7 +9,8 @@ use crate::render::render;
 use crate::room::{Role, Room, RoomError};
 use crate::unread::ReadMarkers;
 use crewcraft_proto::members::MemberChange;
-use crewcraft_proto::mention::{EVERYONE, resolve};
+use crewcraft_proto::mention::{EVERYONE, Groups, resolve_in};
+use crewcraft_proto::posting::{Posting, Rule};
 use crewcraft_proto::room_settings::{RoomSetting, RoomSettings};
 
 /// Longest message, in chars after trimming.
@@ -118,8 +119,14 @@ pub struct RoomService {
     pin_body: Option<(String, String, bool)>,
     /// An archive room (docs/IMPORT.md, task T350a): it never accepts writes again.
     read_only: bool,
+    /// Archived by its people (task T509): it accepts no writes until they restore it.
+    put_away: bool,
     /// Each member's own pin, mute and hide settings and their revision (task T346).
     settings: HashMap<String, (RoomSettings, u64)>,
+    /// Who can write here (task T521).
+    posting: Posting,
+    /// The named groups of the server (task T520).
+    groups: std::sync::Arc<Groups>,
 }
 
 impl RoomService {
@@ -136,8 +143,16 @@ impl RoomService {
             pinned: None,
             pin_body: None,
             read_only: false,
+            put_away: false,
             settings: HashMap::new(),
+            posting: Posting::default(),
+            groups: Default::default(),
         }
+    }
+
+    /// The named groups a message here can mention, the server's (task T520).
+    pub(crate) fn set_groups(&mut self, groups: std::sync::Arc<Groups>) {
+        self.groups = groups;
     }
 
     /// `Room::add`, then a `Joined { user, role }` event by `actor`. Returns its cursor.
@@ -177,12 +192,43 @@ impl RoomService {
         Ok(self.append_post(author, &trimmed))
     }
 
-    /// Whether `author` can write here now.
+    /// Reply in a thread: as `post`, where everyone may reply though not everyone starts posts (task T521).
+    pub(crate) fn reply(&mut self, author: &str, text: &str) -> Result<u64, ServiceError> {
+        self.may_reply(author)?;
+        let trimmed = Self::check_text(text)?;
+        Ok(self.append_post(author, &trimmed))
+    }
+
+    /// Whether `author` can start a post here now.
     pub(crate) fn may_post(&self, author: &str) -> Result<(), ServiceError> {
+        self.may_write(author)?;
+        if self.rule_for(author).may_start() { Ok(()) } else { Err(ServiceError::NotAllowed) }
+    }
+
+    /// Whether `author` can reply in a thread here now.
+    fn may_reply(&self, author: &str) -> Result<(), ServiceError> {
+        self.may_write(author)?;
+        if self.rule_for(author).may_reply() { Ok(()) } else { Err(ServiceError::NotAllowed) }
+    }
+
+    /// Who can write here, for `person` (task T521). The rule does not hold for admins and owners, nor for a service, which
+    /// is in a room only to post there.
+    pub(crate) fn rule_for(&self, person: &str) -> Rule {
+        let free = self.room.role(person).is_some_and(|role| role >= Role::Admin) || crewcraft_proto::service::name_of(person).is_some();
+        Rule { posting: self.posting, free }
+    }
+
+    /// Say who can write here (task T521). `room_details` decides who may.
+    pub(crate) fn set_posting(&mut self, posting: Posting) {
+        self.posting = posting;
+    }
+
+    /// Whether `author` can take part here now: vote in a poll, and write what the room's rule lets them.
+    pub(crate) fn may_write(&self, author: &str) -> Result<(), ServiceError> {
         if self.room.role(author).is_none() {
             return Err(ServiceError::Room(RoomError::NotMember));
         }
-        if !self.room.can_post(author) || self.read_only {
+        if !self.room.can_post(author) || self.is_read_only() {
             return Err(ServiceError::NotAllowed);
         }
         Ok(())
@@ -217,7 +263,7 @@ impl RoomService {
         let everyone = self.room.role(EVERYONE).is_none() && names.iter().any(|name| name == EVERYONE);
         names.retain(|name| !everyone || name != EVERYONE);
         let members: Vec<String> = self.room.members().into_iter().map(|(member, _)| member).collect();
-        let named = resolve(names, &members).into_iter().filter(|member| *member != author);
+        let named = resolve_in(names, &members, &self.groups).into_iter().filter(|member| *member != author);
         everyone.then_some(EVERYONE).into_iter().chain(named).map(str::to_owned).collect()
     }
 
@@ -234,9 +280,24 @@ impl RoomService {
         self.read_only = true;
     }
 
-    /// Whether this is an archive room (task T350a).
+    /// Whether nobody can write here: an imported archive room (task T350a), or one that its people archived (T509).
     pub fn is_read_only(&self) -> bool {
+        self.read_only || self.put_away
+    }
+
+    /// Whether this is an archive room made by an import (task T350a), which can never be written in.
+    pub fn is_imported(&self) -> bool {
         self.read_only
+    }
+
+    /// Whether the room's people archived it (task T509).
+    pub fn is_put_away(&self) -> bool {
+        self.put_away
+    }
+
+    /// Archive the room, or restore it (task T509). `room_details` decides who may.
+    pub(crate) fn put_away(&mut self, away: bool) {
+        self.put_away = away;
     }
 
     /// Add an imported message by `author` (task T350a), who need not be a member or have an account. Only in an
@@ -311,7 +372,7 @@ impl RoomService {
         if self.room.role(actor).is_none() {
             return Err(ServiceError::Room(RoomError::NotMember));
         }
-        if author != actor || self.read_only {
+        if author != actor || self.is_read_only() {
             return Err(ServiceError::NotAllowed);
         }
         let trimmed = Self::check_text(text)?;
@@ -342,7 +403,7 @@ impl RoomService {
             Some(r) => r,
             None => return Err(ServiceError::Room(RoomError::NotMember)),
         };
-        if (author != actor && role < Role::Admin) || self.read_only {
+        if (author != actor && role < Role::Admin) || self.is_read_only() {
             return Err(ServiceError::NotAllowed);
         }
         Ok(self.redact(actor, target))
@@ -350,6 +411,7 @@ impl RoomService {
 
     /// The server decided that `moderator`, who may not be in the room, deletes the message at `target` (task T486).
     pub(crate) fn delete_reported(&mut self, moderator: &str, target: u64) -> Result<u64, ServiceError> {
+        // A room that was archived is no place to keep what moderators delete (task T509).
         if self.read_only {
             return Err(ServiceError::NotAllowed);
         }
@@ -414,7 +476,7 @@ impl RoomService {
         if self.room.role(actor).is_none() {
             return Err(ServiceError::Room(RoomError::NotMember));
         }
-        if !self.room.can_post(actor) || self.read_only {
+        if !self.room.can_post(actor) || self.is_read_only() {
             return Err(ServiceError::NotAllowed);
         }
         if crewcraft_proto::push::reaction_name(reaction).is_none() {
@@ -581,10 +643,8 @@ impl RoomService {
         if self.room.role(actor).is_none() {
             return Err(ServiceError::Room(RoomError::NotMember));
         }
-        if !self.room.can_post(actor) || self.read_only {
-            return Err(ServiceError::NotAllowed);
-        }
-        Ok(())
+        // What stands at the top of a room is for those who start its posts (T521).
+        self.may_post(actor)
     }
 
     fn set_pin(&mut self, actor: &str, target: u64, on: bool) -> u64 {
@@ -721,7 +781,7 @@ impl RoomService {
             return Err(ServiceError::Room(RoomError::NotMember));
         }
         // An archive room never counts towards unread totals (task T350a).
-        if self.read_only {
+        if self.is_read_only() {
             return Ok(0);
         }
         let all = self.all_events();

@@ -118,8 +118,8 @@ impl PeopleSearch {
 
 /// Draw part of the form with ids of its own, so a list that grows or shrinks above it does not move keyboard focus to
 /// another control.
-pub(crate) fn part(ui: &mut Ui, name: (&str, &str), draw: impl FnOnce(&mut Ui)) {
-    ui.scope_builder(UiBuilder::new().scope_id(Id::unique(("crewcraft-new-room", name))), draw);
+pub(crate) fn part<R>(ui: &mut Ui, name: (&str, &str), draw: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope_builder(UiBuilder::new().scope_id(Id::unique(("crewcraft-new-room", name))), draw).inner
 }
 
 /// A control of the form that keyboard focus moves to.

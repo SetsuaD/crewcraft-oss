@@ -55,6 +55,21 @@ pub const NOT_YET: u64 = 16384;
 /// Feedback about the app: `feedback` (task T506). A server grants it only when it has somewhere to send feedback.
 pub const FEEDBACK: u64 = 32768;
 
+/// Archiving a room and restoring it, and which rooms are archived: `room_details::Detail::Archived` (task T509).
+pub const ARCHIVING: u64 = 65536;
+
+/// Raised hands, reactions, muting everybody else and the spotlight in a call: `call_acts` (task T510).
+pub const CALL_ACTS: u64 = 131_072;
+
+/// Who is out of office, in the presence frame and set by a person: `presence::Absence` (task T513).
+pub const ABSENCE: u64 = 262_144;
+
+/// Named groups of people that a message can mention: `people_groups` (task T520).
+pub const GROUPS: u64 = 524_288;
+
+/// Who can write in a room, and setting it: `posting` (task T521).
+pub const POSTING: u64 = 1_048_576;
+
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
     | SECTIONS
@@ -71,4 +86,9 @@ pub const ALL: u64 = MENTIONS_ONLY
     | FILE_PAGES
     | LOOK_INTO
     | NOT_YET
-    | FEEDBACK;
+    | FEEDBACK
+    | ARCHIVING
+    | CALL_ACTS
+    | ABSENCE
+    | GROUPS
+    | POSTING;

@@ -62,7 +62,8 @@ under `tasks/`.
 **Joining and signing in**
 - Enroll a device from an invitation link. The app checks the server against the fingerprint in the link, and the
   device key stays in the system key store.
-- An authenticator code at every sign-in, or sign-in through your organization's OpenID Connect provider.
+- An authenticator code at every sign-in, or sign-in through your organization's OpenID Connect provider. Who signs in
+  that way is asked for the email address only.
 - Resume on the same device for up to 12 hours without a new code.
 
 **Chat**
@@ -77,6 +78,11 @@ under `tasks/`.
   `rename <name>`, `topic [<text>]`). The room list and the room's heading show the name, the topic is under the
   heading, and the room says each change in a line. A direct message, your notes and an archive are named for their
   people.
+- They also archive a room and restore it, in the Members pane or on the command line (`archive`, `restore`). Everyone
+  still reads and searches an archived room, listed under Archive, and nobody writes in it until it is restored.
+- And they say who can write in a room: everyone, only admins with replies by everyone, or only admins. That makes a room
+  for announcements. It is in the Members pane, or `posting everyone|replies|admins` on the command line; whoever cannot
+  start a post there reads why in place of the message box.
 - Every room you are in, hundreds if need be, with unread counts kept across your devices, and recovery of the
   current state after a gap in history.
 - Every message says when it was sent, in your own time zone: the time today, with the date on any other day.
@@ -88,10 +94,12 @@ under `tasks/`.
   The Format button writes the marks for you, around the words you select; so do Ctrl+B, Ctrl+I and Ctrl+E.
 - Send, edit and delete your own messages (an admin or an owner of a room can delete what others wrote in it, and the
   server's audit log says so); a line says where a message was deleted; what a message said before it was edited, for its
-  author and for an admin or an owner; threaded replies; quote replies; reactions; pinned messages and a Saved list.
+  author and for an admin or an owner; threaded replies, which can be edited, deleted
+  and reacted to like any message; quote replies; reactions; pinned messages and a Saved list.
 - Forward a message, with its files, to another room or person. The server makes the copy, so it says who wrote the
   message and when, whoever sent it on. The command-line chat does the same (`forward <cursor> <room>`).
-- Mention a person, or everyone in the room: type `@` and pick from the people offered, or write the name yourself.
+- Mention a person, a group such as `@on-call`, or everyone in the room: type `@` and pick from what is offered, or write
+  the name yourself. Whoever runs the server says who is in a group.
 - Choose what each room notifies you of: all messages, mentions only, or nothing. The choice follows you to all your
   devices. In the command-line chat: `notify all`, `notify mentions`, `notify nothing`.
 - Quiet hours on a computer, every day or as a pause for an hour or until tomorrow: no notifications and no flashing
@@ -106,7 +114,8 @@ under `tasks/`.
   minutes at most, and a person can send five an hour. In the command-line chat: `important <message>`, `urgent <message>`.
 - Narrow the room list to what is unread, to direct messages or to rooms.
 - Put your rooms under headings of your own, in your order, and fold away the ones you do not need now. Your sections are
-  the same on all your devices.
+  the same on all your devices. With a mouse, drag a room into a section or beside another room, and a section by its
+  heading; Esc gives up.
 - The command-line chat also marks a room read or unread, keeps it at the top of your list, hides it and changes your
   sections (`read`, `unread`, `pin`, `unpin`, `hide`, `unhide`, `sections`, `section ...`).
 - See your own devices, sign out one you left signed in, or all others, and remove one that is lost. In the command-line
@@ -116,12 +125,15 @@ under `tasks/`.
 - Scroll back to a room's first message, and search all messages, or only the active rooms, the archive or one room. A
   hit opens its room on the message, however old it is.
 - Files: attach them (also from the keyboard), paste a screenshot into a message, download them, image previews, a Files area for every file in your
-  rooms, by kind, room and words, and per-person storage quotas.
+  rooms, by kind, room and words, and per-person storage quotas. On a computer, open what you saved or show it in its
+  folder. In the command-line chat: `send <file> | <message>`, `save <cursor> [<folder>]`; `sync` names the files.
 - Personal room settings shared across your devices: pin a room to the top, mute it, hide it.
 - An activity feed of mentions, replies, reactions and missed calls.
 - See who is there, busy, away or in a call, and say it of yourself with a line of your own, until a time you choose.
   Do not disturb keeps every device of yours quiet. You are away once you have not used your computer for 5 minutes,
   whatever program you use there; CrewCraft reads how long ago the last input was and nothing else about it.
+- Say when you are out of office: from when until when, and what to tell people. Whoever writes to you or mentions you
+  reads it above their message box before they send.
 - See who is writing a message in the room you have open.
 - What arrives in the room you are reading is read at once, on all your devices.
 - See who has read your messages, in direct messages and in rooms of up to 20 people. Who turns this off shows nothing
@@ -129,6 +141,8 @@ under `tasks/`.
 - Report a message to the people who moderate the server. They see what it said, and can delete it or close the report.
 - Say what does not work or what would be better with the Feedback button: it goes to the service whoever runs the server
   has named, with a picture of the window only if you want that, and you get the number it was given there.
+- Whoever runs the server sees how much it is used, day by day (`crewcraft-server usage`): people, messages, files and
+  calls, as counts only.
 - Moderators can list all rooms and read any conversation, except a person's own notes. The server writes each list and each
   page they read to its audit log before they see it, and the app tells everybody that moderators can do this.
 - Send a message later: the server sends it at the time you choose, also when your app is closed. Until then you can
@@ -139,6 +153,10 @@ under `tasks/`.
   that room in the app that is already running. The Windows part is built but has not been tried on a Windows desktop
   yet, and a Wayland desktop that does not say which window has the keyboard may notify for the room you are reading.
   Not on macOS yet.
+- Whoever moderates the server gets a system notification when a message is reported, on Linux and Windows. It does not say
+  what was reported; choosing it opens the reports.
+- When a guest waits to be let into a meeting, the staff of its room get a system notification, on Linux and Windows;
+  choosing it opens the lobby.
 - A call rings for 30 seconds: a bar says who calls and in which room, with Join and Not now, a system notification says
   it too, and a computer plays a tone on the speaker you chose for calls. A room set to notify you of nothing, and quiet
   hours, keep it silent. "Play a tone when someone calls" is with the choice of speaker, and `crewcraft sound tone
@@ -158,8 +176,11 @@ under `tasks/`.
   microphone and speaker you choose, without a headset too: echo and steady noise are taken out. You can mute yourself
   from anywhere in the window, and turn on your camera: everybody's picture shows above whatever you are doing. A computer
   uses the camera you choose, and a phone its front or back one. On a computer a screen or a single window can be shared with the call.
-- A calendar showing a work week of meetings: schedule, edit, cancel and join, with conflict handling and changes made
-  by others shown as they happen.
+- In a call, raise a hand, react, and see who did. Whoever started the call or called the meeting, and the room's admins
+  and owners, can mute everybody else, take hands down and put one person in the spotlight. People unmute themselves.
+- A calendar showing a week of meetings, in your own time zone: schedule, edit, cancel and join, with conflict
+  handling and changes made by others shown as they happen. A meeting can be saved as a calendar file (iCalendar) for
+  another calendar of yours. The command-line chat does all of it too, the lobby included.
 - Guest meetings on the server: an expiring guest link, a lobby, admit, decline and remove. Guests cannot join from a
   browser yet.
 

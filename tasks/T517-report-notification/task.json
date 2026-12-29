@@ -1,0 +1,28 @@
+{
+  "id": "T517-report-notification",
+  "title": "A system notification for moderators when a message is reported",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "crates/desktop-ui/src/notifications.rs",
+    "crates/desktop-ui/src/reports.rs",
+    "crates/desktop-ui/tests/t517_report_notification.rs",
+    "docs/ACCESSIBILITY.md",
+    "tasks/T517-report-notification/task.json",
+    "tasks/T517-report-notification/test.rs"
+  ],
+  "test_path": "crates/desktop-ui/tests/t517_report_notification.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t517_report_notification",
+  "depends_on": [
+    "T348-notifications",
+    "T349-attention",
+    "T444-quiet-hours",
+    "T486-report-message"
+  ],
+  "spec": "A moderator whose window is not showing the open reports with the keyboard gets a system notification, and a taskbar entry that asks for attention, when another person reports a message. It says that a message was reported and neither what it said nor whose it was, because others may see the screen. It is filed under `moderators/reports` instead of a room (no room's name has a `/`). Choosing it brings the window forward and opens the reports, unless another dialog is open. It goes when the reports are looked at, when none is open any more, when the person is no moderator any more, and at sign-out. Reports from before sign-in, and the moderator's own, ask for none; quiet hours and Do not disturb hold it back. The app that hands notifications to the system is unchanged.",
+  "status": "done",
+  "context": [
+    "crates/desktop-ui/src/notifications.rs",
+    "crates/desktop-ui/src/reports.rs"
+  ]
+}

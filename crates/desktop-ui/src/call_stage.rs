@@ -104,6 +104,13 @@ impl Window {
         there.then_some(self.pictures.state.camera_away)
     }
 
+    /// Everybody who shows a camera or a screen, this person among them.
+    pub(crate) fn people_shown(&self) -> std::collections::BTreeSet<String> {
+        let state = &self.pictures.state;
+        let own = (state.camera_on || state.screen_on).then(|| self.email.clone());
+        state.shown.iter().map(|(person, _)| person.clone()).chain(own).collect()
+    }
+
     pub(crate) fn toggle_camera(&mut self) {
         if let Some(on) = self.camera_on() {
             self.actions.push(Action::Room(Command::CallCamera { on: !on }));
@@ -186,7 +193,9 @@ impl Window {
         let mut tiles: Vec<PictureOf> = self.pictures.textures.keys().cloned().collect();
         tiles.sort_by_key(|(person, picture)| (*picture != CallPicture::Screen, person.is_none(), person.clone()));
         let screen = tiles.first().filter(|(person, picture)| *picture == CallPicture::Screen && person.is_some()).cloned();
-        let focus = self.pictures.chosen.clone().unwrap_or(screen).filter(|of| tiles.contains(of));
+        // Whoever leads the call chose them for everybody: their screen, or else their camera (T510).
+        let spotlight = self.in_spotlight().and_then(|person| tiles.iter().find(|of| of.0 == person).cloned());
+        let focus = self.pictures.chosen.clone().unwrap_or(spotlight.or(screen)).filter(|of| tiles.contains(of));
         let height = ui.available_height();
         let part = if self.pictures.larger { LARGE_PART } else { PART };
         // Whoever wants them larger on a phone sees less of what is below.
@@ -246,6 +255,9 @@ impl Window {
         let mut text = name(of);
         if speaking {
             text.push_str(", speaking");
+        }
+        if of.1 == CallPicture::Camera {
+            text.push_str(&self.act_words(of.0.as_ref()));
         }
         let response = ui.interact(place, ui.scope_id().with(of), Sense::click());
         response.widget_info(|| egui::WidgetInfo::selected(Role::Button, true, large, &text));

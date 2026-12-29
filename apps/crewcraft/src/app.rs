@@ -40,6 +40,7 @@ use crate::phone_files::{FileDesk, PhoneFiles, Step, remove_copy};
 use crate::phone_sound::{PhoneDevices, PhoneSound};
 use crate::renewal::{SavedCertificate, access_ends};
 use crate::ringer::Ringer;
+use crate::saved_file::{View, Viewer};
 use crate::server_endpoint::ServerEndpoint;
 use crate::signed_in::{Credentials, valid_email};
 use crate::ticket_file::TicketFile;
@@ -141,7 +142,23 @@ pub fn read_last_email(dir: &std::path::Path) -> Option<String> {
 
 /// Remember `email` in `dir` for the next start. Best effort: a failure only means the form starts empty.
 pub fn write_last_email(dir: &std::path::Path, email: &str) {
-    let path = dir.join(LAST_EMAIL_FILE);
+    write_note(&dir.join(LAST_EMAIL_FILE), email);
+}
+
+/// The file in the data folder that says that the person signs in through their organization (T523). Without it they sign in
+/// with a password, or nobody has signed in here yet.
+pub const SIGN_IN_WAY_FILE: &str = "sign-in-way";
+const BY_ORGANIZATION: &str = "organization";
+
+fn signs_in_by_organization(dir: &std::path::Path) -> bool {
+    use std::io::Read;
+    let mut text = String::new();
+    let file = std::fs::File::open(dir.join(SIGN_IN_WAY_FILE));
+    file.is_ok_and(|file| file.take(MAX_EMAIL_FILE).read_to_string(&mut text).is_ok()) && text.trim() == BY_ORGANIZATION
+}
+
+/// Write a small file that is not secret but nobody else's business. Best effort.
+fn write_note(path: &std::path::Path, text: &str) {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -151,7 +168,7 @@ pub fn write_last_email(dir: &std::path::Path, email: &str) {
     }
     if let Ok(mut file) = options.open(path) {
         use std::io::Write;
-        let _ = file.write_all(email.as_bytes());
+        let _ = file.write_all(text.as_bytes());
     }
 }
 
@@ -248,6 +265,10 @@ pub struct Controller {
     browser: Browser,
     /// Opens the links of messages (task T473): on a computer also `http` ones, else as `browser`.
     links: Browser,
+    /// Opens a saved file or its folder, on a computer (task T514); phones have their own way of keeping one.
+    viewer: Option<Viewer>,
+    /// The file saved last.
+    saved: Option<(PathBuf, View)>,
     /// The microphone and speaker for calls (T451, T452): the system's, or a test's own.
     call_desk: Arc<CallDesk>,
     /// Someone looks for the devices there are.
@@ -266,6 +287,12 @@ pub struct Controller {
     unsent: Option<UnsentFile>,
     person: Option<String>,
     pace: Pace,
+    /// The person signs in through their organization (T523), as the window was told and the file says.
+    by_organization: bool,
+    /// How the enrollment that runs, and the sign-in that was last tried, are done. A session that is taken up again by its
+    /// ticket says nothing about the way.
+    enrolls_by_organization: bool,
+    tries_organization: Option<bool>,
 }
 
 /// What a phone gives the app.
@@ -358,6 +385,7 @@ impl Controller {
         };
         let remembered = store.as_ref().and(dir.as_deref()).and_then(read_last_email);
         let links = phone.as_ref().map_or_else(|| Arc::new(crate::loopback::open_link) as Browser, |phone| phone.browser.clone());
+        let viewer = phone.is_none().then(|| Arc::new(crate::saved_file::view) as Viewer);
         let (hardware, browser, files, sound) = match phone {
             Some(phone) => (Some(phone.keys), phone.browser, phone.files.map(FileDesk::new), phone.sound),
             None => (None, Arc::new(crate::loopback::open_browser) as Browser, None, None),
@@ -386,6 +414,8 @@ impl Controller {
             hardware,
             browser,
             links,
+            viewer,
+            saved: None,
             call_desk,
             looking: Vec::new(),
             ringer: None,
@@ -397,8 +427,13 @@ impl Controller {
             unsent: None,
             person: None,
             pace: Pace::default(),
+            by_organization: false,
+            enrolls_by_organization: false,
+            tries_organization: None,
         };
         controller.wake_on_pictures();
+        controller.by_organization = controller.dir.as_deref().is_some_and(signs_in_by_organization);
+        updates.extend(controller.by_organization.then_some(Update::OrganizationSignIn(true)));
         let saved = controller.store.as_ref().map(|store| store.load(PROFILE));
         match saved {
             Some(Ok(device)) => {
@@ -428,6 +463,22 @@ impl Controller {
     pub fn set_browser(&mut self, browser: Browser) {
         self.links = browser.clone();
         self.browser = browser;
+    }
+
+    /// Open saved files with `viewer` from now on (tests).
+    pub fn set_viewer(&mut self, viewer: Viewer) {
+        self.viewer = Some(viewer);
+    }
+
+    /// Open the file saved last, or its folder; what to say when that did not work.
+    fn view_saved(&self, view: View) -> Vec<Update> {
+        let (Some((path, open)), Some(viewer)) = (&self.saved, &self.viewer) else { return Vec::new() };
+        let why = match viewer(path, if view == View::Open { *open } else { view }) {
+            Ok(()) => return Vec::new(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !path.exists() => "It is no longer where it was saved",
+            Err(_) => "It could not be opened",
+        };
+        vec![Update::Failed(format!("{why}: {}", path.display()))]
     }
 
     /// Use `devices` in the calls of a device enrolled after this call (tests).
@@ -522,6 +573,7 @@ impl Controller {
     pub fn act(&mut self, action: Action) -> Vec<Update> {
         match action {
             Action::EnrollExternal { link } => {
+                self.enrolls_by_organization = true;
                 let (key, browser) = (self.key_source(), self.browser.clone());
                 self.join_then(link, move |endpoint, code, wake| {
                     Enrollment::start_external(endpoint, code, &device_name(), key, browser, move || wake())
@@ -529,6 +581,7 @@ impl Controller {
                 })
             }
             Action::Enroll { link, password } => {
+                self.enrolls_by_organization = false;
                 let key = self.key_source();
                 self.join_then(link, move |endpoint, code, wake| {
                     Enrollment::start_with_key(endpoint, code, &device_name(), &password, MAX_CONFIRMATION_WINDOW, key, move || wake())
@@ -544,6 +597,7 @@ impl Controller {
                 let Some(credentials) = Credentials::new(&email, &password, code.trim()) else {
                     return vec![Update::Failed("Check the email address, the password and the six-digit code.".to_owned())];
                 };
+                self.tries_organization = Some(false);
                 match &self.worker {
                     Some((worker, _)) if worker.sign_in(credentials) => Vec::new(),
                     _ => vec![Update::Failed("The connection to the server has stopped. Restart CrewCraft.".to_owned())],
@@ -554,6 +608,7 @@ impl Controller {
                 if !valid_email(email) {
                     return vec![Update::Failed("Type the email address this device is enrolled for.".to_owned())];
                 }
+                self.tries_organization = Some(true);
                 match &self.worker {
                     Some((worker, _)) if worker.sign_in_external(email) => Vec::new(),
                     _ => vec![Update::Failed("The connection to the server has stopped. Restart CrewCraft.".to_owned())],
@@ -588,6 +643,8 @@ impl Controller {
                 }
                 Err(_) => vec![Update::Failed(format!("The link could not be opened. It goes to {address}"))],
             },
+            Action::OpenSaved => self.view_saved(View::Open),
+            Action::ShowSaved => self.view_saved(View::Folder),
             Action::GetApp { link } => match (self.browser)(&link) {
                 Ok(()) => Vec::new(),
                 Err(_) => vec![Update::Failed(format!("The page could not be opened. Get the new version of CrewCraft at {link}"))],
@@ -614,6 +671,12 @@ impl Controller {
                     _ => vec![Update::Failed("The phone has no room to save the file.".to_owned())],
                 }
             }
+            Action::Room(Command::MeetingFile { meeting, place, to: None }) if self.files.is_some() => {
+                match self.files.as_mut().map(|files| files.place(&crewcraft_client_core::invitation::file_name(&meeting.title))) {
+                    Some(Ok(to)) => self.act(Action::Room(Command::MeetingFile { meeting, place, to: Some(to) })),
+                    _ => vec![Update::Failed("The phone has no room to save the file.".to_owned())],
+                }
+            }
             Action::Room(command) => match &self.worker {
                 Some((worker, _)) if worker.send(command) => Vec::new(),
                 _ => vec![Update::SignedOut],
@@ -624,6 +687,7 @@ impl Controller {
                 }
                 // Someone who signs out leaves nothing they wrote behind on this device.
                 self.person = None;
+                self.saved = None;
                 if let Some(unsent) = &self.unsent {
                     unsent.clear();
                 }
@@ -708,10 +772,12 @@ impl Controller {
                 }
                 updates.push(Update::LastEmail(person));
             }
+            updates.extend(self.signs_in(self.enrolls_by_organization));
             updates.extend(self.use_device(&device));
         }
         // While a device that is enrolled already enrolls again, what its present connection reports waits: a session
         // that resumes or ends must not take the person off the enrollment (T417). A new enrollment replaces it.
+        let mut way_worked = false;
         let enrolling = self.joining.is_some() || self.enrollment.is_some();
         if let Some((_, events)) = self.worker.as_ref().filter(|_| !enrolling) {
             loop {
@@ -735,11 +801,16 @@ impl Controller {
                             updates.push(Update::AppVersion(newer_app(self.version.as_deref(), offer)));
                             continue;
                         }
-                        if let Event::Saved { path } = &event
+                        if let Event::Saved { path, .. } | Event::MeetingFile { path } = &event
                             && self.files.as_mut().is_some_and(|files| files.arrived(path))
                         {
                             continue;
                         }
+                        let saved = match (&event, &self.viewer) {
+                            (Event::Saved { path, opens }, Some(_)) => Some((path.clone(), *opens, View::Open)),
+                            (Event::MeetingFile { path }, Some(_)) => Some((path.clone(), true, View::OpenOwn)),
+                            _ => None,
+                        };
                         let signed_in = if let Event::SignedIn { email, .. } = &event { Some(email.clone()) } else { None };
                         let given_back = given_back(&event);
                         // The sentences made here that name a room.
@@ -755,7 +826,12 @@ impl Controller {
                             event => event,
                         }));
                         updates.extend(given_back);
+                        if let Some((path, opens, open)) = saved {
+                            updates.push(Update::FileSaved { name: file_name(&path), opens });
+                            self.saved = Some((path, open));
+                        }
                         if let Some(person) = signed_in {
+                            way_worked = true;
                             let drafts = self.unsent.as_ref().map(|unsent| unsent.load(&person)).unwrap_or_default();
                             self.person = Some(person);
                             if !drafts.is_empty() {
@@ -772,6 +848,9 @@ impl Controller {
                     }
                 }
             }
+        }
+        if way_worked && let Some(way) = self.tries_organization.take() {
+            updates.extend(self.signs_in(way));
         }
         let steps = self.files.as_mut().map(FileDesk::poll).unwrap_or_default();
         updates.extend(self.take_file_steps(steps));
@@ -825,6 +904,23 @@ impl Controller {
             }
             Err(wait) => Some(wait),
         }
+    }
+
+    /// The person got in by this way: the form offers it from now on, also after a restart (T523).
+    fn signs_in(&mut self, by_organization: bool) -> Option<Update> {
+        if by_organization == self.by_organization {
+            return None;
+        }
+        self.by_organization = by_organization;
+        if let Some(dir) = self.store.as_ref().and(self.dir.as_deref()) {
+            let path = dir.join(SIGN_IN_WAY_FILE);
+            if by_organization {
+                write_note(&path, BY_ORGANIZATION);
+            } else {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        Some(Update::OrganizationSignIn(by_organization))
     }
 
     /// Start the worker for an enrolled device and show its sign-in screen.
@@ -893,6 +989,11 @@ pub fn given_back(event: &Event) -> Option<Update> {
     (!text.is_empty()).then(|| Update::GivenBack { room: room.clone(), parent, text: text.clone(), may_have_arrived })
 }
 
+/// The name of a saved file, as the person sees it.
+fn file_name(path: &Path) -> String {
+    path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
 /// The window update for one worker event, if any.
 pub fn worker_update(event: Event) -> Vec<Update> {
     match event {
@@ -910,7 +1011,10 @@ pub fn worker_update(event: Event) -> Vec<Update> {
                 })
                 .collect(),
         }],
-        Event::Saved { path } => vec![Update::Done(format!("Saved to {}", path.display()))],
+        Event::NotAdded { room } => vec![Update::NotAdded { room }],
+        Event::Transfers(transfers) => vec![Update::Transfers(transfers)],
+        Event::Saved { path, .. } => vec![Update::Done(format!("Saved to {}", path.display()))],
+        Event::MeetingFile { path } => vec![Update::Done(format!("Saved to {}. It does not change when the meeting does.", path.display()))],
         Event::QuotesOffered(offered) => vec![Update::QuotesOffered(offered)],
         Event::MentionsOffered(offered) => vec![Update::MentionsOffered(offered)],
         Event::MentionsOnlyOffered(offered) => vec![Update::MentionsOnlyOffered(offered)],
@@ -941,6 +1045,8 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::ReportsFailed(why) => vec![Update::ReportsFailed(why)],
         Event::ReceiptsOffered(offered) => vec![Update::ReceiptsOffered(offered)],
         Event::Receipts { room, receipts } => vec![Update::Receipts { room, receipts }],
+        Event::AbsencesOffered(offered) => vec![Update::AbsencesOffered(offered)],
+        Event::AbsenceSet(answer) => vec![Update::AbsenceSet(answer)],
         Event::WritingOffered(offered) => vec![Update::WritingOffered(offered)],
         Event::Writing { room, people } => vec![Update::Writing { room, people }],
         Event::StatusSet(answer) => vec![Update::StatusSet(answer)],
@@ -949,6 +1055,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::OwnDevicesOffered(offered) => vec![Update::OwnDevicesOffered(offered)],
         Event::OwnDevices(devices) => vec![Update::OwnDevices(devices)],
         Event::OwnDevicesFailed(reason) => vec![Update::OwnDevicesFailed(reason)],
+        Event::Groups { room, groups } => vec![Update::Groups { room, groups }],
         Event::Mentionable { room, members } => vec![Update::Mentionable { room, members }],
         Event::MarksOffered(offered) => vec![Update::MarksOffered(offered)],
         Event::Marks { room, marks } => vec![Update::Marks { room, marks }],
@@ -984,6 +1091,8 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::MemberNotChanged { room, person, change, reason } => vec![Update::MemberNotChanged { room, person, change, reason }],
         Event::Directs { offered, labels } => vec![Update::Directs { offered, labels }],
         Event::RoomDetails { offered, details } => vec![Update::RoomDetails { offered, details }],
+        Event::ArchivedRooms { offered, rooms } => vec![Update::ArchivedRooms { offered, rooms }],
+        Event::Posting { offered, rules } => vec![Update::Posting { offered, rules }],
         Event::RoomDescribed { room, what } => vec![Update::RoomDescribed { room, what }],
         Event::RoomNotDescribed { room, what, reason } => vec![Update::RoomNotDescribed { room, what, reason }],
         Event::DirectOpened { room } => vec![Update::DirectOpened { room }],
@@ -1001,6 +1110,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::InCall { room, call } => vec![Update::InCall { room, call: Some(call), reason: None }],
         Event::LeftCall { room, reason } => vec![Update::InCall { room, call: None, reason }],
         Event::CallSound(sound) => vec![Update::CallSound(sound)],
+        Event::CallNow(now) => vec![Update::CallNow(now)],
         Event::CallPictures(pictures) => vec![Update::CallPictures(pictures)],
         Event::CallSecurity { room, call, kid, from } => vec![Update::CallSecurity { room, call, kid, from }],
         Event::SearchResults { query, hits } => vec![Update::SearchResults {
@@ -1034,8 +1144,8 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         }
         Event::Failed(problem) => vec![Update::Failed(problem.to_string())],
         Event::SignedOut => vec![Update::SignedOut],
-        Event::Disconnected => vec![Update::SignedOut, Update::Failed("The connection was lost. Sign in again with a new code.".to_owned())],
-        Event::SessionEnded => vec![Update::SignedOut, Update::Failed("Your session has ended. Sign in again with a new code.".to_owned())],
+        Event::Disconnected => vec![Update::SignedOut, Update::Failed("The connection was lost. Sign in again.".to_owned())],
+        Event::SessionEnded => vec![Update::SignedOut, Update::Failed("Your session has ended. Sign in again.".to_owned())],
     }
 }
 

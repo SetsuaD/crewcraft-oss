@@ -273,5 +273,6 @@ fn what_is_written_to_a_person_waits_for_their_first_sign_in() {
     let audit = succeeded(&server(&["audit", d]));
     let told: Vec<&str> = audit.lines().filter_map(|line| line.split_once(": ")).map(|(_, action)| action).collect();
     let (add, reset) = (format!("person.add {LATER}"), format!("person.reset {LATER}"));
-    assert_eq!(told, [&add, &reset, &add, &reset, &add]);
+    let invites = [PERSON, LATER].map(|email| format!("person.invite {email}"));
+    assert_eq!(told, [&invites[0], &invites[1], &add, &reset, &add, &reset, &add]);
 }

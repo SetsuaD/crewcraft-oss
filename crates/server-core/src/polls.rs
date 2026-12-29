@@ -146,10 +146,10 @@ impl DurableServer {
         Ok(posted?)
     }
 
-    /// The open poll at `cursor`, which `user` could write a message under.
+    /// The open poll at `cursor`, which `user` can take part in.
     fn open_poll(&self, slug: &str, user: &str, cursor: u64) -> Result<&Kept, PollError> {
         self.check_alive()?;
-        self.server.room(slug)?.may_post(user)?;
+        self.server.room(slug)?.may_write(user)?;
         let kept = self.server.polls.rooms.get(slug).and_then(|room| room.polls.get(&cursor));
         let kept = kept.filter(|_| self.is_live_post(slug, user, cursor)).ok_or(PollError::NoSuchPoll)?;
         if kept.closed { Err(PollError::Closed) } else { Ok(kept) }

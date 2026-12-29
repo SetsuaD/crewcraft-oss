@@ -38,6 +38,19 @@ pub enum Edit {
         room: String,
         up: bool,
     },
+    /// Put a room in a section, before or after another one there; last when that one has gone (T515).
+    PutBeside {
+        room: String,
+        section: String,
+        other: String,
+        after: bool,
+    },
+    /// Move a section before or after another one (T515).
+    MoveBeside {
+        name: String,
+        other: String,
+        after: bool,
+    },
 }
 
 /// Why an edit cannot be made.
@@ -135,6 +148,23 @@ pub fn edited(sections: &[Section], edit: &Edit) -> Result<Vec<Section>, Refused
             let (section, at) = found.ok_or(Refused::Gone)?;
             step(&mut section.rooms, at, *up);
         }
+        Edit::PutBeside { room, section, other, after } => {
+            let at = find(&sections, section)?;
+            if room != other {
+                take_out(&mut sections, room);
+                let rooms = &mut sections[at].rooms;
+                let place = rooms.iter().position(|listed| listed == other).map_or(rooms.len(), |place| place + usize::from(*after));
+                rooms.insert(place, room.clone());
+            }
+        }
+        Edit::MoveBeside { name, other, after } => {
+            let at = find(&sections, name)?;
+            if name != other {
+                let section = sections.remove(at);
+                let place = find(&sections, other)? + usize::from(*after);
+                sections.insert(place, section);
+            }
+        }
     }
     Ok(sections)
 }
@@ -174,6 +204,33 @@ mod tests {
         for (edit, after) in steps {
             now = edited(&now, &edit)?;
             assert_eq!(now, sections(after), "{edit:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_room_and_a_section_go_beside_another() -> Result<(), Refused> {
+        let of = |name: &str| name.to_owned();
+        let room = |room: &str, section: &str, other: &str, after| Edit::PutBeside { room: of(room), section: of(section), other: of(other), after };
+        let section = |name: &str, other: &str, after| Edit::MoveBeside { name: of(name), other: of(other), after };
+        let steps: [(Edit, Short); 9] = [
+            (room("c", "A", "a", false), &[("A", &["c", "a", "b"]), ("B", &["d"]), ("C", &[])]),
+            (room("c", "A", "a", true), &[("A", &["a", "c", "b"]), ("B", &["d"]), ("C", &[])]),
+            (room("a", "A", "b", true), &[("A", &["c", "b", "a"]), ("B", &["d"]), ("C", &[])]),
+            (room("b", "A", "b", true), &[("A", &["c", "b", "a"]), ("B", &["d"]), ("C", &[])]),
+            (room("d", "A", "gone", false), &[("A", &["c", "b", "a", "d"]), ("B", &[]), ("C", &[])]),
+            (section("C", "A", false), &[("C", &[]), ("A", &["c", "b", "a", "d"]), ("B", &[])]),
+            (section("C", "B", true), &[("A", &["c", "b", "a", "d"]), ("B", &[]), ("C", &[])]),
+            (section("A", "B", true), &[("B", &[]), ("A", &["c", "b", "a", "d"]), ("C", &[])]),
+            (section("A", "A", false), &[("B", &[]), ("A", &["c", "b", "a", "d"]), ("C", &[])]),
+        ];
+        let mut now = sections(&[("A", &["a", "b"]), ("B", &["c", "d"]), ("C", &[])]);
+        for (edit, after) in steps {
+            now = edited(&now, &edit)?;
+            assert_eq!(now, sections(after), "{edit:?}");
+        }
+        for gone in [room("a", "gone", "b", true), section("gone", "A", true), section("A", "gone", true)] {
+            assert_eq!(edited(&now, &gone), Err(Refused::Gone), "{gone:?}");
         }
         Ok(())
     }

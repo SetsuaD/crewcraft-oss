@@ -16,7 +16,8 @@ impl Window {
     pub(crate) fn given_back(&mut self, room: &str, parent: Option<u64>, text: &str, may_have_arrived: bool) {
         let thread = parent.is_some_and(|parent| self.open_thread() == Some((room, parent)));
         if thread {
-            self.thread_draft = before(text, &self.thread_draft);
+            let draft = self.thread_edit.as_mut().map_or(&mut self.thread_draft, |edit| &mut edit.waiting);
+            *draft = before(text, draft);
         } else {
             self.composer.set(room, &before(text, self.composer.draft(room)));
             if self.rooms.selected() == Some(room) && self.editing.is_none() {
@@ -28,15 +29,29 @@ impl Window {
         self.announce(format!("Your message is back in {place}.{again}"));
     }
 
-    /// Edit on where a new wording was not saved: now, or when its room is opened next if the person is elsewhere or already
+    /// Edit on where a new wording was not saved: in its thread while that is open (T516), or in the message box now, or when its room is opened next if the person is elsewhere or already
     /// editing or quoting. It never becomes the room's unsent message, which would post it a second time.
     pub(crate) fn edit_given_back(&mut self, room: String, target: u64, text: String, may_have_arrived: bool) {
-        self.edits_back.insert(room.clone(), (target, text));
+        let thread = self.parent_of(&room, target).map(|parent| (room.clone(), parent));
+        let in_thread = thread.is_some() && thread == self.open_thread && self.thread_edit.is_none();
         let here = self.rooms.selected() == Some(room.as_str()) && self.editing.is_none() && self.quoting(&room).is_none();
-        if here {
-            self.edit_on(&room);
+        if let Some(thread) = thread.filter(|_| in_thread) {
+            let focus = self.focus_to.take();
+            self.edit_in_thread(thread, target, text);
+            self.focus_to = focus;
+        } else {
+            self.edits_back.insert(room.clone(), (target, text));
+            if here {
+                self.edit_on(&room);
+            }
         }
-        let place = if here { "in the message box".to_owned() } else { format!("there when you open {} again", self.label(&room)) };
+        let place = if in_thread {
+            "in the thread's message box".to_owned()
+        } else if here {
+            "in the message box".to_owned()
+        } else {
+            format!("there when you open {} again", self.label(&room))
+        };
         let again = if may_have_arrived { " It may have been saved all the same." } else { "" };
         self.announce(format!("Your new wording is {place}.{again}"));
     }

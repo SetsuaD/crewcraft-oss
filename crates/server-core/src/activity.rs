@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use crewcraft_proto::activity::{ActivityFilter, ActivityItem, ActivityKind, ActivitySnapshot, MAX_ACTIVITY_HISTORY, MAX_ACTIVITY_ITEMS};
 use crewcraft_proto::members::MemberChange;
-use crewcraft_proto::mention::resolve;
+use crewcraft_proto::mention::resolve_in;
 use crewcraft_proto::request::{MAX_AUTHOR, MAX_SNIPPET};
 
 use crate::calls::Calls;
@@ -146,7 +146,7 @@ impl Activity {
         let mut recipients: BTreeMap<String, (bool, bool)> = BTreeMap::new();
         if !tokens.is_empty() {
             let members: Vec<_> = room.members().into_iter().map(|(member, _)| member).collect();
-            for member in resolve(tokens, &members) {
+            for member in resolve_in(tokens, &members, view.server.groups()) {
                 if member != actor {
                     recipients.insert(member.to_owned(), (true, false));
                 }
@@ -181,8 +181,8 @@ impl Activity {
         let parent = view.parents.get(&(slug.to_owned(), target)).copied();
         let members: Vec<_> = room.members().into_iter().map(|(member, _)| member).collect();
         // Whoever the message named before was told then, by whatever name.
-        let told = resolve(previous.mention_tokens.iter().cloned(), &members);
-        for user in resolve(tokens, &members).into_iter().filter(|member| *member != actor && !told.contains(member)) {
+        let told = resolve_in(previous.mention_tokens.iter().cloned(), &members, view.server.groups());
+        for user in resolve_in(tokens, &members, view.server.groups()).into_iter().filter(|member| *member != actor && !told.contains(member)) {
             let old = self.people.get_mut(user).and_then(|person| {
                 let index = person.items.iter().position(|item| {
                     item.room == slug && item.target == target && matches!(item.kind, ActivityKind::Message { .. } | ActivityKind::Quote { .. })

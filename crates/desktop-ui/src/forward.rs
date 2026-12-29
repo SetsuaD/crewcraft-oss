@@ -98,11 +98,11 @@ impl Window {
         }
     }
 
-    /// The rooms a message can go to: every room of the person's that is not an archive, the hidden ones last.
+    /// The rooms a message can go to: every room of the person's where they can start a post, the hidden ones last.
     fn forward_rooms(&self) -> Vec<RoomRow> {
         let find = self.forward.find.trim().to_lowercase();
         let rooms = self.rooms.rows().into_iter().chain(self.rooms.hidden_rows());
-        rooms.filter(|row| !self.archived.contains(&row.name) && row.label.to_lowercase().contains(&find)).collect()
+        rooms.filter(|row| self.takes_posts(&row.name) && row.label.to_lowercase().contains(&find)).collect()
     }
 
     /// The form for a message of `room`.

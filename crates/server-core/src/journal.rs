@@ -13,12 +13,20 @@ use sha2::{Digest, Sha256};
 /// Largest record, in bytes.
 pub const MAX_RECORD: usize = 1 << 20;
 
+/// What a record takes in the file besides its own bytes.
+const FRAME: usize = 4 + 32;
+/// How many bytes `records_follow` hashes before it gives up.
+const HASHED_AT_MOST: usize = 256 << 20;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JournalError {
     /// The file could not be opened, read, written or synced.
     Io(std::io::ErrorKind),
     /// A record longer than `MAX_RECORD` was refused; nothing was written.
     TooLarge,
+    /// The record that starts at byte `at` of `size` is damaged, and it is not the last one: what follows it can still
+    /// be read. Nothing was changed in the file. Task T508.
+    Damaged { at: u64, size: u64 },
 }
 
 /// What starts at one place of a journal's bytes.
@@ -45,16 +53,42 @@ fn record_at(buf: &[u8], offset: usize) -> Found {
     if Sha256::digest(bytes).as_slice() == hash { Found::Record(data, end) } else { Found::Damaged }
 }
 
+/// Whether what could not be read at the start of `rest` hides later records, so that it is damage and not a last write
+/// that a crash cut short. Every record is on the disk before the next one is written, so such a write leaves less than
+/// one record, with nothing after it. A damaged length can say that a record goes on past the end of the file; what
+/// follows is therefore looked for byte by byte. Task T508.
+pub(crate) fn records_follow(rest: &[u8]) -> bool {
+    if rest.len() > MAX_RECORD + FRAME {
+        return true;
+    }
+    let mut hashed = 0;
+    for offset in 1..rest.len().saturating_sub(FRAME - 1) {
+        match record_at(rest, offset) {
+            Found::Record(..) => return true,
+            Found::Unfinished => {}
+            Found::Damaged => {
+                let length = rest.get(offset..offset + 4).map_or(0, |b| b.iter().fold(0, |n, byte| n << 8 | usize::from(*byte)));
+                hashed += if length > MAX_RECORD { 0 } else { length };
+                // Never seen with a real journal. Refusing to go on loses nothing.
+                if hashed > HASHED_AT_MOST {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// How many of a journal's bytes are whole records, when only the last record is unfinished: one that was being
-/// written when the bytes were read. `Err` is the place of a record that is damaged, which `Journal::open` would cut off
-/// together with everything after it. Task T489.
+/// written when the bytes were read. `Err` is the place of a record that is damaged. This is stricter than
+/// `Journal::open`, which takes a damaged last record for a write that a crash cut short. Task T489.
 pub fn whole_records(buf: &[u8]) -> Result<usize, usize> {
     let mut offset = 0;
     while offset < buf.len() {
         match record_at(buf, offset) {
             Found::Record(_, end) => offset = end,
-            Found::Unfinished => break,
-            Found::Damaged => return Err(offset),
+            Found::Unfinished if !records_follow(&buf[offset..]) => break,
+            Found::Unfinished | Found::Damaged => return Err(offset),
         }
     }
     Ok(offset)
@@ -64,13 +98,14 @@ pub struct Journal {
     file: File,
     len: usize,
     size: u64,
+    cut: u64,
 }
 
 impl Journal {
     /// Open the journal at `path`, creating an empty file if there is none. Every valid record is read from the start,
-    /// in order. At the first record that is incomplete, longer than `MAX_RECORD`, or whose hash does not match (a write
-    /// torn by a crash), reading stops and the file is truncated to the end of the last valid record, so later appends
-    /// follow it. Returns the journal and the records read.
+    /// in order. A last record that is incomplete, longer than `MAX_RECORD`, or whose hash does not match (a write torn by
+    /// a crash) is cut off the file, so later appends follow the last valid record. When whole records follow such a
+    /// place it is `Damaged`, and the file stays as it is. Returns the journal and the records read.
     pub fn open(path: &Path) -> Result<(Journal, Vec<Vec<u8>>), JournalError> {
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
@@ -90,8 +125,12 @@ impl Journal {
             offset = end;
         }
 
-        // Truncate the file to the end of the last valid record.
-        if buf.len() > offset {
+        let cut = (buf.len() - offset) as u64;
+        if cut > 0 {
+            if records_follow(&buf[offset..]) {
+                return Err(JournalError::Damaged { at: offset as u64, size: buf.len() as u64 });
+            }
+            // Truncate the file to the end of the last valid record.
             file.set_len(offset as u64).map_err(|e| JournalError::Io(e.kind()))?;
             file.sync_data().map_err(|e| JournalError::Io(e.kind()))?;
         }
@@ -102,7 +141,12 @@ impl Journal {
         let size: u64 = records.iter().map(|r| (4 + r.len() + 32) as u64).sum();
         let len = records.len();
 
-        Ok((Journal { file, len, size }, records))
+        Ok((Journal { file, len, size, cut }, records))
+    }
+
+    /// How many bytes of an unfinished last record `open` cut off.
+    pub fn cut_at_open(&self) -> u64 {
+        self.cut
     }
 
     /// Append one record and sync it to disk (`File::sync_data`) before returning. An empty record is allowed.

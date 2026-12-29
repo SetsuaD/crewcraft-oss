@@ -225,5 +225,5 @@ fn the_operator_says_who_moderates() {
 
     let audit = succeeded(&server(&["audit", d]));
     let told: Vec<&str> = audit.lines().filter_map(|line| line.split_once(": ")).map(|(_, action)| action).collect();
-    assert_eq!(told, ["on", "off"].map(|on| format!("person.moderator {PERSON} {on}")));
+    assert_eq!(told, ["invite {}", "moderator {} on", "moderator {} off"].map(|what| format!("person.{}", what.replace("{}", PERSON))));
 }

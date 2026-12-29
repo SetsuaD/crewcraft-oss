@@ -69,6 +69,7 @@ fn the_message_waits_for_the_picked_files() {
     assert!(h.query_by_label("Adding 1 file…").is_some() && !can_send(&h));
     // The second one fails: the message goes with the first.
     apply(&mut h, Update::Failed("The file could not be added.".to_owned()));
+    apply(&mut h, Update::NotAdded { room: ROOM.to_owned() });
     assert!(h.query_by_label_contains("Adding").is_none() && can_send(&h));
     let _ = h.state_mut().take_actions();
     tap(&mut h, "Send");

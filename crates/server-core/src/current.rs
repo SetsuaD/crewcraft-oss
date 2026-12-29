@@ -115,7 +115,7 @@ impl DurableServer {
         selected: Vec<(&u64, &CurrentMessage)>,
         agreed: Agreed,
     ) -> Result<Vec<u8>, CurrentError> {
-        let mut capture = Capture::new(slug, room.head(), older, room.is_read_only(), id);
+        let mut capture = Capture::new(slug, room.head(), older, room.is_imported(), id);
         for (&cursor, message) in selected {
             // Field bounds are checked before cloning a body or an actor from the persistent projection.
             capture.check_record()?;

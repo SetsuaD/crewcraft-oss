@@ -1,0 +1,28 @@
+{
+  "id": "T508-damaged-journal",
+  "title": "A damaged journal stops the server instead of being cut off",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft-server/src/backup.rs",
+    "apps/crewcraft-server/src/lab_admin.rs",
+    "apps/crewcraft-server/src/lab_installation.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "crates/server-core/src/account_journal.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/journal.rs",
+    "crates/server-core/tests/t508_damaged_journal.rs",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t508_damaged_journal.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t508_damaged_journal",
+  "depends_on": [
+    "T140-journal",
+    "T489-backup"
+  ],
+  "spec": "Opening a journal cuts off only what a crash can leave: less than one record at the end, with no whole record after it. Anything else that cannot be read is damage: the open fails with the place, the file stays as it is, and the server says what to do. The accounts' journal, which already refused a wrong checksum, also refuses a damaged length that hides whole records. `restore <data-directory> <new-data-directory> --up-to-damage` copies a data directory without what was written to `rooms.journal` from the damaged place on, and says how many bytes that is; the accounts' journal is never taken in part. `serve` says when it left out an unfinished last record.",
+  "status": "done",
+  "context": [
+    "docs/SERVER.md",
+    "crates/server-core/src/journal.rs"
+  ]
+}

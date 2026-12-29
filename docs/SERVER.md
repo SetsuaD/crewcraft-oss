@@ -127,6 +127,7 @@ the commands open the data folder themselves, as before. Run them as any other a
 sudo -u crewcraft crewcraft-server person-devices /var/lib/crewcraft person@example.org       # number, live or revoked, name
 sudo -u crewcraft crewcraft-server person-revoke /var/lib/crewcraft person@example.org 3
 sudo -u crewcraft crewcraft-server person-reset /var/lib/crewcraft person@example.org
+sudo -u crewcraft crewcraft-server person-left /var/lib/crewcraft person@example.org --to colleague@example.org --dry-run
 ```
 
 - **A lost phone or computer:** the person can remove it themselves on another of their devices, under "Your devices". When
@@ -134,7 +135,11 @@ sudo -u crewcraft crewcraft-server person-reset /var/lib/crewcraft person@exampl
   devices go on working.
 - **A lost authenticator, or a forgotten password:** `person-reset`, then `invite` again. With the new invitation the person
   chooses a new password and sets up a new authenticator, as they did the first time.
-- **Someone who leaves:** `person-reset`, and no new invitation.
+- **Someone who leaves:** `person-left`, and no new invitation. It does what `person-reset` does, and takes them out of every
+  room. A room they own alone gets another owner: the colleague after `--to` when they are in it, otherwise an admin of the
+  room, otherwise a member, the first by address. Each room says who left and who owns it now. Direct messages, archives and
+  what they wrote stay. It names the rooms that are still theirs because nobody else there can become the owner: put
+  somebody in with `add-member`, let them sign in, and run it again. With `--dry-run` it only says all this.
 - **An invitation that went to a wrong address:** `person-reset` with that address withdraws it.
 
 `person-reset` stops every device of the person, ends their sign-ins, withdraws their unused invitation and forgets their
@@ -145,7 +150,52 @@ direct messages. Check that the request really comes from the person before you 
 invitation is that person from then on. Both changes are in the audit log (`crewcraft-server audit`). A server from before
 these commands cannot open data in which someone was reset.
 
+### Who and what there is
+
+```sh
+sudo -u crewcraft crewcraft-server people /var/lib/crewcraft                    # address, state, devices that work, moderator
+sudo -u crewcraft crewcraft-server rooms /var/lib/crewcraft                     # short name, kind, people, an owner, name
+sudo -u crewcraft crewcraft-server rooms /var/lib/crewcraft person@example.org  # the rooms of one person
+sudo -u crewcraft crewcraft-server room-members /var/lib/crewcraft <room>       # address and role
+sudo -u crewcraft crewcraft-server remove-member /var/lib/crewcraft <room> admin@example.org person@example.org
+```
+
+One line each, with tabs in between, so a spreadsheet opens them. A room's kind is `room`, `archived` (its people archived
+it and can restore it), `archive` (it was imported) or, with `--direct`, `direct`. `active` means that the person has a device that works; what
+your organization's sign-in or authorizer says about them is not in it. `rooms` leaves out direct messages and archived
+one-to-one conversations unless you add `--direct`, and never lists somebody's own notes. `remove-member` works as an owner
+taking somebody out in the app: the room says so, and a call they are in ends for them.
+
+### How much it is used
+
+```sh
+sudo -u crewcraft crewcraft-server usage /var/lib/crewcraft      # the last 30 days
+sudo -u crewcraft crewcraft-server usage /var/lib/crewcraft 90   # up to 366
+```
+
+A line for each day and one, `all`, for them together, with tabs in between: people who wrote or were in a call, messages,
+messages of service accounts, files, calls, calls nobody else joined, and the minutes all calls took. `people` in the
+last line counts each person once. These are only counts: the command names nobody and no room. Days are in UTC, and a call
+counts for the day it started. Deleted messages, imported history and people's own notes are left out. Nothing is recorded
+for this, so it also covers the time before you installed this version. How well a call sounded is not in it: the server
+does not know.
+
 ### Reading the archive
+
+A message can mention a group of people by one name, such as `@on-call`. You say who is in it:
+
+```sh
+sudo -u crewcraft crewcraft-server group-add /var/lib/crewcraft on-call person@example.org
+sudo -u crewcraft crewcraft-server group-remove /var/lib/crewcraft on-call person@example.org
+sudo -u crewcraft crewcraft-server groups /var/lib/crewcraft            # each group and how many people it has
+sudo -u crewcraft crewcraft-server groups /var/lib/crewcraft on-call    # who is in one
+```
+
+Whoever writes in a room can mention every group, and it tells those of its people who are in that room; it puts nobody
+in one. The app offers the groups that have people in the room, with how many. A name is up to 32 characters of `a-z`,
+`0-9`, `-` and `_`, starting with a letter. It cannot be `everyone`, or what already mentions somebody: with
+`ana@example.org` here, no group is `ana`. `person-left` takes the person out of every group. A server from before this
+command cannot open data in which there was ever a group.
 
 After an [import](IMPORT.md) people find the conversations they were in. A new colleague can be put in all of them:
 
@@ -268,9 +318,19 @@ refused. If the person leaves the room, the next notice makes them a new one, be
 A service has its own rooms: two services that use one name for one person make two rooms. It can make 8 for each
 person, so do not put a date or a number in the room's name.
 
-The command exits with an error and posts nothing when nobody with that address has an account they can use (someone who
-was invited and has not enrolled a device yet has none), when the person took the service out of the room, or for a
-reason `service post` is refused.
+```sh
+sudo -u crewcraft crewcraft-server service-notice-room /var/lib/crewcraft billing ana@example.org "After Action" --pin
+```
+
+The operator can have that room there before the first notice, so that the person can find it, or write in it. With
+`--pin` it also goes to the top of their list, unless they changed a setting of that room themselves, such as unpinning
+it: that stays. So it is safe to run again, for one person or for all of them in a loop. The person must have an account
+or be named with `person-add`. If they have left the room, nothing is made. The audit log says for whom a room was made
+or pinned.
+
+`service notify` exits with an error and posts nothing when nobody with that address has an account they can use
+(someone who was invited and has not enrolled a device yet has none), when the person took the service out of the room,
+or for a reason `service post` is refused.
 
 ```sh
 crewcraft service room /var/lib/tickets/crewcraft ticket-118 "Ticket 118: no heat" ana@example.org bo@example.org
@@ -391,7 +451,8 @@ message (its number in the room) and who wrote it, never what it said. Deleting 
 Reading what someone else's message said before it was edited is recorded the same way, as `message.versions`.
 
 A post is not in the log (the message is the record), and neither is a request the server refused (section 5 counts
-those). Invitations for people, and rooms and members you add with `room` and `add-member`, are not recorded yet.
+those). Invitations for people
+(`person.invite`), and rooms and members you change with `room`, `add-member` and `remove-member`, are in it since T507.
 
 On Windows the server has no control socket yet: stop the service, run the commands, and start it again. Otherwise they
 say the folder is in use. The same message on Linux or macOS means the server could not open its control socket (it
@@ -532,9 +593,9 @@ date. The folder it goes into must exist and be writable by the server's account
 
 - **Run it every day** (cron or a systemd timer) and look at the exit status: zero only when all is well. When an
   uploaded file was already damaged or missing, the backup is made, the command names the file, and it fails. When a
-  journal is damaged, there is no backup, and the command says where the damage starts. Do not restart the server then:
-  it would cut the journal off at that place. Copy the data folder by hand first. A last record that was not written to
-  its end is no damage: the server had not confirmed it to anyone, and the command says that it left it out.
+  journal is damaged, there is no backup, and the command says where the damage starts: see "A damaged journal" below.
+  A last record that was not written to its end is no damage: the server had not confirmed it to anyone, and the command
+  says that it left it out.
 - **Keep a copy on another machine.** A backup is an ordinary folder. Whoever has it has every message and the server's
   keys, and can pose as your server, so encrypt it and keep it as private as the data folder. Each backup is a full
   copy, and old ones are yours to remove.
@@ -564,6 +625,22 @@ people:
 - People and devices that joined after the backup have to be invited again.
 - Apps that were open go on with the restored rooms by themselves. A service that reads a room may get code 17 (section
   4).
+
+### A damaged journal
+
+`rooms.journal` and `accounts.journal` hold everything that was said and everyone who may sign in. Each record in them
+carries a checksum. When a record is damaged (a failing disk, or something else that wrote to the file), the server does
+not start, and it leaves the file as it is and names the place.
+
+- Put the last backup back, as above, and look at the disk.
+- If there is no backup, or it is too old, save what comes before the damage in `rooms.journal`:
+  `crewcraft-server restore /var/lib/crewcraft-before /var/lib/crewcraft-restore/data --up-to-damage`. Everything written
+  to the rooms from the damaged place on is missing from that copy, also what is whole, because later records build on
+  earlier ones. The command says how many bytes that is. Keep the damaged folder.
+- For `accounts.journal` there is only the backup. A part of it could let somebody in again who was removed.
+
+A last record that is not whole is something else. That is what a power cut leaves, nobody was told that it was saved, and
+the server leaves it out and goes on. It says so when it starts.
 
 ## 7. Check that it is dark
 

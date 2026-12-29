@@ -29,9 +29,10 @@ use crewcraft_proto::request::{
 };
 use crewcraft_server::app_releases::AppReleases;
 use crewcraft_server::audit_file::{Audit, operator_name};
-use crewcraft_server::backup;
+use crewcraft_server::backup::{self, Damage};
 #[cfg(unix)]
 use crewcraft_server::control::{self, ControlClient, ControlSocket};
+use crewcraft_server::group_admin;
 use crewcraft_server::guest_lab;
 #[cfg(unix)]
 use crewcraft_server::health::{self, Report};
@@ -41,6 +42,7 @@ use crewcraft_server::lab_installation::LabInstallation;
 use crewcraft_server::lab_runtime::LabRuntime;
 use crewcraft_server::lab_server::{LabOptions, Timeouts};
 use crewcraft_server::person_admin;
+use crewcraft_server::room_admin::{self, List};
 use crewcraft_server::server_install::{self, ServerConfig};
 use crewcraft_server::server_name::ServerName;
 use crewcraft_server::service_admin::{self, Record};
@@ -71,12 +73,18 @@ crewcraft-server backup <data-directory> <new-directory>
     there is no backup, and also when there is one but an uploaded file was already damaged or missing.
 crewcraft-server restore <backup-directory> <new-data-directory>
     Copy a backup into a new data directory, with the same check, to serve from it. The backup stays as it is.
+crewcraft-server restore <data-directory> <new-data-directory> --up-to-damage
+    Without a backup to go back to: copy a data directory whose rooms.journal is damaged, without everything that was
+    written to the rooms from the damaged place on. The damaged directory stays as it is.
 crewcraft-server invite <data-directory> <email> [--invitation-file <new-file>]
     Invite a person; shows the code and link in a private interactive terminal, or writes them to a new owner-only
     file.
 crewcraft-server person-add <data-directory> <email>
     Add a person before they sign in for the first time: others can write to them and put them in rooms, and they find
     all of it when they come. They still need an invitation (invite). person-reset takes this back.
+crewcraft-server people <data-directory>
+    List the people of this server, one a line: address, active, added (not signed in yet) or no device, how many
+    devices work, and moderator or -.
 crewcraft-server person-devices <data-directory> <email>
     List a person's devices: number, live or revoked, and name.
 crewcraft-server person-revoke <data-directory> <email> <device-number>
@@ -94,8 +102,30 @@ crewcraft-server person-reset <data-directory> <email>
     device of theirs stops working, their sign-ins end, their unused invitation is withdrawn, and their password and
     authenticator are forgotten. What they wrote and their rooms stay. They come back with a new invitation (invite)
     and then choose a new password and set up a new authenticator.
+crewcraft-server person-left <data-directory> <email> [--to <colleague>] [--dry-run]
+    End the place of a person who left: what person-reset does, and they leave every room. A room they own alone gets
+    another owner: the colleague if they are in it, otherwise an admin, otherwise a member. Direct messages and archives
+    stay as they are, and so does what they wrote. With --dry-run nothing changes.
+crewcraft-server rooms <data-directory> [<email>] [--direct]
+    List the rooms of this server, or of one person: short name, room or archive, how many people, an owner, and the
+    name. With --direct also direct messages and archived one-to-one conversations; never anybody's own notes.
+crewcraft-server room-members <data-directory> <room>
+    List who is in a room: address, and owner, admin, member or guest.
+crewcraft-server group-add <data-directory> <group> <person>
+crewcraft-server group-remove <data-directory> <group> <person>
+    Put a person in a named group, or take them out. @group in a message tells those of its people who are in the room.
+    A group is there from its first person to its last, and gives nobody access to anything.
+crewcraft-server groups <data-directory> [<group>]
+    List the groups and how many people each has, or the people in one.
+crewcraft-server usage <data-directory> [<days>]
+    How much the server is used, for each of the last 30 days or as many as you say, and for all of them together:
+    people who wrote or called, messages, messages of services, files, calls, calls nobody else joined, and minutes of
+    calls. Only counts, with tabs between them; the days are in UTC. Imported history and own notes are not counted.
 crewcraft-server room <data-directory> <owner> <name>
 crewcraft-server add-member <data-directory> <room> <owner> <member>
+crewcraft-server remove-member <data-directory> <room> <owner> <member>
+    Make a room, put a person in it, or take them out, the last two in the name of one of the room's owners. The room
+    says who came or went.
 crewcraft-server service <data-directory> <service-name> [--invitation-file <new-file>]
     Make a service account, the identity of another program, and show an invitation for its first device, as invite
     does. A name is 1 to 32 characters of a-z, 0-9 and '-', starting with a letter, and is never used twice.
@@ -117,6 +147,9 @@ crewcraft-server service-read <data-directory> <service-name> <room> <owner> on|
     room's owners. The room gets a line that says so. Without it a service can only post.
 crewcraft-server service-rooms <data-directory> <service-name>
     List the rooms a service is in: short name, reads or posts (only posts), one of the owners, and the room's name.
+crewcraft-server service-notice-room <data-directory> <service-name> <person> <room-name> [--pin]
+    Make the room in which a service posts its notices for a person (service notify) before the first one. With --pin it
+    goes to the top of their list, unless they changed a setting of that room themselves. Safe to run again.
 crewcraft-server import <data-directory> --bundle <bundle-directory> [--map-domain <old>=<new>]... [--dry-run]
     Import history from another system as read-only archive rooms (docs/IMPORT.md), with the server stopped. Safe to
     run again: a second run adds nothing, a later export adds what is new. Writes import-report.json into the bundle
@@ -166,8 +199,11 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [flag] if flag == "--help" || flag == "help" => print!("{USAGE}"),
         [command, data, rest @ ..] if command == "first-run" => first_run(Path::new(data), rest)?,
         [command, data] if command == "serve" => serve(Path::new(data))?,
-        [command, data, new] if command == "backup" => copy_data("Backup", Path::new(data), Path::new(new))?,
-        [command, backup, new] if command == "restore" => copy_data("Restored", Path::new(backup), Path::new(new))?,
+        [command, data, new] if command == "backup" => copy_data("Backup", Path::new(data), Path::new(new), Damage::Refuse)?,
+        [command, backup, new] if command == "restore" => copy_data("Restored", Path::new(backup), Path::new(new), Damage::Refuse)?,
+        [command, data, new, flag] if command == "restore" && flag == "--up-to-damage" => {
+            copy_data("Restored", Path::new(data), Path::new(new), Damage::LeaveOut)?;
+        }
         [command, data] if command == "health" => check_health(Path::new(data))?,
         [command, data, email] if command == "invite" => invite(Path::new(data), text_arg(email)?, None)?,
         [command, data, email, flag, path] if command == "invite" && flag == "--invitation-file" => {
@@ -181,6 +217,30 @@ fn run(args: &[OsString]) -> io::Result<()> {
         }
         [command, data, email, options @ ..] if command == "person-archives" => person_archives(Path::new(data), &lab_email(email)?, options)?,
         [command, data, email] if command == "person-reset" => person_reset(Path::new(data), &lab_email(email)?)?,
+        [command, data, email, options @ ..] if command == "person-left" => person_left(Path::new(data), &lab_email(email)?, options)?,
+        [command, data] if command == "people" => show_list(Path::new(data), List::People, "Nobody has an account.")?,
+        [command, data, rest @ ..] if command == "rooms" => {
+            let (direct, of): (Vec<&OsString>, Vec<&OsString>) = rest.iter().partition(|word| *word == "--direct");
+            let of = match of.as_slice() {
+                [] => None,
+                [email] => Some(lab_email(email)?),
+                _ => return Err(usage("rooms takes one address at most")),
+            };
+            show_list(Path::new(data), List::Rooms { of: of.as_deref(), direct: !direct.is_empty() }, "No rooms.")?
+        }
+        [command, data, name, person] if command == "group-add" || command == "group-remove" => {
+            change_group(Path::new(data), text_arg(name)?, &lab_email(person)?, command == "group-add")?
+        }
+        [command, data] if command == "groups" => show_list(Path::new(data), List::Groups, "No groups.")?,
+        [command, data] if command == "usage" => show_list(Path::new(data), List::Usage { days: "30", now_ms: now_ms() }, "")?,
+        [command, data, days] if command == "usage" => show_list(Path::new(data), List::Usage { days: text_arg(days)?, now_ms: now_ms() }, "")?,
+        [command, data, name] if command == "groups" => show_list(Path::new(data), List::Group { name: text_arg(name)? }, "Nobody is in it.")?,
+        [command, data, room] if command == "room-members" => {
+            show_list(Path::new(data), List::Members { room: text_arg(room)? }, "Nobody is in it.")?
+        }
+        [command, data, room, owner, member] if command == "remove-member" => {
+            remove_member(Path::new(data), text_arg(room)?, &lab_email(owner)?, &lab_email(member)?)?
+        }
         [command, data, name] if command == "service" => make_service(Path::new(data), text_arg(name)?, None)?,
         [command, data, name, flag, path] if command == "service" && flag == "--invitation-file" => {
             make_service(Path::new(data), text_arg(name)?, Some(Path::new(path)))?
@@ -202,6 +262,9 @@ fn run(args: &[OsString]) -> io::Result<()> {
                 _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "say on or off")),
             };
             service_read(Path::new(data), text_arg(name)?, text_arg(room)?, &lab_email(owner)?, on)?
+        }
+        [command, data, name, person, room_name, pin @ ..] if command == "service-notice-room" && (pin.is_empty() || pin == ["--pin"]) => {
+            service_notice_room(Path::new(data), text_arg(name)?, &lab_email(person)?, text_arg(room_name)?, !pin.is_empty())?
         }
         [command, data, name] if command == "service-rooms" => service_rooms(Path::new(data), text_arg(name)?)?,
         [command, data, name, room, owner] if command == "service-leave" => {
@@ -415,12 +478,15 @@ fn warn_if_control_socket_too_long(data: &Path) {
 }
 
 /// `backup` and `restore` (task T489): a checked copy of a data directory, whose server may be running.
-fn copy_data(what: &str, from: &Path, to: &Path) -> io::Result<()> {
-    let copied = backup::copy(from, to, now_ms())?;
-    let backup::Copied { rooms, files, bytes, unfinished, damaged } = copied;
+fn copy_data(what: &str, from: &Path, to: &Path, damage: Damage) -> io::Result<()> {
+    let copied = backup::copy(from, to, damage, now_ms())?;
+    let backup::Copied { rooms, files, bytes, unfinished, from_damage, damaged } = copied;
     println!("{what} to {}: {rooms} rooms, {files} uploaded files, {bytes} bytes. The copy opens.", to.display());
     for (name, bytes) in &unfinished {
         println!("  left out: the last {bytes} bytes of {name}, a record that was not written to its end");
+    }
+    if let Some((at, bytes)) = from_damage {
+        println!("  left out: {bytes} bytes of rooms.journal, everything from byte {at} on, where it is damaged");
     }
     if damaged.is_empty() {
         return Ok(());
@@ -633,6 +699,39 @@ fn person_archives(data: &Path, email: &str, options: &[OsString]) -> io::Result
     Ok(())
 }
 
+/// `person-left`: the person signs in no more and is in no room (task T507).
+fn person_left(data: &Path, email: &str, options: &[OsString]) -> io::Result<()> {
+    let (mut successor, mut dry_run) = (None, false);
+    let mut options = options.iter();
+    while let Some(option) = options.next() {
+        match text_arg(option)? {
+            "--to" => successor = Some(lab_email(options.next().ok_or_else(|| usage("--to takes an address"))?)?),
+            "--dry-run" => dry_run = true,
+            other => return Err(usage_owned(format!("unknown person-left option {other:?}"))),
+        }
+    }
+    let successor = successor.as_deref();
+    let left = ask_or_open!(data, running => running.person_left(email, successor, dry_run)?, {
+        let (mut installation, _) = open_offline(data)?;
+        let (accounts, rooms) = (&mut installation.accounts, &mut installation.rooms);
+        person_admin::left(accounts, rooms, now_in(&Audit::open(data)), email, successor, dry_run).map_err(io::Error::other)?
+    });
+    if dry_run {
+        println!("Dry run: nothing was changed. This is what would be so:");
+    }
+    println!("{email} no longer signs in. Devices that stopped working: {}. Rooms they are out of: {}.", left.devices, left.rooms);
+    if left.conversations > 0 {
+        println!("Direct messages and archives that stay as they are: {}.", left.conversations);
+    }
+    if !left.handed.is_empty() {
+        println!("Rooms with a new owner:\n{}", left.handed.join("\n"));
+    }
+    if !left.kept.is_empty() {
+        println!("Rooms that are still theirs, because nobody else there can become the owner:\n{}", left.kept.join("\n"));
+    }
+    Ok(())
+}
+
 /// `person-reset`: the person needs a new invitation, and with it sets up a new password and authenticator (task T468).
 fn person_reset(data: &Path, email: &str) -> io::Result<()> {
     let devices = ask_or_open!(data, running => running.person_reset(email)?, {
@@ -673,6 +772,17 @@ fn service_read(data: &Path, name: &str, room: &str, owner: &str, on: bool) -> i
         (false, true) => println!("Service {name} may no longer read {room}. The room was told."),
         (false, false) => println!("Service {name} was not reading {room}."),
     }
+    Ok(())
+}
+
+/// `service-notice-room` (task T519): the room for a person's notices is there, before the first one.
+fn service_notice_room(data: &Path, name: &str, person: &str, room_name: &str, pin: bool) -> io::Result<()> {
+    let says = ask_or_open!(data, running => running.service_notice_room(name, person, room_name, pin)?, {
+        let (mut installation, _) = open_offline(data)?;
+        let (accounts, rooms) = (&installation.accounts, &mut installation.rooms);
+        service_admin::notice_room(accounts, rooms, now_in(&Audit::open(data)), name, person, room_name, pin).map_err(io::Error::other)?
+    });
+    println!("{says}");
     Ok(())
 }
 
@@ -726,6 +836,8 @@ fn invite(data: &Path, email: &str, invitation_file: Option<&Path>) -> io::Resul
     let (mut installation, _) = open_offline(data)?;
     let mut display = link_display(data, out)?;
     lab_admin::invite(&mut installation.accounts, email, None, now_ms(), &mut display).map_err(lab_error)?;
+    let address = normalize_email(email).map_err(lab_error)?;
+    person_admin::code_shown(now_in(&Audit::open(data)), &address).map_err(io::Error::other)?;
     if let Some(path) = invitation_file {
         println!("Invitation for {email} written to {} (readable by its owner only)", path.display());
     }
@@ -760,7 +872,7 @@ fn create_room(data: &Path, owner: &OsString, name: &OsString) -> io::Result<Str
         return running.create_room(&lab_email(owner)?, text_arg(name)?);
     }
     let (mut installation, _) = open_offline(data)?;
-    installation.rooms.create_room(&lab_email(owner)?, text_arg(name)?).map_err(lab_error)
+    room_admin::create(&mut installation.rooms, now_in(&Audit::open(data)), &lab_email(owner)?, text_arg(name)?).map_err(io::Error::other)
 }
 
 /// `rebind` (task T611l): bind `email`'s person to `(issuer, subject)`, offline, and record it in the audit log.
@@ -951,7 +1063,58 @@ fn add_member(data: &Path, room: &OsString, owner: &OsString, member: &OsString)
         return running.add_member(text_arg(room)?, &lab_email(owner)?, &lab_email(member)?);
     }
     let (mut installation, _) = open_offline(data)?;
-    installation.rooms.add_member(text_arg(room)?, &lab_email(owner)?, &lab_email(member)?, Role::Member).map_err(lab_error)?;
+    let (owner, member) = (lab_email(owner)?, lab_email(member)?);
+    room_admin::add(&mut installation.rooms, now_in(&Audit::open(data)), text_arg(room)?, &owner, &member).map_err(io::Error::other)
+}
+
+/// `remove-member`: the person is out of the room, which says so (task T507).
+fn remove_member(data: &Path, room: &str, owner: &str, member: &str) -> io::Result<()> {
+    let removed = ask_or_open!(data, running => running.remove_member(room, owner, member)?, {
+        let (mut installation, _) = open_offline(data)?;
+        let (accounts, rooms) = (&installation.accounts, &mut installation.rooms);
+        room_admin::remove(accounts, rooms, now_in(&Audit::open(data)), room, owner, member).map_err(io::Error::other)?
+    });
+    println!("{member} {} {room}.", if removed { "is out of" } else { "was not in" });
+    Ok(())
+}
+
+/// `group-add` and `group-remove` (task T520).
+fn change_group(data: &Path, name: &str, person: &str, on: bool) -> io::Result<()> {
+    let changed = ask_or_open!(data, running => running.group(name, person, on)?, {
+        let (mut installation, _) = open_offline(data)?;
+        let (accounts, rooms) = (&installation.accounts, &mut installation.rooms);
+        group_admin::change(accounts, rooms, now_in(&Audit::open(data)), name, person, on).map_err(io::Error::other)?
+    });
+    let now = match (on, changed) {
+        (true, true) => "is in",
+        (true, false) => "was in",
+        (false, true) => "is out of",
+        (false, false) => "was not in",
+    };
+    println!("{person} {now} the group {name}.");
+    Ok(())
+}
+
+/// `people`, `rooms`, `room-members` (task T507) and `groups` (T520). A running server is asked page by page; `nothing` is said of an empty
+/// list.
+fn show_list(data: &Path, list: List<'_>, nothing: &str) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let mut shown = String::new();
+        while let Some(running) = ControlClient::connect(data) {
+            let last = shown.lines().next_back().map(room_admin::start).unwrap_or_default().to_owned();
+            let (lines, more) = running.list(list, &last)?;
+            shown.push_str(&lines);
+            if !more {
+                println!("{}", if shown.is_empty() { nothing } else { &shown });
+                return Ok(());
+            }
+            shown.push('\n');
+        }
+    }
+    let (installation, _) = open_offline(data)?;
+    let lines = room_admin::lines(&installation.accounts, &installation.rooms, list).map_err(io::Error::other)?;
+    println!("{}", if lines.is_empty() { nothing.to_owned() } else { lines.join("\n") });
     Ok(())
 }
 
@@ -968,10 +1131,13 @@ fn open_offline(data: &Path) -> io::Result<(LabInstallation, ServerConfig)> {
 const IN_USE: &str =
     "the data directory is in use by another command, or by a server that does not answer on its control socket; try again, or stop the server";
 #[cfg(not(unix))]
-const IN_USE: &str = "the data directory is in use by the running server; on Windows, stop the server to run invite, room or add-member";
+const IN_USE: &str = "the data directory is in use by the running server; on Windows, stop the server to run this command";
 
 fn serve(data: &Path) -> io::Result<()> {
     let (installation, config) = server_install::open(data, now_ms())?;
+    if installation.rooms.cut_at_open() > 0 {
+        println!("Left out the last {} bytes of rooms.journal, a record that was not written to its end", installation.rooms.cut_at_open());
+    }
     // identity.toml, if present, adds sign-in through an external identity provider (task T611f). A file that does not
     // check out stops the server with the reason, rather than serving without the sign-in it asks for.
     let external = identity_config::load(data)?;

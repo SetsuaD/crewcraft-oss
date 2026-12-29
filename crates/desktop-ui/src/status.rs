@@ -106,7 +106,7 @@ impl Ends {
 pub(crate) struct Status {
     pub(crate) offered: bool,
     /// `None` while nothing is known, such as without a connection: then nobody has a mark.
-    now: Option<Presence>,
+    pub(crate) now: Option<Presence>,
     people: BTreeMap<String, Shown>,
     pub(crate) colors: Option<MarkColors>,
     /// When the app was last told that the person uses it, in egui's seconds.
@@ -195,7 +195,7 @@ impl Status {
 }
 
 /// `text` as a status line may be: one line, without characters that change how the rest is shown.
-fn cleaned(text: &str) -> String {
+pub(crate) fn cleaned(text: &str) -> String {
     let shown: String = text.chars().filter(|character| !crewcraft_proto::room_details::hidden(*character)).collect();
     shown.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -245,7 +245,8 @@ impl Window {
     /// The button that opens the dialog and says what others see: in the title bar, or `wide` in a phone's Account pane.
     pub(crate) fn status_button(&mut self, ui: &mut Ui, wide: bool) {
         let Some(own) = self.status.now.as_ref().map(|now| &now.own).filter(|_| self.status.offered) else { return };
-        let button = Button::new(format!("Status: {}", state_words(own.state)));
+        let away = if self.away_now() { ", out of office" } else { "" };
+        let button = Button::new(format!("Status: {}{away}", state_words(own.state)));
         let button = if wide { ui.add_sized([ui.available_width(), TOUCH_TARGET], button) } else { ui.add(button) };
         if button.clicked() {
             self.open_status(Some(button.id));
@@ -290,8 +291,9 @@ impl Window {
         }
         let clock = self.clock;
         let had = self.status.now.as_ref().map_or(0, |now| now.own.until_ms);
+        let absences = self.absence_known();
         let form = &mut self.status;
-        let (mut save, mut close) = (false, false);
+        let (mut save, mut close, mut away) = (false, false, false);
         let screen = ui.ctx().content_rect().size();
         let id = Id::unique("crewcraft-status");
         let area = egui::Modal::default_area(id).anchor(Align2::CENTER_TOP, vec2(0.0, 24.0));
@@ -360,10 +362,15 @@ impl Window {
             ui.horizontal(|ui| {
                 save |= ui.add_enabled(!form.sent, Button::new("Save")).clicked();
                 close = ui.button("Cancel").clicked();
+                away = absences && ui.button("Out of office...").clicked();
             });
         });
         close |= dialog.should_close() || ui.input(|input| input.key_pressed(Key::Escape));
-        if close {
+        if away {
+            self.status.open = false;
+            let opener = self.status.opener.take();
+            self.open_absence(opener);
+        } else if close {
             self.close_status();
         } else if save && !form.sent {
             form.sent = true;

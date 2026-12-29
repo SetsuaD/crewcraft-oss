@@ -383,6 +383,22 @@ that shape letters and emoji are kept. Look-alike letters of another alphabet ar
 different text and look the same. Only a room's admins and owners name it and only its people see the name, so such a
 name reaches the people its author already shares that room with.
 
+An archived room (T509). A room's admins and owners archive it and restore it; the same journal record and the same line
+in the room say so, and the same refusals come first. Until it is restored nobody posts, edits, deletes, reacts, pins,
+uploads, calls or schedules in it, whatever their role: the server refuses it with the check that protects imported
+archives. Reading, searching, reporting a message, and who is in the room go on as before, and a moderator can still
+delete a reported message, so archiving a room keeps nothing from them. A room with a call open is not archived. A
+conversation that is or was a direct message is not either: with two people left in it, nobody could restore it. Only a
+person's own app is told which of their rooms are archived.
+
+Who can write in a room (T521). A room's admins and owners say it, in the same journal record and with a line in the
+room: everyone, only admins with replies by everyone, or only admins. The server holds a member to it when they post,
+quote, forward, attach, ask a poll, pin, or have a message sent later, which is checked again at its time; replies follow
+the second and third rule. Admins and owners are free of it, and so is a service, which is in a room only to post there.
+Changing or deleting what one wrote before, reactions, votes, calls and meetings are not posts and stay as they were. A
+conversation that is or was a direct message takes no such rule. An app from before this feature is not told the rule and
+its posts are refused.
+
 ## 8. Standalone accounts, and a shared 2FA for mail clients (proposal)
 
 CrewCraft owns its accounts. It needs no outside identity system to run; the OIDC and authorizer plug-ins (SPEC.md
@@ -571,7 +587,9 @@ On an `oidc` server, `Redeem` (password and authenticator) is refused, and on an
 refused (`ERR_WRONG_PATH`), so a server has exactly one way in. The app's enrollment screen offers both ("Enroll this
 device" with a password, "Enroll with your organization" with only the link) and says which one the server wants when
 the other is tried; the server, not the app, decides. Signing in afterwards is the flow above. An account enrolled this
-way has no CrewCraft password or code, so it cannot be signed in to any other way. A server with a provider keeps each
+way has no CrewCraft password or code, so it cannot be signed in to any other way. The app remembers in its data folder, in
+the file `sign-in-way`, that the person got in through their organization, and then asks for the email address only, with a
+button for a password instead (T523); this says nothing to the server. A server with a provider keeps each
 bootstrap connection open for up to 330 seconds (the app's window), so the person has five minutes in the browser.
 
 **While signed in.** The session layer re-checks the authorizer by the T600 rules (10 minutes, 60-second retry, at most
