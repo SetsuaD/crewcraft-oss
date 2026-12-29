@@ -11,8 +11,10 @@ commands:
   dist    build the release packages (cargo xtask dist --help)
   preflight  check the complete release package set against build receipts (cargo xtask preflight --help)
   apk     build the Android app (cargo xtask apk --help)
+  aab     build the Android app bundle for Google Play (cargo xtask aab --help)
   ios     build CrewCraft.app for the iOS Simulator, or an archive for TestFlight, on a Mac (cargo xtask ios --help)
   icons   rewrite assets/icon/crewcraft.ico from assets/icon/crewcraft.svg
+  licenses  write the licenses of the software by others in a program (cargo xtask licenses --help)
   release make a release key, write and sign a release manifest, verify one (cargo xtask release --help)";
 
 const PREFLIGHT_USAGE: &str = "\
@@ -71,12 +73,26 @@ fn run(args: &[String]) -> xtask::Result<()> {
             }
             xtask::android::run(&xtask::android::parse_args(rest)?)
         }
+        Some((command, rest)) if command == "aab" => {
+            if rest.iter().any(|arg| arg == "--help" || arg == "-h") {
+                println!("{}", xtask::aab::USAGE);
+                return Ok(());
+            }
+            xtask::aab::run(&xtask::aab::parse_args(rest)?)
+        }
         Some((command, rest)) if command == "ios" => {
             if rest.iter().any(|arg| arg == "--help" || arg == "-h") {
                 println!("{}", xtask::ios::USAGE);
                 return Ok(());
             }
             xtask::ios::run(&xtask::ios::parse_args(rest)?)
+        }
+        Some((command, rest)) if command == "licenses" => {
+            if rest.iter().any(|arg| arg == "--help" || arg == "-h") {
+                println!("{}", xtask::notices::USAGE);
+                return Ok(());
+            }
+            xtask::notices::run(rest)
         }
         Some((command, rest)) if command == "release" => {
             if rest.is_empty() || rest.iter().any(|arg| arg == "--help" || arg == "-h") {

@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 /// The folder for uploads in progress, inside the store's root.
-const PARTIAL: &str = "partial";
+pub const PARTIAL: &str = "partial";
 /// How many bytes of a file `image_size` needs at most.
 pub const IMAGE_HEADER_BYTES: usize = 64 * 1024;
 

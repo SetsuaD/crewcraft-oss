@@ -1,0 +1,35 @@
+{
+  "id": "T622a-service-read",
+  "title": "A service reads a room it may read, and replies to a message there",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/request.rs",
+    "crates/proto/src/service_read.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/src/quote.rs",
+    "crates/server-core/src/server.rs",
+    "crates/server-core/src/service_notice.rs",
+    "crates/server-core/src/service_post.rs",
+    "crates/server-core/src/service_reads.rs",
+    "crates/server-core/tests/t622a_service_reads.rs"
+  ],
+  "test_path": "crates/server-core/tests/t622a_service_reads.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t622a_service_reads",
+  "depends_on": [
+    "T319c-room-details",
+    "T342a-quotes",
+    "T621-service-notice"
+  ],
+  "spec": "REQUIREMENTS 2.11, service integrations: a service account reads a room a person shared with it, and replies to a message there. Protocol (crates/proto, service_read): request ServiceRead { room, after }, tag 67, answered Ok { cursor } (the position to ask after next) and one read page (frame 154: id, from, more, at most 200 rows and 256 KiB of them); request ServiceReply { room, quoted, key, text }, tag 68, answered as ServicePost is. A row is one message as it is now: its cursor, the position of its last change, how many times it was edited, when it was posted and last edited, deleted or not, has files or not, author, thread parent, quoted message, and the text as its author wrote it. No feature bit: only a service's connection may send these, and a person's gets E_NOT_ALLOWED. Server core (service_reads): being in a room does not let a service read it. DurableServer::let_service_read(room, owner, service, on) lets it, or ends it; only an owner of the room may, only for a service that is in the room, and the room gets one line that says so. Reading begins at that line: nothing written before is ever shown, also not when it is edited later. A service that leaves the room and is put back has to be allowed again; the page's `from` tells a reader that its reading was interrupted. Reading goes by position, not by time: every message, edit and deletion has its own cursor, so a page of everything after a position misses nothing and repeats nothing. Each message is listed once, at its last change; a deleted one stays as a row without words. A position past the room's last change is refused (E_ACTIVITY_POSITION). The texts are kept in memory only for rooms a service may read, and are rebuilt from the journal at start. A reply is a quote reply (T342a) made once for its key, by the same rules and in the same store as ServicePost's keys; the key also stands for the message quoted, so the same words under another message are E_CONFLICT. A retry finds its reply also when the quoted message is deleted by then. The quoted message must be live and one the service may read (E_NO_SUCH_MESSAGE). Journal: tag 50 ServiceReads (with the line, one record) and tag 51 ServiceReply (the message and its key, one record). DurableServer::service_rooms lists a service's rooms and which it may read. Not in this task: the operator's and the service's commands (T622b), files' names or contents, reactions.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "crates/server-core/src/service_post.rs",
+    "crates/server-core/src/quote.rs"
+  ]
+}

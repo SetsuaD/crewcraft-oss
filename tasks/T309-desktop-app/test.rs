@@ -216,7 +216,7 @@ fn enrolls_saves_the_device_and_a_restart_goes_straight_to_sign_in() {
     drop(controller);
 
     let (_restarted, updates) = Controller::start_with_vault(Some(scratch.0.clone()), vault.opener(), refused_join(), no_wake(), quick());
-    assert_eq!(updates, vec![Update::Enrolled { server: server.address.clone() }]);
+    assert_eq!(updates, vec![Update::Enrolled { server: server.address.clone() }, Update::LastEmail(USER.to_owned())]);
 }
 
 #[test]

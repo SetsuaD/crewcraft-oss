@@ -3,8 +3,8 @@
 //! devices, and change nothing for anyone else. Announced by `request::FEATURE_ROOM_SETTINGS`.
 //!
 //! Wire (integers big-endian; `str` is a `u16` byte length then UTF-8):
-//! - request `SetRoomSetting` (`request::SET_ROOM_SETTING`, tag 41): `str room | u8 setting (1 pinned, 2 muted, 3 hidden) |
-//!   u8 on (0 or 1)`, answered `Ok { cursor }` with the person's settings revision for that room afterwards. A request
+//! - request `SetRoomSetting` (`request::SET_ROOM_SETTING`, tag 41): `str room | u8 setting (1 pinned, 2 muted, 3 hidden, 4
+//!   mentions only) | u8 on (0 or 1)`, answered `Ok { cursor }` with the person's settings revision for that room afterwards. A request
 //!   that changes nothing keeps the revision.
 //! - request `ListRoomSettings` (`request::LIST_ROOM_SETTINGS`, tag 42): no fields, answered `Ok { cursor: n }` and then one
 //!   settings frame: `u8 tag (141) | u32 id | u16 n | n × (str room | u64 revision | u8 flags)`, rows strictly ordered
@@ -13,7 +13,11 @@
 //!   every successful Sync, including an equal head and a history gap. Its cursor is the room head and advances no
 //!   timeline; clients keep the highest revision.
 //!
-//! Flags: bit 0 pinned, bit 1 muted, bit 2 hidden; any other bit is refused (`FieldLength`).
+//! Flags: bit 0 pinned, bit 1 muted, bit 2 hidden, bit 3 mentions only; any other bit is refused (`FieldLength`). Setting 4
+//! is taken from, and bit 3 is sent to, only a client that agreed to `more::MENTIONS_ONLY` (task T443).
+//!
+//! What a room tells a person of is one choice of three: nothing (muted), only what mentions them, or everything. Choosing
+//! one of the last two, setting 4 on or off, also unmutes. Muting keeps the choice under it, so unmuting brings it back.
 //!
 //! A hidden room is still a real membership: it stays in `ListRooms`, search still finds its messages and a new
 //! message in it does not unhide it. Only the person's clients leave it out of their room list.
@@ -27,6 +31,7 @@ pub const ROOM_SETTINGS_TAG: u8 = 141;
 const PINNED: u8 = 1;
 const MUTED: u8 = 2;
 const HIDDEN: u8 = 4;
+const MENTIONS_ONLY: u8 = 8;
 
 /// One personal setting of a room.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,15 +42,18 @@ pub enum RoomSetting {
     Muted,
     /// Left out of the person's room list; still a membership.
     Hidden,
+    /// Notifications only for messages that mention the person (task T443); off means for every message. Either unmutes.
+    MentionsOnly,
 }
 
 impl RoomSetting {
-    /// The setting's wire code (1 to 3).
+    /// The setting's wire code (1 to 4).
     pub fn code(self) -> u8 {
         match self {
             Self::Pinned => 1,
             Self::Muted => 2,
             Self::Hidden => 3,
+            Self::MentionsOnly => 4,
         }
     }
 
@@ -55,6 +63,7 @@ impl RoomSetting {
             1 => Some(Self::Pinned),
             2 => Some(Self::Muted),
             3 => Some(Self::Hidden),
+            4 => Some(Self::MentionsOnly),
             _ => None,
         }
     }
@@ -66,6 +75,8 @@ pub struct RoomSettings {
     pub pinned: bool,
     pub muted: bool,
     pub hidden: bool,
+    /// See `RoomSetting::MentionsOnly`. Counts only while the room is not muted.
+    pub mentions_only: bool,
 }
 
 impl RoomSettings {
@@ -75,6 +86,7 @@ impl RoomSettings {
             RoomSetting::Pinned => self.pinned,
             RoomSetting::Muted => self.muted,
             RoomSetting::Hidden => self.hidden,
+            RoomSetting::MentionsOnly => self.mentions_only,
         }
     }
 
@@ -84,21 +96,31 @@ impl RoomSettings {
             RoomSetting::Pinned => self.pinned = on,
             RoomSetting::Muted => self.muted = on,
             RoomSetting::Hidden => self.hidden = on,
+            RoomSetting::MentionsOnly => {
+                self.mentions_only = on;
+                self.muted = false;
+            }
         }
         self
     }
 
+    /// What a client is told that did or did not agree to `more::MENTIONS_ONLY` (task T443).
+    pub fn told(self, mentions_only: bool) -> Self {
+        Self { mentions_only: self.mentions_only && mentions_only, ..self }
+    }
+
     /// The flags byte.
     pub fn flags(self) -> u8 {
-        (if self.pinned { PINNED } else { 0 }) | (if self.muted { MUTED } else { 0 }) | (if self.hidden { HIDDEN } else { 0 })
+        let flags = [(self.pinned, PINNED), (self.muted, MUTED), (self.hidden, HIDDEN), (self.mentions_only, MENTIONS_ONLY)];
+        flags.into_iter().filter(|(on, _)| *on).fold(0, |all, (_, flag)| all | flag)
     }
 
     /// The settings a flags byte holds; `FieldLength` when an unknown bit is set.
     pub fn from_flags(flags: u8) -> Result<Self, CodecError> {
-        if flags & !(PINNED | MUTED | HIDDEN) != 0 {
+        if flags & !(PINNED | MUTED | HIDDEN | MENTIONS_ONLY) != 0 {
             return Err(CodecError::FieldLength);
         }
-        Ok(Self { pinned: flags & PINNED != 0, muted: flags & MUTED != 0, hidden: flags & HIDDEN != 0 })
+        Ok(Self { pinned: flags & PINNED != 0, muted: flags & MUTED != 0, hidden: flags & HIDDEN != 0, mentions_only: flags & MENTIONS_ONLY != 0 })
     }
 }
 
@@ -194,20 +216,20 @@ mod tests {
 
     #[test]
     fn every_combination_survives_the_flags_byte_and_unknown_bits_are_refused() {
-        for flags in 0..8u8 {
+        for flags in 0..16u8 {
             assert_eq!(RoomSettings::from_flags(flags).map(RoomSettings::flags), Ok(flags));
         }
-        for flags in [8u8, 16, 128, 255] {
+        for flags in [16u8, 128, 255] {
             assert_eq!(RoomSettings::from_flags(flags), Err(CodecError::FieldLength));
         }
-        for setting in [RoomSetting::Pinned, RoomSetting::Muted, RoomSetting::Hidden] {
+        for setting in [RoomSetting::Pinned, RoomSetting::Muted, RoomSetting::Hidden, RoomSetting::MentionsOnly] {
             assert_eq!(RoomSetting::from_code(setting.code()), Some(setting));
             let on = RoomSettings::default().with(setting, true);
             assert!(on.get(setting));
             assert!(!on.with(setting, false).get(setting));
         }
         assert_eq!(RoomSetting::from_code(0), None);
-        assert_eq!(RoomSetting::from_code(4), None);
+        assert_eq!(RoomSetting::from_code(5), None);
     }
 
     #[test]
@@ -224,7 +246,7 @@ mod tests {
         assert_eq!(decode_list(&trailing), Err(CodecError::TrailingBytes));
         let mut bad_flags = bytes.clone();
         let last = bad_flags.len() - 1;
-        bad_flags[last] = 8;
+        bad_flags[last] = 16;
         assert_eq!(decode_list(&bad_flags), Err(CodecError::FieldLength));
         let repeated = vec![row("alpha", 1, 0), row("alpha", 2, 1)];
         assert!(encode_list(1, &repeated).is_err());

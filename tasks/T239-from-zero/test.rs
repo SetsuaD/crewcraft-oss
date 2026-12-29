@@ -9,10 +9,12 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 #[cfg(unix)]
+mod port;
+
+#[cfg(unix)]
 mod from_zero {
     use std::fs;
     use std::io::{BufRead, BufReader};
-    use std::net::TcpListener;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Output, Stdio};
     use std::sync::Arc;
@@ -174,8 +176,8 @@ mod from_zero {
         let scratch = Scratch::new();
         let data = scratch.0.join("server");
         let invitation_file = scratch.0.join("admin-invitation.txt");
-        // A port that was free a moment ago: first-run records a fixed port, as invitations carry it.
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        // First-run records a fixed port, as invitations carry it.
+        let port = crate::port::free_port();
         let listen = format!("127.0.0.1:{port}");
 
         // 1. first-run: a new installation and the administrator's invitation, written to a new private file.

@@ -38,6 +38,8 @@ pub enum ContinueError {
     NotReadable,
     /// The room is not an archive.
     NotArchive,
+    /// Someone took the person out of the room the archive continues in (task T319a).
+    TakenOut,
     /// The room could not be made, or the journal failed (the server is then poisoned).
     Durable(DurableError),
 }
@@ -136,6 +138,13 @@ impl DurableServer {
         let linked: Vec<String> = service.members().into_iter().map(|(member, _)| member).filter(|member| member != ARCHIVE_OWNER).collect();
         let one_to_one = linked.len() == 2 && self.continuations.direct.contains(archive);
         let continued = self.continuations.continued.get(archive).cloned();
+        // Continuing again is no way back into a room someone took the person out of (task T319a).
+        if !one_to_one
+            && let Some(room) = &continued
+            && crate::members::was_taken_out(&self.server, room, actor)
+        {
+            return Err(ContinueError::TakenOut);
+        }
         let people = if one_to_one || continued.is_none() { linked } else { vec![actor.to_owned()] };
         // Already done: the same room, and nobody to add.
         let settled = match people.as_slice() {
@@ -165,6 +174,11 @@ impl DurableServer {
     /// The room the archive room `archive` continues in, once someone has continued it (task T352).
     pub fn continued_in(&self, archive: &str) -> Option<&str> {
         self.continuations.continued.get(archive).map(String::as_str)
+    }
+
+    /// Whether the archive room `slug` was a one-to-one conversation in its source.
+    pub(crate) fn was_one_to_one(&self, slug: &str) -> bool {
+        self.continuations.direct.contains(slug)
     }
 
     /// Note that the archive room `slug` was a one-to-one conversation in its source (task T352), once: a later

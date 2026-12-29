@@ -95,6 +95,11 @@ pub struct LabDevice<'a> {
 }
 
 impl LabDevice<'_> {
+    /// The enrolled identity, for a connection worker to the same server (task T454).
+    pub fn identity(&self) -> Arc<dyn ResolvesClientCert> {
+        self.resolver.clone()
+    }
+
     /// Open a new session with a fresh passcode through the original pinned lab endpoint.
     pub fn open_session(&self, protected_input: &mut impl BufRead) -> Result<LabSession, LabError> {
         self.endpoint.open_authenticated(self.resolver.clone(), protected_input)

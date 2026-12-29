@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crewcraft_proto::push::Push;
 
-use crate::notify::{Incoming, Notify, Settings};
+use crate::notify::{Incoming, Level, Notify, Settings};
 use crate::room_view::RoomView;
 use crate::timeline::{Apply, Change};
 
@@ -39,6 +39,8 @@ impl Inbox {
     pub fn unfollow(&mut self, room: &str) -> bool {
         if self.views.remove(room).is_some() {
             self.direct.remove(room);
+            // Someone put back in the room later starts from the server's settings, not from an old mute.
+            self.muted.remove(room);
             true
         } else {
             false
@@ -60,7 +62,7 @@ impl Inbox {
         if let Push::RoomSettings { room, cursor, revision, settings } = push {
             let view = self.views.get_mut(&room)?;
             if view.set_room_settings(crate::room_view::RoomSettingsState { head: cursor, revision, settings }) {
-                self.set_muted(&room, settings.muted);
+                self.set_room_settings(&room, settings);
             }
             return Some((Apply::Duplicate, Notify::None));
         }
@@ -125,6 +127,15 @@ impl Inbox {
             }
             return Some((apply, Notify::None));
         }
+        // So is the line for a change to who is in the room (task T319a).
+        if let Push::RoomLine { room, cursor, text } = push {
+            let view = self.views.get_mut(&room)?;
+            let apply = view.event(cursor, Change::Other);
+            if apply == Apply::Applied {
+                view.room_line(cursor, text);
+            }
+            return Some((apply, Notify::None));
+        }
         // So is a meeting's system line (task T370a); the client reports it as its own event.
         if let Push::MeetingLine { room, cursor, .. } = push {
             let apply = self.views.get_mut(&room)?.event(cursor, Change::Other);
@@ -133,6 +144,21 @@ impl Inbox {
         // So does a reply's thread (task T340a).
         if let Push::Threaded { room, cursor, parent } = push {
             self.views.get_mut(&room)?.thread(cursor, parent);
+            return Some((Apply::Duplicate, Notify::None));
+        }
+        // And what a quote reply quotes (task T342a).
+        if let Push::Quoted { room, cursor, quote } = push {
+            self.views.get_mut(&room)?.quote(cursor, quote);
+            return Some((Apply::Duplicate, Notify::None));
+        }
+        // And that it is important or urgent (task T441).
+        if let Push::Marked { room, cursor, importance } = push {
+            self.views.get_mut(&room)?.mark(cursor, importance);
+            return Some((Apply::Duplicate, Notify::None));
+        }
+        // And where a forwarded message comes from (task T440).
+        if let Push::Forwarded { room, cursor, origin } = push {
+            self.views.get_mut(&room)?.forwarded(cursor, origin);
             return Some((Apply::Duplicate, Notify::None));
         }
         // A reaction is an event of its own (task T341a): it advances the cursor, and is kept once it is applied.
@@ -158,7 +184,14 @@ impl Inbox {
             }
             Push::Deleted { room, cursor, target } => (room.as_str(), *cursor, Change::Deleted { target: *target }, false, None, None),
             Push::Other { room, cursor } => (room.as_str(), *cursor, Change::Other, false, None, None),
-            Push::Attached { .. } | Push::Threaded { .. } | Push::Reacted { .. } | Push::Archived { .. } | Push::Sent { .. } => return None,
+            Push::Attached { .. }
+            | Push::Threaded { .. }
+            | Push::Quoted { .. }
+            | Push::Forwarded { .. }
+            | Push::Marked { .. }
+            | Push::Reacted { .. }
+            | Push::Archived { .. }
+            | Push::Sent { .. } => return None,
             Push::CallLine { .. }
             | Push::CallState { .. }
             | Push::CallKeys { .. }
@@ -167,15 +200,18 @@ impl Inbox {
             | Push::ReadState { .. }
             | Push::GuestLobbyState { .. }
             | Push::RoomSettings { .. } => return None,
-            Push::Gap { .. } | Push::Continued { .. } | Push::MeetingLine { .. } => return None,
+            Push::Gap { .. } | Push::Continued { .. } | Push::MeetingLine { .. } | Push::RoomLine { .. } => return None,
         };
 
         let is_direct = self.direct.get(room).copied().unwrap_or(false);
 
         let apply = self.views.get_mut(room)?.event(cursor, change);
 
+        let mentioned = mentions.is_some_and(|names| names.iter().any(|name| name.eq_ignore_ascii_case(&self.me)));
+        if mentioned && let Some(view) = self.views.get_mut(room) {
+            view.last_mention = view.last_mention.max(Some(cursor));
+        }
         let notify = if is_posted && apply == Apply::Applied && !self.muted.contains(room) {
-            let mentioned = mentions.map(|m| m.iter().any(|name| name.eq_ignore_ascii_case(&self.me))).unwrap_or(false);
             let incoming = Incoming { room, author: author.unwrap_or(""), mentioned, direct: is_direct };
             self.settings.decide(&incoming, now_ms, local_minute)
         } else {
@@ -183,6 +219,12 @@ impl Inbox {
         };
 
         Some((apply, notify))
+    }
+
+    /// Notify of a room's messages as the person's own settings say (T346, T443).
+    pub fn set_room_settings(&mut self, room: &str, settings: crate::room_view::RoomSettings) {
+        self.set_muted(room, settings.muted);
+        self.settings.set_level(room, if settings.mentions_only { Level::Mentions } else { Level::All });
     }
 
     /// Mute or unmute a room's notifications, as the person's own setting says (T346).

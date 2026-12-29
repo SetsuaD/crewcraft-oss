@@ -440,7 +440,7 @@ fn a_device_key_that_was_ever_registered_never_enrolls_again() {
 }
 
 #[test]
-fn a_person_who_already_has_an_account_is_not_enrolled_here() {
+fn a_person_who_already_has_an_account_is_not_enrolled_as_a_new_one() {
     let (mut w, _log, mut conn, _key, _csr) = staged();
     let secret = w.secret;
     assert!(matches!(only(&confirm(&mut w, &mut conn, 2, secret)), BootstrapResponse::Activated { .. }));
@@ -452,8 +452,8 @@ fn a_person_who_already_has_an_account_is_not_enrolled_here() {
     let mut conn = BootstrapConnection::new(again, "192.0.2.88");
     let (_k, csr) = device_csr();
     let out = conn.receive(&mut w.enroller, &redeem_frame(1, "second", &csr, PASSWORD));
-    assert_eq!(only(&out), BootstrapResponse::Error { code: ERR_UNAVAILABLE });
-    assert!(!out.open);
+    // No new authenticator: they confirm with the one they have (task T418b, `t418b_existing_person.rs`).
+    assert_eq!(only(&out), BootstrapResponse::ExistingAccount);
 }
 
 #[test]

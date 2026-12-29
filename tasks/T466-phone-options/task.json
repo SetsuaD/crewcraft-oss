@@ -1,0 +1,23 @@
+{
+  "id": "T466-phone-options",
+  "title": "Keep the message box in view on a phone in a call",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "crates/desktop-ui/src/call_stage.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/tests/t466_phone_options.rs",
+    "docs/CALLS.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t466_phone_options.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t466_phone_options",
+  "depends_on": [
+    "T465-no-room"
+  ],
+  "spec": "On a phone in a call with a picture the message box could be below the edge of the screen, and with the room's options open it always was on a small one. (1) The pictures leave space for the room's name, its call and the message box unless the person chose larger ones; a picture lower than 60 points is not drawn. (2) The room's options take no more than what is between the call and the message box, and scroll in it with a bar that is always visible; opening them moves nothing, so a second tap where Options was never lands on Leave call. (3) The options close when a call is started or joined from them, and focus goes to the Options button. The test: at 360 x 760 and 320 x 568, in a call with a picture and with the options open, the message box is inside the window and nothing moved; with Tab the last option is reached and is in view.",
+  "status": "done",
+  "context": [
+    "docs/CALLS.md",
+    "crates/desktop-ui/src/call_stage.rs",
+    "crates/desktop-ui/src/lib.rs"
+  ]
+}

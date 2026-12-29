@@ -1,0 +1,51 @@
+{
+  "id": "T495-moderator-reads",
+  "title": "A moderator lists all rooms and reads any of them, and the audit log says so",
+  "crate": "crewcraft-server",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/src/device_session.rs",
+    "apps/crewcraft-server/src/lab_server.rs",
+    "apps/crewcraft-server/src/stored_device_auth.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/room_commands.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/client-core/src/lib.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/look_into.rs",
+    "crates/desktop-ui/src/members.rs",
+    "crates/desktop-ui/src/reports.rs",
+    "crates/desktop-ui/tests/t495_look_into_window.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/look_into.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/request.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/direct.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/look_into.rs",
+    "crates/server-core/src/server.rs",
+    "crates/server-core/tests/t495_look_into.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/AUTHORIZER.md",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t495_look_into.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t495_look_into",
+  "depends_on": [
+    "T486-report-message"
+  ],
+  "spec": "Request `LookInto` (tag 94, announced by `more::LOOK_INTO`), only for a moderator (`People::moderates`): one page of the server's rooms, those with the newest message first, or those whose name or one of whose people has some words; or one page of the messages of one room, the newest first, with their words and the names of their files. 50 a frame (169), fewer when they are long. A person's own notes are in no list, and asking for them is answered like asking for a room there is not. Each page is written to the audit log (`room.list <words>`, `room.read <room> <first>-<last> in <name>`) before it is sent; when that fails the connection ends and nothing is sent. In the app: `Look into any room` under Reported messages and in Ctrl+K, only for a moderator; and a line under the members of every conversation but one's own notes that tells everybody that moderators can read it. On the command line: `every-room [<words>]` and `look <room> [<cursor>]`.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SPEC.md"
+  ]
+}

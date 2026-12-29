@@ -63,10 +63,7 @@ fn message(key: &str, minute: u64, text: &str) -> BundleMessage {
         author: "bo@example.org".into(),
         sent_ms: T0 + minute * 60_000,
         text: text.into(),
-        reply_to: None,
-        edited_ms: None,
-        deleted: false,
-        files: Vec::new(),
+        ..BundleMessage::default()
     }
 }
 

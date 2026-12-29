@@ -19,7 +19,7 @@ const ISSUER: &str = "issuer.state";
 pub(crate) const ACCOUNTS: &str = "accounts.journal";
 pub(crate) const ROOMS: &str = "rooms.journal";
 /// The folder of uploaded files (`crewcraft_server_core::file_store`).
-const FILES: &str = "files";
+pub(crate) const FILES: &str = "files";
 
 #[derive(Debug)]
 pub enum InstallationError {

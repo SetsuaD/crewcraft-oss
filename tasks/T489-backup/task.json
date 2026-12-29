@@ -1,0 +1,30 @@
+{
+  "id": "T489-backup",
+  "title": "Back up and restore the server's data",
+  "crate": "crewcraft-server",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/src/backup.rs",
+    "apps/crewcraft-server/src/lab_installation.rs",
+    "apps/crewcraft-server/src/lab_state.rs",
+    "apps/crewcraft-server/src/lib.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/file_store.rs",
+    "crates/server-core/src/journal.rs",
+    "crates/server-core/src/server.rs",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t489_backup.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t489_backup",
+  "depends_on": [
+    "T487-send-later"
+  ],
+  "spec": "`crewcraft-server backup <data-directory> <new-directory>` copies a data directory whose server may be running: the rooms' journal first, then the accounts', then the rest, the uploaded files last, so that nothing in the copy refers to something that is not in it. The source is only read. A last record that was still being written is left out; a damaged one stops the backup and is named, and nothing is cut off. The copy is made as `<name>.part`, opened as a server would open it, and only then given its name; after an error nothing of it is left. An existing folder is never changed, and the new one cannot be inside the source. Uploaded files that are damaged or missing are named and make the command fail, but the backup is kept. The lock, the control socket and uploads in progress are not copied. `restore <backup-directory> <new-data-directory>` is the same copy the other way. An app that stays open while an older copy is put back goes on with the restored rooms.",
+  "status": "done",
+  "context": [
+    "docs/SERVER.md",
+    "apps/crewcraft-server/src/lab_installation.rs",
+    "crates/server-core/src/journal.rs"
+  ]
+}

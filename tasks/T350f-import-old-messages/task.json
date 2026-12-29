@@ -1,0 +1,22 @@
+{
+  "id": "T350f-import-old-messages",
+  "title": "A later import reaches messages of any age",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/import.rs",
+    "crates/server-core/src/room_service.rs",
+    "crates/server-core/src/server.rs",
+    "crates/server-core/tests/t350f_import_old_messages.rs"
+  ],
+  "test_path": "crates/server-core/tests/t350f_import_old_messages.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t350f_import_old_messages",
+  "depends_on": [
+    "T350a-import-engine"
+  ],
+  "spec": "docs/IMPORT.md, re-runs. A room's log keeps its newest ROOM_LOG_CAPACITY events. An import that came back for a message older than that (edited or deleted in the source since) did not find it and stopped with an error in the middle of the run. The message is now found among the room's current messages, which hold every live message, both when the import runs and when the journal is replayed at start.",
+  "status": "done",
+  "context": [
+    "docs/IMPORT.md"
+  ]
+}

@@ -285,6 +285,9 @@ fn a_person_enrolls_and_signs_in_through_the_provider_and_chats() {
     assert!(alice_app.act(Action::EnrollExternal { link: link() }).is_empty());
     let updates = poll_until(&mut alice_app, "enrollment", |update| matches!(update, Update::Enrolled { .. }));
     assert!(updates.contains(&Update::WaitingForBrowser), "{updates:?}");
+    // The sign-in form is filled in with the person's address, now and at the next start (T428).
+    assert!(updates.contains(&Update::LastEmail(ALICE.into())), "{updates:?}");
+    assert_eq!(crewcraft::app::read_last_email(&alice_dir).as_deref(), Some(ALICE));
     assert!(!updates.iter().any(|update| matches!(update, Update::AuthenticatorSetup { .. })), "no authenticator to set up");
 
     // 4. Alice signs in through the provider and chats.

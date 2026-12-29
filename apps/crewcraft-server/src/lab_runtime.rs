@@ -19,18 +19,22 @@ use crewcraft_tls::Identity;
 use rustls::RootCertStore;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 
+use crate::app_releases::AppReleases;
+use crate::audit_file::Audit;
 #[cfg(unix)]
 use crate::control::ControlSocket;
 use crate::external_signin::ExternalSignIn;
+use crate::feedback::FeedbackDesk;
 use crate::guest_lab::GuestLab;
 #[cfg(unix)]
 use crate::health::HealthProbe;
-use crate::lab_bootstrap::bootstrap_handler_with;
+use crate::lab_bootstrap::bootstrap_handler_audited;
 use crate::lab_installation::LabInstallation;
 use crate::lab_server::{BootstrapStream, LabOptions, LabServer};
 use crate::lab_state::LabState;
 use crate::media_link::MediaLink;
 use crate::server_name::ServerName;
+use crate::service_refusals::ServiceRefusals;
 use crate::stored_device_auth::StoredDeviceAuth;
 
 type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -47,13 +51,41 @@ pub struct LabRuntime {
     /// The media server's control connection, when `media.toml` configures one (task T360b3).
     media: Option<MediaLink>,
     guest_lab: Option<GuestLab>,
+    /// Service accounts' refused requests, counted by the device sessions and shown by `health` (task T620j).
+    refusals: Arc<ServiceRefusals>,
+    /// The versions of the app this server's people should have, from `apps.toml` (task T413a).
+    apps: Option<Arc<AppReleases>>,
+    /// Where what people say about the app goes, from `feedback.toml` (task T506).
+    feedback: Option<Arc<FeedbackDesk>>,
+    /// The audit log, written by the control socket's commands and by enrollment, and checked by `health` (task T620k).
+    audit: Arc<Audit>,
+    /// Wrong passwords and codes per person, at sign-in and when an existing person enrolls another device.
+    throttle: Arc<Mutex<Throttle>>,
 }
 
 impl LabRuntime {
+    /// The count of wrong passwords and codes that sign-in uses, for a bootstrap handler of the caller's own
+    /// (`bootstrap_handler_sharing`, task T418b).
+    pub fn throttle(&self) -> Arc<Mutex<Throttle>> {
+        self.throttle.clone()
+    }
+
     /// Also offer sign-in through an external identity provider on every device connection (task T611f), and redeem
     /// invitations through it instead of a password and an authenticator (task T611i).
     pub fn with_external(mut self, external: Arc<ExternalSignIn>) -> Self {
         self.external = Some(external);
+        self
+    }
+
+    /// Tell the apps that sign in about a newer version in `apps` (task T413a).
+    pub fn with_apps(mut self, apps: AppReleases) -> Self {
+        self.apps = Some(Arc::new(apps));
+        self
+    }
+
+    /// Pass what people say about the app on to `feedback` (task T506).
+    pub fn with_feedback(mut self, feedback: FeedbackDesk) -> Self {
+        self.feedback = Some(Arc::new(feedback));
         self
     }
 
@@ -105,7 +137,22 @@ impl LabRuntime {
         let accounts = Arc::new(Mutex::new(accounts));
         let admission: Arc<dyn Admission> = Arc::new(InstalledAdmission { accounts: accounts.clone(), now_ms: now_ms.clone() });
         let server = bind(options, identity, roots, admission, rooms)?;
-        Ok(Self { server, accounts, issuer, now_ms, ownership, external: None, media: None, guest_lab: None })
+        let audit = Arc::new(Audit::open(ownership.path()));
+        Ok(Self {
+            server,
+            accounts,
+            issuer,
+            now_ms,
+            ownership,
+            external: None,
+            media: None,
+            guest_lab: None,
+            refusals: Arc::default(),
+            apps: None,
+            feedback: None,
+            audit,
+            throttle: Arc::default(),
+        })
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -114,8 +161,8 @@ impl LabRuntime {
 
     /// Serve normal device sign-in and the explicitly admitted invitation flow.
     pub fn serve_enrolled(self, shutdown: &AtomicBool) -> io::Result<()> {
-        let external = self.enrollment();
-        self.serve(shutdown, move |accounts, issuer| Ok(bootstrap_handler_with(accounts, issuer, SystemEnvironment, external)))
+        let (external, throttle, audit) = (self.enrollment(), self.throttle(), self.audit.clone());
+        self.serve(shutdown, move |accounts, issuer| Ok(bootstrap_handler_audited(accounts, issuer, SystemEnvironment, external, throttle, audit)))
     }
 
     /// The provider invitations are redeemed through, if `identity.toml` configures one (task T611i).
@@ -128,12 +175,18 @@ impl LabRuntime {
     /// The socket is removed when serving stops, before the data directory is released.
     #[cfg(unix)]
     pub fn serve_enrolled_with_control(self, shutdown: &AtomicBool, control: ControlSocket) -> io::Result<()> {
-        let health = HealthProbe::new(self.ownership.path(), self.external.clone());
+        let health = HealthProbe::new(self.ownership.path(), self.external.clone())
+            .with_media(self.media.as_ref().and_then(MediaLink::check))
+            .with_service_refusals(self.refusals.clone())
+            .with_feedback(self.feedback.clone())
+            .with_audit(self.audit.clone());
+        let audit = self.audit.clone();
         let beside = move |stopped: &dyn Fn() -> bool, accounts: &Mutex<AccountStore>, rooms: &Mutex<DurableServer>, now_ms: &dyn Fn() -> u64| {
-            control.serve(stopped, accounts, rooms, now_ms, health)
+            control.serve(stopped, accounts, rooms, now_ms, health, &audit)
         };
-        let external = self.enrollment();
-        self.serve_beside(shutdown, move |accounts, issuer| Ok(bootstrap_handler_with(accounts, issuer, SystemEnvironment, external)), Some(beside))
+        let (external, throttle, audit) = (self.enrollment(), self.throttle(), self.audit.clone());
+        let handler = move |accounts, issuer| Ok(bootstrap_handler_audited(accounts, issuer, SystemEnvironment, external, throttle, audit));
+        self.serve_beside(shutdown, handler, Some(beside))
     }
 
     /// Build the handler with the same account store used by TLS admission and chat authentication.
@@ -157,9 +210,10 @@ impl LabRuntime {
         B: Fn([u8; 32], &mut BootstrapStream) + Send + Sync + 'static,
         S: FnOnce(&dyn Fn() -> bool, &Mutex<AccountStore>, &Mutex<DurableServer>, &dyn Fn() -> u64) + Send,
     {
-        let Self { server, accounts, issuer, now_ms, ownership, external, media, guest_lab } = self;
+        let Self { server, accounts, issuer, now_ms, ownership, external, media, guest_lab, refusals, apps, feedback, audit, throttle } = self;
+        // Device sessions renew certificates with the same key enrollment issues them with (task T242).
+        let renewals = issuer.device_issuer();
         let bootstrap = make_bootstrap(accounts.clone(), issuer)?;
-        let throttle = Arc::new(Mutex::new(Throttle::new()));
         let rooms = server.rooms();
         let finished = AtomicBool::new(false);
         let result = thread::scope(|scope| {
@@ -200,12 +254,31 @@ impl LabRuntime {
                 }
                 None => None,
             };
+            // The messages people wrote to be sent later, on a thread of their own (task T487).
+            let later_side = {
+                let authorizer = external.as_ref().is_some_and(|external| external.authorizer().is_some());
+                let (accounts, rooms, now_ms, finished) = (&accounts, &rooms, &now_ms, &finished);
+                let stopped = move || shutdown.load(Ordering::Acquire) || finished.load(Ordering::Acquire);
+                let run = move || crate::later::run(&stopped, accounts, rooms, authorizer, &**now_ms);
+                match thread::Builder::new().name("later".into()).spawn_scoped(scope, run) {
+                    Ok(thread) => thread,
+                    Err(error) => {
+                        finished.store(true, Ordering::Release);
+                        return Err(error);
+                    }
+                }
+            };
             let (device_accounts, clock) = (accounts.clone(), now_ms.clone());
             let result = server.serve(
                 shutdown,
                 move || clock(),
                 move |der, now| {
-                    let auth = StoredDeviceAuth::bind(device_accounts.clone(), throttle.clone(), der, now)?;
+                    let auth = StoredDeviceAuth::bind(device_accounts.clone(), throttle.clone(), der, now)?
+                        .with_renewals(renewals.clone())
+                        .with_service_refusals(refusals.clone())
+                        .with_apps(apps.clone())
+                        .with_feedback(feedback.clone())
+                        .with_audit(audit.clone());
                     Ok(match &external {
                         Some(external) => auth.with_external(external.clone()),
                         None => auth,
@@ -214,6 +287,7 @@ impl LabRuntime {
                 bootstrap,
             );
             finished.store(true, Ordering::Release);
+            let _ = later_side.join();
             if let Some(side) = side {
                 let _ = side.join();
             }

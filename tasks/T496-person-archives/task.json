@@ -1,0 +1,26 @@
+{
+  "id": "T496-person-archives",
+  "title": "Put a person who came after the import in every archive room",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft-server/src/control.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/person_admin.rs",
+    "crates/server-core/src/archive_people.rs",
+    "crates/server-core/src/continuation.rs",
+    "crates/server-core/src/lib.rs",
+    "docs/IMPORT.md",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t496_person_archives.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t496_person_archives",
+  "depends_on": [
+    "T350b-import-command"
+  ],
+  "spec": "`crewcraft-server person-archives <data> <email> [--direct] [--dry-run]`, with the server running (over the control socket) or stopped: a person with an account becomes a member of every archive room they are not in, as an import does with the members it names. One-to-one conversations of others are left out and counted, unless `--direct`. It says how many rooms were added, how many the person was in already and how many were left out; `--dry-run` only counts. Rooms in use are not touched. The audit log gets `person.archives <email> <rooms>` when something was added.",
+  "status": "done",
+  "context": [
+    "docs/IMPORT.md",
+    "docs/SERVER.md"
+  ]
+}

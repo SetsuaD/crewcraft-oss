@@ -1,0 +1,34 @@
+{
+  "id": "T471-about",
+  "title": "The version and the open-source licenses in the app",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "Cargo.lock",
+    "README.md",
+    "apps/crewcraft-android/src/shell.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/license_files.rs",
+    "apps/crewcraft/src/main.rs",
+    "crates/desktop-ui/src/about.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/licenses.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/RELEASE.md",
+    "xtask/Cargo.toml",
+    "xtask/tests/t471_licenses_read_back.rs"
+  ],
+  "test_path": "crates/desktop-ui/tests/t471_about.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t471_about",
+  "depends_on": [
+    "T467-licence-notices",
+    "T470-colors"
+  ],
+  "spec": "Every package carries the licenses of the software in it (T467, docs/RELEASE.md), but no screen shows them, and on a phone they cannot be opened; nor does the app say which version it is. A dialog 'About CrewCraft' gives the version and a list of everything in the app with its license: CrewCraft, its font, each crate of THIRD-PARTY-LICENSES.txt, and Rust's standard library with what is in it, whose page is read as plain text. A box narrows the list; a name shows its license texts and where its source is. It opens from the title bar, a phone's Account pane, the go-to box and under the forms before signing in, by keyboard as the other dialogs, and Android's back button closes it. The files are read from where each package puts them (on Android from inside the package) when the dialog opens. A copy without them says so, and a file that does not read as expected is shown whole. `crewcraft licenses [name]` does the same without the window.",
+  "status": "done",
+  "context": [
+    "docs/RELEASE.md",
+    "docs/ACCESSIBILITY.md"
+  ]
+}

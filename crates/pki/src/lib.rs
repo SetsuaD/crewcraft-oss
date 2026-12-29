@@ -20,6 +20,7 @@
 //! device registry for existing devices and revocations.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use rand_core::{OsRng, RngCore};
 use rcgen::{
@@ -150,8 +151,30 @@ struct Leaf {
 /// A certificate authority: a key, its certificate, and the ledger of device certificates it issued.
 pub struct Authority {
     certificate: Vec<u8>,
-    issuer: Issuer<'static, KeyPair>,
+    issuer: Arc<Issuer<'static, KeyPair>>,
     ledger: HashMap<Vec<u8>, Leaf>,
+}
+
+/// An authority's hand for issuing device certificates, for a caller that keeps its own record of them (renewal, task
+/// T242): it shares the authority's key and holds no ledger.
+#[derive(Clone)]
+pub struct DeviceIssuer {
+    certificate: Vec<u8>,
+    issuer: Arc<Issuer<'static, KeyPair>>,
+}
+
+impl std::fmt::Debug for DeviceIssuer {
+    // Never print the key.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DeviceIssuer(..)")
+    }
+}
+
+impl DeviceIssuer {
+    /// As `Authority::prepare_device`. The caller records the certificate before the device holds it.
+    pub fn prepare_device(&self, csr_der: &[u8], claims: &Claims<'_>, now_ms: u64) -> Result<Issued, PkiError> {
+        prepare_device(&self.issuer, &self.certificate, csr_der, claims, now_ms)
+    }
 }
 
 impl std::fmt::Debug for Authority {
@@ -234,6 +257,40 @@ fn ca_params(common_name: &str, path_len: u8, from: i64, lifetime: i64) -> Resul
     Ok(params)
 }
 
+/// Build a device certificate for the key in `csr_der`, signed by `issuer` (whose certificate is `issuer_certificate`).
+fn prepare_device(
+    issuer: &Issuer<'static, KeyPair>,
+    issuer_certificate: &[u8],
+    csr_der: &[u8],
+    claims: &Claims<'_>,
+    now_ms: u64,
+) -> Result<Issued, PkiError> {
+    if !valid_claims(claims) {
+        return Err(PkiError::BadClaims);
+    }
+    // `from_der` checks the request's signature against its own public key: that is the proof of possession.
+    let request = CertificateSigningRequestParams::from_der(&CertificateSigningRequestDer::from(csr_der)).map_err(PkiError::Csr)?;
+    if request.public_key.algorithm() != &PKCS_ECDSA_P256_SHA256 {
+        return Err(PkiError::NotP256);
+    }
+    let (from, until) = validity(secs(now_ms)?, DEVICE_LIFETIME_SECS)?;
+    // Fresh parameters from the claims. Nothing from `request.params` is used, only `request.public_key`.
+    let mut params = CertificateParams::new(Vec::<String>::new()).map_err(PkiError::Build)?;
+    params.distinguished_name =
+        name(&[(DnType::CommonName, claims.person.to_string()), (DnType::OrganizationalUnitName, format!("device-{}", claims.device_id))]);
+    params.is_ca = IsCa::ExplicitNoCa;
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    params.not_before = at(from)?;
+    params.not_after = at(until)?;
+    let serial = random_serial()?;
+    params.serial_number = Some(SerialNumber::from_slice(&serial));
+    let certificate = params.signed_by(&request.public_key, issuer).map_err(PkiError::Build)?;
+    let certificate = certificate.der().to_vec();
+    let key_id = key_id_of_certificate(&certificate)?;
+    Ok(Issued { chain: vec![certificate.clone(), issuer_certificate.to_vec()], certificate, serial, key_id, not_before: from, not_after: until })
+}
+
 impl Authority {
     /// A self-signed root that may sign one level of issuing authority.
     pub fn create_root(common_name: &str, now_ms: u64) -> Result<Authority, PkiError> {
@@ -241,7 +298,7 @@ impl Authority {
         let params = ca_params(common_name, 1, from, ROOT_LIFETIME_SECS)?;
         let key = KeyPair::generate().map_err(PkiError::Build)?;
         let certificate = params.self_signed(&key).map_err(PkiError::Build)?;
-        Ok(Authority { certificate: certificate.der().to_vec(), issuer: Issuer::new(params, key), ledger: HashMap::new() })
+        Ok(Authority { certificate: certificate.der().to_vec(), issuer: Arc::new(Issuer::new(params, key)), ledger: HashMap::new() })
     }
 
     /// An issuing authority signed by this one. It can sign leaf certificates and nothing else.
@@ -249,8 +306,8 @@ impl Authority {
         let from = secs(now_ms)?;
         let params = ca_params(common_name, 0, from, ISSUING_LIFETIME_SECS)?;
         let key = KeyPair::generate().map_err(PkiError::Build)?;
-        let certificate = params.signed_by(&key, &self.issuer).map_err(PkiError::Build)?;
-        Ok(Authority { certificate: certificate.der().to_vec(), issuer: Issuer::new(params, key), ledger: HashMap::new() })
+        let certificate = params.signed_by(&key, &*self.issuer).map_err(PkiError::Build)?;
+        Ok(Authority { certificate: certificate.der().to_vec(), issuer: Arc::new(Issuer::new(params, key)), ledger: HashMap::new() })
     }
 
     /// This authority's certificate, DER. Clients pin the root's.
@@ -295,7 +352,7 @@ impl Authority {
         params.not_after = at(end)?;
         params.serial_number = Some(SerialNumber::from_slice(&random_serial()?));
         let key = KeyPair::generate().map_err(PkiError::Build)?;
-        let certificate = params.signed_by(&key, &self.issuer).map_err(PkiError::Build)?;
+        let certificate = params.signed_by(&key, &*self.issuer).map_err(PkiError::Build)?;
         Ok(ServerIdentity { chain: vec![certificate.der().to_vec(), self.certificate.clone()], key_pkcs8: key.serialize_der() })
     }
 
@@ -303,30 +360,12 @@ impl Authority {
     /// caller that must commit durable state first can build, commit, and only then `record_issued`. The result is not
     /// a valid device until recorded (`status` says `Unknown`).
     pub fn prepare_device(&self, csr_der: &[u8], claims: &Claims<'_>, now_ms: u64) -> Result<Issued, PkiError> {
-        if !valid_claims(claims) {
-            return Err(PkiError::BadClaims);
-        }
-        // `from_der` checks the request's signature against its own public key: that is the proof of possession.
-        let request = CertificateSigningRequestParams::from_der(&CertificateSigningRequestDer::from(csr_der)).map_err(PkiError::Csr)?;
-        if request.public_key.algorithm() != &PKCS_ECDSA_P256_SHA256 {
-            return Err(PkiError::NotP256);
-        }
-        let (from, until) = validity(secs(now_ms)?, DEVICE_LIFETIME_SECS)?;
-        // Fresh parameters from the claims. Nothing from `request.params` is used, only `request.public_key`.
-        let mut params = CertificateParams::new(Vec::<String>::new()).map_err(PkiError::Build)?;
-        params.distinguished_name =
-            name(&[(DnType::CommonName, claims.person.to_string()), (DnType::OrganizationalUnitName, format!("device-{}", claims.device_id))]);
-        params.is_ca = IsCa::ExplicitNoCa;
-        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
-        params.not_before = at(from)?;
-        params.not_after = at(until)?;
-        let serial = random_serial()?;
-        params.serial_number = Some(SerialNumber::from_slice(&serial));
-        let certificate = params.signed_by(&request.public_key, &self.issuer).map_err(PkiError::Build)?;
-        let certificate = certificate.der().to_vec();
-        let key_id = key_id_of_certificate(&certificate)?;
-        Ok(Issued { chain: vec![certificate.clone(), self.certificate.clone()], certificate, serial, key_id, not_before: from, not_after: until })
+        prepare_device(&self.issuer, &self.certificate, csr_der, claims, now_ms)
+    }
+
+    /// A hand for issuing device certificates with this authority's key (task T242).
+    pub fn device_issuer(&self) -> DeviceIssuer {
+        DeviceIssuer { certificate: self.certificate.clone(), issuer: self.issuer.clone() }
     }
 
     /// Record a certificate from `prepare_device` in the ledger, making it good. Call it only after whatever must be

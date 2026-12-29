@@ -53,7 +53,8 @@ fn copyright() -> String {
      Copyright: 2026 the CrewCraft contributors (see /usr/share/doc/crewcraft/NOTICE)\n\
      License: MIT or Apache-2.0\n \
      CrewCraft is licensed under either of the MIT license or the Apache License, Version 2.0, at your option.\n \
-     The full texts are in /usr/share/doc/crewcraft/LICENSE-MIT and /usr/share/doc/crewcraft/LICENSE-APACHE.\n"
+     The full texts are in /usr/share/doc/crewcraft/LICENSE-MIT and /usr/share/doc/crewcraft/LICENSE-APACHE.\n \
+     It contains software by others: /usr/share/doc/crewcraft/THIRD-PARTY-LICENSES.txt names it with its licenses.\n"
         .to_string()
 }
 

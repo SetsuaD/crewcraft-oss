@@ -26,20 +26,53 @@ pub enum CurrentError {
     Storage(DurableError),
 }
 
+/// What a page shows only to a client that agreed to it in the handshake.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Agreed {
+    /// The messages' quotes (`FEATURE_QUOTES`, T342a).
+    pub(crate) quotes: bool,
+    /// Where forwarded messages come from (`FEATURE_FORWARD`, T440).
+    pub(crate) origins: bool,
+    /// Which messages are important or urgent (`FEATURE_IMPORTANCE`, T441).
+    pub(crate) marks: bool,
+    /// When every message was sent, not only imported ones (`FEATURE_MESSAGE_TIMES`, T439).
+    pub(crate) times: bool,
+}
+
 impl DurableServer {
-    /// Capture up to fifty newest live messages. The bytes contain only framed follow pages, not the Ok reply.
+    /// Capture up to fifty newest live messages, for a client that agreed to nothing more. The bytes contain only framed
+    /// follow pages, not the Ok reply.
     pub fn current(&self, slug: &str, user: &str, id: u32) -> Result<(u64, Vec<u8>), CurrentError> {
+        self.current_for(slug, user, id, Agreed::default())
+    }
+
+    /// `current`, with what the client `agreed` to.
+    pub(crate) fn current_for(&self, slug: &str, user: &str, id: u32, agreed: Agreed) -> Result<(u64, Vec<u8>), CurrentError> {
         let room = self.readable(slug, user)?;
         let messages = self.previews.get(slug);
         let older = messages.is_some_and(|messages| messages.len() > MAX_CURRENT_MESSAGES);
         let mut selected: Vec<_> = messages.into_iter().flat_map(|messages| messages.iter().rev()).take(MAX_CURRENT_MESSAGES).collect();
         selected.reverse();
-        Ok((room.head(), self.capture(slug, room, id, older, selected)?))
+        Ok((room.head(), self.capture(slug, room, id, older, selected, agreed)?))
     }
 
     /// Capture up to fifty live messages whose cursors lie strictly between `after` and `before` (T353). Returns
     /// whether that range also holds newer messages than the captured ones, and the framed follow pages.
     pub fn window(&self, slug: &str, user: &str, id: u32, after: u64, before: u64, from: WindowFrom) -> Result<(bool, Vec<u8>), CurrentError> {
+        self.window_for(slug, user, id, (after, before), from, Agreed::default())
+    }
+
+    /// `window` of the messages between the two cursors of `range`, with what the client `agreed` to.
+    pub(crate) fn window_for(
+        &self,
+        slug: &str,
+        user: &str,
+        id: u32,
+        range: (u64, u64),
+        from: WindowFrom,
+        agreed: Agreed,
+    ) -> Result<(bool, Vec<u8>), CurrentError> {
+        let (after, before) = range;
         let room = self.readable(slug, user)?;
         let empty = BTreeMap::new();
         let messages = self.previews.get(slug).unwrap_or(&empty);
@@ -60,7 +93,7 @@ impl DurableServer {
         };
         let older = selected.first().is_some_and(|(first, _)| between(messages, after, **first).next().is_some());
         let newer = selected.last().is_some_and(|(last, _)| between(messages, **last, before).next().is_some());
-        Ok((newer, self.capture(slug, room, id, older, selected)?))
+        Ok((newer, self.capture(slug, room, id, older, selected, agreed)?))
     }
 
     /// The room, for a member. Everyone else is told what they are told of a room that does not exist.
@@ -73,7 +106,15 @@ impl DurableServer {
         Ok(room)
     }
 
-    fn capture(&self, slug: &str, room: &RoomService, id: u32, older: bool, selected: Vec<(&u64, &CurrentMessage)>) -> Result<Vec<u8>, CurrentError> {
+    fn capture(
+        &self,
+        slug: &str,
+        room: &RoomService,
+        id: u32,
+        older: bool,
+        selected: Vec<(&u64, &CurrentMessage)>,
+        agreed: Agreed,
+    ) -> Result<Vec<u8>, CurrentError> {
         let mut capture = Capture::new(slug, room.head(), older, room.is_read_only(), id);
         for (&cursor, message) in selected {
             // Field bounds are checked before cloning a body or an actor from the persistent projection.
@@ -87,7 +128,7 @@ impl DurableServer {
                 html: message.html.clone(),
                 edited: message.edited,
                 parent: self.parent_of(slug, cursor),
-                sent_ms: self.imported_sent_ms(slug, cursor),
+                sent_ms: if agreed.times { self.sent_ms(slug, cursor) } else { self.imported_sent_ms(slug, cursor) },
             })?;
             // Stored filenames are validated at acceptance, and the accessor fits imported ones to a push.
             for (index, file) in self.attachments(slug, cursor).into_iter().enumerate() {
@@ -100,6 +141,15 @@ impl DurableServer {
                     return Err(CurrentError::TooLarge);
                 }
                 capture.push(CurrentRecord::Reaction { cursor, reaction, author: author.to_owned() })?;
+            }
+            if let Some(quote) = self.quote_of(slug, cursor).filter(|_| agreed.quotes) {
+                capture.push(CurrentRecord::Quote { cursor, quote })?;
+            }
+            if let Some(origin) = self.origin_of(slug, cursor).filter(|_| agreed.origins) {
+                capture.push(CurrentRecord::Origin { cursor, origin })?;
+            }
+            if let Some(importance) = self.importance_of(slug, cursor).filter(|_| agreed.marks) {
+                capture.push(CurrentRecord::Importance { cursor, importance })?;
             }
         }
         capture.finish()
@@ -226,7 +276,13 @@ mod tests {
             room.clone(),
             BTreeMap::from([(
                 message,
-                CurrentMessage { author: "owner".into(), html: "x".repeat(MAX_HTML + 1), edited: false, mention_tokens: Vec::new() },
+                CurrentMessage {
+                    author: "owner".into(),
+                    html: "x".repeat(MAX_HTML + 1),
+                    edited: false,
+                    mention_tokens: Vec::new(),
+                    earlier: Vec::new(),
+                },
             )]),
         );
         assert_eq!(server.current(&room, "stranger", 1), Err(CurrentError::NoSuchRoom));

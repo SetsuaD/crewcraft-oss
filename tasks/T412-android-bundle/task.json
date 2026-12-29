@@ -1,0 +1,26 @@
+{
+  "id": "T412-android-bundle",
+  "title": "An Android App Bundle for Google Play",
+  "crate": "xtask",
+  "files": [
+    "xtask/src/aab.rs",
+    "xtask/src/android.rs",
+    "xtask/src/lib.rs",
+    "xtask/src/main.rs",
+    "docs/RELEASE.md",
+    "docs/NON-RUST-DEPENDENCIES.md"
+  ],
+  "test_path": "xtask/tests/t412_android_bundle.rs",
+  "test_cmd": "cargo test -p xtask --test t412_android_bundle",
+  "depends_on": [
+    "T400-android-apk",
+    "T410-android-16"
+  ],
+  "spec": "docs/RELEASE.md, \"Google Play\". `cargo xtask aab` writes the Android app as an unsigned Android App Bundle: BundleConfig.pb (bundletool version; libraries uncompressed and 16 KiB aligned), and under base/ the manifest and resource table as protocol buffers (aapt2 link --proto-format), the icons, the license files, the library for each --target and native.pb, which says which folder is for which ABI. The libraries' function names are under BUNDLE-METADATA/com.android.tools.build.debugsymbols. --version-code is the publisher's upload number and is required with a date version. The bundle names no folder of the build machine and is not signed.",
+  "status": "done",
+  "context": [
+    "docs/RELEASE.md",
+    "xtask/src/android.rs",
+    "xtask/src/apk.rs"
+  ]
+}

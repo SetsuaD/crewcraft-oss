@@ -11,6 +11,7 @@
 //! `CC1-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-C`.
 
 pub mod invitation;
+pub mod place_link;
 pub mod server_trust;
 
 pub use invitation::{InvitationLink, SignInWay};

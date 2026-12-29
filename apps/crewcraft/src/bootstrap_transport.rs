@@ -18,8 +18,8 @@ use zeroize::Zeroizing;
 use crate::chat_session::ExternalStart;
 use crate::connect::Transport;
 use crate::enroll_client::{
-    BrowserProblem, EnrollmentError, EnrollmentRequest, ExternalEnrollmentRequest, FirstTotpCode, TotpSetup, VerifiedDeviceChain, enroll,
-    enroll_external,
+    BrowserProblem, EnrollmentError, EnrollmentRequest, ExternalEnrollmentRequest, FirstTotpCode, ServiceEnrollmentRequest, TotpSetup,
+    VerifiedDeviceChain, enroll, enroll_external, enroll_service,
 };
 use crate::external_flow::Redirect;
 use crate::lab_client::{LabEndpoint, LabError};
@@ -130,6 +130,11 @@ impl BootstrapConnection<'_> {
             }
             prompt(setup, deadline).filter(|_| Instant::now() < deadline)
         })
+    }
+
+    /// Run a service account's one-request enrollment over this connection (task T620d).
+    pub fn enroll_service(self, request: ServiceEnrollmentRequest<'_>) -> Result<VerifiedDeviceChain, EnrollmentError> {
+        enroll_service(self.stream, request, self.root_der)
     }
 
     /// Run `RedeemExternal`, the browser part and `ConfirmExternal` over this connection (task T611i). `browse` is

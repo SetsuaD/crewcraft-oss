@@ -1,0 +1,30 @@
+{
+  "id": "T453-echo",
+  "title": "Take the echo and the noise out of what a call sends",
+  "crate": "crewcraft",
+  "files": [
+    "Cargo.lock",
+    "Cargo.toml",
+    "README.md",
+    "apps/crewcraft-media-server/tests/t451_call_runs.rs",
+    "apps/crewcraft/src/call_sound.rs",
+    "crates/call-media/Cargo.toml",
+    "crates/call-media/src/clean.rs",
+    "crates/call-media/src/lib.rs",
+    "docs/CALLS.md",
+    "tasks/T451-call-runs/test.rs"
+  ],
+  "test_path": "crates/call-media/tests/t453_echo.rs",
+  "test_cmd": "cargo test -p crewcraft-call-media --test t453_echo",
+  "depends_on": [
+    "T451-call-runs",
+    "T452-call-devices"
+  ],
+  "spec": "A call works without a headset: what a person hears does not go back to the others through the microphone, and steady noise is taken out. Before a frame is sent it goes through an echo canceller that was given every frame the speaker plays and finds the delay between the two by itself, up to 350 ms at least. The echo is at least 25 dB quieter from the first second on; a person who speaks at the same time is still heard; a voice alone is not changed. Another microphone or speaker starts a new canceller. A muted microphone's frames go through it and are not sent. No sound, whatever its samples, breaks it: what the others send is played and so reaches it. Pure Rust, no C. An automatic level and a switch are not part of this.",
+  "status": "done",
+  "context": [
+    "AGENTS.md",
+    "docs/CALLS.md",
+    "apps/crewcraft/src/call_sound.rs"
+  ]
+}

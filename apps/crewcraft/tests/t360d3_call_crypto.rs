@@ -1,6 +1,7 @@
 //! T360d3: the app's call keys (docs/CALLS.md): three people in a call publish their call keys and seal their sender
 //! keys to each other through a stand-in for the server's relay; everyone opens everyone else's key and decrypts their
-//! SFrame frames; when one leaves, the others rotate to a new key id the one who left never receives.
+//! SFrame frames; when one leaves, the others rotate to a new key id the one who left never receives. Someone who comes
+//! back, or goes on with another device, is heard again.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::collections::BTreeMap;
@@ -26,7 +27,9 @@ impl Relay {
         for send in sends {
             match send {
                 Send::Publish(key) => {
-                    self.keys.insert(from.to_owned(), key);
+                    if self.keys.insert(from.to_owned(), key).is_some_and(|before| before != key) {
+                        self.boxes.retain(|(to, by, _), _| to != from && by != from);
+                    }
                 }
                 Send::Seal { to, kid, sealed } => {
                     self.boxes.insert((to, from.to_owned(), kid), sealed);
@@ -77,6 +80,71 @@ fn everyone_gets_everyone_elses_key_and_a_leaver_is_rotated_out() {
     assert!(can_read(&bo, &ana, "ana") && can_read(&ana, &bo, "bo"));
     assert!(cy.received_key("ana", 2).is_none());
     assert!(!relay.boxes.keys().any(|(to, _, _)| to == "cy"), "nothing is sealed to Cy any more");
+}
+
+/// Bo is in the call again with new keys, whose ids start at 1 again: `gap` when Ana sees him gone in between.
+fn back_again(gap: bool) {
+    let mut relay = Relay::default();
+    let (mut ana, mut bo) = (CallCrypto::new(CALL, "ana").unwrap(), CallCrypto::new(CALL, "bo").unwrap());
+    settle(&mut relay, &mut [("ana", &mut ana), ("bo", &mut bo)]);
+    let old = ana.received_key("bo", 1).unwrap().to_vec();
+    // What Ana's app holds of the server's view is not cleared when Bo leaves: his old box is still there.
+    let old_box = relay.boxes_for("ana");
+    if gap {
+        relay.leave("bo");
+        let sends = ana.step(&relay.keys, &old_box).unwrap();
+        relay.take("ana", sends);
+        assert!(ana.received_from().is_empty(), "nobody else is there");
+    }
+    let mut again = CallCrypto::new(CALL, "bo").unwrap();
+    let sends = again.step(&relay.keys, &relay.boxes_for("bo")).unwrap();
+    relay.take("bo", sends);
+    let sends = ana.step(&relay.keys, &old_box).unwrap();
+    assert!(ana.received_from().is_empty(), "his old key is not his new one");
+    relay.take("ana", sends);
+    settle(&mut relay, &mut [("ana", &mut ana), ("bo", &mut again)]);
+    assert_eq!(again.sending_kid(), 1);
+    assert_ne!(ana.received_key("bo", 1).unwrap(), old);
+    assert!(can_read(&ana, &again, "bo") && can_read(&again, &ana, "ana"));
+    assert!(!can_read(&bo, &ana, "ana"), "Ana's key was not made anew");
+}
+
+#[test]
+fn someone_who_comes_back_is_heard_again() {
+    back_again(true);
+}
+
+#[test]
+fn another_device_takes_the_call_over_once() {
+    back_again(false);
+
+    let mut relay = Relay::default();
+    let (mut first, mut second) = (CallCrypto::new(CALL, "ana").unwrap(), CallCrypto::new(CALL, "ana").unwrap());
+    settle(&mut relay, &mut [("ana", &mut first)]);
+    settle(&mut relay, &mut [("ana", &mut second), ("ana", &mut first)]);
+    assert!(first.replaced() && !second.replaced());
+    let before = relay.keys.clone();
+    settle(&mut relay, &mut [("ana", &mut first), ("ana", &mut second)]);
+    assert_eq!(relay.keys, before, "the two devices take the call from each other");
+    // Also when the second one has left: this device does not come back into the call by itself.
+    relay.leave("ana");
+    assert!(first.step(&relay.keys, &BTreeMap::new()).unwrap().is_empty());
+}
+
+#[test]
+fn a_server_that_forgot_the_keys_does_not_cost_anybody_their_voice() {
+    let mut relay = Relay::default();
+    let (mut ana, mut bo) = (CallCrypto::new(CALL, "ana").unwrap(), CallCrypto::new(CALL, "bo").unwrap());
+    settle(&mut relay, &mut [("ana", &mut ana), ("bo", &mut bo)]);
+    // It restarts. Ana sees an empty call; Bo looks only after Ana is in it again, and sees no change.
+    relay = Relay::default();
+    for _ in 0..2 {
+        let sends = ana.step(&relay.keys, &BTreeMap::new()).unwrap();
+        relay.take("ana", sends);
+    }
+    settle(&mut relay, &mut [("bo", &mut bo), ("ana", &mut ana)]);
+    assert!(can_read(&ana, &bo, "bo") && can_read(&bo, &ana, "ana"));
+    assert_eq!(ana.received_from(), vec!["bo"]);
 }
 
 #[test]

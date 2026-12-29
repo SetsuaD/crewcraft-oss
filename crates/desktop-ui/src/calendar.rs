@@ -323,7 +323,7 @@ impl Window {
             self.actions.push(Action::Room(Command::ListMeetings { weeks }));
         }
         egui::CentralPanel::default_margins().show(ui, |ui| {
-            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ScrollArea::vertical().id_salt("calendar").auto_shrink(false).show(ui, |ui| {
                 if self.guest_lobby.panel.is_some() {
                     self.guest_lobby_ui(ui);
                     return;

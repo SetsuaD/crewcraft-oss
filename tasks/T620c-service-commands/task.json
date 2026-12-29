@@ -1,0 +1,27 @@
+{
+  "id": "T620c-service-commands",
+  "title": "The operator's commands for service accounts, with the server stopped or running",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft-server/src/control.rs",
+    "apps/crewcraft-server/src/lab_admin.rs",
+    "apps/crewcraft-server/src/lib.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/service_admin.rs",
+    "apps/crewcraft-server/tests/t620c_service_commands.rs",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t620c_service_commands.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t620c_service_commands",
+  "depends_on": [
+    "T620b-service-enrollment"
+  ],
+  "spec": "T620a and T620b gave the server service accounts and their enrollment; nothing could make one. This task adds the operator's commands, each working with the server stopped (on the data directory) and while serve runs (over the control socket), with the same answers: service <data> <name> [--invitation-file <new-file>] makes the account and shows an invitation for its first device; service-code <data> <name> [--invitation-file <new-file>] shows one more (a service has one unused invitation at a time, a new one replaces it); service-devices <data> <name> lists number, live or revoked, and name; service-revoke <data> <name> <device-number> revokes one device and says when it was revoked already; service-remove <data> <name> removes the service for good. service_admin.rs (new): create, devices, revoke, remove on an open account store, explain and explain_invite (the sentence an operator reads for each refusal: not a service name, a name is never used twice, there is no service named, has no device with that number), and device_lines (as many lines as fit a byte budget, then how many were left out). lab_admin.rs: invite_service records an invitation for the service's address through the same persist-then-show path as invite, and refuses a name that is not a service name before the store is asked. control.rs: requests service-create, service-code (answered as invite is, with the service's address), service-devices (answered [devices, lines], at most DEVICE_LINES_BYTES of lines so the answer fits a frame), service-revoke and service-remove, and the matching ControlClient calls. main.rs: the five commands and their usage text; where the invitation will be shown is checked before the account is made, because a name is taken for good; a service's link never says how people sign in. docs/SERVER.md: a Service accounts section. Not in this task: the program that enrolls with the invitation, anything a service can do once enrolled, an audit line for these commands, and the Windows control socket (as for invite, the commands run with the server stopped there).",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SERVER.md",
+    "tasks/T620b-service-enrollment/task.json",
+    "tasks/T238-admin-while-serving/task.json"
+  ]
+}

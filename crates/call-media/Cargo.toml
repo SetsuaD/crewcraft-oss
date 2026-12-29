@@ -1,0 +1,29 @@
+[package]
+name = "crewcraft-call-media"
+description = "The app's side of a call's sound: WebRTC to the media server, SFrame end to end, Opus, and the mix that is played"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# No audio devices and no sockets here: the caller owns both, and the clock.
+[dependencies]
+crewcraft-audio.workspace = true
+crewcraft-media-crypto = { path = "../media-crypto" }
+crewcraft-media-pace = { path = "../media-pace" }
+crewcraft-sframe = { path = "../sframe" }
+# Echo cancellation and noise suppression: WebRTC's audio processing, ported to Rust (T453).
+sonora = "0.3"
+# WebRTC with no threads or sockets of its own, and no crypto backend of its own (each of them links C); the media
+# server uses the same (T363a).
+str0m = { version = "0.26", default-features = false }
+zeroize.workspace = true
+
+[dev-dependencies]
+# The real media server, in memory, and the credentials it admits people by.
+crewcraft-media = { path = "../../apps/crewcraft-media" }
+crewcraft-media-auth = { path = "../media-auth" }
+
+[lints]
+workspace = true

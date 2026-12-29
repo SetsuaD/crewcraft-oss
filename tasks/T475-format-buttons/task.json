@@ -1,0 +1,28 @@
+{
+  "id": "T475-format-buttons",
+  "title": "Buttons and keys that format the message being written",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "crates/desktop-ui/src/format_bar.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/importance.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/markup.rs",
+    "crates/desktop-ui/src/mentions.rs",
+    "crates/desktop-ui/src/phone_files.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/REQUIREMENTS.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t475_format_buttons.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t475_format_buttons",
+  "depends_on": [
+    "T474-lists-quotes-code"
+  ],
+  "spec": "A Format button by the message box shows buttons for bold, italic, struck and code words, a link, bulleted and numbered lists, a quote and a block of code. Each writes the marks a person can type (T473, T474) into the draft: around the selected words, on each line for itself, or before the lines that are selected; done again it takes them off. With nothing selected the marks are put there and what is typed next goes between them; pressed at their end it goes on past them. Marks never cross: words that end within other formatting are cut there, code goes whole, and words of which some had the mark get one around all. Afterwards the message box has the focus and the same words are selected. Ctrl+B, Ctrl+I and Ctrl+E (Cmd on a Mac) do bold, italic and code in the message box and in a thread's reply box and are in the list of the keys; Ctrl+K finds the Format button. On a phone the buttons are one row that is moved with a finger.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/ACCESSIBILITY.md"
+  ]
+}

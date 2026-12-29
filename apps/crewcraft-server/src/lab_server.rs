@@ -180,7 +180,9 @@ impl LabServer {
                     if admitted.recheck(&*admission, now_secs()).is_err() {
                         return;
                     }
-                    let auth = BeforeSignIn { inner: auth, deadline, signed_in: Cell::new(false) };
+                    // A service's device has no sign-in to wait for (task T620e): the frame deadline applies at once.
+                    let signed_in = Cell::new(auth.service().is_some());
+                    let auth = BeforeSignIn { inner: auth, deadline, signed_in };
                     let mut stream = StreamOwned::new(admitted.stream.conn, DeadlineSocket::new(admitted.stream.sock, deadline));
                     let _ = device_session::serve_with_media(
                         &mut stream,
@@ -292,5 +294,61 @@ impl<A: DeviceAuth> DeviceAuth for BeforeSignIn<A> {
     // The default would have nobody (task T317).
     fn with_live_people<T>(&self, session: &Self::Session, now_ms: u64, action: impl FnOnce(&dyn People) -> T) -> Result<Option<T>, AuthError> {
         self.inner.with_live_people(session, now_ms, action)
+    }
+
+    // The defaults would know no service and admit none (task T620e).
+    fn service(&self) -> Option<&str> {
+        self.inner.service()
+    }
+
+    fn with_live_service<T>(&self, now_ms: u64, action: impl FnOnce(&dyn People) -> T) -> Result<Option<T>, AuthError> {
+        self.inner.with_live_service(now_ms, action)
+    }
+
+    // The default would renew nothing (task T620h).
+    fn renew_service(&self, csr: &[u8], now_ms: u64) -> Result<Option<crate::device_session::Renewal>, AuthError> {
+        self.inner.renew_service(csr, now_ms)
+    }
+    // The default would count nothing (task T620j).
+    fn service_refused(&self, code: u16) {
+        self.inner.service_refused(code);
+    }
+
+    // The default would record nothing (task T477).
+    fn moderated(&self, deleted: &crewcraft_server_core::durable::Moderated, now_ms: u64) {
+        self.inner.moderated(deleted, now_ms);
+    }
+
+    fn looked(&self, looked: &crewcraft_server_core::look_into::Looked, now_ms: u64) -> bool {
+        self.inner.looked(looked, now_ms)
+    }
+
+    // The default would know of no newer app (task T413a).
+    fn app_offer(&self, platform: &str, version: &str) -> Option<crewcraft_proto::app_update::Offer> {
+        self.inner.app_offer(platform, version)
+    }
+
+    // The defaults would have nowhere to send feedback (task T506).
+    fn takes_feedback(&self) -> bool {
+        self.inner.takes_feedback()
+    }
+
+    fn pass_on(&self, user: &str, feedback: &crewcraft_proto::feedback::Feedback, now_ms: u64) -> crewcraft_proto::feedback::Answer {
+        self.inner.pass_on(user, feedback, now_ms)
+    }
+
+    // The default would know of no devices (task T469).
+    fn own_devices(
+        &self,
+        session: &Self::Session,
+        ask: crewcraft_server_core::connection::DevicesAsk,
+        now_ms: u64,
+    ) -> Result<Option<crate::device_session::DevicesAnswer>, AuthError> {
+        self.inner.own_devices(session, ask, now_ms)
+    }
+
+    // The default would renew nothing (task T242).
+    fn renew(&self, session: &Self::Session, csr: &[u8], now_ms: u64) -> Result<Option<crate::device_session::Renewal>, AuthError> {
+        self.inner.renew(session, csr, now_ms)
     }
 }

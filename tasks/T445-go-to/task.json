@@ -1,0 +1,28 @@
+{
+  "id": "T445-go-to",
+  "title": "Keyboard shortcuts, and a box that goes to a room, a person or a command",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "crates/desktop-ui/src/direct.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/members.rs",
+    "crates/desktop-ui/src/new_room.rs",
+    "crates/desktop-ui/src/quiet.rs",
+    "crates/desktop-ui/src/quote.rs",
+    "crates/desktop-ui/tests/window_fits.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/PARITY.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t445_go_to_window.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t445_go_to_window",
+  "depends_on": [
+    "T444-quiet-hours"
+  ],
+  "spec": "Every command of the window is named once, in Do, with its words and, for some, its keys. Ctrl+K (Cmd on a Mac), or Go to in the app bar, opens a box over the window with the focus in it. It lists the rooms, hidden ones too, and the commands that can be done now, whose names contain every word typed, in any case; names that begin with what was typed come first, then names in which each word begins one of theirs. Before anything is typed, unread rooms that are not muted come first. At most eight rooms are listed, and it says so when there are more. With a slash first, only commands. The last choice opens Direct message looking for what was typed. Enter takes the first, Down and Up move the focus through the list, Esc closes the box and nothing behind it with the focus back where it was. A room chosen shows whichever area was open, with the focus in its message box. A command does what its button does: open an area or a form, go to the room above, below or next unread (not muted, round again from the end), mark read or unread, pin, hide, mute, choose what to be notified of, start, join or leave a call, attach a file, show the members, pause notifications for an hour, change the quiet hours, sign out. F1 opens the list of the shortcuts, which the arrows scroll. A shortcut acts only on exactly its keys, so AltGr still writes letters, is taken before a text box sees it, and does nothing under a dialog, on the sign-in screens, or where its command cannot be done. It all works in the narrow layout too, except for what that layout does not have.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md"
+  ]
+}

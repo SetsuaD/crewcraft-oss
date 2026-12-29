@@ -1,0 +1,26 @@
+{
+  "id": "T620g-service-label",
+  "title": "A service account's messages are marked as a service's in the apps",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/tests/t620g_service_label.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/service.rs",
+    "crates/server-core/src/service.rs",
+    "docs/SERVER.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t620g_service_label.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t620g_service_label",
+  "depends_on": [
+    "T620f-service-post"
+  ],
+  "spec": "A service account posts as `service:<name>` (T620f). Until now the apps showed that address like a person's. This task marks a service's messages as a service's wherever the window says who wrote or did something (REQUIREMENTS section 7 and 3: service accounts are labelled). Two commits. First, a move: the name rules (`MAX_NAME`, `valid_name`, `address`, `name_of`) and their unit test go from crates/server-core/src/service.rs to the new crates/proto/src/service.rs, unchanged, because a client must apply the same rule the server does; `crewcraft_server_core::service` re-exports them, so no caller changes. Second, the label, in crates/desktop-ui/src/lib.rs, which the desktop, browser and phone apps share: `author_name_ui` (above the messages of a conversation or thread, and beside a saved message) shows a service's name in strong text and the word Service beside it; `author_text` (a search result's one line, an Activity entry's line) gives `<name> (service)`. Both mark only an author for which `service::name_of` gives a name: exactly `service:` and a valid name. Text that merely starts like one (an imported author such as `service:x@example.org`, another letter case, an invalid name) is shown as it is, like a person's address. The mark is words, not colour, and is ordinary text in the accessibility tree. Grouping of consecutive messages and which side a bubble is on are not changed. Not in this task: a member list (the apps have none yet), and the command line's `read`, which prints the address as it is.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SERVER.md",
+    "tasks/T620a-service-accounts/task.json",
+    "tasks/T620f-service-post/task.json"
+  ]
+}

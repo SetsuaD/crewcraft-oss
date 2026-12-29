@@ -117,6 +117,9 @@ fn info_plist() {
     assert_eq!(plist_strings(&ios::info_plist(&version("0.1.0"), Platform::Simulator))["CFBundleVersion"], "0.1.900");
     assert_eq!(plist_value(&text, "UILaunchScreen"), "<dict/>", "a launch screen, so the app fills the screen");
     assert_eq!(plist_value(&text, "LSRequiresIPhoneOS"), "<true/>");
+    // iOS ends an app whose sheet saves a photo to the library without this (T429); reading the library is never asked for.
+    assert!(strings["NSPhotoLibraryAddUsageDescription"].ends_with('.'));
+    assert!(!strings.contains_key("NSPhotoLibraryUsageDescription"));
     assert_eq!(plist_value(&text, "CFBundleSupportedPlatforms"), "<array><string>iPhoneSimulator</string></array>");
     assert_eq!(plist_value(&text, "UIDeviceFamily"), "<array><integer>1</integer></array>");
     assert_eq!(

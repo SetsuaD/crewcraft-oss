@@ -66,7 +66,10 @@ struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let path = std::env::temp_dir().join(format!("crewcraft-t344-{}-{nonce}", std::process::id()));
+        // The clock is too coarse to tell two tests apart that start together.
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let nth = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("crewcraft-t344-{}-{nonce}-{nth}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -218,10 +221,7 @@ impl Fixture {
                 author: BOB.into(),
                 sent_ms: setup_time,
                 text: "archived message".into(),
-                reply_to: None,
-                edited_ms: None,
-                deleted: false,
-                files: Vec::new(),
+                ..BundleMessage::default()
             }],
         };
         let first = start(state, setup_time, people.iter().map(|person| person.secret).collect());

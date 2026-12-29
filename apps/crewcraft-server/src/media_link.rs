@@ -44,10 +44,11 @@ use crewcraft_server_core::durable::DurableServer;
 use crewcraft_server_core::guests::{GuestEntrance, GuestError, GuestProof};
 use crewcraft_server_core::media::{MAX_MEDIA_EVENTS, MediaEvent, MediaIssuer};
 use crewcraft_strict_toml as toml;
-use rustls::pki_types::ServerName;
+use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
 
 use crate::device_session::{MediaRelay, RelayRefusal};
+use crate::media_check::MediaCheck;
 use crate::server_install::{hex, read_file, write_new};
 
 /// The files `issue_link` writes into the chat server's data directory: the link CA, its client certificate and key.
@@ -167,19 +168,57 @@ pub fn load(dir: &Path) -> io::Result<Option<(MediaIssuer, MediaLink)>> {
     let key = read(dir, &settings.client_key, MAX_PEM_BYTES, true)?;
     let ca = read(dir, &settings.ca_bundle, MAX_PEM_BYTES, false)?;
     let identity = crewcraft_tls::pem::identity(&chain, &key)?;
+    let certificate = identity.0.first().cloned().unwrap_or_else(|| CertificateDer::from(Vec::new()));
     let tls = crewcraft_tls::client_config(crewcraft_tls::pem::roots(&ca)?, Some(identity)).map_err(|e| invalid(format!("{MEDIA_FILE}: {e}")))?;
     let name = ServerName::try_from(settings.server_name.clone()).map_err(|_| invalid(format!("{MEDIA_FILE}: server-name")))?;
     let issuer = MediaIssuer::new(issuer, &settings.server_name, &settings.address.to_string());
-    Ok(Some((issuer, MediaLink::new(settings.control, name, tls))))
+    let mut link = MediaLink::new(settings.control, name, tls);
+    link.check = Some(Arc::new(MediaCheck::new(link.endpoint.clone(), media_key(dir, &settings.key)?, settings.server_name, certificate)));
+    Ok(Some((issuer, link)))
 }
 
 type Control = StreamOwned<ClientConnection, TcpStream>;
 
-/// The control connection to the media server.
-pub struct MediaLink {
+/// The media server's control port, and how to know it.
+#[derive(Clone)]
+pub(crate) struct Endpoint {
     control: SocketAddr,
     name: ServerName<'static>,
     tls: Arc<ClientConfig>,
+}
+
+impl Endpoint {
+    pub(crate) fn connect(&self) -> io::Result<Control> {
+        let tcp = TcpStream::connect_timeout(&self.control, PATIENCE)?;
+        tcp.set_read_timeout(Some(PATIENCE))?;
+        tcp.set_write_timeout(Some(PATIENCE))?;
+        tcp.set_nodelay(true)?;
+        crewcraft_tls::connect(tcp, self.tls.clone(), self.name.clone()).map_err(|e| io::Error::other(e.to_string()))
+    }
+}
+
+/// Send `message` and read the one message that answers it.
+pub(crate) fn exchange(control: &mut Control, message: &ControlMessage) -> io::Result<ControlMessage> {
+    let bytes = encode_control(message).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+    control.write_all(&encode(&bytes).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?)?;
+    control.flush()?;
+    let frame = read_frame(control, MAX_CONTROL_MESSAGE)?.ok_or(io::ErrorKind::UnexpectedEof)?;
+    decode_control(frame.payload()).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
+}
+
+/// Whether an idle connection has ended: the media server stopped, or restarted. Between two exchanges it has nothing to
+/// say, so whatever waits to be read means that the connection is of no more use.
+fn ended(control: &Control) -> bool {
+    let waiting = control.sock.set_nonblocking(true).and_then(|()| control.sock.peek(&mut [0]));
+    let idle = waiting.is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock);
+    control.sock.set_nonblocking(false).is_err() || !idle
+}
+
+/// The control connection to the media server.
+pub struct MediaLink {
+    endpoint: Endpoint,
+    /// The media server's part of `health` (task T491); only a link made from `media.toml` has it.
+    check: Option<Arc<MediaCheck>>,
     /// Participants' offers waiting to be relayed (task T360b6), and the handle that queues them.
     joins: Mutex<Receiver<JoinRequest>>,
     relay: MediaRelayHandle,
@@ -268,21 +307,18 @@ impl MediaLink {
     /// A link to the control port `control`, whose certificate must be for `name` and chain to `tls`'s roots.
     pub fn new(control: SocketAddr, name: ServerName<'static>, tls: Arc<ClientConfig>) -> Self {
         let (joins, queued) = mpsc::sync_channel(JOIN_QUEUE);
-        Self { control, name, tls, joins: Mutex::new(queued), relay: MediaRelayHandle { joins } }
+        let endpoint = Endpoint { control, name, tls };
+        Self { endpoint, check: None, joins: Mutex::new(queued), relay: MediaRelayHandle { joins } }
+    }
+
+    /// The check of this media server that `health` makes (task T491).
+    pub fn check(&self) -> Option<Arc<MediaCheck>> {
+        self.check.clone()
     }
 
     /// The handle device connections relay offers through (task T360b6).
     pub fn relay(&self) -> MediaRelayHandle {
         self.relay.clone()
-    }
-
-    /// Send `message` and read the one message that answers it.
-    fn exchange(control: &mut Control, message: &ControlMessage) -> io::Result<ControlMessage> {
-        let bytes = encode_control(message).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
-        control.write_all(&encode(&bytes).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?)?;
-        control.flush()?;
-        let frame = read_frame(control, MAX_CONTROL_MESSAGE)?.ok_or(io::ErrorKind::UnexpectedEof)?;
-        decode_control(frame.payload()).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
     }
 
     /// A queued guest waits for the link and the media loop's acknowledgements before it is authorized.
@@ -343,7 +379,7 @@ impl MediaLink {
         };
         let seq = pending.next();
         let message = ControlMessage::Join { seq, call, credential, offer };
-        let answer = match Self::exchange(connected, &message) {
+        let answer = match exchange(connected, &message) {
             Ok(ControlMessage::JoinAnswer { seq: answered, answer }) if answered == seq => Ok(answer),
             Ok(ControlMessage::JoinRefused { seq: answered, reason }) if answered == seq => Err(RelayRefusal::Refused(reason)),
             _ => {
@@ -375,21 +411,13 @@ impl MediaLink {
         None
     }
 
-    fn connect(&self) -> io::Result<Control> {
-        let tcp = TcpStream::connect_timeout(&self.control, PATIENCE)?;
-        tcp.set_read_timeout(Some(PATIENCE))?;
-        tcp.set_write_timeout(Some(PATIENCE))?;
-        tcp.set_nodelay(true)?;
-        crewcraft_tls::connect(tcp, self.tls.clone(), self.name.clone()).map_err(|e| io::Error::other(e.to_string()))
-    }
-
     /// Send `event` as message `seq` and wait for its acknowledgement.
     fn send(control: &mut Control, seq: u64, event: &MediaEvent) -> io::Result<()> {
         let message = match event {
             MediaEvent::DropPerson { call, person } => ControlMessage::DropPerson { seq, call: *call, person: person.clone() },
             MediaEvent::EndCall { call } => ControlMessage::EndCall { seq, call: *call },
         };
-        match Self::exchange(control, &message)? {
+        match exchange(control, &message)? {
             ControlMessage::Ack { seq: acked } if acked == seq => Ok(()),
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
@@ -413,8 +441,12 @@ impl MediaLink {
             let join = next_join.take().or_else(|| deferred_guests.pop_front());
             let staff_offer = join.as_ref().is_some_and(|join| matches!(&join.admission, JoinAdmission::Staff { .. }));
             let needs_ordered_link = !pending.waiting.is_empty() || (join.is_some() && !staff_offer);
+            // A join is sent once only, so it must not be spent on a connection that ended since the last one.
+            if (needs_ordered_link || staff_offer) && control.as_ref().is_some_and(ended) {
+                control = None;
+            }
             if control.is_none() && needs_ordered_link && Instant::now() >= retry_at {
-                match self.connect() {
+                match self.endpoint.connect() {
                     Ok(connected) => control = Some(connected),
                     Err(_) => retry_at = Instant::now() + RETRY,
                 }
@@ -434,7 +466,7 @@ impl MediaLink {
             }
             if staff_offer && control.is_none() {
                 // Preserve the existing staff attempt after an event delivery fails.
-                control = self.connect().ok();
+                control = self.endpoint.connect().ok();
             }
             if let Some(join) = join {
                 let was_connected = control.is_some();

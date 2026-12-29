@@ -1,0 +1,21 @@
+{
+  "id": "T448-room-commands",
+  "title": "Read, unread, pin and hide a room from the command-line chat",
+  "crate": "crewcraft-server",
+  "files": [
+    "README.md",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/room_commands.rs"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t448_room_commands.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t448_room_commands",
+  "depends_on": [
+    "T447-own-sections"
+  ],
+  "spec": "The command-line chat (`lab chat`) does what the window does for one person's own view of a room. crewcraft::room_commands::run takes a signed-in session, the room and the line, and returns what to say, why it was not done, or None for a command that is not one of these. read marks the room read through its newest message, or through a given one; unread marks it unread from the newest message of somebody else, or from a given one; both then say how many are unread. pin and unpin, hide and unhide set the person's room settings. notify, sections and section move there from main.rs unchanged, so that a test drives them. A server that does not keep read states or room settings is named as the reason. Starting and joining calls from the command line is not part of this.",
+  "status": "done",
+  "context": [
+    "AGENTS.md"
+  ]
+}

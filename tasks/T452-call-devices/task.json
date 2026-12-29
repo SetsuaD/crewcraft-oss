@@ -1,0 +1,39 @@
+{
+  "id": "T452-call-devices",
+  "title": "Choose the microphone and speaker for calls",
+  "crate": "crewcraft",
+  "files": [
+    "Cargo.lock",
+    "README.md",
+    "apps/crewcraft-media-server/tests/t451_call_runs.rs",
+    "apps/crewcraft/Cargo.toml",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/call_sound.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/sound_file.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/desktop-ui/src/call_bar.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/sound.rs",
+    "crates/desktop-ui/tests/t452_choose_devices.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/CALLS.md",
+    "docs/PARITY.md",
+    "tasks/T451-call-runs/test.rs"
+  ],
+  "test_path": "apps/crewcraft/tests/t452_call_devices.rs",
+  "test_cmd": "cargo test -p crewcraft --test t452_call_devices",
+  "depends_on": [
+    "T450-sound-devices",
+    "T451-call-runs"
+  ],
+  "spec": "A person chooses the microphone and speaker for calls on this computer: with the Sound button in the call bar, by name in the box for commands at any time, or with crewcraft sound at the command line. The dialog lists the devices, looked for beside the window because a sound system may take seconds; the system's own choice comes first and is used until another is chosen, and a chosen device that is not there now stays in the list and says so. A choice counts at once, also in a running call, and changes only the device it is about. It is kept in sound.toml in the app's data folder; a damaged file is said and not used. While the chosen device cannot be used the call uses the system's and the call bar says so by the device's name; the chosen one is tried again every few seconds, without disturbing the other, and taken back. Not offered on phones. A level meter and echo cancellation are not part of this.",
+  "status": "done",
+  "context": [
+    "AGENTS.md",
+    "docs/CALLS.md",
+    "apps/crewcraft/src/call_sound.rs"
+  ]
+}

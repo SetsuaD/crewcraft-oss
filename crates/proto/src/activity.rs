@@ -2,7 +2,8 @@
 //!
 //! Follow frame: tag 144 | u32 request id | u64 head | u64 seen | u16 unread | u8 more | u8 count | rows.
 //! Each row is u64 id | str room | str actor | u64 at_ms | u64 target | u64 parent (zero for none) |
-//! u8 kind (1 mention, 2 reply, 3 both, 4 reaction, 5 missed call) | [u8 reaction for kind 4] | str snippet.
+//! u8 kind (1 mention, 2 reply, 3 both, 4 reaction, 5 missed call, 6 quote, 7 quote and mention) |
+//! [u8 reaction for kind 4] | str snippet. Kinds 6 and 7 go only to a client that agreed to `FEATURE_QUOTES`.
 //! Strings carry a u16 byte length. A message target is a room cursor; a missed-call target is a call id.
 
 use crate::message::{CodecError, MAX_NAME};
@@ -43,9 +44,18 @@ impl TryFrom<u8> for ActivityFilter {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActivityKind {
-    Message { mentioned: bool, replied: bool },
-    Reaction { reaction: u8 },
+    Message {
+        mentioned: bool,
+        replied: bool,
+    },
+    Reaction {
+        reaction: u8,
+    },
     MissedCall,
+    /// The person's message was quoted (task T342c); `target` is the quote reply.
+    Quote {
+        mentioned: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +100,7 @@ pub fn encode_snapshot(id: u32, snapshot: &ActivitySnapshot) -> Result<Vec<u8>, 
             ActivityKind::Message { mentioned, replied } => bytes.push(u8::from(mentioned) | (u8::from(replied) << 1)),
             ActivityKind::Reaction { reaction } => bytes.extend_from_slice(&[4, reaction]),
             ActivityKind::MissedCall => bytes.push(5),
+            ActivityKind::Quote { mentioned } => bytes.push(6 | u8::from(mentioned)),
         }
         write_str(&mut bytes, &item.snippet, 0, MAX_SNIPPET)?;
     }
@@ -128,6 +139,7 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<(u32, ActivitySnapshot), CodecErr
                 ActivityKind::Reaction { reaction }
             }
             [5] => ActivityKind::MissedCall,
+            [value @ 6..=7] => ActivityKind::Quote { mentioned: value & 1 != 0 },
             [other] => return Err(CodecError::BadKind(other)),
         };
         let snippet = read_string(bytes, &mut pos, 0, MAX_SNIPPET)?;
@@ -163,6 +175,7 @@ fn check_snapshot(snapshot: &ActivitySnapshot) -> Result<(), CodecError> {
             }
             ActivityKind::Reaction { reaction } => crate::push::reaction_name(reaction).is_some() && item.parent.is_none(),
             ActivityKind::MissedCall => item.parent.is_none() && item.snippet.is_empty(),
+            ActivityKind::Quote { .. } => item.parent.is_none(),
         };
         if !valid {
             return Err(CodecError::FieldLength);

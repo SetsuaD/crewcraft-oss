@@ -1,0 +1,29 @@
+{
+  "id": "T444-quiet-hours",
+  "title": "Quiet hours, and pausing notifications, on a computer",
+  "crate": "crewcraft",
+  "files": [
+    "README.md",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/quiet_file.rs",
+    "apps/crewcraft/src/unsent_file.rs",
+    "crates/desktop-ui/src/guest_lobby.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/notifications.rs",
+    "crates/desktop-ui/src/quiet.rs",
+    "crates/desktop-ui/tests/t444_quiet_hours_window.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/PARITY.md"
+  ],
+  "test_path": "apps/crewcraft/tests/t444_quiet_hours.rs",
+  "test_cmd": "cargo test -p crewcraft --test t444_quiet_hours",
+  "depends_on": [
+    "T443-mentions-only"
+  ],
+  "spec": "A computer can be quiet every day between two local times, or be paused for an hour or until 8:00 the next morning. It is quiet while either goes on; crewcraft_client_core::notify::Quiet says which minutes the hours hold (T126). While it is quiet the window asks for no notification and for no attention in the taskbar or dock, also for calls and waiting guests; unread marks, Activity and the call's own notice in the window stay. What came then is not told later, except an urgent message (T441) that is still not read: it is told once the quiet time ends and from then on again as usual. The times are local, and a change of the clocks in between is counted. A dialog changes them: opened from Quiet in the app bar, or Quiet hours in the Account pane of a narrow window; the button says when it is on. Esc closes the dialog and nothing behind it, and focus goes back to the button. Times are written as 22:00; one that cannot be read is said and changes nothing. The choice is this computer's, not the person's on every device: quiet.toml in the data folder, strict TOML with [quiet-hours] on, from and to, and [paused] until, written when something changes and read at the start. A file that cannot be used is said, and there are no quiet hours; one that cannot be written is said, and the choice holds until the app closes. The phone apps show no system notifications yet and do not offer it.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md"
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "id": "T458-call-camera",
+  "title": "A camera in a call",
+  "crate": "crewcraft-media-server",
+  "files": [
+    "Cargo.lock",
+    "Cargo.toml",
+    "NOTICE",
+    "apps/crewcraft-media-server/Cargo.toml",
+    "apps/crewcraft-media-server/tests/t454_call_command.rs",
+    "apps/crewcraft/Cargo.toml",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/call_command.rs",
+    "apps/crewcraft/src/call_pictures.rs",
+    "apps/crewcraft/src/call_sound.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/desktop-ui/src/call_bar.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/ui-model/src/lib.rs",
+    "crates/ui-model/src/pictures.rs",
+    "crates/video/Cargo.toml",
+    "crates/video/src/lib.rs",
+    "crates/video/tests/t458_video.rs",
+    "docs/CALLS.md",
+    "docs/NON-RUST-DEPENDENCIES.md",
+    "tasks/T454-call-command/test.rs",
+    "xtask/src/macos.rs",
+    "xtask/tests/t307_release_packages.rs",
+    "tasks/T307-release-packages/test.rs"
+  ],
+  "test_path": "apps/crewcraft-media-server/tests/t458_call_camera.rs",
+  "test_cmd": "cargo test -p crewcraft-media-server --test t458_call_camera",
+  "depends_on": [
+    "T454-call-command",
+    "T457-call-pictures"
+  ],
+  "spec": "A camera in a call. New crate crewcraft-video: Cameras lists and opens cameras through kessel-video (Error says why there is none; a system that asks the person first is asked on the first try), Camera gives the newest picture no larger than asked for and says when it is lost, Encoder and Decoder make VP8 and back with vp8-encoder and vp8-decoder; a decoder takes frames from anybody, refuses pictures above MAX_PIXELS and works again from the next keyframe. In the app, call_pictures runs the camera and encoder in one thread while the camera is on and decodes in another, and the call's own thread only carries encoded frames between them and CallMedia. The newest picture of each person, and the person's own, is on the CallStage in crewcraft-ui-model; a call that is over leaves nothing on it, and an old call cannot put anything on a newer one's. Command::CallCamera turns it on or off, Event::CallPictures says whether it is on, why the others cannot see it, and who shows what. It is off when a call begins, closes when it is turned off or the call ends, and a missing or lost camera is tried again. crewcraft lab call takes camera on and camera off, and says who shows a camera.",
+  "status": "done",
+  "context": [
+    "AGENTS.md",
+    "docs/CALLS.md",
+    "apps/crewcraft/src/call_sound.rs"
+  ]
+}

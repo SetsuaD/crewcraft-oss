@@ -13,8 +13,12 @@ publish.workspace = true
 selftest = ["dep:crewcraft-totp", "crewcraft-ios-links/selftest"]
 
 [dependencies]
+# The computer's or phone's time zone, for the times shown (src/local_clock.rs, T439).
+chrono = { workspace = true, features = ["clock"] }
 # Sealing the saved device record (T313): XChaCha20-Poly1305 under a random key from the OS key store.
 chacha20poly1305.workspace = true
+# Start with the system (T355): the entry the tray item and the `start-with-system` command turn on and off.
+crewcraft-autostart.workspace = true
 crewcraft-client-core.workspace = true
 crewcraft-desktop-ui.workspace = true
 crewcraft-enroll.workspace = true
@@ -24,8 +28,17 @@ crewcraft-ios-links.workspace = true
 # External sign-in (T611g): PKCE, state and the provider's authorization URL.
 crewcraft-oidc.workspace = true
 crewcraft-proto.workspace = true
+# The length of a frame of sound, for the tone of a call that rings (T476).
+crewcraft-audio.workspace = true
+# The sound of a call: its session with the media server (T449, T451).
+crewcraft-call-media.workspace = true
+# Its microphone and speaker (T450); a phone asks the person first (T455).
+crewcraft-sound.workspace = true
+# Its camera and the video codec (T458).
+crewcraft-video.workspace = true
 # Call keys: sealing sender keys and SFrame (T360d3).
 crewcraft-sframe = { path = "../../crates/sframe" }
+crewcraft-strict-toml.workspace = true
 crewcraft-tls.workspace = true
 # Only for the self-test (feature `selftest`): it answers the authenticator step itself.
 crewcraft-totp = { workspace = true, optional = true }
@@ -37,26 +50,31 @@ rand_core.workspace = true
 rcgen.workspace = true
 rpassword = "7.5.4"
 rustls.workspace = true
+# What `service read` prints (T622b); already in the build through crewcraft-oidc.
+serde_json = "1"
 sha2.workspace = true
 time.workspace = true
 x509-parser = { workspace = true, features = ["verify"] }
 zeroize.workspace = true
+# System notifications for new messages (src/notices.rs, T348): the Linux notification service and Windows toasts.
+# On macOS and the phones the crate has no backend and no dependencies, and says so when asked.
+crewcraft-notify.workspace = true
 
 # The window. default_fonts stays off (docs/CLEAN-ROOM.md rule 3): crewcraft-desktop-ui installs the bundled Inter.
-# Desktop: wgpu first, glow (OpenGL) as the fallback, and the screen reader.
+# Desktop: wgpu first, glow (OpenGL) as the fallback, the screen reader, and copy and paste with other programs.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-eframe = { version = "0.37", default-features = false, features = ["accesskit", "glow", "wgpu", "wayland", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "glow", "wgpu", "wayland", "x11"] }
 
 # On Android (apps/crewcraft-android, T401): OpenGL ES through glow, under Android's NativeActivity. eframe's
 # screen-reader support needs GameActivity (Java) on Android, so it is left out there for now.
 [target.'cfg(target_os = "android")'.dependencies]
-eframe = { version = "0.37", default-features = false, features = ["glow", "android-native-activity"] }
+eframe = { version = "0.38", default-features = false, features = ["glow", "android-native-activity"] }
 
 # iOS (src/ios.rs, task T421): wgpu on Metal only (glutin has no iOS backend); the window's safe area and the
 # on-screen keyboard's frame are read from UIKit through its Rust bindings (the crates winit and egui-winit already
 # use on iOS; they declare Apple's own functions, nothing is compiled from C).
 [target.'cfg(target_os = "ios")'.dependencies]
-eframe = { version = "0.37", default-features = false, features = ["wgpu"] }
+eframe = { version = "0.38", default-features = false, features = ["wgpu"] }
 # The window's warnings and errors (eframe, winit, wgpu) on standard error, which is the app's log on iOS.
 log = { version = "0.4", features = ["std"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSEnumerator", "NSSet", "NSThread"] }
@@ -83,12 +101,23 @@ security-framework = { version = "3.7", default-features = false }
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { version = "0.30.1", default-features = false, features = ["signal", "term"] }
 
+# How long the computer has lain unused (src/computer_use.rs, T482). On Linux it asks through x11rb and zbus, which winit
+# and the key store use already; it links no C library there.
+[target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
+system-idle-time = "1.0.4"
+
 # The key store per platform (src/key_vault.rs): Credential Manager, the login Keychain, the Secret Service over zbus
 # (pure Rust, with RustCrypto for the session encryption; not the libdbus backend, which links C).
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = { version = "1.1.0", default-features = false }
+# The window eframe opens, for the taskbar's icon (src/badge.rs, T490): the version eframe uses.
+winit = { version = "0.30", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# The Dock's badge (src/badge.rs, T490), through the bindings eframe and tray-icon use.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
 apple-native-keyring-store = { version = "1.0.2", default-features = false, features = ["keychain"] }
 
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
@@ -112,7 +141,7 @@ crewcraft-server-core.workspace = true
 crewcraft-theme.workspace = true
 crewcraft-totp.workspace = true
 # The window, driven headless for the T405 test (as crewcraft-desktop-ui's own tests do).
-egui_kittest = "0.37"
+egui_kittest = "0.38"
 
 # The tray's Linux test serves its D-Bus objects peer to peer over a socket pair (src/tray.rs).
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dev-dependencies]

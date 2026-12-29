@@ -1,0 +1,25 @@
+{
+  "id": "T478-deleted-line",
+  "title": "A deleted message leaves a line that says so",
+  "crate": "crewcraft-client-core",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/tests/t478_deleted_line.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/room_view.rs",
+    "crates/proto/src/push.rs",
+    "crates/server-core/src/connection.rs"
+  ],
+  "test_path": "crates/client-core/tests/t478_deleted_line.rs",
+  "test_cmd": "cargo test -p crewcraft-client-core --test t478_deleted_line",
+  "depends_on": [
+    "T477-moderator-delete"
+  ],
+  "spec": "Where a message of the conversation was deleted, the room shows \"This message has been deleted.\" in its place, among the room's history lines: to those who had it on screen and to those who read the room later, from the deletions in the room's log. It names nobody. A deleted reply is no reply of its thread any more: the count under the message goes down, and nothing shows in the conversation; so the server names the thread of a deleted reply too. After a snapshot of the room's current messages, only deletions made since then, or of a message that is held, show: one of an unknown older message may be of one that is not loaded.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SPEC.md"
+  ]
+}

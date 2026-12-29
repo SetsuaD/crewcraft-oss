@@ -13,8 +13,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crewcraft_proto::message::MAX_NAME;
 use crewcraft_proto::request::{MAX_AUTHOR, MAX_HITS, MAX_SAVED_PAGE, MAX_SNIPPET, SavedMessage, SavedPage, SearchHit};
 use crewcraft_proto::room_settings::RoomSetting;
+use crewcraft_proto::sections::Section;
 
 use rand_core::{OsRng, RngCore};
+
+use crewcraft_proto::versions::EarlierVersion;
 
 use crate::activity::{Activity, ActivityView};
 use crate::cursor_log::Since;
@@ -40,6 +43,15 @@ pub enum DurableError {
     Poisoned,
 }
 
+/// What a quote reply is about (`DurableServer::add_post`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Quoting<'a> {
+    /// The cursor of the message it quotes.
+    pub(crate) of: u64,
+    /// The key a service account made it for, which has no files then (task T622a).
+    pub(crate) key: Option<&'a str>,
+}
+
 pub struct DurableServer {
     pub(crate) server: Server,
     pub(crate) activity: Activity,
@@ -52,7 +64,7 @@ pub struct DurableServer {
     /// Personal bookmarks hold references only; every list resolves current state and current membership.
     saved: HashMap<String, BTreeSet<(String, u64)>>,
     /// Every finished upload's record, by file id (docs/FILES.md, task T330a).
-    files: HashMap<[u8; 16], StoredFile>,
+    pub(crate) files: HashMap<[u8; 16], StoredFile>,
     /// Where uploaded bytes are kept; `None` until `with_files` (task T330b).
     store: Option<FileStore>,
     /// Uploads in progress, by upload id (task T330b).
@@ -60,13 +72,19 @@ pub struct DurableServer {
     /// The storage each person's files may take (task T332a).
     quota: u64,
     /// The files each message carries, by room and message cursor (task T330c).
-    attachments: HashMap<(String, u64), Vec<[u8; 16]>>,
+    pub(crate) attachments: HashMap<(String, u64), Vec<[u8; 16]>>,
     /// Which message each attached file is on.
-    attached: HashMap<[u8; 16], (String, u64)>,
+    pub(crate) attached: HashMap<[u8; 16], (String, u64)>,
     /// Files whose message was deleted: they are not found (task T330c).
-    detached: HashSet<[u8; 16]>,
+    pub(crate) detached: HashSet<[u8; 16]>,
     /// Each reply's parent, by room and the reply's cursor (task T340a).
     pub(crate) parents: HashMap<(String, u64), u64>,
+    /// The message each quote reply quotes (task T342a).
+    pub(crate) quotes: crate::quote::Quotes,
+    /// Where each forwarded message comes from (task T440).
+    pub(crate) forwards: crate::forward::Forwards,
+    /// Which messages are important or urgent (task T441, `importance`).
+    pub(crate) marks: crate::importance::Marks,
     /// What imports have made: archive rooms and messages by external key (docs/IMPORT.md, task T350a).
     pub(crate) imports: crate::import::Imports,
     /// Calls, open and ended (docs/CALLS.md, task T360a1).
@@ -78,6 +96,38 @@ pub struct DurableServer {
     /// Meetings, scheduled, held and cancelled (docs/MEETINGS.md, task T370a).
     pub(crate) meetings: crate::meetings::Meetings,
     pub(crate) guests: crate::guests::Guests,
+    /// Which key made which of the service accounts' messages (task T620f).
+    pub(crate) service_posts: crate::service_post::ServicePosts,
+    /// Which room each service account's notices to each person go in (task T621).
+    pub(crate) notice_rooms: crate::service_notice::NoticeRooms,
+    /// Which room each service account has for each record of another system (task T494).
+    pub(crate) linked_rooms: crate::linked_room::LinkedRooms,
+    /// Which rooms each service account may read, and what was written there since (task T622a).
+    pub(crate) service_reads: crate::service_reads::ServiceReads,
+    /// What was done to other people's messages and `take_moderated` has not returned yet (tasks T477, T479).
+    pub(crate) moderated: Vec<Moderated>,
+    /// What moderators read and `take_looked` has not returned yet (task T495).
+    pub(crate) looked: Vec<crate::look_into::Looked>,
+}
+
+/// An admin, an owner or a moderator did something to a message someone else wrote: what the audit log says of it. What the message
+/// said is not here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Moderated {
+    pub what: Moderation,
+    pub room: String,
+    pub target: u64,
+    pub author: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Moderation {
+    /// Deleted it (task T477).
+    Deleted,
+    /// Read what it said before it was edited (task T479).
+    ReadVersions,
+    /// Closed the reports of it, and left it (task T486).
+    ClosedReport,
 }
 
 #[derive(Debug, Clone)]
@@ -86,6 +136,8 @@ pub(crate) struct CurrentMessage {
     pub(crate) html: String,
     pub(crate) edited: bool,
     pub(crate) mention_tokens: Vec<String>,
+    /// What it said before each edit, oldest first (task T479).
+    pub(crate) earlier: Vec<EarlierVersion>,
 }
 
 /// An upload in progress (task T330b).
@@ -226,36 +278,73 @@ impl DurableServer {
         let mut attached: HashMap<[u8; 16], (String, u64)> = HashMap::new();
         let mut detached: HashSet<[u8; 16]> = HashSet::new();
         let mut parents: HashMap<(String, u64), u64> = HashMap::new();
+        let mut quotes = crate::quote::Quotes::new();
+        let mut forwards = crate::forward::Forwards::new();
+        let mut marks = crate::importance::Marks::default();
         let mut imports = crate::import::Imports::default();
         let mut calls = crate::calls::Calls::default();
         let mut continuations = crate::continuation::Continuations::default();
         let mut meetings = crate::meetings::Meetings::default();
         let mut guests = crate::guests::Guests::default();
         let mut activity = Activity::default();
+        let mut service_posts = crate::service_post::ServicePosts::default();
+        let mut notice_rooms = crate::service_notice::NoticeRooms::default();
+        let mut linked_rooms = crate::linked_room::LinkedRooms::default();
+        let mut service_reads = crate::service_reads::ServiceReads::default();
         for (index, record) in records.iter().enumerate() {
             let op = decode_op(record).map_err(|_| DurableError::Corrupt { index })?;
+            // A message that waited for its time is a post from here on, and waits no more (task T487).
+            let op = if let Op::SentLater { number, post } = op {
+                server.later.end(number);
+                *post
+            } else {
+                op
+            };
+            // The post that asks a poll is a post from here on; the poll is kept for the cursor it gets (task T488).
+            let op = if let Op::Poll { poll, post } = op {
+                if let Op::Post { slug, author, .. } = &*post {
+                    let cursor = server.room(slug).map_or(0, |room| room.head() + 1);
+                    server.polls.keep(slug, author, cursor, poll);
+                }
+                *post
+            } else {
+                op
+            };
+            // A marked post is a post from here on; its mark is kept for the cursor it gets (task T441).
+            let op = if let Op::Marked { importance, post } = op {
+                if let Op::Post { slug, .. } | Op::PostFiles { slug, .. } | Op::Reply { slug, .. } | Op::Quote { slug, .. } = &*post {
+                    marks.keep(importance, &post, server.room(slug).map_or(0, |room| room.head() + 1));
+                }
+                *post
+            } else {
+                op
+            };
+            // A service account's post is a post from here on; its key is kept once the post has its cursor (task T620f).
+            let (op, service_key) = crate::service_post::unwrap(op);
             if let Op::Guest(record) = &op {
                 crate::guests::apply(&mut server, &mut meetings, &mut calls, &mut guests, record).map_err(|_| DurableError::Corrupt { index })?;
                 continue;
             }
+            service_reads.replaying(&server, &op);
             let activity_op = crate::activity::observed_op(&op);
             let was_reacting = crate::activity::was_reacting(&server, &op);
             if let Op::MarkActivitySeen { user, through } = &op {
-                if *through > activity.position(user).0 {
-                    return Err(DurableError::Corrupt { index });
-                }
-                activity.observe(
-                    &op,
-                    ActivityView { server: &server, messages: &previews, parents: &parents, calls: &calls, guests: &guests },
-                    false,
-                );
+                // The rows are counted anew from the messages. A server from before T442 told someone else of a mention like
+                // `@ana@example.com`, so what it wrote down here can be past the last row now: they had seen them all.
+                let through = (*through).min(activity.position(user).0);
+                let _ = activity.mark_seen(user, through);
                 continue;
             }
+            let edited_ms = match &op {
+                Op::Edit { now_ms: ms, .. } | Op::ImportEdit { edited_ms: ms, .. } => *ms,
+                _ => 0,
+            };
             // An import record (task T350a) changes the import's own bookkeeping as well as a room.
-            let op = match crate::import::replay(&mut server, &mut imports, &mut parents, op) {
+            let op = match crate::import::replay(&mut server, &mut imports, &mut parents, &mut quotes, &previews, op) {
                 Ok(crate::import::Replayed::Done { slug, cursor }) => {
                     if cursor != 0 {
-                        index_event(&server, &mut search, &mut previews, &slug, crate::import::ARCHIVE_OWNER, cursor);
+                        let replaced = index_event(&server, &mut search, &mut previews, &slug, crate::import::ARCHIVE_OWNER, cursor);
+                        replaced_at(replaced, edited_ms);
                     }
                     continue;
                 }
@@ -293,6 +382,43 @@ impl DurableServer {
                 Ok(Some(op)) => op,
                 Err(()) => return Err(DurableError::Corrupt { index }),
             };
+            // And a change to who is in a room (task T319a).
+            let op = match crate::members::replay(&mut server, op) {
+                Ok(None) => {
+                    activity.replayed(
+                        activity_op.as_ref(),
+                        ActivityView { server: &server, messages: &previews, parents: &parents, calls: &calls, guests: &guests },
+                        was_reacting,
+                    );
+                    continue;
+                }
+                Ok(Some(op)) => op,
+                Err(()) => return Err(DurableError::Corrupt { index }),
+            };
+            // And a room's new name or topic (task T319c).
+            let op = match crate::room_details::replay(&mut server, op) {
+                Ok(None) => continue,
+                Ok(Some(op)) => op,
+                Err(()) => return Err(DurableError::Corrupt { index }),
+            };
+            // And a person's room for a service's notices (task T621).
+            let op = match crate::service_notice::replay(&mut server, &mut notice_rooms, op) {
+                Ok(None) => continue,
+                Ok(Some(op)) => op,
+                Err(()) => return Err(DurableError::Corrupt { index }),
+            };
+            // And a service's room for a record of another system (task T494).
+            let op = match crate::linked_room::replay(&mut server, &mut linked_rooms, op) {
+                Ok(None) => continue,
+                Ok(Some(op)) => op,
+                Err(()) => return Err(DurableError::Corrupt { index }),
+            };
+            // And what a service account may read (task T622a).
+            let op = match crate::service_reads::replay(&mut server, &mut service_reads, op) {
+                Ok(None) => continue,
+                Ok(Some(op)) => op,
+                Err(()) => return Err(DurableError::Corrupt { index }),
+            };
             // And a meeting record (task T370a).
             let op = match crate::meetings::replay(&mut server, &mut meetings, op) {
                 Ok(crate::meetings::Replayed::Done) => continue,
@@ -304,9 +430,27 @@ impl DurableServer {
                 files.insert(file, StoredFile { room: slug, uploader, sha256, size, name, image });
                 continue;
             }
-            if let Op::PostFiles { slug, author, text, now_ms, files: posted } = op {
-                check_attachments(&files, &attached, &slug, &author, &posted).map_err(|_| DurableError::Corrupt { index })?;
-                let body = attachment_body(&files, &text, &posted);
+            // A forwarded message (task T440) is nobody's news: activity does not hear of it.
+            if let Op::Forward { slug, author, .. } = &op {
+                let places = crate::forward::Places {
+                    server: &mut server,
+                    files: &mut files,
+                    attached: &mut attached,
+                    attachments: &mut attachments,
+                    forwards: &mut forwards,
+                };
+                let cursor = crate::forward::place(places, &op).map_err(|_| DurableError::Corrupt { index })?;
+                index_event_with_source(&server, &mut search, &mut previews, slug, author, cursor, None);
+                continue;
+            }
+            // A quote reply (task T342a) is a post with a quoted message, and with files or none.
+            let quoted = if let Op::Quote { quoted, .. } = &op { Some(*quoted) } else { None };
+            if let Op::PostFiles { slug, author, text, now_ms, files: posted } | Op::Quote { slug, author, text, now_ms, files: posted, .. } = op {
+                if quoted.is_some_and(|of| !live_message(&server, &previews, &slug, &author, of).is_ok_and(|message| !message.html.is_empty())) {
+                    return Err(DurableError::Corrupt { index });
+                }
+                let body =
+                    post_body(&files, &attached, &slug, &author, &text, &posted, quoted.is_some()).map_err(|_| DurableError::Corrupt { index })?;
                 let cursor = server.post(&slug, &author, &body, now_ms).map_err(|_| DurableError::Corrupt { index })?;
                 activity.replayed(
                     activity_op.as_ref(),
@@ -317,7 +461,15 @@ impl DurableServer {
                 for file in &posted {
                     attached.insert(*file, (slug.clone(), cursor));
                 }
-                attachments.insert((slug, cursor), posted);
+                if let Some(keyed) = service_key {
+                    service_posts.keep(keyed, cursor);
+                }
+                if let Some(of) = quoted {
+                    quotes.insert((slug.clone(), cursor), of);
+                }
+                if !posted.is_empty() {
+                    attachments.insert((slug, cursor), posted);
+                }
                 continue;
             }
             if let Op::Reply { slug, author, parent, text, now_ms } = op {
@@ -336,7 +488,7 @@ impl DurableServer {
                 parents.insert((slug, cursor), parent);
                 continue;
             }
-            if let Op::Delete { slug, target, .. } = &op
+            if let Op::Delete { slug, target, .. } | Op::DeleteReported { slug, target, .. } = &op
                 && let Some(files) = attachments.remove(&(slug.clone(), *target))
             {
                 for file in files {
@@ -349,14 +501,21 @@ impl DurableServer {
                 continue;
             }
             let indexed = searchable(&op);
+            let reported = if let Op::DeleteReported { slug, target, .. } = &op { Some((slug.clone(), *target)) } else { None };
             let cursor = replay(&mut server, op, &previews).map_err(|_| DurableError::Corrupt { index })?;
+            if let Some((slug, target)) = reported {
+                crate::reports::forget(&server, &mut search, &mut previews, &slug, target, cursor);
+            }
+            if let Some(keyed) = service_key {
+                service_posts.keep(keyed, cursor);
+            }
             activity.replayed(
                 activity_op.as_ref(),
                 ActivityView { server: &server, messages: &previews, parents: &parents, calls: &calls, guests: &guests },
                 was_reacting,
             );
             if let Some((slug, actor)) = indexed {
-                index_event_with_source(
+                let replaced = index_event_with_source(
                     &server,
                     &mut search,
                     &mut previews,
@@ -365,6 +524,7 @@ impl DurableServer {
                     cursor,
                     activity_op.as_ref().and_then(crate::activity::message_source),
                 );
+                replaced_at(replaced, edited_ms);
             }
         }
         Ok(Self {
@@ -383,13 +543,27 @@ impl DurableServer {
             attached,
             detached,
             parents,
+            quotes,
+            forwards,
+            marks,
             imports,
             calls,
             media: crate::media::Media::default(),
             continuations,
             meetings,
             guests,
+            service_posts,
+            notice_rooms,
+            linked_rooms,
+            service_reads,
+            moderated: Vec::new(),
+            looked: Vec::new(),
         })
+    }
+
+    /// How many rooms there are, direct messages and archives among them (task T489).
+    pub fn room_count(&self) -> usize {
+        self.server.room_count()
     }
 
     /// Keep uploaded bytes in `store` (task T330b). Bytes no record refers to are removed now (`FileStore::sweep`).
@@ -512,16 +686,59 @@ impl DurableServer {
     /// reads as its files' names. Returns the message's cursor.
     pub fn post_files(&mut self, slug: &str, author: &str, text: &str, files: &[[u8; 16]], now_ms: u64) -> Result<u64, AttachError> {
         self.check_alive().map_err(AttachError::Durable)?;
-        check_attachments(&self.files, &self.attached, slug, author, files)?;
-        let body = attachment_body(&self.files, text, files);
+        self.add_post(slug, author, text, files, now_ms, None)
+    }
+
+    /// Post `text` with `files` in one record: as `PostFiles`, or, quoting a message, as `Quote`, which may have no
+    /// files (task T342a), or as `ServiceReply` when it has a service's key (task T622a).
+    pub(crate) fn add_post(
+        &mut self,
+        slug: &str,
+        author: &str,
+        text: &str,
+        files: &[[u8; 16]],
+        now_ms: u64,
+        quoting: Option<Quoting<'_>>,
+    ) -> Result<u64, AttachError> {
+        let quoted = quoting.map(|quoting| quoting.of);
+        let body = post_body(&self.files, &self.attached, slug, author, text, files, quoted.is_some())?;
         let cursor = self.server.post(slug, author, &body, now_ms).map_err(|error| AttachError::Durable(DurableError::Server(error)))?;
-        let op = Op::PostFiles { slug: slug.to_owned(), author: author.to_owned(), text: text.to_owned(), now_ms, files: files.to_vec() };
-        self.record(&op).map_err(AttachError::Durable)?;
+        let (slug_of, author_of, text_of, files_of) = (slug.to_owned(), author.to_owned(), text.to_owned(), files.to_vec());
+        let op = match quoted {
+            Some(quoted) => Op::Quote { slug: slug_of, author: author_of, quoted, text: text_of, now_ms, files: files_of },
+            None => Op::PostFiles { slug: slug_of, author: author_of, text: text_of, now_ms, files: files_of },
+        };
+        let recorded = if let Some(Quoting { of, key: Some(key) }) = quoting {
+            let (slug, author, key, text) = (slug.to_owned(), author.to_owned(), key.to_owned(), text.to_owned());
+            self.record_as(&Op::ServiceReply { slug, author, key, quoted: of, text, now_ms }, &op)
+        } else {
+            self.record(&op)
+        };
+        recorded.map_err(AttachError::Durable)?;
         index_event_with_source(&self.server, &mut self.search, &mut self.previews, slug, author, cursor, Some(text));
         for file in files {
             self.attached.insert(*file, (slug.to_owned(), cursor));
         }
-        self.attachments.insert((slug.to_owned(), cursor), files.to_vec());
+        if !files.is_empty() {
+            self.attachments.insert((slug.to_owned(), cursor), files.to_vec());
+        }
+        Ok(cursor)
+    }
+
+    /// Make and record the copy `op`, an `Op::Forward` (task T440; `forward` has checked what it copies).
+    pub(crate) fn copy_message(&mut self, op: &Op) -> Result<u64, DurableError> {
+        let Op::Forward { slug, author, .. } = op else { return Err(DurableError::Server(ServerError::NoSuchRoom)) };
+        let places = crate::forward::Places {
+            server: &mut self.server,
+            files: &mut self.files,
+            attached: &mut self.attached,
+            attachments: &mut self.attachments,
+            forwards: &mut self.forwards,
+        };
+        let cursor = crate::forward::place(places, op)
+            .map_err(|error| DurableError::Server(error.unwrap_or(ServerError::Service(ServiceError::NoSuchMessage))))?;
+        self.record(op)?;
+        index_event_with_source(&self.server, &mut self.search, &mut self.previews, slug, author, cursor, None);
         Ok(cursor)
     }
 
@@ -552,7 +769,7 @@ impl DurableServer {
     }
 
     /// Whether `cursor` is a live current message the person can read, including outside the event tail (T345).
-    fn is_live_post(&self, slug: &str, user: &str, cursor: u64) -> bool {
+    pub(crate) fn is_live_post(&self, slug: &str, user: &str, cursor: u64) -> bool {
         live_message(&self.server, &self.previews, slug, user, cursor).is_ok_and(|message| !message.html.is_empty())
     }
 
@@ -644,7 +861,7 @@ impl DurableServer {
         self.files.get(file).and_then(|record| record.image)
     }
 
-    fn detach(&mut self, slug: &str, target: u64) {
+    pub(crate) fn detach(&mut self, slug: &str, target: u64) {
         if let Some(files) = self.attachments.remove(&(slug.to_owned(), target)) {
             for file in files {
                 self.attached.remove(&file);
@@ -737,6 +954,13 @@ impl DurableServer {
         Ok(cursor)
     }
 
+    /// Whether `room` is a direct message now: someone's notes, or two people's room with only the two in it. One more
+    /// member would make it an ordinary room, and the pair would be given a new direct message (task T620e asks before
+    /// a service is put in a room).
+    pub fn is_direct(&self, room: &str) -> bool {
+        crate::direct::is_direct(&self.server, room)
+    }
+
     pub fn remove_member(&mut self, slug: &str, actor: &str, user: &str) -> Result<u64, DurableError> {
         self.check_alive()?;
         let cursor = self.server.remove_member(slug, actor, user).map_err(DurableError::Server)?;
@@ -756,10 +980,15 @@ impl DurableServer {
 
     pub fn edit(&mut self, slug: &str, actor: &str, target: u64, text: &str, now_ms: u64) -> Result<u64, DurableError> {
         self.check_alive()?;
+        // A forwarded message says what someone else wrote (task T440), and a poll what people chose from (T488).
+        if self.origin_of(slug, target).is_some() || self.server.polls.has(slug, target) {
+            return Err(DurableError::Server(ServerError::Service(ServiceError::NotAllowed)));
+        }
         let author = self.previews.get(slug).and_then(|room| room.get(&target)).map(|message| message.author.clone());
         let cursor = self.server.edit_validated(slug, actor, target, author.as_deref(), text, now_ms).map_err(DurableError::Server)?;
         self.record(&Op::Edit { slug: slug.to_string(), actor: actor.to_string(), target, text: text.to_string(), now_ms })?;
-        index_event_with_source(&self.server, &mut self.search, &mut self.previews, slug, actor, cursor, Some(text));
+        let replaced = index_event_with_source(&self.server, &mut self.search, &mut self.previews, slug, actor, cursor, Some(text));
+        replaced_at(replaced, now_ms);
         Ok(cursor)
     }
 
@@ -774,15 +1003,29 @@ impl DurableServer {
         Ok(cursor)
     }
 
+    /// Delete a message: its author may, and an admin or an owner of a room with roles of its own. A direct message has
+    /// none: both people own it, and neither deletes what the other wrote (task T477).
     pub fn delete(&mut self, slug: &str, actor: &str, target: u64) -> Result<u64, DurableError> {
         self.check_alive()?;
         let author = live_message(&self.server, &self.previews, slug, actor, target).map_err(DurableError::Server)?.author.clone();
+        if author != actor && crate::members::changes_of(&self.server, slug) != crewcraft_proto::members::Changes::Any {
+            return Err(DurableError::Server(ServerError::Service(ServiceError::NotAllowed)));
+        }
         let cursor = self.server.delete_validated(slug, actor, target, &author).map_err(DurableError::Server)?;
         self.record(&Op::Delete { slug: slug.to_string(), actor: actor.to_string(), target })?;
         // A deleted message's files are not found any more (task T330c).
         self.detach(slug, target);
         index_event(&self.server, &mut self.search, &mut self.previews, slug, actor, cursor);
+        if author != actor {
+            self.moderated.push(Moderated { what: Moderation::Deleted, room: slug.to_owned(), target, author });
+        }
         Ok(cursor)
+    }
+
+    /// The deletions of other people's messages since the last call, for the audit log (task T477). Whoever deletes
+    /// takes them while still holding the rooms, so each is taken by the connection that made it.
+    pub fn take_moderated(&mut self) -> Vec<Moderated> {
+        std::mem::take(&mut self.moderated)
     }
 
     /// Change a room's pin after checking the target in the complete current-message projection (task T343).
@@ -887,6 +1130,18 @@ impl DurableServer {
         Ok(revision)
     }
 
+    /// Make `sections` all of `user`'s own (task T447), recording them only when that changes something; returns their
+    /// revision afterwards.
+    pub fn set_sections(&mut self, user: &str, base: u64, sections: &[Section], now_ms: u64) -> Result<u64, DurableError> {
+        self.check_alive()?;
+        let (revision, changed) = self.server.set_sections(user, base, sections, now_ms).map_err(DurableError::Server)?;
+        if changed {
+            let sections = self.server.sections(user).1.to_vec();
+            self.record(&Op::Sections { user: user.to_owned(), sections })?;
+        }
+        Ok(revision)
+    }
+
     /// As above, except that a `MarkRead` is recorded only when the marker moved (`Ok(true)`).
     pub fn mark_read(&mut self, slug: &str, user: &str, cursor: u64) -> Result<bool, DurableError> {
         self.check_alive()?;
@@ -933,7 +1188,20 @@ impl DurableServer {
     }
 
     fn record_observed(&mut self, op: &Op, was_reacting: bool) -> Result<(), DurableError> {
-        let result = match encode_op(op) {
+        self.record_seen_as(op, op, was_reacting)
+    }
+
+    /// Append `written` to the journal, and let activity see `plain`, the change `written` replays as (task T620f).
+    pub(crate) fn record_as(&mut self, written: &Op, plain: &Op) -> Result<(), DurableError> {
+        self.record_seen_as(written, plain, false)
+    }
+
+    fn record_seen_as(&mut self, written: &Op, op: &Op, was_reacting: bool) -> Result<(), DurableError> {
+        let marked = self.marks.written(written);
+        let polled = self.server.polls.written(written);
+        let plain = marked.as_ref().map(|(_, op)| op).or(polled.as_ref().map(|(_, op)| op)).unwrap_or(written);
+        let late = self.server.later.written(plain);
+        let result = match encode_op(late.as_ref().unwrap_or(plain)) {
             Ok(bytes) => self.journal.append(&bytes),
             Err(_) => Err(JournalError::TooLarge),
         };
@@ -941,6 +1209,17 @@ impl DurableServer {
             self.poisoned = true;
             DurableError::Journal(e)
         })?;
+        if let Some((importance, _)) = marked
+            && let Op::Post { slug, .. } | Op::PostFiles { slug, .. } | Op::Reply { slug, .. } | Op::Quote { slug, .. } = op
+        {
+            self.marks.keep(importance, op, self.server.room(slug).map_or(0, |room| room.head()));
+        }
+        if let Some((poll, _)) = polled
+            && let Op::Post { slug, author, .. } = op
+        {
+            self.server.polls.keep(slug, author, self.server.room(slug).map_or(0, |room| room.head()), poll);
+        }
+        self.service_reads.made(&self.server, op);
         self.activity.observe(
             op,
             ActivityView { server: &self.server, messages: &self.previews, parents: &self.parents, calls: &self.calls, guests: &self.guests },
@@ -975,6 +1254,46 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         Op::MarkActivitySeen { .. } => Ok(0),
         Op::MarkRead { slug, user, cursor } => server.mark_read(&slug, &user, cursor).map(|_| 0),
         Op::RoomSetting { slug, user, setting, on } => server.set_room_setting(&slug, &user, setting, on).map(|_| 0),
+        Op::Sections { user, sections } => {
+            server.replace_sections(&user, sections);
+            Ok(0)
+        }
+        Op::Status { user, choice, text, until_ms } => {
+            server.status_again(&user, choice, text, until_ms);
+            Ok(0)
+        }
+        Op::Receipts { user, on } => {
+            server.set_receipts(&user, on);
+            Ok(0)
+        }
+        Op::Vote { slug, user, cursor, choices } => {
+            server.polls.vote(&slug, &user, cursor, choices);
+            Ok(0)
+        }
+        Op::ClosePoll { slug, cursor, .. } => {
+            server.polls.close(&slug, cursor);
+            Ok(0)
+        }
+        Op::Later { number, kept } => {
+            server.later.keep(number, kept);
+            Ok(0)
+        }
+        Op::LaterEnded { number } => {
+            server.later.end(number);
+            Ok(0)
+        }
+        Op::Report(report) => {
+            server.reports.add(report);
+            Ok(0)
+        }
+        Op::CloseReports { slug, target, .. } => {
+            server.reports.close(&slug, target);
+            Ok(0)
+        }
+        Op::DeleteReported { slug, actor, target } => {
+            server.reports.close(&slug, target);
+            server.delete_reported(&slug, &actor, target)
+        }
         Op::MarkUnread { slug, user, target } => {
             if target == 0 {
                 return Err(ServerError::Service(ServiceError::NoSuchMessage));
@@ -987,9 +1306,21 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
             server.react_validated(&slug, &actor, target, reaction, on, now_ms)
         }
         // Handled before `replay` is called: a file record changes no room, and a post with files needs the records.
-        Op::FileStored { .. } | Op::PostFiles { .. } | Op::Reply { .. } => Ok(0),
+        Op::FileStored { .. }
+        | Op::PostFiles { .. }
+        | Op::Reply { .. }
+        | Op::Quote { .. }
+        | Op::Forward { .. }
+        | Op::Marked { .. }
+        | Op::SentLater { .. }
+        | Op::Poll { .. } => Ok(0),
         // Handled by `import::replay` (task T350a).
-        Op::ImportRoom { .. } | Op::ImportMessage { .. } | Op::ImportEdit { .. } | Op::ImportDelete { .. } | Op::ImportFiles { .. } => Ok(0),
+        Op::ImportRoom { .. }
+        | Op::ImportMessage { .. }
+        | Op::ImportEdit { .. }
+        | Op::ImportDelete { .. }
+        | Op::ImportFiles { .. }
+        | Op::ImportDetails { .. } => Ok(0),
         // Handled by `calls::replay` (task T360a1).
         Op::CallStart { .. } | Op::CallJoin { .. } | Op::CallLeave { .. } | Op::CallEnd { .. } => Ok(0),
         // Handled by `continuation::replay` (task T352).
@@ -998,6 +1329,20 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         Op::CreateGroup { .. } => Ok(0),
         // Handled by `direct::replay` (task T318).
         Op::Direct { .. } => Ok(0),
+        // Handled by `members::replay` (task T319a).
+        Op::Member { .. } => Ok(0),
+        // Handled by `room_details::replay` (task T319c).
+        Op::Describe { .. } => Ok(0),
+        // `service_post::unwrap` has made it the `Post` it replays as (task T620f).
+        Op::ServicePost { .. } => Ok(0),
+        // Handled by `service_notice::replay` (task T621).
+        Op::NoticeRoom { .. } => Ok(0),
+        // Handled by `linked_room::replay` (task T494).
+        Op::LinkedRoom { .. } => Ok(0),
+        // Handled by `service_reads::replay` (task T622a).
+        Op::ServiceReads { .. } => Ok(0),
+        // `service_post::unwrap` has made it the `Quote` it replays as (task T622a).
+        Op::ServiceReply { .. } => Ok(0),
         // Handled by `meetings::replay` (task T370a).
         Op::Meeting(_) | Op::Guest(_) => Ok(0),
     }
@@ -1049,6 +1394,23 @@ fn check_attachments(
     Ok(())
 }
 
+/// The body of a post with files, once they are checked. A quote reply (task T342a) may have none.
+pub(crate) fn post_body(
+    files: &HashMap<[u8; 16], StoredFile>,
+    attached: &HashMap<[u8; 16], (String, u64)>,
+    slug: &str,
+    author: &str,
+    text: &str,
+    posted: &[[u8; 16]],
+    quoting: bool,
+) -> Result<String, AttachError> {
+    if quoting && posted.is_empty() {
+        return Ok(text.to_owned());
+    }
+    check_attachments(files, attached, slug, author, posted)?;
+    Ok(attachment_body(files, text, posted))
+}
+
 /// The body of a post with files: its text, or, when that is empty, the files' names (so every client, also one that
 /// does not show attachments, says what the message is). Words, not an emoji: a client's font may have no glyph for one.
 fn attachment_body(files: &HashMap<[u8; 16], StoredFile>, text: &str, posted: &[[u8; 16]]) -> String {
@@ -1069,30 +1431,38 @@ fn searchable(op: &Op) -> Option<(String, String)> {
 }
 
 /// Index the event the change by `actor` just made at `cursor` in room `slug`, read back from the room's log (the
-/// actor is a member: the change was accepted), and keep the message's preview: its author and current text.
-pub(crate) fn index_event(
+/// actor is a member: the change was accepted), and keep the message's preview: its author and current text. After an edit
+/// this is the version it replaced, whose time the caller fills in (`replaced_at`).
+pub(crate) fn index_event<'a>(
     server: &Server,
     search: &mut RoomSearch,
-    previews: &mut HashMap<String, BTreeMap<u64, CurrentMessage>>,
+    previews: &'a mut HashMap<String, BTreeMap<u64, CurrentMessage>>,
     slug: &str,
     actor: &str,
     cursor: u64,
-) {
-    index_event_with_source(server, search, previews, slug, actor, cursor, None);
+) -> Option<&'a mut EarlierVersion> {
+    index_event_with_source(server, search, previews, slug, actor, cursor, None)
 }
 
-fn index_event_with_source(
+/// Keep when an edit replaced a version (task T479); 0 when that is not known.
+pub(crate) fn replaced_at(version: Option<&mut EarlierVersion>, ms: u64) {
+    if let Some(version) = version {
+        version.until_ms = Some(ms).filter(|ms| *ms != 0);
+    }
+}
+
+pub(crate) fn index_event_with_source<'a>(
     server: &Server,
     search: &mut RoomSearch,
-    previews: &mut HashMap<String, BTreeMap<u64, CurrentMessage>>,
+    previews: &'a mut HashMap<String, BTreeMap<u64, CurrentMessage>>,
     slug: &str,
     actor: &str,
     cursor: u64,
     source: Option<&str>,
-) {
-    let Ok(room) = server.room(slug) else { return };
-    let Ok(Since::Events(events)) = room.sync(actor, cursor.saturating_sub(1)) else { return };
-    let Some((at, event)) = events.iter().find(|(at, _)| *at == cursor) else { return };
+) -> Option<&'a mut EarlierVersion> {
+    let room = server.room(slug).ok()?;
+    let Ok(Since::Events(events)) = room.sync(actor, cursor.saturating_sub(1)) else { return None };
+    let (at, event) = events.iter().find(|(at, _)| *at == cursor)?;
     search.index(slug, *at, event);
     let messages = previews.entry(slug.to_owned()).or_default();
     match &event.kind {
@@ -1105,15 +1475,21 @@ fn index_event_with_source(
                         html: event.html.clone(),
                         edited: false,
                         mention_tokens: source.map_or_else(Vec::new, crate::mentions::mentions),
+                        earlier: Vec::new(),
                     },
                 );
             }
         }
         EventKind::Edited { target } => {
             if let Some(message) = messages.get_mut(target) {
-                message.html = event.html.clone();
+                let html = std::mem::replace(&mut message.html, event.html.clone());
                 message.edited = true;
                 message.mention_tokens = source.map_or_else(Vec::new, crate::mentions::mentions);
+                // An edit that changed nothing, as an import makes of one whose earlier words it does not know, replaced none.
+                if html != message.html {
+                    message.earlier.push(EarlierVersion { until_ms: None, html });
+                    return message.earlier.last_mut();
+                }
             }
         }
         EventKind::Deleted { target } => {
@@ -1123,10 +1499,13 @@ fn index_event_with_source(
         // A continuation's line is not a message (task T352).
         EventKind::Continued { .. } => {}
         EventKind::MeetingLine { .. } => {}
+        // Nor is the line for a change to who is in the room (task T319a).
+        EventKind::RoomLine => {}
     }
+    None
 }
 
-fn live_message<'a>(
+pub(crate) fn live_message<'a>(
     server: &Server,
     messages: &'a HashMap<String, BTreeMap<u64, CurrentMessage>>,
     slug: &str,
@@ -1194,7 +1573,7 @@ fn unread_target(
 }
 
 /// At most `max` bytes of `text`, cut at a character boundary.
-fn clip(text: &str, max: usize) -> String {
+pub(crate) fn clip(text: &str, max: usize) -> String {
     let mut end = text.len().min(max);
     while !text.is_char_boundary(end) {
         end -= 1;
@@ -1417,7 +1796,10 @@ mod pins_saved_tests {
         server.add_member(&room, crate::import::ARCHIVE_OWNER, "reader", Role::Guest).unwrap();
         let messages = HashMap::from([(
             room.clone(),
-            BTreeMap::from([(1, CurrentMessage { author: "author".into(), html: String::new(), edited: false, mention_tokens: Vec::new() })]),
+            BTreeMap::from([(
+                1,
+                CurrentMessage { author: "author".into(), html: String::new(), edited: false, mention_tokens: Vec::new(), earlier: Vec::new() },
+            )]),
         )]);
         let mut saved = HashMap::new();
         assert_eq!(change_saved(&server, &messages, &mut saved, &room, "reader", 1, true), Ok(true));

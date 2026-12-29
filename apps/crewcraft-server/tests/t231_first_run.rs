@@ -1,9 +1,11 @@
 //! The server's first-run setup, its recorded settings and the commands that read them. Task T231.
 #![allow(clippy::unwrap_used)]
 
+mod port;
+
 use std::fs;
 use std::io::{self, BufRead, BufReader};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -22,7 +24,10 @@ struct TestDirectory(PathBuf);
 impl TestDirectory {
     fn new() -> Self {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let path = std::env::temp_dir().join(format!("crewcraft-t231-{}-{nonce}", std::process::id()));
+        // The clock is too coarse to tell two tests apart that start together.
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let nth = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("crewcraft-t231-{}-{nonce}-{nth}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -177,7 +182,7 @@ fn the_commands_refuse_unsafe_first_runs_and_serve_the_recorded_settings() {
     assert!(fs::symlink_metadata(&fresh).is_err());
 
     // Without a terminal, set the installation up through the library and drive the other commands.
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = port::free_port();
     let data = directory.0.join("server");
     // The commands run on the wall clock, so the certificate authority must already be valid.
     let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;

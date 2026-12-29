@@ -1,0 +1,38 @@
+{
+  "id": "T476-calls-ring",
+  "title": "A call rings: a bar to answer it, a notification and a tone",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "Cargo.lock",
+    "README.md",
+    "apps/crewcraft-server/tests/t476_call_rings_app.rs",
+    "apps/crewcraft/Cargo.toml",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/ringer.rs",
+    "apps/crewcraft/src/sound_file.rs",
+    "apps/crewcraft/src/worker.rs",
+    "apps/crewcraft/tests/t476_ringer.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/notifications.rs",
+    "crates/desktop-ui/src/ring.rs",
+    "crates/desktop-ui/src/sound.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/CALLS.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t476_call_rings.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t476_call_rings",
+  "depends_on": [
+    "T475-format-buttons"
+  ],
+  "spec": "A call that someone else starts in one of the person's rooms while the app is signed in rings for 30 seconds. A bar at the top of the window says who calls and in which room, with Join, which opens the room and joins, and Not now. The system shows a notification that says the same, unless the person has the room in front of them. A computer plays a tone, made by the app, on the speaker chosen for calls, or the system's when that one is away; when there is none the person is told once. It stops when the person joins on any device, says Not now, or the call ends. A call that was going on when they signed in does not ring, nor their own, nor one in a room that notifies them of nothing, nor while it is quiet on that computer. In a call another one shows without the tone. With several the newest shows first. The tone is turned off and on in the dialog for the speaker, by a command, and with `crewcraft sound tone on|off`; `sound.toml` keeps it. The bar does not take the focus; Ctrl+K answers the call. Phones have the bar and no tone.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/CALLS.md",
+    "docs/ACCESSIBILITY.md"
+  ]
+}

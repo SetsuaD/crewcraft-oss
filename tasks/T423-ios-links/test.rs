@@ -1,4 +1,4 @@
-//! T423: a `crewcraft://` link opens the iOS app with the link filled in. The app delegate runs only on an iPhone or the
+//! T423: a `crewcraft://` link opens the iOS app with the link filled in. The scene delegate runs only on an iPhone or the
 //! simulator; what it feeds is tested here: the link inbox (only the newest `crewcraft` link, never an endless one,
 //! and a wake-up for the window), and `PhoneApp` handing a waiting link to the app before its next frame, both for the
 //! link that started the app and for one opened while it runs.

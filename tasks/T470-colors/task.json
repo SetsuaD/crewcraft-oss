@@ -1,0 +1,31 @@
+{
+  "id": "T470-colors",
+  "title": "Choose light, dark or automatic colors and the theme in the app",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/colors_file.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/tests/t470_colors_file.rs",
+    "crates/desktop-ui/src/appearance.rs",
+    "crates/desktop-ui/src/colors.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/PARITY.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t470_colors.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t470_colors",
+  "depends_on": [
+    "T314-themes",
+    "T444-quiet-hours",
+    "T469-own-devices"
+  ],
+  "spec": "REQUIREMENTS.md section 2.19: each person picks a theme. A dialog 'Colors' offers Light, Auto (as this device is set) and Dark, and below them the themes there are: the built-in ones and an installed addon. A choice shows at once. It is opened from the title bar, a phone's Account pane and the go-to box, opens with the focus on what is set, and Esc or Done closes it with the focus back on the button. What the person did not choose stays as appearance.toml says, which is an installer's or an organization's to write and is never changed. The choice is this device's: my-colors.toml in the data folder, strict TOML with [appearance] mode and theme, both optional, written when something changes and read at the start, on phones too. A file that cannot be used is said and nothing in it is used; one that cannot be written is said, and the choice holds until the app closes. A chosen theme that is not there any more changes nothing.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/ACCESSIBILITY.md"
+  ]
+}

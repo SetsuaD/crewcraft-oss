@@ -62,8 +62,8 @@ fn every_token_radius_and_size_reaches_the_style() {
             assert_eq!(v.selection.bg_fill, c("accent-soft"));
             assert_eq!(v.widgets.inactive.bg_fill, c("surface"));
             assert_eq!(v.widgets.hovered.bg_fill, c("surface-hover"));
-            assert_eq!(v.widgets.active.bg_fill, c("accent-pressed"));
-            assert_eq!(v.widgets.active.fg_stroke.color, c("on-accent"));
+            assert_eq!(v.widgets.active.bg_fill, c("accent-soft"));
+            assert_eq!(v.widgets.active.fg_stroke.color, c("text"));
             assert_eq!(v.widgets.inactive.corner_radius, CornerRadius::same(theme.shape.radius_s));
             assert_eq!(v.window_corner_radius, CornerRadius::same(theme.shape.radius_l));
             assert_eq!(s.text_styles[&TextStyle::Body].size, f32::from(theme.typography.size_body));

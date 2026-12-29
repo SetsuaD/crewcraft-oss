@@ -1,0 +1,27 @@
+{
+  "id": "T426-egui-038",
+  "title": "egui 0.38: a tap on an iPhone reaches what is drawn under the finger",
+  "crate": "crewcraft",
+  "files": [
+    "Cargo.lock",
+    "apps/crewcraft/Cargo.toml",
+    "apps/crewcraft-android/Cargo.toml",
+    "crates/desktop-ui/Cargo.toml",
+    "crates/desktop-ui/src/appearance.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/tests/t333_image_previews.rs",
+    "tasks/T333-image-previews/test.rs",
+    "docs/CRAFT-LIBS.md"
+  ],
+  "test_path": "apps/crewcraft/tests/t426_phone_tap.rs",
+  "test_cmd": "cargo test -p crewcraft --test t426_phone_tap",
+  "depends_on": [
+    "T421-ios-window"
+  ],
+  "spec": "egui, eframe and egui_kittest are 0.38.1. eframe 0.37 lays an iPhone's window out for the whole screen but gives the picture the size of the safe area only, so iOS stretches it: everything is drawn lower than it reacts to a finger (by 96 points at the bottom of an iPhone 17), and the bottom of the layout is never shown. eframe 0.38 sizes the picture like the layout (egui pull request 8840). The two renamed calls the app uses follow the new names, inline code keeps its look (the theme's background, no outline), and nothing else changes. On a phone the contents keep clear of the safe area once, the window's background fills the screen, and a tap on a text field gives it the focus, asks for the keyboard and takes what is typed.",
+  "status": "done",
+  "context": [
+    "docs/MOBILE.md",
+    "apps/crewcraft/src/ios.rs"
+  ]
+}

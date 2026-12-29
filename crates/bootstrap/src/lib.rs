@@ -26,6 +26,12 @@
 //! The setup code that activated the device counts as spent: its counter is the account's last accepted counter, so the
 //! first normal sign-in needs a code from a later time step.
 //!
+//! Someone who has an account gets another device with a new invitation (task T418b). `Redeem` then carries the password
+//! they have. It is checked against the stored hash, also with no lock held, and answered `ExistingAccount` whether it
+//! matched or not. `ConfirmTotp` carries a code of the authenticator they have. Only both together, under the same limit
+//! on wrong tries as sign-in (`Services::may_try`, `confirm_person`), commit the device, and the same record uses up the
+//! code. Anything else closes with `ERR_NOT_CONFIRMED` and nothing durable; the invitation stays live.
+//!
 //! Any other message, an out-of-order one, a malformed frame, or a peer whose invitation is no longer live is closed
 //! without a reply. Sign-in and chat requests cannot even be decoded here (the tags are disjoint).
 //!
@@ -37,8 +43,18 @@
 //! 2. `ConfirmExternal`, on the same connection and attempt, takes the limits, then has the provider exchange the code
 //!    and verify the ID token (`ExternalEnrollment::verify`). The token's email must be the invitation's. Then ONE
 //!    `Services::activate` commits the activation with the binding (`ActivationRecord::external`) and only then is the
-//!    leaf sent. A refused check closes with `ERR_EXTERNAL_REFUSED` and nothing durable; the nonce was used, so the person
-//!    starts again on a new connection.
+//!    leaf sent. Someone who is enrolled gets another device the same way, with a new invitation (task T418a): the
+//!    provider identity must be the one they are bound to. A refused check closes with `ERR_EXTERNAL_REFUSED` and
+//!    nothing durable; the nonce was used, so the person starts again on a new connection.
+//!
+//! A service account's device (task T620b) enrolls with ONE request, `EnrollService`: a service has no password and no
+//! authenticator, so there is nothing to stage. Whether a connection enrolls a person's device or a service's is
+//! decided by the invitation the store holds for its bootstrap key, never by which request arrives: `EnrollService`
+//! on a person's invitation, or a person's request on a service's, enrolls nothing and closes the connection. The leaf
+//! names the service's address (`service::address`), ONE `Services::enroll_service` commits invitation, device, exact
+//! leaf and key identity together, and only then is the leaf sent. Failures are handled as for an activation, except
+//! that there is no staged state to keep: after any error the connection is closed, and an invitation that was not
+//! used can be redeemed on a new connection.
 //!
 //! Both provider calls may reach the network: the connection stops at them (`take_external_job`) so that
 //! `receive_shared` makes them with no lock held, exactly as it does the password hash.
@@ -61,6 +77,7 @@ use crewcraft_pki::{Authority, Claims, csr_key_id};
 use crewcraft_proto::bootstrap::{BootstrapRequest, BootstrapResponse, decode_bootstrap_request, encode_bootstrap_response};
 use crewcraft_proto::frame::{Decoder, encode};
 use crewcraft_server_core::devices::MAX_NAME_CHARS;
+use crewcraft_server_core::service;
 use rand_core::{OsRng, RngCore};
 
 use staging::{Candidate, Confirmed, StageError, Staging};
@@ -81,6 +98,9 @@ pub const ERR_WRONG_PATH: u16 = 6;
 /// The identity provider did not sign this person in, or as someone other than the invitation's person. Nothing is
 /// durable; the connection is closed after it (task T611i).
 pub const ERR_EXTERNAL_REFUSED: u16 = 7;
+/// Another device: the password or the code is not the account's, or too many wrong ones were tried (task T418b). The
+/// answer does not say which. The connection is closed; the invitation stays live for a new one.
+pub const ERR_NOT_CONFIRMED: u16 = 8;
 
 /// Everything that becomes durable together before the device is given its certificate.
 #[derive(Clone)]
@@ -91,6 +111,8 @@ pub struct ActivationRecord {
     pub password_phc: Option<String>,
     /// The provider identity the person is bound to in the same record (task T611i); `None` for a password enrollment.
     pub external: Option<ExternalBinding>,
+    /// The person exists already: this is another device of theirs, and nothing else about them changes (task T418a).
+    pub another_device: bool,
     /// The device id the certificate carries (`OU=device-<id>`), which the store must allocate.
     pub device_id: u64,
     /// The device's identity: SHA-256 of its public key's SubjectPublicKeyInfo, stable across renewals.
@@ -214,6 +236,28 @@ pub struct Preview {
     pub next_device_id: u64,
 }
 
+/// What a live invitation for a service will create (task T620b): a device of that service, with this id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServicePreview {
+    /// The service's name (`service::valid_name`), from the store's invitation.
+    pub name: String,
+    pub next_device_id: u64,
+}
+
+/// Everything that becomes durable together before a service's device is given its certificate (task T620b).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceRecord {
+    /// The device id the certificate carries, which the store must allocate.
+    pub device_id: u64,
+    /// SHA-256 of the device key's SubjectPublicKeyInfo.
+    pub key_id: [u8; 32],
+    pub device_name: String,
+    /// The exact leaf that will be sent.
+    pub certificate: Vec<u8>,
+    /// The bootstrap key whose invitation this consumes. The store reads the service from that invitation.
+    pub bootstrap_pub: [u8; 32],
+}
+
 /// Why `Services::activate` did not succeed. See `store` for how a store error maps onto these.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommitFailure {
@@ -243,8 +287,26 @@ pub trait Services {
     /// or the store is poisoned).
     fn preview(&self, bootstrap_pub: &[u8; 32], now_ms: u64) -> Option<Preview>;
 
-    /// Whether this person already has an account. Only a first device is enrolled through this path.
+    /// Whether this person already has an account, so that this enrollment is another device of theirs.
     fn has_person(&self, email: &str) -> bool;
+
+    /// The stored hash of an existing person's password (task T418b). `None` when they have none (they sign in through a
+    /// provider, or there is no such person) or it cannot be read: another device is refused.
+    fn stored_password(&self, _email: &str) -> Option<String> {
+        None
+    }
+
+    /// Whether this person may try a password and a code now, by the limit on wrong ones that sign-in has too.
+    fn may_try(&self, _email: &str, _now_ms: u64) -> bool {
+        false
+    }
+
+    /// Whether `code` is a new one of the authenticator this person has, and `matched`, the stored hash their password was
+    /// checked against (`None`: it did not match), is still theirs. Returns the code's counter; the caller commits it with
+    /// the device. A refusal counts as a wrong try. Nothing durable changes here.
+    fn confirm_person(&mut self, _email: &str, _matched: Option<&str>, _code: &str, _now_ms: u64) -> Option<u64> {
+        None
+    }
 
     /// Whether a device was ever registered under this key identity, live or revoked. Such a key never enrolls again.
     fn key_registered(&self, key_id: &[u8; 32]) -> bool;
@@ -252,6 +314,18 @@ pub trait Services {
     /// Commit the whole record as one durable unit and return the allocated device id. `Ok` only when it is durable; the
     /// id must equal `record.device_id` (checked before anything is written).
     fn activate(&mut self, record: &ActivationRecord, now_ms: u64) -> Result<u64, CommitFailure>;
+
+    /// The live invitation with this bootstrap key when the store holds it for a service (task T620b); `None` for a
+    /// person's invitation, as `preview` is `None` for a service's. Services that keep no service accounts keep the
+    /// default.
+    fn preview_service(&self, _bootstrap_pub: &[u8; 32], _now_ms: u64) -> Option<ServicePreview> {
+        None
+    }
+
+    /// Commit a service's device as one durable unit and return the allocated device id, under the rules of `activate`.
+    fn enroll_service(&mut self, _record: &ServiceRecord, _now_ms: u64) -> Result<u64, CommitFailure> {
+        Err(CommitFailure::Refused)
+    }
 }
 
 /// A fresh TOTP secret from the operating system's random source.
@@ -343,7 +417,15 @@ pub struct Output {
 struct Staged {
     attempt: u64,
     csr: Vec<u8>,
-    password_phc: String,
+    password: Password,
+}
+
+/// The password of a staged enrollment, never the password itself.
+enum Password {
+    /// A new person's: the hash to store.
+    New(String),
+    /// An existing person's (task T418b): the stored hash it matched, or `None` if it did not match.
+    Existing(Option<String>),
 }
 
 /// A Redeem that passed the limits and is waiting for the password hash, which the caller computes with no lock held.
@@ -351,7 +433,8 @@ struct Awaiting {
     attempt: u64,
     csr: Vec<u8>,
     request_id: u32,
-    totp_uri: String,
+    /// `None` for an existing person, who has an authenticator (task T418b).
+    totp_uri: Option<String>,
 }
 
 /// An enrollment through the provider, staged (task T611i).
@@ -378,7 +461,7 @@ enum State {
 }
 
 enum Step {
-    NeedsHash(Zeroizing<String>),
+    NeedsHash(HashJob),
     /// Stop until the provider call `take_external_job` hands out is made and its outcome given to `finish_external`.
     NeedsExternal,
     Reply(Vec<u8>),
@@ -398,14 +481,27 @@ fn error_close(id: u32, code: u16) -> Step {
     frame(id, BootstrapResponse::Error { code }).map_or(Step::Close, Step::ReplyAndClose)
 }
 
-/// The password to hash. Compute the Argon2id PHC string WITHOUT holding any lock, then give it to `finish_hash`.
+/// The password to hash, or to check against the stored hash of someone who has an account (task T418b). `run` it WITHOUT
+/// holding any lock, then give the result to `finish_hash`.
 pub struct HashJob {
+    stored: Option<String>,
     password: Zeroizing<String>,
 }
 
 impl HashJob {
     pub fn password(&self) -> &str {
         &self.password
+    }
+}
+
+impl HashJob {
+    /// The Argon2id PHC string of a new password, made with `hash`; for an existing person the stored one, if it matches.
+    /// Takes as long as Argon2 does: hold no lock.
+    pub fn run(&self, hash: impl FnOnce(&str) -> Option<String>) -> Option<String> {
+        match &self.stored {
+            None => hash(&self.password),
+            Some(stored) => password::verify(&self.password, stored).is_ok_and(|matches| matches).then(|| stored.clone()),
+        }
     }
 }
 
@@ -461,7 +557,7 @@ pub fn receive_shared<S: Services>(
             }
             Progress::NeedsHash { bytes: before, job } => {
                 bytes.extend(before);
-                let phc = hasher(job.password());
+                let phc = job.run(hasher);
                 let Ok(mut guard) = enroller.lock() else {
                     conn.closed = true;
                     return Output { bytes, open: false };
@@ -521,7 +617,7 @@ impl BootstrapConnection {
                 }
                 Progress::NeedsHash { bytes: before, job } => {
                     bytes.extend(before);
-                    let phc = enroller.services.hash_password(job.password());
+                    let phc = job.run(|password| enroller.services.hash_password(password));
                     progress = self.finish_hash(enroller, job, phc);
                 }
             }
@@ -552,17 +648,22 @@ impl BootstrapConnection {
             self.closed = true;
             return Progress::Done(Output { bytes: Vec::new(), open: false });
         }
-        let Some(password_phc) = phc else {
-            self.closed = true;
-            let bytes = frame(awaiting.request_id, BootstrapResponse::Error { code: ERR_UNAVAILABLE }).unwrap_or_default();
-            return Progress::Done(Output { bytes, open: false });
-        };
         let Awaiting { attempt, csr, request_id, totp_uri } = *awaiting;
-        let Some(reply) = frame(request_id, BootstrapResponse::Setup { totp_uri }) else {
+        let (password, response) = match (totp_uri, phc) {
+            (Some(totp_uri), Some(phc)) => (Password::New(phc), BootstrapResponse::Setup { totp_uri }),
+            (Some(_), None) => {
+                self.closed = true;
+                let bytes = frame(request_id, BootstrapResponse::Error { code: ERR_UNAVAILABLE }).unwrap_or_default();
+                return Progress::Done(Output { bytes, open: false });
+            }
+            // The same answer for a right and a wrong password: only `ConfirmTotp` says whether both were right.
+            (None, matched) => (Password::Existing(matched), BootstrapResponse::ExistingAccount),
+        };
+        let Some(reply) = frame(request_id, response) else {
             self.closed = true;
             return Progress::Done(Output { bytes: Vec::new(), open: false });
         };
-        self.state = State::Staged(Box::new(Staged { attempt, csr, password_phc }));
+        self.state = State::Staged(Box::new(Staged { attempt, csr, password }));
         self.drive(enroller, reply)
     }
 
@@ -587,7 +688,7 @@ impl BootstrapConnection {
                     self.closed = true;
                     break;
                 }
-                Step::NeedsHash(password) => return Progress::NeedsHash { bytes, job: HashJob { password } },
+                Step::NeedsHash(job) => return Progress::NeedsHash { bytes, job },
                 Step::NeedsExternal => return Progress::Done(Output { bytes, open: !self.closed }),
                 Step::Close => {
                     self.closed = true;
@@ -616,6 +717,7 @@ impl BootstrapConnection {
             BootstrapRequest::ConfirmExternal { code, verifier, redirect_uri } if matches!(self.state, State::StagedExternal(_)) => {
                 self.confirm_external(enroller, id, Zeroizing::new(code), Zeroizing::new(verifier), redirect_uri)
             }
+            BootstrapRequest::EnrollService { device_name, csr } if start => self.enroll_service(enroller, id, &device_name, &csr),
             _ => Step::Close,
         }
     }
@@ -681,11 +783,11 @@ impl BootstrapConnection {
             return error_close(id, ERR_BAD_REQUEST);
         }
         let Ok(key_id) = csr_key_id(&csr) else { return error_close(id, ERR_BAD_REQUEST) };
-        if e.services.key_registered(&key_id) || e.services.has_person(&email) {
+        if e.services.key_registered(&key_id) {
             return error_close(id, ERR_UNAVAILABLE);
         }
         // The person has no authenticator: this secret is sealed in the account and shown to no one, so no code made
-        // from it can ever be typed.
+        // from it can ever be typed. For another device of someone who is enrolled it is not used at all.
         let Some(mut drawn) = e.services.new_totp_secret() else { return error_close(id, ERR_UNAVAILABLE) };
         let secret = Zeroizing::new(drawn);
         drawn.zeroize();
@@ -716,7 +818,7 @@ impl BootstrapConnection {
         if e.services.preview(&self.key, now).is_none() {
             return Step::Close;
         }
-        match e.staging.take_external(&self.source, &self.key, staged.attempt, now) {
+        match e.staging.take_attempt(&self.source, &self.key, staged.attempt, now) {
             Ok(()) => {}
             Err(StageError::RateLimited) => return error_close(id, ERR_RATE_LIMITED),
             Err(_) => return Step::Close,
@@ -738,12 +840,15 @@ impl BootstrapConnection {
             e.staging.finish(&self.key);
             return error_close(id, ERR_EXTERNAL_REFUSED);
         };
-        let confirmed = match e.staging.confirmed_external(&self.key, attempt) {
+        let confirmed = match e.staging.confirmed_elsewhere(&self.key, attempt) {
             Some(confirmed) if confirmed.email == email => confirmed,
             _ => return Step::Close,
         };
         let binding = ExternalBinding { issuer: identity.issuer, subject: identity.subject };
-        let activation = Activation { email: &email, csr: &csr, confirmed: &confirmed, password_phc: None, external: Some(binding) };
+        // Someone who is enrolled gets another device (task T418a). The store takes it only for the provider identity
+        // the person is bound to, so a provider account that merely claims their address gets nothing.
+        let another_device = e.services.has_person(&email);
+        let activation = Activation { email: &email, csr: &csr, confirmed: &confirmed, password_phc: None, external: Some(binding), another_device };
         match self.commit(e, id, next_device_id, activation, now) {
             Committed::Done(step) => step,
             Committed::NotWritten => error_close(id, ERR_UNAVAILABLE),
@@ -758,15 +863,25 @@ impl BootstrapConnection {
         if name.is_empty() || name.chars().count() > MAX_NAME_CHARS || name.chars().any(char::is_control) {
             return error_open(id, ERR_BAD_REQUEST);
         }
-        if password::check_policy(password).is_err() {
+        // Someone who has an account types the password they have, whatever the rules for a new one are now.
+        let existing = e.services.has_person(&email);
+        if !existing && password::check_policy(password).is_err() {
             return error_open(id, ERR_PASSWORD);
         }
         // Possession of the key and P-256 are checked here; the stable key identity is staged from the request.
         let Ok(key_id) = csr_key_id(&csr) else { return error_close(id, ERR_BAD_REQUEST) };
-        // A key that was ever registered, revoked or not, never enrolls again; an existing person adds devices another way.
-        if e.services.key_registered(&key_id) || e.services.has_person(&email) {
+        // A key that was ever registered, revoked or not, never enrolls again.
+        if e.services.key_registered(&key_id) {
             return error_close(id, ERR_UNAVAILABLE);
         }
+        let stored = if existing { e.services.stored_password(&email) } else { None };
+        if existing && stored.is_none() {
+            return error_close(id, ERR_UNAVAILABLE);
+        }
+        if existing && !e.services.may_try(&email, now) {
+            return error_close(id, ERR_RATE_LIMITED);
+        }
+        // Staged for everyone; an existing person keeps the authenticator they have, and this one is never shown.
         let Some(mut drawn) = e.services.new_totp_secret() else { return error_close(id, ERR_UNAVAILABLE) };
         let secret = Zeroizing::new(drawn);
         drawn.zeroize();
@@ -781,8 +896,9 @@ impl BootstrapConnection {
         };
         // The limits are taken and the setup is staged. The hash is the caller's to compute, so it can run with no lock held;
         // `finish_hash` answers the Redeem.
-        self.state = State::AwaitingHash(Box::new(Awaiting { attempt: begun.attempt, csr, request_id: id, totp_uri: begun.otpauth_uri }));
-        Step::NeedsHash(Zeroizing::new(password.to_string()))
+        let totp_uri = (!existing).then_some(begun.otpauth_uri);
+        self.state = State::AwaitingHash(Box::new(Awaiting { attempt: begun.attempt, csr, request_id: id, totp_uri }));
+        Step::NeedsHash(HashJob { stored, password: Zeroizing::new(password.to_string()) })
     }
 
     fn confirm<S: Services>(&mut self, e: &mut Enroller<S>, id: u32, code: &str) -> Step {
@@ -790,6 +906,13 @@ impl BootstrapConnection {
         let now = e.services.now_ms();
         // Re-check against the store immediately before the invitation is used.
         let Some(Preview { email, next_device_id }) = e.services.preview(&self.key, now) else { return Step::Close };
+        let new_hash = match &staged.password {
+            Password::New(phc) => phc.clone(),
+            Password::Existing(matched) => {
+                let matched = matched.clone();
+                return self.confirm_existing(e, id, staged, matched.as_deref(), code, now);
+            }
+        };
         let confirmed = match e.staging.confirm(&self.source, &self.key, staged.attempt, code, now) {
             Ok(confirmed) if confirmed.email == email => confirmed,
             Err(StageError::BadCode) => {
@@ -799,8 +922,14 @@ impl BootstrapConnection {
             Err(StageError::RateLimited) => return error_close(id, ERR_RATE_LIMITED),
             _ => return Step::Close,
         };
-        let activation =
-            Activation { email: &email, csr: &staged.csr, confirmed: &confirmed, password_phc: Some(staged.password_phc.clone()), external: None };
+        let activation = Activation {
+            email: &email,
+            csr: &staged.csr,
+            confirmed: &confirmed,
+            password_phc: Some(new_hash),
+            external: None,
+            another_device: false,
+        };
         match self.commit(e, id, next_device_id, activation, now) {
             Committed::Done(step) => step,
             Committed::NotWritten => {
@@ -812,10 +941,93 @@ impl BootstrapConnection {
         }
     }
 
+    /// A service's device (task T620b): the one request of its connection, which every way out of here closes. Nothing
+    /// is answered unless the store holds this connection's invitation for a service.
+    fn enroll_service<S: Services>(&mut self, e: &mut Enroller<S>, id: u32, device_name: &str, csr: &[u8]) -> Step {
+        let now = e.services.now_ms();
+        let Some(ServicePreview { name: service_name, mut next_device_id }) = e.services.preview_service(&self.key, now) else { return Step::Close };
+        let name = device_name.trim();
+        if name.is_empty() || name.chars().count() > MAX_NAME_CHARS || name.chars().any(char::is_control) {
+            return error_close(id, ERR_BAD_REQUEST);
+        }
+        // Possession of the key and P-256 are checked here. Whether the key was ever registered is the store's to say,
+        // when it commits.
+        let Ok(key_id) = csr_key_id(csr) else { return error_close(id, ERR_BAD_REQUEST) };
+        let address = service::address(&service_name);
+        for round in 0..2 {
+            let device_id = next_device_id;
+            let issued = match e.authority.prepare_device(csr, &Claims { person: &address, device_id }, now) {
+                Ok(issued) if issued.key_id == key_id => issued,
+                _ => return error_close(id, ERR_UNAVAILABLE),
+            };
+            let record =
+                ServiceRecord { device_id, key_id, device_name: name.to_owned(), certificate: issued.certificate.clone(), bootstrap_pub: self.key };
+            match e.services.enroll_service(&record, now) {
+                Ok(allocated) if allocated == device_id => {
+                    // Durable, and the subject names the allocated id. Only now does the peer see the leaf.
+                    let reply =
+                        BootstrapResponse::Activated { certificate: issued.certificate, issuer_certificate: e.authority.certificate().to_vec() };
+                    return frame(id, reply).map_or(Step::Close, Step::ReplyAndClose);
+                }
+                Ok(_) | Err(CommitFailure::Ambiguous) => {
+                    // Durable under another id than the certificate claims, or not known to be durable: release nothing.
+                    e.poison();
+                    return error_close(id, ERR_UNAVAILABLE);
+                }
+                Err(CommitFailure::OrdinalMoved) if round == 0 => {
+                    // Nothing was written; the store says which id it would assign now.
+                    match e.services.preview_service(&self.key, now) {
+                        Some(moved) => next_device_id = moved.next_device_id,
+                        None => return Step::Close,
+                    }
+                }
+                Err(CommitFailure::NotWritten | CommitFailure::Refused | CommitFailure::OrdinalMoved) => return error_close(id, ERR_UNAVAILABLE),
+            }
+        }
+        error_close(id, ERR_UNAVAILABLE)
+    }
+
+    /// `ConfirmTotp` of someone who has an account (task T418b): the limits, then their password and code together, then the
+    /// one commit, which adds the device and uses up the code.
+    fn confirm_existing<S: Services>(
+        &mut self,
+        e: &mut Enroller<S>,
+        id: u32,
+        staged: Box<Staged>,
+        matched: Option<&str>,
+        code: &str,
+        now: u64,
+    ) -> Step {
+        let Some(Preview { email, next_device_id }) = e.services.preview(&self.key, now) else { return Step::Close };
+        match e.staging.take_attempt(&self.source, &self.key, staged.attempt, now) {
+            Ok(()) => {}
+            Err(StageError::RateLimited) => return error_close(id, ERR_RATE_LIMITED),
+            Err(_) => return Step::Close,
+        }
+        let Some(counter) = e.services.confirm_person(&email, matched, code, now) else {
+            e.staging.finish(&self.key);
+            return error_close(id, ERR_NOT_CONFIRMED);
+        };
+        let confirmed = match e.staging.confirmed_elsewhere(&self.key, staged.attempt) {
+            Some(confirmed) if confirmed.email == email => Confirmed { counter, ..confirmed },
+            _ => return Step::Close,
+        };
+        let activation =
+            Activation { email: &email, csr: &staged.csr, confirmed: &confirmed, password_phc: None, external: None, another_device: true };
+        match self.commit(e, id, next_device_id, activation, now) {
+            Committed::Done(step) => step,
+            Committed::NotWritten => {
+                // As for a new person: nothing was written, so the same code may be sent again.
+                self.state = State::Staged(staged);
+                error_open(id, ERR_UNAVAILABLE)
+            }
+        }
+    }
+
     /// Build the leaf with the device id the store will allocate and commit once. If the id moved in between (nothing
     /// was written), build again with the new id; a second move is a refusal.
     fn commit<S: Services>(&mut self, e: &mut Enroller<S>, id: u32, mut next_device_id: u64, activation: Activation<'_>, now: u64) -> Committed {
-        let Activation { email, csr, confirmed, password_phc, external } = activation;
+        let Activation { email, csr, confirmed, password_phc, external, another_device } = activation;
         for round in 0..2 {
             let device_id = next_device_id;
             let claims = Claims { person: email, device_id };
@@ -827,6 +1039,7 @@ impl BootstrapConnection {
                 email: email.to_owned(),
                 password_phc: password_phc.clone(),
                 external: external.clone(),
+                another_device,
                 device_id,
                 key_id: confirmed.key_id,
                 device_name: confirmed.device_name.clone(),
@@ -877,6 +1090,8 @@ struct Activation<'a> {
     confirmed: &'a Confirmed,
     password_phc: Option<String>,
     external: Option<ExternalBinding>,
+    /// Another device of someone who is enrolled (task T418a).
+    another_device: bool,
 }
 
 /// How `commit` ended: a reply (or close), or nothing written so the caller decides whether a retry is possible.

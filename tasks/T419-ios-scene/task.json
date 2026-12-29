@@ -1,0 +1,30 @@
+{
+  "id": "T419-ios-scene",
+  "title": "The iPhone app starts when it is built with the iOS 27 SDK",
+  "crate": "xtask",
+  "files": [
+    "Cargo.lock",
+    "apps/crewcraft/src/ios.rs",
+    "apps/crewcraft/tests/t423_ios_links.rs",
+    "crates/ios-links/Cargo.toml",
+    "crates/ios-links/src/ios.rs",
+    "crates/ios-links/src/lib.rs",
+    "docs/MOBILE.md",
+    "docs/NON-RUST-DEPENDENCIES.md",
+    "docs/RELEASE.md",
+    "tasks/T423-ios-links/test.rs",
+    "xtask/src/ios.rs"
+  ],
+  "test_path": "xtask/tests/t419_ios_scene.rs",
+  "test_cmd": "cargo test -p xtask --test t419_ios_scene",
+  "depends_on": [
+    "T421-ios-window",
+    "T423-ios-links",
+    "T424-ios-testflight"
+  ],
+  "spec": "iOS ends an app built with the iOS 27 SDK at launch unless it uses the scene life cycle, which winit 0.30 does not have. Every iOS build's Info.plist declares one window scene (UIApplicationSceneManifest, no second window) and names its delegate, CrewCraftSceneDelegate, which crates/ios-links declares and crewcraft::ios::run registers before the window opens. Once eframe has made the window, crewcraft_ios_links::attach_window puts it into the connected scene, and it moves to each scene iOS connects later; if that is not possible the log says that the window stays invisible. An invitation link reaches the app from the scene's connection options when it starts the app and from scene:openURLContexts: when the app is running, into the same inbox as before (T423), and the log still never holds the link. The app delegate T423 brought is gone.",
+  "status": "done",
+  "context": [
+    "docs/MOBILE.md"
+  ]
+}

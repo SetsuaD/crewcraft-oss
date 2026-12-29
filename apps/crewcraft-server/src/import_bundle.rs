@@ -9,7 +9,9 @@ use std::io;
 use std::path::{Component, Path};
 
 use crewcraft_accounts::identity::normalize_email;
+use crewcraft_proto::push::REACTIONS;
 use crewcraft_server_core::import::{Bundle, BundleFile, BundleMessage, BundleRoom, Report, RoomKind};
+use crewcraft_server_core::import_details::BundleReaction;
 use serde_json::{Map, Value, json};
 
 /// The only bundle format this server reads.
@@ -53,12 +55,18 @@ pub fn read_bundle(dir: &Path) -> io::Result<Bundle> {
     let mut messages = Vec::new();
     for (index, message) in array(top, "messages", "the bundle")?.iter().enumerate() {
         let at = format!("message {index}");
-        let message = object(message, &at, &["room", "key", "author", "sent_ms", "text"], &["reply_to", "edited_ms", "deleted", "files"])?;
-        let reply_to = match message.get("reply_to") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(key)) => Some(key.clone()),
-            Some(_) => return Err(invalid(format!("{at}: reply_to is not a string"))),
+        let message = object(
+            message,
+            &at,
+            &["room", "key", "author", "sent_ms", "text"],
+            &["reply_to", "edited_ms", "earlier", "quotes", "reactions", "deleted", "files"],
+        )?;
+        let other_message = |field: &str| match message.get(field) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(key)) => Ok(Some(key.clone())),
+            Some(_) => Err(invalid(format!("{at}: {field} is not a string"))),
         };
+        let (reply_to, quotes) = (other_message("reply_to")?, other_message("quotes")?);
         let edited_ms = match message.get("edited_ms") {
             None | Some(Value::Null) => None,
             Some(value) => Some(value.as_u64().ok_or_else(|| invalid(format!("{at}: edited_ms is not a whole number")))?),
@@ -66,6 +74,22 @@ pub fn read_bundle(dir: &Path) -> io::Result<Bundle> {
         let deleted = match message.get("deleted") {
             None => false,
             Some(value) => value.as_bool().ok_or_else(|| invalid(format!("{at}: deleted is not true or false")))?,
+        };
+        let mut earlier = Vec::new();
+        if message.contains_key("earlier") {
+            for text in array(message, "earlier", &at)? {
+                earlier.push(text.as_str().ok_or_else(|| invalid(format!("{at}: an earlier text is not a string")))?.to_owned());
+            }
+        }
+        let reactions = match message.get("reactions") {
+            None | Some(Value::Null) => None,
+            Some(_) => Some(
+                array(message, "reactions", &at)?
+                    .iter()
+                    .enumerate()
+                    .map(|(n, r)| reaction(r, &format!("{at} reaction {n}")))
+                    .collect::<io::Result<Vec<_>>>()?,
+            ),
         };
         let mut files = Vec::new();
         if let Some(listed) = message.get("files") {
@@ -103,6 +127,9 @@ pub fn read_bundle(dir: &Path) -> io::Result<Bundle> {
             text: string(message, "text", &at)?.to_owned(),
             reply_to,
             edited_ms,
+            earlier,
+            quotes,
+            reactions,
             deleted,
             files,
         });
@@ -132,6 +159,9 @@ pub fn report_json(report: &Report, dry_run: bool) -> String {
         "messages_unchanged": report.messages_unchanged,
         "files_stored": report.files_stored,
         "files_not_archived": report.files_not_archived,
+        "reactions_added": report.reactions_added,
+        "reactions_taken_back": report.reactions_taken_back,
+        "quotes_left_out": report.quotes_left_out,
         "people_skipped": skipped,
         "made_top_level": report.made_top_level,
         "refusals": refusals,
@@ -155,6 +185,9 @@ pub fn summary(report: &Report, dry_run: bool) -> String {
         (report.files_stored, "files stored"),
         (report.files_not_archived, "files not archived (not captured by the export)"),
         (skipped, "people skipped (no account yet; a later run adds them)"),
+        (report.reactions_added, "reactions added"),
+        (report.reactions_taken_back, "reactions taken back"),
+        (report.quotes_left_out.len(), "messages imported without the message they quote"),
         (report.made_top_level.len(), "replies imported as top-level messages"),
         (report.refusals.len(), "parts refused"),
     ] {
@@ -175,6 +208,15 @@ fn parse_sha256(hex: &str) -> Option<[u8; 32]> {
         *byte = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
     }
     Some(out)
+}
+
+/// One reaction, by its name in any case (`push::REACTIONS`).
+fn reaction(value: &Value, at: &str) -> io::Result<BundleReaction> {
+    let reaction = object(value, at, &["author", "reaction"], &[])?;
+    let name = string(reaction, "reaction", at)?;
+    let known = (1u8..).zip(REACTIONS).find(|(_, known)| known.eq_ignore_ascii_case(name));
+    let (code, _) = known.ok_or_else(|| invalid(format!("{at}: reaction {name:?} is not one of {}", REACTIONS.join(", ").to_lowercase())))?;
+    Ok(BundleReaction { reaction: code, author: address(string(reaction, "author", at)?) })
 }
 
 fn address(raw: &str) -> String {

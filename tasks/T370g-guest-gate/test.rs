@@ -101,6 +101,8 @@ fn malformed_gates_are_refused() {
 #[test]
 fn a_key_never_shows_its_bytes() {
     let shown = format!("{:?}", GateKey::from_bytes([0xAB; 32]));
-    assert!(!shown.contains("171") && !shown.to_lowercase().contains("ab, ") && !shown.to_lowercase().contains("abab"),
-        "the key's Debug showed its bytes: {shown}");
+    assert!(
+        !shown.contains("171") && !shown.to_lowercase().contains("ab, ") && !shown.to_lowercase().contains("abab"),
+        "the key's Debug showed its bytes: {shown}"
+    );
 }

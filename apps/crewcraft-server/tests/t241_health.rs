@@ -5,6 +5,8 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 #![cfg(unix)]
 
+mod port;
+
 use std::cell::Cell;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -59,8 +61,8 @@ impl Drop for Scratch {
 
 fn install(dir: &Path, name: &str) -> (PathBuf, ServerConfig) {
     let data = dir.join(name);
-    // A port that was free a moment ago: the recorded listen address cannot be port zero.
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    // The recorded listen address cannot be port zero.
+    let port = port::free_port();
     let config = ServerConfig { name: ServerName::parse("chat.example.org").unwrap(), listen: format!("0.0.0.0:{port}").parse().unwrap() };
     drop(server_install::create(&data, &config, wall_ms()).unwrap());
     (data, config)
@@ -128,7 +130,7 @@ fn a_working_server_is_healthy_and_checking_it_changes_nothing() {
         for name in ["accounts", "rooms", "disk", "listener"] {
             assert_eq!(checks[name]["state"], "ok", "{name}: {checks}");
         }
-        for name in ["identity_provider", "authorizer"] {
+        for name in ["identity_provider", "authorizer", "media_server", "feedback"] {
             assert_eq!(checks[name]["state"], "not configured", "{name}: {checks}");
         }
     }
@@ -174,6 +176,43 @@ fn a_store_or_disk_that_fails_is_named() {
     // Settings that cannot be read are a failure in the report too.
     fs::remove_file(data.join("server.conf")).unwrap();
     assert_eq!(failing(&health(&data).1), ["accounts", "listener", "rooms"]);
+}
+
+/// The media server of `media.toml` is asked too (task T491; what it is asked is tested beside the media server).
+#[test]
+fn a_media_server_out_of_reach_is_named() {
+    let scratch = Scratch::new("med");
+    let (data, _) = install(&scratch.0, "d");
+    let out = scratch.0.join("m");
+    assert!(command(&["media-link-cert", data.to_str().unwrap(), "media.example.org", out.to_str().unwrap()]).output().unwrap().status.success());
+    // Taken, so that nothing else can answer there, and closed to whoever connects.
+    let nobody = TcpListener::bind("127.0.0.1:0").unwrap();
+    let control = nobody.local_addr().unwrap();
+    thread::spawn(move || nobody.incoming().for_each(drop));
+    fs::write(
+        data.join("media.toml"),
+        format!(
+            "[media]\nserver-name = \"media.example.org\"\naddress = \"127.0.0.1:3478\"\ncontrol = \"{control}\"\nkey = \"media.key\"\nca-bundle = \"media-ca.pem\"\nclient-certificate = \"media-client.pem\"\nclient-key = \"media-client-key.pem\"\n"
+        ),
+    )
+    .unwrap();
+    let _serving = Serving::start(&data);
+    let checks = health(&data).1;
+    assert_eq!(failing(&checks), ["media_server"], "{checks}");
+}
+
+#[test]
+fn a_service_for_feedback_out_of_reach_is_named() {
+    let scratch = Scratch::new("fb");
+    let (data, _) = install(&scratch.0, "d");
+    // Taken, so that nothing else can answer there, and closed to whoever connects.
+    let nobody = TcpListener::bind("127.0.0.1:0").unwrap();
+    let service = nobody.local_addr().unwrap();
+    thread::spawn(move || nobody.incoming().for_each(drop));
+    fs::write(data.join("feedback.toml"), format!("[feedback]\nurl = \"https://{service}/submit\"\n")).unwrap();
+    let _serving = Serving::start(&data);
+    let checks = health(&data).1;
+    assert_eq!(failing(&checks), ["feedback"], "{checks}");
 }
 
 /// The real journal, whose disk can refuse a write.

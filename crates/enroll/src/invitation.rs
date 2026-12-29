@@ -176,11 +176,7 @@ impl InvitationLink {
 
     /// The server as the link writes it: `host:port`, or `[address]:port` for IPv6. A client connects here.
     pub fn server(&self) -> String {
-        match &self.host {
-            Host::Ip(IpAddr::V6(address)) => format!("[{address}]:{}", self.port),
-            Host::Ip(address) => format!("{address}:{}", self.port),
-            Host::Dns(name) => format!("{name}:{}", self.port),
-        }
+        write_server(&self.host, self.port)
     }
 
     /// The name the server's certificate must carry: the DNS name, or the address without brackets.
@@ -238,7 +234,7 @@ fn plain(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b':')
 }
 
-fn encode_into(out: &mut String, text: &str) {
+pub(crate) fn encode_into(out: &mut String, text: &str) {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     for byte in text.bytes() {
         if plain(byte) {
@@ -252,7 +248,7 @@ fn encode_into(out: &mut String, text: &str) {
 }
 
 /// Percent-decode one value. The decoded bytes are wiped when dropped, since a value may be the code.
-fn decode(value: &str) -> Result<Zeroizing<String>, LinkError> {
+pub(crate) fn decode(value: &str) -> Result<Zeroizing<String>, LinkError> {
     let bytes = value.as_bytes();
     let mut out = Zeroizing::new(Vec::with_capacity(bytes.len()));
     let mut index = 0;
@@ -272,6 +268,20 @@ fn decode(value: &str) -> Result<Zeroizing<String>, LinkError> {
     }
     let text = std::str::from_utf8(&out).map_err(|_| LinkError::Encoding)?;
     Ok(Zeroizing::new(text.to_owned()))
+}
+
+/// `server` (`host:port`) as links write it, or why it is none.
+pub(crate) fn server_text(server: &str) -> Result<String, LinkError> {
+    let (host, port) = parse_server(server)?;
+    Ok(write_server(&host, port))
+}
+
+fn write_server(host: &Host, port: u16) -> String {
+    match host {
+        Host::Ip(IpAddr::V6(address)) => format!("[{address}]:{port}"),
+        Host::Ip(address) => format!("{address}:{port}"),
+        Host::Dns(name) => format!("{name}:{port}"),
+    }
 }
 
 fn parse_server(server: &str) -> Result<(Host, u16), LinkError> {

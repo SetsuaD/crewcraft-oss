@@ -1,0 +1,21 @@
+{
+  "id": "T438-android-heic",
+  "title": "A HEIC picture from the photo picker is sent as a JPEG on Android",
+  "crate": "crewcraft-android",
+  "files": [
+    "apps/crewcraft-android/src/files.rs",
+    "apps/crewcraft-android/src/lib.rs",
+    "apps/crewcraft-android/tests/t438_heic.rs",
+    "docs/MOBILE.md"
+  ],
+  "test_path": "apps/crewcraft-android/tests/t438_heic.rs",
+  "test_cmd": "cargo test -p crewcraft-android --test t438_heic",
+  "depends_on": [
+    "T431-android-files"
+  ],
+  "spec": "A still picture whose first bytes say HEIC and that was picked with Attach photo is decoded by android.graphics.ImageDecoder, which also turns it the way it was taken, and written as a JPEG with the same name and the extension jpg; the HEIC copy is removed. A film, a series of pictures, a picture Android cannot decode and everything picked with Attach file are sent as they are.",
+  "status": "done",
+  "context": [
+    "docs/MOBILE.md"
+  ]
+}

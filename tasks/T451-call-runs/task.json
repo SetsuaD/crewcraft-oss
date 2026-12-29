@@ -1,0 +1,46 @@
+{
+  "id": "T451-call-runs",
+  "title": "Sound in the calls of the app",
+  "crate": "crewcraft",
+  "files": [
+    "Cargo.lock",
+    "README.md",
+    "apps/crewcraft-media-server/Cargo.toml",
+    "apps/crewcraft/Cargo.toml",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/call_crypto.rs",
+    "apps/crewcraft/src/call_sound.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/call-media/src/incoming.rs",
+    "crates/call-media/src/lib.rs",
+    "crates/call-media/tests/t449_call_media.rs",
+    "crates/desktop-ui/src/call_bar.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/tests/t451_call_bar.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/CALLS.md",
+    "docs/PARITY.md",
+    "tasks/T307-release-packages/test.rs",
+    "tasks/T449-call-media/test.rs",
+    "xtask/src/macos.rs",
+    "xtask/tests/t307_release_packages.rs"
+  ],
+  "test_path": "apps/crewcraft-media-server/tests/t451_call_runs.rs",
+  "test_cmd": "cargo test -p crewcraft-media-server --test t451_call_runs",
+  "depends_on": [
+    "T360d3-call-keys-app",
+    "T449-call-media",
+    "T450-sound-devices"
+  ],
+  "spec": "A call in the computer app has sound. While the app is in a call one thread owns the call's media session, its UDP socket, the microphone and the speaker (apps/crewcraft/src/call_sound.rs); the worker gets the media server's address, a credential and the answer to the offer from the chat server and hands in the keys. Two people in a call hear each other and not themselves. A lost media session is made again by itself, a little later every time, and the call goes on meanwhile. A device that is missing or goes away costs its half of the call and is tried again. The microphone closes whenever the call ends for this app: leaving, the server ending it, leaving the room, signing out, the session running out, taking the call over on another device, closing the app; not when only the connection to the chat server is lost. A new sender key is used a little after it was made, so the others have it. A bar above every pane, on phones too, mutes and unmutes (Ctrl+D, also in the box for commands), leads back to the call's room, and says who speaks and what is wrong with the sound; it is read aloud when it changes. A server without a media server says that its calls have no sound, and so does an app on a phone, where devices come later. The macOS bundle says why it asks for the microphone. Choosing a device, echo cancellation, video and calls from the command line are not part of this.",
+  "status": "done",
+  "context": [
+    "AGENTS.md",
+    "docs/CALLS.md",
+    "apps/crewcraft/src/worker.rs"
+  ]
+}

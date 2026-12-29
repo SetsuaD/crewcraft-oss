@@ -11,15 +11,67 @@
 //! Secrets typed into the window (password, invitation link, authenticator code) live in `Zeroizing` buffers, are
 //! moved into the `Action` that needs them, and are cleared from the form when it is submitted.
 
+mod about;
+mod access;
+mod app_update;
 pub mod appearance;
 mod calendar;
+mod call_bar;
+mod call_stage;
+mod calls_page;
+mod clock;
+mod colors;
 mod direct;
+mod feedback;
+mod files_page;
+mod find;
+pub mod format_bar;
+mod forward;
+mod given_back;
+mod go_to;
 mod guest_lobby;
+mod importance;
+pub mod later;
+pub mod licenses;
+mod look_into;
+mod markup;
+mod members;
+mod mentions;
 mod new_room;
+mod notifications;
+mod own_devices;
+pub mod pasted;
+mod phone_files;
+mod place_link;
+pub mod polls;
+pub mod quiet;
+mod quote;
+mod receipts;
+mod reports;
+mod rich_text;
+mod ring;
+mod room_details;
+mod room_gone;
+mod room_list;
+mod sections;
+mod share;
+mod sound;
+mod status;
 pub mod text;
+mod versions;
+mod writing;
 
+pub use access::AccessEnds;
+pub use app_update::NewerApp;
 pub use calendar::parse_start;
+pub use call_bar::{camera_problem, no_room_problem, problems as call_problems};
+pub use calls_page::{call_when, call_words};
+pub use clock::{Clock, shown_time};
+pub use notifications::Notification;
+pub use share::screen_problem;
+pub use status::{choice_words, shown_words, state_words};
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 
@@ -33,6 +85,8 @@ use crewcraft_ui_model::room_list::RoomList;
 use crewcraft_ui_model::{Command, DraftError, FeedRow, RoomRow};
 use egui::{Align, FontData, FontDefinitions, FontFamily, Key, Layout, Modifiers, RichText, ScrollArea, TextEdit, Ui};
 use zeroize::Zeroizing;
+
+use room_list::Show;
 
 /// The width of the enrollment and sign-in forms, or the window's width when that is narrower (a phone).
 const FORM_WIDTH: f32 = 460.0;
@@ -73,6 +127,26 @@ pub enum Action {
         password: Zeroizing<String>,
         code: Zeroizing<String>,
     },
+    /// Upload `picture`, pasted into the message box, to `room` as a PNG file called `name`, to attach to the next post there
+    /// (T472).
+    AttachPicture {
+        room: String,
+        name: String,
+        picture: std::sync::Arc<egui::ColorImage>,
+    },
+    /// Send what the person says about the app, with this picture of the window if they want that (T506). The app adds its
+    /// version and system; `Update::FeedbackAnswered` answers.
+    SendFeedback {
+        feedback: crewcraft_client_core::feedback::Feedback,
+        picture: Option<std::sync::Arc<egui::ColorImage>>,
+    },
+    /// Show the phone's own picker for photos and videos, or for any file, for at most `most` files to add to the next
+    /// message in `room` (task T429).
+    PickFiles {
+        room: String,
+        photos: bool,
+        most: usize,
+    },
     /// Sign in through the organization's sign-in page in the system browser (task T611h). `email` names the person
     /// this device is enrolled for.
     SignInExternal {
@@ -80,6 +154,20 @@ pub enum Action {
     },
     /// Stop waiting for the browser in that sign-in.
     CancelSignIn,
+    /// Look for the computer's microphones, speakers and cameras; `Update::SoundDevices` answers (task T452).
+    FindSoundDevices,
+    /// Look for the screens and windows there are; the answer is `Update::Screens` (task T460).
+    FindScreens,
+    /// Use these in calls from now on, and keep the choice (task T452).
+    UseSoundDevices(crewcraft_ui_model::DeviceChoice),
+    /// Open the page the server names for getting the newest version of the app (task T413b).
+    GetApp {
+        link: String,
+    },
+    /// Open a link of a message in the browser (task T473): an `http` or `https` address.
+    OpenLink {
+        address: String,
+    },
     /// A room action for the connection worker.
     Room(Command),
     SignOut,
@@ -93,7 +181,21 @@ impl fmt::Debug for Action {
             Self::ConfirmAuthenticator { .. } => f.write_str("ConfirmAuthenticator { .. }"),
             Self::SignIn { email, .. } => f.debug_struct("SignIn").field("email", email).finish_non_exhaustive(),
             Self::SignInExternal { email } => f.debug_struct("SignInExternal").field("email", email).finish(),
+            Self::AttachPicture { room, name, picture } => {
+                f.debug_struct("AttachPicture").field("room", room).field("name", name).field("size", &picture.resolution()).finish()
+            }
+            Self::SendFeedback { feedback, picture } => {
+                f.debug_struct("SendFeedback").field("feedback", feedback).field("picture", &picture.is_some()).finish()
+            }
+            Self::PickFiles { room, photos, most } => {
+                f.debug_struct("PickFiles").field("room", room).field("photos", photos).field("most", most).finish()
+            }
             Self::CancelSignIn => f.write_str("CancelSignIn"),
+            Self::FindSoundDevices => f.write_str("FindSoundDevices"),
+            Self::FindScreens => f.write_str("FindScreens"),
+            Self::UseSoundDevices(choice) => f.debug_tuple("UseSoundDevices").field(choice).finish(),
+            Self::GetApp { link } => f.debug_struct("GetApp").field("link", link).finish(),
+            Self::OpenLink { .. } => f.write_str("OpenLink { .. }"),
             Self::Room(command) => f.debug_tuple("Room").field(command).finish(),
             Self::SignOut => f.write_str("SignOut"),
         }
@@ -109,6 +211,8 @@ pub enum Update {
     AuthenticatorSetup {
         otpauth_uri: String,
     },
+    /// The invitation's person has an account on the server (T418b): they type a code from the authenticator they have.
+    ExistingAccount,
     /// The device is enrolled (or already was): show sign-in for this server.
     Enrolled {
         server: String,
@@ -122,6 +226,21 @@ pub enum Update {
     Snapshot {
         room: String,
         shown: Vec<Shown>,
+    },
+    /// The newest message of a room, open or not, when a newer one arrived since the person signed in (T348).
+    Newest {
+        room: String,
+        line: crewcraft_client_core::timeline::Line,
+    },
+    /// The call `call` in `room` began after the person signed in, so it rings (T476). Comes after its `Calls`.
+    Ring {
+        room: String,
+        call: u64,
+    },
+    /// The newest message that mentions the person, in a room that tells them only of those (T443). Comes before `Newest`.
+    Mention {
+        room: String,
+        line: crewcraft_client_core::timeline::Line,
     },
     Recovered {
         room: String,
@@ -159,8 +278,17 @@ pub enum Update {
     MarkedUnread {
         room: String,
     },
-    /// The email address last used to sign in on this device, to fill in the sign-in form.
+    /// The email address last used to sign in on this device, or the one it was just enrolled for (sent before
+    /// `Enrolled`), to fill in the sign-in form.
     LastEmail(String),
+    /// The app can show the phone's own pickers for photos and files (task T429); sent once, at the start.
+    PicksFiles,
+    /// `files` picked on the phone for `room` are on their way to the server: an `Uploaded` or a `Failed` follows for
+    /// each (task T429).
+    Adding {
+        room: String,
+        files: usize,
+    },
     /// What a message search found (task T320c), newest first.
     SearchResults {
         query: String,
@@ -180,6 +308,164 @@ pub enum Update {
     Threads {
         room: String,
         parents: Vec<(u64, u64)>,
+    },
+    /// Whether the server takes quote replies (task T342b).
+    QuotesOffered(bool),
+    /// The newer version of the app the server has, or `None` when this one is the newest (task T413b).
+    AppVersion(Option<NewerApp>),
+    /// This device's access runs out soon, or did (T242d); `None` when there is nothing to say of it. Sent when it changes.
+    Access(Option<AccessEnds>),
+    /// Whether people can be offered while a mention is written (task T442).
+    MentionsOffered(bool),
+    /// Whether a room can notify only of what mentions the person (task T443).
+    MentionsOnlyOffered(bool),
+    /// Whether the server lists files page after page (T493). Without it `Files` answers the Files area.
+    FilePagesOffered(bool),
+    /// Whether the server lets moderators look into rooms they are not in (task T495).
+    LookIntoOffered(bool),
+    /// The page `Command::LookInto` asked for and whether there are more; or why there is none.
+    Looked {
+        ask: crewcraft_client_core::look_into::Ask,
+        answer: Result<(crewcraft_client_core::look_into::Page, bool), String>,
+    },
+    /// The page `Command::FindFiles` asked for and whether there are more; or why there is none.
+    FilePage {
+        ask: crewcraft_client_core::file_pages::Ask,
+        answer: Result<(Vec<crewcraft_client_core::file_pages::PagedFile>, bool), String>,
+    },
+    /// Whether the server searches page after page (T492). Without it `SearchResults` answers a search.
+    FindOffered(bool),
+    /// The page `Command::Find` asked for and whether there are more; or why there is none.
+    Found {
+        ask: crewcraft_client_core::find::Ask,
+        answer: Result<(Vec<crewcraft_client_core::find::Found>, bool), String>,
+    },
+    /// Whether the server lists the calls the person had or missed (T480). Without it there is no Calls page.
+    CallHistoryOffered(bool),
+    /// The calls that started before call `before` (0: the newest), newest first, and whether there are older ones; or why they
+    /// cannot be listed. After `ListCalls`, whose fields it repeats.
+    PastCalls {
+        missed: bool,
+        before: u64,
+        answer: Result<(Vec<crewcraft_client_core::call_history::PastCall>, bool), String>,
+    },
+    /// Whether the server tells what a message said before it was edited (T479).
+    VersionsOffered(bool),
+    /// What the message at `target` said before each edit, newest first, and whether there are older ones than these; or why
+    /// that cannot be read.
+    Versions {
+        room: String,
+        target: u64,
+        answer: Result<(Vec<crewcraft_client_core::versions::EarlierVersion>, bool), String>,
+    },
+    /// Whether the person can see and end their own devices (T469).
+    OwnDevicesOffered(bool),
+    /// Whether the server says who is there (T481).
+    PresenceOffered(bool),
+    /// Who is there and what the person shows; `None` when that is not known, such as without a connection.
+    Presence(Option<crewcraft_client_core::presence::Presence>),
+    /// Whether the server says who writes a message (T483).
+    WritingOffered(bool),
+    /// Whether rooms can have polls (T488).
+    PollsOffered(bool),
+    /// The poll is asked, or why not.
+    PollPosted(Result<(), String>),
+    /// The polls of the open room, whenever they changed.
+    Polls {
+        room: String,
+        polls: crewcraft_client_core::polls::Polls,
+    },
+    /// Why the person's choice, or the end of a poll, did not count.
+    PollFailed(String),
+    /// Whether the server sends messages later (T487).
+    LaterOffered(bool),
+    /// The server keeps the message until its time, or why not.
+    KeptForLater(Result<(), String>),
+    /// The person's messages that wait to be sent, whenever they changed.
+    Waiting(Vec<crewcraft_client_core::later::Waiting>),
+    /// Why a waiting message could not be changed.
+    WaitingFailed(String),
+    /// Whether the server passes on what people say about the app (T506).
+    FeedbackOffered(bool),
+    /// The number the person's feedback was given where it arrived, which may be empty, or why it did not arrive.
+    FeedbackAnswered(Result<String, String>),
+    /// Whether messages can be reported to the server's moderators (T486).
+    ReportsOffered(bool),
+    /// The message is reported, or why not.
+    Reported(Result<(), String>),
+    /// What people reported, whenever it changed; `None` when the person is no moderator.
+    Reports(Option<crewcraft_client_core::reports::Reports>),
+    /// Why a report could not be closed.
+    ReportsFailed(String),
+    /// Whether the server says who has read how far (T485).
+    ReceiptsOffered(bool),
+    /// How far the others in `room` have read, and whether the person shows and sees that.
+    Receipts {
+        room: String,
+        receipts: crewcraft_client_core::receipts::Receipts,
+    },
+    /// Who else writes a message in the room now.
+    Writing {
+        room: String,
+        people: Vec<String>,
+    },
+    /// The status the person set holds, or why it was not set.
+    StatusSet(Result<(), String>),
+    /// The person's own devices, after they were asked for and after a change (T469).
+    OwnDevices(Vec<crewcraft_client_core::devices::OwnDevice>),
+    /// They could not be listed, or the change was not made: why.
+    OwnDevicesFailed(String),
+    /// The person's own sections of the room list, and whether the server keeps any (T447).
+    Sections {
+        offered: bool,
+        sections: Vec<crewcraft_client_core::sections::Section>,
+    },
+    /// Who is in `room`, after `Command::ListMentionable` (task T442).
+    Mentionable {
+        room: String,
+        members: crewcraft_proto::members::Members,
+    },
+    /// Whether a message can be marked important or urgent (task T441).
+    MarksOffered(bool),
+    /// The important and urgent messages in `room`, by cursor (task T441).
+    Marks {
+        room: String,
+        marks: Vec<(u64, crewcraft_client_core::room_view::Importance)>,
+    },
+    /// The newest urgent message in `room` that the person has not read, or that there is none any more (task T441). For the
+    /// room that is open here it may have been read.
+    Urgent {
+        room: String,
+        line: Option<crewcraft_client_core::timeline::Line>,
+    },
+    /// The message to `room` that was just given back was marked (task T441).
+    MarkBack {
+        room: String,
+        importance: crewcraft_client_core::room_view::Importance,
+    },
+    /// Whether the server forwards messages (task T440).
+    ForwardOffered(bool),
+    /// Where each forwarded message in `room` comes from, by its cursor (task T440).
+    Origins {
+        room: String,
+        origins: Vec<(u64, crewcraft_client_core::room_view::Origin)>,
+    },
+    /// The message at `cursor` in `from` was forwarded to `to` (task T440), or was not, for this reason.
+    Forwarded {
+        from: String,
+        cursor: u64,
+        to: String,
+    },
+    NotForwarded {
+        from: String,
+        cursor: u64,
+        to: String,
+        reason: String,
+    },
+    /// What each quote reply in `room` quotes, by the reply's cursor (task T342b).
+    Quotes {
+        room: String,
+        quotes: Vec<(u64, crewcraft_client_core::room_view::QuoteLine)>,
     },
     /// The files in the person's rooms, newest message first (task T331b).
     Files {
@@ -208,6 +494,14 @@ pub enum Update {
         call: Option<u64>,
         reason: Option<String>,
     },
+    /// The microphones, speakers and cameras there are, for `Action::FindSoundDevices` (tasks T452 and T462).
+    SoundDevices(Result<crewcraft_ui_model::SoundDevices, crewcraft_ui_model::DeviceTrouble>),
+    /// How the person says what to share, for `Action::FindScreens` (task T460).
+    Screens(Result<crewcraft_ui_model::ScreensOffered, crewcraft_ui_model::DeviceTrouble>),
+    /// How the call this app is in sounds (task T451).
+    CallSound(crewcraft_ui_model::CallSoundState),
+    /// Which pictures there are in the call this app is in, when that changed (T459).
+    CallPictures(crewcraft_ui_model::CallPicturesState),
     /// This app's call in `room` is end-to-end encrypted under key id `kid`, with the sender keys of `from` received
     /// (task T360d3).
     CallSecurity {
@@ -218,6 +512,11 @@ pub enum Update {
     },
     /// `room` is an archive room (task T350d2): read-only, with its imported messages' original times by cursor.
     Archive {
+        room: String,
+        times: Vec<(u64, u64)>,
+    },
+    /// When each loaded message of `room` was sent, by cursor (Unix milliseconds, task T439).
+    Times {
         room: String,
         times: Vec<(u64, u64)>,
     },
@@ -244,6 +543,84 @@ pub enum Update {
     /// Rooms the person was put in while signed in (task T317): list them.
     RoomsAdded {
         rooms: Vec<String>,
+    },
+    /// Rooms the person was in all along that are shown from now on (task T319a): list them.
+    RoomsShown {
+        rooms: Vec<String>,
+    },
+    /// The person is no longer in `room` (task T319a): unlist it.
+    RoomGone {
+        room: String,
+    },
+    /// The `(room, text)` the person had not sent when the app last ran (task T435). Comes after `SignedIn`; ignored once
+    /// something was written since. `Debug` shows how many there are.
+    Drafts(Vec<(String, String)>),
+    /// `text` was not sent to `room`, or to the thread of `parent` there: put it back where it was written (task T436).
+    /// With `may_have_arrived` the connection was lost before the server answered. Comes with a `Failed` that says why.
+    GivenBack {
+        room: String,
+        parent: Option<u64>,
+        text: String,
+        may_have_arrived: bool,
+    },
+    /// The new `text` of the person's message at `target` was not saved: it can be edited on (task T437). As `GivenBack`.
+    EditGivenBack {
+        room: String,
+        target: u64,
+        text: String,
+        may_have_arrived: bool,
+    },
+    /// A message to `room`, which the person is no longer in, was not sent (task T319a): keep `text` as its draft.
+    Unsent {
+        room: String,
+        text: String,
+    },
+    /// Whether the server says and changes who is in a room (task T319b).
+    MembersOffered(bool),
+    /// Whether the person may delete what others wrote in `room` (task T477).
+    Moderates {
+        room: String,
+        may: bool,
+    },
+    /// Who is in `room`, whose Members pane is open (task T319b).
+    Members {
+        room: String,
+        members: crewcraft_proto::members::Members,
+    },
+    /// Who is in `room` could not be read, and why (task T319b).
+    MembersFailed {
+        room: String,
+        reason: String,
+    },
+    /// The change the person asked for in the Members pane was made (task T319b).
+    MemberChanged {
+        room: String,
+        person: String,
+        change: crewcraft_proto::members::MemberChange,
+    },
+    /// It was not made, or the app cannot tell; `reason` says which and why (task T319b).
+    MemberNotChanged {
+        room: String,
+        person: String,
+        change: crewcraft_proto::members::MemberChange,
+        reason: String,
+    },
+    /// Whether the server names rooms and takes a new name or topic for one, and each of the person's rooms' name and
+    /// topic (empty: none), by room (task T319c).
+    RoomDetails {
+        offered: bool,
+        details: std::collections::BTreeMap<String, (String, String)>,
+    },
+    /// The room's name or topic was changed as the person asked; `RoomDetails` came first with it (task T319c).
+    RoomDescribed {
+        room: String,
+        what: crewcraft_proto::room_details::Detail,
+    },
+    /// It was not changed, or the app cannot tell; `reason` says which and why (task T319c).
+    RoomNotDescribed {
+        room: String,
+        what: crewcraft_proto::room_details::Detail,
+        reason: String,
     },
     /// Whether the server opens direct messages, and what to show for each of the person's: by room, the other person's
     /// address (task T318).
@@ -323,6 +700,8 @@ pub enum Update {
     WaitingForBrowser,
     /// Something failed; the text is shown to the person as written.
     Failed(String),
+    /// Something the person asked for is done (task T433); shown as written, and what failed before is over.
+    Done(String),
     SignedOut,
 }
 
@@ -331,9 +710,13 @@ impl fmt::Debug for Update {
         match self {
             Self::NeedsEnrollment => f.write_str("NeedsEnrollment"),
             Self::AuthenticatorSetup { .. } => f.write_str("AuthenticatorSetup { .. }"),
+            Self::ExistingAccount => f.write_str("ExistingAccount"),
             Self::Enrolled { server } => f.debug_struct("Enrolled").field("server", server).finish(),
             Self::SignedIn { email, rooms } => f.debug_struct("SignedIn").field("email", email).field("rooms", rooms).finish(),
             Self::Snapshot { room, shown } => f.debug_struct("Snapshot").field("room", room).field("rows", &shown.len()).finish(),
+            Self::Mention { room, line } => f.debug_struct("Mention").field("room", room).field("cursor", &line.cursor).finish(),
+            Self::Ring { room, call } => f.debug_struct("Ring").field("room", room).field("call", call).finish(),
+            Self::Newest { room, line } => f.debug_struct("Newest").field("room", room).field("cursor", &line.cursor).finish(),
             Self::Unread { room, unread } => f.debug_struct("Unread").field("room", room).field("unread", unread).finish(),
             Self::ReadState { room, unread } => f.debug_struct("ReadState").field("room", room).field("unread", unread).finish(),
             Self::Recovered { room } => f.debug_struct("Recovered").field("room", room).finish(),
@@ -345,9 +728,74 @@ impl fmt::Debug for Update {
             }
             Self::MarkedUnread { room } => f.debug_struct("MarkedUnread").field("room", room).finish(),
             Self::LastEmail(email) => f.debug_tuple("LastEmail").field(email).finish(),
+            Self::PicksFiles => f.write_str("PicksFiles"),
+            Self::Adding { room, files } => f.debug_struct("Adding").field("room", room).field("files", files).finish(),
             Self::SearchResults { query, results } => f.debug_struct("SearchResults").field("query", query).field("results", &results.len()).finish(),
             Self::Uploaded { room, file } => f.debug_struct("Uploaded").field("room", room).field("name", &file.name).finish(),
             Self::Attachments { room, files } => f.debug_struct("Attachments").field("room", room).field("messages", &files.len()).finish(),
+            Self::AppVersion(newer) => f.debug_tuple("AppVersion").field(newer).finish(),
+            Self::Access(ends) => f.debug_tuple("Access").field(ends).finish(),
+            Self::QuotesOffered(offered) => f.debug_tuple("QuotesOffered").field(offered).finish(),
+            Self::MentionsOffered(offered) => f.debug_tuple("MentionsOffered").field(offered).finish(),
+            Self::MentionsOnlyOffered(offered) => f.debug_tuple("MentionsOnlyOffered").field(offered).finish(),
+            Self::LookIntoOffered(offered) => f.debug_tuple("LookIntoOffered").field(offered).finish(),
+            // What people wrote is not for a log.
+            Self::Looked { ask, .. } => f.debug_struct("Looked").field("ask", ask).finish_non_exhaustive(),
+            Self::FilePagesOffered(offered) => f.debug_tuple("FilePagesOffered").field(offered).finish(),
+            Self::FilePage { ask, answer } => {
+                let files = answer.as_ref().map(|(files, more)| (files.len(), more));
+                f.debug_struct("FilePage").field("ask", ask).field("files", &files).finish()
+            }
+            Self::FindOffered(offered) => f.debug_tuple("FindOffered").field(offered).finish(),
+            Self::Found { ask, answer } => {
+                let found = answer.as_ref().map(|(found, more)| (found.len(), more));
+                f.debug_struct("Found").field("ask", ask).field("found", &found).finish()
+            }
+            Self::CallHistoryOffered(offered) => f.debug_tuple("CallHistoryOffered").field(offered).finish(),
+            Self::PastCalls { missed, before, .. } => {
+                f.debug_struct("PastCalls").field("missed", missed).field("before", before).finish_non_exhaustive()
+            }
+            Self::VersionsOffered(offered) => f.debug_tuple("VersionsOffered").field(offered).finish(),
+            Self::Versions { room, target, .. } => f.debug_struct("Versions").field("room", room).field("target", target).finish_non_exhaustive(),
+            Self::PresenceOffered(offered) => f.debug_tuple("PresenceOffered").field(offered).finish(),
+            Self::Presence(presence) => f.debug_tuple("Presence").field(&presence.as_ref().map(|presence| presence.people.len())).finish(),
+            Self::PollsOffered(offered) => f.debug_tuple("PollsOffered").field(offered).finish(),
+            Self::PollPosted(answer) => f.debug_tuple("PollPosted").field(answer).finish(),
+            Self::Polls { polls, .. } => f.debug_tuple("Polls").field(&polls.polls.len()).finish(),
+            Self::PollFailed(why) => f.debug_tuple("PollFailed").field(why).finish(),
+            Self::LaterOffered(offered) => f.debug_tuple("LaterOffered").field(offered).finish(),
+            Self::KeptForLater(answer) => f.debug_tuple("KeptForLater").field(answer).finish(),
+            Self::Waiting(waiting) => f.debug_tuple("Waiting").field(waiting).finish(),
+            Self::WaitingFailed(why) => f.debug_tuple("WaitingFailed").field(why).finish(),
+            Self::FeedbackOffered(offered) => f.debug_tuple("FeedbackOffered").field(offered).finish(),
+            Self::FeedbackAnswered(answer) => f.debug_tuple("FeedbackAnswered").field(answer).finish(),
+            Self::ReportsOffered(offered) => f.debug_tuple("ReportsOffered").field(offered).finish(),
+            Self::Reported(answer) => f.debug_tuple("Reported").field(answer).finish(),
+            Self::Reports(reports) => f.debug_tuple("Reports").field(reports).finish(),
+            Self::ReportsFailed(why) => f.debug_tuple("ReportsFailed").field(why).finish(),
+            Self::ReceiptsOffered(offered) => f.debug_tuple("ReceiptsOffered").field(offered).finish(),
+            Self::Receipts { receipts, .. } => f.debug_tuple("Receipts").field(&receipts.people.len()).finish(),
+            Self::WritingOffered(offered) => f.debug_tuple("WritingOffered").field(offered).finish(),
+            Self::Writing { people, .. } => f.debug_tuple("Writing").field(&people.len()).finish(),
+            Self::StatusSet(answer) => f.debug_tuple("StatusSet").field(answer).finish(),
+            Self::OwnDevicesOffered(offered) => f.debug_tuple("OwnDevicesOffered").field(offered).finish(),
+            Self::OwnDevices(devices) => f.debug_tuple("OwnDevices").field(&devices.len()).finish(),
+            Self::OwnDevicesFailed(reason) => f.debug_tuple("OwnDevicesFailed").field(reason).finish(),
+            Self::Sections { offered, sections } => f.debug_struct("Sections").field("offered", offered).field("sections", &sections.len()).finish(),
+            Self::Mentionable { room, members } => f.debug_struct("Mentionable").field("room", room).field("people", &members.people.len()).finish(),
+            Self::MarksOffered(offered) => f.debug_tuple("MarksOffered").field(offered).finish(),
+            Self::Marks { room, marks } => f.debug_struct("Marks").field("room", room).field("marks", &marks.len()).finish(),
+            Self::Urgent { room, line } => {
+                f.debug_struct("Urgent").field("room", room).field("cursor", &line.as_ref().map(|line| line.cursor)).finish()
+            }
+            Self::MarkBack { room, importance } => f.debug_struct("MarkBack").field("room", room).field("importance", importance).finish(),
+            Self::ForwardOffered(offered) => f.debug_tuple("ForwardOffered").field(offered).finish(),
+            Self::Origins { room, origins } => f.debug_struct("Origins").field("room", room).field("origins", &origins.len()).finish(),
+            Self::Forwarded { from, cursor, to } => f.debug_struct("Forwarded").field("from", from).field("cursor", cursor).field("to", to).finish(),
+            Self::NotForwarded { from, cursor, to, reason } => {
+                f.debug_struct("NotForwarded").field("from", from).field("cursor", cursor).field("to", to).field("reason", reason).finish()
+            }
+            Self::Quotes { room, quotes } => f.debug_struct("Quotes").field("room", room).field("quotes", &quotes.len()).finish(),
             Self::Threads { room, parents } => f.debug_struct("Threads").field("room", room).field("replies", &parents.len()).finish(),
             Self::Files { files } => f.debug_struct("Files").field("files", &files.len()).finish(),
             Self::Preview { file, bytes } => f.debug_struct("Preview").field("file", &file[0]).field("bytes", &bytes.len()).finish(),
@@ -358,7 +806,14 @@ impl fmt::Debug for Update {
             Self::CallSecurity { room, call, kid, from } => {
                 f.debug_struct("CallSecurity").field("room", room).field("call", call).field("kid", kid).field("from", &from.len()).finish()
             }
+            Self::SoundDevices(found) => f.debug_tuple("SoundDevices").field(found).finish(),
+            Self::Screens(found) => f.debug_tuple("Screens").field(found).finish(),
+            Self::CallPictures(pictures) => f.debug_struct("CallPictures").field("shown", &pictures.shown.len()).finish_non_exhaustive(),
+            Self::CallSound(sound) => {
+                f.debug_struct("CallSound").field("link", &sound.link).field("muted", &sound.muted).field("speaking", &sound.speaking.len()).finish()
+            }
             Self::InCall { room, call, .. } => f.debug_struct("InCall").field("room", room).field("call", call).finish(),
+            Self::Times { room, times } => f.debug_struct("Times").field("room", room).field("times", &times.len()).finish(),
             Self::Archive { room, times } => f.debug_struct("Archive").field("room", room).field("times", &times.len()).finish(),
             Self::Continued { archive, room } => f.debug_struct("Continued").field("archive", archive).field("room", room).finish(),
             Self::Continuations { room, lines } => f.debug_struct("Continuations").field("room", room).field("lines", &lines.len()).finish(),
@@ -367,9 +822,40 @@ impl fmt::Debug for Update {
             Self::RoomMade { room } => f.debug_struct("RoomMade").field("room", room).finish(),
             Self::RoomNotMade { reason } => f.debug_struct("RoomNotMade").field("reason", reason).finish(),
             Self::Directs { offered, labels } => f.debug_struct("Directs").field("offered", offered).field("labels", &labels.len()).finish(),
+            Self::RoomDetails { offered, details } => f.debug_struct("RoomDetails").field("offered", offered).field("rooms", &details.len()).finish(),
+            Self::RoomDescribed { room, what } => f.debug_struct("RoomDescribed").field("room", room).field("what", what).finish(),
+            Self::RoomNotDescribed { room, what, reason } => {
+                f.debug_struct("RoomNotDescribed").field("room", room).field("what", what).field("reason", reason).finish()
+            }
             Self::DirectOpened { room } => f.debug_struct("DirectOpened").field("room", room).finish(),
             Self::DirectNotOpened { reason } => f.debug_struct("DirectNotOpened").field("reason", reason).finish(),
             Self::RoomsAdded { rooms } => f.debug_struct("RoomsAdded").field("rooms", rooms).finish(),
+            Self::RoomsShown { rooms } => f.debug_struct("RoomsShown").field("rooms", rooms).finish(),
+            Self::RoomGone { room } => f.debug_struct("RoomGone").field("room", room).finish(),
+            Self::Drafts(drafts) => f.debug_tuple("Drafts").field(&drafts.len()).finish(),
+            Self::GivenBack { room, parent, text, may_have_arrived } => f
+                .debug_struct("GivenBack")
+                .field("room", room)
+                .field("parent", parent)
+                .field("text", &text.len())
+                .field("may_have_arrived", may_have_arrived)
+                .finish(),
+            Self::EditGivenBack { room, target, text, may_have_arrived } => f
+                .debug_struct("EditGivenBack")
+                .field("room", room)
+                .field("target", target)
+                .field("text", &text.len())
+                .field("may_have_arrived", may_have_arrived)
+                .finish(),
+            Self::Unsent { room, text } => f.debug_struct("Unsent").field("room", room).field("text", &text.len()).finish(),
+            Self::Moderates { room, may } => f.debug_struct("Moderates").field("room", room).field("may", may).finish(),
+            Self::MembersOffered(offered) => f.debug_tuple("MembersOffered").field(offered).finish(),
+            Self::Members { room, members } => f.debug_struct("Members").field("room", room).field("people", &members.people.len()).finish(),
+            Self::MembersFailed { room, reason } => f.debug_struct("MembersFailed").field("room", room).field("reason", reason).finish(),
+            Self::MemberChanged { room, change, .. } => f.debug_struct("MemberChanged").field("room", room).field("change", change).finish(),
+            Self::MemberNotChanged { room, change, reason, .. } => {
+                f.debug_struct("MemberNotChanged").field("room", room).field("change", change).field("reason", reason).finish()
+            }
             Self::Meetings { from_ms, meetings, .. } => {
                 f.debug_struct("Meetings").field("from_ms", from_ms).field("meetings", &meetings.len()).finish()
             }
@@ -390,6 +876,7 @@ impl fmt::Debug for Update {
             Self::InvitationLink(_) => f.write_str("InvitationLink(..)"),
             Self::WaitingForBrowser => f.write_str("WaitingForBrowser"),
             Self::Failed(text) => f.debug_tuple("Failed").field(text).finish(),
+            Self::Done(text) => f.debug_tuple("Done").field(text).finish(),
             Self::SignedOut => f.write_str("SignedOut"),
         }
     }
@@ -430,7 +917,7 @@ pub struct SearchResult {
     pub snippet: String,
 }
 
-/// Below this width (in points) the title bar leaves out the server's name, so its search boxes and Sign out fit.
+/// Below this width (in points) the title bar leaves out the server's name and gives its search boxes a second row.
 pub const TITLE_BAR_SERVER_WIDTH: f32 = 1050.0;
 
 /// The longest message search the window sends, in bytes (`proto::request::MAX_QUERY`).
@@ -448,9 +935,16 @@ pub enum Screen {
 #[derive(Default)]
 pub struct Window {
     screen: Option<Screen>,
-    /// The screen the last frame drew: a new screen starts with nothing focused.
-    drawn: Option<Screen>,
+    /// The screen the last frame drew, and whether it was the update gate (T413b): a new screen starts with nothing
+    /// focused.
+    drawn: Option<(Screen, bool)>,
+    /// A newer version of the app (T413b).
+    app_update: app_update::AppUpdate,
+    /// When this device's access runs out, if that is soon (T242d).
+    access: Option<AccessEnds>,
     server: String,
+    /// Where a link leads that was opened before anybody signed in (T498).
+    place: Option<crewcraft_enroll::place_link::PlaceLink>,
     email: String,
     otpauth_uri: String,
     link: Zeroizing<String>,
@@ -465,16 +959,27 @@ pub struct Window {
     /// A change that happened away from focus (a new message in another room, the connection coming back), shown in
     /// the status line and announced by screen readers through a live region.
     announcement: Option<String>,
+    /// What the call this app is in announced last (`announce_of_call`).
+    call_said: Option<String>,
+    /// The rooms that went since the window was last drawn, by label: one announcement says them all (`room_gone`).
+    gone: Vec<String>,
     busy: bool,
     /// An external sign-in is waiting for the person to finish in the browser (T611h).
     waiting_for_browser: bool,
     actions: Vec<Action>,
     /// Which pane a phone-width window shows (one at a time, T402).
     phone_pane: PhonePane,
+    /// Whether the open room's options show under its name on a phone (T427).
+    room_options: bool,
+    /// How high a phone's message box and its buttons were in the last frame.
+    composer_height: f32,
     /// The title-bar name: the organization's, or empty for "CrewCraft" (T314).
     title: String,
     /// The room search box's text: the list pane shows only rooms whose name contains it (T315).
     room_filter: String,
+    show_rooms: Show,
+    /// Focus goes to the button of `show_rooms`.
+    focus_shown: bool,
     /// The bubble colours from the theme, or `None` to derive them from egui's visuals (T315).
     bubbles: Option<appearance::BubbleColors>,
     /// The person's own message they clicked, by cursor: its Edit and Delete show under it (T316).
@@ -483,16 +988,44 @@ pub struct Window {
     focus_room: Option<String>,
     /// The person's own room settings as the worker last reported them, kept across a new room list (T346).
     room_settings: HashMap<String, crewcraft_client_core::room_view::RoomSettings>,
+    /// Whether a room can notify only of what mentions the person (T443).
+    mentions_only_offered: bool,
+    /// The person's own sections of the room list (T447).
+    sections: sections::Sections,
+    /// The person's own devices (T469).
+    own_devices: own_devices::OwnDevices,
+    status: status::Status,
+    writing: writing::Writing,
+    receipts: receipts::Receipts,
+    reports: reports::Reports,
+    feedback: feedback::Feedback,
+    look_into: look_into::LookInto,
+    later: later::Later,
+    polls: polls::Polls,
+    /// What a message said before it was edited (T479).
+    versions: versions::Versions,
+    /// The Calls page (T480).
+    calls_page: calls_page::CallsPage,
+    /// The Files area's pages (T493).
+    files_page: files_page::FilesPage,
+    /// What a search found (T492).
+    find: find::Find,
+    colors: colors::Colors,
+    about: about::About,
     /// Asking "Delete this message?" for this selected message (T316).
     confirm_delete: bool,
     /// The composer is replacing the text of this message, `(room, cursor)` (T316).
     editing: Option<(String, u64)>,
+    /// New wordings that were not saved, by room, with the message each belongs to: edited on when the room is opened (T437).
+    edits_back: HashMap<String, (u64, String)>,
     /// The message search box's text (T320c).
     message_query: String,
     /// The last search's query and what it found; while set, the main pane shows the results (T320c).
     results: Option<(String, Vec<SearchResult>)>,
     /// Files uploaded to attach to the next post, per room (T330e).
     pending_files: HashMap<String, Vec<FileChip>>,
+    /// The phone's own pickers (task T429).
+    phone_files: phone_files::PhoneFiles,
     /// The typed path of a file to attach, while the composer's path entry is open: attaching without dragging.
     attach_path: Option<String>,
     /// Give keyboard focus to the path entry (`Some(true)`) or back to the Attach file button (`Some(false)`) when they
@@ -502,6 +1035,15 @@ pub struct Window {
     message_files: HashMap<String, std::collections::BTreeMap<u64, Vec<FileChip>>>,
     /// Each reply's parent, per room, by the reply's cursor (T340b).
     threads: HashMap<String, std::collections::BTreeMap<u64, u64>>,
+    /// Quote replies (T342b).
+    quotes: quote::Quotes,
+    /// Important and urgent messages (T441).
+    marks: importance::Marks,
+    /// The buttons that format the message being written (T475).
+    format_bar: format_bar::FormatBar,
+    /// The Forward form, and where each room's forwarded messages come from, by cursor (T440).
+    forward: forward::ForwardForm,
+    origins: HashMap<String, std::collections::BTreeMap<u64, crewcraft_client_core::room_view::Origin>>,
     /// The thread shown beside the conversation: `(room, parent)` (T340b).
     open_thread: Option<(String, u64)>,
     /// The thread composer's text (T340b).
@@ -534,6 +1076,9 @@ pub struct Window {
     reading: Option<(String, Spot)>,
     /// The place to go back to once something is drawn above it, as in `reading` (T353).
     keep_place: Option<(String, Spot)>,
+    /// Goes up with each room opened. How far a conversation is scrolled is kept for one visit: without a place of its
+    /// own it would start where the last room, or a phone's list of rooms, was left.
+    room_visit: u64,
     /// The rooms whose messages are from before a reconnect. They stay readable until the room comes again, but may be
     /// loaded no longer (T353).
     stale: std::collections::HashSet<String>,
@@ -541,6 +1086,13 @@ pub struct Window {
     after_load: Option<(Return, egui::Id)>,
     /// Whether this frame drew the conversation (T353).
     conversation_drawn: bool,
+    /// Whether that showed its end, and what the app was last told the person looks at (T484).
+    at_end: bool,
+    looking: Option<(String, u64)>,
+    /// The room the enrollment or sign-in form had in the last frame; when it changes, the field in use stays in view.
+    form_view: egui::Vec2,
+    /// The phone's back button was pressed with nothing left to go back from (T411).
+    leaving: bool,
     /// The message being opened, `(room, cursor)`, until it and the message it replies to are shown. True once what is
     /// missing was asked for (T353).
     opening: Option<(String, u64, bool)>,
@@ -554,11 +1106,28 @@ pub struct Window {
     call_lines: HashMap<String, std::collections::BTreeMap<u64, String>>,
     /// The call this app is in: `(room, call)` (T360a2).
     in_call: Option<(String, u64)>,
+    /// The calls that ring (T476).
+    rings: Vec<ring::Ring>,
+    /// How it sounds, once the app has said (T451).
+    call_sound: Option<crewcraft_ui_model::CallSoundState>,
+    /// The pictures of the call this app is in (T459).
+    pictures: call_stage::Pictures,
     /// Whose sender keys reached this app in the call it is in (T360d3).
     call_security: Option<(u64, Vec<String>)>,
     /// Archive rooms (T350d2): listed under Archive, read-only.
     archived: std::collections::HashSet<String>,
-    /// Imported messages' original times, per archive room and cursor (T350d2).
+    /// The rooms in which the person may delete what others wrote (T477).
+    moderates: std::collections::HashSet<String>,
+    /// When this computer shows no notifications (T444).
+    quiet: quiet::QuietForm,
+    /// Choosing the microphone and speaker (T452).
+    sound: sound::SoundForm,
+    share: share::ShareForm,
+    /// The box that goes to a room, a person or a command, and the list of the keys (T445).
+    go_to: go_to::GoTo,
+    /// The time zone and the current time, for the times shown (T439); without one they are shown in UTC.
+    clock: Option<Clock>,
+    /// When each loaded message was sent, per room and cursor (T439); in an archive, first sent (T350d2).
     sent_times: HashMap<String, std::collections::BTreeMap<u64, u64>>,
     /// The lines that link back to the archives each room continues: by cursor, the archive and the text (T352).
     continued: HashMap<String, std::collections::BTreeMap<u64, (String, String)>>,
@@ -566,6 +1135,12 @@ pub struct Window {
     calendar: calendar::Calendar,
     /// The New room form (T317).
     new_room: new_room::NewRoom,
+    members: members::MembersPane,
+    /// People offered while a mention is written (T442).
+    mentions: mentions::Picker,
+    details: room_details::RoomDetails,
+    /// New messages the person is not looking at, for the system to show (T348).
+    watch: notifications::Watch,
     /// The Direct message form (T318).
     direct: direct::DirectForm,
     /// What to show for each direct message instead of its name, kept across a new room list (T318).
@@ -588,13 +1163,16 @@ pub struct Window {
 /// A control in the chat area that keyboard focus moves to (rule 1 of the Craft accessibility standard, T407).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Return {
-    /// The app bar's buttons that open the Activity, Files and Saved panes.
+    /// The app bar's buttons that open the Activity, Calls, Files and Saved panes.
     Activity,
+    Calls,
     Files,
     Saved,
     /// The message search box, or its Search button.
     SearchBox,
     SearchButton,
+    /// The button that opens the search on a phone.
+    Find,
     /// A message's own text, by cursor: it takes focus, and Enter selects it.
     Message(u64),
     /// A message's reply count, which opens its thread.
@@ -606,6 +1184,19 @@ enum Return {
     KeepMessage(u64),
     /// The control that loads more of this range, from its oldest end or its newest (T353).
     Load(Unloaded, bool),
+    /// The composer (T342b), and the Importance button by it (T441).
+    Composer,
+    Importance,
+    /// The Send later button by it (T487), and the Poll button (T488).
+    SendLater,
+    NewPoll,
+    /// A poll's Close poll button, and the Keep open answer of its question.
+    ClosePoll(u64),
+    KeepPoll(u64),
+    /// The box for a reply in a thread (T442).
+    ThreadReply,
+    /// The Options button over a conversation on a phone (T427).
+    Options,
 }
 
 /// A message in the conversation, and how far below the top of the view its bubble starts and it ends (T353).
@@ -632,6 +1223,8 @@ struct Place {
     at_control: bool,
     /// Where the conversation starts, on the screen.
     top: f32,
+    /// Whether the end of the conversation is in view.
+    at_end: bool,
 }
 
 impl Place {
@@ -668,6 +1261,7 @@ impl Place {
         let offset = area.state.clamped_offset().y;
         let by = offset - (area.inner_rect.top() - self.top);
         let at_end = offset + area.inner_rect.height() >= area.content_size.y - 1.0;
+        self.at_end = at_end;
         self.seen = self.seen.filter(|_| !at_end).map(|seen| Spot { start: seen.start - by, end: seen.end - by, ..seen });
     }
 
@@ -713,6 +1307,22 @@ struct Bubbles<'a> {
     /// Image previews by file id (T333).
     previews: &'a HashMap<[u8; 16], egui::TextureHandle>,
     replies: &'a std::collections::BTreeMap<u64, usize>,
+    /// What the room's quote replies quote (T342b), and whether a message can be quoted.
+    quotes: &'a std::collections::BTreeMap<u64, quote::Block>,
+    can_quote: bool,
+    /// Whether messages can be reported to the moderators (T486).
+    can_report: bool,
+    /// The room's important and urgent messages (T441).
+    marks: &'a std::collections::BTreeMap<u64, crewcraft_client_core::room_view::Importance>,
+    /// Where the room's forwarded messages come from (T440), and whether a message can be forwarded.
+    origins: &'a std::collections::BTreeMap<u64, crewcraft_client_core::room_view::Origin>,
+    can_forward: bool,
+    /// Whether the person may delete what others wrote here (T477).
+    moderates: bool,
+    /// Whether the server tells what a message said before it was edited (T479).
+    versions: bool,
+    /// Whether there are links to messages here (T498).
+    can_link: bool,
     /// Who reacted to each message with what (T341b).
     reactions: &'a std::collections::BTreeMap<u64, crewcraft_ui_model::MessageReactions>,
     pinned: Option<u64>,
@@ -721,8 +1331,13 @@ struct Bubbles<'a> {
     actions: bool,
     /// An archive room (T350d2): nothing can be selected, replied to or reacted to.
     read_only: bool,
-    /// Imported messages' original times, by cursor (T350d2).
+    clock: Option<Clock>,
+    /// When each message was sent, by cursor (T439); an imported one, first sent (T350d2).
     times: &'a std::collections::BTreeMap<u64, u64>,
+    /// The room's polls (T488).
+    polls: &'a polls::Shown,
+    /// Who has read the person's own messages, in words by cursor (T485).
+    seen: &'a std::collections::BTreeMap<u64, String>,
     /// The message to highlight (a search result), and whether to scroll to it (T321).
     focus: Option<u64>,
     scroll: bool,
@@ -732,6 +1347,10 @@ struct Bubbles<'a> {
 enum MessageAction {
     /// Clicked one of their own messages: select it, or clear the selection.
     Select(u64),
+    /// Open the page a link of a message leads to (T473).
+    OpenLink(String),
+    /// Copy a link to the message at this cursor (T498).
+    CopyLink(egui::Context, u64),
     /// Save a message's file (T330e).
     Save(FileChip),
     /// Load more messages of this range, from its oldest end or its newest (T353); the control, if it had focus.
@@ -739,6 +1358,16 @@ enum MessageAction {
     /// Open the thread of the message at this cursor (T340b), from this control, which focus returns to when it
     /// closes (T407).
     OpenThread(u64, Return),
+    /// Show what the message at this cursor said before it was edited (T479); the button that was pressed.
+    Versions(u64, egui::Id),
+    /// Report the message at this cursor to the moderators (T486); the button that was pressed.
+    Report(u64, egui::Id),
+    /// Quote the message at this cursor in the next message (T342b).
+    Quote(u64),
+    /// Show the quoted message at this cursor (T342b).
+    OpenQuoted(u64),
+    /// Ask where the message at this cursor goes (T440).
+    Forward(u64),
     /// Add (`true`) or take back a reaction on the message at this cursor (T341b).
     React(u64, u8, bool),
     Pin(u64, bool),
@@ -748,6 +1377,12 @@ enum MessageAction {
     AskDelete,
     Delete(u64),
     Keep,
+    /// Choose these in the poll at this cursor (T488); show who chose what in it, or not; end it, once asked again.
+    Vote(u64, u16),
+    PollNames(u64, bool),
+    AskClosePoll(u64),
+    ClosePoll(u64),
+    KeepPoll,
 }
 
 /// The panes of the phone layout (REQUIREMENTS 2.9): the room list, one conversation, and the account.
@@ -763,6 +1398,8 @@ pub enum PhonePane {
 pub const PHONE_MAX_WIDTH: f32 = 600.0;
 /// The smallest height of anything tapped in the phone layout, in points.
 pub const TOUCH_TARGET: f32 = 44.0;
+/// What the edges of a phone's conversation take between the room's options and the message box, with no message in view.
+const MARGINS: f32 = 30.0;
 
 impl Window {
     /// The enrollment screen until the app says otherwise.
@@ -776,6 +1413,11 @@ impl Window {
         self.title = name.trim().to_owned();
     }
 
+    /// Show times in the person's own time zone, as `clock` tells it (T439).
+    pub fn set_clock(&mut self, clock: Clock) {
+        self.clock = Some(clock);
+    }
+
     /// Draw message bubbles in the theme's `bubble-mine` and `bubble-other` colours (T315).
     pub fn set_bubble_colors(&mut self, colors: appearance::BubbleColors) {
         self.bubbles = Some(colors);
@@ -786,9 +1428,20 @@ impl Window {
         if self.title.is_empty() { "CrewCraft" } else { &self.title }
     }
 
+    /// How many messages wait for the person, in the rooms they neither muted nor hid (T490). 0 while signed out.
+    pub fn unread(&self) -> u32 {
+        self.rooms.total_unread()
+    }
+
     /// The pane the phone layout shows.
     pub fn phone_pane(&self) -> PhonePane {
         self.phone_pane
+    }
+
+    /// Whether the phone's back button was pressed where there is nothing to go back from, since the last call: the
+    /// app then gives way to whatever was used before it (T411).
+    pub fn take_leaving(&mut self) -> bool {
+        std::mem::take(&mut self.leaving)
     }
 
     pub fn screen(&self) -> Screen {
@@ -836,6 +1489,10 @@ impl Window {
                 self.otpauth_uri = otpauth_uri;
                 self.go(Screen::Authenticator);
             }
+            Update::ExistingAccount => {
+                self.otpauth_uri.clear();
+                self.go(Screen::Authenticator);
+            }
             Update::Enrolled { server } => {
                 self.server = server;
                 self.otpauth_uri.clear();
@@ -846,11 +1503,14 @@ impl Window {
                 // Signed in again while the chat was showing: the worker resumed the session after a lost connection.
                 // Otherwise the chat is a new screen, and the status line says so: focus is on nothing until the person
                 // presses Tab, and no field is focused for them (on a phone that would raise the keyboard unasked).
+                // After a reconnect the room that was open stays open, when the person is still in it (T319a).
+                let reopen = (self.screen() == Screen::Chat).then(|| self.rooms.selected().map(str::to_owned)).flatten();
                 if self.screen() == Screen::Chat {
                     self.announce("Connected to the server again.".to_owned());
                 } else {
                     self.announce(format!("Signed in to {}.", self.title()));
                     self.arrival = true;
+                    self.room_visit += 1;
                 }
                 self.focus_to = None;
                 self.thread_opener = None;
@@ -871,6 +1531,7 @@ impl Window {
                 self.forms_reconnected();
                 self.rooms = RoomList::new();
                 self.rooms.set_labels(self.room_labels.clone());
+                self.rooms.set_names(self.details.names());
                 for room in &rooms {
                     self.rooms.add(room);
                     if let Some(settings) = self.room_settings.get(room) {
@@ -878,9 +1539,16 @@ impl Window {
                     }
                 }
                 self.go(Screen::Chat);
-                if let Some(first) = self.rooms.rows().first().map(|row| row.name.clone()) {
+                // A room that was open and is not listed now is gone: `RoomGone` follows and says so, and no other room
+                // is opened in its place.
+                let first = match reopen {
+                    Some(room) => rooms.contains(&room).then_some(room),
+                    None => self.rooms.rows().first().map(|row| row.name.clone()),
+                };
+                if let Some(first) = first {
                     self.open_room(&first, false);
                 }
+                self.open_waiting_place();
             }
             Update::Snapshot { room, shown } => {
                 self.feeds.insert(room.clone(), feed_rows(&shown));
@@ -903,6 +1571,9 @@ impl Window {
                 }
                 self.message_files.remove(&room);
                 self.threads.remove(&room);
+                self.quotes.forget(&room);
+                self.origins.remove(&room);
+                self.marks.forget(&room);
                 self.reactions.remove(&room);
                 self.archived.remove(&room);
                 self.sent_times.remove(&room);
@@ -921,16 +1592,23 @@ impl Window {
                 let away = self.rooms.selected() != Some(room.as_str()) && !self.archived.contains(&room);
                 let away = !self.new_room.just_added(&room) && away;
                 if self.rooms.set_unread(&room, unread) && away && before.is_some_and(|before| unread > before) {
-                    self.announce(format!("New messages in {}: {unread} unread", self.label(&room)));
+                    let what = if self.watch.rings(&room) { "Urgent message" } else { "New messages" };
+                    self.announce(format!("{what} in {}: {unread} unread", self.label(&room)));
                 }
+                self.watch_read(&room, u64::from(unread));
             }
+            Update::Newest { room, line } => self.watch_newest(&room, &line),
+            Update::Ring { room, call } => self.call_rings(room, call),
+            Update::Mention { room, line } => self.watch_mention(&room, &line),
             Update::ReadState { room, unread } => {
                 self.rooms.set_read_state(&room, unread);
+                self.watch_read(&room, unread);
             }
             Update::RoomSettings { room, settings } => {
                 let was_hidden = self.rooms.settings(&room).hidden;
                 self.room_settings.insert(room.clone(), settings);
                 self.rooms.set_settings(&room, settings);
+                self.watch_settings(&room, settings);
                 // A room the person hides leaves the list, and its conversation closes with it. A room already hidden
                 // and opened from the room search stays open when its settings are reported again.
                 if settings.hidden && !was_hidden && self.rooms.selected() == Some(room.as_str()) {
@@ -951,15 +1629,89 @@ impl Window {
             }
             Update::SearchResults { query, results } => {
                 self.results = Some((query, results));
-                self.put_forms_away();
+                self.show_chat();
             }
-            Update::Uploaded { room, file } => self.pending_files.entry(room).or_default().push(file),
+            Update::Uploaded { room, file } => {
+                self.phone_files.one_done();
+                self.pending_files.entry(room).or_default().push(file);
+            }
+            Update::PicksFiles => self.phone_files.offered = true,
+            Update::Adding { room, files } => self.phone_files.adding(room, files),
             Update::Attachments { room, files } => {
                 self.message_files.insert(room, files.into_iter().collect());
             }
             Update::Threads { room, parents } => {
                 self.threads.insert(room, parents.into_iter().collect());
             }
+            Update::AppVersion(newer) => self.newer_app(newer),
+            Update::Access(ends) => self.access = ends,
+            Update::QuotesOffered(offered) => self.quotes.offered = offered,
+            Update::Quotes { room, quotes } => self.quotes.set(room, quotes),
+            Update::MentionsOffered(offered) => self.mentions.offered = offered,
+            Update::MentionsOnlyOffered(offered) => self.mentions_only_offered = offered,
+            Update::Sections { offered, sections } => self.sections.told(offered, sections),
+            Update::VersionsOffered(offered) => self.versions.offered = offered,
+            Update::FilePagesOffered(offered) => {
+                // The area as another server showed it is of no use.
+                if self.files_page.offered != offered {
+                    self.files_view = None;
+                }
+                self.files_page.offered = offered;
+            }
+            Update::LookIntoOffered(offered) => self.look_into.offered = offered,
+            Update::Looked { ask, answer } => self.looked_into(&ask, answer),
+            Update::FilePage { ask, answer } => self.paged_files(&ask, answer),
+            Update::FindOffered(offered) => {
+                self.find.offered = offered;
+                self.find.open &= offered;
+            }
+            Update::Found { ask, answer } => self.found(&ask, answer),
+            Update::CallHistoryOffered(offered) => {
+                self.calls_page.offered = offered;
+                self.calls_page.open &= offered;
+            }
+            Update::PastCalls { missed, before, answer } => self.past_calls(missed, before, answer),
+            Update::Versions { room, target, answer } => self.versions.told(room, target, answer),
+            Update::PresenceOffered(offered) => self.status.offered = offered,
+            Update::Presence(presence) => self.status.told(presence),
+            Update::PollsOffered(offered) => self.polls.offered = offered,
+            Update::PollPosted(answer) => self.poll_posted(answer),
+            Update::Polls { room, polls } => self.polls.told(room, polls),
+            Update::PollFailed(why) => self.notice = Some(why),
+            Update::LaterOffered(offered) => self.later.offered = offered,
+            Update::KeptForLater(answer) => self.kept_for_later(answer),
+            Update::Waiting(waiting) => self.waiting_told(waiting),
+            Update::WaitingFailed(why) => self.later.failed(why),
+            Update::FeedbackOffered(offered) => self.feedback.offered = offered,
+            Update::FeedbackAnswered(answer) => self.feedback_answered(answer),
+            Update::ReportsOffered(offered) => self.reports.offered = offered,
+            Update::Reported(answer) => self.reported(answer),
+            Update::Reports(reports) => self.reports_told(reports),
+            Update::ReportsFailed(why) => self.reports.failed(why),
+            Update::ReceiptsOffered(offered) => self.receipts.offered = offered,
+            Update::Receipts { room, receipts } => (self.receipts.room, self.receipts.read) = (room, Some(receipts)),
+            Update::WritingOffered(offered) => self.writing.offered = offered,
+            Update::Writing { room, people } => self.writing.told(room, people),
+            Update::StatusSet(answer) => self.status_set(answer),
+            Update::OwnDevicesOffered(offered) => self.own_devices.offered = offered,
+            Update::OwnDevices(devices) => self.own_devices.told(devices),
+            Update::OwnDevicesFailed(reason) => self.own_devices.failed(reason),
+            Update::Mentionable { room, members } => self.mentions.listed(room, members),
+            Update::MarksOffered(offered) => self.marks.offered = offered,
+            Update::Marks { room, marks } => {
+                self.marks.messages.insert(room, marks.into_iter().collect());
+            }
+            Update::Urgent { room, line } => self.watch_urgent(&room, line),
+            Update::MarkBack { room, importance } => self.mark_back(room, importance),
+            Update::ForwardOffered(offered) => {
+                self.put_forward_away();
+                self.forward.offered = offered;
+            }
+            Update::Origins { room, origins } => {
+                self.origins.insert(room, origins.into_iter().collect());
+            }
+            Update::Forwarded { from, cursor, to } => self.forwarded(&from, cursor, &to),
+            Update::NotForwarded { from, cursor, to, reason } => self.not_forwarded(&from, cursor, &to, &reason),
             Update::Storage { used, quota } => self.storage = Some((used, quota)),
             Update::Preview { file, bytes } => {
                 let state = match decode_preview(&bytes) {
@@ -981,6 +1733,7 @@ impl Window {
                     && self.in_call.as_ref().is_none_or(|(_, call)| *call != open.call)
                 {
                     self.notice = Some(format!("{} started a call in {}.", open.started_by, self.rooms.label(&room)));
+                    self.watch_ring();
                 }
                 match open {
                     Some(open) => {
@@ -991,23 +1744,38 @@ impl Window {
                     }
                 }
                 self.call_lines.insert(room, lines.into_iter().collect());
+                self.calls_changed();
             }
             Update::CallSecurity { room, call, from, .. } => {
                 if self.in_call.as_ref().is_some_and(|(r, c)| *r == room && *c == call) {
                     self.call_security = Some((call, from));
                 }
             }
+            Update::CallSound(sound) => self.call_sounds(sound),
+            Update::CallPictures(pictures) => self.call_pictures(pictures),
+            Update::SoundDevices(found) => self.sound_found(found),
+            Update::Screens(found) => self.screens_found(found),
             Update::InCall { room, call, reason } => {
-                if call.is_none() {
+                let entered = call.map(|call| (room, call));
+                if entered.is_none() {
                     self.call_security = None;
                 }
-                self.in_call = call.map(|call| (room, call));
+                let another = entered != self.in_call;
+                self.in_call = entered;
+                if another {
+                    self.call_sound = None;
+                    self.forget_call_said();
+                    self.call_pictures_anew();
+                }
                 if let Some(reason) = reason {
                     self.notice = Some(reason);
                 }
             }
             Update::Archive { room, times } => {
                 self.archived.insert(room.clone());
+                self.sent_times.insert(room, times.into_iter().collect());
+            }
+            Update::Times { room, times } => {
                 self.sent_times.insert(room, times.into_iter().collect());
             }
             update @ (Update::Meetings { .. } | Update::MeetingSaved { .. } | Update::MeetingRefused { .. }) => self.apply_calendar(update),
@@ -1023,8 +1791,30 @@ impl Window {
             Update::People { query, found } => self.found_people(query, found),
             Update::RoomMade { room } => self.room_made(&room),
             Update::RoomNotMade { reason } => self.room_not_made(reason),
-            Update::RoomsAdded { rooms } => self.rooms_added(&rooms),
+            Update::RoomsShown { rooms } => self.rooms_shown(&rooms),
+            Update::MembersOffered(offered) => self.members_offered(offered),
+            Update::Moderates { room, may } => self.moderates_told(room, may),
+            Update::Members { room, members } => self.members_listed(&room, members),
+            Update::MembersFailed { room, reason } => self.members_failed(&room, reason),
+            Update::MemberChanged { room, person, change } => self.member_changed(&room, &person, change),
+            Update::MemberNotChanged { room, person, change, reason } => self.member_not_changed(&room, &person, change, reason),
+            Update::RoomGone { room } => self.room_gone(&room),
+            Update::Drafts(drafts) => {
+                self.composer.restore(drafts);
+                if let Some(open) = self.rooms.selected().map(str::to_owned).filter(|_| self.editing.is_none()) {
+                    self.back_to_draft(&open);
+                }
+            }
+            Update::GivenBack { room, parent, text, may_have_arrived } => self.given_back(&room, parent, &text, may_have_arrived),
+            Update::EditGivenBack { room, target, text, may_have_arrived } => self.edit_given_back(room, target, text, may_have_arrived),
+            Update::Unsent { room, text } => self.unsent(&room, &text),
+            Update::RoomsAdded { rooms } => {
+                self.rooms_added(&rooms);
+            }
             Update::Directs { offered, labels } => self.directs(offered, labels),
+            Update::RoomDetails { offered, details } => self.room_details(offered, details),
+            Update::RoomDescribed { room, what } => self.room_described(&room, what),
+            Update::RoomNotDescribed { room, what, reason } => self.room_not_described(&room, what, reason),
             Update::DirectOpened { room } => self.direct_opened(&room),
             Update::DirectNotOpened { reason } => self.direct_not_opened(reason),
             Update::Continuations { room, lines } => {
@@ -1077,14 +1867,25 @@ impl Window {
             }
             Update::GuestLobby(update) => self.apply_guest_lobby(update),
             Update::LastEmail(email) => {
-                if self.email.is_empty() {
+                // What the person has typed on the sign-in form stays; a new enrollment may be for someone else (T428).
+                if self.email.is_empty() || self.screen() != Screen::SignIn {
                     self.email = email;
                 }
             }
             Update::InvitationLink(_) | Update::WaitingForBrowser => {}
-            Update::Failed(text) => self.notice = Some(text),
+            Update::Failed(text) => {
+                self.app_update.failed();
+                self.phone_files.one_done();
+                self.sections.failed(&text);
+                self.notice = Some(text);
+            }
+            Update::Done(text) => {
+                self.notice = None;
+                self.announce(text);
+            }
             Update::SignedOut => {
                 self.reset_guest_lobby();
+                self.watch.signed_out();
                 self.announcement = None;
                 self.arrival = false;
                 self.focus_to = None;
@@ -1097,6 +1898,23 @@ impl Window {
                 self.activity_unread = 0;
                 self.activity_marking = None;
                 self.activity_failed = false;
+                self.show_rooms = Show::All;
+                self.sections = sections::Sections::default();
+                self.own_devices = own_devices::OwnDevices::default();
+                self.status = self.status.signed_out();
+                self.writing = writing::Writing::default();
+                self.receipts = receipts::Receipts::default();
+                self.reports = reports::Reports::default();
+                self.feedback = feedback::Feedback::default();
+                self.look_into = look_into::LookInto::default();
+                self.later = later::Later::default();
+                self.polls = polls::Polls::default();
+                self.looking = None;
+                self.versions = versions::Versions::default();
+                self.calls_page = calls_page::CallsPage::default();
+                self.find = find::Find::default();
+                self.files_page = files_page::FilesPage::default();
+                self.colors.open = false;
                 self.phone_pane = PhonePane::Chats;
                 self.selected_message = None;
                 self.focus_room = None;
@@ -1105,12 +1923,18 @@ impl Window {
                 self.results = None;
                 self.message_query.clear();
                 self.pending_files.clear();
+                self.phone_files.signed_out();
                 self.attach_path = None;
                 self.attach_focus = None;
                 self.message_files.clear();
                 self.threads.clear();
+                self.quotes = quote::Quotes::default();
+                self.forward = forward::ForwardForm::default();
+                self.origins.clear();
+                self.marks = importance::Marks::default();
                 self.reactions.clear();
                 self.archived.clear();
+                self.moderates.clear();
                 self.sent_times.clear();
                 self.open_calls.clear();
                 self.files_view = None;
@@ -1123,6 +1947,9 @@ impl Window {
                 self.continued.clear();
                 self.calendar = calendar::Calendar::default();
                 self.new_room = new_room::NewRoom::default();
+                self.members = members::MembersPane::default();
+                self.mentions = mentions::Picker::default();
+                self.details = room_details::RoomDetails::default();
                 self.direct = direct::DirectForm::default();
                 self.room_labels.clear();
                 self.in_call = None;
@@ -1145,21 +1972,30 @@ impl Window {
     /// The app hands over the whole window area; each screen paints its own panels.
     pub fn ui(&mut self, ui: &mut Ui) {
         self.prepare_previews(ui.ctx());
+        // What is drawn now has been said: rooms that go later are a new announcement.
+        self.gone.clear();
+        self.members.drawn = false;
         let screen = self.screen();
         // A new screen starts with nothing focused. The control that had focus is gone, and egui would otherwise hand
         // focus to whatever on the new screen happens to share its id. The first Tab then reaches the first field.
-        if self.drawn.is_some_and(|drawn| drawn != screen) {
+        let gate = self.must_update();
+        if self.drawn.is_some_and(|drawn| drawn != (screen, gate)) {
             ui.memory_mut(|memory| memory.stop_text_input());
         }
-        self.drawn = Some(screen);
+        self.drawn = Some((screen, gate));
+        if back_pressed(ui) && !self.go_back(ui) {
+            self.leaving = true;
+        }
         // The screen's arrival was announced; once focus lands on a control the person is working there, and the
         // status line is left for changes away from focus.
         if self.arrival && ui.memory(|memory| memory.focused().is_some()) {
             self.arrival = false;
             self.announcement = None;
         }
-        if screen == Screen::Chat {
+        if screen == Screen::Chat && !gate {
             self.lobby_attention(ui);
+            self.watch_focus(ui);
+            self.say_in_use(ui);
             // The status line: the last problem or hint, and the last change away from focus. Both are live regions,
             // so a screen reader speaks them when they appear or change, wherever focus is.
             if self.notice.is_some() || self.announcement.is_some() {
@@ -1172,11 +2008,39 @@ impl Window {
                     }
                 });
             }
+            if self.tells_of_newer_app() {
+                egui::Panel::top("crewcraft-newer-app-panel").show(ui, |ui| self.newer_app_ui(ui));
+            }
+            if let Some(text) = self.access_in_chat() {
+                egui::Panel::top("crewcraft-access-panel")
+                    .show(ui, |ui| live_label(ui, "crewcraft-access", RichText::new(text).color(ui.visuals().warn_fg_color)));
+            }
+            self.ring_ui(ui);
+            self.call_bar(ui);
+            self.call_stage(ui);
             // The chat draws in a scope of its own id, so its controls keep their ids whether or not the status line
             // shows: otherwise a line appearing or going would move keyboard focus off the control that has it.
             let chat = ui.scope_id().with("crewcraft-chat");
+            self.command_keys(ui);
             self.conversation_drawn = false;
             ui.scope_builder(egui::UiBuilder::new().scope_id(chat), |ui| self.chat_ui(ui));
+            self.say_looking();
+            self.quiet_ui(ui);
+            self.go_to_ui(ui);
+            // After it: the focus these give back goes to its control in the next frame, without the dialog over that.
+            self.sections_ui(ui);
+            self.own_devices_ui(ui);
+            self.status_ui(ui);
+            self.versions_ui(ui);
+            self.reports_ui(ui);
+            self.feedback_ui(ui);
+            self.look_into_ui(ui);
+            self.later_ui(ui);
+            self.polls_ui(ui);
+            self.colors_ui(ui);
+            self.about_ui(ui);
+            self.sound_ui(ui);
+            self.share_ui(ui);
             // A load that ended behind another pane moves no focus later.
             if !self.conversation_drawn {
                 self.after_load = None;
@@ -1184,27 +2048,48 @@ impl Window {
             return;
         }
         egui::CentralPanel::default_margins().show(ui, |ui| {
-            ui.add_space((ui.available_height() * 0.12).min(80.0));
-            ui.vertical_centered(|ui| {
-                // On a phone the form is as wide as the screen: a wider one would push its fields past both edges,
-                // where egui shows no text cursor and so never asks for the on-screen keyboard.
-                ui.set_max_width(ui.available_width().min(FORM_WIDTH));
-                egui::Frame::group(ui.style()).inner_margin(24.0).corner_radius(8.0).show(ui, |ui| {
-                    ui.set_width(ui.available_width().min(FORM_WIDTH - 48.0));
-                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                        ui.spacing_mut().item_spacing.y = 8.0;
-                        if let Some(notice) = &self.notice {
-                            live_label(ui, "crewcraft-notice-text", RichText::new(notice).color(ui.visuals().warn_fg_color));
-                        }
-                        match screen {
-                            Screen::Enroll => self.enroll_ui(ui),
-                            Screen::Authenticator => self.authenticator_ui(ui),
-                            Screen::SignIn | Screen::Chat => self.sign_in_ui(ui),
-                        }
+            // The form scrolls where it does not fit, such as above the on-screen keyboard of a phone held sideways.
+            // Not animated: `keep_focus_in_view` needs its scroll in the same frame.
+            let view = ui.available_size();
+            ScrollArea::vertical().id_salt("sign-in").auto_shrink(false).animated(false).show(ui, |ui| {
+                ui.add_space((view.y * 0.12).min(80.0));
+                ui.vertical_centered(|ui| {
+                    // On a phone the form is as wide as the screen: a wider one would push its fields past both edges,
+                    // where egui shows no text cursor and so never asks for the on-screen keyboard.
+                    ui.set_max_width(ui.available_width().min(FORM_WIDTH));
+                    egui::Frame::group(ui.style()).inner_margin(24.0).corner_radius(8.0).show(ui, |ui| {
+                        ui.set_width(ui.available_width().min(FORM_WIDTH - 48.0));
+                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                            ui.spacing_mut().item_spacing.y = 8.0;
+                            if let Some(notice) = &self.notice {
+                                live_label(ui, "crewcraft-notice-text", RichText::new(notice).color(ui.visuals().warn_fg_color));
+                            }
+                            match screen {
+                                Screen::Enroll => {
+                                    self.enroll_ui(ui);
+                                    self.keep_device_ui(ui);
+                                }
+                                Screen::Authenticator => self.authenticator_ui(ui),
+                                Screen::SignIn => self.sign_in_ui(ui),
+                                // In a scope of its own id, as the chat: a notice that appears above leaves focus where it is.
+                                Screen::Chat => {
+                                    let gate = ui.scope_id().with("crewcraft-update-gate");
+                                    ui.scope_builder(egui::UiBuilder::new().scope_id(gate), |ui| self.must_update_ui(ui));
+                                }
+                            }
+                        });
                     });
+                    self.about_link(ui);
                 });
+                if std::mem::replace(&mut self.form_view, view) != view {
+                    keep_focus_in_view(ui);
+                }
             });
         });
+        if !self.about.open {
+            self.hand_focus_back(ui);
+        }
+        self.about_ui(ui);
     }
 
     /// Say `text` through the status line's live region (rule 4 of the Craft accessibility standard).
@@ -1224,13 +2109,23 @@ impl Window {
         self.code = Zeroizing::default();
     }
 
+    /// The way in that the invitation link in the form names, if it names one (T611k).
+    fn way_in(&self) -> Option<crewcraft_enroll::SignInWay> {
+        crewcraft_enroll::InvitationLink::parse(self.link.trim()).ok().and_then(|link| link.signin())
+    }
+
     fn enroll_ui(&mut self, ui: &mut Ui) {
         screen_heading(ui, "Join a CrewCraft server");
-        ui.label("Paste the invitation link your administrator sent you, and choose a password.");
+        ui.label(if self.way_in() == Some(crewcraft_enroll::SignInWay::Organization) {
+            "Paste the invitation link your administrator sent you."
+        } else {
+            "Paste the invitation link your administrator sent you, and choose a password."
+        });
         let link_field = secret_field(ui, "Invitation link", &mut self.link, false);
         // A link that names the way in offers only that way (T611k); otherwise both are offered.
-        let way = crewcraft_enroll::InvitationLink::parse(self.link.trim()).ok().and_then(|link| link.signin());
+        let way = self.way_in();
         if way != Some(crewcraft_enroll::SignInWay::Organization) {
+            ui.label("If you have an account on this server already, type the password you have.");
             let password_field = secret_field(ui, "New password", &mut self.password, true);
             let ready = !self.busy && !self.link.trim().is_empty() && !self.password.is_empty();
             let enter = entered(ui, &[link_field, password_field], ready);
@@ -1251,10 +2146,7 @@ impl Window {
         // sign-in, and any second factor, happen on the organization's page in the browser.
         ui.separator();
         if self.waiting_for_browser {
-            ui.label("Finish signing in on the page that opened in your browser.");
-            if ui.button("Cancel").clicked() {
-                self.actions.push(Action::CancelSignIn);
-            }
+            self.browser_wait_ui(ui);
         } else {
             let ready = !self.busy && !self.link.trim().is_empty();
             if ui.add_enabled(ready, egui::Button::new("Enroll with your organization")).clicked() {
@@ -1268,14 +2160,20 @@ impl Window {
     }
 
     fn authenticator_ui(&mut self, ui: &mut Ui) {
-        screen_heading(ui, "Set up your authenticator");
-        ui.label("Add this entry to your authenticator app, then type the code it shows.");
-        // The entry is read-only, but it takes focus so it can be read and copied; its label names it.
-        let mut uri = self.otpauth_uri.as_str();
-        let label = ui.label("Authenticator entry");
-        ui.add(TextEdit::singleline(&mut uri).desired_width(f32::INFINITY)).labelled_by(label.id);
-        if ui.button("Copy entry").clicked() {
-            ui.ctx().copy_text(self.otpauth_uri.clone());
+        if self.otpauth_uri.is_empty() {
+            // Someone who has an account here already (T418b): nothing to add to the authenticator.
+            screen_heading(ui, "Confirm that it is you");
+            ui.label("You have an account on this server. Type the code your authenticator app shows for it.");
+        } else {
+            screen_heading(ui, "Set up your authenticator");
+            ui.label("Add this entry to your authenticator app, then type the code it shows.");
+            // The entry is read-only, but it takes focus so it can be read and copied; its label names it.
+            let mut uri = self.otpauth_uri.as_str();
+            let label = ui.label("Authenticator entry");
+            ui.add(TextEdit::singleline(&mut uri).desired_width(f32::INFINITY)).labelled_by(label.id);
+            if ui.button("Copy entry").clicked() {
+                ui.ctx().copy_text(self.otpauth_uri.clone());
+            }
         }
         let code_field = secret_field(ui, "Authenticator code", &mut self.code, false);
         let ready = !self.busy && is_code(&self.code);
@@ -1287,11 +2185,22 @@ impl Window {
         }
     }
 
+    /// What to do while the organization's page is open in the browser. A phone may let CrewCraft go on only once the
+    /// person is back in it (T414a), so it says to come back.
+    fn browser_wait_ui(&mut self, ui: &mut Ui) {
+        ui.label("Finish signing in on the page that opened in your browser.");
+        ui.label("Then come back to CrewCraft.");
+        if ui.button("Cancel").clicked() {
+            self.actions.push(Action::CancelSignIn);
+        }
+    }
+
     fn sign_in_ui(&mut self, ui: &mut Ui) {
         screen_heading(ui, &format!("Sign in to {}", self.title()));
         if !self.server.is_empty() {
             ui.label(format!("Server: {}", self.server));
         }
+        ui.scope(|ui| self.access_sign_in_ui(ui));
         let label = ui.label("Email");
         let email_field = ui.add(TextEdit::singleline(&mut self.email)).labelled_by(label.id);
         let password_field = secret_field(ui, "Password", &mut self.password, true);
@@ -1308,15 +2217,60 @@ impl Window {
         // second factor are typed on that page, in the browser, never in CrewCraft.
         ui.separator();
         if self.waiting_for_browser {
-            ui.label("Finish signing in on the page that opened in your browser.");
-            if ui.button("Cancel").clicked() {
-                self.actions.push(Action::CancelSignIn);
-            }
+            self.browser_wait_ui(ui);
         } else {
             let ready = !self.busy && !self.email.trim().is_empty();
             if ui.add_enabled(ready, egui::Button::new("Sign in with your organization")).clicked() {
                 self.busy = true;
                 self.actions.push(Action::SignInExternal { email: self.email.trim().to_owned() });
+            }
+        }
+        // The way out for a device the server no longer lets in: revoked, or its certificate ran out (T417). Only the
+        // person goes there: a link opened here is ignored, because any web page can open one, and the form asks for a
+        // password for the server the link names.
+        ui.separator();
+        if ui.add_enabled(!self.busy, egui::Button::new("Use a new invitation link")).clicked() {
+            self.go(Screen::Enroll);
+        }
+    }
+
+    /// Below the enrollment form on a device that is enrolled already: the way back (T417). The saved enrollment is
+    /// replaced only when a new one has worked.
+    fn keep_device_ui(&mut self, ui: &mut Ui) {
+        if self.server.is_empty() {
+            return;
+        }
+        ui.separator();
+        ui.label("This device is enrolled already. That stays as it is until a new invitation link has worked.");
+        if ui.add_enabled(!self.busy, egui::Button::new("Back to sign-in")).clicked() {
+            self.link = Zeroizing::default();
+            self.password = Zeroizing::default();
+            self.go(Screen::SignIn);
+        }
+    }
+
+    /// The room filter and the message search (T320c): Enter or the button sends the search, and the main pane then shows
+    /// what it found.
+    fn search_boxes(&mut self, ui: &mut Ui, width: f32) {
+        let label = ui.label("Search rooms");
+        ui.add(TextEdit::singleline(&mut self.room_filter).hint_text("Type to filter").desired_width(width)).labelled_by(label.id);
+        ui.add_space(16.0);
+        let label = ui.label("Search messages");
+        let search = ui.add(TextEdit::singleline(&mut self.message_query).hint_text("Find a message").desired_width(width)).labelled_by(label.id);
+        focus_if(&mut self.focus_to, Return::SearchBox, &search);
+        let enter = search.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+        let button = ui.button("Search");
+        focus_if(&mut self.focus_to, Return::SearchButton, &button);
+        if button.clicked() || enter {
+            let query = self.message_query.trim();
+            if !query.is_empty() && query.len() <= MAX_SEARCH_BYTES {
+                self.search_opener = Some(if enter { Return::SearchBox } else { Return::SearchButton });
+                if self.find.offered {
+                    let query = query.to_owned();
+                    self.find_messages(&query);
+                } else {
+                    self.actions.push(Action::Room(Command::Search { query: query.to_owned() }));
+                }
             }
         }
     }
@@ -1328,88 +2282,89 @@ impl Window {
         }
         self.chat_escape(ui);
         egui::Panel::top("crewcraft-title-bar").show(ui, |ui| {
-            // In a narrow window the server's name gives way, so the search boxes and Sign out always fit (T320c).
-            let show_server = ui.available_width() >= TITLE_BAR_SERVER_WIDTH;
+            // Too narrow for one row, the search boxes have a row of their own.
+            let one_row = ui.available_width() >= TITLE_BAR_SERVER_WIDTH;
             ui.horizontal(|ui| {
                 ui.strong(self.title().to_owned());
-                ui.add_space(16.0);
-                let label = ui.label("Search rooms");
-                ui.add(TextEdit::singleline(&mut self.room_filter).hint_text("Type to filter").desired_width(160.0)).labelled_by(label.id);
-                ui.add_space(16.0);
-                // Message search (T320c): Enter or the button sends it; the main pane then shows what it found.
-                let label = ui.label("Search messages");
-                let search =
-                    ui.add(TextEdit::singleline(&mut self.message_query).hint_text("Find a message").desired_width(180.0)).labelled_by(label.id);
-                focus_if(&mut self.focus_to, Return::SearchBox, &search);
-                let enter = search.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
-                let button = ui.button("Search");
-                focus_if(&mut self.focus_to, Return::SearchButton, &button);
-                if button.clicked() || enter {
-                    let query = self.message_query.trim();
-                    if !query.is_empty() && query.len() <= MAX_SEARCH_BYTES {
-                        self.actions.push(Action::Room(Command::Search { query: query.to_owned() }));
-                        self.search_opener = Some(if enter { Return::SearchBox } else { Return::SearchButton });
-                    }
+                if one_row {
+                    ui.add_space(16.0);
+                    self.search_boxes(ui, 180.0);
                 }
                 let total = self.rooms.total_unread();
                 if total > 0 {
                     ui.label(format!("{total} unread"));
                 }
+                // The address and the server's name are cut short where they would cover something else.
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("Sign out").clicked() {
                         self.actions.push(Action::SignOut);
                     }
-                    ui.label(&self.email);
-                    if show_server && !self.server.is_empty() {
-                        ui.weak(&self.server);
+                    self.own_devices_button(ui, false);
+                    self.status_button(ui, false);
+                    ui.add(egui::Label::new(&self.email).truncate());
+                    if one_row && !self.server.is_empty() {
+                        ui.add(egui::Label::new(RichText::new(&self.server).weak()).truncate());
                     }
                 });
             });
+            if !one_row {
+                // Half of what the labels and the button leave.
+                let width = ((ui.available_width() - 320.0) / 2.0).clamp(80.0, 180.0);
+                ui.horizontal_wrapped(|ui| self.search_boxes(ui, width));
+            }
         });
-        // The app bar: Chat, Calendar, Files and Saved; Teams, Calls and Apps join it as they ship, so the bar never offers
+        // The app bar: Chat, Calendar, Calls, Files and Saved; Teams and Apps join it as they ship, so the bar never offers
         // a button that does nothing.
-        egui::Panel::left("crewcraft-app-bar").resizable(false).exact_size(72.0).show(ui, |ui| {
-            ui.add_space(8.0);
-            // Activity, Files and Saved take focus back when their pane closes from inside it (T407).
-            let activity = self.activity_label();
-            let activity = ui.add_sized([ui.available_width(), TOUCH_TARGET], egui::Button::selectable(self.activity_filter.is_some(), activity));
-            focus_if(&mut self.focus_to, Return::Activity, &activity);
-            if activity.clicked() && self.activity_filter.is_none() {
-                self.open_activity(ActivityFilter::All);
-            }
-            let total = self.rooms.total_unread();
-            let chat = if total > 0 { format!("Chat ({total})") } else { "Chat".to_owned() };
-            let in_chat = self.files_view.is_none() && !self.saved_view && self.activity_filter.is_none() && !self.calendar.open;
-            if ui.add_sized([ui.available_width(), 40.0], egui::Button::selectable(in_chat, chat)).clicked() {
-                self.close_activity();
-                self.files_view = None;
-                self.saved_view = false;
-                self.close_calendar();
-                self.put_forms_away();
-            }
-            // The Calendar area (T370b): the work week's meetings in my rooms. Closing it from inside brings focus back here.
-            let calendar = ui.add_sized([ui.available_width(), 40.0], egui::Button::selectable(self.calendar.open, "Calendar"));
-            if std::mem::take(&mut self.calendar.focus_button) {
-                calendar.request_focus();
-            }
-            if calendar.clicked() && !self.calendar.open {
-                self.open_calendar();
-            }
-            // The Files area (T331b): every file in my rooms.
-            let files = ui.add_sized([ui.available_width(), 40.0], egui::Button::selectable(self.files_view.is_some(), "Files"));
-            focus_if(&mut self.focus_to, Return::Files, &files);
-            if files.clicked() && self.files_view.is_none() {
-                self.close_activity();
-                self.files_view = Some(None);
-                self.saved_view = false;
-                self.close_calendar();
-                self.actions.push(Action::Room(Command::ListFiles));
-            }
-            let saved = ui.add_sized([ui.available_width(), 40.0], egui::Button::selectable(self.saved_view, "Saved"));
-            focus_if(&mut self.focus_to, Return::Saved, &saved);
-            if saved.clicked() && !self.saved_view {
-                self.open_saved();
-            }
+        egui::Panel::left("crewcraft-app-bar").resizable(false).exact_size(100.0).show(ui, |ui| {
+            ScrollArea::vertical().show(ui, |ui| {
+                ui.add_space(8.0);
+                // Activity, Files and Saved take focus back when their pane closes from inside it (T407).
+                let activity = self.activity_label();
+                let activity = app_bar_button(ui, TOUCH_TARGET, self.activity_filter.is_some(), &activity);
+                focus_if(&mut self.focus_to, Return::Activity, &activity);
+                if activity.clicked() && self.activity_filter.is_none() {
+                    self.open_activity(ActivityFilter::All);
+                }
+                let total = self.rooms.total_unread();
+                let chat = if total > 0 { format!("Chat ({total})") } else { "Chat".to_owned() };
+                let in_chat =
+                    self.files_view.is_none() && !self.saved_view && self.activity_filter.is_none() && !self.calendar.open && !self.calls_page.open;
+                if app_bar_button(ui, 40.0, in_chat, &chat).clicked() {
+                    self.show_chat();
+                }
+                // The Calendar area (T370b): the work week's meetings in my rooms. Closing it from inside brings focus back here.
+                let calendar = app_bar_button(ui, 40.0, self.calendar.open, "Calendar");
+                if std::mem::take(&mut self.calendar.focus_button) {
+                    calendar.request_focus();
+                }
+                if calendar.clicked() && !self.calendar.open {
+                    self.open_calendar();
+                }
+                if self.calls_page.offered {
+                    let calls = app_bar_button(ui, 40.0, self.calls_page.open, "Calls");
+                    focus_if(&mut self.focus_to, Return::Calls, &calls);
+                    if calls.clicked() && !self.calls_page.open {
+                        self.open_calls_page();
+                    }
+                }
+                // The Files area (T331b): every file in my rooms.
+                let files = app_bar_button(ui, 40.0, self.files_view.is_some(), "Files");
+                focus_if(&mut self.focus_to, Return::Files, &files);
+                if files.clicked() && self.files_view.is_none() {
+                    self.open_files();
+                }
+                let saved = app_bar_button(ui, 40.0, self.saved_view, "Saved");
+                focus_if(&mut self.focus_to, Return::Saved, &saved);
+                if saved.clicked() && !self.saved_view {
+                    self.open_saved();
+                }
+                self.reports_button(ui, false);
+                self.quiet_button(ui, false);
+                self.colors_button(ui, false);
+                self.go_to_button(ui);
+                self.feedback_button(ui, false);
+                self.about_button(ui, false);
+            })
         });
         if self.activity_filter.is_some() {
             self.activity_ui(ui);
@@ -1423,8 +2378,16 @@ impl Window {
             self.saved_ui(ui);
             return;
         }
+        if self.files_view.is_some() && self.files_page.offered {
+            self.files_page_ui(ui, false);
+            return;
+        }
         if self.files_view.is_some() {
             self.files_ui(ui);
+            return;
+        }
+        if self.calls_page.open {
+            self.calls_page_ui(ui);
             return;
         }
         egui::Panel::left("crewcraft-rooms").resizable(true).default_size(220.0).show(ui, |ui| {
@@ -1433,59 +2396,15 @@ impl Window {
             ui.add_space(4.0);
             self.new_room_button(ui, 28.0);
             self.direct_button(ui, 28.0);
-            let mut open = None;
-            let rows = visible_rooms(self.rooms.rows(), &self.room_filter);
-            // A room search also finds the rooms the person hid (T346).
-            let hidden = if self.room_filter.trim().is_empty() { Vec::new() } else { visible_rooms(self.rooms.hidden_rows(), &self.room_filter) };
-            if rows.is_empty() && hidden.is_empty() {
-                ui.weak(if self.room_filter.trim().is_empty() { "No rooms yet." } else { "No room matches." });
-            }
-            let (archive, rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| self.archived.contains(&row.name));
-            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                for row in rows {
-                    let settings = self.rooms.settings(&row.name);
-                    let text = self.lobby_room_label(&row.name, room_label(&row, settings));
-                    let text = if row.unread > 0 && !settings.muted { RichText::new(text).strong() } else { RichText::new(text) };
-                    let response = room_button(ui, 28.0, &row, text);
-                    if self.focus_room.as_deref() == Some(row.name.as_str()) {
-                        response.request_focus();
-                        self.focus_room = None;
-                    }
-                    if response.clicked() {
-                        open = Some(row.name);
-                    }
-                }
-                // Archive rooms, under their own heading (T350d2).
-                if !archive.is_empty() {
-                    ui.add_space(10.0);
-                    ui.strong("Archive");
-                    for row in archive {
-                        let response = room_button(ui, 28.0, &row, row.label.clone());
-                        if self.focus_room.as_deref() == Some(row.name.as_str()) {
-                            response.request_focus();
-                            self.focus_room = None;
-                        }
-                        if response.clicked() {
-                            open = Some(row.name);
-                        }
-                    }
-                }
-                // Hidden rooms the room search found, under their own heading (T346).
-                if !hidden.is_empty() {
-                    ui.add_space(10.0);
-                    ui.strong("Hidden");
-                    for row in hidden {
-                        let text = room_label(&row, self.rooms.settings(&row.name));
-                        if room_button(ui, 28.0, &row, text).clicked() {
-                            open = Some(row.name);
-                        }
-                    }
-                }
-            });
-            if let Some(room) = open {
+            if let Some(room) = self.room_list_ui(ui, 28.0, false) {
+                self.find.open = false;
                 self.open_room(&room, true);
             }
         });
+        if self.find.open {
+            self.find_page_ui(ui, false);
+            return;
+        }
         if self.new_room.open {
             self.new_room_ui(ui);
             return;
@@ -1504,29 +2423,50 @@ impl Window {
             self.results_ui(ui);
             return;
         }
+        if self.forwarding(&room) {
+            self.forward_ui(ui, &room);
+            return;
+        }
         egui::Panel::top("crewcraft-conversation-header").show(ui, |ui| {
+            // Beside a call's state, or in a narrow pane, the room's name would have no place.
+            let one_row = ui.available_width() >= PHONE_MAX_WIDTH * 0.75 && !self.open_calls.contains_key(&room);
             ui.horizontal(|ui| {
-                direct::room_heading(ui, RichText::new(self.rooms.label(&room)).heading(), 0.6);
-                self.call_controls(ui, &room);
+                direct::room_heading(ui, RichText::new(self.rooms.label(&room)).heading(), if one_row { 0.6 } else { 1.0 });
+                if one_row {
+                    self.call_controls(ui, &room);
+                }
             });
+            if !one_row {
+                ui.horizontal(|ui| self.call_controls(ui, &room));
+            }
+            self.topic_line(ui, &room);
+            self.status_line(ui, &room);
             self.pin_bar(ui, &room);
             self.read_controls(ui, &room);
             self.room_settings_controls(ui, &room);
             self.gap_ui(ui, &room);
         });
-        egui::Panel::bottom("crewcraft-composer").show(ui, |ui| self.composer_ui(ui, &room));
-        // A thread opens beside the conversation (T340b).
-        if let Some(parent) = self.open_thread.as_ref().filter(|(thread_room, _)| *thread_room == room).map(|(_, parent)| *parent) {
-            egui::Panel::right("crewcraft-thread").resizable(true).default_size(340.0).show(ui, |ui| self.thread_ui(ui, &room, parent));
+        egui::Panel::bottom("crewcraft-composer").show(ui, |ui| self.composer_ui(ui, &room, false));
+        // Who is in the room shows beside the conversation, where a thread does (T319b); a thread opens beside it
+        // (T340b).
+        if self.members.shows(&room) {
+            egui::Panel::right("crewcraft-members").resizable(true).default_size(340.0).show(ui, |ui| self.members_ui(ui, &room));
+        } else if let Some(parent) = self.open_thread.as_ref().filter(|(thread_room, _)| *thread_room == room).map(|(_, parent)| *parent) {
+            egui::Panel::right("crewcraft-thread").resizable(true).default_size(340.0).show(ui, |ui| self.thread_ui(ui, &room, parent, false));
         }
         let me = self.email.clone();
         let mut action = None;
         let files = self.message_files.get(&room).cloned().unwrap_or_default();
         let previews = self.shown_previews();
         let replies = self.reply_counts(&room);
+        let quotes = self.quotes.in_room(&room);
+        let origins = self.origins.get(&room).cloned().unwrap_or_default();
+        let marks = self.marks.messages.get(&room).cloned().unwrap_or_default();
         let reactions = self.reactions.get(&room).cloned().unwrap_or_default();
         let saved = self.saved_in(&room);
         let times = self.sent_times.get(&room).cloned().unwrap_or_default();
+        let seen = self.seen_words(&room);
+        let polls = self.polls_in(&room);
         let focus = self.focus.as_ref().filter(|(r, _)| *r == room).map(|(_, cursor)| *cursor);
         let mut focus_found = false;
         let read_only = self.archived.contains(&room);
@@ -1541,11 +2481,23 @@ impl Window {
             files: &files,
             previews: &previews,
             replies: &replies,
+            quotes: &quotes,
+            can_quote: self.quotes.offered,
+            can_report: self.reports.offered,
+            marks: &marks,
+            origins: &origins,
+            can_forward: self.forward.offered,
+            moderates: self.moderates.contains(&room),
+            versions: self.versions.offered,
+            can_link: !self.server.is_empty(),
             reactions: &reactions,
             pinned: self.pins.get(&room).map(|pin| pin.target),
             saved: &saved,
             read_only,
+            clock: self.clock,
             times: &times,
+            polls: &polls,
+            seen: &seen,
             actions: true,
             focus,
             scroll: !self.focus_scrolled,
@@ -1559,6 +2511,7 @@ impl Window {
         ui.scope_builder(egui::UiBuilder::new().scope_id(feed), |ui| {
             egui::CentralPanel::default_margins().show(ui, |ui| {
                 let scrolled = ScrollArea::vertical()
+                    .id_salt(("conversation", self.room_visit))
                     .animated(false)
                     .stick_to_bottom(place.keep.is_none() && (focus.is_none() || self.focus_scrolled))
                     .auto_shrink(false)
@@ -1631,9 +2584,12 @@ impl Window {
     fn phone_chat_ui(&mut self, ui: &mut Ui) {
         ui.spacing_mut().interact_size.y = TOUCH_TARGET;
         // The phone layout has no app bar or title-bar search to give focus back to.
-        if matches!(self.focus_to, Some(Return::Activity | Return::Files | Return::Saved | Return::SearchBox | Return::SearchButton)) {
+        if matches!(self.focus_to, Some(Return::Activity | Return::Saved | Return::SearchBox | Return::SearchButton))
+            || (self.focus_to == Some(Return::Files) && !self.files_page.offered)
+        {
             self.focus_to = None;
         }
+        self.search_opener = None;
         let in_conversation = self.activity_filter.is_none() && self.phone_pane == PhonePane::Conversation && self.rooms.selected().is_some();
         if !in_conversation {
             egui::Panel::bottom("crewcraft-tabs").show(ui, |ui| {
@@ -1681,6 +2637,18 @@ impl Window {
             self.calendar_ui(ui);
             return;
         }
+        if self.calls_page.open {
+            self.calls_page_ui(ui);
+            return;
+        }
+        if self.files_shown_on_phone() {
+            self.files_page_ui(ui, true);
+            return;
+        }
+        if self.find.open {
+            self.find_page_ui(ui, true);
+            return;
+        }
         if (self.new_room.open || self.direct.open) && self.phone_pane == PhonePane::Chats {
             match (ui.input(|input| input.key_pressed(Key::Escape)), self.direct.open) {
                 (true, true) => self.cancel_direct(),
@@ -1692,23 +2660,66 @@ impl Window {
         match self.phone_pane {
             PhonePane::Conversation if in_conversation => {
                 let room = self.rooms.selected().map(str::to_owned).unwrap_or_default();
+                if self.forwarding(&room) {
+                    if !ui.input(|input| input.key_pressed(Key::Escape)) {
+                        return self.forward_ui(ui, &room);
+                    }
+                    self.cancel_forward();
+                }
+                let height = ui.available_height();
                 egui::Panel::top("crewcraft-conversation-bar").show(ui, |ui| {
                     ui.horizontal(|ui| {
                         if ui.add_sized([96.0, TOUCH_TARGET], egui::Button::new("< Chats")).clicked() {
                             self.phone_pane = PhonePane::Chats;
+                            self.room_options = false;
                         }
-                        direct::room_heading(ui, RichText::new(self.rooms.label(&room)).strong(), 0.5);
-                        self.call_controls(ui, &room);
+                        direct::room_heading(ui, RichText::new(self.rooms.label(&room)).strong(), 0.7);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.options_button(ui));
                     });
+                    self.topic_line(ui, &room);
+                    self.status_line(ui, &room);
+                    // A call that is going on stays in sight; starting one is among the options.
+                    if (self.room_options || self.open_calls.contains_key(&room)) && !self.archived.contains(&room) {
+                        ui.horizontal(|ui| self.call_controls(ui, &room));
+                    }
+                    if self.room_options {
+                        // They scroll where they would push the message box out of the window (T466).
+                        let most = (height - ui.min_rect().height() - self.composer_height - MARGINS).max(TOUCH_TARGET);
+                        // The bar shows that there are more.
+                        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+                        ScrollArea::vertical().id_salt("crewcraft-room-options").max_height(most).min_scrolled_height(most).show(ui, |ui| {
+                            self.read_controls(ui, &room);
+                            self.room_settings_controls(ui, &room);
+                        });
+                    }
                     self.pin_bar(ui, &room);
-                    self.read_controls(ui, &room);
-                    self.room_settings_controls(ui, &room);
                     self.gap_ui(ui, &room);
                 });
-                egui::Panel::bottom("crewcraft-composer").show(ui, |ui| self.composer_ui(ui, &room));
+                // Esc over a dialog is that dialog's, which is drawn later.
+                let over = self.dialog_open() || self.go_to_open() || egui::Popup::is_any_open(ui.ctx());
+                let escape = !over && ui.input(|input| input.key_pressed(Key::Escape));
+                // On a phone who is in the room takes the conversation's place, without the composer (T319b).
+                if escape && self.close_mentions(ui.ctx()) {
+                    // Esc puts the people offered for a mention away first (T442).
+                } else if escape && self.choosing_importance(&room) && !self.members.shows(&room) {
+                    self.close_importance();
+                } else if self.members.shows(&room) {
+                    if escape {
+                        self.members_escape();
+                    }
+                    if self.members.shows(&room) {
+                        egui::CentralPanel::default_margins().show(ui, |ui| self.members_ui(ui, &room));
+                        return;
+                    }
+                } else if self.room_options && self.quoting(&room).is_none() && self.attach_path.is_none() && escape {
+                    // Esc puts the options away once nothing else on the screen takes it.
+                    self.close_options();
+                }
+                let composer = egui::Panel::bottom("crewcraft-composer").show(ui, |ui| self.composer_ui(ui, &room, true));
+                self.composer_height = composer.response.rect.height();
                 // On a phone an open thread takes the conversation's place (T340b).
                 if let Some(parent) = self.open_thread.as_ref().filter(|(thread_room, _)| *thread_room == room).map(|(_, parent)| *parent) {
-                    egui::CentralPanel::default_margins().show(ui, |ui| self.thread_ui(ui, &room, parent));
+                    egui::CentralPanel::default_margins().show(ui, |ui| self.thread_ui(ui, &room, parent, true));
                     return;
                 }
                 let me = self.email.clone();
@@ -1716,9 +2727,14 @@ impl Window {
                 let files = self.message_files.get(&room).cloned().unwrap_or_default();
                 let previews = self.shown_previews();
                 let replies = self.reply_counts(&room);
+                let quotes = self.quotes.in_room(&room);
+                let origins = self.origins.get(&room).cloned().unwrap_or_default();
+                let marks = self.marks.messages.get(&room).cloned().unwrap_or_default();
                 let reactions = self.reactions.get(&room).cloned().unwrap_or_default();
                 let saved = self.saved_in(&room);
                 let times = self.sent_times.get(&room).cloned().unwrap_or_default();
+                let seen = self.seen_words(&room);
+                let polls = self.polls_in(&room);
                 let focus = self.focus.as_ref().filter(|(r, _)| *r == room).map(|(_, cursor)| *cursor);
                 let mut focus_found = false;
                 let read_only = self.archived.contains(&room);
@@ -1733,11 +2749,23 @@ impl Window {
                     files: &files,
                     previews: &previews,
                     replies: &replies,
+                    quotes: &quotes,
+                    can_quote: self.quotes.offered,
+                    can_report: self.reports.offered,
+                    marks: &marks,
+                    origins: &origins,
+                    can_forward: self.forward.offered,
+                    moderates: self.moderates.contains(&room),
+                    versions: self.versions.offered,
+                    can_link: !self.server.is_empty(),
                     reactions: &reactions,
                     pinned: self.pins.get(&room).map(|pin| pin.target),
                     saved: &saved,
                     read_only,
+                    clock: self.clock,
                     times: &times,
+                    polls: &polls,
+                    seen: &seen,
                     actions: true,
                     focus,
                     scroll: !self.focus_scrolled,
@@ -1747,6 +2775,7 @@ impl Window {
                 let mut focus_to = self.conversation_focus(ui, &place);
                 egui::CentralPanel::default_margins().show(ui, |ui| {
                     let scrolled = ScrollArea::vertical()
+                        .id_salt(("conversation", self.room_visit))
                         .animated(false)
                         .stick_to_bottom(place.keep.is_none() && (focus.is_none() || self.focus_scrolled))
                         .auto_shrink(false)
@@ -1805,6 +2834,13 @@ impl Window {
                         ui.label(format!("Server: {}", self.server));
                     }
                     ui.add_space(12.0);
+                    self.status_button(ui, true);
+                    self.reports_button(ui, true);
+                    self.quiet_button(ui, true);
+                    self.colors_button(ui, true);
+                    self.own_devices_button(ui, true);
+                    self.feedback_button(ui, true);
+                    self.about_button(ui, true);
                     if ui.add_sized([ui.available_width(), TOUCH_TARGET], egui::Button::new("Sign out")).clicked() {
                         self.actions.push(Action::SignOut);
                     }
@@ -1814,55 +2850,42 @@ impl Window {
                 self.phone_pane = PhonePane::Chats;
                 egui::CentralPanel::default_margins().show(ui, |ui| {
                     ui.heading("Your rooms");
-                    if ui.add_sized([ui.available_width(), TOUCH_TARGET], egui::Button::new("Saved")).clicked() {
-                        self.open_saved();
+                    // Side by side, so that they leave the rooms their place; five would not fit beside one another.
+                    let mut areas = vec![("Saved", Some(Return::Saved)), ("Calendar", None)];
+                    areas.extend(self.calls_page.offered.then_some(("Calls", Some(Return::Calls))));
+                    areas.extend(self.files_page.offered.then_some(("Files", Some(Return::Files))));
+                    areas.extend(self.find.offered.then_some(("Search", Some(Return::Find))));
+                    let in_a_row = if areas.len() > 4 { 3 } else { areas.len() };
+                    let mut pressed = None;
+                    for row in areas.chunks(in_a_row) {
+                        ui.columns(in_a_row, |columns| {
+                            for (column, (area, back)) in columns.iter_mut().zip(row) {
+                                let button = column.add_sized([column.available_width(), TOUCH_TARGET], egui::Button::new(*area));
+                                if let Some(back) = back {
+                                    focus_if(&mut self.focus_to, *back, &button);
+                                } else if std::mem::take(&mut self.calendar.focus_button) {
+                                    button.request_focus();
+                                }
+                                if button.clicked() {
+                                    pressed = Some(*area);
+                                }
+                            }
+                        });
                     }
-                    let calendar = ui.add_sized([ui.available_width(), TOUCH_TARGET], egui::Button::new("Calendar"));
-                    if std::mem::take(&mut self.calendar.focus_button) {
-                        calendar.request_focus();
-                    }
-                    if calendar.clicked() {
-                        self.open_calendar();
+                    match pressed {
+                        Some("Saved") => self.open_saved(),
+                        Some("Calendar") => self.open_calendar(),
+                        Some("Calls") => self.open_calls_page(),
+                        Some("Files") => self.open_files(),
+                        Some("Search") => self.open_find(),
+                        _ => {}
                     }
                     self.new_room_button(ui, TOUCH_TARGET);
                     self.direct_button(ui, TOUCH_TARGET);
-                    let rows = self.rooms.rows();
-                    if rows.is_empty() {
-                        ui.label("You are not in any rooms yet.");
+                    if let Some(room) = self.room_list_ui(ui, TOUCH_TARGET, true) {
+                        self.open_room(&room, true);
+                        self.phone_pane = PhonePane::Conversation;
                     }
-                    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                        let mut open = None;
-                        let (archive, rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| self.archived.contains(&row.name));
-                        for row in rows {
-                            let text = self.lobby_room_label(&row.name, room_label(&row, self.rooms.settings(&row.name)));
-                            let response = room_button(ui, TOUCH_TARGET, &row, text);
-                            if self.focus_room.as_deref() == Some(row.name.as_str()) {
-                                response.request_focus();
-                                self.focus_room = None;
-                            }
-                            if response.clicked() {
-                                open = Some(row.name);
-                            }
-                        }
-                        if !archive.is_empty() {
-                            ui.add_space(10.0);
-                            ui.strong("Archive");
-                            for row in archive {
-                                let response = room_button(ui, TOUCH_TARGET, &row, row.label.clone());
-                                if self.focus_room.as_deref() == Some(row.name.as_str()) {
-                                    response.request_focus();
-                                    self.focus_room = None;
-                                }
-                                if response.clicked() {
-                                    open = Some(row.name);
-                                }
-                            }
-                        }
-                        if let Some(room) = open {
-                            self.open_room(&room, true);
-                            self.phone_pane = PhonePane::Conversation;
-                        }
-                    });
                 });
             }
         }
@@ -1875,7 +2898,9 @@ impl Window {
         let mut open = None;
         egui::Panel::top("crewcraft-results-header").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.heading(format!("Messages matching \"{query}\""));
+                // What was searched for can be long: the button keeps its place.
+                let share = 1.0 - 120.0 / ui.available_width();
+                direct::room_heading(ui, RichText::new(format!("Messages matching \"{query}\"")).heading(), share);
                 if ui.button("Close search").clicked() {
                     self.close_results();
                 }
@@ -1885,9 +2910,9 @@ impl Window {
             if results.is_empty() {
                 ui.label("No messages match.");
             }
-            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ScrollArea::vertical().id_salt(("results", &query)).auto_shrink(false).show(ui, |ui| {
                 for result in &results {
-                    let who = if result.author.is_empty() { String::new() } else { format!("{} ", result.author) };
+                    let who = if result.author.is_empty() { String::new() } else { format!("{} ", author_text(&result.author)) };
                     let text = format!("{who}in {}: {}", self.rooms.label(&result.room), result.snippet);
                     if ui.add(egui::Button::new(text).wrap()).clicked() {
                         open = Some((result.room.clone(), result.cursor));
@@ -1899,6 +2924,15 @@ impl Window {
         if let Some((room, cursor)) = open {
             self.open_message(&room, cursor);
         }
+    }
+
+    /// Show the chat in place of the area or form that covers it. What was typed in a form stays.
+    pub(crate) fn show_chat(&mut self) {
+        self.close_activity();
+        self.files_view = None;
+        self.saved_view = false;
+        self.close_calendar();
+        self.put_forms_away();
     }
 
     /// Close the search results, with focus back on the search box or button that sent the search (T407).
@@ -1918,15 +2952,98 @@ impl Window {
 
     /// Esc in the wide chat window closes the innermost thing open, and focus goes back to the control that opened it
     /// (rule 1 of the Craft accessibility standard, T407): the Activity, Saved or Files pane, else the search results,
-    /// else a message's Delete confirmation, else the thread pane. The Calendar and the attach path entry handle their
+    /// else the Forward form (T440), else the choices of Importance (T441), else a message's Delete confirmation, else the
+    /// Members pane (a question in it first, then a person's choices),
+    /// else the composer's quote (T342b), else the thread pane. The Calendar and the attach path entry handle their
     /// own Esc, and an open drop-down list takes its own.
     fn chat_escape(&mut self, ui: &Ui) {
-        if self.calendar.open || (self.attach_path.is_some() && self.attach_focused) {
+        if self.dialog_open() || self.go_to_open() || self.calendar.open || (self.attach_path.is_some() && self.attach_focused) {
             return;
         }
         if !ui.input(|input| input.key_pressed(Key::Escape)) || egui::Popup::is_any_open(ui.ctx()) {
             return;
         }
+        if !self.close_mentions(ui.ctx()) {
+            self.close_innermost();
+        }
+    }
+
+    /// Whether a dialog that takes its own Esc is open over the chat. The go-to box is not one of these.
+    pub(crate) fn dialog_open(&self) -> bool {
+        self.quiet.open
+            || self.sound.open
+            || self.share.open
+            || self.sections.open
+            || self.own_devices.open
+            || self.status.open
+            || self.colors.open
+            || self.about.open
+            || self.versions.open
+            || self.reports.dialog_open()
+            || self.feedback.open
+            || self.look_into.open
+            || self.later.dialog_open()
+            || self.polls.dialog_open()
+    }
+
+    /// Android's back button (T411): close the innermost thing open, as Esc does; else, in the phone layout, go back to
+    /// the room list. False if there is nothing to go back from.
+    fn go_back(&mut self, ui: &Ui) -> bool {
+        // Neither a form nor the notice that the app must be updated (T413b) has anything to go back to but this dialog.
+        if !self.about.open && (self.screen() != Screen::Chat || self.must_update()) {
+            return false;
+        }
+        if egui::Popup::is_any_open(ui.ctx()) {
+            egui::Popup::close_all(ui.ctx());
+            return true;
+        }
+        if self.go_to_open() {
+            self.close_go_to();
+            return true;
+        }
+        if self.close_mentions(ui.ctx()) {
+            return true;
+        }
+        if self.calendar.open || self.dialog_open() {
+            // The Calendar and the dialogs take Esc themselves, later in this frame.
+            let (key, modifiers) = (Key::Escape, egui::Modifiers::NONE);
+            ui.input_mut(|input| input.events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }));
+            return true;
+        }
+        let phone = ui.available_width() < PHONE_MAX_WIDTH;
+        let composing = !phone || self.phone_pane == PhonePane::Conversation;
+        if composing && self.attach_focused && self.attach_path.take().is_some() {
+            self.attach_focused = false;
+            self.attach_focus = Some(false);
+            return true;
+        }
+        if !phone || self.activity_filter.is_some() || self.saved_view || self.calls_page.open || self.find.open || self.files_shown_on_phone() {
+            return self.close_innermost();
+        }
+        let form = self.new_room.open || self.direct.open;
+        match self.phone_pane {
+            PhonePane::Account => self.phone_pane = PhonePane::Chats,
+            PhonePane::Conversation if self.rooms.selected().is_some() => {
+                // What only a wide window shows stays as it is.
+                let wide = (self.files_view.take(), self.results.take());
+                let closed = !form && self.close_innermost();
+                (self.files_view, self.results) = wide;
+                if !closed && self.room_options {
+                    self.close_options();
+                } else if !closed {
+                    self.phone_pane = PhonePane::Chats;
+                    self.focus_room = self.rooms.selected().map(str::to_owned);
+                }
+            }
+            _ if self.direct.open => self.cancel_direct(),
+            _ if self.new_room.open => self.cancel_new_room(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Close the innermost thing open in the chat and give focus back to what opened it. False if nothing was open.
+    fn close_innermost(&mut self) -> bool {
         let selected = self.rooms.selected().map(str::to_owned);
         if self.activity_filter.is_some() {
             self.close_activity();
@@ -1937,24 +3054,44 @@ impl Window {
         } else if self.files_view.is_some() {
             self.files_view = None;
             self.focus_to = Some(Return::Files);
+        } else if self.calls_page.open {
+            self.calls_page.open = false;
+            self.focus_to = Some(Return::Calls);
+        } else if self.find.open {
+            self.close_find();
         } else if self.new_room.open {
             self.cancel_new_room();
         } else if self.direct.open {
             self.cancel_direct();
         } else if self.results.is_some() && selected.is_some() {
             self.close_results();
+        } else if selected.as_ref().is_some_and(|room| self.forwarding(room)) {
+            self.cancel_forward();
+        } else if selected.as_ref().is_some_and(|room| self.choosing_importance(room)) {
+            self.close_importance();
+        } else if selected.as_ref().is_some_and(|room| self.closing_poll(room)) {
+            self.keep_poll();
         } else if let Some(cursor) = self.selected_message.filter(|_| self.confirm_delete) {
             self.confirm_delete = false;
             self.focus_to = Some(Return::Delete(cursor));
+        } else if selected.as_ref().is_some_and(|room| self.members.shows(room)) {
+            self.members_escape();
+        } else if let Some(room) = selected.as_deref().filter(|room| self.quoting(room).is_some()) {
+            self.cancel_quote(room);
         } else if self.open_thread.as_ref().is_some_and(|(room, _)| Some(room) == selected.as_ref()) {
             self.close_thread();
+        } else {
+            return false;
         }
+        true
     }
 
     fn open_message(&mut self, room: &str, cursor: u64) {
         self.close_activity();
         self.results = None;
         self.saved_view = false;
+        // The message is what the person asked to see: who is in its room would cover it, or its thread.
+        self.put_members_away();
         self.open_room(room, true);
         let parent = self.parent_of(room, cursor);
         self.open_thread = parent.map(|parent| (room.to_owned(), parent));
@@ -2104,6 +3241,7 @@ impl Window {
             loading: self.loading.get(room).map(|(range, oldest, _)| (*range, *oldest)),
             at_control: false,
             top: 0.0,
+            at_end: false,
         }
     }
 
@@ -2111,6 +3249,7 @@ impl Window {
     /// pressed is out of view.
     fn note_place(&mut self, room: &str, place: &Place) {
         self.conversation_drawn = true;
+        self.at_end = place.at_end;
         if let Some((range, _, control)) = self.loading.get_mut(room)
             && !place.at_control
             && self.unloaded.get(room).is_some_and(|ranges| ranges.contains(range))
@@ -2152,6 +3291,24 @@ impl Window {
         }
     }
 
+    fn open_files(&mut self) {
+        self.close_activity();
+        self.files_view = Some(None);
+        self.saved_view = false;
+        self.close_calendar();
+        if self.files_page.offered {
+            self.phone_pane = PhonePane::Chats;
+            self.open_files_page();
+        } else {
+            self.actions.push(Action::Room(Command::ListFiles));
+        }
+    }
+
+    /// The phone layout has the Files area only page after page: with an older server it stays as a wide window left it.
+    fn files_shown_on_phone(&self) -> bool {
+        self.files_view.is_some() && self.files_page.offered
+    }
+
     fn open_saved(&mut self) {
         self.close_activity();
         self.files_view = None;
@@ -2165,6 +3322,8 @@ impl Window {
     }
 
     fn open_activity(&mut self, filter: ActivityFilter) {
+        self.calls_page.open = false;
+        self.find.open = false;
         self.activity_filter = Some(filter);
         self.activity_snapshot = None;
         self.activity_failed = false;
@@ -2175,7 +3334,11 @@ impl Window {
         self.actions.push(Action::Room(Command::ListActivity { filter }));
     }
 
+    /// Close the Activity pane, the Calls page, the Files area and what a search found.
     fn close_activity(&mut self) {
+        self.calls_page.open = false;
+        self.find.open = false;
+        self.files_view = None;
         if self.activity_filter.take().is_some() {
             self.activity_snapshot = None;
             self.activity_failed = false;
@@ -2246,7 +3409,7 @@ impl Window {
                     ui.weak("Showing the newest matching activity.");
                 }
                 let seen = self.activity_counters.map_or(snapshot.seen, |(_, seen)| seen);
-                ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ScrollArea::vertical().id_salt("activity").auto_shrink(false).show(ui, |ui| {
                     for item in &snapshot.items {
                         egui::Frame::group(ui.style()).show(ui, |ui| {
                             let kind = match &item.kind {
@@ -2257,10 +3420,12 @@ impl Window {
                                     format!("Reaction: {}", crewcraft_proto::push::reaction_name(*reaction).unwrap_or("Reaction"))
                                 }
                                 ActivityKind::MissedCall => "Missed call".to_owned(),
+                                ActivityKind::Quote { mentioned: true } => "Mention and quote".to_owned(),
+                                ActivityKind::Quote { .. } => "Quoted your message".to_owned(),
                             };
                             ui.strong(kind);
-                            ui.label(format!("{} in {}", item.actor, self.rooms.label(&item.room)));
-                            ui.weak(utc_time(item.at_ms));
+                            ui.label(format!("{} in {}", author_text(&item.actor), self.rooms.label(&item.room)));
+                            ui.weak(shown_time(self.clock, item.at_ms));
                             if item.id > seen {
                                 ui.label("New activity");
                             }
@@ -2293,6 +3458,7 @@ impl Window {
     fn open_activity_item(&mut self, item: &ActivityItem, thread: bool) {
         self.close_activity();
         self.results = None;
+        self.put_members_away();
         self.open_room(&item.room, true);
         self.opening = None;
         self.open_thread = if thread { item.parent.map(|parent| (item.room.clone(), parent)) } else { None };
@@ -2315,18 +3481,46 @@ impl Window {
     fn room_settings_controls(&mut self, ui: &mut Ui, room: &str) {
         use crewcraft_client_core::room_view::RoomSetting;
         let settings = self.rooms.settings(room);
+        // In a direct message everything is for the person, so there is no choice between everything and mentions.
+        let choice = self.mentions_only_offered && !self.room_labels.contains_key(room);
         ui.horizontal_wrapped(|ui| {
             for (setting, on_label, off_label) in [
                 (RoomSetting::Pinned, "Pin to top", "Unpin from top"),
                 (RoomSetting::Muted, "Mute", "Unmute"),
                 (RoomSetting::Hidden, "Hide from list", "Show in list"),
             ] {
+                if choice && setting == RoomSetting::Muted {
+                    continue;
+                }
                 let on = settings.get(setting);
                 if ui.button(if on { off_label } else { on_label }).clicked() {
                     self.actions.push(Action::Room(Command::SetRoomSetting { room: room.to_owned(), setting, on: !on }));
                 }
             }
+            self.section_button(ui, room);
+            self.members_button(ui, room);
         });
+        if choice {
+            self.notify_choice(ui, room, settings);
+        }
+    }
+
+    /// Shows and hides what can be done with the room, which on a phone would take the conversation's space (T427).
+    fn options_button(&mut self, ui: &mut Ui) {
+        let button = ui.button("Options");
+        ui.ctx().accesskit_node_builder(button.id, |node| node.set_expanded(self.room_options));
+        if self.focus_to == Some(Return::Options) {
+            self.focus_to = None;
+            button.request_focus();
+        }
+        if button.clicked() {
+            self.room_options = !self.room_options;
+        }
+    }
+
+    fn close_options(&mut self) {
+        self.room_options = false;
+        self.focus_to = Some(Return::Options);
     }
 
     fn read_controls(&mut self, ui: &mut Ui, room: &str) {
@@ -2336,6 +3530,9 @@ impl Window {
             }
             if ui.button("Mark as read").clicked() {
                 self.actions.push(Action::Room(Command::Read { room: room.to_owned() }));
+            }
+            if !self.server.is_empty() && ui.button("Copy link to room").clicked() {
+                self.copy_place(ui.ctx(), room, None);
             }
         });
     }
@@ -2385,12 +3582,13 @@ impl Window {
                 ui.label("No saved messages yet.");
             }
             Some(messages) => {
-                ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ScrollArea::vertical().id_salt("saved").auto_shrink(false).show(ui, |ui| {
                     for message in &messages {
                         ui.push_id((&message.room, message.cursor), |ui| {
-                            ui.horizontal(|ui| {
-                                ui.strong(&message.author);
-                                ui.weak(format!("in {}", self.rooms.label(&message.room)));
+                            let room = format!("in {}", self.rooms.label(&message.room));
+                            row_or_lines(ui, &format!("{} {room} Edited", message.author), |ui| {
+                                author_name_ui(ui, &message.author);
+                                ui.weak(room);
                                 if message.edited {
                                     ui.weak("Edited");
                                 }
@@ -2498,14 +3696,17 @@ impl Window {
                 ui.label("No files in your rooms yet.");
             }
             Some(files) => {
-                ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ScrollArea::vertical().id_salt("files").auto_shrink(false).show(ui, |ui| {
                     for file in files {
-                        ui.horizontal(|ui| {
-                            if ui.small_button(format!("Save {}", file.name)).clicked() {
+                        let button = format!("Save {}", file.name);
+                        let name = format!("{} ({})", file.name, short_size(file.size));
+                        let room = format!("in {}", self.rooms.label(&file.room));
+                        row_or_lines(ui, &format!("{button} {name} {room}"), |ui| {
+                            if ui.small_button(button).clicked() {
                                 save = Some(file.clone());
                             }
-                            ui.label(format!("{} ({})", file.name, short_size(file.size)));
-                            ui.weak(format!("in {}", self.rooms.label(&file.room)));
+                            ui.label(name);
+                            ui.weak(room);
                         });
                     }
                 });
@@ -2530,6 +3731,7 @@ impl Window {
         if self.archived.contains(room) {
             return;
         }
+        let mut begins = false;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| match self.open_calls.get(room) {
             Some(open) if self.in_call.as_ref().is_some_and(|(r, c)| r == room && *c == open.call) => {
                 if ui.button("Leave call").clicked() {
@@ -2539,24 +3741,33 @@ impl Window {
                 // End-to-end encryption (T360d3): whose keys have arrived, of the others in the call.
                 if let Some((_, from)) = self.call_security.as_ref().filter(|(c, _)| *c == open.call) {
                     let others = open.participants.len().saturating_sub(1);
-                    ui.weak(format!("End-to-end encrypted: keys from {} of {others}", from.len().min(others)));
+                    let text = RichText::new(format!("End-to-end encrypted: keys from {} of {others}", from.len().min(others)));
+                    ui.add(egui::Label::new(text.weak()).truncate());
                 }
             }
             Some(open) => {
                 if ui.button("Join call").clicked() {
                     self.actions.push(Action::Room(Command::CallJoin { room: room.to_owned(), call: open.call }));
+                    begins = true;
                 }
                 ui.label(format!("Call in progress ({})", open.participants.len()));
             }
             None => {
                 if ui.button("Video call").clicked() {
+                    self.video_call_started(room);
                     self.actions.push(Action::Room(Command::CallStart { room: room.to_owned(), video: true }));
+                    begins = true;
                 }
                 if ui.button("Call").clicked() {
                     self.actions.push(Action::Room(Command::CallStart { room: room.to_owned(), video: false }));
+                    begins = true;
                 }
             }
         });
+        // A phone needs the space that the room's options take (T466).
+        if begins && self.room_options {
+            self.close_options();
+        }
     }
 
     /// The thread shown beside the conversation, `(room, parent)` (T340b).
@@ -2574,7 +3785,7 @@ impl Window {
     }
 
     /// The thread of `parent` in `room`, beside the conversation (T340b): the message, its replies, and a composer.
-    fn thread_ui(&mut self, ui: &mut Ui, room: &str, parent: u64) {
+    fn thread_ui(&mut self, ui: &mut Ui, room: &str, parent: u64, phone: bool) {
         let threads = self.threads.get(room).cloned().unwrap_or_default();
         let rows: Vec<FeedRow> = self
             .feeds
@@ -2602,9 +3813,14 @@ impl Window {
         let files = self.message_files.get(room).cloned().unwrap_or_default();
         let previews = self.shown_previews();
         let replies = std::collections::BTreeMap::new();
+        let quotes = self.quotes.in_room(room);
+        let origins = self.origins.get(room).cloned().unwrap_or_default();
+        let marks = self.marks.messages.get(room).cloned().unwrap_or_default();
         let reactions = self.reactions.get(room).cloned().unwrap_or_default();
         let saved = self.saved_in(room);
         let times = self.sent_times.get(room).cloned().unwrap_or_default();
+        let seen = Default::default();
+        let polls = polls::Shown::default();
         let read_only = self.archived.contains(room);
         let look = Bubbles {
             me: &me,
@@ -2614,17 +3830,30 @@ impl Window {
             files: &files,
             previews: &previews,
             replies: &replies,
+            quotes: &quotes,
+            can_quote: self.quotes.offered,
+            can_report: self.reports.offered,
+            marks: &marks,
+            origins: &origins,
+            can_forward: self.forward.offered,
+            moderates: self.moderates.contains(room),
+            versions: self.versions.offered,
+            can_link: !self.server.is_empty(),
             reactions: &reactions,
             pinned: self.pins.get(room).map(|pin| pin.target),
             saved: &saved,
             read_only,
+            clock: self.clock,
             times: &times,
+            polls: &polls,
+            seen: &seen,
             actions: false,
             focus: None,
             scroll: false,
         };
         let mut action = None;
-        ScrollArea::vertical().max_height(ui.available_height() - 90.0).auto_shrink(false).show(ui, |ui| {
+        let below = 90.0 + self.mentions.height(mentions::Field::Thread);
+        ScrollArea::vertical().id_salt(("thread", room, parent)).max_height(ui.available_height() - below).auto_shrink(false).show(ui, |ui| {
             // The thread's copies of its messages take no returning focus: that goes to the conversation.
             for row in &rows {
                 author_ui(ui, row, &me);
@@ -2637,7 +3866,12 @@ impl Window {
             return;
         }
         let label = ui.label("Reply in thread");
-        ui.add(TextEdit::multiline(&mut self.thread_draft).desired_rows(2).desired_width(f32::INFINITY)).labelled_by(label.id);
+        let id = ui.make_persistent_id("crewcraft-thread-reply");
+        self.format_keys(ui, mentions::Field::Thread, id);
+        self.mention_ui(ui, room, mentions::Field::Thread, id, phone);
+        let edit = TextEdit::multiline(&mut self.thread_draft).id(id).desired_rows(2).desired_width(f32::INFINITY);
+        let reply = ui.add(edit).labelled_by(label.id);
+        focus_if(&mut self.focus_to, Return::ThreadReply, &reply);
         if ui.button("Send reply").clicked() {
             let text = self.thread_draft.trim().to_owned();
             if text.chars().count() > crewcraft_ui_model::MAX_DRAFT_CHARS {
@@ -2659,6 +3893,24 @@ impl Window {
         self.results.as_ref().map(|(query, results)| (query.as_str(), results.len()))
     }
 
+    /// The server said whether the person may delete what others wrote in `room` (T477). A question about someone else's
+    /// message that they may not delete any more is put away, and focus goes back to the message.
+    fn moderates_told(&mut self, room: String, may: bool) {
+        if may {
+            self.moderates.insert(room);
+        } else if self.moderates.remove(&room)
+            && self.confirm_delete
+            && self.rooms.selected() == Some(&*room)
+            && let Some(cursor) = self.selected_message
+            && self.feeds.get(&room).is_some_and(|rows| {
+                rows.iter().any(|row| matches!(row, FeedRow::Message { cursor: at, .. } if *at == cursor) && side(row, &self.email) != Side::Mine)
+            })
+        {
+            self.confirm_delete = false;
+            self.focus_to = Some(Return::Message(cursor));
+        }
+    }
+
     /// Apply what the person did to a message (T316).
     fn message_action(&mut self, room: &str, action: Option<MessageAction>) {
         match action {
@@ -2667,7 +3919,12 @@ impl Window {
                 self.selected_message = (self.selected_message != Some(cursor)).then_some(cursor);
                 self.confirm_delete = false;
             }
+            Some(MessageAction::Report(cursor, button)) => self.open_report(room, cursor, button),
+            Some(MessageAction::Versions(cursor, button)) => self.open_versions(room, cursor, button),
+            Some(MessageAction::OpenLink(address)) => self.follow_link(address),
+            Some(MessageAction::CopyLink(ctx, cursor)) => self.copy_place(&ctx, room, Some(cursor)),
             Some(MessageAction::Edit(cursor, text)) => {
+                self.quotes.writing.remove(room);
                 self.editing = Some((room.to_owned(), cursor));
                 self.draft = text;
                 self.selected_message = None;
@@ -2703,10 +3960,22 @@ impl Window {
             }
             Some(MessageAction::OpenThread(parent, opener)) => {
                 self.cancel_opening();
+                // A thread and who is in the room share one place.
+                self.put_members_away();
                 self.open_thread = Some((room.to_owned(), parent));
                 self.thread_opener = Some(opener);
                 self.selected_message = None;
             }
+            Some(MessageAction::Quote(cursor)) => self.start_quote(room, cursor),
+            Some(
+                action @ (MessageAction::Vote(..)
+                | MessageAction::PollNames(..)
+                | MessageAction::AskClosePoll(_)
+                | MessageAction::ClosePoll(_)
+                | MessageAction::KeepPoll),
+            ) => self.poll_action(room, action),
+            Some(MessageAction::OpenQuoted(cursor)) => self.open_quoted(room, cursor),
+            Some(MessageAction::Forward(cursor)) => self.start_forward(room, cursor),
             Some(MessageAction::Load(range, oldest, control)) => {
                 self.loading.insert(room.to_owned(), (range, oldest, control));
                 self.announce("Loading messages...".to_owned());
@@ -2728,7 +3997,27 @@ impl Window {
         lines
     }
 
-    fn composer_ui(&mut self, ui: &mut Ui, room: &str) {
+    /// The unsent text of every room, for the app to keep (T435).
+    pub fn unsent_rooms(&self) -> Vec<(&str, &str)> {
+        self.composer.unsent()
+    }
+
+    /// How often unsent text changed since the person signed in; 0 when it did not (T435).
+    pub fn unsent_changes(&self) -> u64 {
+        self.composer.changes()
+    }
+
+    /// Whether something the person wrote or attached for `room` has not been sent (T434).
+    fn has_unsent(&self, room: &str) -> bool {
+        !self.composer.draft(room).trim().is_empty() || !self.pending_files(room).is_empty() || self.edits_back.contains_key(room)
+    }
+
+    /// Editing a message is over: the text box shows what was being written before it (T434).
+    fn back_to_draft(&mut self, room: &str) {
+        self.draft = self.composer.draft(room).to_owned();
+    }
+
+    fn composer_ui(&mut self, ui: &mut Ui, room: &str, phone: bool) {
         // An archive room takes no messages (T350d2); it can be continued as an active conversation (T352).
         if self.archived.contains(room) {
             ui.add_space(6.0);
@@ -2741,6 +4030,8 @@ impl Window {
             ui.add_space(6.0);
             return;
         }
+        self.writing_ui(ui, room);
+        self.waiting_ui(ui);
         // A room that continues an archive links back to it (T352).
         let archives: std::collections::BTreeSet<String> =
             self.continued.get(room).map(|lines| lines.values().map(|(archive, _)| archive.clone()).collect()).unwrap_or_default();
@@ -2756,11 +4047,16 @@ impl Window {
                 ui.label("Editing your message");
                 if ui.button("Cancel editing").clicked() {
                     self.editing = None;
-                    self.draft.clear();
+                    self.back_to_draft(room);
                 }
+                self.format_bar.button_ui(ui);
             });
         }
         let editing = self.editing.as_ref().filter(|(edited_room, _)| edited_room == room).map(|(_, cursor)| *cursor);
+        self.quoting_ui(ui, room);
+        if editing.is_none() {
+            self.importance_ui(ui, room);
+        }
         // Files to attach to this post (T330e): each with a way to take it off again.
         let pending = self.pending_files(room).to_vec();
         if !pending.is_empty() {
@@ -2775,14 +4071,34 @@ impl Window {
                 }
             });
         }
-        if editing.is_none() {
-            self.attach_ui(ui, room, pending.is_empty());
+        let something = !self.draft.trim().is_empty() || !pending.is_empty();
+        let can_wait = self.sends_later() && something && self.phone_files.adding_to(room) == 0;
+        if editing.is_none() && self.phone_files.offered {
+            let (marks, focus_to, format_bar) = (&mut self.marks, &mut self.focus_to, &mut self.format_bar);
+            let (later, polls) = (&mut self.later, &mut self.polls);
+            let asked = self.phone_files.ui(ui, room, pending.len(), |ui| {
+                marks.button_ui(ui, room, focus_to);
+                format_bar.button_ui(ui);
+                later.button_ui(ui, can_wait, focus_to);
+                polls.button_ui(ui, focus_to);
+            });
+            self.actions.extend(asked);
+        } else if editing.is_none() {
+            self.phone_files.adding_ui(ui, room);
+            self.attach_ui(ui, room, pending.is_empty() && !phone, can_wait);
         }
+        let id = ui.make_persistent_id("crewcraft-composer");
+        self.take_pasted_pictures(ui, room, id, editing.is_none());
+        self.format_ui(ui, id, phone);
+        self.format_keys(ui, mentions::Field::Composer, id);
+        self.mention_ui(ui, room, mentions::Field::Composer, id, phone);
+        // Files on their way belong to the message being written, so it waits for them (T429).
+        let ready = editing.is_some() || self.phone_files.adding_to(room) == 0;
         ui.horizontal(|ui| {
-            let label = ui.label("Message");
+            // A phone has no room for the label, and no Shift key to explain (T427).
+            let label = (!phone).then(|| ui.label("Message").id);
             // Enter sends, as in other chat apps; Shift+Enter starts a new line. The key is taken before the text box
             // sees it, so the draft never gets a stray newline. Ctrl+Enter (Cmd+Enter on macOS) also sends.
-            let id = ui.make_persistent_id("crewcraft-composer");
             let focused = ui.memory(|memory| memory.has_focus(id));
             // `consume_key` compares modifiers loosely (it ignores Shift), so Shift is checked here first.
             let enter = focused
@@ -2792,12 +4108,27 @@ impl Window {
             let edit = TextEdit::multiline(&mut self.draft)
                 .id(id)
                 .desired_rows(2)
-                .hint_text("Write a message (Enter sends, Shift+Enter for a new line)")
+                .hint_text(if phone { "Write a message" } else { "Write a message (Enter sends, Shift+Enter for a new line)" })
                 .desired_width(ui.available_width() - 80.0);
-            ui.add(edit).labelled_by(label.id);
-            self.composer.set(room, &self.draft);
+            let mut composer = ui.add(edit);
+            match label {
+                Some(label) => composer = composer.labelled_by(label),
+                None => {
+                    ui.ctx().accesskit_node_builder(composer.id, |node| node.set_label("Message"));
+                }
+            }
+            self.focus_composer(&composer);
+            self.keep_selection(ui.ctx(), id);
+            // The text of an edited message is not the room's draft, which waits until the edit is over (T434).
+            if editing.is_none() {
+                self.composer.set(room, &self.draft);
+                if composer.changed() {
+                    self.say_writing(ui, room);
+                }
+            }
             let send = if editing.is_some() { "Save" } else { "Send" };
-            if ui.button(send).clicked() || enter {
+            if ui.add_enabled(ready, egui::Button::new(send)).clicked() || (enter && ready) {
+                self.writing.sent();
                 // A post with files may have no text (T330e).
                 let files: Vec<[u8; 16]> = self.pending_files(room).iter().map(|chip| chip.file).collect();
                 if editing.is_none() && !files.is_empty() {
@@ -2810,18 +4141,33 @@ impl Window {
                     self.composer.set(room, "");
                     self.pending_files.remove(room);
                     self.notice = None;
-                    self.actions.push(Action::Room(Command::PostFiles { room: room.to_owned(), text, files }));
+                    let room = room.to_owned();
+                    let post = match self.quotes.writing.remove(&room) {
+                        Some(quoted) => Command::Quote { room: room.clone(), quoted, text, files },
+                        None => Command::PostFiles { room: room.clone(), text, files },
+                    };
+                    let post = self.marked(&room, post);
+                    self.actions.push(Action::Room(post));
                     return;
                 }
-                let submitted = match editing {
-                    Some(cursor) => self.composer.submit_edit(room, cursor),
-                    None => self.composer.submit(room),
+                let submitted = match (editing, self.quoting(room)) {
+                    (Some(cursor), _) => {
+                        let waiting = self.composer.draft(room).to_owned();
+                        self.composer.set(room, &self.draft);
+                        let submitted = self.composer.submit_edit(room, cursor);
+                        self.composer.set(room, &waiting);
+                        submitted
+                    }
+                    (None, Some(quoted)) => self.composer.submit_quote(room, quoted),
+                    (None, None) => self.composer.submit(room),
                 };
                 match submitted {
                     Ok(command) => {
-                        self.draft.clear();
+                        self.back_to_draft(room);
                         self.notice = None;
                         self.editing = None;
+                        self.quotes.writing.remove(room);
+                        let command = if editing.is_none() { self.marked(room, command) } else { command };
                         self.actions.push(Action::Room(command));
                     }
                     Err(DraftError::Empty) => {}
@@ -2836,7 +4182,7 @@ impl Window {
     /// Attach a file without dragging: the Attach file button opens a path entry in the composer, and Enter or Attach
     /// uploads the file through the same command a dropped file uses. Esc or Cancel closes it. Focus moves into the
     /// entry when it opens and back to the button when it closes, so the whole path works from the keyboard.
-    fn attach_ui(&mut self, ui: &mut Ui, room: &str, nothing_pending: bool) {
+    fn attach_ui(&mut self, ui: &mut Ui, room: &str, hint: bool, can_wait: bool) {
         let Some(mut typed) = self.attach_path.take() else {
             ui.horizontal(|ui| {
                 let button = ui.button("Attach file");
@@ -2848,14 +4194,18 @@ impl Window {
                     self.attach_path = Some(String::new());
                     self.attach_focus = Some(true);
                 }
-                if nothing_pending {
-                    ui.weak("Drop a file onto the window to attach it.");
+                self.marks.button_ui(ui, room, &mut self.focus_to);
+                self.format_bar.button_ui(ui);
+                self.later.button_ui(ui, can_wait, &mut self.focus_to);
+                self.polls.button_ui(ui, &mut self.focus_to);
+                if hint {
+                    ui.add(egui::Label::new(RichText::new("Drop a file onto the window, or paste a picture, to attach it.").weak()).truncate());
                 }
             });
             return;
         };
         let mut close = false;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let label = ui.label("Path of the file to attach");
             let id = ui.make_persistent_id("crewcraft-attach-path");
             let entry = ui.add(TextEdit::singleline(&mut typed).id(id).desired_width(320.0)).labelled_by(label.id);
@@ -2897,6 +4247,10 @@ impl Window {
             self.close_calendar();
             self.put_forms_away();
         }
+        // Who is in another room is not what the person is looking at any more.
+        if !self.members.shows(room) {
+            self.put_members_away();
+        }
         if let Some(command) = self.rooms.select(room) {
             // Controls waiting for focus belong to the room that was open.
             self.focus_to = None;
@@ -2905,10 +4259,14 @@ impl Window {
             self.opening = None;
             self.reading = None;
             self.keep_place = None;
+            // After a reconnect the same room is opened again, and is still being read.
+            self.room_visit += u64::from(deliberate);
             self.selected_message = None;
             self.confirm_delete = false;
+            self.room_options = false;
             self.editing = None;
-            self.draft = self.composer.draft(room).to_owned();
+            self.back_to_draft(room);
+            self.edit_on(room);
             self.actions.push(Action::Room(if deliberate { Command::Read { room: room.to_owned() } } else { command }));
         } else if deliberate && self.rooms.selected() == Some(room) {
             self.actions.push(Action::Room(Command::Read { room: room.to_owned() }));
@@ -2953,13 +4311,19 @@ pub fn side(row: &FeedRow, me: &str) -> Side {
 }
 
 /// A room row's text: its label, its unread count, and which of the person's own settings are on (T346), so pinned,
-/// muted and hidden read as words and never rest on colour alone. A room with none set reads as before.
-pub fn room_label(row: &crewcraft_ui_model::RoomRow, settings: crewcraft_client_core::room_view::RoomSettings) -> String {
+/// muted and hidden read as words and never rest on colour alone, and "draft" when something `unsent` waits there (T434).
+pub fn room_label(row: &crewcraft_ui_model::RoomRow, settings: crewcraft_client_core::room_view::RoomSettings, unsent: bool) -> String {
     let mut text = if row.unread > 0 { format!("{}  ({})", row.label, row.unread) } else { row.label.clone() };
-    let marks: Vec<&str> = [(settings.pinned, "pinned"), (settings.muted, "muted"), (settings.hidden, "hidden")]
-        .into_iter()
-        .filter_map(|(on, mark)| on.then_some(mark))
-        .collect();
+    let marks: Vec<&str> = [
+        (settings.pinned, "pinned"),
+        (settings.muted, "muted"),
+        (settings.mentions_only && !settings.muted, "mentions only"),
+        (settings.hidden, "hidden"),
+        (unsent, "draft"),
+    ]
+    .into_iter()
+    .filter_map(|(on, mark)| on.then_some(mark))
+    .collect();
     if !marks.is_empty() {
         text.push_str("  ");
         text.push_str(&marks.join(", "));
@@ -2978,8 +4342,12 @@ pub fn visible_rooms(rows: Vec<RoomRow>, filter: &str) -> Vec<RoomRow> {
 
 /// A text label for a live message, including valid file-only messages (T343).
 fn message_text(html: &str) -> String {
-    let text = text::html_to_text(html);
-    if text.trim().is_empty() { "Message with attachments".to_owned() } else { text }
+    or_attachments(&text::html_to_text(html)).to_owned()
+}
+
+/// What stands for a message whose words are `text`: one without words has files.
+fn or_attachments(text: &str) -> &str {
+    if text.trim().is_empty() { "Message with attachments" } else { text }
 }
 
 /// Where messages are not loaded (T353), the controls that load more of them. Above the oldest loaded message there is
@@ -3031,8 +4399,33 @@ fn author_ui(ui: &mut Ui, row: &FeedRow, me: &str) {
     if let FeedRow::Message { author, first_of_group: true, .. } = row {
         ui.add_space(6.0);
         if side(row, me) != Side::Mine {
+            ui.horizontal(|ui| author_name_ui(ui, author));
+        }
+    }
+}
+
+/// Who wrote a message, as widgets in a row. A person is their address. A service account (task T620g) is its name
+/// and the word Service, in words so that it does not depend on colour, and as text so that a screen reader says it.
+/// Only an address that is exactly a service's counts (`service::name_of`): text that merely starts like one, which
+/// an imported message may carry, is shown as it is.
+fn author_name_ui(ui: &mut Ui, author: &str) {
+    match crewcraft_proto::service::name_of(author) {
+        Some(name) => {
+            ui.strong(name);
+            ui.weak("Service");
+        }
+        None => {
             ui.strong(author);
         }
+    }
+}
+
+/// Who wrote or did something, inside a line of text: a service account's name says what it is (task T620g), under
+/// the same rule as `author_name_ui`.
+fn author_text(author: &str) -> Cow<'_, str> {
+    match crewcraft_proto::service::name_of(author) {
+        Some(name) => Cow::Owned(format!("{name} (service)")),
+        None => Cow::Borrowed(author),
     }
 }
 
@@ -3054,7 +4447,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
         FeedRow::Pending { .. } => Vec::new(),
     };
     let own_message = match row {
-        FeedRow::Message { cursor, html, .. } if mine => Some((*cursor, text::html_to_text(html))),
+        FeedRow::Message { cursor, html, .. } if mine => Some((*cursor, text::source(html))),
         _ => None,
     };
     let mut action = None;
@@ -3063,15 +4456,25 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
         None if mine => ui.visuals().selection.bg_fill,
         None => ui.visuals().faint_bg_color,
     };
-    let (text, pending, failed) = match row {
-        FeedRow::Message { html, edited, .. } => {
-            let mut text = message_text(html);
-            if *edited {
-                text.push_str("  (edited)");
-            }
-            (text, false, false)
+    let poll = message_cursor.and_then(|cursor| look.polls.at(cursor));
+    let (words, pending, failed) = match row {
+        FeedRow::Message { .. } if poll.is_some() => {
+            (text::Formatted::plain(poll.map(|poll| poll.question.clone()).unwrap_or_default()), false, false)
         }
-        FeedRow::Pending { body, failed, .. } => (format!("{body}  ({})", if *failed { "Not sent" } else { "Sending" }), true, *failed),
+        FeedRow::Message { html, edited, .. } => {
+            let mut words = std::sync::Arc::unwrap_or_clone(rich_text::words_of(ui, html));
+            if words.text.is_empty() {
+                words = text::Formatted::plain(message_text(html));
+            }
+            if *edited {
+                words.remark("(edited)");
+            }
+            (words, false, false)
+        }
+        FeedRow::Pending { body, failed, .. } => {
+            let text = format!("{body}  ({})", if *failed { "Not sent" } else { "Sending" });
+            (text::Formatted::plain(text), true, *failed)
+        }
     };
     let layout = if mine { Layout::right_to_left(Align::Min) } else { Layout::left_to_right(Align::Min) };
     ui.with_layout(layout, |ui| {
@@ -3079,60 +4482,110 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
         let radius = ui.visuals().window_corner_radius;
         let focused = matches!(row, FeedRow::Message { cursor, .. } if Some(*cursor) == look.focus);
         let stroke = if focused { egui::Stroke::new(2.0, ui.visuals().selection.stroke.color) } else { egui::Stroke::NONE };
-        let shown = egui::Frame::new().fill(fill).stroke(stroke).corner_radius(radius).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-            ui.set_max_width(max);
-            let rich = RichText::new(text);
-            let rich = if failed {
-                rich.color(ui.visuals().error_fg_color)
-            } else if pending {
-                rich.color(ui.visuals().weak_text_color())
-            } else {
-                rich
-            };
-            let label = egui::Label::new(rich).wrap();
-            let label = if selectable.is_some() { label.sense(egui::Sense::click()) } else { label };
-            let response = ui.add(label);
-            if let Some(cursor) = selectable.filter(|_| look.actions) {
-                focus_if(focus_to, Return::Message(cursor), &response);
-                // A message focus moves to comes into view.
-                if response.gained_focus() {
-                    response.scroll_to_me(None);
-                }
-            }
-            if response.clicked()
-                && let Some(cursor) = selectable
-            {
-                action = Some(MessageAction::Select(cursor));
-            }
+        // The bubble around the words selects the message too: one that is only a link has no other words to click.
+        let sense = if selectable.is_some() { egui::Sense::CLICK } else { egui::Sense::empty() };
+        let bubble = ui.scope_builder(egui::UiBuilder::new().sense(sense), |ui| {
+            let around = ui.response();
+            let shown =
+                egui::Frame::new().fill(fill).stroke(stroke).corner_radius(radius).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+                    ui.set_max_width(max);
+                    // One above the other, from the side the bubble is on.
+                    ui.with_layout(Layout::top_down(if mine { Align::Max } else { Align::Min }), |ui| {
+                        // That it is important or urgent, above everything else (T441).
+                        if let Some(importance) = message_cursor.and_then(|cursor| look.marks.get(&cursor)) {
+                            importance::mark_ui(ui, *importance);
+                        }
+                        // The question of a poll is under the word for it (T488).
+                        if poll.is_some() {
+                            ui.label(RichText::new("Poll").small());
+                        }
+                        // What the message quotes, above its own words (T342b).
+                        if let Some(block) = message_cursor.and_then(|cursor| look.quotes.get(&cursor)) {
+                            action = quote::block_ui(ui, block);
+                        }
+                        // Who wrote a forwarded message, and when (T440).
+                        if let Some(origin) = message_cursor.and_then(|cursor| look.origins.get(&cursor)) {
+                            ui.label(RichText::new(forward::origin_line(look.clock, origin)).small().italics());
+                        }
+                        let named = if pending { Vec::new() } else { mentions::named(&words, me) };
+                        let (response, did) = if rich_text::is_plain(&words, &named) {
+                            let rich = RichText::new(words.text);
+                            let rich = if failed {
+                                rich.color(ui.visuals().error_fg_color)
+                            } else if pending {
+                                rich.color(ui.visuals().weak_text_color())
+                            } else {
+                                rich
+                            };
+                            let label = egui::Label::new(rich).wrap();
+                            let label = if selectable.is_some() { label.sense(egui::Sense::click()) } else { label };
+                            let response = ui.add(label);
+                            let did = (response.clicked() || response.secondary_clicked()).then_some(rich_text::Did::Clicked);
+                            (response, did)
+                        } else {
+                            rich_text::words_ui(ui, &words, &named, fill)
+                        };
+                        if let Some(cursor) = selectable.filter(|_| look.actions) {
+                            focus_if(focus_to, Return::Message(cursor), &response);
+                            // A message focus moves to comes into view.
+                            if response.gained_focus() {
+                                response.scroll_to_me(None);
+                            }
+                        }
+                        match (did, selectable) {
+                            (Some(rich_text::Did::Opened(address)), _) => action = Some(MessageAction::OpenLink(address)),
+                            (Some(rich_text::Did::Clicked), Some(cursor)) => action = Some(MessageAction::Select(cursor)),
+                            _ => {}
+                        }
+                        if let Some(poll) = poll {
+                            action = look.polls.ui(ui, poll.cursor, look.actions && !look.read_only, focus_to).or(action.take());
+                        }
+                    });
+                });
+            (around, shown)
         });
+        let (around, shown) = bubble.inner;
+        if action.is_none()
+            && let Some(cursor) = selectable
+            && (around.clicked() || around.secondary_clicked())
+        {
+            action = Some(MessageAction::Select(cursor));
+        }
         // A search result's message comes into view once (T321).
         if focused && look.scroll {
             shown.response.scroll_to_me(Some(Align::Center));
         }
     });
-    // When an imported message was first sent (T350d2).
-    if let FeedRow::Message { cursor, .. } = row
-        && let Some(&sent_ms) = look.times.get(cursor)
-    {
-        let layout = if mine { Layout::right_to_left(Align::Min) } else { Layout::left_to_right(Align::Min) };
-        ui.with_layout(layout, |ui| ui.weak(utc_time(sent_ms)));
+    // What stands under the bubble is on its side too. Buttons that do not fit go on in the next line: a row wider than
+    // the pane would push all that follows out of view.
+    // When the message was sent (T439); an imported one, first sent (T350d2).
+    // Beside it, who has read up to there (T485).
+    if let FeedRow::Message { cursor, .. } = row {
+        let sent = look.times.get(cursor).map(|&sent_ms| shown_time(look.clock, sent_ms));
+        let below: Vec<String> = sent.into_iter().chain(look.seen.get(cursor).cloned()).collect();
+        if !below.is_empty() {
+            let lines = Layout::top_down(if mine { Align::Max } else { Align::Min });
+            ui.with_layout(lines, |ui| ui.weak(below.join("  ")));
+        }
     }
     // The message's files, each with Save (T330e); an image above its chip (T333), named by its file name so a screen
     // reader meets "photo.png, image" rather than an unnamed image.
     for chip in chips {
-        let layout = if mine { Layout::right_to_left(Align::Min) } else { Layout::left_to_right(Align::Min) };
         if let Some(texture) = look.previews.get(&chip.file) {
-            let size = texture.size_vec2();
-            let scale = (PREVIEW_WIDTH / size.x).min(1.0);
+            let size = texture.resolution_vec2();
+            let scale = (PREVIEW_WIDTH.min(ui.available_width()) / size.x).min(1.0);
             ui.with_layout(layout, |ui| ui.add(egui::Image::new((texture.id(), size * scale)).alt_text(chip.name.clone())));
         }
-        ui.with_layout(layout, |ui| {
+        // A long name stands under its button.
+        let side_by_side = text_width(ui, &format!("Save {} {}", chip.name, chip.label())) + 40.0 < ui.available_width();
+        let row = if side_by_side { layout } else { Layout::top_down(if mine { Align::Max } else { Align::Min }) };
+        ui.with_layout(row, |ui| {
             // A file an import could not capture has no bytes to save (T350e).
             if chip.file == [0; 16] {
                 ui.weak(format!("{} (not archived)", chip.name));
                 return;
             }
-            if ui.small_button(format!("Save {}", chip.name)).clicked() {
+            if ui.add(small(ui, format!("Save {}", chip.name))).clicked() {
                 action = Some(MessageAction::Save(chip.clone()));
             }
             ui.label(chip.label());
@@ -3143,12 +4596,12 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
     if let FeedRow::Message { cursor, .. } = row
         && let Some(by_code) = look.reactions.get(cursor)
     {
-        let layout = if mine { Layout::right_to_left(Align::Min) } else { Layout::left_to_right(Align::Min) };
-        ui.with_layout(layout, |ui| {
+        under(ui, layout, |ui| {
             for (code, people) in by_code {
                 let Some(name) = crewcraft_proto::push::reaction_name(*code) else { continue };
                 let yours = people.iter().any(|person| person == me);
-                let chip = ui.add(egui::Button::selectable(yours, format!("{name} {}", people.len())).small());
+                let chip = small(ui, format!("{name} {}", people.len())).selected(yours).frame_when_inactive(yours);
+                let chip = ui.add(chip);
                 if chip.on_hover_text(people.join(", ")).clicked() && !look.read_only {
                     action = Some(MessageAction::React(*cursor, *code, !yours));
                 }
@@ -3163,11 +4616,10 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
                 .and_then(|by_code| by_code.iter().find(|(c, _)| *c == code))
                 .is_some_and(|(_, people)| people.iter().any(|p| p == me))
         };
-        let layout = if mine { Layout::right_to_left(Align::Min) } else { Layout::left_to_right(Align::Min) };
-        ui.with_layout(layout, |ui| {
+        under(ui, layout, |ui| {
             for (index, name) in crewcraft_proto::push::REACTIONS.iter().enumerate() {
                 let code = index as u8 + 1;
-                if ui.small_button(*name).clicked() {
+                if ui.add(small(ui, *name)).clicked() {
                     action = Some(MessageAction::React(cursor, code, !yours(code)));
                 }
             }
@@ -3175,18 +4627,32 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
     }
     if let Some(cursor) = selectable.filter(|cursor| Some(*cursor) == selected) {
         let saved = look.saved.contains(&cursor);
-        let layout = if mine { Layout::right_to_left(Align::Min) } else { Layout::left_to_right(Align::Min) };
-        ui.with_layout(layout, |ui| {
+        under(ui, layout, |ui| {
             ui.horizontal_wrapped(|ui| {
-                if ui.small_button(if saved { "Remove from saved" } else { "Save message" }).clicked() {
+                if ui.add(small(ui, if saved { "Remove from saved" } else { "Save message" })).clicked() {
                     action = Some(MessageAction::SaveMessage(cursor, !saved));
                 }
                 if ui.button("Mark unread from here").clicked() {
                     action = Some(MessageAction::MarkUnread(cursor));
                 }
+                // From an archive too: it is the room it goes to that must take messages (T440).
+                if look.can_forward && ui.button("Forward").clicked() {
+                    action = Some(MessageAction::Forward(cursor));
+                }
+                // Its author may read what it said before, and whoever may delete it (T479).
+                let edited = matches!(row, FeedRow::Message { edited: true, .. });
+                if look.can_link && ui.button("Copy link").clicked() {
+                    action = Some(MessageAction::CopyLink(ui.ctx().clone(), cursor));
+                }
+                if look.versions && edited && (mine || look.moderates) {
+                    let button = ui.add(small(ui, "Earlier versions"));
+                    if button.clicked() {
+                        action = Some(MessageAction::Versions(cursor, button.id));
+                    }
+                }
                 if !look.read_only {
                     let pinned = look.pinned == Some(cursor);
-                    if ui.small_button(if pinned { "Unpin message" } else { "Pin message" }).clicked() {
+                    if ui.add(small(ui, if pinned { "Unpin message" } else { "Pin message" })).clicked() {
                         action = Some(MessageAction::Pin(cursor, !pinned));
                     }
                 }
@@ -3197,10 +4663,9 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
     if let Some(cursor) = message_cursor
         && let Some(&count) = look.replies.get(&cursor)
     {
-        let layout = if mine { Layout::right_to_left(Align::Min) } else { Layout::left_to_right(Align::Min) };
-        ui.with_layout(layout, |ui| {
+        under(ui, layout, |ui| {
             let text = if count == 1 { "1 reply".to_owned() } else { format!("{count} replies") };
-            let replies = ui.small_button(text);
+            let replies = ui.add(small(ui, text));
             if look.actions {
                 focus_if(focus_to, Return::Replies(cursor), &replies);
             }
@@ -3216,41 +4681,99 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
         && !look.read_only
     {
         // Reply goes away with the selection, so focus comes back to the message itself when the thread closes.
-        ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
+        under(ui, layout, |ui| {
+            if confirming && look.moderates {
+                confirm_delete_ui(ui, cursor, "Delete this message for everyone?", focus_to, &mut action);
+                return;
+            }
             if ui.button("Reply").clicked() {
                 action = Some(MessageAction::OpenThread(cursor, Return::Message(cursor)));
+            }
+            if look.can_quote && ui.button("Quote").clicked() {
+                action = Some(MessageAction::Quote(cursor));
+            }
+            if look.can_report {
+                let report = ui.button("Report");
+                if report.clicked() {
+                    action = Some(MessageAction::Report(cursor, report.id));
+                }
+            }
+            // An admin or an owner may delete what others wrote (T477); only its author changes it.
+            if look.moderates {
+                let delete = ui.button("Delete");
+                focus_if(focus_to, Return::Delete(cursor), &delete);
+                if delete.clicked() {
+                    action = Some(MessageAction::AskDelete);
+                }
             }
         });
     }
     if let Some((cursor, text)) = own_message.filter(|(cursor, _)| Some(*cursor) == selected && look.actions && !look.read_only) {
-        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+        under(ui, layout, |ui| {
             if confirming {
-                let keep = ui.button("Keep");
-                focus_if(focus_to, Return::KeepMessage(cursor), &keep);
-                if keep.clicked() {
-                    action = Some(MessageAction::Keep);
-                }
-                if ui.button("Delete").clicked() {
-                    action = Some(MessageAction::Delete(cursor));
-                }
-                ui.label("Delete this message?");
+                confirm_delete_ui(ui, cursor, "Delete this message?", focus_to, &mut action);
             } else {
                 let delete = ui.button("Delete");
                 focus_if(focus_to, Return::Delete(cursor), &delete);
                 if delete.clicked() {
                     action = Some(MessageAction::AskDelete);
                 }
-                if ui.button("Edit").clicked() {
+                // A forwarded message says what someone else wrote (T440), and a poll what people chose from (T488).
+                if !look.origins.contains_key(&cursor) && look.polls.at(cursor).is_none() && ui.button("Edit").clicked() {
                     action = Some(MessageAction::Edit(cursor, text));
                 }
                 if ui.button("Reply").clicked() {
                     action = Some(MessageAction::OpenThread(cursor, Return::Message(cursor)));
+                }
+                if look.can_quote && ui.button("Quote").clicked() {
+                    action = Some(MessageAction::Quote(cursor));
                 }
             }
         });
     }
     ui.add_space(2.0);
     action
+}
+
+/// A row of buttons under a message, on the side of `layout`: side by side in line, whatever their heights are.
+fn under<R>(ui: &mut Ui, layout: Layout, add: impl FnOnce(&mut Ui) -> R) -> R {
+    // As high as one button to begin with, or the row would be centered in all the room there is below.
+    let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(size, layout.with_cross_align(Align::Center).with_main_wrap(true), add).inner
+}
+
+/// A button under a message: a small one, and on a phone one that a finger can hit.
+fn small<'a>(ui: &Ui, text: impl Into<egui::WidgetText>) -> egui::Button<'a> {
+    let button = egui::Button::new(text.into());
+    if ui.spacing().interact_size.y < TOUCH_TARGET { button.small() } else { button }
+}
+
+/// The question before the message at `cursor` is deleted (T316), with focus on its safe answer (T407).
+fn confirm_delete_ui(ui: &mut Ui, cursor: u64, question: &str, focus_to: &mut Option<Return>, action: &mut Option<MessageAction>) {
+    let keep = ui.button("Keep");
+    focus_if(focus_to, Return::KeepMessage(cursor), &keep);
+    if keep.clicked() {
+        *action = Some(MessageAction::Keep);
+    }
+    if ui.button("Delete").clicked() {
+        *action = Some(MessageAction::Delete(cursor));
+    }
+    ui.label(question);
+}
+
+/// How wide `text` is in one line, in the font of labels.
+fn text_width(ui: &Ui, text: &str) -> f32 {
+    egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x
+}
+
+/// What `add` draws, which is `text` in all: in one row where that fits, else one under the other.
+fn row_or_lines(ui: &mut Ui, text: &str, add: impl FnOnce(&mut Ui)) {
+    if text_width(ui, text) + 60.0 < ui.available_width() {
+        ui.horizontal(add);
+    } else {
+        ui.vertical(add);
+        ui.add_space(4.0);
+    }
 }
 
 /// Draw the call history lines with cursors from `from` up to (not including) `upto`, centred and quiet, and return
@@ -3282,22 +4805,33 @@ pub fn previewable(chip: &FileChip) -> bool {
 }
 
 /// Decode an image for a preview (T333), within limits (8192 pixels a side, 256 MiB while decoding), scaled down to
-/// `PREVIEW_WIDTH` pixels wide. `None` for anything that is not such an image.
+/// `PREVIEW_WIDTH` pixels wide, and turned the way the camera noted (T430): a phone stores a photo as its sensor saw it
+/// and writes down which way is up. `None` for anything that is not such an image.
 pub fn decode_preview(bytes: &[u8]) -> Option<egui::ColorImage> {
+    use image::ImageDecoder as _;
+    use image::metadata::Orientation;
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(256 * 1024 * 1024);
-    reader.limits(limits);
-    let decoded = reader.decode().ok()?;
-    let width = PREVIEW_WIDTH as u32;
-    let small = if decoded.width() > width { decoded.thumbnail(width, u32::MAX) } else { decoded };
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder().ok()?;
+    let turn = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    limits.reserve(decoder.total_bytes()).ok()?;
+    decoder.set_limits(limits).ok()?;
+    let decoded = image::DynamicImage::from_decoder(decoder).ok()?;
+    // Scaled down first, so only the small picture is turned. A quarter turn makes its height the width.
+    let on_its_side = matches!(turn, Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH);
+    let (across, most) =
+        if on_its_side { (decoded.height(), (u32::MAX, PREVIEW_WIDTH as u32)) } else { (decoded.width(), (PREVIEW_WIDTH as u32, u32::MAX)) };
+    let mut small = if across > PREVIEW_WIDTH as u32 { decoded.thumbnail(most.0, most.1) } else { decoded };
+    small.apply_orientation(turn);
     let rgba = small.to_rgba8();
     Some(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
 }
 
-/// A time as `2024-03-05 14:07 UTC` (T350d2). Imported times are shown in UTC: the window has no time zone database.
+/// A time as `2024-03-05 14:07 UTC` (T350d2), for a window without a clock and the calendar.
 pub fn utc_time(ms: u64) -> String {
     /// Days in 400 Gregorian years, after which the calendar repeats.
     const CYCLE_DAYS: u64 = 146_097;
@@ -3323,6 +4857,31 @@ fn live_label(ui: &mut Ui, id: &str, text: RichText) {
 /// The heading of the joining, authenticator and sign-in screens: one polite live region they share, so moving to the
 /// next screen changes its text and a screen reader says the new screen. Focus is not moved into a field to say it: on
 /// a phone that would raise the on-screen keyboard unasked (T407).
+/// Scroll what has the focus into view, before this frame is shown. egui asks for a phone's on-screen keyboard only
+/// while the focused field is visible, so a field that the rising keyboard pushed out of view for one frame would send
+/// the keyboard away, come back into view, and call it up again, for ever.
+fn keep_focus_in_view(ui: &Ui) {
+    let focused = ui.memory(|memory| memory.focused()).and_then(|id| ui.ctx().read_response(id));
+    if let Some(focused) = focused.filter(|focused| !ui.clip_rect().contains_rect(focused.rect)) {
+        ui.scroll_to_rect(focused.rect, None);
+        ui.ctx().request_discard("the focused field moved out of view");
+    }
+}
+
+/// A button of the app bar, as wide as the bar. In a short window the bar scrolls to the one that gets the focus.
+pub(crate) fn app_bar_button(ui: &mut Ui, height: f32, selected: bool, text: &str) -> egui::Response {
+    let button = ui.add_sized([ui.available_width(), height], egui::Button::selectable(selected, text));
+    if button.gained_focus() {
+        button.scroll_to_me(None);
+    }
+    button
+}
+
+/// Whether the back button was pressed. Holding it down counts once.
+fn back_pressed(ui: &Ui) -> bool {
+    ui.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Key { key: Key::BrowserBack, pressed: true, repeat: false, .. })))
+}
+
 fn screen_heading(ui: &mut Ui, text: &str) {
     live_label(ui, "crewcraft-screen-heading", RichText::new(text).heading());
 }

@@ -1,6 +1,10 @@
-//! CrewCraft client executable: with no arguments it opens the desktop window (`app`, task T309); `--version` and the
-//! loopback `lab chat` terminal client stay for development. On iOS the same window opens through `crewcraft::ios`
-//! (task T421).
+//! CrewCraft client executable: with no arguments it opens the desktop window (`app`, task T309); `start-with-system`
+//! reads or sets whether it starts when its person signs in to the computer (T355); `--version` and the loopback
+//! `lab chat` and `lab call` (T454) terminal clients stay for development. On iOS the same window opens through `crewcraft::ios`
+//! (task T421). `service enroll` enrolls this host as a device of a service account (task T620d), `service check`
+//! asks the server whether it still admits it (task T620e), `service post` posts a message as it (task T620f),
+//! `service notify` posts one in a person's own room (task T621), and `service read` and `service reply` follow a room
+//! and answer a message there (task T622b).
 
 // A release build on Windows is a GUI program: no console window opens behind it.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -11,28 +15,45 @@ use std::fs::File;
 use std::io::{self, BufRead, Cursor, IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use crewcraft::bootstrap_transport::BootstrapEndpoint;
+use crewcraft::call_sound::CallDesk;
+use crewcraft::device_commands;
 use crewcraft::enroll_client::{FirstTotpCode, TotpSetup};
+use crewcraft::lab_client::LabSession;
 use crewcraft::lab_device::{LabDevice, LabDeviceKey};
-use crewcraft_client_core::room_view::Shown;
+use crewcraft::room_commands::{self, printable};
+use crewcraft::second_start;
+#[cfg(not(target_os = "ios"))]
+use crewcraft::second_start::Start;
+use crewcraft::server_endpoint::ServerEndpoint;
+use crewcraft::signed_in::Credentials;
+use crewcraft::worker::{Installed, Worker, WorkerConfig};
+use crewcraft_client_core::room_view::{Importance, Shown};
+use crewcraft_desktop_ui::shown_time;
 use crewcraft_enroll::EnrollmentCode;
 use crewcraft_enroll::server_trust::RootFingerprint;
+use crewcraft_proto::members::{Changes, MemberChange, MemberRole};
 use crewcraft_proto::message::MAX_BODY;
+use crewcraft_proto::room_details::Detail;
 use crewcraft_proto::signin::{MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES};
 use zeroize::Zeroizing;
 
 const MAX_ROOT_DER: u64 = 16 * 1024;
 /// Entries the lab command accepts at the confirmation prompt before it gives up.
 const CONFIRM_ATTEMPTS: u32 = 3;
+/// How long `service enroll` waits for the server, for its root and then for the enrollment, and `service check` for
+/// its answer.
+const SERVICE_ENROLL_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("CrewCraft lab: {error}");
+            eprintln!("crewcraft: {error}");
             ExitCode::FAILURE
         }
     }
@@ -40,14 +61,26 @@ fn main() -> ExitCode {
 
 fn run(args: &[OsString]) -> io::Result<()> {
     match args {
-        [] => window()?,
+        [] => window(env::var(second_start::LINK_VARIABLE).ok().as_deref())?,
+        // As the system starts it for a link the person opened in another program (T499).
+        [link] if link.to_str().is_some_and(|link| link.starts_with("crewcraft://")) => {
+            let link = text_arg(link)?;
+            second_start::out_of_sight(link);
+            window(Some(link))?
+        }
         #[cfg(target_os = "ios")]
         [flag] if flag == crewcraft::ios::FOCUS_FIRST_FIELD => {
             version();
             crewcraft::ios::run(true)?;
         }
         [flag] if flag == "--version" => version(),
-        [lab, chat, address, root_path, fingerprint, email, room] if lab == "lab" && chat == "chat" => {
+        [word] if word == "licenses" => licenses(None)?,
+        [word, name] if word == "licenses" => licenses(Some(text_arg(name)?))?,
+        [word] if word == "start-with-system" => start_with_system(None)?,
+        [word, choice] if word == "start-with-system" && (choice == "on" || choice == "off") => start_with_system(Some(choice == "on"))?,
+        [word] if word == "sound" => sound(None)?,
+        [word, kind, which] if word == "sound" => sound(Some((text_arg(kind)?, text_arg(which)?)))?,
+        [lab, what, address, root_path, fingerprint, email, room] if lab == "lab" && (what == "chat" || what == "call") => {
             if !io::stdin().is_terminal() || !io::stdout().is_terminal() || !io::stderr().is_terminal() {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, "use a private interactive terminal"));
             }
@@ -75,14 +108,177 @@ fn run(args: &[OsString]) -> io::Result<()> {
             drop(password);
             println!("Enrollment complete. Use a newer authenticator code for the first sign-in.");
             println!("Keep this client open to retain its lab device key across server restarts.");
-            chat_loop(&device, email, room)?;
+            if what == "chat" {
+                chat_loop(&device, email, room)?;
+            } else {
+                let server = ServerEndpoint::new(address, "localhost", pin, &root_der).map_err(lab_error)?;
+                call(server, &device, email, room)?;
+            }
+        }
+        [service, enroll, invitation, store, name] if service == "service" && enroll == "enroll" => {
+            service_enroll(Path::new(invitation), Path::new(store), text_arg(name)?)?
+        }
+        [service, check, store] if service == "service" && check == "check" => {
+            let (subject, certificate) = crewcraft::service_cli::check_keeping(Path::new(store), SERVICE_ENROLL_TIMEOUT).map_err(io::Error::other)?;
+            println!("The server answered: it admits this host as {subject}.");
+            certificate_note(certificate);
+        }
+        [service, post, store, room, key] if service == "service" && post == "post" => {
+            let (room, key) = (text_arg(room)?, text_arg(key)?);
+            service_post(|text| crewcraft::service_cli::post_keeping(Path::new(store), room, key, text, SERVICE_ENROLL_TIMEOUT))?
+        }
+        [service, notify, store, person, room_name, key] if service == "service" && notify == "notify" => {
+            let (person, room_name, key) = (text_arg(person)?, text_arg(room_name)?, text_arg(key)?);
+            service_post(|text| crewcraft::service_cli::notify_keeping(Path::new(store), person, room_name, key, text, SERVICE_ENROLL_TIMEOUT))?
+        }
+        [service, link, store, room, message @ ..] if service == "service" && link == "link" && message.len() <= 1 => {
+            let message = message.first().map(|number| position(text_arg(number)?)).transpose()?;
+            println!("{}", crewcraft::service_cli::link(Path::new(store), text_arg(room)?, message).map_err(io::Error::other)?);
+        }
+        [service, room, store, record, name, people @ ..] if service == "service" && room == "room" => {
+            service_room(Path::new(store), text_arg(record)?, text_arg(name)?, people)?
+        }
+        [service, read, store, room, after] if service == "service" && read == "read" => {
+            service_read(Path::new(store), text_arg(room)?, position(text_arg(after)?)?)?
+        }
+        [service, reply, store, room, message, key] if service == "service" && reply == "reply" => {
+            let (room, message, key) = (text_arg(room)?, position(text_arg(message)?)?, text_arg(key)?);
+            service_post(|text| crewcraft::service_cli::reply_keeping(Path::new(store), room, message, key, text, SERVICE_ENROLL_TIMEOUT))?
         }
         _ => {
+            eprintln!("crewcraft <crewcraft://... link>");
+            eprintln!("    Open the link in the app that runs, or start it: a link to a room or a message, or an invitation.");
+            eprintln!("crewcraft licenses [name]");
+            eprintln!("crewcraft start-with-system [on|off]");
+            eprintln!("crewcraft sound [microphone|speaker|camera <number>|system]");
+            eprintln!("crewcraft sound tone|all on|off");
+            eprintln!("    List the microphones and speakers for calls, the chosen ones marked *, or choose one by its number.");
+            eprintln!("    CrewCraft reads the choice when it starts.");
+            eprintln!("crewcraft service enroll <invitation-file> <new-store-folder> <device-name>");
+            eprintln!("    Enroll this host as a device of a service account, with the invitation file the server's owner made");
+            eprintln!("    (crewcraft-server service). Use - to read the invitation from standard input.");
+            eprintln!("crewcraft service check <store-folder>");
+            eprintln!("    Connect as the service enrolled in that folder and wait for the server's answer. It answers only while");
+            eprintln!("    it admits this host; the command fails once the device is revoked or the service removed.");
+            eprintln!("    Every service command but enroll also renews the host's certificate when it is in its last 30 days.");
+            eprintln!("crewcraft service post <store-folder> <room> <key>");
+            eprintln!("    Post the text on standard input in a room the service is in, once for the key: 1 to 64 printable");
+            eprintln!("    characters of your choosing, with no space. Running it again with the same key and text posts nothing");
+            eprintln!("    new. Prints the message's number and \"posted\" or \"found\", or \"refused\" and the refusal's code.");
+            eprintln!("crewcraft service notify <store-folder> <email> <room-name> <key>");
+            eprintln!("    Post the text on standard input for one person, in a room of their own with that name, once for the");
+            eprintln!("    key. The server makes the room the first time. Prints what service post prints.");
+            eprintln!("crewcraft service room <store-folder> <record> <room-name> <email>...");
+            eprintln!("crewcraft service link <store-folder> <room> [<message>]");
+            eprintln!("    Make sure there is a room for a record in another system, such as a ticket, and that these people are in");
+            eprintln!("    it. The record is your own name for it, 1 to 64 printable characters with no space. Prints the room's");
+            eprintln!("    short name and \"made\" or \"found\", then \"absent\" and the address of each person who is not in it.");
+            eprintln!("crewcraft service read <store-folder> <room> <position>");
+            eprintln!("    Print the messages of a room the service may read that were posted, edited or deleted after the");
+            eprintln!("    position, 0 the first time: one JSON object a line, and a last one with \"next\", the position for the");
+            eprintln!("    next time, and \"more\", whether to ask again now. An owner lets a service read a room");
+            eprintln!("    (crewcraft-server service-read).");
+            eprintln!("crewcraft service reply <store-folder> <room> <message-number> <key>");
+            eprintln!("    Post the text on standard input in a room the service may read, as an answer to that message, once for");
+            eprintln!("    the key. Prints what service post prints.");
             eprintln!("crewcraft lab chat <loopback-address> <root.der> <root-sha256> <email> <room>");
+            eprintln!("crewcraft lab call <loopback-address> <root.der> <root-sha256> <email> <room>");
+            eprintln!("    Start the call of a room or join the one there is, with this computer's microphone and speaker");
+            eprintln!("    (crewcraft sound). In the call: {}.", crewcraft::call_command::COMMANDS);
             return Err(invalid("unknown command"));
         }
     }
     Ok(())
+}
+
+/// `sound` (task T452): the choice of the dialog in the window, for this computer.
+fn sound(change: Option<(&str, &str)>) -> io::Result<()> {
+    let dir = crewcraft::app::data_dir().ok_or_else(|| io::Error::other("this computer has no user data folder"))?;
+    let devices = crewcraft::call_sound::system_devices();
+    print!("{}", crewcraft::sound_file::command(&dir, devices.as_ref(), change).map_err(io::Error::other)?);
+    Ok(())
+}
+
+/// `service enroll` (task T620d). The invitation holds a one-time code, so it comes from a file or standard input,
+/// never from the command line, where other accounts on the host could read it.
+fn service_enroll(invitation: &Path, store: &Path, device_name: &str) -> io::Result<()> {
+    let link = if invitation == Path::new("-") {
+        crewcraft::service_cli::read_invitation(&mut io::stdin().lock())
+    } else {
+        crewcraft::service_cli::read_invitation(&mut File::open(invitation)?)
+    }
+    .map_err(io::Error::other)?;
+    let enrolled = crewcraft::service_cli::enroll(&link, store, device_name, SERVICE_ENROLL_TIMEOUT).map_err(io::Error::other)?;
+    println!("Enrolled as {}. The device record is {} (it holds the private key; keep it owner-only).", enrolled.subject, enrolled.record.display());
+    Ok(())
+}
+
+/// `service post` (task T620f), `service notify` (task T621) and `service reply` (task T622b), which `send` tells apart. The text comes from standard
+/// input, so it can be long and is in no command line. The line ends at its end are not part of the message. A refusal
+/// prints its code too, for a program that runs the command and must tell one from another.
+fn service_post(
+    send: impl FnOnce(&str) -> Result<(crewcraft::service_cli::Posted, crewcraft::service_cli::Certificate), crewcraft::service_cli::ServiceError>,
+) -> io::Result<()> {
+    let text = crewcraft::service_cli::read_text(&mut io::stdin().lock()).map_err(io::Error::other)?;
+    let (posted, certificate) = send(&text).map_err(|error| {
+        if let crewcraft::service_cli::ServiceError::NotPosted(code) = error {
+            println!("refused {code}");
+        }
+        io::Error::other(error)
+    })?;
+    println!("{} {}", posted.cursor, if posted.found { "found" } else { "posted" });
+    certificate_note(certificate);
+    Ok(())
+}
+
+/// `service room` (task T494): the room of a record, for a program. A refusal prints its code, as `service_post`.
+fn service_room(store: &Path, record: &str, name: &str, people: &[std::ffi::OsString]) -> io::Result<()> {
+    use crewcraft::service_cli::{ServiceError, room_keeping};
+    let people = people.iter().map(|person| text_arg(person).map(str::to_owned)).collect::<io::Result<Vec<_>>>()?;
+    let (linked, certificate) = room_keeping(store, record, name, &people, SERVICE_ENROLL_TIMEOUT).map_err(|error| {
+        if let ServiceError::NoRoom(code) = error {
+            println!("refused {code}");
+        }
+        io::Error::other(error)
+    })?;
+    print!("{}", crewcraft::service_cli::room_lines(&linked));
+    certificate_note(certificate);
+    Ok(())
+}
+
+/// `service read` (task T622b): what changed in the room, for a program. It prints everything or, when it fails, nothing
+/// but the refusal's code.
+fn service_read(store: &Path, room: &str, after: u64) -> io::Result<()> {
+    use crewcraft::service_cli::{ServiceError, read_keeping};
+    let (read, certificate) = read_keeping(store, room, after, SERVICE_ENROLL_TIMEOUT).map_err(|error| {
+        if let ServiceError::NotRead(code) = error {
+            print!("{}", crewcraft::service_read_json::refused(code));
+        }
+        io::Error::other(error)
+    })?;
+    print!("{}", crewcraft::service_read_json::lines(&read));
+    certificate_note(certificate);
+    Ok(())
+}
+
+/// A position in a room, or a message's number, which is one.
+fn position(text: &str) -> io::Result<u64> {
+    text.parse().map_err(|_| invalid("a position or a message number is a whole number"))
+}
+
+/// Say what became of the service's certificate (task T620h), on standard error: a script reads the command's own
+/// answer from standard output. A certificate that was not renewed is a warning, not a failure of the command.
+fn certificate_note(certificate: crewcraft::service_cli::Certificate) {
+    use crewcraft::service_cli::Certificate;
+    match certificate {
+        Certificate::NotDue => {}
+        Certificate::Renewed { .. } => eprintln!("crewcraft: this host's certificate was renewed and saved."),
+        Certificate::NotRenewed(why) => {
+            eprintln!("crewcraft: warning: this host's certificate is due for renewal and was not renewed: {why}.");
+            eprintln!("    The next service command asks again. If this warning stays, enroll this host again before the");
+            eprintln!("    certificate runs out (the server's owner makes a new invitation with crewcraft-server service-code).");
+        }
+    }
 }
 
 /// The app's icon, decoded for the window title bar and task bar.
@@ -101,23 +297,31 @@ fn icon() -> Option<eframe::egui::IconData> {
 
 /// On iOS: the version line (it shows in the app's log), then the window, which never returns.
 #[cfg(target_os = "ios")]
-fn window() -> io::Result<()> {
+fn window(_link: Option<&str>) -> io::Result<()> {
     version();
     crewcraft::ios::run(false)
 }
 
 #[cfg(not(target_os = "ios"))]
-fn window() -> io::Result<()> {
+fn window(link: Option<&str>) -> io::Result<()> {
+    let start = crewcraft::app::data_dir().map(|dir| second_start::start(&dir, link, second_start::PATIENCE));
+    let running = match start {
+        Some(Start::HandedOver) => return Ok(()),
+        Some(Start::First(running)) => Some(running),
+        Some(Start::Unknown) | None => None,
+    };
     // wgpu first: on Windows it uses Direct3D 12, which falls back to the WARP software renderer when there is no GPU
     // driver (VMs, remote desktops), where only OpenGL 1.1 exists. OpenGL (glow) is the fallback if wgpu cannot start.
-    match open_window(eframe::Renderer::Wgpu) {
+    match open_window(eframe::Renderer::Wgpu, link, running.as_ref()) {
         Ok(()) => Ok(()),
-        Err(first) => open_window(eframe::Renderer::Glow).map_err(|second| io::Error::other(format!("{first}; then {second}"))),
+        Err(first) => {
+            open_window(eframe::Renderer::Glow, link, running.as_ref()).map_err(|second| io::Error::other(format!("{first}; then {second}")))
+        }
     }
 }
 
 #[cfg(not(target_os = "ios"))]
-fn open_window(renderer: eframe::Renderer) -> io::Result<()> {
+fn open_window(renderer: eframe::Renderer, link: Option<&str>, running: Option<&second_start::Running>) -> io::Result<()> {
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("CrewCraft")
         .with_app_id("crewcraft")
@@ -128,14 +332,55 @@ fn open_window(renderer: eframe::Renderer) -> io::Result<()> {
     }
     let options = eframe::NativeOptions { viewport, renderer, ..Default::default() };
     let join = crewcraft::app::join_from_link(crewcraft::app::JOIN_TIMEOUT);
-    eframe::run_native("CrewCraft", options, Box::new(move |creation| Ok(Box::new(crewcraft::app::DesktopApp::new(&creation.egui_ctx, join)))))
-        .map_err(|error| io::Error::other(format!("{renderer:?}: {error}")))
+    let (link, running) = (link.map(str::to_owned), running.cloned());
+    let app = move |creation: &eframe::CreationContext<'_>| {
+        let mut app = crewcraft::app::DesktopApp::new(&creation.egui_ctx, join);
+        if let Some(running) = &running {
+            app.listen(&creation.egui_ctx, running);
+        }
+        if let Some(link) = &link {
+            app.open_link(link);
+        }
+        Ok(Box::new(app) as Box<dyn eframe::App>)
+    };
+    eframe::run_native("CrewCraft", options, Box::new(app)).map_err(|error| io::Error::other(format!("{renderer:?}: {error}")))
 }
 
 fn version() {
     let (major, minor) = crewcraft_client_core::PROTOCOL_VERSION;
     // The release version `cargo xtask` stamps the build with, or the workspace's 0.0.0 for an unstamped build.
     println!("crewcraft {} (protocol {major}.{minor})", option_env!("CREWCRAFT_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")));
+}
+
+/// Name the software in this program with its license, or print the license texts of `name`, as the About dialog does (T471).
+fn licenses(name: Option<&str>) -> io::Result<()> {
+    let list = crewcraft_desktop_ui::licenses::licenses(&crewcraft::license_files::read);
+    if list.is_empty() {
+        return Err(io::Error::other("this copy came without its license files; every package of CrewCraft has them"));
+    }
+    let mut out = io::stdout().lock();
+    let Some(name) = name else {
+        return list.iter().try_for_each(|license| writeln!(out, "{}: {}", license.name, license.license));
+    };
+    // Named with or without its version.
+    let mut wanted = list.iter().filter(|license| license.name == name || license.name.split(' ').next() == Some(name)).peekable();
+    if wanted.peek().is_none() {
+        return Err(io::Error::other(format!("nothing in CrewCraft is called {name:?}; `crewcraft licenses` lists all names")));
+    }
+    wanted.try_for_each(|license| writeln!(out, "{}: {}\n\n{}\n", license.name, license.license, license.text))
+}
+
+/// Say whether CrewCraft starts when its person signs in to this computer, after turning that on or off when
+/// `change` says so (T355). The tray menu's check item does the same.
+fn start_with_system(change: Option<bool>) -> io::Result<()> {
+    let failed = |reason: String| io::Error::other(format!("start with the system: {reason}"));
+    let autostart = crewcraft_autostart::Autostart::for_this_app().map_err(failed)?;
+    if let Some(on) = change {
+        autostart.set(on).map_err(failed)?;
+    }
+    let on = autostart.is_on().map_err(failed)?;
+    println!("CrewCraft starts when you sign in to this computer: {}", if on { "on" } else { "off" });
+    Ok(())
 }
 
 fn text_arg(arg: &OsString) -> io::Result<&str> {
@@ -186,6 +431,10 @@ fn confirm_setup(setup: TotpSetup<'_>, deadline: Instant) -> Option<FirstTotpCod
     if Instant::now() >= deadline {
         return None;
     }
+    if setup.existing_account() {
+        eprintln!("You have an account on this server. Use the authenticator you already have for it.");
+        return typed_code(deadline);
+    }
     let query = setup.protected_uri().split_once('?')?.1;
     let key = query.split('&').find_map(|item| item.strip_prefix("secret="))?;
     if key.is_empty() || key.len() > 128 || !key.bytes().all(|byte| byte.is_ascii_uppercase() || (b'2'..=b'7').contains(&byte)) {
@@ -197,6 +446,10 @@ fn confirm_setup(setup: TotpSetup<'_>, deadline: Instant) -> Option<FirstTotpCod
         writeln!(display, "{key}").ok()?;
         display.flush().ok()?;
     }
+    typed_code(deadline)
+}
+
+fn typed_code(deadline: Instant) -> Option<FirstTotpCode> {
     // A mistyped entry is asked again here, before anything is sent; the server sees one code.
     // Ctrl+C or a closed terminal still cancels at once.
     for attempt in 1..=CONFIRM_ATTEMPTS {
@@ -213,6 +466,22 @@ fn confirm_setup(setup: TotpSetup<'_>, deadline: Instant) -> Option<FirstTotpCod
     }
     eprintln!("That was not a 6-digit code.");
     None
+}
+
+/// `lab call` (task T454): a call with the devices chosen for this computer, for the lab device just enrolled.
+fn call(server: ServerEndpoint, device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> {
+    let choice = crewcraft::app::data_dir().as_deref().map_or_else(|| Ok(Default::default()), crewcraft::sound_file::load);
+    let choice = choice.map_err(io::Error::other)?;
+    let desk = CallDesk::new(crewcraft::call_sound::system_devices(), choice);
+    let installed = Installed { sound: Some(Arc::new(desk)), ..Installed::kept_nowhere() };
+    let worker = Worker::start_installed(server, device.identity(), WorkerConfig::default(), installed, || {})?;
+    let password = read_secret("Password: ", MAX_PASSWORD_BYTES)?;
+    let code = read_secret("Current authenticator code: ", 6)?;
+    let credentials = Credentials::new(email, &password, &code).ok_or_else(|| invalid("invalid credentials"))?;
+    let (typed, lines) = mpsc::channel();
+    // It ends with the program: a read of the terminal cannot be stopped.
+    std::thread::spawn(move || io::stdin().lines().map_while(Result::ok).all(|line| typed.send(line).is_ok()));
+    crewcraft::call_command::run(&worker, credentials, room, &lines, &mut |line| println!("{line}")).map_err(io::Error::other)
 }
 
 fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> {
@@ -238,13 +507,21 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
                 Ok(open) => {
                     session = Some(open);
                     println!("Signed in.");
-                    println!("Commands: post <message>, edit <cursor> <message>, delete <cursor>, sync, quit.");
+                    println!(
+                        "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, sync, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {}, quit.",
+                        room_commands::COMMANDS
+                    );
                 }
                 Err(error) => eprintln!("Sign-in failed ({error:?}). Try a fresh code."),
             }
         } else if let Some(active) = &mut session {
             if let Some(message) = command.strip_prefix("post ") {
                 match active.post(room, message) {
+                    Ok(cursor) => println!("Sent at {cursor}."),
+                    Err(error) => eprintln!("Post failed ({error:?})."),
+                }
+            } else if let Some((importance, message)) = marked_message(command) {
+                match active.marked(importance, |active| active.post(room, message)) {
                     Ok(cursor) => println!("Sent at {cursor}."),
                     Err(error) => eprintln!("Post failed ({error:?})."),
                 }
@@ -268,20 +545,62 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
                 } else {
                     eprintln!("Use delete <cursor>.");
                 }
+            } else if let Some(arguments) = command.strip_prefix("forward ") {
+                forward_command(active, room, arguments);
             } else if command == "sync" {
                 match active.sync(room) {
                     Ok((head, lines)) => {
+                        // Each message with when it was sent, from a server that says (T439).
+                        let times: std::collections::BTreeMap<u64, u64> = active.sent_times(room).into_iter().collect();
+                        let origins: std::collections::BTreeMap<_, _> = active.origins(room).into_iter().collect();
+                        let marks: std::collections::BTreeMap<_, _> = active.marks_in(room).into_iter().collect();
                         for entry in lines {
                             if let Shown::Line(line) = entry {
-                                println!("{} {} {}", line.cursor, printable(&line.author), printable(&line.html));
+                                let clock = Some(crewcraft::local_clock::clock());
+                                let sent = times.get(&line.cursor).map_or(String::new(), |ms| format!("{} ", shown_time(clock, *ms)));
+                                // And that it is important or urgent (T441).
+                                let mark =
+                                    marks.get(&line.cursor).map_or("", |mark| if *mark == Importance::Urgent { "(urgent) " } else { "(important) " });
+                                // And who wrote a forwarded one (T440).
+                                let origin =
+                                    origins.get(&line.cursor).map_or(String::new(), |origin| format!("(from {}) ", printable(&origin.author)));
+                                println!("{} {sent}{} {mark}{origin}{}", line.cursor, printable(&line.author), printable(&line.html));
                             }
                         }
                         println!("History through {head}.");
                     }
                     Err(error) => eprintln!("Sync failed ({error:?})."),
                 }
+            } else if command == "members" {
+                match active.list_members(room) {
+                    Ok(members) => {
+                        for (person, role) in &members.people {
+                            println!("{} {}", role_word(*role), printable(person));
+                        }
+                        let more = if members.more { ", and more" } else { "" };
+                        println!("{} people{more}. {}", members.people.len(), changes_sentence(members.changes));
+                    }
+                    Err(error) => eprintln!("Members failed ({error:?})."),
+                }
+            } else if let Some(arguments) = command.strip_prefix("member ") {
+                member_command(active, room, arguments);
+            } else if command == "room" {
+                room_command(active, room);
+            } else if let Some(name) = command.strip_prefix("rename ") {
+                describe_command(active, room, Detail::Name, name.trim());
+            } else if let Some(topic) = command.strip_prefix("topic").filter(|rest| rest.is_empty() || rest.starts_with(' ')) {
+                describe_command(active, room, Detail::Topic, topic.trim());
+            } else if let Some(answer) = room_commands::run(active, room, command).or_else(|| device_commands::run(active, command)) {
+                match answer {
+                    Ok(said) => println!("{said}"),
+                    Err(why) => eprintln!("{why}"),
+                }
             } else {
-                println!("Commands: post <message>, edit <cursor> <message>, delete <cursor>, sync, signin, quit.");
+                println!(
+                    "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, sync, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {}, {}, signin, quit.",
+                    room_commands::COMMANDS,
+                    device_commands::COMMANDS
+                );
             }
         } else {
             println!("Type signin to connect.");
@@ -289,6 +608,97 @@ fn chat_loop(device: &LabDevice<'_>, email: &str, room: &str) -> io::Result<()> 
     }
 }
 
-fn printable(text: &str) -> String {
-    text.chars().filter(|character| !character.is_control()).collect()
+const MEMBER_COMMANDS: &str = "members, member add|remove|member|admin|owner <email>";
+const ROOM_COMMANDS: &str = "room, rename <name>, topic [<text>]";
+
+/// `important <message>` or `urgent <message>`: a marked message (T441).
+fn marked_message(command: &str) -> Option<(Importance, &str)> {
+    let (word, message) = command.split_once(' ')?;
+    match word {
+        "important" => Some((Importance::Important, message)),
+        "urgent" => Some((Importance::Urgent, message)),
+        _ => None,
+    }
+}
+
+/// `forward <cursor> <room>`: copy a message of this room, with its files, to another room (T440).
+fn forward_command(active: &mut LabSession, room: &str, arguments: &str) {
+    let Some((Ok(target @ 1..), to)) = arguments.split_once(' ').map(|(cursor, to)| (cursor.parse::<u64>(), to.trim())) else {
+        return eprintln!("Use forward <cursor> <room>.");
+    };
+    match active.forward(room, target, to) {
+        Ok(cursor) => println!("Forwarded {target} to {} at {cursor}.", printable(to)),
+        Err(error) => eprintln!("Forward failed ({error:?})."),
+    }
+}
+
+/// `room`: the room's name and topic, as the server lists them now.
+fn room_command(active: &mut LabSession, room: &str) {
+    if !active.describes_rooms() {
+        return eprintln!("This server does not name rooms or keep topics.");
+    }
+    if let Err(error) = active.list_rooms() {
+        return eprintln!("Room failed ({error:?}).");
+    }
+    match active.room_details().get(room) {
+        Some((name, topic)) if topic.is_empty() => println!("Name: {}. No topic.", printable(name)),
+        Some((name, topic)) => println!("Name: {}. Topic: {}", printable(name), printable(topic)),
+        None => eprintln!("You are not in {room}."),
+    }
+}
+
+/// `rename <name>` and `topic [<text>]`: give the room another name or topic; `topic` alone removes it.
+fn describe_command(active: &mut LabSession, room: &str, what: Detail, text: &str) {
+    match active.describe_room(room, what, text) {
+        Ok(cursor) => println!("Done at {cursor}."),
+        Err(error) => eprintln!("Room change failed ({error:?})."),
+    }
+}
+
+fn role_word(role: MemberRole) -> &'static str {
+    match role {
+        MemberRole::Guest => "guest",
+        MemberRole::Member => "member",
+        MemberRole::Admin => "admin",
+        MemberRole::Owner => "owner",
+    }
+}
+
+fn changes_sentence(changes: Changes) -> &'static str {
+    match changes {
+        Changes::Any => "Admins and owners can add, remove and change people.",
+        Changes::RemovalOnly => "Nobody can be added here; people can leave or be removed.",
+        Changes::Fixed => "Who is in this conversation cannot be changed.",
+    }
+}
+
+/// `member <change> <email>`: add or remove someone (one's own address: leave), or give them another role. The role
+/// the person has now is read first, because the server refuses a role change made against an old list.
+fn member_command(active: &mut LabSession, room: &str, arguments: &str) {
+    let change = arguments.split_once(' ').and_then(|(word, person)| {
+        let change = match word {
+            "add" => MemberChange::Add,
+            "remove" => MemberChange::Remove,
+            "member" => MemberChange::MakeMember,
+            "admin" => MemberChange::MakeAdmin,
+            "owner" => MemberChange::MakeOwner,
+            _ => return None,
+        };
+        Some((change, person.trim()))
+    });
+    let Some((change, person)) = change else {
+        eprintln!("Use member add|remove|member|admin|owner <email>.");
+        return;
+    };
+    let seen = match active.list_members(room) {
+        Ok(members) => members.people.iter().find(|(member, _)| member == person).map_or(MemberRole::Member, |(_, role)| *role),
+        Err(error) => {
+            eprintln!("Members failed ({error:?}).");
+            return;
+        }
+    };
+    match active.change_member(room, person, change, seen) {
+        Ok(cursor) => println!("Done at {cursor}."),
+        Err(error) => eprintln!("Member change failed ({error:?})."),
+    }
 }

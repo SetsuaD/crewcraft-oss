@@ -47,8 +47,7 @@ impl Client {
         let mut change = rtc.sdp_api();
         let camera = change.add_media(MediaKind::Video, Direction::SendOnly, None, None, None);
         let screen = change.add_media(MediaKind::Video, Direction::SendOnly, None, None, None);
-        let camera_slots =
-            (0..CAMERA_SLOTS).map(|_| change.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None)).collect();
+        let camera_slots = (0..CAMERA_SLOTS).map(|_| change.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None)).collect();
         let screen_slot = change.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
         let (offer, pending) = change.apply().unwrap();
         let client = Client { address, rtc, camera, screen, camera_slots, screen_slot, pending: Some(pending), events: Vec::new() };
@@ -79,10 +78,7 @@ impl Client {
 
     /// Every video frame received, with the section it arrived on.
     fn received(&self) -> Vec<(Mid, Vec<u8>)> {
-        self.events
-            .iter()
-            .filter_map(|event| if let Event::MediaData(data) = event { Some((data.mid, data.data.to_vec())) } else { None })
-            .collect()
+        self.events.iter().filter_map(|event| if let Event::MediaData(data) = event { Some((data.mid, data.data.to_vec())) } else { None }).collect()
     }
 
     /// Keyframe requests that arrived for the section `mid` this client sends.
@@ -187,10 +183,8 @@ fn camera_and_screen_reach_their_own_call_only() {
     let screen = net.show(a1, true, 0, 30);
 
     let at_a2 = net.clients[a2].received();
-    let on_camera: Vec<&Vec<u8>> =
-        at_a2.iter().filter(|(mid, _)| net.clients[a2].camera_slots.contains(mid)).map(|(_, frame)| frame).collect();
-    let on_screen: Vec<&Vec<u8>> =
-        at_a2.iter().filter(|(mid, _)| *mid == net.clients[a2].screen_slot).map(|(_, frame)| frame).collect();
+    let on_camera: Vec<&Vec<u8>> = at_a2.iter().filter(|(mid, _)| net.clients[a2].camera_slots.contains(mid)).map(|(_, frame)| frame).collect();
+    let on_screen: Vec<&Vec<u8>> = at_a2.iter().filter(|(mid, _)| *mid == net.clients[a2].screen_slot).map(|(_, frame)| frame).collect();
     assert!(on_camera.len() >= 27, "only {} of 30 camera frames reached a camera slot", on_camera.len());
     assert!(on_screen.len() >= 27, "only {} of 30 screen frames reached the screen slot", on_screen.len());
     assert!(on_camera.iter().all(|frame| camera.contains(frame)), "a camera slot carried something else");
@@ -241,4 +235,46 @@ fn a_newcomer_gets_a_keyframe() {
     let at_a3 = net.clients[a3].received();
     assert!(at_a3.len() >= 18, "only {} of A1's 20 frames reached the newcomer", at_a3.len());
     assert!(at_a3.iter().all(|(_, frame)| after.contains(frame)));
+}
+
+#[test]
+fn a_second_screen_share_waits_for_the_first() {
+    let mut net = Net::new();
+    let a1 = net.join(1, CALL_A, "ana@example.org");
+    let a2 = net.join(2, CALL_A, "ben@example.org");
+    let a3 = net.join(3, CALL_A, "dan@example.org");
+    net.connect();
+    let first = net.show(a1, true, 0, 5);
+    net.show(a2, true, 0, 5);
+    let at_a3 = net.clients[a3].received();
+    assert!(!at_a3.is_empty() && at_a3.iter().all(|(mid, frame)| *mid == net.clients[a3].screen_slot && first.contains(frame)), "{at_a3:?}");
+
+    let screen = net.clients[a2].screen;
+    let before = net.clients[a2].keyframe_requests(screen);
+    net.server.drop_person(CALL_A, "ana@example.org");
+    net.clients.remove(a1);
+    let (a2, a3) = (a2 - 1, a3 - 1);
+    net.settle(60);
+    assert!(net.clients[a2].keyframe_requests(screen) > before, "nobody asked for a keyframe of the share that is now shown");
+    let second = net.show(a2, true, 5, 5);
+    let at_a3 = net.clients[a3].received();
+    assert!(second.iter().any(|frame| at_a3.contains(&(net.clients[a3].screen_slot, frame.clone()))), "the second share is never shown");
+}
+
+#[test]
+fn nobody_can_make_a_camera_send_only_keyframes() {
+    let mut net = Net::new();
+    let a1 = net.join(1, CALL_A, "ana@example.org");
+    let a2 = net.join(2, CALL_A, "ben@example.org");
+    net.connect();
+    net.show(a1, false, 0, 10);
+    let (slot, camera) = (net.clients[a2].received()[0].0, net.clients[a1].camera);
+    let before = net.clients[a1].keyframe_requests(camera);
+    // Two seconds, a request every 20 ms.
+    for _ in 0..100 {
+        net.clients[a2].rtc.writer(slot).unwrap().request_keyframe(None, KeyframeRequestKind::Pli).unwrap();
+        net.settle(4);
+    }
+    let asked = net.clients[a1].keyframe_requests(camera) - before;
+    assert!((1..10).contains(&asked), "asked {asked} times");
 }

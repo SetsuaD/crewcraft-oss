@@ -35,8 +35,8 @@ fn which_files_get_a_preview() {
 #[test]
 fn decoding_scales_down_and_refuses_what_is_not_an_image() {
     let image = decode_preview(&png(1000, 500)).unwrap();
-    assert_eq!(image.size, [320, 160], "scaled to 320 wide, same shape");
-    assert_eq!(decode_preview(&png(40, 30)).unwrap().size, [40, 30], "small images keep their size");
+    assert_eq!(image.resolution(), [320, 160], "scaled to 320 wide, same shape");
+    assert_eq!(decode_preview(&png(40, 30)).unwrap().resolution(), [40, 30], "small images keep their size");
     assert!(decode_preview(b"not an image at all").is_none());
     assert!(decode_preview(&[]).is_none());
 }

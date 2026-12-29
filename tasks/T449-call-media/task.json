@@ -1,0 +1,26 @@
+{
+  "id": "T449-call-media",
+  "title": "The app's side of a call's sound: send a voice encrypted end to end, hear the others",
+  "crate": "crewcraft-call-media",
+  "files": [
+    "Cargo.lock",
+    "Cargo.toml",
+    "crates/audio/src/receiver.rs",
+    "crates/call-media/Cargo.toml",
+    "crates/call-media/src/incoming.rs",
+    "crates/call-media/src/lib.rs",
+    "docs/CALLS.md",
+    "docs/CRAFT-LIBS.md"
+  ],
+  "test_path": "crates/call-media/tests/t449_call_media.rs",
+  "test_cmd": "cargo test -p crewcraft-call-media --test t449_call_media",
+  "depends_on": [
+    "T448-room-commands"
+  ],
+  "spec": "The app's side of a call's sound, as a crate with no sockets, devices or clock: crewcraft_call_media::CallMedia. offer makes the WebRTC offer for the media server from a local address (one section sent, 15 received) and accept takes its answer; receive and poll move datagrams; talk takes 20 ms from the microphone or None while muted, and hear returns the next 20 ms of everybody else, mixed and never beyond full scale. Every frame is Opus, then SFrame (AES-128-GCM) under this person's sender key; set_sender_key, set_key and forget follow the call's keys, and a key id is never used for a second key or started again. The key that opens a frame says who sent it; frames are played in the order of SFrame's counter and each once, so the media server can neither repeat nor invent speech. speaking names who is heard now. A new offer after a lost connection goes on with the same counter. Lost, late and repeated datagrams are bridged, and after a stall the delay goes back to normal. Audio devices, the app's worker and echo cancellation are not part of this.",
+  "status": "done",
+  "context": [
+    "AGENTS.md",
+    "docs/CALLS.md"
+  ]
+}
