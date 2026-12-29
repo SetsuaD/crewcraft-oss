@@ -46,6 +46,7 @@ pub mod pasted;
 mod phone_files;
 mod place_link;
 pub mod polls;
+mod posts;
 pub mod quiet;
 mod quote;
 mod receipts;
@@ -1262,6 +1263,8 @@ enum Return {
     Message(u64),
     /// A message's reply count, which opens its thread.
     Replies(u64),
+    /// The Reply button under a post of a channel (T535).
+    Answer(u64),
     /// The View thread button over replies to the unavailable message at this cursor.
     Orphan(u64),
     /// A message's Delete button, and the Keep answer of its "Delete this message?" confirmation.
@@ -1383,6 +1386,7 @@ fn focus_if<C: PartialEq>(focus_to: &mut Option<C>, control: C, response: &egui:
 
 /// What a message is drawn with (T340b): who is reading, the theme's colours, which message is selected, the files and
 /// the reply counts of the room.
+#[derive(Clone, Copy)]
 struct Bubbles<'a> {
     me: &'a str,
     /// The names of the groups the reader is in (T520).
@@ -1416,6 +1420,10 @@ struct Bubbles<'a> {
     saved: &'a std::collections::BTreeSet<u64>,
     /// In the thread pane: its box is for the reply, and a reply carries no quote.
     thread: bool,
+    /// A team's channel: every message on the left, under its author and time (T535).
+    posts: bool,
+    /// A reply under its post, which is answered and quoted nowhere else.
+    reply: bool,
     /// An archive room (T350d2): nothing can be selected, replied to or reacted to.
     read_only: bool,
     /// Whether the person can start a post here, so also quote and pin, and whether they can reply in a thread (T521).
@@ -1431,6 +1439,21 @@ struct Bubbles<'a> {
     /// The message to highlight (a search result), and whether to scroll to it (T321).
     focus: Option<u64>,
     scroll: bool,
+}
+
+impl Bubbles<'_> {
+    /// Whether a chosen message has a Reply button: a post of a channel has one under it at all times (T535).
+    fn can_reply(&self) -> bool {
+        self.answers && !self.thread && !self.posts
+    }
+
+    fn quotable(&self) -> bool {
+        self.can_quote && self.starts && !self.thread && !self.reply
+    }
+
+    fn can_answer(&self) -> bool {
+        self.can_reply() || self.quotable()
+    }
 }
 
 /// What the person did to a message in the feed (T316).
@@ -2644,12 +2667,15 @@ impl Window {
             polls: &polls,
             seen: &seen,
             thread: false,
+            posts: self.teams.of(&room).is_some(),
+            reply: false,
             focus,
             scroll: !self.focus_scrolled,
         };
         let gaps = self.unloaded.get(&room).cloned().unwrap_or_default();
         let mut place = self.place(&room);
         let mut focus_to = self.conversation_focus(ui, &place);
+        let latest = posts::latest(self.feeds.get(&room).map(Vec::as_slice).unwrap_or_default(), &threads);
         // The conversation draws in a scope of its own id, so its controls keep their ids when the thread pane opens or
         // closes beside it: otherwise focus sent back to the thread's opener by Close thread would be lost a frame later.
         let feed = ui.scope_id().with("crewcraft-feed");
@@ -2687,9 +2713,8 @@ impl Window {
                             if matches!(row, FeedRow::Message { cursor, .. } if Some(*cursor) == focus) {
                                 focus_found = true;
                             }
-                            author_ui(ui, row, &me);
-                            let start = ui.cursor().top();
-                            action = bubble_ui(ui, row, &look, &mut focus_to).or(action.take());
+                            let (start, did) = posts::row_ui(ui, row, parent.is_some(), &look, &latest, &mut focus_to);
+                            action = did.or(action.take());
                             if let FeedRow::Message { cursor, .. } = row {
                                 place.pass(ui, *cursor, Some(start));
                             }
@@ -2921,12 +2946,15 @@ impl Window {
                     polls: &polls,
                     seen: &seen,
                     thread: false,
+                    posts: self.teams.of(&room).is_some(),
+                    reply: false,
                     focus,
                     scroll: !self.focus_scrolled,
                 };
                 let gaps = self.unloaded.get(&room).cloned().unwrap_or_default();
                 let mut place = self.place(&room);
                 let mut focus_to = self.conversation_focus(ui, &place);
+                let latest = posts::latest(self.feeds.get(&room).map(Vec::as_slice).unwrap_or_default(), &threads);
                 egui::CentralPanel::default_margins().show(ui, |ui| {
                     let scrolled = ScrollArea::vertical()
                         .id_salt(("conversation", self.room_visit))
@@ -2959,9 +2987,8 @@ impl Window {
                                 if matches!(row, FeedRow::Message { cursor, .. } if Some(*cursor) == focus) {
                                     focus_found = true;
                                 }
-                                author_ui(ui, row, &me);
-                                let start = ui.cursor().top();
-                                action = bubble_ui(ui, row, &look, &mut focus_to).or(action.take());
+                                let (start, did) = posts::row_ui(ui, row, parent.is_some(), &look, &latest, &mut focus_to);
+                                action = did.or(action.take());
                                 if let FeedRow::Message { cursor, .. } = row {
                                     place.pass(ui, *cursor, Some(start));
                                 }
@@ -4016,6 +4043,8 @@ impl Window {
             polls: &polls,
             seen: &seen,
             thread: true,
+            posts: self.teams.of(room).is_some(),
+            reply: true,
             focus: None,
             scroll: false,
         };
@@ -4028,7 +4057,11 @@ impl Window {
             let mut elsewhere = None;
             let focus_to = if self.selected_thread.is_some() { &mut self.focus_to } else { &mut elsewhere };
             for row in &rows {
-                author_ui(ui, row, &me);
+                if look.posts {
+                    posts::head_ui(ui, row, &look);
+                } else {
+                    author_ui(ui, row, &me);
+                }
                 action = bubble_ui(ui, row, &look, focus_to).or(action.take());
             }
         });
@@ -4316,10 +4349,12 @@ impl Window {
                 && ui.input_mut(|input| {
                     !input.modifiers.shift && (input.consume_key(Modifiers::NONE, Key::Enter) || input.consume_key(Modifiers::COMMAND, Key::Enter))
                 });
+            // In a channel this box starts a post; a reply is written in the post's thread (T535).
+            let what = if editing.is_none() && self.teams.of(room).is_some() { "Start a post" } else { "Write a message" };
             let edit = TextEdit::multiline(&mut self.draft)
                 .id(id)
                 .desired_rows(2)
-                .hint_text(if phone { "Write a message" } else { "Write a message (Enter sends, Shift+Enter for a new line)" })
+                .hint_text(if phone { what.to_owned() } else { format!("{what} (Enter sends, Shift+Enter for a new line)") })
                 .desired_width(ui.available_width() - 80.0);
             let mut composer = ui.add(edit);
             match label {
@@ -4648,6 +4683,8 @@ fn author_text(author: &str) -> Cow<'_, str> {
 fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Option<Return>) -> Option<MessageAction> {
     let (me, colors, selected, confirming, files) = (look.me, look.colors, look.selected, look.confirming, look.files);
     let mine = side(row, me) == Side::Mine;
+    // A channel has nobody's messages on the right.
+    let right = mine && !look.posts;
     // Any message can be selected to reply to it; one's own also to edit or delete it (T340b).
     let message_cursor = match row {
         FeedRow::Message { cursor, .. } => Some(*cursor),
@@ -4665,8 +4702,8 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
     };
     let mut action = None;
     let fill = match colors {
-        Some(colors) => colors.pick(mine, ui.visuals().dark_mode),
-        None if mine => ui.visuals().selection.bg_fill,
+        Some(colors) => colors.pick(right, ui.visuals().dark_mode),
+        None if right => ui.visuals().selection.bg_fill,
         None => ui.visuals().faint_bg_color,
     };
     let poll = message_cursor.and_then(|cursor| look.polls.at(cursor));
@@ -4689,9 +4726,11 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
             (text::Formatted::plain(text), true, *failed)
         }
     };
-    let layout = if mine { Layout::right_to_left(Align::Min) } else { Layout::left_to_right(Align::Min) };
+    let layout = if right { Layout::right_to_left(Align::Min) } else { Layout::left_to_right(Align::Min) };
     ui.with_layout(layout, |ui| {
-        let max = (ui.available_width() * 0.72).max(120.0);
+        let margin = egui::Margin::symmetric(10, 6);
+        // A post takes the whole width, less what is around its words.
+        let max = if look.posts { ui.available_width() - margin.sum().x } else { ui.available_width() * 0.72 }.max(120.0);
         let radius = ui.visuals().window_corner_radius;
         let focused = matches!(row, FeedRow::Message { cursor, .. } if Some(*cursor) == look.focus);
         let stroke = if focused { egui::Stroke::new(2.0, ui.visuals().selection.stroke.color) } else { egui::Stroke::NONE };
@@ -4699,62 +4738,61 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
         let sense = if selectable.is_some() { egui::Sense::CLICK } else { egui::Sense::empty() };
         let bubble = ui.scope_builder(egui::UiBuilder::new().sense(sense), |ui| {
             let around = ui.response();
-            let shown =
-                egui::Frame::new().fill(fill).stroke(stroke).corner_radius(radius).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-                    ui.set_max_width(max);
-                    // One above the other, from the side the bubble is on.
-                    ui.with_layout(Layout::top_down(if mine { Align::Max } else { Align::Min }), |ui| {
-                        // That it is important or urgent, above everything else (T441).
-                        if let Some(importance) = message_cursor.and_then(|cursor| look.marks.get(&cursor)) {
-                            importance::mark_ui(ui, *importance);
-                        }
-                        // The question of a poll is under the word for it (T488).
-                        if poll.is_some() {
-                            ui.label(RichText::new("Poll").small());
-                        }
-                        // What the message quotes, above its own words (T342b).
-                        if let Some(block) = message_cursor.and_then(|cursor| look.quotes.get(&cursor)) {
-                            action = quote::block_ui(ui, block);
-                        }
-                        // Who wrote a forwarded message, and when (T440).
-                        if let Some(origin) = message_cursor.and_then(|cursor| look.origins.get(&cursor)) {
-                            ui.label(RichText::new(forward::origin_line(look.clock, origin)).small().italics());
-                        }
-                        let named = if pending { Vec::new() } else { mentions::named(&words, me, look.groups) };
-                        let (response, did) = if rich_text::is_plain(&words, &named) {
-                            let rich = RichText::new(words.text);
-                            let rich = if failed {
-                                rich.color(ui.visuals().error_fg_color)
-                            } else if pending {
-                                rich.color(ui.visuals().weak_text_color())
-                            } else {
-                                rich
-                            };
-                            let label = egui::Label::new(rich).wrap();
-                            let label = if selectable.is_some() { label.sense(egui::Sense::click()) } else { label };
-                            let response = ui.add(label);
-                            let did = (response.clicked() || response.secondary_clicked()).then_some(rich_text::Did::Clicked);
-                            (response, did)
+            let shown = egui::Frame::new().fill(fill).stroke(stroke).corner_radius(radius).inner_margin(margin).show(ui, |ui| {
+                ui.set_max_width(max);
+                // One above the other, from the side the bubble is on.
+                ui.with_layout(Layout::top_down(if right { Align::Max } else { Align::Min }), |ui| {
+                    // That it is important or urgent, above everything else (T441).
+                    if let Some(importance) = message_cursor.and_then(|cursor| look.marks.get(&cursor)) {
+                        importance::mark_ui(ui, *importance);
+                    }
+                    // The question of a poll is under the word for it (T488).
+                    if poll.is_some() {
+                        ui.label(RichText::new("Poll").small());
+                    }
+                    // What the message quotes, above its own words (T342b).
+                    if let Some(block) = message_cursor.and_then(|cursor| look.quotes.get(&cursor)) {
+                        action = quote::block_ui(ui, block);
+                    }
+                    // Who wrote a forwarded message, and when (T440).
+                    if let Some(origin) = message_cursor.and_then(|cursor| look.origins.get(&cursor)) {
+                        ui.label(RichText::new(forward::origin_line(look.clock, origin)).small().italics());
+                    }
+                    let named = if pending { Vec::new() } else { mentions::named(&words, me, look.groups) };
+                    let (response, did) = if rich_text::is_plain(&words, &named) {
+                        let rich = RichText::new(words.text);
+                        let rich = if failed {
+                            rich.color(ui.visuals().error_fg_color)
+                        } else if pending {
+                            rich.color(ui.visuals().weak_text_color())
                         } else {
-                            rich_text::words_ui(ui, &words, &named, fill)
+                            rich
                         };
-                        if let Some(cursor) = selectable {
-                            focus_if(focus_to, Return::Message(cursor), &response);
-                            // A message focus moves to comes into view.
-                            if response.gained_focus() {
-                                response.scroll_to_me(None);
-                            }
+                        let label = egui::Label::new(rich).wrap();
+                        let label = if selectable.is_some() { label.sense(egui::Sense::click()) } else { label };
+                        let response = ui.add(label);
+                        let did = (response.clicked() || response.secondary_clicked()).then_some(rich_text::Did::Clicked);
+                        (response, did)
+                    } else {
+                        rich_text::words_ui(ui, &words, &named, fill)
+                    };
+                    if let Some(cursor) = selectable {
+                        focus_if(focus_to, Return::Message(cursor), &response);
+                        // A message focus moves to comes into view.
+                        if response.gained_focus() {
+                            response.scroll_to_me(None);
                         }
-                        match (did, selectable) {
-                            (Some(rich_text::Did::Opened(address)), _) => action = Some(MessageAction::OpenLink(address)),
-                            (Some(rich_text::Did::Clicked), Some(cursor)) => action = Some(MessageAction::Select(cursor)),
-                            _ => {}
-                        }
-                        if let Some(poll) = poll {
-                            action = look.polls.ui(ui, poll.cursor, !look.read_only, focus_to).or(action.take());
-                        }
-                    });
+                    }
+                    match (did, selectable) {
+                        (Some(rich_text::Did::Opened(address)), _) => action = Some(MessageAction::OpenLink(address)),
+                        (Some(rich_text::Did::Clicked), Some(cursor)) => action = Some(MessageAction::Select(cursor)),
+                        _ => {}
+                    }
+                    if let Some(poll) = poll {
+                        action = look.polls.ui(ui, poll.cursor, !look.read_only, focus_to).or(action.take());
+                    }
                 });
+            });
             (around, shown)
         });
         let (around, shown) = bubble.inner;
@@ -4774,10 +4812,10 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
     // When the message was sent (T439); an imported one, first sent (T350d2).
     // Beside it, who has read up to there (T485).
     if let FeedRow::Message { cursor, .. } = row {
-        let sent = look.times.get(cursor).map(|&sent_ms| shown_time(look.clock, sent_ms));
+        let sent = look.times.get(cursor).filter(|_| !look.posts).map(|&sent_ms| shown_time(look.clock, sent_ms));
         let below: Vec<String> = sent.into_iter().chain(look.seen.get(cursor).cloned()).collect();
         if !below.is_empty() {
-            let lines = Layout::top_down(if mine { Align::Max } else { Align::Min });
+            let lines = Layout::top_down(if right { Align::Max } else { Align::Min });
             ui.with_layout(lines, |ui| ui.weak(below.join("  ")));
         }
     }
@@ -4791,7 +4829,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
         }
         // A long name stands under its button.
         let side_by_side = text_width(ui, &format!("Save {} {}", chip.name, chip.label())) + 40.0 < ui.available_width();
-        let row = if side_by_side { layout } else { Layout::top_down(if mine { Align::Max } else { Align::Min }) };
+        let row = if side_by_side { layout } else { Layout::top_down(if right { Align::Max } else { Align::Min }) };
         ui.with_layout(row, |ui| {
             // A file an import could not capture has no bytes to save (T350e).
             if chip.file == [0; 16] {
@@ -4874,6 +4912,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
     }
     // The thread under a message that has replies (T340b).
     if let Some(cursor) = message_cursor
+        && !look.posts
         && let Some(&count) = look.replies.get(&cursor)
     {
         under(ui, layout, |ui| {
@@ -4889,7 +4928,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
     if let Some(cursor) = selectable.filter(|cursor| Some(*cursor) == selected)
         && own_message.is_none()
         && !look.read_only
-        && (!look.thread || look.can_report || look.moderates)
+        && (look.can_answer() || look.can_report || look.moderates)
     {
         // Reply goes away with the selection, so focus comes back to the message itself when the thread closes.
         under(ui, layout, |ui| {
@@ -4938,13 +4977,10 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
 
 /// The buttons that answer the message at `cursor`: in its thread, or with a quote of it.
 fn answer_ui(ui: &mut Ui, cursor: u64, look: &Bubbles<'_>, action: &mut Option<MessageAction>) {
-    if look.thread {
-        return;
-    }
-    if look.answers && ui.button("Reply").clicked() {
+    if look.can_reply() && ui.button("Reply").clicked() {
         *action = Some(MessageAction::OpenThread(cursor, Return::Message(cursor)));
     }
-    if look.can_quote && look.starts && ui.button("Quote").clicked() {
+    if look.quotable() && ui.button("Quote").clicked() {
         *action = Some(MessageAction::Quote(cursor));
     }
 }

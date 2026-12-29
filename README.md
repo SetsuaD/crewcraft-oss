@@ -87,6 +87,8 @@ under `tasks/`.
   in the team is in all of them. People are added to the team or taken out of it in General, once for every channel. The
   room list has each team with its channels under it, and New team and Add channel make them. On the command line:
   `teams`, `team new <name>`, `team rename <name>` and `channel new <name>`.
+- A channel shows posts, each with who wrote it, its latest replies under it and a Reply button; all its replies are in
+  its thread. Other rooms and direct messages stay a conversation in bubbles.
 - Every room you are in, hundreds if need be, with unread counts kept across your devices, and recovery of the
   current state after a gap in history.
 - Every message says when it was sent, in your own time zone: the time today, with the date on any other day.
