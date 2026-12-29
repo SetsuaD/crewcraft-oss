@@ -369,7 +369,8 @@ fn a_meeting_is_saved_as_a_calendar_file() {
     done(&mut alice, &room, "meeting cancel 2.1");
     let folder = fixture.directory.0.join("my files");
     fs::create_dir(&folder).unwrap();
-    let mut save = |what: &str| run_file(&mut alice, "chat.example.org", &format!("meeting file {what}")).unwrap();
+    let server = "chat.example.org";
+    let mut save = |what: &str| run_file(&mut alice, server, &format!("meeting file {what}")).unwrap();
 
     // Twice: the second does not write over the first.
     for name in ["Meeting Budget.ics", "Meeting Budget (2).ics"] {
@@ -377,7 +378,7 @@ fn a_meeting_is_saved_as_a_calendar_file() {
         let said = format!("Saved {}. It does not change when the meeting does.", to.display());
         assert_eq!(save(&format!("1.1 1 {}", folder.display())), Ok(said));
         let text = fs::read_to_string(to).unwrap();
-        assert!(text.contains("SUMMARY:Budget\r\n") && text.contains("UID:meeting-1@chat.example.org\r\n"), "{text}");
+        assert!(text.contains("SUMMARY:Budget\r\n") && text.contains(&format!("UID:meeting-1@{server}\r\n")), "{text}");
     }
     let folder = folder.display();
     for (what, why) in [
@@ -391,7 +392,7 @@ fn a_meeting_is_saved_as_a_calendar_file() {
         let said = save(&what).unwrap_err();
         assert!(said.starts_with(why), "{what}: {said}");
     }
-    assert!(run_file(&mut alice, "chat.example.org", "meeting files").is_none());
+    assert!(run_file(&mut alice, server, "meeting files").is_none());
     drop(alice);
     running.stop();
 }

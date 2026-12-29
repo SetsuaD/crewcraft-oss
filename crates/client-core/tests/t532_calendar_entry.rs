@@ -10,6 +10,8 @@ const START_MS: u64 = 1_800_025_200_000;
 /// 2027-01-10 09:30:00 UTC.
 const STAMP_MS: u64 = 1_799_573_400_000;
 
+const SERVER: &str = "chat.example.org";
+
 fn meeting(title: &str, agenda: &str) -> Meeting {
     Meeting {
         id: 7,
@@ -27,7 +29,7 @@ fn meeting(title: &str, agenda: &str) -> Meeting {
 
 /// The content lines of the file, each folded line in one piece.
 fn lines(meeting: &Meeting, place: &str) -> Vec<String> {
-    let text = entry(meeting, place, "chat.example.org", STAMP_MS).unwrap();
+    let text = entry(meeting, place, SERVER, STAMP_MS).unwrap();
     assert!(text.ends_with("END:VCALENDAR\r\n") && text.split("\r\n").all(|line| line.len() <= 75 && !line.contains(['\r', '\n'])), "{text}");
     text.replace("\r\n ", "").lines().map(str::to_owned).collect()
 }
@@ -42,7 +44,7 @@ fn it_is_an_event_that_asks_nobody_for_an_answer() {
             "PRODID:-//CrewCraft//CrewCraft//EN",
             "METHOD:PUBLISH",
             "BEGIN:VEVENT",
-            "UID:meeting-7@chat.example.org",
+            &format!("UID:meeting-7@{SERVER}"),
             "SEQUENCE:3",
             "STATUS:CONFIRMED",
             "DTSTAMP:20270110T093000Z",
@@ -69,7 +71,7 @@ fn what_people_wrote_adds_no_line_of_its_own() {
 fn a_server_without_a_name_or_a_time_no_calendar_has_makes_no_file() {
     let budget = meeting("Budget", "");
     assert_eq!(entry(&budget, "General", "chat example", STAMP_MS), Err(InvitationError::BadDomain));
-    assert_eq!(entry(&Meeting { start_ms: u64::MAX, ..budget }, "General", "chat.example.org", STAMP_MS), Err(InvitationError::BadTime));
+    assert_eq!(entry(&Meeting { start_ms: u64::MAX, ..budget }, "General", SERVER, STAMP_MS), Err(InvitationError::BadTime));
 }
 
 #[test]

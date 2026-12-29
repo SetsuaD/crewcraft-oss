@@ -324,7 +324,7 @@ fn a_meeting_becomes_a_file_for_the_persons_own_calendar() {
     let copy = phone.kept.lock().unwrap()[0].clone();
     assert_eq!(copy.file_name().unwrap().to_str().unwrap(), "Meeting Budget_ 2027.ics");
     let text = fs::read_to_string(&copy).unwrap();
-    assert!(text.contains("UID:meeting-7@chat.example.org\r\n") && text.contains("LOCATION:CrewCraft\\, General\r\n"), "{text}");
+    assert!(text.contains(&format!("UID:meeting-7@{SERVER_NAME}\r\n")) && text.contains("LOCATION:CrewCraft\\, General\r\n"), "{text}");
     drop(app);
 
     // A computer: to a new file, which can be opened though a file of this kind from somebody else cannot.
