@@ -2,14 +2,15 @@
 //!
 //! Owns: `Statuses`, a field of `Server`; the rules for what others see (`Statuses::shown`) and for a change. `durable`
 //! journals a choice as `Op::Status`; when a person was last there is not journaled, so after a restart everyone is offline
-//! until their app says it is there, within seconds. `calls` says who is in a call. Used by `connection` through
-//! `DurableServer::here` and `set_status`.
+//! until their app says it is there, within seconds. When they are out of office (task T513) is journaled as `Op::Absence`,
+//! and does not change what they do or chose. `calls` says who is in a call. Used by `connection` through
+//! `DurableServer::here`, `set_status` and `set_absence`.
 //!
 //! `presence` (T108) counts any heartbeat as the person being there and knows no choice; this is what clients are told.
 
 use std::collections::HashMap;
 
-use crewcraft_proto::presence::{Choice, MAX_LISTED_PEOPLE, MAX_STATUS_MINUTES, NOT_HERE, Presence, Shown, State};
+use crewcraft_proto::presence::{Absence, Choice, MAX_LISTED_ABSENCES, MAX_LISTED_PEOPLE, MAX_STATUS_MINUTES, NOT_HERE, Presence, Shown, State};
 
 use crate::durable::{DurableError, DurableServer};
 use crate::op::Op;
@@ -33,6 +34,7 @@ struct Person {
     /// When a device of theirs last said it is there, and when they last used one.
     seen: Option<(u64, u64)>,
     chosen: Chosen,
+    absence: Option<Absence>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -51,6 +53,15 @@ impl Statuses {
 
     pub(crate) fn choose(&mut self, user: &str, chosen: Chosen) {
         self.people.entry(user.to_owned()).or_default().chosen = chosen;
+    }
+
+    pub(crate) fn be_absent(&mut self, user: &str, absence: Option<Absence>) {
+        self.people.entry(user.to_owned()).or_default().absence = absence;
+    }
+
+    /// When `user` is out of office, now or later.
+    fn absence(&self, user: &str, now_ms: u64) -> Option<&Absence> {
+        self.people.get(user)?.absence.as_ref().filter(|absence| now_ms < absence.until_ms)
     }
 
     pub(crate) fn chosen(&self, user: &str, now_ms: u64) -> Chosen {
@@ -103,7 +114,15 @@ impl DurableServer {
         people.extend(expected.map(|person| ((*person).to_owned(), Shown { state: State::NotYet, text: String::new(), until_ms: 0 })));
         people.sort_by(|a, b| a.0.cmp(&b.0));
         people.truncate(MAX_LISTED_PEOPLE);
-        Presence { choice: server.statuses.chosen(user, now_ms).choice, own: show(user), people }
+        let others = server.statuses.people.keys().filter(|person| *person != user && rooms.iter().any(|room| room.role(person).is_some()));
+        let mut absent: Vec<(String, Absence)> = others
+            .filter_map(|person| Some((person.clone(), server.statuses.absence(person, now_ms)?.clone())))
+            .filter(|(_, absence)| absence.from_ms <= now_ms)
+            .collect();
+        absent.sort_by(|a, b| a.0.cmp(&b.0));
+        absent.truncate(MAX_LISTED_ABSENCES);
+        let absence = server.statuses.absence(user, now_ms).cloned();
+        Presence { choice: server.statuses.chosen(user, now_ms).choice, own: show(user), people, absence, absent }
     }
 
     /// What `user` shows from now on, for `minutes` or, with 0, until they change it. Recorded only when it is another than
@@ -123,6 +142,24 @@ impl DurableServer {
         self.record(&Op::Status { user: user.to_owned(), choice, text, until_ms })?;
         self.server.statuses.choose(user, wanted);
         Ok(())
+    }
+
+    /// When `user` is out of office from now on, or that they are not (task T513). `false`: these times or this text cannot
+    /// be. Recorded only when it is another than before, which takes one token from their bucket (`RateLimited`).
+    pub fn set_absence(&mut self, user: &str, absence: Option<Absence>, now_ms: u64) -> Result<bool, DurableError> {
+        self.check_alive()?;
+        if absence.as_ref().is_some_and(|absence| !absence.valid(now_ms)) {
+            return Ok(false);
+        }
+        if self.server.statuses.absence(user, now_ms) == absence.as_ref() {
+            return Ok(true);
+        }
+        if !self.server.take_token(user, now_ms) {
+            return Err(DurableError::Server(ServerError::RateLimited));
+        }
+        self.record(&Op::Absence { user: user.to_owned(), absence: absence.clone() })?;
+        self.server.statuses.be_absent(user, absence);
+        Ok(true)
     }
 }
 

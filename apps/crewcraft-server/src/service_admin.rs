@@ -3,7 +3,8 @@
 //! are issued by `lab_admin::invite_service`. Task T620e adds putting a service in a room and taking it out (`join`,
 //! `leave`): only the operator does that, and no other way of adding a member accepts a service's address. Since task
 //! T620i, removing a service also takes it out of the rooms it is in. Task T622b adds letting a service read a room it
-//! is in (`reading`), and the list of its rooms (`rooms_of`).
+//! is in (`reading`), and the list of its rooms (`rooms_of`). Task T519 adds making the room for a person's notices before
+//! the first one (`notice_room`).
 //!
 //! Owns: these operations on an open account store and room store, their lines in the audit log (`Record`, task
 //! T620k), and the sentence an operator reads when one is refused.
@@ -13,10 +14,12 @@
 use crewcraft_server_core::account_store::{AccountStore, AppendLog, StoreError};
 use crewcraft_server_core::devices::DeviceError;
 use crewcraft_server_core::durable::{DurableError, DurableServer};
+use crewcraft_server_core::new_room::Accounts;
 use crewcraft_server_core::room::{Role, RoomError};
 use crewcraft_server_core::room_service::ServiceError;
 use crewcraft_server_core::server::ServerError;
 use crewcraft_server_core::service;
+use crewcraft_server_core::service_notice::{Ahead, MAX_NOTICE_ROOMS, NoticeError};
 use crewcraft_server_core::service_reads::LetReadError;
 
 use crate::audit_file::{Audit, operator_name};
@@ -60,6 +63,7 @@ pub fn explain_invite(name: &str, error: &AdminError) -> String {
 /// - `service.revoke <service> device <number>`
 /// - `service.join <service> <room> by <owner>`, `service.leave <service> <room> by <owner or the service>`
 /// - `service.read <service> <room> on by <owner>`, or `off`
+/// - `service.notice-room <service> <room> for <person>`, and `pinned` when it was put at the top of their list (T519)
 /// - `service.enroll <service> device <number>`, by the service itself (`lab_bootstrap`).
 #[derive(Clone, Copy)]
 pub struct Record<'a> {
@@ -215,6 +219,42 @@ pub fn reading<L: AppendLog>(
     Ok(changed)
 }
 
+/// Make the room in which the service `name` will post its notices for `person` under `room_name`, before the first one,
+/// and with `pin` put it at the top of their list (task T519). Returns the sentence that says what is so now.
+pub fn notice_room<L: AppendLog>(
+    accounts: &AccountStore<L>,
+    rooms: &mut DurableServer,
+    record: Record<'_>,
+    name: &str,
+    person: &str,
+    room_name: &str,
+    pin: bool,
+) -> Result<String, String> {
+    if !accounts.service(name).is_some_and(|account| !account.removed) {
+        return Err(explain(name, &StoreError::NoSuchService));
+    }
+    let known = Accounts { store: accounts, authorizer: true };
+    let ahead = rooms.notice_room_ahead(&service::address(name), person, room_name, pin, &known).map_err(|error| match error {
+        NoticeError::BadName(_) => format!("{room_name:?} cannot be the name of a room"),
+        NoticeError::NoSuchPerson => format!("nobody here has the address {person}; invite them or name them with person-add first"),
+        NoticeError::TooManyRooms => format!("the service {name} has {MAX_NOTICE_ROOMS} rooms for {person} already, the most there can be"),
+        other => format!("the room store refused: {other:?}"),
+    })?;
+    let Some(Ahead { room, made, pinned }) = ahead else {
+        return Ok(format!("{person} has left that room. The next notice makes a new one."));
+    };
+    let done = match (made, pinned) {
+        (true, true) => format!("made {room} for {person} and pinned it"),
+        (true, false) => format!("made {room} for {person}"),
+        (false, true) => format!("{room} was there for {person}; pinned it"),
+        (false, false) => return Ok(format!("{room} was there for {person}. Nothing changed.")),
+    };
+    let mut parts = vec!["service.notice-room", name, &room, "for", person];
+    parts.extend(pinned.then_some("pinned"));
+    record.operator(&done, &parts)?;
+    Ok(format!("{}{}.", done[..1].to_uppercase(), &done[1..]))
+}
+
 /// The rooms the service `name` is in, as the lines `service-rooms` prints (task T622b): `room TAB reads or posts TAB
 /// one of its owners TAB the room's name`, as many as fit in `budget` bytes, and then how many did not. The room's short
 /// name and an owner are what the other service commands ask for, also for a room the service made for a person.
@@ -254,7 +294,7 @@ pub fn device_lines(devices: &[ServiceDevice], budget: usize) -> String {
 }
 
 /// As many of `lines` as fit in `budget` bytes, and then how many did not.
-fn fitting(lines: &[String], budget: usize) -> String {
+pub(crate) fn fitting(lines: &[String], budget: usize) -> String {
     let mut text = String::new();
     for (shown, line) in lines.iter().enumerate() {
         if text.len() + line.len() > budget {

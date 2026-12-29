@@ -1,0 +1,19 @@
+{
+  "id": "T526-broken-resume",
+  "title": "A connection that breaks while the app comes back does not sign the person out",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft/src/worker.rs"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t526_broken_resume.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t526_broken_resume",
+  "depends_on": [
+    "T240-session-resume",
+    "T525-slow-link"
+  ],
+  "spec": "After a lost connection the app reopens its session with its ticket. Any failure of that attempt used to end the session, so a person whose network changed twice had to sign in again. Now only the server's refusal ends it at once. After a broken or silent connection the app tries again with the usual growing waits and keeps the ticket. When the server closes the connection or answers with something else three times in a row, the app takes it for a server that cannot reopen sessions, and asks for a sign-in as before.",
+  "status": "done",
+  "context": [
+    "apps/crewcraft/src/worker.rs"
+  ]
+}

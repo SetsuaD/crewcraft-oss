@@ -102,7 +102,9 @@ Every package carries `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`, the font's `OFL
 
 - `THIRD-PARTY-LICENSES.txt`: every crate by others that the program links for the package's target, with its license,
   its source and all license texts it came with. The list is from `cargo tree`, without what only runs during the
-  build, so nobody has to keep it.
+  build, so nobody has to keep it. For a Windows or an Android program it also names the parts that the linker
+  adds from its own toolchain, which no crate names: `xtask/licenses/README.md` says which, and how to look again after
+  a change of toolchain.
 - `RUST-LIBRARY-LICENSES.html`: the same for Rust's standard library, as the toolchain ships it.
 
 The app shows them under About, and `crewcraft licenses` prints them (T471): `apps/crewcraft/src/license_files.rs` knows

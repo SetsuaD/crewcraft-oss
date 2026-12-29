@@ -1,0 +1,31 @@
+{
+  "id": "T528-file-progress",
+  "title": "Files show how far they have come, and can be cancelled",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/transfers.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/phone_files.rs",
+    "crates/desktop-ui/src/transfers.rs",
+    "crates/desktop-ui/tests/t429_phone_file_buttons.rs",
+    "crates/desktop-ui/tests/t528_transfers_window.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/FILES.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t528_transfers.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t528_transfers",
+  "depends_on": [
+    "T429-iphone-files",
+    "T527-files-between"
+  ],
+  "spec": "A file being sent or saved that takes longer than a second has a row above the conversation: how many percent are through, its name, and Cancel. Files that wait for their turn say so. A computer shows three rows and a phone one, and how many more wait. Cancel removes what the server has of an upload, so that it does not count against the four a person may have at once, and removes a half-saved file. A dropped file or a typed path holds Send until it is there, as picked and pasted ones do. The worker says for each file to add that it was uploaded or will not be (`NotAdded`), so an unrelated failure no longer counts as the end of a file, and rooms are counted apart.",
+  "status": "done",
+  "context": [
+    "apps/crewcraft/src/transfers.rs",
+    "crates/desktop-ui/src/transfers.rs",
+    "docs/FILES.md"
+  ]
+}

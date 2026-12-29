@@ -1,15 +1,17 @@
-//! Mentions in the window (T442): the people offered while one is written, and the words that name the reader.
+//! Mentions in the window (T442, T520): the people and groups offered while one is written, and the words that name the
+//! reader.
 //!
-//! Owns: the row of people over the message box and over a thread's reply box. Called by `lib.rs`. What a mention is and
+//! Owns: the row of people and groups over the message box and over a thread's reply box. Called by `lib.rs`. What a mention is and
 //! whom it names is `crewcraft_proto::mention`, the server's own rule, so that a name put in here is one the server knows.
 //!
 //! Keyboard: the box keeps the focus while someone writes. Enter takes the first person as long as what is written names
 //! nobody yet; Up or Down moves the focus to the people, and Esc puts them away until another mention is started.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use crewcraft_proto::members::Members;
 use crewcraft_proto::mention::{self, EVERYONE};
+use crewcraft_proto::people_groups::Group;
 use crewcraft_ui_model::Command;
 use egui::text::{CCursor, CCursorRange};
 use egui::text_edit::TextEditState;
@@ -24,6 +26,9 @@ pub(crate) enum Field {
     Thread,
 }
 
+/// How many places in the row the groups that fit get, however many people do.
+const GROUP_PLACES: usize = 2;
+
 /// The people that can be mentioned, and the mention being written.
 #[derive(Default)]
 pub(crate) struct Picker {
@@ -31,6 +36,10 @@ pub(crate) struct Picker {
     pub(crate) offered: bool,
     /// Who is in each room, as last heard.
     people: HashMap<String, People>,
+    /// The groups with people in each room, as last heard (T520).
+    groups: HashMap<String, Vec<Group>>,
+    /// The names of the groups the reader is in, as last heard.
+    pub(crate) mine: BTreeSet<String>,
     writing: Option<Writing>,
     /// The mention whose people were put away: its box, room and first byte.
     away: Option<(Field, String, usize)>,
@@ -53,7 +62,7 @@ struct Writing {
     height: f32,
 }
 
-/// Someone to mention: what the button says, and the name it puts in.
+/// Someone or a group to mention: what the button says, and the name it puts in.
 struct Offer {
     label: String,
     name: String,
@@ -65,19 +74,21 @@ impl People {
         mention::resolve([name.to_lowercase()], &self.addresses)
     }
 
-    /// The shortest name that names only `address`; `None` when no mention can.
-    fn name_of(&self, address: &str) -> Option<String> {
+    /// The shortest name that names only `address`, where `groups` have their names; `None` when no mention can.
+    fn name_of(&self, address: &str, groups: &[Group]) -> Option<String> {
         let local = address.split_once('@').map(|(local, _)| local);
         // Others in the room, whom this list leaves out, may share the short name.
-        let short = local.filter(|local| !self.more && !local.eq_ignore_ascii_case(EVERYONE));
+        let taken = |local: &str| local.eq_ignore_ascii_case(EVERYONE) || is_group(groups, local);
+        let short = local.filter(|local| !self.more && !taken(local));
         let names = short.into_iter().chain([address]);
         let whole = |name: &&str| matches!(&mention::mentions(&format!("@{name}"))[..], [(range, _)] if range.len() == name.len() + 1);
         names.filter(whole).find(|name| self.named(name) == [address]).map(str::to_owned)
     }
 
-    /// The first `most` people whose name fits what is `written`, without the reader `me`, and how many fit. Names that
-    /// start with it come first; everyone comes last, so that Enter never tells a whole room by surprise.
-    fn offers(&self, written: &str, me: &str, most: usize) -> (Vec<Offer>, usize) {
+    /// The first `most` people and `groups` whose name fits what is `written`, without the reader `me`, and how many fit.
+    /// Names that start with it come first. The groups come after the people, and everyone comes last, so that Enter never
+    /// tells many by surprise.
+    fn offers(&self, groups: &[Group], written: &str, me: &str, most: usize) -> (Vec<Offer>, usize) {
         let written = written.to_lowercase();
         let rank = |address: &str| {
             let address = address.to_lowercase();
@@ -88,13 +99,20 @@ impl People {
         let mut fitting: Vec<_> = others.filter_map(|address| Some((rank(address)?, address))).collect();
         fitting.sort();
         let everyone = EVERYONE.starts_with(&written) && self.addresses.len() > 1;
-        let found = fitting.len() + usize::from(everyone);
-        let people = most - usize::from(everyone);
+        let part = |group: &&Group| group.name.split(['_', '-']).any(|part| part.starts_with(&written)) || group.name.starts_with(&written);
+        let groups_fit: Vec<_> = groups.iter().filter(part).collect();
+        let found = fitting.len() + groups_fit.len() + usize::from(everyone);
+        let people = most - usize::from(everyone) - groups_fit.len().min(GROUP_PLACES);
         let mut offers: Vec<_> = fitting
             .into_iter()
-            .filter_map(|(_, address)| Some(Offer { label: address.clone(), name: self.name_of(address)? }))
+            .filter_map(|(_, address)| Some(Offer { label: address.clone(), name: self.name_of(address, groups)? }))
             .take(people)
             .collect();
+        let left = most - usize::from(everyone) - offers.len();
+        offers.extend(groups_fit.into_iter().take(left).map(|group| {
+            let here = if group.here == 1 { "1 person here".to_owned() } else { format!("{} people here", group.here) };
+            Offer { label: format!("{} ({here})", group.name), name: group.name.clone() }
+        }));
         if everyone {
             let room = if self.more { "everyone in the room".to_owned() } else { format!("everyone ({} people)", self.addresses.len()) };
             offers.push(Offer { label: room, name: EVERYONE.to_owned() });
@@ -108,8 +126,14 @@ impl Picker {
         self.people.insert(room, People { addresses: members.people.into_iter().map(|(address, _)| address).collect(), more: members.more });
     }
 
+    pub(crate) fn grouped(&mut self, room: String, groups: Vec<Group>) {
+        self.mine = groups.iter().filter(|group| group.mine).map(|group| group.name.clone()).collect();
+        self.groups.insert(room, groups);
+    }
+
     pub(crate) fn forget(&mut self, room: &str) {
         self.people.remove(room);
+        self.groups.remove(room);
         self.writing.take_if(|writing| writing.room == room);
     }
 
@@ -125,10 +149,14 @@ fn caret(ctx: &Context, id: Id, text: &str) -> Option<usize> {
     Some(text.char_indices().nth(at.into()).map_or(text.len(), |(byte, _)| byte))
 }
 
-/// The words that name `me`, except in code, where nobody is told of them either.
-pub(crate) fn named(words: &crate::text::Formatted, me: &str) -> Vec<std::ops::Range<usize>> {
+fn is_group(groups: &[Group], name: &str) -> bool {
+    groups.iter().any(|group| group.name.eq_ignore_ascii_case(name))
+}
+
+/// The words that name `me` or one of `my_groups`, except in code, where nobody is told of them either.
+pub(crate) fn named(words: &crate::text::Formatted, me: &str, my_groups: &BTreeSet<String>) -> Vec<std::ops::Range<usize>> {
     let local = me.split('@').next().unwrap_or_default();
-    let mine = |name: &str| name == EVERYONE || name.eq_ignore_ascii_case(me) || name.eq_ignore_ascii_case(local);
+    let mine = |name: &str| name == EVERYONE || name.eq_ignore_ascii_case(me) || name.eq_ignore_ascii_case(local) || my_groups.contains(name);
     mention::mentions(&words.text).into_iter().filter(|(range, name)| mine(name) && !words.is_code(range.start)).map(|(range, _)| range).collect()
 }
 
@@ -168,8 +196,9 @@ impl Window {
             self.mentions.writing = Some(now);
             return;
         };
-        let (offers, found) = people.offers(written, &self.email, if phone { 4 } else { 6 });
-        let enter_takes = people.named(written).is_empty();
+        let groups = self.mentions.groups.get(room).map_or(&[][..], Vec::as_slice);
+        let (offers, found) = people.offers(groups, written, &self.email, if phone { 4 } else { 6 });
+        let enter_takes = people.named(written).is_empty() && !is_group(groups, written);
         if offers.is_empty() {
             self.mentions.writing = Some(now);
             return;

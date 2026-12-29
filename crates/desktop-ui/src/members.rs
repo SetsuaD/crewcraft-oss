@@ -454,6 +454,9 @@ impl Window {
     pub(crate) fn members_escape(&mut self) {
         let me = &self.email;
         let pane = &mut self.members;
+        if self.details.unask(pane.room.as_deref()) {
+            return;
+        }
         if let Some((person, change)) = pane.asking.take() {
             pane.focus_to = Some(if pane.choosing.is_some() {
                 Return::Choice
@@ -477,6 +480,9 @@ impl Window {
         let adds = self.members.list.as_deref().is_some_and(|list| self.adds_to(list));
         let shown = |person: &str| self.status.of(person, &me).cloned();
         let shown: Vec<_> = self.members.list.iter().flat_map(|list| &list.people).map(|(person, _)| shown(person)).collect();
+        let now = self.clock.map_or(0, |clock| (clock.now_ms)());
+        let away = |person: &str| self.status.absence_of(person, &me, now).map(|absence| crate::away_words(self.clock, absence));
+        let away: Vec<_> = self.members.list.iter().flat_map(|list| &list.people).map(|(person, _)| away(person)).collect();
         let status = &self.status;
         let looked_into = self.look_into.offered;
         let details = &mut self.details;
@@ -510,7 +516,7 @@ impl Window {
             // An admin or an owner gives the room another name or topic here (T319c): a direct message, someone's
             // notes and an archive are named for their people.
             if details.offered && list.mine >= MemberRole::Admin && list.changes != Changes::Fixed {
-                part(ui, ("members-details", ""), |ui| details.fields_ui(ui, room, &mut commands));
+                part(ui, ("members-details", ""), |ui| details.fields_ui(ui, room, (list.changes == Changes::Any).then_some(&*label), &mut commands));
             }
             if adds {
                 ui.add_space(8.0);
@@ -555,6 +561,9 @@ impl Window {
                         if let Some(shown) = &shown {
                             status.mark(ui, shown.state, ui.text_style_height(&egui::TextStyle::Body));
                             text = format!("{text}. {}", crate::shown_words(shown));
+                        }
+                        if let Some(Some(away)) = away.get(index) {
+                            text = format!("{text}. {away}");
                         }
                         ui.label(text);
                         if offered.is_empty() {

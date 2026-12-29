@@ -12,11 +12,11 @@ REQUIREMENTS section is fully met.
 | Area | What people do | CrewCraft | Milestone | Status |
 |---|---|---|---|---|
 | Chat | One-to-one and group chats, formatting, emoji, reactions, replies, edit and delete, pin | 2.1, 2.2 | M1, M3 | partial |
-| Chat | Mentions of people, teams, channels and groups | 2.1, 2.12 | M1, M4 | partial (people, and everyone in a room, offered while one types; no teams, channels or named groups yet) |
+| Chat | Mentions of people, teams, channels and groups | 2.1, 2.12 | M1, M4 | partial (people, named groups that the operator makes, and everyone in a room, offered while one types; no teams or channels yet) |
 | Chat | Priority and urgent messages, scheduled send, read receipts | 2.1, 2.3 | M3 | partial (important and urgent messages, urgent ones told again until read while the app runs; read receipts in rooms of up to 20 people, with one switch for showing and seeing them; messages the server sends at a time their writer chooses) |
 | Chat | Forward, share to another chat, save for later | 2.1 | M3 | partial (forwarding with files, pinned messages and a Saved list; no words of one's own with a forward, and no share from another app yet) |
 | Teams | Teams with owners and members, standard and private channels, General channel | 2.2 | M1, M3 | partial |
-| Teams | Posts with threaded replies, announcements, channel moderation | 2.2, 2.11 | M3 | partial |
+| Teams | Posts with threaded replies, announcements, channel moderation | 2.2, 2.11 | M3 | partial (threads, and rooms where only admins start posts or write; no titles yet) |
 | Teams | Team templates, archive and restore a team | 2.2 | M4 | planned |
 | Teams | Channel and chat tabs (files, documents, plugins) | 2.20, 2.18 | M3, M11 | planned |
 | Teams | Shared channels with another organization | n/a | later | planned (federation, after 1.0) |
@@ -25,10 +25,10 @@ REQUIREMENTS section is fully met.
 | Search | Messages, people, files; filters; jump to message | 2.6 | M1, M3 | partial |
 | Keyboard | Shortcuts, a list of them, a box that goes to a room or a command | 2.2, 2.20 | M3 | done on computers |
 | Presence | Who is writing a message | 2.3 | M3 | done (in the open room; not for a thread's reply box) |
-| Presence | Automatic and chosen presence, status message, out of office | 2.3, 2.16 | M1, M9 | partial (automatic, chosen and in-a-call presence, a status message with an end, do not disturb; no out of office, no "in a meeting") |
+| Presence | Automatic and chosen presence, status message, out of office | 2.3, 2.16 | M1, M9 | partial (automatic, chosen and in-a-call presence, a status message with an end, do not disturb, out of office with dates and a message; no "in a meeting") |
 | Calls | Audio and video calls in any chat, screen sharing, device choice | 2.5 | M7 | partial (start, join and ring in any room, end-to-end encrypted media through CrewCraft's media server; sound and mute on computers and phones; device choice on computers; cameras on computers and phones; screen sharing on computers) |
 | Calls | Call history, missed calls, call from the directory | 2.5, 2.17 | M7, M9 | partial |
-| Meetings | Scheduled and instant meetings with chat, lobby, raise hand, reactions | 2.5 | M7 | partial (scheduled meetings from the calendar, join and start now, guest lobby with admit, decline and remove; no raise hand or meeting reactions) |
+| Meetings | Scheduled and instant meetings with chat, lobby, raise hand, reactions | 2.5 | M7 | partial (scheduled meetings from the calendar, join and start now, guest lobby with admit, decline and remove, raise hand, reactions, mute everybody else and the spotlight; no roles that are chosen per meeting) |
 | Meetings | Grid and focus layouts, pop-out windows, background blur | 2.5, 2.20 | M7 | planned |
 | Meetings | Recording and transcription with consent, live captions | 2.5 | M12 | planned (local processing only) |
 | Meetings | Breakout rooms, polls, meeting notes | 2.5, 2.15 | M12 | partial (polls in every room, and so in a meeting's; no breakout rooms or meeting notes yet) |
@@ -45,7 +45,7 @@ REQUIREMENTS section is fully met.
 | Documents | Office file formats (.docx, .xlsx) | 2.15 | M12 | planned (import and export) |
 | Calendar | Personal and team calendars, day, week and month views, time zones | 2.16 | M9 | partial (work-week agenda in 2.5) |
 | Calendar | Invitations with RSVP, recurring meetings, scheduling assistant, room booking | 2.16 | M9 | planned |
-| Calendar | Calendar apps on the device (CalDAV), .ics import, export and subscriptions | 2.16 | M9 | planned |
+| Calendar | Calendar apps on the device (CalDAV), .ics import, export and subscriptions | 2.16 | M9 | partial (a meeting saved as an .ics file) |
 | Contacts | Organization directory, profile cards, org chart | 2.17 | M9 | planned |
 | Contacts | Personal and team contacts, CardDAV, vCard and CSV | 2.17 | M9 | planned |
 | Admin | Users, groups, roles, bulk import and export, deactivation | 2.12 | M4 | partial |

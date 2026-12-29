@@ -144,6 +144,11 @@ impl FileStore {
         let _ = fs::remove_file(self.partial_path(upload));
     }
 
+    /// Remove the finished file with this SHA-256. What cannot be removed now goes at the next start (`sweep`).
+    pub fn remove(&self, sha256: &[u8; 32]) {
+        let _ = fs::remove_file(self.content_path(sha256));
+    }
+
     /// Whether the store holds the bytes with this SHA-256.
     pub fn contains(&self, sha256: &[u8; 32]) -> bool {
         self.content_path(sha256).is_file()

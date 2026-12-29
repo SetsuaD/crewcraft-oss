@@ -1,0 +1,51 @@
+{
+  "id": "T521-who-can-write",
+  "title": "Who can write in a room",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/tests/t521_who_can_write.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/desktop-ui/src/forward.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/polls.rs",
+    "crates/desktop-ui/src/ring.rs",
+    "crates/desktop-ui/src/room_details.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/posting.rs",
+    "crates/proto/src/room_details.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/src/polls.rs",
+    "crates/server-core/src/room_details.rs",
+    "crates/server-core/src/room_service.rs",
+    "crates/server-core/src/server.rs",
+    "crates/server-core/tests/t509_archive_room.rs",
+    "crates/server-core/tests/t521_who_can_write.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/PARITY.md",
+    "docs/SECURITY-DESIGN.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t521_who_can_write_window.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t521_who_can_write_window",
+  "depends_on": [
+    "T509-archive-room",
+    "T520-people-groups"
+  ],
+  "spec": "A room's admins and owners say who can write in it, in the Members pane or on the command line (`posting everyone|replies|admins`): everyone; only admins, with replies in threads by everyone; or only admins. The server holds members to it for posts, quotes, forwards, files, polls, pins and messages sent later, and for replies. Admins, owners and services are free of it. Changing or deleting one's own message, reactions, votes, calls and meetings stay as they were. The room says each change in a line. A conversation that is or was a direct message, notes and an imported archive take no rule. With `more::POSTING`, `DescribeRoom` takes what 4 and a posting frame (174) follows the archived-rooms frame of every room list, with the rooms that have a rule and whether the person is free of it. Whoever cannot start a post reads why in place of the message box and is offered nothing that would post; whoever has the room open is told of a change.",
+  "status": "done",
+  "context": [
+    "docs/SECURITY-DESIGN.md",
+    "crates/proto/src/posting.rs",
+    "crates/server-core/src/room_service.rs",
+    "crates/desktop-ui/src/room_details.rs"
+  ]
+}

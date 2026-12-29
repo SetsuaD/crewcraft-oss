@@ -1,0 +1,50 @@
+{
+  "id": "T510-call-hands",
+  "title": "Raise a hand, react and lead a call",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "apps/crewcraft-media-server/tests/t454_call_command.rs",
+    "apps/crewcraft-media-server/tests/t510_call_hands.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/call_command.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/client-core/src/lib.rs",
+    "crates/desktop-ui/src/call_acts.rs",
+    "crates/desktop-ui/src/call_bar.rs",
+    "crates/desktop-ui/src/call_stage.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/proto/src/call_acts.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/request.rs",
+    "crates/server-core/src/call_acts.rs",
+    "crates/server-core/src/calls.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/tests/t510_call_acts.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/CALLS.md",
+    "docs/PARITY.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t510_call_hands_window.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t510_call_hands_window",
+  "depends_on": [
+    "T451-call-runs",
+    "T454-call-command",
+    "T459-call-stage"
+  ],
+  "spec": "Everybody in a call raises and lowers a hand and reacts with one of the six reactions, in the call bar, by the keys or in `crewcraft lab call`. Whoever started the call or called its meeting, and the room's admins and owners, also mute everybody else, take hands down and put one person in the spotlight, whose picture is then large for everybody who did not choose another. With `more::CALL_ACTS`, `CallAct` (request 96) does one of these and is answered with how the call is (frame 172). The chat server keeps it in memory with the call; it goes with the person who leaves. Muting others is a request: each app mutes its microphone once, says who asked, and lets its person unmute. A server that does not know this shows none of it.",
+  "status": "done",
+  "context": [
+    "docs/CALLS.md",
+    "crates/proto/src/call_acts.rs",
+    "crates/desktop-ui/src/call_bar.rs"
+  ]
+}

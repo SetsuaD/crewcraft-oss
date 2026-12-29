@@ -10,7 +10,9 @@
 //! Each change leaves one line in the audit log, a refusal or a change that was made before none:
 //! - `device.revoke <email> <number>`
 //! - `person.add <email>` (task T497)
+//! - `person.invite <email>` (task T507)
 //! - `person.reset <email>`
+//! - `person.left <email> <rooms they were taken out of>` (task T507), after `person.reset`
 //! - `person.moderator <email> <on or off>` (task T486)
 //! - `person.archives <email> <rooms they were put in>` (task T496)
 
@@ -18,6 +20,8 @@ use crewcraft_server_core::account_store::{AccountStore, AppendLog, StoreError};
 use crewcraft_server_core::archive_people::ArchivesOf;
 use crewcraft_server_core::devices::DeviceError;
 use crewcraft_server_core::durable::DurableServer;
+use crewcraft_server_core::leaving::Left;
+use crewcraft_server_core::new_room::Accounts;
 use crewcraft_server_core::service;
 
 use crate::service_admin::{Record, ServiceDevice};
@@ -109,4 +113,66 @@ pub fn reset<L: AppendLog>(accounts: &mut AccountStore<L>, record: Record<'_>, e
     let devices = accounts.reset_person(email).map_err(|error| explain(email, &error))?;
     record.operator(&format!("{email} starts over"), &["person.reset", email])?;
     Ok(devices)
+}
+
+/// Record that an invitation for the person was shown (task T507).
+pub fn code_shown(record: Record<'_>, email: &str) -> Result<(), String> {
+    record.operator(&format!("the invitation for {email} was shown and works"), &["person.invite", email])
+}
+
+/// What `left` did, or would do.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Farewell {
+    /// Devices that stopped working.
+    pub devices: usize,
+    /// Rooms the person was taken out of.
+    pub rooms: usize,
+    /// Direct messages, their notes and archives, which stay as they are.
+    pub conversations: usize,
+    /// Rooms with another owner now, as `room TAB owner`.
+    pub handed: Vec<String>,
+    /// Rooms the person still owns, because nobody else there can become the owner.
+    pub kept: Vec<String>,
+}
+
+/// End the place of a person who left (task T507): what `reset` does, and then they leave every room whose people can
+/// change (`DurableServer::leave_every_room`). `successor` gets the rooms they own alone and are both in. With `dry_run`
+/// nothing changes.
+///
+/// The account goes first, so that nobody signs in as the person while the rooms are worked through. If the work stops in
+/// between, running this again goes on with the rooms.
+pub fn left<L: AppendLog>(
+    accounts: &mut AccountStore<L>,
+    rooms: &mut DurableServer,
+    record: Record<'_>,
+    email: &str,
+    successor: Option<&str>,
+    dry_run: bool,
+) -> Result<Farewell, String> {
+    person(email)?;
+    // Owners are those who can sign in: with `authorizer` someone it refused does not count, whether or not there still is one.
+    let takes_part = |accounts: &AccountStore<L>, email: &str| accounts.can_take_part(email, true);
+    if let Some(successor) = successor.filter(|successor| *successor == email || !takes_part(accounts, successor)) {
+        return Err(format!("{successor} cannot take over: no one else signs in as that"));
+    }
+    let has_account = accounts.knows(email);
+    if !has_account && rooms.server().rooms_of(email).is_empty() {
+        return Err(explain(email, &StoreError::NoSuchPerson));
+    }
+    let devices = match (has_account, dry_run) {
+        (true, false) => reset(accounts, record, email)?,
+        (true, true) => accounts.devices_of(email).iter().filter(|device| !device.revoked).count(),
+        (false, _) => 0,
+    };
+    let known = Accounts { store: accounts, authorizer: true };
+    let left = rooms
+        .leave_every_room(email, successor, &known, dry_run, record.now_ms)
+        .map_err(|error| format!("{email} can no longer sign in, but the rooms refused: {error:?}; run person-left again"))?;
+    if !dry_run && left.rooms > 0 {
+        let done = format!("{email} can no longer sign in and is out of {} rooms", left.rooms);
+        record.operator(&done, &["person.left", email, &left.rooms.to_string()])?;
+    }
+    let Left { rooms, handed, kept, conversations } = left;
+    let handed = handed.into_iter().map(|(room, owner)| format!("{room}\t{owner}")).collect();
+    Ok(Farewell { devices, rooms, conversations, handed, kept })
 }

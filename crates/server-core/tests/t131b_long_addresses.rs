@@ -1,13 +1,14 @@
 //! People whose address is longer than 64 bytes: what they do in a room reaches everyone, whole to a client that agreed
 //! to long addresses and cut to 64 bytes for an older one, and ends nobody's session. Nor does asking who is there, who has
-//! read, who is writing or what was reported.
+//! read, who is writing, who is out of office, how a call is or what was reported.
 #![allow(clippy::unwrap_used)]
 
 use std::path::PathBuf;
 
+use crewcraft_proto::call_acts::{CallAct, decode_call_now};
 use crewcraft_proto::frame::{Decoder, encode};
 use crewcraft_proto::more;
-use crewcraft_proto::presence::{NOT_HERE, decode_presence};
+use crewcraft_proto::presence::{Absence, NOT_HERE, decode_presence};
 use crewcraft_proto::push::{Push, decode_push, encode_push, shorten_addresses};
 use crewcraft_proto::receipts::decode_receipts;
 use crewcraft_proto::reports::{decode_reports, encode_reports};
@@ -94,18 +95,31 @@ fn asking_about_a_person_with_a_long_address_ends_nobodys_session() {
     server.add_member(&room, &ana, bo, Role::Member).unwrap();
     let post = server.post(&room, &ana, "the plan", T0).unwrap();
     server.here(&ana, 0, T0);
+    server.set_absence(&ana, Some(Absence { from_ms: T0 - 1, until_ms: T0 + 60_000, text: String::new() }), T0).unwrap();
+    let call = server.call_start(&room, &ana, false, T0).unwrap();
+    server.call_join(&room, bo, call, T0).unwrap();
+    for act in [CallAct::RaiseHand, CallAct::React(1), CallAct::MuteOthers, CallAct::Spotlight(ana.clone())] {
+        server.call_act(&room, &ana, call, &act, T0).unwrap();
+    }
     server.writing(&room, &ana, true, T0).unwrap();
     server.report(&room, bo, post, "Why", T0).unwrap();
 
     let mut frames = |request: Request| {
-        let agree = Request::MoreFeatures { features: more::PRESENCE | more::WRITING | more::RECEIPTS };
-        let bytes: Vec<u8> = [agree, request].iter().flat_map(|request| encode(&encode_request(1, request).unwrap()).unwrap()).collect();
+        let agree = Request::MoreFeatures { features: more::PRESENCE | more::ABSENCE | more::WRITING | more::RECEIPTS | more::CALL_ACTS };
+        let mut connection = Connection::with_features(bo, FEATURE_MORE | FEATURE_CALLS);
         let mut decoder = Decoder::new();
-        decoder.push(&Connection::with_features(bo, FEATURE_MORE).receive_durable(&mut server, &bytes, T0).unwrap());
+        for request in [agree, request] {
+            let bytes = encode(&encode_request(1, &request).unwrap()).unwrap();
+            decoder.push(&connection.receive_durable(&mut server, &bytes, T0).unwrap());
+        }
         std::iter::from_fn(|| decoder.next_frame().unwrap()).last().unwrap()
     };
     let (_, there) = decode_presence(&frames(Request::Here { idle_s: NOT_HERE, known: 0 })).unwrap();
     assert!(there.people.iter().any(|(person, _)| *person == ana), "{there:?}");
+    assert!(there.absent.iter().any(|(person, _)| *person == ana), "{there:?}");
+    let (_, now) = decode_call_now(&frames(Request::CallAct { room: room.clone(), call, act: CallAct::Look })).unwrap();
+    assert_eq!((&now.muted_by, now.spotlight.as_ref()), (&ana, Some(&ana)));
+    assert_eq!((&now.hands[0], &now.reactions[0].person), (&ana, &ana));
     let (_, writing) = decode_writing(&frames(Request::Writing { room: room.clone(), writing: false })).unwrap();
     assert_eq!(writing, std::slice::from_ref(&ana));
     let (_, read) = decode_receipts(&frames(Request::Receipts { room, set: None })).unwrap();
@@ -142,9 +156,12 @@ fn every_push_with_an_address_carries_the_longest_one_and_can_be_cut_for_an_olde
         assert!(!bytes.contains(&b'z'), "{push:?}");
         assert_eq!(decode_push(&bytes).unwrap(), push);
     }
-    // A key for a call goes to such a person too.
-    let seal = Request::CallSeal { room, call: 1, to: author, kid: 1, sealed: vec![1] };
-    assert_eq!(decode_request(&encode_request(1, &seal).unwrap()).unwrap().1, seal);
+    // A key for a call goes to such a person too, and their hand can be taken down.
+    let seal = Request::CallSeal { room: room.clone(), call: 1, to: author.clone(), kid: 1, sealed: vec![1] };
+    let lower = Request::CallAct { room, call: 1, act: CallAct::LowerHandOf(author) };
+    for request in [seal, lower] {
+        assert_eq!(decode_request(&encode_request(1, &request).unwrap()).unwrap().1, request);
+    }
     // An address is never cut inside a character.
     let mut push = Push::Reacted { room: "r".into(), cursor: 1, target: 1, author: String::from("x") + &"é".repeat(40), reaction: 1, on: true };
     shorten_addresses(&mut push);

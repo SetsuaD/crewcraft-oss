@@ -96,7 +96,7 @@ fn a_message_says_who_has_read_up_to_it() {
 fn the_status_dialog_turns_it_off() {
     let mut h = window([1100.0, 800.0]);
     let own = Person { state: State::Available, text: String::new(), until_ms: 0 };
-    h.state_mut().apply(Update::Presence(Some(Presence { choice: Choice::Automatic, own, people: Vec::new() })));
+    h.state_mut().apply(Update::Presence(Some(Presence { choice: Choice::Automatic, own, people: Vec::new(), absence: None, absent: Vec::new() })));
     read(&mut h, "general", &[]);
     let sent = |h: &mut Harnessed| {
         let actions = h.state_mut().take_actions();

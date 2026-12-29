@@ -67,6 +67,11 @@ impl Later {
         self.waiting.remove(&number);
     }
 
+    /// Whether a message that waits has `file`.
+    pub(crate) fn has_file(&self, file: &[u8; 16]) -> bool {
+        self.waiting.values().any(|kept| kept.draft.files.contains(file))
+    }
+
     /// What to write for the post `op`.
     pub(crate) fn written(&mut self, op: &Op) -> Option<Op> {
         self.sending.take().map(|number| Op::SentLater { number, post: Box::new(op.clone()) })

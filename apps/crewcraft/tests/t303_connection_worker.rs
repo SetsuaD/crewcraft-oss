@@ -200,6 +200,8 @@ fn serve(tcp: TcpStream, devices: &Devices, config: Arc<ServerConfig>, rooms: &M
         }
     };
     let _ = run();
+    // `ChatServer` holds a second handle to this socket, so letting go of the stream alone does not close it.
+    let _ = stream.sock.shutdown(Shutdown::Both);
     let _ = ended.send(person);
 }
 

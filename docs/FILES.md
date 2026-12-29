@@ -45,17 +45,38 @@ carries the attachments (file id, name, size, image size), and so does its push,
 message. A body may be empty only when files are attached. Redacting a message detaches its files: they are then not
 found.
 
+A file that no message carries for 7 days is removed, its record and its bytes, and no longer counts against the
+person's storage (T530, `server-core::unposted`). It is left when somebody gives up a message after the upload, or loses
+the connection in between. A file of a message that waits to be sent (T487) is one that a message carries. The time starts
+again when the server restarts.
+
 ## Download (T330d)
 
 `Download { file, offset, length }` (up to 256 KiB per request) answers with the bytes. Membership in the file's
 room is checked on every request, and a file on a redacted message, or in a room the person has left, is not found.
 The client writes what it downloads to a file the person chose, or, for an inline image preview, keeps it in memory
-up to a size cap; nothing a server sends is ever opened or run by CrewCraft.
+up to a size cap. CrewCraft opens nothing a server sends by itself; the person can, once it is saved (T514):
+
+- **Open and Show in folder** follow a save on a computer, and stay in the Ctrl+K box. Open hands the file to the program
+  the system has for it. It is offered only for documents, pictures, sound and video that hold no program: not for
+  programs, scripts, shortcuts, web pages, SVG, archives, or office files that can hold macros. The list is `OPENS` in
+  `apps/crewcraft/src/saved_file.rs`.
+- **Every saved file is marked as received from somebody else**, as browsers do, so Windows and Office open it protected
+  and macOS checks a program before its first start. Linux has no such mark. A file that cannot be marked is not offered.
 
 ## The app (T330e)
 
 An attach button and dropping a file onto the composer (desktop), the file chips on a message (name, size; an
-image's preview), and Save. Uploads show progress and can be cancelled.
+image's preview), and Save. A file that takes longer than a second shows above the conversation how much of it is through,
+with Cancel (T528). A cancelled upload is taken off the server, a cancelled save off the disk. A message waits for the files
+being added to it.
+The command-line chat sends a file with `send`, names the files of each message in `sync`, and saves them with `save` (T529).
+
+**Files go a part at a time (T527).** Between the parts the app does everything else: it sends and fetches messages, and
+keeps the call going. A part is 16 to 256 KiB, larger while parts pass quickly and smaller while they pass slowly, so a
+message usually waits about a second at most on a slow connection. Uploads, saves and previews take turns; files of one kind go in
+the order they were asked for. A transfer whose connection is lost goes on where it was once the session is back; signing
+out gives it up, and removes the part of a file already saved.
 
 **Photos and videos go without the camera's notes (T432).** A phone writes the place, the time and its own model into
 every photo. The app leaves that out as it reads the file for the upload, so neither the room nor the server ever has it;
@@ -67,6 +88,8 @@ is turned.
 - Sent as they are: raw photos, TIFF, documents, archives, and the position a sports camera records along with a film as
   a track of its own. To send a photo with its notes on purpose, put it in a ZIP file.
 - `crates/client-core/src/camera_notes.rs` lists what goes, format by format.
+
+One part (256 KiB) may take 30 seconds each way, so files get through a connection of about 70 kbit/s (T525).
 
 ## Later
 

@@ -10,6 +10,12 @@
 //!   frame with the same id, even when empty: one entry for each listed room, strictly ordered by room, `n` at most
 //!   `request::MAX_ROOMS`. `topic` is empty for a room that has none.
 //!
+//! - with `more::ARCHIVING` (task T509), `what` 3 archives the room (`text` is `ARCHIVED`) or restores it (`text` empty),
+//!   and an archived-rooms frame follows every details frame, with the same id: `u8 tag (171) | u32 id | u16 n | n × str
+//!   room`, the listed rooms that somebody archived, strictly ordered. Imported archives are not among them.
+//!
+//! - with `more::POSTING` (task T521), `what` 4 says who can write in the room; see `posting`, which has its frame.
+//!
 //! A room's short name, the one every other request uses, never changes.
 
 use crate::message::{CodecError, MAX_NAME};
@@ -18,6 +24,10 @@ use crate::request::{MAX_ROOMS, read_array, read_string, read_u32, write_str};
 
 /// The first byte of a details frame.
 pub const DETAILS_TAG: u8 = 150;
+/// The first byte of an archived-rooms frame.
+pub const ARCHIVED_ROOMS_TAG: u8 = 171;
+/// The text that archives a room; the empty text restores it.
+pub const ARCHIVED: &str = "yes";
 /// The most bytes a topic has on the wire.
 pub const MAX_ROOM_TOPIC: usize = 800;
 
@@ -55,6 +65,10 @@ pub fn hidden(character: char) -> bool {
 pub enum Detail {
     Name,
     Topic,
+    /// Whether it is archived: read-only for everyone until it is restored (task T509).
+    Archived,
+    /// Who can write in it (`posting::Posting`, task T521).
+    Posting,
 }
 
 impl Detail {
@@ -63,12 +77,14 @@ impl Detail {
         match self {
             Self::Name => 1,
             Self::Topic => 2,
+            Self::Archived => 3,
+            Self::Posting => 4,
         }
     }
 
     /// What a byte stands for.
     pub fn from_code(code: u8) -> Option<Self> {
-        [Self::Name, Self::Topic].into_iter().find(|detail| detail.code() == code)
+        [Self::Name, Self::Topic, Self::Archived, Self::Posting].into_iter().find(|detail| detail.code() == code)
     }
 
     /// The fewest and the most bytes its text has on the wire.
@@ -76,6 +92,8 @@ impl Detail {
         match self {
             Self::Name => (1, MAX_ROOM_NAME),
             Self::Topic => (0, MAX_ROOM_TOPIC),
+            Self::Archived => (0, ARCHIVED.len()),
+            Self::Posting => (0, crate::posting::Posting::Replies.text().len()),
         }
     }
 }
@@ -132,6 +150,45 @@ pub fn decode_details(bytes: &[u8]) -> Result<(u32, Vec<RoomDetail>), CodecError
     Ok((id, details))
 }
 
+/// Encode the archived-rooms frame that follows the details frame answering request `id`, with the same refusals.
+pub fn encode_archived(id: u32, rooms: &[String]) -> Result<Vec<u8>, CodecError> {
+    if rooms.len() > MAX_ROOMS {
+        return Err(CodecError::FieldLength);
+    }
+    check_archived(rooms)?;
+    let mut out = vec![ARCHIVED_ROOMS_TAG];
+    out.extend_from_slice(&id.to_be_bytes());
+    out.extend_from_slice(&u16::try_from(rooms.len()).map_err(|_| CodecError::FieldLength)?.to_be_bytes());
+    for room in rooms {
+        write_str(&mut out, room, 1, MAX_NAME)?;
+    }
+    Ok(out)
+}
+
+/// Decode exactly one archived-rooms frame: its request id and the rooms. Errors in the order the bytes are read.
+pub fn decode_archived(bytes: &[u8]) -> Result<(u32, Vec<String>), CodecError> {
+    let mut pos = match bytes.first() {
+        None => return Err(CodecError::Truncated),
+        Some(&ARCHIVED_ROOMS_TAG) => 1,
+        Some(tag) => return Err(CodecError::BadKind(*tag)),
+    };
+    let id = read_u32(bytes, &mut pos)?;
+    let count = usize::from(u16::from_be_bytes(read_array(bytes, &mut pos)?));
+    if count > MAX_ROOMS {
+        return Err(CodecError::FieldLength);
+    }
+    let rooms = (0..count).map(|_| read_string(bytes, &mut pos, 1, MAX_NAME)).collect::<Result<Vec<_>, _>>()?;
+    check_archived(&rooms)?;
+    if pos != bytes.len() {
+        return Err(CodecError::TrailingBytes);
+    }
+    Ok((id, rooms))
+}
+
+fn check_archived(rooms: &[String]) -> Result<(), CodecError> {
+    if rooms.is_sorted_by(|a, b| a < b) { Ok(()) } else { Err(CodecError::BadKind(ARCHIVED_ROOMS_TAG)) }
+}
+
 fn check_order(details: &[RoomDetail]) -> Result<(), CodecError> {
     if details.windows(2).all(|pair| pair[0].room < pair[1].room) { Ok(()) } else { Err(CodecError::BadKind(DETAILS_TAG)) }
 }
@@ -144,6 +201,22 @@ mod tests {
 
     fn detail(room: &str, name: &str, topic: &str) -> RoomDetail {
         RoomDetail { room: room.to_owned(), name: name.to_owned(), topic: topic.to_owned() }
+    }
+
+    #[test]
+    fn the_archived_rooms_round_trip_and_partial_trailing_and_unordered_bytes_are_refused() -> Result<(), CodecError> {
+        let rooms = ["plans".to_owned(), "site".to_owned()];
+        let frame = encode_archived(7, &rooms)?;
+        assert_eq!(decode_archived(&frame)?, (7, rooms.to_vec()));
+        for cut in 0..frame.len() {
+            assert!(decode_archived(&frame[..cut]).is_err(), "{cut} bytes");
+        }
+        assert_eq!(decode_archived(&[&frame[..], &[0]].concat()), Err(CodecError::TrailingBytes));
+        assert!(encode_archived(7, &["site".to_owned(), "plans".to_owned()]).is_err());
+        assert!(encode_archived(7, &["site".to_owned(), "site".to_owned()]).is_err());
+        let request = Request::DescribeRoom { room: "site".into(), what: Detail::Archived, text: ARCHIVED.into() };
+        assert_eq!(decode_request(&encode_request(4, &request)?)?, (4, request));
+        Ok(())
     }
 
     #[test]
@@ -197,8 +270,8 @@ mod tests {
         assert_eq!(decode_request(&long_name), Err(CodecError::FieldLength));
         let mut unknown = describe(Detail::Topic, "x".into())?;
         let what = unknown.len() - 4;
-        unknown[what] = 3;
-        assert_eq!(decode_request(&unknown), Err(CodecError::BadKind(3)));
+        unknown[what] = 5;
+        assert_eq!(decode_request(&unknown), Err(CodecError::BadKind(5)));
         assert!(encode_details(9, &[detail("a", "", "")]).is_err());
         Ok(())
     }

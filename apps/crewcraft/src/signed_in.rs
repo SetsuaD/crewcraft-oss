@@ -7,15 +7,14 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek, Write};
+use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crewcraft_client_core::camera_notes::WithoutNotes;
 use crewcraft_client_core::notify::Settings;
 use crewcraft_client_core::room_view::{GuestLobbyState, Importance, Shown, Unloaded};
 use crewcraft_client_core::sections::{self, Edit, Section};
+use crewcraft_proto::call_acts::{CallAct, CallNow};
 use crewcraft_proto::call_history::PastCall;
 use crewcraft_proto::devices::{EndDevice, OwnDevice};
 use crewcraft_proto::feedback::{self, Feedback};
@@ -26,8 +25,9 @@ use crewcraft_proto::later::{Act, Draft, Waiting};
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::MAX_NAME;
 use crewcraft_proto::new_room::{FoundPeople, MAX_ROOM_NAME, MAX_ROOM_PEOPLE};
+use crewcraft_proto::people_groups::Group;
 use crewcraft_proto::polls::{Answer, NewPoll};
-use crewcraft_proto::presence::{Choice, Presence};
+use crewcraft_proto::presence::{Absence, Choice, Presence};
 use crewcraft_proto::push::AttachedFile;
 use crewcraft_proto::receipts::Receipts;
 use crewcraft_proto::reports::{Handle, MAX_REASON, Reports};
@@ -38,17 +38,26 @@ use crewcraft_proto::request::{
 };
 use crewcraft_proto::signin::{CODE_LEN, MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES, SignIn, TOKEN_LEN};
 use crewcraft_proto::versions::EarlierVersion;
-use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::chat_session::{ChatError, ChatSession, Negotiation};
 use crate::connect::Transport;
 use crate::lab_client::LabError;
+use crate::transfers::{Download, Save, Upload};
 
-const FRAME_TIMEOUT: Duration = Duration::from_secs(3);
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the app waits for one frame, unless an operation needs longer: then the connection counts as lost.
+const FRAME_TIMEOUT: Duration = OPERATION_TIMEOUT;
+/// The server checks a password slowly on purpose, and asks the organization's sign-in service, which may be slow too.
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(30);
+/// A part of a file is one frame of up to `MAX_CHUNK` bytes. This lets it through a connection of 70 kbit/s.
+const FILE_PART_TIMEOUT: Duration = Duration::from_secs(30);
+/// A room that has been busy comes in many frames. As long as they keep coming, the app goes on.
+const SYNC_TIMEOUT: Duration = Duration::from_secs(120);
 /// Feedback is answered once another service has taken it, for which the server waits longer.
 const FEEDBACK_TIMEOUT: Duration = Duration::from_secs(40);
+/// The server does not take a text or a time (`crewcraft_server_core::dispatch::E_BAD_TEXT`).
+pub(crate) const E_BAD_TEXT: u16 = 4;
 /// The server has a newer version of what was to be changed (`crewcraft_server_core::dispatch::E_CONFLICT`).
 pub(crate) const E_CONFLICT: u16 = 13;
 /// The person has no such device, or may not end this one (`crewcraft_server_core::dispatch`, task T469).
@@ -70,6 +79,10 @@ pub struct Uploaded {
 pub enum FileOpError {
     Local(io::ErrorKind),
     Lab(LabError),
+}
+
+fn refused(error: ChatError) -> FileOpError {
+    FileOpError::Lab(LabError::Chat(error))
 }
 
 /// The person's email, password and a current authenticator code, for exactly one sign-in. The password and code are
@@ -203,13 +216,15 @@ pub(crate) fn sign_in(stream: Transport, credentials: &SignIn<'_>, client: &str)
     let hello = Hello { min_version: 1, max_version: 1, features: FEATURES, client: client.into() };
     let settings = Settings::new(credentials.email);
     let set_deadline: SetDeadline = |stream, deadline| stream.get_mut().set_deadline(deadline);
-    let deadline = Instant::now() + OPERATION_TIMEOUT;
-    let chat = ChatSession::connect(stream, set_deadline, credentials, hello, settings, FRAME_TIMEOUT, deadline).map_err(LabError::Chat)?;
+    let deadline = Instant::now() + SIGN_IN_TIMEOUT;
+    let mut chat = ChatSession::connect(stream, set_deadline, credentials, hello, settings, SIGN_IN_TIMEOUT, deadline).map_err(LabError::Chat)?;
+    chat.set_frame_timeout(FRAME_TIMEOUT);
     Ok(SignedInSession { chat, email: credentials.email.to_owned() })
 }
 
 /// As `sign_in`, reopening the session `ticket` names instead (task T240). A ticket the server no longer accepts is
-/// `LabError::Chat(ChatError::SignInRefused)`.
+/// `LabError::Chat(ChatError::SignInRefused)`. It waits no longer than for any other answer: this is how the app comes back
+/// after a network change, when a connection may already be dead again.
 pub(crate) fn resume(stream: Transport, ticket: &ResumeTicket, client: &str) -> Result<SignedInSession, LabError> {
     let hello = Hello { min_version: 1, max_version: 1, features: FEATURES, client: client.into() };
     let settings = Settings::new(ticket.email());
@@ -240,9 +255,10 @@ pub(crate) fn finish_external(
     let hello = Hello { min_version: 1, max_version: 1, features: FEATURES, client: client.into() };
     let settings = Settings::new(email);
     let set_deadline: SetDeadline = |stream, deadline| stream.get_mut().set_deadline(deadline);
-    let deadline = Instant::now() + OPERATION_TIMEOUT;
-    let negotiation = Negotiation { hello, settings, frame_timeout: FRAME_TIMEOUT, deadline };
-    let chat = ChatSession::finish_external(stream, set_deadline, email, code, verifier, redirect_uri, negotiation).map_err(LabError::Chat)?;
+    let deadline = Instant::now() + SIGN_IN_TIMEOUT;
+    let negotiation = Negotiation { hello, settings, frame_timeout: SIGN_IN_TIMEOUT, deadline };
+    let mut chat = ChatSession::finish_external(stream, set_deadline, email, code, verifier, redirect_uri, negotiation).map_err(LabError::Chat)?;
+    chat.set_frame_timeout(FRAME_TIMEOUT);
     Ok(SignedInSession { chat, email: email.to_owned() })
 }
 
@@ -291,10 +307,8 @@ impl SignedInSession {
         if !valid_room(room) {
             return Err(FileOpError::Lab(LabError::Usage));
         }
-        let name = path.file_name().and_then(|name| name.to_str()).map(str::to_owned).ok_or(FileOpError::Local(io::ErrorKind::InvalidInput))?;
-        let local = |error: io::Error| FileOpError::Local(error.kind());
-        let file = File::open(path).and_then(WithoutNotes::new).map_err(local)?;
-        self.upload_from(room, name, file, progress)
+        let mut upload = Upload::begin_at(self, room, path)?;
+        self.upload_whole(&mut upload, progress)
     }
 
     /// Upload `file`, held in memory only, to `room` as `name` (task T472).
@@ -302,44 +316,43 @@ impl SignedInSession {
         if !valid_room(room) {
             return Err(FileOpError::Lab(LabError::Usage));
         }
-        let file = WithoutNotes::new(io::Cursor::new(file)).map_err(|error| FileOpError::Local(error.kind()))?;
-        self.upload_from(room, name.to_owned(), file, &mut |_, _| {})
+        let mut upload = Upload::begin(self, room, name.to_owned(), Box::new(io::Cursor::new(file.to_vec())))?;
+        self.upload_whole(&mut upload, &mut |_, _| {})
     }
 
-    fn upload_from(
-        &mut self,
-        room: &str,
-        name: String,
-        mut file: WithoutNotes<impl Read + Seek>,
-        progress: &mut dyn FnMut(u64, u64),
-    ) -> Result<Uploaded, FileOpError> {
-        let local = |error: io::Error| FileOpError::Local(error.kind());
-        let size = file.size();
-        let mut hasher = Sha256::new();
-        let mut buffer = vec![0u8; MAX_CHUNK];
+    fn upload_whole(&mut self, upload: &mut Upload, progress: &mut dyn FnMut(u64, u64)) -> Result<Uploaded, FileOpError> {
         loop {
-            let n = file.read(&mut buffer).map_err(local)?;
-            if n == 0 {
-                break;
+            if let Some(uploaded) = upload.part(self, MAX_CHUNK)? {
+                return Ok(uploaded);
             }
-            hasher.update(&buffer[..n]);
+            let (sent, size) = upload.progress();
+            progress(sent, size);
         }
-        let sha256: [u8; 32] = hasher.finalize().into();
-        let lab = |error: ChatError| FileOpError::Lab(LabError::Chat(error));
-        let upload = self.chat.upload_begin(room, &name, size, sha256, 0, Instant::now() + OPERATION_TIMEOUT).map_err(lab)?;
-        file.rewind();
-        let mut offset = 0u64;
-        loop {
-            let n = file.read(&mut buffer).map_err(local)?;
-            if n == 0 {
-                break;
-            }
-            self.chat.upload_chunk(upload, offset, buffer[..n].to_vec(), 0, Instant::now() + OPERATION_TIMEOUT).map_err(lab)?;
-            offset += n as u64;
-            progress(offset, size);
-        }
-        let file = self.chat.upload_finish(upload, 0, Instant::now() + OPERATION_TIMEOUT).map_err(lab)?;
-        Ok(Uploaded { file, name, size })
+    }
+
+    pub(crate) fn upload_begin(&mut self, room: &str, name: &str, size: u64, sha256: [u8; 32]) -> Result<[u8; 16], FileOpError> {
+        self.chat.upload_begin(room, name, size, sha256, 0, Instant::now() + OPERATION_TIMEOUT).map_err(refused)
+    }
+
+    pub(crate) fn upload_part(&mut self, upload: [u8; 16], offset: u64, part: &[u8]) -> Result<(), FileOpError> {
+        self.patiently(FILE_PART_TIMEOUT, |chat, deadline| chat.upload_chunk(upload, offset, part.to_vec(), 0, deadline)).map_err(refused)?;
+        Ok(())
+    }
+
+    pub(crate) fn upload_finish(&mut self, upload: [u8; 16]) -> Result<[u8; 16], FileOpError> {
+        self.chat.upload_finish(upload, 0, Instant::now() + OPERATION_TIMEOUT).map_err(refused)
+    }
+
+    pub(crate) fn download_part(&mut self, file: [u8; 16], offset: u64, length: u32) -> Result<Vec<u8>, FileOpError> {
+        self.patiently(FILE_PART_TIMEOUT, |chat, deadline| chat.download(file, offset, length, 0, deadline)).map_err(refused)
+    }
+
+    /// Do `act`, whose answer may take as long as `limit` (task T525).
+    fn patiently<T>(&mut self, limit: Duration, act: impl FnOnce(&mut ChatSession<Transport, SetDeadline>, Instant) -> T) -> T {
+        self.chat.set_frame_timeout(limit);
+        let result = act(&mut self.chat, Instant::now() + limit);
+        self.chat.set_frame_timeout(FRAME_TIMEOUT);
+        result
     }
 
     /// Post `text` with `files` to `room` (task T330e). `text` may be empty.
@@ -353,28 +366,9 @@ impl SignedInSession {
     /// Download file `file` (`size` bytes) to a new file at `to` (task T330e). `to` must not exist; a failed download
     /// removes what it wrote.
     pub fn download_to(&mut self, file: [u8; 16], size: u64, to: &Path) -> Result<(), FileOpError> {
-        let local = |error: io::Error| FileOpError::Local(error.kind());
-        let mut out = OpenOptions::new().write(true).create_new(true).open(to).map_err(local)?;
-        let result = (|| {
-            let mut offset = 0u64;
-            while offset < size {
-                let length = u32::try_from((size - offset).min(MAX_CHUNK as u64)).unwrap_or(MAX_CHUNK as u32);
-                let data = self
-                    .chat
-                    .download(file, offset, length, 0, Instant::now() + OPERATION_TIMEOUT)
-                    .map_err(|e| FileOpError::Lab(LabError::Chat(e)))?;
-                if data.is_empty() {
-                    return Err(FileOpError::Lab(LabError::Chat(ChatError::UnexpectedResponse)));
-                }
-                out.write_all(&data).map_err(local)?;
-                offset += data.len() as u64;
-            }
-            out.sync_all().map_err(local)
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(to);
-        }
-        result
+        let mut save = Save::begin(file, size, to)?;
+        while save.part(self, MAX_CHUNK)?.is_none() {}
+        Ok(())
     }
 
     /// The bytes of `file` (`size` bytes, at most `cap`), in memory, for a preview (task T333).
@@ -382,19 +376,9 @@ impl SignedInSession {
         if size == 0 || size > cap {
             return Err(FileOpError::Lab(LabError::Usage));
         }
-        let mut out = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
-        let mut offset = 0u64;
-        while offset < size {
-            let length = u32::try_from((size - offset).min(MAX_CHUNK as u64)).unwrap_or(MAX_CHUNK as u32);
-            let data =
-                self.chat.download(file, offset, length, 0, Instant::now() + OPERATION_TIMEOUT).map_err(|e| FileOpError::Lab(LabError::Chat(e)))?;
-            if data.is_empty() {
-                return Err(FileOpError::Lab(LabError::Chat(ChatError::UnexpectedResponse)));
-            }
-            out.extend_from_slice(&data);
-            offset += data.len() as u64;
-        }
-        Ok(out)
+        let mut download = Download::new(file, size, Vec::new());
+        while !download.part(self, MAX_CHUNK)? {}
+        Ok(download.out)
     }
 
     /// Reply to the message at `parent` in `room`, in its thread (task T340b).
@@ -434,6 +418,19 @@ impl SignedInSession {
     /// Whether the app can offer people to mention (task T442).
     pub fn mentions_offered(&self) -> bool {
         self.chat.offers_mentions()
+    }
+
+    /// Whether messages can mention named groups of people (task T520).
+    pub fn groups_offered(&self) -> bool {
+        self.chat.groups_offered()
+    }
+
+    /// The groups that have people in `room`, all those of the person among them (task T520).
+    pub fn list_groups(&mut self, room: &str) -> Result<Vec<Group>, LabError> {
+        if !valid_room(room) {
+            return Err(LabError::Usage);
+        }
+        self.chat.list_groups(room, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether a room can notify only of what mentions the person (task T443).
@@ -484,6 +481,16 @@ impl SignedInSession {
     /// Choose what others see of the person, for `minutes` or, with 0, until they change it (task T481).
     pub fn set_status(&mut self, choice: Choice, text: &str, minutes: u32) -> Result<(), LabError> {
         self.chat.set_status(choice, text, minutes, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server says who is out of office (task T513).
+    pub fn absences_offered(&self) -> bool {
+        self.chat.absences()
+    }
+
+    /// Say when the person is out of office, or that they are not (task T513).
+    pub fn set_absence(&mut self, absence: Option<Absence>) -> Result<(), LabError> {
+        self.chat.set_absence(absence, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether the server lets moderators look into rooms they are not in (task T495).
@@ -603,7 +610,7 @@ impl SignedInSession {
 
     /// Send what the person says about the app, and hear what became of it (task T506).
     pub fn send_feedback(&mut self, feedback: &Feedback) -> Result<feedback::Answer, LabError> {
-        self.chat.send_feedback(feedback, Instant::now() + FEEDBACK_TIMEOUT).map_err(LabError::Chat)
+        self.patiently(FEEDBACK_TIMEOUT, |chat, deadline| chat.send_feedback(feedback, deadline)).map_err(LabError::Chat)
     }
 
     /// Whether the server says who has read how far (task T485).
@@ -620,6 +627,16 @@ impl SignedInSession {
     /// Whether the server lists the calls the person had or missed (task T480).
     pub fn call_history_offered(&self) -> bool {
         self.chat.call_history()
+    }
+
+    /// Whether the server knows raised hands and reactions in a call (task T510).
+    pub fn call_acts_offered(&self) -> bool {
+        self.chat.call_acts()
+    }
+
+    /// Do `act` in call `call` of `room`; returns how the call is then (task T510).
+    pub fn call_act(&mut self, room: &str, call: u64, act: CallAct) -> Result<CallNow, LabError> {
+        self.chat.call_act(room, call, act, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// The calls the person had or missed, or only the missed ones, that started before call `before` (0: the newest), newest
@@ -1139,6 +1156,26 @@ impl SignedInSession {
         self.chat.room_details()
     }
 
+    /// Whether a room can be archived and restored (task T509).
+    pub fn archives_rooms(&self) -> bool {
+        self.chat.archives_rooms()
+    }
+
+    /// The rooms of the last room list that somebody archived (task T509).
+    pub fn archived_rooms(&self) -> &std::collections::BTreeSet<String> {
+        self.chat.archived_rooms()
+    }
+
+    /// Whether a room can say who writes in it (task T521).
+    pub fn sets_posting(&self) -> bool {
+        self.chat.sets_posting()
+    }
+
+    /// The rooms of the last room list where not everyone can write (task T521).
+    pub fn posting(&self) -> &std::collections::BTreeMap<String, crewcraft_proto::posting::Rule> {
+        self.chat.posting()
+    }
+
     /// Give `room` the name or the topic `text`; an empty topic removes it (task T319c). Returns the cursor of the line
     /// the change wrote.
     pub fn describe_room(&mut self, room: &str, what: crewcraft_proto::room_details::Detail, text: &str) -> Result<u64, LabError> {
@@ -1246,7 +1283,7 @@ impl SignedInSession {
             return Err(LabError::Usage);
         }
         let direct = self.chat.direct_people().contains_key(room);
-        let head = self.chat.sync(room, direct, 0, 0, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)?;
+        let head = self.chat.sync(room, direct, 0, 0, Instant::now() + SYNC_TIMEOUT).map_err(LabError::Chat)?;
         let lines = self.chat.view(room).ok_or(LabError::MissingTimeline)?.shown();
         Ok((head, lines))
     }

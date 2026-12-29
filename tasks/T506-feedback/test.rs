@@ -261,6 +261,8 @@ struct Service {
     ca: Vec<u8>,
     /// What it answers a form with, and with which status it answers any other question.
     answers: Arc<Mutex<(u16, String, u16)>>,
+    /// How long it takes to answer a form.
+    pause: Arc<Mutex<Duration>>,
     forms: mpsc::Receiver<Vec<u8>>,
 }
 
@@ -285,7 +287,8 @@ impl Service {
         let listener = TcpListener::bind(("localhost", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let (send, forms) = mpsc::channel();
-        let given = answers.clone();
+        let pause = Arc::new(Mutex::new(Duration::ZERO));
+        let (given, wait) = (answers.clone(), pause.clone());
         thread::spawn(move || {
             for tcp in listener.incoming() {
                 let tcp = tcp.unwrap();
@@ -298,13 +301,17 @@ impl Service {
                 if is_form && send.send(request).is_err() {
                     return;
                 }
+                let slow = *wait.lock().unwrap();
+                if is_form {
+                    thread::sleep(slow);
+                }
                 let answer = format!("HTTP/1.1 {status} Answer\r\nContent-Length: {}\r\n\r\n{body}", body.len());
                 let _ = tls.write_all(answer.as_bytes());
                 tls.conn.send_close_notify();
                 let _ = tls.flush();
             }
         });
-        Self { port, ca, answers, forms }
+        Self { port, ca, answers, pause, forms }
     }
 
     fn answers(&self, status: u16, body: &str, other: u16) {
@@ -470,6 +477,19 @@ fn the_app_sends_a_picture_that_fits_and_says_what_became_of_it() {
         assert!(why.contains(says), "{status}: {why}");
     }
     drop(worker);
+    running.stop();
+}
+
+/// The app waits as long as the server does for a slow service, longer than for any other answer (T525).
+#[test]
+fn a_slow_service_is_waited_for() {
+    let (fixture, service) = (Fixture::new(), Service::new());
+    let running = fixture.run(Some(&service));
+    let mut alice = fixture.sign_in(&running);
+    *service.pause.lock().unwrap() = Duration::from_secs(4);
+    assert_eq!(alice.send_feedback(&said(Kind::Idea)).unwrap(), taken("R-17"));
+    alice.post(&fixture.room, "still here").unwrap();
+    drop(alice);
     running.stop();
 }
 

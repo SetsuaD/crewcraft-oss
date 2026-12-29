@@ -10,7 +10,7 @@
 //! Called by: `account_store`.
 //!
 //! Refused at open (`Corrupt`): a complete frame whose hash does not match, a length over `MAX_RECORD`, wherever they
-//! are. Honest limit: a filesystem that leaves a zero-filled or garbage tail after a crash makes the last frame look
+//! are, and an incomplete frame with whole ones after it: a damaged length hides them (T508). Honest limit: a filesystem that leaves a zero-filled or garbage tail after a crash makes the last frame look
 //! complete and invalid; the store then refuses to start rather than guess, and an operator restores or truncates.
 
 use std::fs::{File, OpenOptions};
@@ -20,6 +20,7 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 pub use crate::journal::MAX_RECORD;
+use crate::journal::records_follow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenError {
@@ -160,6 +161,9 @@ fn parse(buf: &[u8]) -> Result<(Vec<Vec<u8>>, usize), OpenError> {
         }
         records.push(data.to_vec());
         offset = end;
+    }
+    if records_follow(&buf[offset..]) {
+        return Err(OpenError::Corrupt { frame: records.len() });
     }
     Ok((records, offset))
 }

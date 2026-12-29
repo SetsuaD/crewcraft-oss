@@ -9,8 +9,8 @@
 //! resume (task T240): a sign-in returns a resume ticket, which the worker keeps (and hands to its `TicketKeeper` to
 //! keep between runs), and which reopens the same session from this device without a code for up to 12 hours. After a
 //! lost connection it reports `Failed`, retries the mutual TLS connection with exponential backoff and, holding a
-//! ticket, resumes and reports `SignedIn` again; the window stays where it was. Without a ticket, or when the server
-//! refuses it (`SessionEnded`), it reports `Disconnected`, then `Connected` once the server answers; the window then
+//! ticket, resumes and reports `SignedIn` again; the window stays where it was. If that attempt breaks too, it tries again
+//! with the same ticket (T526). Without a ticket, or when the server refuses it (`SessionEnded`), it reports `Disconnected`, then `Connected` once the server answers; the window then
 //! asks for a new code and calls `sign_in`. Signing out asks the server to end the session and forgets the ticket.
 //!
 //! Live updates: the server answers requests and does not push between them, so the worker polls each followed room
@@ -40,10 +40,11 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crewcraft_client_core::call_acts::{CallAct, CallNow};
 use crewcraft_client_core::call_history::PastCall;
 use crewcraft_client_core::devices::{EndDevice, OwnDevice};
 use crewcraft_client_core::guest::GuestReply;
-use crewcraft_client_core::presence::{Choice, Presence};
+use crewcraft_client_core::presence::{Absence, Choice, Presence};
 use crewcraft_client_core::room_view::{GapNotice, GuestLobbyState, Importance, Origin, PinnedMessage, QuoteLine, ReadState, Shown, Unloaded};
 use crewcraft_client_core::sections::Section;
 use crewcraft_client_core::timeline::Line;
@@ -55,12 +56,13 @@ use crewcraft_proto::find::Ask;
 use crewcraft_proto::later::{Act, Draft, MAX_WAITING, Waiting};
 use crewcraft_proto::members::{Changes, MemberChange, MemberRole, Members};
 use crewcraft_proto::new_room::FoundPeople;
+use crewcraft_proto::people_groups::Group;
 use crewcraft_proto::polls::{NewPoll, Polls};
 use crewcraft_proto::receipts::Receipts;
 use crewcraft_proto::reports::{Handle, Reports};
 use crewcraft_proto::room_details::Detail;
 use crewcraft_ui_model::guest::{GuestCommand, GuestMeetingChange, GuestUpdate};
-use crewcraft_ui_model::{CallPicturesState, CallSoundState, Command, DeviceTrouble, ScreensOffered, SoundLink};
+use crewcraft_ui_model::{CallPicturesState, CallSoundState, Command, DeviceTrouble, ScreensOffered, SoundLink, Transfer};
 use rand_core::{OsRng, RngCore};
 use rustls::client::ResolvesClientCert;
 
@@ -71,7 +73,10 @@ use crate::external_flow::{BROWSER_TIMEOUT, ExternalServer, FlowError, run_unles
 use crate::lab_client::LabError;
 use crate::loopback::LoopbackError;
 use crate::server_endpoint::ServerEndpoint;
-use crate::signed_in::{Credentials, E_CONFLICT, E_NO_SUCH_DEVICE, E_NOT_ALLOWED, MeetingSave, ResumeTicket, SignedInSession, valid_room};
+use crate::signed_in::{
+    Credentials, E_BAD_TEXT, E_CONFLICT, E_NO_SUCH_DEVICE, E_NOT_ALLOWED, FileOpError, MeetingSave, ResumeTicket, SignedInSession, valid_room,
+};
+use crate::transfers::{From, Outcome, OwnCopy, Transfers};
 
 /// The most rooms one worker follows on a server that cannot say which rooms changed (task T354): each of them is
 /// asked for in every poll. On a server that can, the worker follows every room the server lists
@@ -224,13 +229,24 @@ pub enum Event {
         name: String,
         size: u64,
     },
+    /// A file to attach in `room` will not be uploaded: it failed, or was cancelled (task T528).
+    NotAdded {
+        room: String,
+    },
+    /// The files being sent or saved that take a while, whenever that changes (task T528).
+    Transfers(Vec<Transfer>),
     /// The files each message of `room` carries, by cursor, whenever they change (task T330e).
     Attachments {
         room: String,
         files: Vec<(u64, Vec<crewcraft_proto::push::AttachedFile>)>,
     },
-    /// A file was saved at `path` (task T330e).
+    /// A file was saved at `path` (task T330e); `opens` when the app offers to open it (task T514).
     Saved {
+        path: std::path::PathBuf,
+        opens: bool,
+    },
+    /// A meeting was written as a calendar file at `path` (task T532).
+    MeetingFile {
         path: std::path::PathBuf,
     },
     /// Each reply's parent in `room`, by the reply's cursor, whenever they change (task T340b).
@@ -281,6 +297,10 @@ pub enum Event {
     PresenceOffered(bool),
     /// Who is there and what the person chose to show, whenever it changed; `None` once the connection is gone.
     Presence(Option<Presence>),
+    /// Whether the server says who is out of office, before every `SignedIn` (task T513).
+    AbsencesOffered(bool),
+    /// What `SetAbsence` said holds, or why it does not.
+    AbsenceSet(Result<(), String>),
     /// Whether the server says who writes a message, before every `SignedIn` (task T483).
     WritingOffered(bool),
     /// Whether the server lets moderators look into rooms, before every `SignedIn` (task T495).
@@ -362,6 +382,12 @@ pub enum Event {
     OwnDevices(Vec<OwnDevice>),
     /// They could not be listed, or the change was not made: why. The list follows it when it can be read.
     OwnDevicesFailed(String),
+    /// The groups a message in `room` can mention, all those of the person among them, when the room is opened and before
+    /// `Mentionable` (task T520).
+    Groups {
+        room: String,
+        groups: Vec<Group>,
+    },
     /// Who is in `room`, after `ListMentionable`; nothing comes when it could not be read (task T442).
     Mentionable {
         room: String,
@@ -486,7 +512,20 @@ pub enum Event {
         offered: bool,
         details: BTreeMap<String, (String, String)>,
     },
-    /// The room's name or topic was changed as the person asked (task T319c). `RoomDetails` has it already.
+    /// Whether rooms can be archived and restored, and the followed rooms that somebody archived. Before every
+    /// `SignedIn`, and whenever it changes (task T509).
+    ArchivedRooms {
+        offered: bool,
+        rooms: BTreeSet<String>,
+    },
+    /// Whether a room can say who writes in it, and the followed rooms where not everyone can. Before every `SignedIn`,
+    /// and whenever it changes (task T521).
+    Posting {
+        offered: bool,
+        rules: BTreeMap<String, crewcraft_proto::posting::Rule>,
+    },
+    /// The room's name or topic was changed as the person asked (task T319c). `RoomDetails` has it already, and
+    /// `ArchivedRooms` that it was archived or restored, or `Posting` who can write in it.
     RoomDescribed {
         room: String,
         what: Detail,
@@ -517,7 +556,7 @@ pub enum Event {
         room: String,
         lines: Vec<(u64, String, String)>,
     },
-    /// The calendar's work week (task T370b): its UTC window, when the worker read it, and the meetings in my rooms
+    /// The calendar's week (task T370b): its UTC window, when the worker read it, and the meetings in my rooms
     /// that overlap it, cancelled ones included; `more` when the server had more than it sent.
     Meetings {
         from_ms: u64,
@@ -575,6 +614,9 @@ pub enum Event {
     CallSound(CallSoundState),
     /// Which pictures there are in the call this app is in, when that changed (task T458).
     CallPictures(CallPicturesState),
+    /// Whose hand is up in the call this app is in, and the rest of `call_acts`, first after `InCall` and then when that
+    /// changed (task T510). Never from a server that does not know them.
+    CallNow(CallNow),
     /// This app left its call in `room`; `reason` says why when it did not choose to (task T360a2).
     LeftCall {
         room: String,
@@ -767,6 +809,8 @@ pub enum Problem {
     NotInRoom,
     /// The server does not take quote replies (task T342b).
     QuotesNotOffered,
+    /// The server does not know raised hands, reactions and the like in a call (task T510).
+    CallActsNotOffered,
     /// The server does not mark messages, or the person sent all the urgent ones they can for now (task T441).
     MarksNotOffered,
     TooManyUrgent,
@@ -829,6 +873,7 @@ impl std::fmt::Display for Problem {
             Self::NotInRoom => "You are no longer in this room.",
             Self::QuotesNotOffered => "This server does not offer quoting messages.",
             Self::QuotedGone => "The message it quotes was deleted.",
+            Self::CallActsNotOffered => "This server does not know raised hands and reactions in a call.",
             Self::MarksNotOffered => "This server does not offer important and urgent messages.",
             Self::TooManyUrgent => "You have sent as many urgent messages as you can in an hour. Mark it important instead, or send it later.",
             Self::MeetingsNotOffered => "This server does not offer meetings.",
@@ -870,6 +915,7 @@ impl Problem {
                 | Self::NotInRoom
                 | Self::QuotesNotOffered
                 | Self::QuotedGone
+                | Self::CallActsNotOffered
                 | Self::MarksNotOffered
                 | Self::TooManyUrgent
                 | Self::MeetingsNotOffered
@@ -967,6 +1013,11 @@ fn describe_refusal(code: u16, what: Detail) -> &'static str {
     match (code, what) {
         (E_NO_SUCH_ROOM, _) => "You are no longer in this room.",
         (E_RATE_LIMITED, _) => "Too many changes at once. Try again in a moment.",
+        (E_NOT_ALLOWED, Detail::Archived) => "Only an admin or an owner of this room can archive or restore it.",
+        (E_CONFLICT, Detail::Archived) => "There is a call in this room. Archive it when the call is over.",
+        (E_NOT_ALLOWED, Detail::Posting) => "Only an admin or an owner of this room can say who writes in it.",
+        (E_FIXED_ROOM, Detail::Posting) => "Everyone in this conversation can always write in it.",
+        (E_FIXED_ROOM, Detail::Archived) => "This conversation cannot be archived. You can hide it from your list.",
         (E_NOT_ALLOWED, _) => "Only an admin or an owner of this room can change its name or topic.",
         (E_FIXED_ROOM, _) => "This conversation is named for its people. Its name and topic cannot be changed.",
         (E_BAD_NAME, Detail::Name) => "A room name is 1 to 64 characters on one line, none of them invisible. The room was not renamed.",
@@ -976,7 +1027,7 @@ fn describe_refusal(code: u16, what: Detail) -> &'static str {
 }
 
 /// What to tell the person when the server refuses a meeting change with `code` (docs/MEETINGS.md "Wire").
-fn meeting_refusal(code: u16) -> &'static str {
+pub(crate) fn meeting_refusal(code: u16) -> &'static str {
     match code {
         E_CONFLICT => "Someone changed this meeting since you opened it.",
         1 => "That room was not found.",
@@ -984,6 +1035,18 @@ fn meeting_refusal(code: u16) -> &'static str {
         4 => "Check the title, start, length and agenda: the meeting must not end in the past.",
         14 => "That meeting was not found.",
         _ => "The server refused that change.",
+    }
+}
+
+/// Why the server refused something about a meeting's guests.
+pub(crate) fn guest_refusal(code: u16) -> &'static str {
+    match code {
+        E_CONFLICT => "The lobby changed. Reload it before trying again.",
+        19 => "This guest link has closed.",
+        4 => "Check the meeting details and the guest link expiry.",
+        3 => "You cannot make that change to this lobby.",
+        14 | 18 => "That guest or meeting is unavailable.",
+        _ => "The guest lobby could not be opened or changed.",
     }
 }
 
@@ -1259,6 +1322,8 @@ impl Worker {
             caught_up: BTreeMap::new(),
             directs_sent: None,
             details_sent: None,
+            archived_sent: None,
+            posting_sent: None,
             saved_sent: None,
             saved_requested: false,
             activity_filter: None,
@@ -1286,9 +1351,13 @@ impl Worker {
             crypto: None,
             security_sent: None,
             calls_sent: BTreeMap::new(),
+            call_now: None,
             next_poll: Instant::now(),
             polls: 0,
             retry,
+            not_resumed: 0,
+            transfers: Transfers::default(),
+            call_had_turn: false,
             keeper,
             ticket,
             browser,
@@ -1384,6 +1453,10 @@ impl Drop for Worker {
     }
 }
 
+/// How often in a row the server may close the connection, or answer with something else, when asked to reopen a session,
+/// before the app takes it for a server that cannot. One that is just stopping or starting does it once or twice.
+const RESUME_TRIES: u32 = 3;
+
 struct Retry {
     at: Instant,
     wait: Duration,
@@ -1467,6 +1540,8 @@ struct Run {
     /// This app's keys for the call it is in, and what was last said about them (task T360d3).
     crypto: Option<crate::call_crypto::CallCrypto>,
     security_sent: Option<(u64, u64, Vec<String>)>,
+    /// The last `Event::CallNow` of the call this app is in (task T510).
+    call_now: Option<CallNow>,
     /// The last calls state sent, per room (task T360a2).
     calls_sent: BTreeMap<String, RoomCalls>,
     /// The last archive times sent, per archive room (task T350d2).
@@ -1517,6 +1592,10 @@ struct Run {
     directs_sent: Option<BTreeMap<String, String>>,
     /// What the last `RoomDetails` said, on this connection (task T319c).
     details_sent: Option<BTreeMap<String, (String, String)>>,
+    /// What the last `ArchivedRooms` said, on this connection (task T509).
+    archived_sent: Option<BTreeSet<String>>,
+    /// What the last `Posting` said, on this connection (task T521).
+    posting_sent: Option<BTreeMap<String, crewcraft_proto::posting::Rule>>,
     saved_sent: Option<Vec<crewcraft_proto::request::SavedMessage>>,
     /// Refresh personal bookmarks after the window first opens or changes the saved list (T343).
     saved_requested: bool,
@@ -1531,6 +1610,11 @@ struct Run {
     keeper: Box<dyn TicketKeeper>,
     /// The current session's resume ticket (task T240).
     ticket: Option<ResumeTicket>,
+    /// How often in a row the server closed the connection instead of answering the ticket.
+    not_resumed: u32,
+    /// Files on their way (task T527), and whether the call had the last turn between their parts.
+    transfers: Transfers,
+    call_had_turn: bool,
     browser: Browser,
     /// The device's certificate renewal, and when the worker next looks whether one is due (task T242b).
     certificates: Box<dyn CertificateKeeper>,
@@ -1582,7 +1666,12 @@ impl Run {
     fn run(mut self, inputs: &Receiver<Input>) {
         self.certificate_ends(true);
         while !self.gone && !self.shared.stopped() {
+            if let Some(transfers) = self.transfers.news() {
+                self.emit(Event::Transfers(transfers));
+            }
+            let moving = self.session.is_some() && !self.transfers.is_empty();
             let due = match self.session {
+                Some(_) if moving => Some(Instant::now()),
                 Some(_) if self.in_call.is_some() => Some(self.next_poll.min(self.next_call_turn)),
                 Some(_) => Some(self.next_poll),
                 None => self.retry.as_ref().map(|retry| retry.at),
@@ -1646,6 +1735,7 @@ impl Run {
                 Some(Input::Command(Command::Report { room, target, reason })) => self.report(&room, target, &reason),
                 Some(Input::Command(Command::HandleReport { handle, number })) => self.handle_report(handle, number),
                 Some(Input::Command(Command::SetReceipts { on })) => self.ask_receipts(Some(on)),
+                Some(Input::Command(Command::SetAbsence { absence })) => self.set_absence(absence),
                 Some(Input::Command(Command::SetStatus { choice, text, minutes })) => self.set_status(choice, &text, minutes),
                 Some(Input::Command(Command::Post { room, text })) => self.post(room, text),
                 Some(Input::Command(Command::Edit { room, target, text })) => self.edit(room, target, text),
@@ -1665,20 +1755,17 @@ impl Run {
                 Some(Input::Command(Command::Pin { room, target, on })) => self.pin_message(room, target, on),
                 Some(Input::Command(Command::SaveMessage { room, target, on })) => self.save_message(room, target, on),
                 Some(Input::Command(Command::Preview { file, size })) => {
-                    // A preview that cannot be fetched is shown as the file chip it already is.
-                    let bytes = self
-                        .session
-                        .as_mut()
-                        .and_then(|session| session.download_bytes(file, size, crewcraft_ui_model::MAX_PREVIEW_BYTES).ok())
-                        .unwrap_or_default();
-                    self.emit(Event::Preview { file, bytes });
+                    if self.session.is_some() && (1..=crewcraft_ui_model::MAX_PREVIEW_BYTES).contains(&size) {
+                        self.transfers.preview(file, size);
+                    } else {
+                        // It is shown as the file chip it already is.
+                        self.emit(Event::Preview { file, bytes: Vec::new() });
+                    }
                 }
-                Some(Input::Command(Command::Attach { room, path })) => self.attach(room, &path),
-                Some(Input::AttachCopy { room, path }) => {
-                    self.attach(room, &path);
-                    crate::phone_files::remove_copy(&path);
-                }
-                Some(Input::AttachPicture { room, name, picture }) => self.attach_picture(room, &name, &picture),
+                Some(Input::Command(Command::StopTransfer { transfer })) => self.stop_transfer(transfer),
+                Some(Input::Command(Command::Attach { room, path })) => self.attach(room, From::Path(path)),
+                Some(Input::AttachCopy { room, path }) => self.attach(room, From::Copy(OwnCopy(path))),
+                Some(Input::AttachPicture { room, name, picture }) => self.attach(room, From::Picture(name, picture)),
                 Some(Input::Feedback { feedback, picture }) => self.send_feedback(feedback, picture.as_deref()),
                 Some(Input::Command(Command::Reply { room, parent, text })) => self.reply(room, parent, text),
                 Some(Input::Command(Command::Quote { room, quoted, text, files })) => self.quote(room, quoted, text, files),
@@ -1687,12 +1774,8 @@ impl Run {
                 Some(Input::Command(Command::CallStart { room, video })) => self.call_start(room, video),
                 Some(Input::Command(Command::CallJoin { room, call })) => self.call_join(room, call),
                 Some(Input::Command(Command::CallLeave { room, call })) => self.call_leave(room, call),
-                Some(Input::Command(Command::CallMute { on })) => {
-                    self.muted = on;
-                    if let Some(sound) = &self.sound {
-                        sound.order(Order::Mute(on));
-                    }
-                }
+                Some(Input::Command(Command::CallMute { on })) => self.mute(on),
+                Some(Input::Command(Command::CallAct { act })) => self.call_act(act),
                 Some(Input::Command(Command::CallCamera { on })) => {
                     if let Some(sound) = &self.sound {
                         sound.order(Order::Camera(on));
@@ -1715,7 +1798,7 @@ impl Run {
                     self.change(room, |session, room| session.react(room, target, reaction, on));
                 }
                 Some(Input::Command(Command::PostFiles { room, text, files })) => self.post_files(room, text, files),
-                Some(Input::Command(Command::Save { file, size, name, to })) => self.save(file, size, &name, to),
+                Some(Input::Command(Command::Save { file, size, name, to })) => self.save(file, size, name, to),
                 Some(Input::Command(Command::Continue { archive })) => self.continue_archive(archive),
                 Some(Input::Command(Command::FindPeople { query })) => self.find_people(query),
                 Some(Input::Command(Command::CreateRoom { name, people })) => self.create_room(&name, &people),
@@ -1732,6 +1815,13 @@ impl Run {
                     self.save_meeting(MeetingSave { room, meeting, version, start_ms, duration, title, agenda }, false);
                 }
                 Some(Input::Command(Command::CancelMeeting { room, meeting, version })) => self.cancel_meeting(&room, meeting, version),
+                Some(Input::Command(Command::MeetingFile { meeting, place, to })) => {
+                    let to = to.or_else(|| downloads_path(&crewcraft_client_core::invitation::file_name(&meeting.title)));
+                    self.emit(match crate::meeting_file::write(&meeting, &place, self.endpoint.server_name(), to) {
+                        Ok(path) => Event::MeetingFile { path },
+                        Err(error) => Event::Failed(Problem::LocalFile(error.kind())),
+                    });
+                }
                 Some(Input::Command(Command::JoinMeeting { room, meeting })) => {
                     let result = self.session.as_mut().map(|session| session.meeting_join(meeting));
                     self.entered_call(room, result);
@@ -1745,6 +1835,7 @@ impl Run {
                 Some(Input::SignOut) => {
                     self.retry = None;
                     self.members_open = None;
+                    self.transfers.give_up();
                     let was_signed_in = self.session.is_some();
                     self.hang_up();
                     self.end_session();
@@ -1756,7 +1847,16 @@ impl Run {
                         self.emit(Event::SignedOut);
                     }
                 }
-                None if self.session.is_some() && Instant::now() < self.next_poll => self.call_turn(),
+                None if self.session.is_some() && Instant::now() < self.next_poll => {
+                    // Over a slow connection both take long: they take turns.
+                    if moving && (self.call_had_turn || self.in_call.is_none() || Instant::now() < self.next_call_turn) {
+                        self.call_had_turn = false;
+                        self.transfer();
+                    } else {
+                        self.call_had_turn = true;
+                        self.call_turn();
+                    }
+                }
                 None if self.session.is_some() => {
                     self.poll(false);
                     if let Some(problem) = self.check_app() {
@@ -1874,6 +1974,8 @@ impl Run {
         self.room_settings_sent.clear();
         self.directs_sent = None;
         self.details_sent = None;
+        self.archived_sent = None;
+        self.posting_sent = None;
         self.read_states_sent.clear();
         self.caught_up.clear();
         self.gaps_sent.clear();
@@ -1941,6 +2043,7 @@ impl Run {
         let versions_offered = session.versions_offered();
         let call_history_offered = session.call_history_offered();
         let presence_offered = session.presence_offered();
+        let absences_offered = session.absences_offered();
         let writing_offered = session.writing_offered();
         let receipts_offered = session.receipts_offered();
         self.receipts_sent = None;
@@ -1962,6 +2065,7 @@ impl Run {
         }
         let same_person = self.me == email;
         if !same_person {
+            self.transfers.give_up();
             self.left.clear();
             self.synced.clear();
             self.followed.clear();
@@ -1996,6 +2100,7 @@ impl Run {
         self.emit(Event::VersionsOffered(versions_offered));
         self.emit(Event::CallHistoryOffered(call_history_offered));
         self.emit(Event::PresenceOffered(presence_offered));
+        self.emit(Event::AbsencesOffered(absences_offered));
         self.emit(Event::WritingOffered(writing_offered));
         self.emit(Event::ReceiptsOffered(receipts_offered));
         self.emit(Event::ReportsOffered(reports_offered));
@@ -2116,6 +2221,7 @@ impl Run {
         // The sound goes on while only this connection is lost. With the session itself gone nobody would end it.
         if !resumable {
             self.out_of_call();
+            self.transfers.give_up();
         }
         if was_signed_in && !resumable {
             // The window starts again from the sign-in: no pane is open.
@@ -2155,11 +2261,19 @@ impl Run {
             Ok(connection) => {
                 if let Some(ticket) = self.ticket.clone() {
                     match self.endpoint.resume_over(connection.transport, &ticket) {
-                        Ok(session) => return self.start_session(session, ticket.email()),
+                        Ok(session) => {
+                            self.not_resumed = 0;
+                            return self.start_session(session, ticket.email());
+                        }
+                        Err(error) if self.may_resume_later(&error) => {
+                            self.shared.set_socket(None);
+                            return self.try_later(&retry);
+                        }
                         Err(_) => {
-                            // The server answered the TLS handshake but did not reopen the session: it refused the
-                            // ticket, or it is too old to resume and closed the connection. Either way retrying will
-                            // not help: forget the ticket and sign in again with a code.
+                            // The server refused the ticket, or it is too old to resume. Retrying will not help: forget
+                            // the ticket and sign in again.
+                            self.not_resumed = 0;
+                            self.transfers.give_up();
                             self.ticket = None;
                             self.keeper.clear();
                             self.shared.set_socket(None);
@@ -2175,11 +2289,28 @@ impl Run {
                 self.shared.set_socket(None);
                 self.emit(Event::Connected);
             }
-            Err(problem) if problem.retryable() => {
-                let wait = retry.wait.saturating_mul(2).min(self.config.max_retry);
-                self.retry = Some(Retry { at: Instant::now() + wait, wait });
-            }
+            Err(problem) if problem.retryable() => self.try_later(&retry),
             Err(problem) => self.emit(Event::Failed(problem)),
+        }
+    }
+
+    /// Try to connect again, after twice the last wait.
+    fn try_later(&mut self, last: &Retry) {
+        let wait = last.wait.saturating_mul(2).min(self.config.max_retry);
+        self.retry = Some(Retry { at: Instant::now() + wait, wait });
+    }
+
+    /// Whether the session may still be there although reopening it ended in `error` (task T526). A refusal is the
+    /// server's word that it is over. A connection that broke or went silent says nothing about it: the network may have
+    /// changed once more.
+    fn may_resume_later(&mut self, error: &LabError) -> bool {
+        match error {
+            LabError::Chat(ChatError::SignInRefused) => false,
+            LabError::Chat(ChatError::Io(kind)) if *kind != io::ErrorKind::UnexpectedEof => true,
+            _ => {
+                self.not_resumed += 1;
+                self.not_resumed < RESUME_TRIES
+            }
         }
     }
 
@@ -2299,6 +2430,8 @@ impl Run {
         if self.session.is_none() {
             return self.emit(Event::Failed(Problem::NotSignedIn));
         }
+        // Before the messages, which show the words that name the person.
+        self.list_groups(&room);
         // First, so that a poll never shows as the text of its message (T488).
         self.polls_known = None;
         self.ask_polls();
@@ -2409,8 +2542,9 @@ impl Run {
             return self.emit(Event::Failed(Problem::MeetingsNotOffered));
         }
         let now_ms = wall_ms();
-        // The app reads no time zone yet: the week and its times are UTC (docs/MEETINGS.md, slice T370b).
-        let Some((from_ms, to_ms)) = crewcraft_client_core::calendar::work_week_at(now_ms, 0, weeks) else {
+        // The week where this computer or phone is (task T511).
+        let offset = crate::local_clock::clock().offset_seconds;
+        let Some((from_ms, to_ms)) = crewcraft_client_core::calendar::week_here(now_ms, offset, weeks) else {
             return self.emit(Event::Failed(Problem::InvalidRequest));
         };
         match session.meeting_list(from_ms, to_ms) {
@@ -2562,15 +2696,7 @@ impl Run {
     fn guest_refused(&mut self, meeting: Option<u64>, error: LabError, listing: bool) {
         let (reason, conflict, access_lost, panel_unavailable) = match error {
             LabError::Chat(ChatError::Rejected(code)) => {
-                let reason = match code {
-                    E_CONFLICT => "The lobby changed. Reload it before trying again.",
-                    19 => "This guest link has closed.",
-                    4 => "Check the meeting details and the guest link expiry.",
-                    3 => "You cannot make that change to this lobby.",
-                    14 | 18 => "That guest or meeting is unavailable.",
-                    _ => "The guest lobby could not be opened or changed.",
-                };
-                (reason.to_owned(), code == E_CONFLICT || code == 19, code == 1 || listing && code == 3, matches!(code, 14 | 18))
+                (guest_refusal(code).to_owned(), code == E_CONFLICT || code == 19, code == 1 || listing && code == 3, matches!(code, 14 | 18))
             }
             error => (self.request_failed(error).to_string(), false, false, false),
         };
@@ -2745,9 +2871,22 @@ impl Run {
     /// Say who can be mentioned in `room` (task T442). Without an answer the window offers nobody, and a mention can still
     /// be written out.
     fn list_mentionable(&mut self, room: String) {
+        self.list_groups(&room);
         let Some(session) = self.session.as_mut().filter(|session| session.mentions_offered()) else { return };
         match session.list_members(&room) {
             Ok(members) => self.emit(Event::Mentionable { room, members }),
+            Err(error) => {
+                self.request_failed(error);
+            }
+        }
+    }
+
+    /// Say which groups a message in `room` can mention, where the server has groups (task T520). Without an answer the window
+    /// keeps what it knew.
+    fn list_groups(&mut self, room: &str) {
+        let Some(session) = self.session.as_mut().filter(|session| session.groups_offered()) else { return };
+        match session.list_groups(room) {
+            Ok(groups) => self.emit(Event::Groups { room: room.to_owned(), groups }),
             Err(error) => {
                 self.request_failed(error);
             }
@@ -2797,10 +2936,15 @@ impl Run {
         }
     }
 
-    /// Say each followed room's name and topic, as the last room list had them, if that changed (task T319c).
+    /// Say each followed room's name and topic, which are archived and who can write in them, as the last room list had
+    /// them, if that changed (tasks T319c, T509, T521).
     fn publish_details(&mut self) {
         let Some(session) = self.session.as_ref() else { return };
-        let offered = session.describes_rooms();
+        let (offered, archives) = (session.describes_rooms(), session.archives_rooms());
+        let sets_posting = session.sets_posting();
+        let mut rules = session.posting().clone();
+        rules.retain(|room, _| self.followed.contains(room));
+        let archived: BTreeSet<String> = session.archived_rooms().intersection(&self.followed).cloned().collect();
         let details: BTreeMap<String, (String, String)> = session
             .room_details()
             .iter()
@@ -2811,14 +2955,24 @@ impl Run {
             self.details_sent = Some(details.clone());
             self.emit(Event::RoomDetails { offered, details });
         }
+        if self.archived_sent.as_ref() != Some(&archived) {
+            self.archived_sent = Some(archived.clone());
+            self.emit(Event::ArchivedRooms { offered: archives, rooms: archived });
+        }
+        if self.posting_sent.as_ref() != Some(&rules) {
+            self.posting_sent = Some(rules.clone());
+            self.emit(Event::Posting { offered: sets_posting, rules });
+        }
     }
 
-    /// Give `room` another name or topic (task T319c). The window always gets one answer; a change that may or may not
-    /// have been made is never sent again.
+    /// Give `room` another name or topic (task T319c), archive or restore it (task T509), or say who writes in it (task
+    /// T521). The window always gets one answer; a change that may or may not have been made is never sent again.
     fn describe_room(&mut self, room: String, what: Detail, text: &str) {
         let reason = match self.session.as_mut() {
             None => "The app is not connected to the server right now, so nothing was changed. Try again once it is.".to_owned(),
             Some(session) if !session.describes_rooms() => "This server does not let the app change a room's name or topic.".to_owned(),
+            Some(session) if what == Detail::Archived && !session.archives_rooms() => "This server does not archive rooms.".to_owned(),
+            Some(session) if what == Detail::Posting && !session.sets_posting() => "On this server everyone can write in every room.".to_owned(),
             Some(session) => match session.describe_room(&room, what, text) {
                 Ok(_) => {
                     // The window shows what the server stored, so the list is read before it is told.
@@ -3271,6 +3425,21 @@ impl Run {
         self.emit(Event::StatusSet(answer));
     }
 
+    /// Say when the person is out of office, or that they are not (T513).
+    fn set_absence(&mut self, absence: Option<Absence>) {
+        let answer = match self.session.as_mut().map(|session| session.set_absence(absence)) {
+            None => Err(NOT_CONNECTED.to_owned()),
+            Some(Ok(())) => {
+                self.next_here = Instant::now();
+                self.say_here();
+                Ok(())
+            }
+            Some(Err(LabError::Chat(ChatError::Rejected(E_BAD_TEXT)))) => Err("The server does not take these times.".to_owned()),
+            Some(Err(error)) => Err(self.request_failed(error).to_string()),
+        };
+        self.emit(Event::AbsenceSet(answer));
+    }
+
     /// Read the calls the person had or missed (T480).
     fn list_calls(&mut self, missed: bool, before: u64) {
         let answer = match self.session.as_mut().map(|session| session.past_calls(missed, before)) {
@@ -3429,32 +3598,45 @@ impl Run {
     }
 
     /// Upload a file to attach (task T330e): `Uploaded`, or `Failed`.
-    fn attach(&mut self, room: String, path: &std::path::Path) {
-        let Some(session) = self.session.as_mut() else {
-            return self.emit(Event::Failed(Problem::NotSignedIn));
+    fn attach(&mut self, room: String, from: From) {
+        let problem = if self.session.is_none() {
+            Problem::NotSignedIn
+        } else if !valid_room(&room) {
+            Problem::InvalidRoom
+        } else {
+            return self.transfers.upload(room, from);
         };
-        let result = session.upload(&room, path, &mut |_, _| {});
-        self.uploaded(room, result);
+        self.emit(Event::Failed(problem));
+        self.emit(Event::NotAdded { room });
     }
 
-    fn attach_picture(&mut self, room: String, name: &str, picture: &ColorImage) {
-        let Some(session) = self.session.as_mut() else {
-            return self.emit(Event::Failed(Problem::NotSignedIn));
-        };
-        let result = match crewcraft_desktop_ui::pasted::png(picture) {
-            Some(file) => session.upload_bytes(&room, name, &file),
-            None => Err(crate::signed_in::FileOpError::Local(io::ErrorKind::InvalidData)),
-        };
-        self.uploaded(room, result);
+    fn stop_transfer(&mut self, transfer: u64) {
+        if let Some(room) = self.transfers.stop(transfer, self.session.as_mut()) {
+            self.emit(Event::NotAdded { room });
+        }
     }
 
-    fn uploaded(&mut self, room: String, result: Result<crate::signed_in::Uploaded, crate::signed_in::FileOpError>) {
-        match result {
-            Ok(uploaded) => self.emit(Event::Uploaded { room, file: uploaded.file, name: uploaded.name, size: uploaded.size }),
-            Err(crate::signed_in::FileOpError::Local(kind)) => self.emit(Event::Failed(Problem::LocalFile(kind))),
-            Err(crate::signed_in::FileOpError::Lab(LabError::Chat(ChatError::Unsupported))) => self.emit(Event::Failed(Problem::FilesNotOffered)),
-            Err(crate::signed_in::FileOpError::Lab(error)) => {
-                self.request_failed(error);
+    /// One part of a file on its way (task T527).
+    fn transfer(&mut self) {
+        let Some(outcome) = self.session.as_mut().and_then(|session| self.transfers.step(session)) else { return };
+        match outcome {
+            Outcome::Uploaded { room, file } => self.emit(Event::Uploaded { room, file: file.file, name: file.name, size: file.size }),
+            Outcome::Saved(path) => {
+                let opens = crate::saved_file::mark(&path) && crate::saved_file::opens(&path);
+                self.emit(Event::Saved { path, opens });
+            }
+            Outcome::Preview { file, bytes } => self.emit(Event::Preview { file, bytes }),
+            Outcome::Failed { error, not_added } => {
+                match error {
+                    FileOpError::Local(kind) => self.emit(Event::Failed(Problem::LocalFile(kind))),
+                    FileOpError::Lab(LabError::Chat(ChatError::Unsupported)) => self.emit(Event::Failed(Problem::FilesNotOffered)),
+                    FileOpError::Lab(error) => {
+                        self.request_failed(error);
+                    }
+                }
+                if let Some(room) = not_added {
+                    self.emit(Event::NotAdded { room });
+                }
             }
         }
     }
@@ -3488,6 +3670,7 @@ impl Run {
                 self.emit(Event::InCall { room: room.clone(), call });
                 self.sync_room(&room, false);
                 if anew {
+                    self.call_act(CallAct::Look);
                     self.connect_sound();
                 }
             }
@@ -3543,6 +3726,7 @@ impl Run {
         self.next_sound = None;
         self.sound_wait = SOUND_RETRY;
         self.muted = false;
+        self.call_now = None;
         // What the sound still reported is for no call.
         self.calls_entered += 1;
         room
@@ -3565,6 +3749,51 @@ impl Run {
         }
         if let Some((room, _)) = self.in_call.clone() {
             self.sync_room(&room, false);
+            self.call_act(CallAct::Look);
+        }
+    }
+
+    fn mute(&mut self, on: bool) {
+        self.muted = on;
+        if let Some(sound) = &self.sound {
+            sound.order(Order::Mute(on));
+        }
+    }
+
+    /// Do `act` in the call this app is in, and hear how the call is then (task T510). When somebody muted everybody else
+    /// since the last answer, this app mutes its microphone; what was before it entered is over.
+    fn call_act(&mut self, act: CallAct) {
+        let Some((room, call)) = self.in_call.clone() else { return };
+        let asked = act != CallAct::Look;
+        // The connection may be coming back: what was asked for is not done, and says so.
+        let Some(session) = self.session.as_mut() else {
+            if asked {
+                self.emit(Event::Failed(Problem::NotSignedIn));
+            }
+            return;
+        };
+        if !session.call_acts_offered() {
+            if asked {
+                self.emit(Event::Failed(Problem::CallActsNotOffered));
+            }
+            return;
+        }
+        match session.call_act(&room, call, act) {
+            Ok(now) => {
+                let muted = self.call_now.as_ref().is_some_and(|before| now.muted_ms > before.muted_ms) && now.muted_by != self.me;
+                if self.call_now.as_ref() != Some(&now) {
+                    self.call_now = Some(now.clone());
+                    self.emit(Event::CallNow(now));
+                }
+                if muted {
+                    self.mute(true);
+                }
+            }
+            // The call ended, or they left the room, a moment ago: the heartbeat finds that out.
+            Err(LabError::Chat(ChatError::Rejected(_))) if !asked => {}
+            Err(error) => {
+                self.request_failed(error);
+            }
         }
     }
 
@@ -3866,20 +4095,11 @@ impl Run {
     }
 
     /// Save a file (task T330e): `Saved`, or `Failed`. With no `to`, a new file in the Downloads folder.
-    fn save(&mut self, file: [u8; 16], size: u64, name: &str, to: Option<std::path::PathBuf>) {
-        let Some(session) = self.session.as_mut() else {
+    fn save(&mut self, file: [u8; 16], size: u64, name: String, to: Option<std::path::PathBuf>) {
+        if self.session.is_none() {
             return self.emit(Event::Failed(Problem::NotSignedIn));
-        };
-        let Some(path) = to.or_else(|| downloads_path(name)) else {
-            return self.emit(Event::Failed(Problem::LocalFile(io::ErrorKind::NotFound)));
-        };
-        match session.download_to(file, size, &path) {
-            Ok(()) => self.emit(Event::Saved { path }),
-            Err(crate::signed_in::FileOpError::Local(kind)) => self.emit(Event::Failed(Problem::LocalFile(kind))),
-            Err(crate::signed_in::FileOpError::Lab(error)) => {
-                self.request_failed(error);
-            }
         }
+        self.transfers.save(file, size, name, to);
     }
 
     /// A message search (task T320c): `SearchResults`, or `Failed` (`SearchNotOffered` from a server without search).
@@ -4485,12 +4705,17 @@ fn local_name(name: &str, windows: bool) -> String {
     if safe.chars().all(|c| c == '.') { "file".to_owned() } else { safe }
 }
 
-/// A new file named `name` in the person's Downloads folder (task T330e): `name`, or `name (2)`, `name (3)`... when it
-/// is taken. `None` when the system names no home folder.
+/// A new file named `name` in the person's Downloads folder (task T330e), as `path_in` names it. `None` when the system
+/// names no home folder.
 pub fn downloads_path(name: &str) -> Option<std::path::PathBuf> {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).filter(|home| !home.is_empty())?;
     let dir = std::path::PathBuf::from(home).join("Downloads");
     let _ = std::fs::create_dir_all(&dir);
+    path_in(&dir, name)
+}
+
+/// A new file named `name` in `dir`: `name`, or `name (2)`, `name (3)`... when it is taken.
+pub fn path_in(dir: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
     let safe = local_name(name, cfg!(windows));
     let (stem, extension) = match safe.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => (stem.to_owned(), format!(".{extension}")),

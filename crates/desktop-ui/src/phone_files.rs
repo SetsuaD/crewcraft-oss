@@ -3,6 +3,8 @@
 //!
 //! Owns: `PhoneFiles`, the window's state for them. Called by: the composer in `lib.rs`. Calls: nothing.
 
+use std::collections::BTreeMap;
+
 use crewcraft_proto::push::MAX_ATTACHMENTS;
 use egui::{RichText, ScrollArea, Ui};
 
@@ -12,29 +14,29 @@ use crate::{Action, live_label};
 pub(crate) struct PhoneFiles {
     /// Whether the app can show the phone's pickers. Otherwise the message box asks for a path.
     pub(crate) offered: bool,
-    /// The room picked files are being added to, and how many are not there yet.
-    adding: Option<(String, usize)>,
+    /// How many files of each room are not there yet.
+    adding: BTreeMap<String, usize>,
 }
 
 impl PhoneFiles {
     /// `files` picked for `room` are on their way.
     pub(crate) fn adding(&mut self, room: String, files: usize) {
-        let before = self.adding_to(&room);
-        self.adding = Some((room, before + files)).filter(|(_, files)| *files > 0);
+        *self.adding.entry(room).or_default() += files;
     }
 
-    /// One file is there, or was not added. A failure does not say what failed, so any counts: at worst Send is offered a
-    /// moment early, and never stays away.
-    pub(crate) fn one_done(&mut self) {
-        self.adding = self.adding.take().map(|(room, files)| (room, files.saturating_sub(1))).filter(|(_, files)| *files > 0);
+    /// One file for `room` is there, or will not be.
+    pub(crate) fn one_done(&mut self, room: &str) {
+        if let Some(files) = self.adding.get_mut(room) {
+            *files = files.saturating_sub(1);
+        }
     }
 
     pub(crate) fn adding_to(&self, room: &str) -> usize {
-        self.adding.as_ref().filter(|(adding, _)| adding == room).map_or(0, |(_, files)| *files)
+        self.adding.get(room).copied().unwrap_or(0)
     }
 
     pub(crate) fn signed_out(&mut self) {
-        self.adding = None;
+        self.adding.clear();
     }
 
     /// What is happening to the files on their way.

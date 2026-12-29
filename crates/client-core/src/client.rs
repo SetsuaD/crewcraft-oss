@@ -34,6 +34,10 @@ pub enum ClientEvent {
     Directs { id: u32, directs: Vec<crewcraft_proto::direct::Direct> },
     /// The name and topic of each room of the list answering `ListRooms` request `id`, after `Rooms` (task T319c).
     RoomDetails { id: u32, rooms: Vec<crewcraft_proto::room_details::RoomDetail> },
+    /// The listed rooms where not everyone can write, after the details that answer `ListRooms` request `id` (task T521).
+    Posting { id: u32, rooms: Vec<(String, crewcraft_proto::posting::Rule)> },
+    /// The listed rooms that somebody archived, after the details that answer `ListRooms` request `id` (task T509).
+    ArchivedRooms { id: u32, rooms: Vec<String> },
     /// This device's new certificate, answering `RenewCertificate` request `id` (task T242).
     Renewed { id: u32, renewed: crewcraft_proto::renewal::Renewed },
     /// A newer version of the app, answering `AppUpdate` request `id` (task T413a).
@@ -56,6 +60,8 @@ pub enum ClientEvent {
     Sections { id: u32, revision: u64, sections: Vec<crewcraft_proto::sections::Section> },
     /// The person's own devices, answering `ListDevices` request `id` (T469).
     Devices { id: u32, devices: Vec<crewcraft_proto::devices::OwnDevice> },
+    /// The groups with people in a room, answering `ListGroups` request `id` (T520).
+    Groups { id: u32, groups: Vec<crewcraft_proto::people_groups::Group> },
     /// Earlier versions of a message, answering `ListVersions` request `id`: newest first, and the number of the first (T479).
     Versions { id: u32, first: u32, versions: Vec<crewcraft_proto::versions::EarlierVersion> },
     /// Who is there, answering `Here` request `id` (T481).
@@ -80,6 +86,8 @@ pub enum ClientEvent {
     Receipts { id: u32, receipts: crewcraft_proto::receipts::Receipts },
     /// Calls the person had or missed, answering `ListCalls` request `id`: newest first, and whether there are older ones (T480).
     PastCalls { id: u32, more: bool, calls: Vec<crewcraft_proto::call_history::PastCall> },
+    /// How the call is that `CallAct` request `id` was about (T510).
+    CallNow { id: u32, now: crewcraft_proto::call_acts::CallNow },
     /// Explicit missing event history, sent after this Sync's other metadata (T345).
     Gap { room: String, head: u64, after: u64, oldest: u64 },
     /// The upload or file id that follows the `Ok` answering an upload request `id` (task T330e).
@@ -263,6 +271,12 @@ impl Client {
             } else if first == crewcraft_proto::room_details::DETAILS_TAG {
                 let (id, rooms) = crewcraft_proto::room_details::decode_details(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::RoomDetails { id, rooms });
+            } else if first == crewcraft_proto::posting::POSTING_TAG {
+                let (id, rooms) = crewcraft_proto::posting::decode_posting(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Posting { id, rooms });
+            } else if first == crewcraft_proto::room_details::ARCHIVED_ROOMS_TAG {
+                let (id, rooms) = crewcraft_proto::room_details::decode_archived(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::ArchivedRooms { id, rooms });
             } else if first == crewcraft_proto::renewal::RENEWED_TAG {
                 let (id, renewed) = crewcraft_proto::renewal::decode_renewed(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Renewed { id, renewed });
@@ -293,6 +307,9 @@ impl Client {
             } else if first == crewcraft_proto::versions::VERSIONS_TAG {
                 let (id, first, versions) = crewcraft_proto::versions::decode_versions(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Versions { id, first, versions });
+            } else if first == crewcraft_proto::people_groups::GROUPS_TAG {
+                let (id, groups) = crewcraft_proto::people_groups::decode_groups(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Groups { id, groups });
             } else if first == crewcraft_proto::presence::PRESENCE_TAG {
                 let (id, presence) = crewcraft_proto::presence::decode_presence(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Presence { id, presence });
@@ -323,6 +340,9 @@ impl Client {
             } else if first == crewcraft_proto::writing::WRITING_TAG {
                 let (id, people) = crewcraft_proto::writing::decode_writing(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Writing { id, people });
+            } else if first == crewcraft_proto::call_acts::CALL_NOW_TAG {
+                let (id, now) = crewcraft_proto::call_acts::decode_call_now(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::CallNow { id, now });
             } else if first == crewcraft_proto::call_history::CALLS_TAG {
                 let (id, more, calls) = crewcraft_proto::call_history::decode_calls(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::PastCalls { id, more, calls });

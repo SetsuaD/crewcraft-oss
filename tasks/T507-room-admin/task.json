@@ -1,0 +1,35 @@
+{
+  "id": "T507-room-admin",
+  "title": "The operator's lists, taking a person out of a room, and a person who left",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft-server/src/control.rs",
+    "apps/crewcraft-server/src/lib.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/person_admin.rs",
+    "apps/crewcraft-server/src/room_admin.rs",
+    "apps/crewcraft-server/src/service_admin.rs",
+    "crates/server-core/src/leaving.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/room_list.rs",
+    "crates/server-core/tests/t507_leaving.rs",
+    "docs/SERVER.md",
+    "apps/crewcraft-server/tests/t468_person_reset.rs",
+    "apps/crewcraft-server/tests/t486_moderator_command.rs",
+    "apps/crewcraft-server/tests/t496_person_archives.rs",
+    "apps/crewcraft-server/tests/t497_person_add.rs",
+    "apps/crewcraft-server/tests/t620k_service_audit.rs"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t507_room_admin.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t507_room_admin",
+  "depends_on": [
+    "T319a-members",
+    "T468-person-reset",
+    "T497-person-add"
+  ],
+  "spec": "With the server running (over the control socket) or stopped: `people` lists everybody with an account or added before their first sign-in; `rooms [<email>] [--direct]` lists the rooms, direct messages and archived one-to-one conversations only with `--direct`, and nobody's own notes ever; `room-members <room>` lists who is in a room. A running server answers a long list in pages, each going on after the last line of the one before. `remove-member <room> <owner> <member>` takes a person out as the app does. `person-left <email> [--to <colleague>] [--dry-run]` does what `person-reset` does, then takes the person out of every room whose people can change; a room they own alone gets another owner who can sign in (the colleague, else an admin, else a member, never a guest), and one where there is nobody for that stays theirs and is named. Direct messages, notes and archives stay. The audit log gets `person.invite`, `person.left`, `room.create`, `room.add` and `room.remove`. No new journal record.",
+  "status": "done",
+  "context": [
+    "docs/SERVER.md"
+  ]
+}

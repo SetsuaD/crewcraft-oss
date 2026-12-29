@@ -75,6 +75,13 @@ impl Shown {
         self.polls.get(&cursor)
     }
 
+    /// The same for the thread pane, where one chooses but does not close a poll: the conversation asks before that.
+    pub(crate) fn in_thread(mut self) -> Self {
+        self.closing = None;
+        self.polls.values_mut().for_each(|poll| poll.may_close = false);
+        self
+    }
+
     /// The choices of the poll at `cursor` under its question. `open`: whether one can be pressed.
     pub(crate) fn ui(&self, ui: &mut Ui, cursor: u64, open: bool, focus_to: &mut Option<Return>) -> Option<MessageAction> {
         let poll = self.at(cursor)?;
@@ -249,7 +256,7 @@ impl Window {
     }
 
     pub(crate) fn new_poll(&mut self) {
-        if let Some(room) = self.rooms.selected().filter(|room| !self.archived.contains(*room)) {
+        if let Some(room) = self.rooms.selected().filter(|room| self.takes_posts(room)) {
             let choices = vec![String::new(); MIN_CHOICES];
             let form = Form {
                 room: room.to_owned(),

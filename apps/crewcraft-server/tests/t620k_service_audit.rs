@@ -201,7 +201,8 @@ fn every_change_to_a_service_leaves_its_line() {
         assert_eq!(health(&data)["checks"]["audit"]["state"], "ok");
     }
     let shown = succeeded(&server(&["audit", d]));
-    assert!(shown.contains("18 entries; the chain checks out"), "{shown}");
+    // Nine for each service, and before them the two rooms (task T507).
+    assert!(shown.contains("20 entries; the chain checks out"), "{shown}");
 }
 
 #[test]

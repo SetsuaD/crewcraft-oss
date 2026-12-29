@@ -1,0 +1,34 @@
+{
+  "id": "T516-thread-actions",
+  "title": "React to, edit, delete and report a reply in its thread",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/tests/t516_thread_actions.rs",
+    "crates/desktop-ui/src/app_update.rs",
+    "crates/desktop-ui/src/given_back.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/polls.rs",
+    "crates/desktop-ui/src/thread.rs",
+    "crates/desktop-ui/tests/t516_thread_actions_window.rs",
+    "docs/ACCESSIBILITY.md",
+    "tasks/T516-thread-actions/task.json",
+    "tasks/T516-thread-actions/test.rs"
+  ],
+  "test_path": "crates/desktop-ui/tests/t516_thread_actions_window.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t516_thread_actions_window",
+  "depends_on": [
+    "T316-edit-delete",
+    "T340b-threads-app",
+    "T477-moderator-delete",
+    "T486-report-message",
+    "T488-polls"
+  ],
+  "spec": "A reply is shown only in its thread, so the thread pane offers what the conversation offers for a message: reactions, Report, Delete with its question, Edit, beside what it had. No Reply and no Quote there, as the pane's box is the reply and a reply carries no quote. A message is chosen in the pane where it was pressed (`Window::selected_thread`), its buttons show only there, and focus stays there. Edit puts the words in the thread's box (`crates/desktop-ui/src/thread.rs`); the reply that was being written comes back after Save, Cancel editing, Esc or closing the thread. New words that could not be saved come back to the thread while it is open. A poll in its thread takes votes; closing it is asked in the conversation. Nothing changes on the wire or in the server.",
+  "status": "done",
+  "context": [
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/given_back.rs",
+    "crates/desktop-ui/src/polls.rs"
+  ]
+}

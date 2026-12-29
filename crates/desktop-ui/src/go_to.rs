@@ -48,6 +48,8 @@ enum Do {
     LeaveCall,
     Mute,
     Camera,
+    Hand,
+    MuteOthers,
     Share,
     StopSharing,
     Sound,
@@ -67,6 +69,9 @@ enum Do {
     Waiting,
     Poll,
     Status,
+    Away,
+    OpenSaved,
+    ShowSaved,
     SignOut,
 }
 
@@ -74,7 +79,7 @@ const COMMAND_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
 const ALT_SHIFT: Modifiers = Modifiers::ALT.plus(Modifiers::SHIFT);
 
 /// The keys, in the order the list shows them.
-const KEYS: [(Modifiers, Key, Do); 19] = [
+const KEYS: [(Modifiers, Key, Do); 20] = [
     (Modifiers::COMMAND, Key::K, Do::Find),
     (Modifiers::NONE, Key::F1, Do::Keys),
     (Modifiers::COMMAND, Key::Num1, Do::Activity),
@@ -94,6 +99,7 @@ const KEYS: [(Modifiers, Key, Do); 19] = [
     (COMMAND_SHIFT, Key::M, Do::Members),
     (Modifiers::COMMAND, Key::D, Do::Mute),
     (COMMAND_SHIFT, Key::D, Do::Camera),
+    (COMMAND_SHIFT, Key::H, Do::Hand),
 ];
 
 /// Keys that belong to the control they are pressed in, which the list names too.
@@ -147,6 +153,8 @@ impl Do {
             Self::LeaveCall => "Leave the call",
             Self::Mute => "Mute or unmute your microphone in the call",
             Self::Camera => "Turn your camera on or off in the call",
+            Self::Hand => "Raise your hand in the call, or lower it",
+            Self::MuteOthers => "Mute everybody else in the call",
             Self::Share => "Share your screen with the call",
             Self::StopSharing => "Stop sharing your screen",
             Self::Sound => "Choose the microphone and speaker for calls",
@@ -161,6 +169,9 @@ impl Do {
             Self::About => "Show the version and the open-source licenses",
             Self::OwnDevices => "Show your devices, to sign one out or remove it",
             Self::Status => "Set your status",
+            Self::Away => "Say when you are out of office",
+            Self::OpenSaved => "Open the file you saved last",
+            Self::ShowSaved => "Show the file you saved last in its folder",
             Self::Poll => "Ask a poll",
             Self::Waiting => "Show your messages waiting to be sent",
             Self::Reports => "Show the messages people reported",
@@ -265,12 +276,12 @@ impl Window {
         }
         if let Some(room) = self.room_shown() {
             let settings = self.rooms.settings(room);
-            let archive = self.archived.contains(room);
+            let writes = self.has_message_box(room);
             can.push(Do::RoomsOrMessage);
-            if !archive && self.editing.is_none() && !self.phone_files.offered {
+            if writes && self.editing.is_none() && !self.phone_files.offered {
                 can.push(Do::Attach);
             }
-            if !archive {
+            if writes {
                 can.push(Do::Format);
             }
             if self.members.offered {
@@ -292,7 +303,7 @@ impl Window {
                 can.push(Do::Set(RoomSetting::Muted, !settings.muted));
             }
             match self.open_calls.get(room) {
-                _ if archive => {}
+                _ if self.archived.contains(room) => {}
                 Some(open) if self.in_call.as_ref().is_some_and(|(of, call)| of == room && *call == open.call) => can.push(Do::LeaveCall),
                 Some(_) => can.push(Do::JoinCall),
                 None => can.extend([Do::Call { video: false }, Do::Call { video: true }]),
@@ -300,6 +311,8 @@ impl Window {
         }
         can.extend(self.call_muted().map(|_| Do::Mute));
         can.extend(self.camera_on().map(|_| Do::Camera));
+        can.extend(self.hand_up().map(|_| Do::Hand));
+        can.extend(self.leads_call().then_some(Do::MuteOthers));
         can.extend(self.screen_on().map(|on| if on { Do::StopSharing } else { Do::Share }));
         can.extend(self.sound_offered().then_some(if self.pictures.has_camera { Do::Devices } else { Do::Sound }));
         can.extend(self.tone_on().map(|_| Do::Tone));
@@ -309,12 +322,17 @@ impl Window {
             can.push(Do::Quiet);
         }
         can.extend(self.status_known().then_some(Do::Status));
+        can.extend(self.absence_known().then_some(Do::Away));
         can.extend(self.colors_offered().then_some(Do::Colors));
         can.extend(self.own_devices.offered.then_some(Do::OwnDevices));
         can.extend(self.reports_listed().then_some(Do::Reports));
         can.extend(self.looks_into().then_some(Do::LookInto));
         can.extend(self.sends_later().then_some(Do::Waiting));
-        can.extend((self.polls.offered && self.rooms.selected().is_some_and(|room| !self.archived.contains(room))).then_some(Do::Poll));
+        can.extend((self.polls.offered && self.rooms.selected().is_some_and(|room| self.takes_posts(room))).then_some(Do::Poll));
+        if let Some(opens) = self.saved_file_offers() {
+            can.extend(opens.then_some(Do::OpenSaved));
+            can.push(Do::ShowSaved);
+        }
         can.extend(self.feedback.offered.then_some(Do::Feedback));
         can.extend(self.about_offered().then_some(Do::About));
         can.extend([Do::Keys, Do::SignOut]);
@@ -373,10 +391,10 @@ impl Window {
                 return false;
             }
             Do::RoomsOrMessage => {
-                let archive = shown.as_ref().is_some_and(|room| self.archived.contains(room));
-                if wide && (self.go_to.in_composer || archive) {
+                let writes = shown.as_ref().is_none_or(|room| self.has_message_box(room));
+                if wide && (self.go_to.in_composer || !writes) {
                     self.focus_room = shown;
-                } else if !archive {
+                } else if writes {
                     self.focus_to = Some(Return::Composer);
                 }
             }
@@ -431,6 +449,14 @@ impl Window {
             }
             Do::Camera => {
                 self.toggle_camera();
+                return false;
+            }
+            Do::Hand => {
+                self.toggle_hand();
+                return false;
+            }
+            Do::MuteOthers => {
+                self.call_act(crewcraft_client_core::call_acts::CallAct::MuteOthers);
                 return false;
             }
             Do::Share | Do::StopSharing => {
@@ -489,6 +515,14 @@ impl Window {
             Do::Status => {
                 let opener = self.go_to.before.take();
                 self.open_status(opener);
+            }
+            Do::Away => {
+                let opener = self.go_to.before.take();
+                self.open_absence(opener);
+            }
+            Do::OpenSaved | Do::ShowSaved => {
+                self.actions.push(if what == Do::OpenSaved { Action::OpenSaved } else { Action::ShowSaved });
+                return false;
             }
             Do::SignOut => self.actions.push(Action::SignOut),
         }
@@ -619,10 +653,10 @@ impl Window {
             Choice::Room(room) => {
                 self.list_all_rooms();
                 self.go_to_room(&room);
-                if self.archived.contains(&room) {
-                    self.focus_room = Some(room);
-                } else {
+                if self.has_message_box(&room) {
                     self.focus_to = Some(Return::Composer);
+                } else {
+                    self.focus_room = Some(room);
                 }
             }
         }

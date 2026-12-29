@@ -1,0 +1,37 @@
+{
+  "id": "T514-open-saved-file",
+  "title": "Open a saved file, or show it in its folder",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/tests/t514_saved_file.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/saved_file.rs",
+    "apps/crewcraft/src/worker.rs",
+    "apps/crewcraft/tests/t514_saved_file.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/ring.rs",
+    "crates/desktop-ui/src/saved_file.rs",
+    "crates/desktop-ui/tests/t514_saved_file_window.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/FILES.md",
+    "tasks/T514-open-saved-file/task.json",
+    "tasks/T514-open-saved-file/test.rs"
+  ],
+  "test_path": "crates/desktop-ui/tests/t514_saved_file_window.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t514_saved_file_window",
+  "depends_on": [
+    "T330e-files-app",
+    "T331b-files-app",
+    "T433-saved-status"
+  ],
+  "spec": "On a computer, a row under the status line offers Open, Show in folder and Close after a file was saved; the first two are also commands in the Ctrl+K box. The window only asks for the file saved last (`Action::OpenSaved`, `ShowSaved`); the app keeps its path and hands it to the system as one argument, never through a shell (`apps/crewcraft/src/saved_file.rs`). Open is offered only for the kinds in `OPENS`, which hold no program. Every saved file is marked as received from somebody else (`Zone.Identifier` on Windows, `com.apple.quarantine` on macOS); one that cannot be marked is not offered. Phones keep files their own way (T429). Nothing changes on the wire.",
+  "status": "done",
+  "context": [
+    "docs/FILES.md",
+    "apps/crewcraft/src/loopback.rs",
+    "crates/desktop-ui/src/ring.rs"
+  ]
+}

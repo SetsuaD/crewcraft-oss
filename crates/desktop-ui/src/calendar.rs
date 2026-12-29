@@ -1,11 +1,11 @@
-//! The Calendar area (docs/MEETINGS.md slice T370b): the work week's meetings in my rooms, a form to schedule or edit
-//! one, Cancel with a confirmation, Join, and Start now.
+//! The Calendar area (docs/MEETINGS.md slice T370b): the week's meetings in my rooms, a form to schedule or edit
+//! one, Cancel with a confirmation, Join, Start now, and a meeting as a file for the person's own calendar (T532).
 //!
 //! Owns: `Calendar` (the area's state) and the `Window` methods that draw and update it. Called by: `Window` (the app
 //! bar's Calendar button, the phone's Calendar button, `Window::apply`). Calls: `crewcraft-ui-model` commands, which the
-//! app's worker turns into meeting requests; it computes the week from its clock, so this area touches no clock.
+//! app's worker turns into meeting requests; it computes the week, by the same time zone as the window's `Clock`.
 //!
-//! Times are UTC: the app reads no time zone yet, and the area says so. A save the server refuses keeps everything typed
+//! Times are the person's own (T511); a window without a clock shows and takes UTC, and says so. A save the server refuses keeps everything typed
 //! in the form. A conflict (someone saved the meeting first) shows a notice and disables Save until the person chooses
 //! Reload, which shows the meeting as it is now; nothing is ever sent again on its own.
 
@@ -15,7 +15,8 @@ use crewcraft_ui_model::Command;
 use crewcraft_ui_model::guest::{GuestCommand, GuestMeetingDraft};
 use egui::{Button, ComboBox, Key, RichText, ScrollArea, TextEdit, Ui};
 
-use crate::{Action, Update, Window, utc_time};
+use crate::quiet::at_local;
+use crate::{Action, Clock, Update, Window, dated_time};
 
 /// The length a new meeting starts with, in minutes.
 const DEFAULT_MINUTES: u16 = 30;
@@ -78,6 +79,9 @@ struct Form {
     room: String,
     title: String,
     start: String,
+    /// `start` as the form opened with it, and the time it stands for: in the hour that clocks show twice a year, what is
+    /// written does not say which one.
+    was: Option<(String, u64)>,
     minutes: String,
     agenda: String,
     guest: Option<GuestDraft>,
@@ -97,13 +101,15 @@ struct GuestDraft {
 }
 
 impl Form {
-    fn of(meeting: &Meeting) -> Self {
+    fn of(meeting: &Meeting, clock: Option<Clock>) -> Self {
+        let start = start_text(clock, meeting.start_ms);
         Self {
             meeting: meeting.id,
             version: meeting.version,
             room: meeting.room.clone(),
             title: meeting.title.clone(),
-            start: start_text(meeting.start_ms),
+            was: Some((start.clone(), meeting.start_ms)),
+            start,
             minutes: meeting.duration.to_string(),
             agenda: meeting.agenda.clone(),
             guest: None,
@@ -129,6 +135,7 @@ struct Checked {
 enum Pick {
     Join(String, u64),
     Lobby(String, u64, String),
+    File(Meeting),
     Edit(Meeting),
     AskCancel(u64),
     Cancel(String, u64, u64),
@@ -143,9 +150,16 @@ fn expiry_label(days: u64) -> String {
     if days == 1 { "1 day".to_owned() } else { format!("{days} days") }
 }
 
-/// `ms` as the form's start field writes it: `YYYY-MM-DD HH:MM`, UTC.
-fn start_text(ms: u64) -> String {
-    utc_time(ms).trim_end_matches(" UTC").to_owned()
+/// `ms` as the form's start field writes it: `YYYY-MM-DD HH:MM`, in the clock's time zone, or without a clock in UTC.
+fn start_text(clock: Option<Clock>, ms: u64) -> String {
+    dated_time(clock, ms).trim_end_matches(" UTC").to_owned()
+}
+
+/// The time a start field names, in the clock's time zone, or without a clock in UTC.
+pub fn read_start(clock: Option<Clock>, text: &str) -> Option<u64> {
+    let shown = parse_start(text)?;
+    let Some(clock) = clock else { return Some(shown) };
+    at_local(clock, chrono::DateTime::from_timestamp_millis(i64::try_from(shown).ok()?)?)
 }
 
 /// The UTC time a start field names: `YYYY-MM-DD HH:MM`, surrounding space ignored.
@@ -161,7 +175,7 @@ pub fn parse_start(text: &str) -> Option<u64> {
     u64::try_from(at.and_utc().timestamp_millis()).ok()
 }
 
-fn check(form: &Form) -> Result<Checked, String> {
+fn check(form: &Form, clock: Option<Clock>) -> Result<Checked, String> {
     let room = form.room.trim();
     let title = form.title.trim();
     let agenda = form.agenda.trim();
@@ -171,8 +185,9 @@ fn check(form: &Form) -> Result<Checked, String> {
     if title.is_empty() || title.chars().count() > MAX_TITLE || title.chars().any(char::is_control) {
         return Err(format!("A meeting needs a title of 1 to {MAX_TITLE} characters on one line."));
     }
-    let Some(start_ms) = parse_start(&form.start) else {
-        return Err("Write the start as YYYY-MM-DD HH:MM, in UTC.".to_owned());
+    let unchanged = form.was.as_ref().filter(|(text, _)| *text == form.start).map(|(_, ms)| *ms);
+    let Some(start_ms) = unchanged.or_else(|| read_start(clock, &form.start)) else {
+        return Err(format!("Write the start as YYYY-MM-DD HH:MM, in {}.", if clock.is_some() { "your own time" } else { "UTC" }));
     };
     let duration = match form.minutes.trim().parse::<u16>() {
         Ok(minutes) if (1..=MAX_DURATION).contains(&minutes) => minutes,
@@ -211,11 +226,15 @@ impl Window {
 
     /// A week, a saved meeting or a refusal from the worker.
     pub(crate) fn apply_calendar(&mut self, update: Update) {
+        let clock = self.clock;
         match update {
-            Update::Meetings { from_ms, now_ms, meetings, more, .. } => {
+            Update::Meetings { from_ms, to_ms, now_ms, meetings, more } => {
+                if (from_ms..to_ms).contains(&now_ms) {
+                    self.open_wanted_lobby(&meetings, now_ms);
+                }
                 if let Some(form) = self.calendar.form.as_mut().filter(|form| form.reloading) {
                     match meetings.iter().find(|meeting| meeting.id == form.meeting) {
-                        Some(meeting) if meeting.state == MeetingState::Scheduled => *form = Form::of(meeting),
+                        Some(meeting) if meeting.state == MeetingState::Scheduled => *form = Form::of(meeting, clock),
                         Some(_) => {
                             self.calendar.form = None;
                             self.notice = Some("That meeting has started or was cancelled, so it can no longer be changed.".to_owned());
@@ -338,7 +357,12 @@ impl Window {
 
     fn new_meeting_form(&mut self, guest: Option<GuestDraft>) {
         self.calendar.opener = Some(if guest.is_some() { Return::ScheduleGuest } else { Return::Schedule });
-        let start = self.calendar.week.as_ref().map(|week| start_text((week.now_ms / HOUR_MS + 1) * HOUR_MS)).unwrap_or_default();
+        // The next full hour here; some zones are half an hour off.
+        let next_hour = |now: u64| {
+            let past = self.clock.map_or(0, |clock| u64::from((clock.offset_seconds)(now).rem_euclid(3600).unsigned_abs()) * 1000);
+            now + HOUR_MS - (now + past) % HOUR_MS
+        };
+        let start = self.calendar.week.as_ref().map(|week| start_text(self.clock, next_hour(week.now_ms))).unwrap_or_default();
         let room = self.rooms.selected().map(str::to_owned).or_else(|| self.rooms.rows().first().map(|row| row.name.clone())).unwrap_or_default();
         let room = self.label(&room);
         self.calendar.form = Some(Form {
@@ -347,6 +371,7 @@ impl Window {
             room,
             title: String::new(),
             start,
+            was: None,
             minutes: DEFAULT_MINUTES.to_string(),
             agenda: String::new(),
             guest,
@@ -364,8 +389,9 @@ impl Window {
             ui.label("Loading the calendar...");
             return None;
         };
-        let monday = utc_time(week.from_ms);
-        ui.label(format!("Week of {} (times are UTC)", monday.split(' ').next().unwrap_or_default()));
+        let monday = dated_time(self.clock, week.from_ms);
+        let zone = if self.clock.is_some() { "" } else { " (times are UTC)" };
+        ui.label(format!("Week of {}{zone}", monday.split(' ').next().unwrap_or_default()));
         if week.meetings.is_empty() {
             ui.label("No meetings this week.");
         }
@@ -380,7 +406,7 @@ impl Window {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new(&title).strong());
-                ui.label(format!("{}, {} min, in {}", utc_time(meeting.start_ms), meeting.duration, self.rooms.label(&meeting.room)));
+                ui.label(format!("{}, {} min, in {}", dated_time(self.clock, meeting.start_ms), meeting.duration, self.rooms.label(&meeting.room)));
                 match meeting.state {
                     MeetingState::InProgress => {
                         ui.label("In progress");
@@ -421,6 +447,11 @@ impl Window {
                         if lobby.clicked() {
                             pick = Some(Pick::Lobby(meeting.room.clone(), meeting.id, meeting.title.clone()));
                         }
+                    }
+                    if matches!(meeting.state, MeetingState::Scheduled | MeetingState::InProgress)
+                        && ui.button(format!("Save {} as a calendar file", meeting.title)).clicked()
+                    {
+                        pick = Some(Pick::File(meeting.clone()));
                     }
                     if meeting.state == MeetingState::Scheduled {
                         let edit = ui.button(format!("Edit {}", meeting.title));
@@ -466,7 +497,7 @@ impl Window {
             form.focus = false;
         }
         fields.push(title);
-        let label = ui.label("Start (UTC, YYYY-MM-DD HH:MM)");
+        let label = ui.label(if self.clock.is_some() { "Start (your time, YYYY-MM-DD HH:MM)" } else { "Start (UTC, YYYY-MM-DD HH:MM)" });
         fields.push(ui.add(TextEdit::singleline(&mut form.start).desired_width(320.0).interactive(edit)).labelled_by(label.id));
         let label = ui.label("Length in minutes");
         fields.push(ui.add(TextEdit::singleline(&mut form.minutes).desired_width(80.0).interactive(edit)).labelled_by(label.id));
@@ -524,9 +555,13 @@ impl Window {
         match pick {
             Pick::Join(room, meeting) => self.actions.push(Action::Room(Command::JoinMeeting { room, meeting })),
             Pick::Lobby(room, meeting, title) => self.open_guest_lobby(room, meeting, title),
+            Pick::File(meeting) => {
+                let place = self.label(&meeting.room);
+                self.actions.push(Action::Room(Command::MeetingFile { meeting, place, to: None }));
+            }
             Pick::Edit(meeting) => {
                 self.calendar.opener = Some(Return::Edit(meeting.id));
-                self.calendar.form = Some(Form::of(&meeting));
+                self.calendar.form = Some(Form::of(&meeting, self.clock));
                 self.calendar.confirm_cancel = None;
             }
             Pick::AskCancel(meeting) => {
@@ -557,7 +592,7 @@ impl Window {
             Pick::Save | Pick::StartNow => {
                 let now_ms = self.calendar.week.as_ref().map(|week| week.now_ms);
                 let Some(form) = self.calendar.form.as_mut() else { return };
-                match check(form) {
+                match check(form, self.clock) {
                     Err(error) => form.error = Some(error),
                     Ok(Checked { room, start_ms, duration, title, agenda }) => {
                         // The form shows a direct message by its person (T318).
@@ -605,6 +640,17 @@ impl Window {
 }
 
 impl Calendar {
+    /// Whether a meeting is being written or changed.
+    pub(crate) fn writing(&self) -> bool {
+        self.form.is_some()
+    }
+
+    /// Show this week. Its meetings are still to be asked for.
+    pub(crate) fn this_week(&mut self) {
+        self.weeks = 0;
+        self.confirm_cancel = None;
+    }
+
     /// Close the form; focus goes back to the control that opened it, if the area is still showing.
     fn close_form(&mut self) {
         self.form = None;
@@ -644,7 +690,7 @@ mod tests {
     #[test]
     fn a_start_field_reads_back_what_it_writes_and_refuses_anything_else() {
         let at = 1_795_694_400_000;
-        assert_eq!(parse_start(&start_text(at)), Some(at));
+        assert_eq!(parse_start(&start_text(None, at)), Some(at));
         assert_eq!(parse_start("  2026-11-26 12:00 "), Some(at));
         for bad in ["", "2026-11-26", "2026-13-01 10:00", "2026-11-26 25:00", "2026-11-26-1 10:00", "tomorrow 10:00"] {
             assert_eq!(parse_start(bad), None, "{bad:?}");

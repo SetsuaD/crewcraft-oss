@@ -10,6 +10,7 @@ use crewcraft_client_core::requests::Reply as RequestReply;
 use crewcraft_client_core::room_view::{CurrentWindow, GuestLobbyState, Importance, RoomView, Unloaded};
 use crewcraft_client_core::session::{ClientSession, Phase, SessionError};
 use crewcraft_proto::activity::{ActivityFilter, ActivityKind, ActivitySnapshot};
+use crewcraft_proto::call_acts::{CallAct, CallNow};
 use crewcraft_proto::call_history::PastCall;
 use crewcraft_proto::devices::{EndDevice, OwnDevice};
 use crewcraft_proto::find::{Ask, Found};
@@ -21,8 +22,9 @@ use crewcraft_proto::meeting::{Meeting, MeetingPage};
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::{CodecError, MAX_NAME};
 use crewcraft_proto::new_room::FoundPeople;
+use crewcraft_proto::people_groups::Group;
 use crewcraft_proto::polls::{Answer, NewPoll};
-use crewcraft_proto::presence::{Choice, MAX_STATUS_MINUTES, Presence, valid_text};
+use crewcraft_proto::presence::{Absence, Choice, MAX_STATUS_MINUTES, Presence, valid_text};
 use crewcraft_proto::receipts::Receipts;
 use crewcraft_proto::reports::{Handle, Reports};
 use crewcraft_proto::request::{
@@ -103,6 +105,9 @@ pub struct ChatSession<S, D> {
     answer: Option<(u32, String)>,
     /// The name and the topic of each room last listed (task T319c).
     room_details: std::collections::BTreeMap<String, (String, String)>,
+    archived_rooms: std::collections::BTreeSet<String>,
+    /// The rooms last listed where not everyone can write (task T521).
+    posting: std::collections::BTreeMap<String, crewcraft_proto::posting::Rule>,
     /// The second set of features both sides know (task T443; `crewcraft_proto::more`).
     more: u64,
 }
@@ -169,6 +174,8 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             media: None,
             answer: None,
             room_details: std::collections::BTreeMap::new(),
+            archived_rooms: std::collections::BTreeSet::new(),
+            posting: std::collections::BTreeMap::new(),
             more: 0,
         };
         chat.token = chat.authenticate(opening, deadline)?;
@@ -220,7 +227,8 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     /// the server did not agree to `FEATURE_LIST_ROOMS`. The answer announces how many rooms follow; a room list of
     /// another length is `UnexpectedResponse` and closes the session. Where direct messages were agreed on, which of them
     /// are such rooms follows, and `direct_people` has it (task T318). Where room details were agreed on, each room's
-    /// name and topic follow, and `room_details` has them (task T319c).
+    /// name and topic follow, and `room_details` has them (task T319c); `archived_rooms` (task T509) and
+    /// `posting` (task T521) likewise.
     pub fn list_rooms(&mut self, now_ms: u64, deadline: Instant) -> Result<Vec<String>, ChatError> {
         if !self.lists_rooms() {
             return Err(ChatError::Unsupported);
@@ -232,6 +240,8 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         let mut listed = None;
         let mut among = (!self.directs()).then(Vec::new);
         let mut details = (!self.describes_rooms()).then(Vec::new);
+        let mut archived = (!self.archives_rooms()).then(Vec::new);
+        let mut posting = (!self.sets_posting()).then(Vec::new);
         loop {
             for event in self.receive(now_ms, 0, deadline)? {
                 match event {
@@ -244,10 +254,14 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     }
                     ClientEvent::Directs { id: answered, directs } if answered == id => among = Some(directs),
                     ClientEvent::RoomDetails { id: answered, rooms } if answered == id => details = Some(rooms),
+                    ClientEvent::ArchivedRooms { id: answered, rooms } if answered == id => archived = Some(rooms),
+                    ClientEvent::Posting { id: answered, rooms } if answered == id => posting = Some(rooms),
                     _ => {}
                 }
             }
-            if listed.is_some() && among.is_some() && details.is_some() {
+            if listed.is_some() && among.is_some() && details.is_some() && archived.is_some() && posting.is_some() {
+                self.posting = posting.unwrap_or_default().into_iter().collect();
+                self.archived_rooms = archived.unwrap_or_default().into_iter().collect();
                 self.direct_people = among.unwrap_or_default().into_iter().map(|direct| (direct.room, direct.person)).collect();
                 self.room_details = details.unwrap_or_default().into_iter().map(|detail| (detail.room, (detail.name, detail.topic))).collect();
                 return Ok(listed.unwrap_or_default());
@@ -836,6 +850,28 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.meeting_lines.remove(room);
         self.direct_people.remove(room);
         self.room_details.remove(room);
+        self.archived_rooms.remove(room);
+        self.posting.remove(room);
+    }
+
+    /// Whether a room can be archived and restored (`more::ARCHIVING`, task T509).
+    pub fn archives_rooms(&self) -> bool {
+        self.describes_rooms() && self.more & crewcraft_proto::more::ARCHIVING != 0
+    }
+
+    /// The rooms of the last room list that somebody archived; imported archives are not among them.
+    pub fn archived_rooms(&self) -> &std::collections::BTreeSet<String> {
+        &self.archived_rooms
+    }
+
+    /// Whether a room can say who writes in it (`more::POSTING`, task T521).
+    pub fn sets_posting(&self) -> bool {
+        self.describes_rooms() && self.more & crewcraft_proto::more::POSTING != 0
+    }
+
+    /// The rooms of the last room list where not everyone can write, with their rules.
+    pub fn posting(&self) -> &std::collections::BTreeMap<String, crewcraft_proto::posting::Rule> {
+        &self.posting
     }
 
     /// Whether the server agreed to room names and topics (`request::FEATURE_ROOM_DETAILS`, task T319c).
@@ -857,7 +893,12 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         text: &str,
         deadline: Instant,
     ) -> Result<u64, ChatError> {
-        if !self.describes_rooms() {
+        let known = match what {
+            crewcraft_proto::room_details::Detail::Archived => self.archives_rooms(),
+            crewcraft_proto::room_details::Detail::Posting => self.sets_posting(),
+            _ => self.describes_rooms(),
+        };
+        if !known {
             return Err(ChatError::Unsupported);
         }
         self.request(Request::DescribeRoom { room: room.to_owned(), what, text: text.to_owned() }, 0, 0, deadline)
@@ -1055,6 +1096,31 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         }
     }
 
+    /// Whether messages can mention named groups of people (`more::GROUPS`, task T520).
+    pub fn groups_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::GROUPS != 0
+    }
+
+    /// The groups that have people in `room`, all those of the person among them (task T520).
+    pub fn list_groups(&mut self, room: &str, deadline: Instant) -> Result<Vec<Group>, ChatError> {
+        if !self.groups_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = match self.exchange(Request::ListGroups { room: room.to_owned() }, 0, 0, deadline)? {
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Groups { id: answered, groups } = event
+                    && answered == id
+                {
+                    return Ok(groups);
+                }
+            }
+        }
+    }
+
     /// Whether the server says who is there (`more::PRESENCE`, task T481).
     pub fn presence(&self) -> bool {
         self.more & crewcraft_proto::more::PRESENCE != 0
@@ -1113,6 +1179,19 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             return Err(ChatError::Unsupported);
         }
         self.request(Request::SetStatus { choice, text: text.to_owned(), minutes }, 0, 0, deadline).map(|_| ())
+    }
+
+    /// Whether the server says who is out of office (`more::ABSENCE`, task T513).
+    pub fn absences(&self) -> bool {
+        self.presence() && self.more & crewcraft_proto::more::ABSENCE != 0
+    }
+
+    /// Say when the person is out of office, or that they are not (task T513).
+    pub fn set_absence(&mut self, absence: Option<Absence>, deadline: Instant) -> Result<(), ChatError> {
+        if !self.absences() {
+            return Err(ChatError::Unsupported);
+        }
+        self.request(Request::SetAbsence { absence }, 0, 0, deadline).map(|_| ())
     }
 
     /// Whether the server lets moderators look into rooms they are not in (`more::LOOK_INTO`, task T495).
@@ -1372,6 +1451,28 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     && answered == id
                 {
                     return Ok(receipts);
+                }
+            }
+        }
+    }
+
+    /// Whether the server knows raised hands and the rest of `call_acts` (`more::CALL_ACTS`, task T510).
+    pub fn call_acts(&self) -> bool {
+        self.more & crewcraft_proto::more::CALL_ACTS != 0
+    }
+
+    /// Do `act` in call `call` of `room`, which this person is in; returns how the call is then (task T510).
+    pub fn call_act(&mut self, room: &str, call: u64, act: CallAct, deadline: Instant) -> Result<CallNow, ChatError> {
+        if !self.call_acts() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = self.accepted(Request::CallAct { room: room.to_owned(), call, act }, deadline)?;
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::CallNow { id: answered, now } = event
+                    && answered == id
+                {
+                    return Ok(now);
                 }
             }
         }
@@ -1901,7 +2002,8 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         for event in &events {
             match event {
                 // A meeting's system line is kept for its room, as call lines are (task T370b2).
-                ClientEvent::MeetingLine { room, cursor, author, text, .. } => {
+                ClientEvent::MeetingLine { room, cursor, author, text, change, .. } => {
+                    let text = crate::local_clock::meeting_line(crate::local_clock::clock(), *change, text);
                     let lines = self.meeting_lines.entry(room.clone()).or_default();
                     if lines.insert(*cursor, format!("{author} {text}")).is_none() {
                         self.meeting_changes += 1;
@@ -1923,6 +2025,11 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     /// How many meeting lines this session has seen so far (task T370b2).
     pub fn meeting_changes(&self) -> u64 {
         self.meeting_changes
+    }
+
+    /// Allow each frame `frame_timeout` from now on, within the time of its operation.
+    pub(crate) fn set_frame_timeout(&mut self, frame_timeout: Duration) {
+        self.frame_timeout = frame_timeout;
     }
 
     fn prepare_frame(&mut self, deadline: Instant) -> Result<(), ChatError> {

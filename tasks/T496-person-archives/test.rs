@@ -262,5 +262,7 @@ fn a_new_person_reads_the_archive() {
 
     let audit = succeeded(&server(&["audit", d]));
     let told: Vec<&str> = audit.lines().filter_map(|line| line.split_once(": ")).map(|(_, action)| action).collect();
-    assert_eq!(told, [format!("person.archives {PERSON} {ROOMS}"), format!("person.archives {PERSON} 1")]);
+    let invite = format!("person.invite {PERSON}");
+    let (all, one) = (format!("person.archives {PERSON} {ROOMS}"), format!("person.archives {PERSON} 1"));
+    assert_eq!(told, [invite.as_str(), "room.create today by ana@example.org", &all, &one]);
 }

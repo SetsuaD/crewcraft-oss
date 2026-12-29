@@ -1,0 +1,49 @@
+{
+  "id": "T509-archive-room",
+  "title": "Archive a room and restore it",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/src/room_admin.rs",
+    "apps/crewcraft-server/tests/t509_archive_room.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/members.rs",
+    "crates/desktop-ui/src/room_details.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/room_details.rs",
+    "crates/server-core/src/archive_people.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/continuation.rs",
+    "crates/server-core/src/current.rs",
+    "crates/server-core/src/members.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/src/reports.rs",
+    "crates/server-core/src/room_details.rs",
+    "crates/server-core/src/room_list.rs",
+    "crates/server-core/src/room_service.rs",
+    "crates/server-core/src/server.rs",
+    "crates/server-core/tests/t509_archive_room.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/SECURITY-DESIGN.md",
+    "docs/SERVER.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t509_archive_room_window.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t509_archive_room_window",
+  "depends_on": [
+    "T319c-room-details",
+    "T350d2-archive-app"
+  ],
+  "spec": "A room's admins and owners archive it and restore it, in the Members pane or on the command line (`archive`, `restore`). Archiving asks first. Until the room is restored nobody posts, edits, deletes, reacts, pins, uploads, calls or schedules in it; its people still read and search it, come and go, and a moderator can delete a reported message. The room says each change in a line. A room with a call open is not archived, nor a conversation that is or was a direct message, notes, or an imported archive, which stays what it was. With `more::ARCHIVING`, `DescribeRoom` takes what 3 and an archived-rooms frame (171) follows the details frame of every room list. The app lists an archived room under Archive, shows that nobody can write in it in place of the message box, and tells whoever has it open.",
+  "status": "done",
+  "context": [
+    "docs/SECURITY-DESIGN.md",
+    "crates/server-core/src/room_details.rs",
+    "crates/desktop-ui/src/room_details.rs"
+  ]
+}

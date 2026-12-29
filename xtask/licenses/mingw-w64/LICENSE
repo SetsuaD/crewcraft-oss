@@ -1,0 +1,201 @@
+Files: *
+Copyright: 2009-2016 the mingw-w64 project
+License: ZPL-2.1
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions
+ are met:
+ .
+    1. Redistributions in source code must retain the accompanying
+       copyright notice, this list of conditions, and the following
+       disclaimer.
+    2. Redistributions in binary form must reproduce the accompanying
+       copyright notice, this list of conditions, and the following
+       disclaimer in the documentation and/or other materials provided
+       with the distribution.
+    3. Names of the copyright holders must not be used to endorse or
+       promote products derived from this software without prior
+       written permission from the copyright holders.
+    4. The right to distribute this software or to use it for any
+       purpose does not give you the right to use Servicemarks (sm) or
+       Trademarks (tm) of the copyright holders.  Use of them is
+       covered by separate agreement with the copyright holders.
+    5. If any files are modified, you must cause the modified files to
+       carry prominent notices stating that you changed the files and
+       the date of any change.
+ .
+ Disclaimer
+ .
+ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ``AS IS'' AND ANY
+ EXPRESSED OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS BE
+ LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+ BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+ WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
+ OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
+ EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Files: mingw-w64-crt/gdtoa/*
+       mingw-w64-crt/stdio/mingw_pformat.c
+Copyright: 1997-2001 Lucent Technologies
+License: Lucent
+ Permission to use, copy, modify, and distribute this software and
+ its documentation for any purpose and without fee is hereby
+ granted, provided that the above copyright notice appear in all
+ copies and that both that the copyright notice and this
+ permission notice and warranty disclaimer appear in supporting
+ documentation, and that the name of Lucent or any of its entities
+ not be used in advertising or publicity pertaining to
+ distribution of the software without specific, written prior
+ permission.
+ .
+ LUCENT DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE,
+ INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS.
+ IN NO EVENT SHALL LUCENT OR ANY OF ITS ENTITIES BE LIABLE FOR ANY
+ SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER
+ IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+ THIS SOFTWARE.
+
+Files: mingw-w64-crt/gdtoa/qnan.c
+       mingw-w64-crt/gdtoa/strtodnrp.c
+Copyright: 2004, 2005 David M. Gay
+           1998, 2000 Lucent Technologies
+License: David-Gay
+ Permission to use, copy, modify, and distribute this software and its
+ documentation for any purpose and without fee is hereby granted,
+ provided that the above copyright notice appear in all copies and
+ that both that the copyright notice and this permission notice and
+ warranty disclaimer appear in supporting documentation, and that the
+ name of the author or any of his current or former employers not be
+ used in advertising or publicity pertaining to distribution of the
+ software without specific, written prior permission.
+ .
+ THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE,
+ INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS.  IN
+ NO EVENT SHALL THE AUTHOR OR ANY OF HIS CURRENT OR FORMER EMPLOYERS
+ BE LIABLE FOR ANY SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY
+ DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+ WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS
+ ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE
+ OF THIS SOFTWARE.
+
+Files: mingw-w64-crt/math/s_erf.c
+       mingw-w64-crt/math/sf_erf.c
+       mingw-w64-crt/math/softmath/bsd_private.h
+       mingw-w64-crt/math/softmath/bsd_privatef.h
+       mingw-w64-crt/math/softmath/e_fmod.c
+       mingw-w64-crt/math/softmath/e_fmodf.c
+       mingw-w64-crt/math/softmath/e_pow.c
+       mingw-w64-crt/math/softmath/e_powf.c
+       mingw-w64-crt/math/softmath/e_remainder.c
+       mingw-w64-crt/math/softmath/e_remainderf.c
+       mingw-w64-crt/math/softmath/softmath_private.h
+Copyright: 1993 Sun Microsystems, Inc.
+License: Permissive-Sun
+ Permission to use, copy, modify, and distribute this software is
+ freely granted, provided that this notice is preserved.
+
+Files: mingw-w64-crt/misc/basename.c
+       mingw-w64-crt/misc/dirname.c
+       mingw-w64-crt/stdio/mingw_fprintf.c
+       mingw-w64-crt/stdio/mingw_pformat.*
+       mingw-w64-crt/stdio/mingw_printf.c
+       mingw-w64-crt/stdio/mingw_snprintf.c
+       mingw-w64-crt/stdio/mingw_sprintf.c
+       mingw-w64-crt/stdio/mingw_vfprintf.c
+       mingw-w64-crt/stdio/mingw_vprintf.c
+       mingw-w64-crt/stdio/mingw_vsnprintf.c
+       mingw-w64-crt/stdio/mingw_vsprintf.c
+Copyright: Keith Marshall
+License: Keith-Marshall
+ This is free software.  You may redistribute and/or modify it as you
+ see fit, without restriction of copyright.
+ .
+ This software is provided "as is", in the hope that it may be useful,
+ but WITHOUT WARRANTY OF ANY KIND, not even any implied warranty of
+ MERCHANTABILITY, nor of FITNESS FOR ANY PARTICULAR PURPOSE.  At no
+ time will the author accept any form of liability for any damages,
+ however caused, resulting from the use of this software.
+
+Files: mingw-w64-crt/profile/gcrt0.c
+       mingw-w64-crt/profile/profil.*
+Copyright: 1998-2002 Red Hat, Inc.
+License: Cygwin
+ This program is free software; you can redistribute it and/or modify
+ it under the terms of the GNU General Public License (GPL) as
+ published by the Free Software Foundation; either version 2 of the
+ License, or (at your option) any later version.
+ .
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ General Public License for more details.
+ .
+ You should have received a copy of the GNU General Public License
+ along with this program; if not, write to the Free Software
+ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301,
+ USA.
+ .
+                         *** NOTE ***
+ .
+ In accordance with section 10 of the GPL, Red Hat permits programs
+ whose sources are distributed under a license that complies with the
+ Open Source definition to be linked with libcygwin.a without
+ libcygwin.a itself causing the resulting program to be covered by the
+ GNU GPL.
+ .
+ This means that you can port an Open Source(tm) application to
+ cygwin, and distribute that executable as if it didn't include a copy
+ of libcygwin.a linked into it.  Note that this does not apply to the
+ cygwin DLL itself.  If you distribute a (possibly modified) version
+ of the DLL you must adhere to the terms of the GPL, i.e. you must
+ provide sources for the cygwin DLL.
+ .
+ See http://www.opensource.org/docs/definition_plain.html for the
+ precise Open Source Definition referenced above.
+ .
+ Red Hat sells a special Cygwin License for customers who are unable
+ to provide their application in open source code form.  For more
+ information, please see:
+ http://www.redhat.com/software/tools/cygwin/, or call 866-2REDHAT
+ ext.  3007
+
+Files: mingw-w64-crt/profile/gmon.*
+       mingw-w64-crt/profile/mcount.c
+Copyright: 1983, 1992, 1993 The Regents of the University of California
+License: BSD-3-clause
+
+Files: mingw-w64-crt/stdio/strtok_r.c
+Copyright: 1988, 1993 The Regents of the University of California
+           1998 Softweyr LLC
+License: BSD-3-clause
+
+License: BSD-3-clause
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions
+ are met:
+ 1. Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+ 2. Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in
+    the documentation and/or other materials provided with the
+    distribution.
+ 4. Neither the name of the University nor the names of its
+    contributors may be used to endorse or promote products derived
+    from this software without specific prior written permission.
+ .
+ THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS''
+ AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+ THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+ PARTICULAR PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR
+ CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+ EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+ PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+ PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+ OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

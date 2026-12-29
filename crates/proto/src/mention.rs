@@ -1,4 +1,4 @@
-//! Who a message mentions (T104, T347, T442): what counts as a mention in its text, and whom each one names.
+//! Who a message mentions (T104, T347, T442, T520): what counts as a mention in its text, and whom each one names.
 //!
 //! Both sides use this one rule: the server to tell people, the app to offer names while someone types and to show a
 //! reader which words name them. `request::FEATURE_MENTIONS` says that the server knows `@everyone` and whole addresses.
@@ -7,9 +7,10 @@
 //! - A name is 1 to 32 ASCII letters, digits, `_`, `.` and `-`; a longer run is no mention at all. Or it is a whole
 //!   address, `@ana@example.org`, whose host has a dot in it.
 //! - A `.` or `-` at the end is the sentence's, not the name's.
+//! - A name can also be that of a group of people (`Groups`, task T520), which names those of them who are in the room.
 //! - Nothing between backticks is a mention, nor after a backtick that is never closed.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use crate::request::MAX_AUTHOR;
@@ -18,6 +19,21 @@ use crate::request::MAX_AUTHOR;
 pub const EVERYONE: &str = "everyone";
 /// The longest name that is not a whole address.
 pub const MAX_NAME: usize = 32;
+
+/// The named groups of people of a server: whom each has, by name.
+pub type Groups = BTreeMap<String, BTreeSet<String>>;
+
+/// Whether a group can be called `name`: a mention that is written as it is, in lower case, starts with a letter, and does
+/// not stand for everyone.
+pub fn is_group_name(name: &str) -> bool {
+    let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-');
+    let ends = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+    name.len() <= MAX_NAME
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name.ends_with(ends)
+        && name.chars().all(allowed)
+        && name != EVERYONE
+}
 
 fn in_name(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')
@@ -86,6 +102,12 @@ pub fn typing(text: &str, caret: usize) -> Option<(Range<usize>, &str)> {
 /// else everyone for `EVERYONE`, else the only member whose address starts with the name and an `@`. A name that fits two
 /// people names nobody.
 pub fn resolve(names: impl IntoIterator<Item = String>, members: &[String]) -> Vec<&str> {
+    resolve_in(names, members, &Groups::new())
+}
+
+/// `resolve` on a server with `groups`: a group's name stands for those of its people who are among `members`, before it
+/// stands for a member whose address starts with it.
+pub fn resolve_in<'a>(names: impl IntoIterator<Item = String>, members: &'a [String], groups: &Groups) -> Vec<&'a str> {
     let exact: HashSet<&str> = members.iter().map(String::as_str).collect();
     let mut locals: HashMap<String, Option<&str>> = HashMap::new();
     for member in members {
@@ -99,6 +121,11 @@ pub fn resolve(names: impl IntoIterator<Item = String>, members: &[String]) -> V
             Some(member) => Some(*member),
             None if name == EVERYONE => {
                 named.extend(members.iter().map(String::as_str).filter(|member| seen.insert(*member)));
+                continue;
+            }
+            None if groups.contains_key(&name) => {
+                let people = groups.get(&name).into_iter().flatten().filter_map(|person| exact.get(person.as_str()).copied());
+                named.extend(people.filter(|member| seen.insert(*member)));
                 continue;
             }
             None => locals.get(&name).copied().flatten(),

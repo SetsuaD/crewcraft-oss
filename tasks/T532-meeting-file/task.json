@@ -1,0 +1,39 @@
+{
+  "id": "T532-meeting-file",
+  "title": "Save a meeting as a calendar file for the person's own calendar",
+  "crate": "crewcraft-server",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/tests/t531_meeting_commands.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/meeting_commands.rs",
+    "apps/crewcraft/src/meeting_file.rs",
+    "apps/crewcraft/src/saved_file.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/invitation.rs",
+    "crates/client-core/src/invitation/ics.rs",
+    "crates/client-core/src/lib.rs",
+    "crates/client-core/tests/t532_calendar_entry.rs",
+    "crates/desktop-ui/src/calendar.rs",
+    "crates/desktop-ui/tests/t532_calendar_file_window.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/MEETINGS.md",
+    "docs/PARITY.md",
+    "tasks/T531-meeting-commands/test.rs"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t532_meeting_file.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t532_meeting_file",
+  "depends_on": [
+    "T370h-meeting-ics",
+    "T514-open-saved-file",
+    "T531-meeting-commands"
+  ],
+  "spec": "In the calendar, a meeting that is still to come or in progress can be saved as an iCalendar file for a calendar the person keeps elsewhere, and `meeting file` does it in the command-line chat. The file is a published event that asks nobody for an answer: title, start and end in UTC, the room as the place, the agenda; no people and no guest link. Nothing people wrote can add a line to it. A computer writes a new file, never over one that is there, and offers to open it, though files of this kind from somebody else are still not opened; a phone hands it to the person.",
+  "status": "done",
+  "context": [
+    "crates/client-core/src/invitation/ics.rs",
+    "docs/MEETINGS.md"
+  ]
+}

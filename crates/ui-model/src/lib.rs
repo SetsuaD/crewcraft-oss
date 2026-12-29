@@ -147,6 +147,8 @@ pub enum Command {
     SetReceipts { on: bool },
     /// Show others this from now on, for `minutes` or, with 0, until it is changed (task T481).
     SetStatus { choice: crewcraft_client_core::presence::Choice, text: String, minutes: u32 },
+    /// The person is out of office then, or, with `None`, is not (task T513).
+    SetAbsence { absence: Option<crewcraft_client_core::presence::Absence> },
     /// One page of a search over all messages (task T492).
     Find(crewcraft_client_core::find::Ask),
     /// One page of the files in all rooms (task T493).
@@ -179,6 +181,8 @@ pub enum Command {
     ListFiles,
     /// Fetch an image file's bytes to show it under its message (task T333); at most `MAX_PREVIEW_BYTES`.
     Preview { file: [u8; 16], size: u64 },
+    /// Give up the `Transfer` with this `id` (task T528).
+    StopTransfer { transfer: u64 },
     /// Start a call in `room` (with video or not), or join its open one (task T360a2).
     CallStart { room: String, video: bool },
     /// Join the open call `call` of `room` (task T360a2).
@@ -193,6 +197,8 @@ pub enum Command {
     CallOtherCamera,
     /// Share this screen or window with the call this app is in, or stop (task T460).
     CallScreen { share: Option<ScreenChoice> },
+    /// Raise a hand, react and the like in the call this app is in (task T510).
+    CallAct { act: crewcraft_client_core::call_acts::CallAct },
     /// Add (`on`) or take back the reaction with code `reaction` (see `crewcraft_proto::push::REACTIONS`) on the message
     /// at `target` in `room` (task T341b).
     React { room: String, target: u64, reaction: u8, on: bool },
@@ -234,7 +240,7 @@ pub enum Command {
     },
     /// Give `room` the name or the topic `text`; an empty topic removes it (task T319c).
     DescribeRoom { room: String, what: crewcraft_client_core::client::Detail, text: String },
-    /// Show the calendar's work week `weeks` after this one (negative: before it), and keep it current after each
+    /// Show the calendar's week `weeks` after this one (negative: before it), and keep it current after each
     /// change (task T370b).
     ListMeetings { weeks: i64 },
     /// Schedule a meeting in `room` (`meeting` and `version` 0) or save an edit of meeting `meeting` last seen at
@@ -246,6 +252,9 @@ pub enum Command {
     JoinMeeting { room: String, meeting: u64 },
     /// Schedule a meeting in `room` that starts now, then join it (task T370b).
     StartMeetingNow { room: String, title: String, duration: u16, agenda: String },
+    /// Write a meeting as a calendar file, for a calendar of the person's own (task T532): to `to`, or, with `None`, to a new file
+    /// in their Downloads folder. `place` is the room as they know it.
+    MeetingFile { meeting: crewcraft_client_core::meeting::Meeting, place: String, to: Option<std::path::PathBuf> },
     /// Manage a guest meeting through the signed-in staff session (T370d).
     GuestLobby(guest::GuestCommand),
     /// Save file `file` (`size` bytes, named `name`) to `to`, or, with `None`, to a new file in the person's
@@ -297,6 +306,17 @@ pub type MessageReactions = Vec<(u8, Vec<String>)>;
 
 /// Who reacted to the messages of a room (task T341b), by cursor.
 pub type RoomReactions = Vec<(u64, MessageReactions)>;
+
+/// A file being sent to the server or saved from it (task T528).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Transfer {
+    pub id: u64,
+    pub name: String,
+    /// Whether it is saved on this device; else it is sent.
+    pub saving: bool,
+    /// How much of it is through, in percent. None while it waits for its turn.
+    pub percent: Option<u8>,
+}
 
 /// The largest image file shown as a preview (task T333): 8 MiB. Larger images stay file chips.
 pub const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;

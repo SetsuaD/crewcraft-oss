@@ -344,11 +344,27 @@ with the sound. A server without a media server, and an app that cannot use the 
 Not yet: a level meter.
 
 **From the command line, built (T454).** `crewcraft lab call`, beside the development client `lab chat` and like it only
-for a server on the same computer, enrolls a device, signs in, and starts the call of a room or joins the one there is.
+for a server on the same computer, enrolls a device, signs in, and starts the call of a room or joins the one there is. With a meeting's number it joins that meeting (T531).
 It uses the microphone, speaker and camera of `crewcraft sound`, takes `mute`, `unmute`, `camera on`, `camera off`,
-`screen on`, `screen off`, `who` and `leave`, and prints what the call
+`screen on`, `screen off`, the commands for hands and reactions below, `who` and `leave`, and prints what the call
 bar would say. A terminal that closes leaves the call. The call is the window's own: `apps/crewcraft/src/call_command.rs`
 only drives the worker. An installed app's own sign-in cannot be used from the command line yet.
+
+**Hands, reactions, muting and the spotlight, built (T510).** `CallAct` (`crates/proto/src/call_acts.rs`) goes over the
+device connection, not the media server, and its answer says how the call is; the app asks again every half second.
+The chat server keeps it in memory with the call, so after a restart hands are raised again. It sees who raised a hand
+and who reacted, as it sees who is in the call.
+
+- Everybody in a call raises and lowers their own hand and reacts with one of the six reactions messages have. Hands are
+  listed in the order they went up; a reaction shows for five seconds.
+- Whoever started the call or called its meeting leads it, and so do the room's admins and owners: they mute everybody
+  else, take hands down, and choose one person whose picture is large for everybody. A person's own choice of a large
+  picture goes before that.
+- **Muting others is a request that apps follow.** The app mutes its microphone once and says who asked; its person may
+  unmute. The sound is end-to-end encrypted and the server could not tell silence from speech, so nothing is enforced
+  there: an older app stays on, and a changed app could. Who must not be heard is removed from the room.
+- `crewcraft lab call` takes `hand up`, `hand down`, `react NAME`, and for whoever leads `mute others`, `hands down`,
+  `hand down PERSON`, `spotlight PERSON` and `spotlight off`.
 
 **Cameras, built (T458).** A camera can be turned on in a call, and everybody in it gets the picture. `crates/video` has the
 cameras (`kessel-video`: V4L2, Media Foundation, AVFoundation, Camera2) and the codec (VP8 at no more than 640 by 480, 15
@@ -465,5 +481,5 @@ device choice; in-call chat in the side pane. Missed calls in Activity.
 
 - The TCP 443 relay for restricted networks (a TLS-wrapped TURN-style relay answering only to its own server name).
 - Guest meetings with the lobby, and staff-only meetings (REQUIREMENTS 2.5); the calendar: designed in [MEETINGS.md](MEETINGS.md).
-- Background blur without any outside service; picture-in-picture; a call-quality indicator; raising a hand.
+- Background blur without any outside service; picture-in-picture; a call-quality indicator.
 - Recording and transcription, with consent and, for encrypted calls, a visible per-call opt-in.
