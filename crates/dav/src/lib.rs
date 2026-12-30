@@ -24,7 +24,7 @@ pub use http::MAX_HEAD;
 pub use server::Server;
 
 /// 128 random bits as 32 letters.
-pub(crate) fn secret() -> std::io::Result<String> {
+pub fn secret() -> std::io::Result<String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|why| std::io::Error::other(why.to_string()))?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())

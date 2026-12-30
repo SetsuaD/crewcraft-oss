@@ -20,6 +20,8 @@ chacha20poly1305.workspace = true
 # Start with the system (T355): the entry the tray item and the `start-with-system` command turn on and off.
 crewcraft-autostart.workspace = true
 crewcraft-client-core.workspace = true
+# The libraries in the file manager of this computer (T549).
+crewcraft-dav.workspace = true
 crewcraft-desktop-ui.workspace = true
 crewcraft-enroll.workspace = true
 # The crewcraft:// link an iPhone opens the app with (T423): its link inbox is plain Rust (PhoneApp takes from it and

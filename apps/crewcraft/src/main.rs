@@ -25,6 +25,7 @@ use crewcraft::enroll_client::{FirstTotpCode, TotpSetup};
 use crewcraft::lab_client::LabSession;
 use crewcraft::lab_device::{LabDevice, LabDeviceKey};
 use crewcraft::library_commands::{self, COMMANDS as LIBRARY_COMMANDS};
+use crewcraft::library_tree::{self, Shown};
 use crewcraft::meeting_commands;
 use crewcraft::room_commands::{self, printable};
 use crewcraft::second_start;
@@ -586,6 +587,8 @@ fn chat_loop(device: &LabDevice<'_>, server: &str, email: &str, room: &str) -> i
                     Some((_, rule, _)) => describe_command(active, room, Detail::Posting, rule.text()),
                     None => eprintln!("Use posting everyone, posting replies (admins start posts, everyone replies) or posting admins."),
                 }
+            } else if command == "library open" {
+                open_libraries(active)?;
             } else if let Some(answer) = room_commands::run(active, room, command)
                 .or_else(|| team_commands::run(active, room, command))
                 .or_else(|| library_commands::run(active, room, command))
@@ -610,6 +613,25 @@ fn chat_loop(device: &LabDevice<'_>, server: &str, email: &str, room: &str) -> i
             println!("Type signin to connect.");
         }
     }
+}
+
+/// `library open` (task T549): the person's libraries in the file manager of this computer, until Enter is pressed.
+fn open_libraries(active: &mut LabSession) -> io::Result<()> {
+    if !active.libraries_offered() {
+        eprintln!("This server has no libraries.");
+        return Ok(());
+    }
+    let shown = Shown::start((crewcraft::local_clock::clock().now_ms)())?;
+    println!("Your libraries are at {}", shown.place());
+    println!("Open that in the file manager. Any program that has the address can read and change them as you. Press Enter to end it.");
+    let enter = std::thread::spawn(|| io::stdin().lock().read_line(&mut String::new()));
+    let served = library_tree::serve(active, &shown.jobs, &mut || enter.is_finished());
+    drop(shown);
+    match served {
+        Ok(()) => println!("They are not shown any more."),
+        Err(error) => eprintln!("They are not shown any more: the connection was lost ({error:?}). Press Enter."),
+    }
+    enter.join().map_err(|_| io::Error::other("the terminal could not be read"))?.map(|_| ())
 }
 
 const MEMBER_COMMANDS: &str = "members, member add|remove|member|admin|owner|allow|disallow <email>";

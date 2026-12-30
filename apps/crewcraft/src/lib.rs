@@ -26,6 +26,7 @@ pub mod lab_client;
 pub mod lab_device;
 pub mod library_commands;
 mod library_desk;
+pub mod library_tree;
 pub mod license_files;
 pub mod local_clock;
 pub mod loopback;

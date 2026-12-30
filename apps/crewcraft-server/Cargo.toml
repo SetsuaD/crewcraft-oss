@@ -51,6 +51,7 @@ crewcraft = { path = "../crewcraft" }
 crewcraft-desktop-ui.workspace = true
 crewcraft-ui-model.workspace = true
 crewcraft-client-core.workspace = true
+crewcraft-dav.workspace = true
 rcgen.workspace = true
 # T360b4: the media core and real WebRTC offers, to show a revoked person is dropped from the media.
 crewcraft-media = { path = "../crewcraft-media" }

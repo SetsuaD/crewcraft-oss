@@ -139,8 +139,21 @@ let post where only admins may.
   `get` and `save`. In the app (T547) a document's options have "Links", which makes, copies and ends them; a link that is
   pressed in a message, or opened from another program, opens a page with the document, "Save a copy" and, if the link
   allows it, "Save a new version" (`library_page/links.rs`). Nobody without an account can open one: that takes the guest entrance.
+- **In the file manager (T549).** `library open` shows the libraries of all rooms somebody is in, but archived ones, as
+  folders of their computer, for Explorer, Finder, a Linux file manager and any program, until Enter is pressed. They speak
+  WebDAV to the app itself, on 127.0.0.1 only (`crates/dav`), and it does each step over its own signed-in connection
+  (`library_tree.rs` in `apps/crewcraft`); the server has no WebDAV entrance.
+  - A room's folder has the name the app shows, a channel's with its team's before it, and the notes room's is "Your files".
+    Rooms are made, renamed and removed in the app only.
+  - Saving over a document makes its next version. It is refused when somebody saved another one since a program of this
+    computer read it last: open it again, or save under another name. Deleting goes to the bin.
+  - Within a room, moving keeps a document's versions. To another room its newest version goes and the rest stays in the bin of the
+    room it left. A folder of more than 100 things is not copied, or moved to another room, as one.
+  - What programs and systems make for themselves (`.DS_Store`, `~$Plan.docx`, `*.tmp`) and empty files stay on the computer.
+  - Windows refuses files over 47 MB on WebDAV folders until its registry setting `FileSizeLimitInBytes` allows more, and
+    needs its WebClient service (on Windows Server the "WebDAV Redirector" feature).
 
 ## Later
 
-Sharing one by link, WebDAV, storage per team and search in what documents say
+Sharing one by link with people without an account, a folder that stays in sync, storage per team and search in what documents say
 (REQUIREMENTS 2.14).

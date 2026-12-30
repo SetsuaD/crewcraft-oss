@@ -55,9 +55,13 @@ impl Server {
     /// Show `tree` at an address of this computer. No file may have more than `most` bytes. `folder` is where files are
     /// kept meanwhile; it is made, must not be there yet, and is removed with the server.
     pub fn start(tree: Box<dyn Tree>, folder: &Path, most: u64) -> io::Result<Self> {
-        let mut make = fs::DirBuilder::new();
+        let make = fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+        let make = {
+            let mut make = make;
+            std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+            make
+        };
         make.create(folder)?;
         let begin = || {
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;

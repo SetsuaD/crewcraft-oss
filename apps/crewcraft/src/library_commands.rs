@@ -15,18 +15,18 @@ use crate::signed_in::SignedInSession;
 use crate::worker::{downloads_path, path_in};
 
 /// What the command list says of these.
-pub const COMMANDS: &str = "library [list <folder>], library new <folder>, library put <file> [| <folder>], library get <document> [| [<folder on this computer>] [| <version>]], library versions <document>, library again <document> | <version>, library rename <entry> | <new name>, library move <entry> | [<folder>], library copy <document> | [<folder>], library delete <entry>, library bin, library restore <number>, library keep <cursor> [| [<folder>] [| <room>]], library send <document> [| [<words>] [| <room>]], library find [--here] [--every] [<words>]";
+pub const COMMANDS: &str = "library [list <folder>], library new <folder>, library put <file> [| <folder>], library get <document> [| [<folder on this computer>] [| <version>]], library versions <document>, library again <document> | <version>, library rename <entry> | <new name>, library move <entry> | [<folder>], library copy <document> | [<folder>], library delete <entry>, library bin, library restore <number>, library keep <cursor> [| [<folder>] [| <room>]], library send <document> [| [<words>] [| <room>]], library find [--here] [--every] [<words>], library open";
 
-const E_NO_SUCH_ROOM: u16 = 1;
-const E_RATE_LIMITED: u16 = 2;
+pub(crate) const E_NO_SUCH_ROOM: u16 = 1;
+pub(crate) const E_RATE_LIMITED: u16 = 2;
 pub(crate) const E_NOT_ALLOWED: u16 = 3;
 const E_NO_STORAGE: u16 = 7;
 pub(crate) const E_NO_SUCH_FILE: u16 = 9;
-const E_OVER_QUOTA: u16 = 12;
-const E_CONFLICT: u16 = 13;
-const E_BAD_NAME: u16 = 21;
+pub(crate) const E_OVER_QUOTA: u16 = 12;
+pub(crate) const E_CONFLICT: u16 = 13;
+pub(crate) const E_BAD_NAME: u16 = 21;
 pub(crate) const E_NAME_TAKEN: u16 = 32;
-const E_TOO_DEEP: u16 = 33;
+pub(crate) const E_TOO_DEEP: u16 = 33;
 pub(crate) const E_LIBRARY_FULL: u16 = 34;
 
 /// Run `command` in `room` if it is one of these: what to say, or why it was not done. `None` for any other command.

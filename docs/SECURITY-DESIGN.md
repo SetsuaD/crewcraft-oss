@@ -424,6 +424,13 @@ in reads all of it, earlier versions and the bin too. What somebody puts there f
 the server makes it only from a file they can read at that moment, and it stays when the first one is deleted. To take a
 file back from everybody, its copies are deleted too, and the bin keeps each for 30 days.
 
+The file manager reaches libraries through the app and not through the server (T548, T549), because the key of a device stays
+in the app. While somebody has them open, the app listens on 127.0.0.1, which other accounts of the computer and pages in its
+browser can reach too. So its address has 128 random bits, new each time, and without them everything is answered as not there. A
+request with another host name, or with the headers a browser adds for a page, is refused, and a file is sent as a download,
+never as a page. Programs of the same person can read the address, as they can read the rest of the person's files. What
+waits to be sent is in a folder that only the person can open, removed at the end; after a crash it stays with the other temporary files.
+
 ## 8. Standalone accounts, and a shared 2FA for mail clients (proposal)
 
 CrewCraft owns its accounts. It needs no outside identity system to run; the OIDC and authorizer plug-ins (SPEC.md
