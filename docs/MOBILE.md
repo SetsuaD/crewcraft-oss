@@ -211,8 +211,11 @@ the program, an `Info.plist` (identifier `io.github.setsuad.crewcraft`, `Minimum
 On iOS, `crewcraft` opens `DesktopApp` through `crewcraft::ios` (`apps/crewcraft/src/ios.rs`):
 
 - **Window.** eframe runs winit's iOS backend, which starts UIKit's application loop from Rust's `main`. Only wgpu
-  (Metal) is built for iOS; glow and the screen reader stay desktop-only (glutin has no iOS backend, and AccessKit has
-  no iOS adapter yet).
+  (Metal) is built for iOS; glow stays desktop-only (glutin has no iOS backend).
+- **VoiceOver (T582).** eframe's `accesskit` feature gives UIKit every control of the window as an accessibility element:
+  its name, kind, state, value and place on the screen. AccessKit builds them once the system first asks, so without
+  VoiceOver, Switch Control or the like nothing is sent. VoiceOver's double tap arrives as a click, which alone gives a
+  text field neither the focus nor the keyboard; `PhoneApp` asks for both.
 - **Keyboard.** Tapping a text field gives it the focus; egui then asks for text input, and winit makes its view the
   first responder, which raises the keyboard; typed characters and Backspace arrive as key events. The enrollment and
   sign-in forms are as wide as the screen at most, so their fields always have a visible cursor (a field pushed past
@@ -229,8 +232,8 @@ On iOS, `crewcraft` opens `DesktopApp` through `crewcraft::ios` (`apps/crewcraft
   only names it.
 
 Known gaps, each for a later task: the keyboard's Return key does nothing (winit 0.30 sends it as a `"\n"` character,
-which egui does not treat as Enter; the forms' buttons and the composer's Send button work), there is no VoiceOver
-yet, and the app is iPhone-only and portrait-only. A device build adds the App Store's 1024-pixel icon in a one-image asset catalog, compiled by `actool` (T424).
+which egui does not treat as Enter; the forms' buttons and the composer's Send button work), and
+the app is iPhone-only and portrait-only. A device build adds the App Store's 1024-pixel icon in a one-image asset catalog, compiled by `actool` (T424).
 
 **Checking it on a simulator.** Nothing can tap a simulator from a script, so `crewcraft --focus-first-field` (a
 launch argument, `xcrun simctl launch <device> io.github.setsuad.crewcraft --focus-first-field`) gives the first text

@@ -22,6 +22,9 @@
 //! (`PageRequest`); `PhoneApp::with_pages` opens the page after the next frame, closes it when the app no longer waits
 //! for it, and tells the app to stop waiting when the person has left the page.
 //!
+//! VoiceOver (T582): AccessKit gives UIKit the window's controls. Its double tap arrives as a click; `PhoneApp` asks for the
+//! focus as well, so that a text field gets the keyboard.
+//!
 //! Called by: `main.rs` on iOS (`run`). Calls: `app::DesktopApp`, `crewcraft_ios_links`, and UIKit through its Rust
 //! bindings (`objc2-ui-kit`, whose calls used here are safe), on iOS only; everything else is plain Rust, tested
 //! everywhere. The Secure Enclave key (T422) is in `ios_keys`.
@@ -261,10 +264,25 @@ impl<A: eframe::App> PhoneApp<A> {
     }
 }
 
+/// A phone's screen reader activates what it reads with a double tap, and has no other request for the focus (task T582).
+/// egui answers with a click, which gives a text field neither the focus nor the keyboard, so ask for both.
+fn focus_what_is_activated(raw_input: &mut egui::RawInput) {
+    use egui::accesskit::{Action, ActionRequest};
+    let focus = raw_input.events.iter().filter_map(|event| match event {
+        egui::Event::AccessKitActionRequest(request) if request.action == Action::Click => {
+            Some(egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Focus, data: None, ..request.clone() }))
+        }
+        _ => None,
+    });
+    let focus: Vec<_> = focus.collect();
+    raw_input.events.extend(focus);
+}
+
 impl<A: eframe::App> eframe::App for PhoneApp<A> {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         self.take_link(ctx);
         self.inner.raw_input_hook(ctx, raw_input);
+        focus_what_is_activated(raw_input);
         if let Some(screen) = (self.read)() {
             // The phone's points are not the window's while the person has everything drawn larger or smaller (T575).
             let insets = SafeAreaInsets(insets(&screen).0 / ctx.zoom_factor());

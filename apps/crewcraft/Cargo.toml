@@ -72,11 +72,11 @@ eframe = { version = "0.38", default-features = false, features = ["accesskit", 
 [target.'cfg(target_os = "android")'.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["glow", "android-native-activity"] }
 
-# iOS (src/ios.rs, task T421): wgpu on Metal only (glutin has no iOS backend); the window's safe area and the
-# on-screen keyboard's frame are read from UIKit through its Rust bindings (the crates winit and egui-winit already
+# iOS (src/ios.rs, task T421): wgpu on Metal only (glutin has no iOS backend), and VoiceOver through AccessKit (T582).
+# The window's safe area and the on-screen keyboard's frame are read from UIKit through its Rust bindings (the crates winit and egui-winit already
 # use on iOS; they declare Apple's own functions, nothing is compiled from C).
 [target.'cfg(target_os = "ios")'.dependencies]
-eframe = { version = "0.38", default-features = false, features = ["wgpu"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "wgpu"] }
 # The window's warnings and errors (eframe, winit, wgpu) on standard error, which is the app's log on iOS.
 log = { version = "0.4", features = ["std"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSEnumerator", "NSSet", "NSThread"] }

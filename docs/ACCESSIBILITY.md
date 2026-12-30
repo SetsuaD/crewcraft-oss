@@ -20,7 +20,11 @@ Update this file in the pull request that changes what it describes.
   the window's controls to UI Automation on Windows, NSAccessibility on macOS and AT-SPI on Linux. On Linux that goes
   through `accesskit_unix` and zbus (`deny.toml` explains four accepted advisories on that path).
 - The phone apps (`apps/crewcraft-android`, the iOS build of `apps/crewcraft`) draw the same egui window in a phone
-  layout. Whether their platform screen readers (TalkBack, VoiceOver) receive that tree has not been checked.
+  layout. On the iPhone AccessKit gives UIKit the same controls (T582): on the iOS 26.5 simulator the system's
+  accessibility tree had their names, kinds, states, values and places, a typed password was dots in it, and enrolling,
+  signing in, making a room and sending a message worked through the action VoiceOver's double tap uses. VoiceOver
+  itself does not run on a simulator and has not been tried. On Android TalkBack gets nothing yet: AccessKit's part for
+  eframe needs Android's GameActivity, and the app uses NativeActivity.
 - The web client is not built yet.
 
 ## Readiness by core task
@@ -194,7 +198,10 @@ Each gap names the standard's rule it falls under. The "Known failures" items of
 9. **No check of what the platform reports** (Checks). Nothing reads the running app through UI Automation, AT-SPI or
    NSAccessibility. The Craft suite runs such checks in its hosted CI, which CrewCraft does not use.
 10. **Not checked on phones or with real assistive technology.** No TalkBack, VoiceOver, NVDA, Narrator or Orca run
-    has been recorded: what a native screen reader says is not yet observed on a real desktop.
+    has been recorded: what a native screen reader says is not yet observed on a real desktop or phone. Seen in the
+    iPhone's accessibility tree (T582): the message box and its buttons come before the messages in reading order,
+    text fields have a name and a value but not the kind "text field" (AccessKit's part for iOS does not say it), and
+    controls behind an open dialog are still there to be read.
 11. **Partly closed: a new screen is announced** (rule 4). Focus still stays on nothing after a screen changes, so no
     field raises a phone's keyboard unasked (`t421_ios_window` keeps that off). The joining, authenticator and sign-in
     screens share one heading that is a polite live region, so moving from one to the next changes its text; after
