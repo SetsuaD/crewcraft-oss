@@ -129,6 +129,8 @@ pub struct Connection {
     feedback: Option<PendingFeedback>,
     /// Whether the caller has somewhere to send feedback: only then is the feature granted (task T506).
     takes_feedback: bool,
+    /// Whether a service may read rooms it is not in: only then is the feature that says so granted (task T554).
+    a_service_looks: bool,
     /// A service account's connection (task T620e): only the requests on its allow-list are answered.
     service: bool,
     /// The codes of the refusals a service's connection was answered and the caller has not taken yet (task T620j).
@@ -203,6 +205,7 @@ impl Connection {
             devices: None,
             feedback: None,
             takes_feedback: false,
+            a_service_looks: false,
             service: false,
             refusals: Vec::new(),
         }
@@ -308,6 +311,7 @@ impl Connection {
         server.sweep_guest_links(now_ms).map_err(DurableConnError::Storage)?;
         // Calls whose people stopped sending heartbeats close first (task T360a1).
         server.sweep_calls(now_ms).map_err(DurableConnError::Storage)?;
+        self.a_service_looks = people.any_service_looks();
         let media_device = self.device.filter(|_| self.features & crewcraft_proto::request::FEATURE_MEDIA != 0);
         let guests_on = guest_meetings_enabled(self.features);
         let quotes = self.features & crewcraft_proto::request::FEATURE_QUOTES != 0;
@@ -384,8 +388,11 @@ impl Connection {
                     | Request::ServiceSuggest(_)
                     | Request::ServiceSuggestions { .. }
             );
-            let allowed =
-                if self.service { service_post || matches!(request, Request::Ping | Request::RenewCertificate { .. }) } else { !service_post };
+            let allowed = if self.service {
+                service_post || matches!(request, Request::Ping | Request::RenewCertificate { .. } | Request::LookInto(_))
+            } else {
+                !service_post
+            };
             if !allowed {
                 let refused = encode_response(id, &refusal_of(crate::dispatch::E_NOT_ALLOWED)).map_err(ConnError::Request)?;
                 out.extend_from_slice(&encode(&refused).map_err(ConnError::Frame)?);
@@ -491,7 +498,7 @@ impl Connection {
                 || (matches!(request, Request::CallAct { .. }) && !call_acts_on)
                 || (matches!(request, Request::Find(_)) && !find_on)
                 || (matches!(request, Request::FindFiles(_)) && !file_pages_on)
-                || (matches!(request, Request::LookInto(_)) && !look_into_on)
+                || (matches!(request, Request::LookInto(_)) && !look_into_on && !self.service)
                 || (matches!(request, Request::Here { .. } | Request::SetStatus { .. }) && !presence_on)
                 || (matches!(request, Request::SetAbsence { .. }) && !absence_on)
                 || (matches!(request, Request::ListGroups { .. }) && !groups_on)
@@ -521,9 +528,9 @@ impl Connection {
             {
                 (refusal_of(crate::dispatch::E_NOT_ALLOWED), None)
             } else if let Request::MoreFeatures { features } = &request {
-                let known =
-                    if self.takes_feedback { crewcraft_proto::more::ALL } else { crewcraft_proto::more::ALL & !crewcraft_proto::more::FEEDBACK };
-                self.more = features & known;
+                let feedback = if self.takes_feedback { 0 } else { crewcraft_proto::more::FEEDBACK };
+                let service_looks = if self.a_service_looks { 0 } else { crewcraft_proto::more::SERVICE_LOOKS };
+                self.more = features & crewcraft_proto::more::ALL & !feedback & !service_looks;
                 (Response::Ok { cursor: self.more }, None)
             } else {
                 dispatch(server, &self.user, id, &request, now_ms)?
@@ -1523,14 +1530,15 @@ fn find(s: &DurableServer, user: &str, request: &Request) -> Option<Result<Answe
     Some(Ok((Response::Ok { cursor: found.len() as u64 }, Some(Follow::Found { found, more }))))
 }
 
-/// Answer `LookInto` (task T495): `None` for any other request. Whoever sends the answer writes `take_looked` to the audit
-/// log first.
+/// Answer `LookInto` (task T495), also from a service that may look (task T554): `None` for any other request. Whoever
+/// sends the answer writes `take_looked` to the audit log first.
 fn look_into(s: &mut DurableServer, people: &dyn People, user: &str, request: &Request) -> Option<Result<Answered, DurableConnError>> {
     let Request::LookInto(ask) = request else { return None };
-    if !people.moderates(user) {
+    let service = people.service_looks(user);
+    if !service && !people.moderates(user) {
         return Some(Ok((refusal_of(crate::dispatch::E_NOT_ALLOWED), None)));
     }
-    Some(Ok(match s.look_into(ask) {
+    Some(Ok(match if service { s.service_look_into(ask) } else { s.look_into(ask) } {
         Ok((page, more)) => (Response::Ok { cursor: page.len() as u64 }, Some(Follow::Looked { page, more })),
         Err(error) => (refusal_of(crate::dispatch::error_code(error)), None),
     }))

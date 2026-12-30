@@ -500,6 +500,11 @@ impl SignedInSession {
         self.chat.looks_into()
     }
 
+    /// Whether a service may read rooms it is not in (task T554).
+    pub fn a_service_looks(&self) -> bool {
+        self.chat.a_service_looks()
+    }
+
     /// One page of the server's rooms, or of what is written in one, and whether there are more (task T495). For a moderator.
     pub fn look_into(&mut self, ask: crewcraft_proto::look_into::Ask) -> Result<(crewcraft_proto::look_into::Page, bool), LabError> {
         use crewcraft_proto::look_into::Ask;

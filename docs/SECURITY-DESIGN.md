@@ -348,6 +348,12 @@ showed, also when the service took it back meanwhile. A service cannot change a 
 nothing through one: the message it answers must be one it may read. The room is not told who wrote the words, as with
 anything a person pastes.
 
+A service that the operator lets look (T554, `service-look`, off at first) reads every room without being in it, through the
+same code as a moderator and with the same audit entries, written before a page is sent. It is refused direct messages as
+rooms that do not exist: two people talking is not a program's to read unless one of the two is that program. A stolen device
+key of such a service reads the server's rooms until `service-revoke`, so keep it on a host you trust that far. The app says
+under the members of each room that a service can read it.
+
 And anyone signed in can find the address of everyone who can still use the server, whether or not they share a room: the
 search for people to put in a room lists them, 50 at a time, and making a room refuses any other address. It is a first
 part of the staff directory (REQUIREMENTS.md section 2.17), so enroll only people who may see it. Browser meeting guests

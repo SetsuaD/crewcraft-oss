@@ -44,6 +44,14 @@ pub trait People {
     fn takes_messages(&self, _address: &str) -> bool {
         false
     }
+    /// Whether this is the address of a service that may read rooms it is not in (task T554).
+    fn service_looks(&self, _address: &str) -> bool {
+        false
+    }
+    /// Whether any service may, which people are told (task T554).
+    fn any_service_looks(&self) -> bool {
+        false
+    }
     /// Whether the person with exactly this address is a moderator of the server (task T486).
     fn moderates(&self, _email: &str) -> bool {
         false
@@ -107,6 +115,14 @@ impl<L: AppendLog> People for Accounts<'_, L> {
 
     fn takes_messages(&self, address: &str) -> bool {
         self.store.takes_messages(address)
+    }
+
+    fn service_looks(&self, address: &str) -> bool {
+        self.store.service_looks(address)
+    }
+
+    fn any_service_looks(&self) -> bool {
+        self.store.any_service_looks()
     }
 
     fn moderates(&self, email: &str) -> bool {

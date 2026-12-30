@@ -33,6 +33,8 @@ struct Reading {
 pub(crate) struct LookInto {
     /// Whether the server lets moderators do this.
     pub(crate) offered: bool,
+    /// Whether a service may read rooms it is not in.
+    pub(crate) service_looks: bool,
     pub(crate) open: bool,
     opener: Option<Id>,
     words: String,
@@ -121,6 +123,13 @@ impl Window {
     /// What everybody can read under the members of a room: that moderators can read it.
     pub(crate) fn look_into_note(ui: &mut Ui) {
         let note = "Moderators of this server can read this conversation. Each time they do, the server's audit log says who read what.";
+        ui.add(Label::new(RichText::new(note).weak()).wrap());
+    }
+
+    /// What everybody can read under the members of a room that is no direct message, while a service can read it without
+    /// being in it (task T554).
+    pub(crate) fn service_looks_note(ui: &mut Ui) {
+        let note = "A service of this server can also read this room without being in it. The audit log has that too.";
         ui.add(Label::new(RichText::new(note).weak()).wrap());
     }
 

@@ -312,6 +312,8 @@ pub enum Event {
     WritingOffered(bool),
     /// Whether the server lets moderators look into rooms, before every `SignedIn` (task T495).
     LookIntoOffered(bool),
+    /// A service may read rooms it is not in, or none may (task T554).
+    ServiceLooks(bool),
     /// The page `Command::LookInto` asked for and whether there are more; or why there is none.
     Looked {
         ask: crewcraft_proto::look_into::Ask,
@@ -2205,6 +2207,7 @@ impl Run {
         let polls_offered = session.polls_offered();
         let finds = session.finds();
         let looks_into = session.looks_into();
+        let a_service_looks = session.a_service_looks();
         let pages_files = session.pages_files();
         self.polls_known = None;
         self.waiting_sent.clear();
@@ -2264,6 +2267,7 @@ impl Run {
         self.emit(Event::PollsOffered(polls_offered));
         self.emit(Event::FindOffered(finds));
         self.emit(Event::LookIntoOffered(looks_into));
+        self.emit(Event::ServiceLooks(a_service_looks));
         self.emit(Event::FilePagesOffered(pages_files));
         self.emit(Event::Library(News::Offered(libraries_offered)));
         self.presence_known = 0;

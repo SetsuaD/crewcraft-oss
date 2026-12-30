@@ -556,7 +556,7 @@ impl Window {
         let away = |person: &str| self.status.absence_of(person, &me, now).map(|absence| crate::away_words(self.clock, absence));
         let away: Vec<_> = self.members.list.iter().flat_map(|list| &list.people).map(|(person, _)| away(person)).collect();
         let status = &self.status;
-        let looked_into = self.look_into.offered;
+        let (looked_into, service_looks) = (self.look_into.offered, self.look_into.service_looks);
         let ruled = self.details.ruled(room);
         let details = &mut self.details;
         let (teams, sharing) = (&self.teams.list, &mut self.sharing);
@@ -723,10 +723,15 @@ impl Window {
                 });
             }
             // Nobody else can read somebody's own notes.
-            let notes = list.changes == Changes::Fixed && list.people.len() == 1 && !archive && kind.is_none();
+            let direct = list.changes == Changes::Fixed && !archive && kind.is_none();
+            let notes = direct && list.people.len() == 1;
             if looked_into && !notes {
                 ui.add_space(8.0);
                 Self::look_into_note(ui);
+            }
+            if service_looks && !direct {
+                ui.add_space(8.0);
+                Self::service_looks_note(ui);
             }
             ui.add_space(8.0);
             part(ui, ("members-leave", ""), |ui| match list.changes {

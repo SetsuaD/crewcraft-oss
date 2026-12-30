@@ -170,6 +170,11 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [service, suggest, store, person, room, key, options @ ..] if service == "service" && suggest == "suggest" => {
             service_suggest(Path::new(store), text_arg(person)?, text_arg(room)?, text_arg(key)?, options)?
         }
+        [service, look, store, what, rest @ ..]
+            if service == "service" && look == "look" && (what == "rooms" && rest.len() < 2 || what == "room" && matches!(rest.len(), 1 | 2)) =>
+        {
+            service_look(Path::new(store), what == "rooms", rest)?
+        }
         [service, suggestions, store, withdraw @ ..]
             if service == "service" && suggestions == "suggestions" && (withdraw.is_empty() || withdraw.len() == 2 && withdraw[0] == "withdraw") =>
         {
@@ -229,6 +234,11 @@ fn run(args: &[OsString]) -> io::Result<()> {
             eprintln!("    (crewcraft-server service-read).");
             eprintln!("crewcraft service rooms <store-folder>");
             eprintln!("    Print the rooms the service is in, one JSON object a line, and which of them it may read.");
+            eprintln!("crewcraft service look <store-folder> rooms [<words>]");
+            eprintln!("crewcraft service look <store-folder> room <room> [<after>]");
+            eprintln!("    Print the server's rooms, the one with the newest message first, or the messages of one: the newest, or all");
+            eprintln!("    after the number <after>. The service need not be in it; the server's owner lets it with service-look.");
+            eprintln!("    Direct messages are not shown. One JSON object a line.");
             eprintln!("crewcraft service news <store-folder> <places-file> [wait|follow]");
             eprintln!("    Print what is new in every room the service may read, as service read does, with each message's room.");
             eprintln!("    The file keeps where it is in each room; the first time it is made. With wait, wait until there is");
@@ -346,6 +356,29 @@ fn service_read(store: &Path, room: &str, after: u64) -> io::Result<()> {
         io::Error::other(error)
     })?;
     print!("{}", crewcraft::service_read_json::lines(&read));
+    certificate_note(certificate);
+    Ok(())
+}
+
+/// `service look` (task T554): the server's rooms, or what is written in one. It prints everything or nothing but the
+/// refusal's code.
+fn service_look(store: &Path, rooms: bool, rest: &[std::ffi::OsString]) -> io::Result<()> {
+    use crewcraft::service_cli::{ServiceError, every_room_keeping, look_keeping};
+    use crewcraft::service_read_json as print;
+    let first = rest.first().map(|word| text_arg(word)).transpose()?.unwrap_or_default();
+    let after = rest.get(1).map(|number| position(text_arg(number)?)).transpose()?;
+    let shown = if rooms {
+        every_room_keeping(store, first, SERVICE_ENROLL_TIMEOUT).map(|(rooms, certificate)| (print::every_room(&rooms), certificate))
+    } else {
+        look_keeping(store, first, after, SERVICE_ENROLL_TIMEOUT).map(|(looked, certificate)| (print::look(&looked), certificate))
+    };
+    let (lines, certificate) = shown.map_err(|error| {
+        if let ServiceError::NotLooked(code) = error {
+            print!("{}", print::refused(code));
+        }
+        io::Error::other(error)
+    })?;
+    print!("{lines}");
     certificate_note(certificate);
     Ok(())
 }

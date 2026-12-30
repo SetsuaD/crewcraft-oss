@@ -4,7 +4,8 @@
 //! `leave`): only the operator does that, and no other way of adding a member accepts a service's address. Since task
 //! T620i, removing a service also takes it out of the rooms it is in. Task T622b adds letting a service read a room it
 //! is in (`reading`), and the list of its rooms (`rooms_of`). Task T519 adds making the room for a person's notices before
-//! the first one (`notice_room`), and task T552 letting people write to a service directly (`direct`).
+//! the first one (`notice_room`), task T552 letting people write to a service directly (`direct`), and task
+//! T554 letting one read rooms it is not in (`look`).
 //!
 //! Owns: these operations on an open account store and room store, their lines in the audit log (`Record`, task
 //! T620k), and the sentence an operator reads when one is refused.
@@ -63,7 +64,7 @@ pub fn explain_invite(name: &str, error: &AdminError) -> String {
 /// - `service.revoke <service> device <number>`
 /// - `service.join <service> <room> by <owner>`, `service.leave <service> <room> by <owner or the service>`
 /// - `service.read <service> <room> on by <owner>`, or `off`
-/// - `service.direct <service> on`, or `off` (T552)
+/// - `service.direct <service> on`, or `off` (T552), and `service.look <service> on`, or `off` (T554)
 /// - `service.notice-room <service> <room> for <person>`, and `pinned` when it was put at the top of their list (T519)
 /// - `service.enroll <service> device <number>`, by the service itself (`lab_bootstrap`).
 #[derive(Clone, Copy)]
@@ -226,6 +227,16 @@ pub fn direct<L: AppendLog>(accounts: &mut AccountStore<L>, record: Record<'_>, 
     if changed {
         let done = format!("people {} write to the service {name}", if on { "may" } else { "may no longer" });
         record.operator(&done, &["service.direct", name, if on { "on" } else { "off" }])?;
+    }
+    Ok(changed)
+}
+
+/// Let the service `name` read rooms it is not in, or no longer (task T554). `Ok(false)` when it was so already.
+pub fn look<L: AppendLog>(accounts: &mut AccountStore<L>, record: Record<'_>, name: &str, on: bool) -> Result<bool, String> {
+    let changed = accounts.set_service_looks(name, on).map_err(|error| explain(name, &error))?;
+    if changed {
+        let done = format!("the service {name} {} read rooms it is not in", if on { "may" } else { "may no longer" });
+        record.operator(&done, &["service.look", name, if on { "on" } else { "off" }])?;
     }
     Ok(changed)
 }

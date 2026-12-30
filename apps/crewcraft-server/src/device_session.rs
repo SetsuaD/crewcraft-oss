@@ -529,13 +529,20 @@ fn serve_service<S: Read + Write, A: DeviceAuth>(
             return Ok(());
         };
         let received_at = now_ms();
+        let mut looked = Vec::new();
         let live = auth
             .with_live_service(received_at, |people| {
                 let mut rooms = rooms.lock().map_err(|_| DeviceSessionError::RoomsUnavailable)?;
-                session.receive_durable_with(&mut rooms, people, request.as_bytes(), received_at).map_err(DeviceSessionError::Chat)
+                let output = session.receive_durable_with(&mut rooms, people, request.as_bytes(), received_at).map_err(DeviceSessionError::Chat);
+                looked = rooms.take_looked();
+                output
             })
-            .map_err(DeviceSessionError::Auth)?;
-        let Some(output) = live else {
+            .map_err(DeviceSessionError::Auth);
+        // It is sent nothing of a room it is not in that the log does not say it read (task T554).
+        if !looked.iter().all(|looked| auth.looked(looked, received_at)) {
+            return Err(DeviceSessionError::AuditUnavailable);
+        }
+        let Some(output) = live? else {
             return Err(DeviceSessionError::SessionEnded);
         };
         let output = output?;

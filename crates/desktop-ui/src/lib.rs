@@ -361,6 +361,8 @@ pub enum Update {
     FilePagesOffered(bool),
     /// Whether the server lets moderators look into rooms they are not in (task T495).
     LookIntoOffered(bool),
+    /// A service of the server may read rooms it is not in, which people are told (task T554).
+    ServiceLooks(bool),
     /// The page `Command::LookInto` asked for and whether there are more; or why there is none.
     Looked {
         ask: crewcraft_client_core::look_into::Ask,
@@ -840,6 +842,7 @@ impl fmt::Debug for Update {
             Self::QuotesOffered(offered) => f.debug_tuple("QuotesOffered").field(offered).finish(),
             Self::MentionsOffered(offered) => f.debug_tuple("MentionsOffered").field(offered).finish(),
             Self::MentionsOnlyOffered(offered) => f.debug_tuple("MentionsOnlyOffered").field(offered).finish(),
+            Self::ServiceLooks(looks) => f.debug_tuple("ServiceLooks").field(looks).finish(),
             Self::LookIntoOffered(offered) => f.debug_tuple("LookIntoOffered").field(offered).finish(),
             // What people wrote is not for a log.
             Self::Looked { ask, .. } => f.debug_struct("Looked").field("ask", ask).finish_non_exhaustive(),
@@ -1841,6 +1844,7 @@ impl Window {
                 self.files_page.offered = offered;
             }
             Update::LookIntoOffered(offered) => self.look_into.offered = offered,
+            Update::ServiceLooks(looks) => self.look_into.service_looks = looks,
             Update::Looked { ask, answer } => self.looked_into(&ask, answer),
             Update::FilePage { ask, answer } => self.paged_files(&ask, answer),
             Update::FindOffered(offered) => {

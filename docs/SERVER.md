@@ -254,6 +254,7 @@ sudo -u crewcraft crewcraft-server service-leave /var/lib/crewcraft billing invo
 sudo -u crewcraft crewcraft-server service-read /var/lib/crewcraft billing invoices owner@example.org on      # or off
 sudo -u crewcraft crewcraft-server service-rooms /var/lib/crewcraft billing
 sudo -u crewcraft crewcraft-server service-direct /var/lib/crewcraft helper on      # or off
+sudo -u crewcraft crewcraft-server service-look /var/lib/crewcraft helper on      # or off
 ```
 
 `service` makes the account and an invitation for its first device; `service-code` makes an invitation for one more.
@@ -468,7 +469,24 @@ a time, or it could not be sent then), `sent` or `dropped`. What she changed is 
 reads it there. She gets no notice outside the app for a suggestion, so write to her with `service direct` too when it is
 urgent.
 
-When the server refuses to show a room, `service read` prints `{"refused":code}`, with a code from the table below, and
+A service can also read rooms it is not in, for a program that watches over all of them, once you say so with `service-look
+... on`:
+
+```sh
+crewcraft service look /var/lib/helper/crewcraft rooms            # or: rooms <words in a name or an address>
+crewcraft service look /var/lib/helper/crewcraft room plans 118   # what came after message 118; without a number the newest 50
+```
+
+It sees every room, archives too, but no direct message and nobody's own notes, and it cannot write there. This is what a
+moderator can read, less the direct messages, so give it only to a program you would make a moderator. Under the members of
+each room the app tells people that a service can do this, from the next time their app connects. Each list and each page of
+messages is in the audit log under the service's name (`room.list`, `room.read`) before it is sent, so do not ask every few
+seconds: once a minute, `rooms` and then the rooms with a newer `last_ms`. An edited or deleted message does not come again.
+A room prints one line `{"room":...,"name":...,"members":...,"archive":...,"last_ms":...}`, the one with the newest message
+first; a message `{"message":...,"posted_ms":...,"author":...,"text":...}`, the oldest first, and then one line
+`{"older":true}` when there are older ones that were not asked for.
+
+When the server refuses to show a room, `service read` and `service look` print `{"refused":code}`, with a code from the table below, and
 exits with an error.
 
 When the server refuses a post, a notice, a room, a reply or a suggestion, the command also prints `refused` and a code on standard output,
@@ -476,9 +494,9 @@ for the program that runs it:
 
 | Code | Why |
 |---|---|
-| 1 | There is no such room, or the service is not in it. |
+| 1 | There is no such room, or the service is not in it. For `service look`: there is no such room, or it is a direct message. |
 | 2 | Too many posts in a short time. Try again in a moment. |
-| 3 | The room takes no posts from the service. For a notice or a record's room: the service was taken out of the room. For `service direct`: the person took it out, or people may not write to it. For `service read` and `service reply`: the service may not read the room. For `service suggest`: the two have no direct message. |
+| 3 | The room takes no posts from the service. For a notice or a record's room: the service was taken out of the room. For `service direct`: the person took it out, or people may not write to it. For `service read` and `service reply`: the service may not read the room. For `service look`: the service may not read rooms it is not in. For `service suggest`: the two have no direct message. |
 | 4 | The text is empty or too long. |
 | 5 | For a reply or a suggestion: the message it answers is deleted, or not one the service may read. For `service suggestions ... withdraw`: it does not wait any more. |
 | 13 | The key was used for another text, or for a reply to another message. |
@@ -493,7 +511,7 @@ for the program that runs it:
 Any other failure prints nothing on standard output: the message may or may not have been posted, so run the command
 again with the same key and text.
 
-A service may post, write to a person, suggest a message to one, make sure a record has its room, list the rooms it is in, and read a room it was allowed to read,
+A service may post, write to a person, suggest a message to one, make sure a record has its room, list the rooms it is in, read a room it was allowed to read, and read rooms it is not in where the operator allows that,
 and nothing else: every other request is refused. It cannot edit or delete what it posted, or attach or download a file.
 
 A host's certificate lasts 90 days. From day 60, every service command but `service enroll` asks the server for the next

@@ -45,7 +45,8 @@
 //! - `[VERSION, "service-read", name, room, owner, "on" or "off"]` is answered `["ok", "changed"]` or `["ok", "already so"]`,
 //!   and `[VERSION, "service-rooms", name]` `["rooms", lines]`, one line per room as `service_admin::rooms_of` writes them,
 //!   at most `DEVICE_LINES_BYTES` of them (task T622b);
-//! - `[VERSION, "service-direct", name, "on" or "off"]` is answered as `person-moderator` is (task T552).
+//! - `[VERSION, "service-direct", name, "on" or "off"]` and `[VERSION, "service-look", name, "on" or "off"]` are answered as
+//!   `person-moderator` is (tasks T552 and T554).
 //! - `[VERSION, "service-notice-room", name, person, room name, "pin" or "leave"]` is answered `["ok", sentence]`, what the
 //!   command prints (task T519).
 //!
@@ -237,6 +238,9 @@ fn answer(
         }
         [VERSION, "service-direct", name, on @ ("on" | "off")] => {
             accounts_change(accounts, |accounts| service_admin::direct(accounts, record, name, *on == "on")).map(changed_reply)
+        }
+        [VERSION, "service-look", name, on @ ("on" | "off")] => {
+            accounts_change(accounts, |accounts| service_admin::look(accounts, record, name, *on == "on")).map(changed_reply)
         }
         [VERSION, "service-notice-room", name, person, room_name, pin @ ("pin" | "leave")] => {
             let change = |accounts: &mut AccountStore, rooms: &mut DurableServer| {
@@ -651,6 +655,11 @@ impl ControlClient {
     /// Let people write to the service `name` directly, or no longer (task T552); `false` when it was so already.
     pub fn service_direct(self, name: &str, on: bool) -> io::Result<bool> {
         self.changed(&[VERSION, "service-direct", name, if on { "on" } else { "off" }])
+    }
+
+    /// Let the service `name` read rooms it is not in, or no longer (task T554); `false` when it was so already.
+    pub fn service_look(self, name: &str, on: bool) -> io::Result<bool> {
+        self.changed(&[VERSION, "service-look", name, if on { "on" } else { "off" }])
     }
 
     /// Let the service `name` read `room`, or end that, in the name of its owner `owner`; `false` when it was so already

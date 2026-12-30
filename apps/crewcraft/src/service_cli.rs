@@ -27,6 +27,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crewcraft_enroll::InvitationLink;
 use crewcraft_enroll::place_link::PlaceLink;
 use crewcraft_proto::linked_room::LinkedRoom;
+use crewcraft_proto::look_into::{Ask, Page, SomeMessage, SomeRoom};
 use crewcraft_proto::service_read::ReadPage;
 use crewcraft_proto::service_rooms::OwnRoom;
 use crewcraft_proto::suggestions::{Suggest, Told};
@@ -109,6 +110,8 @@ pub enum ServiceError {
     TextTooLong,
     /// The server refused to show the room, with its code.
     NotRead(u16),
+    /// The server refused to show a room the service need not be in, or their list, with its code (task T554).
+    NotLooked(u16),
     /// The server refused a record's room, with its code. Nothing changed.
     NoRoom(u16),
     /// The answer to a record's room was lost, so it may or may not be made: ask again.
@@ -187,6 +190,11 @@ impl fmt::Display for ServiceError {
                  read from 0 and compare with what you have",
             ),
             Self::NotRead(code) => write!(f, "the server refused to show the room (code {code})"),
+            Self::NotLooked(E_NOT_ALLOWED) => {
+                f.write_str("the service may not read rooms it is not in; the server's owner lets it with crewcraft-server service-look")
+            }
+            Self::NotLooked(E_NO_SUCH_ROOM) => f.write_str("there is no such room, or it is a direct message"),
+            Self::NotLooked(code) => write!(f, "the server refused to show it (code {code})"),
             Self::NoRoom(E_RATE_LIMITED) => f.write_str("nothing changed: the service asked for too much in a short time; try again in a moment"),
             Self::NoRoom(E_NOT_ALLOWED) => f.write_str("nothing changed: the people in that record's room took the service out of it"),
             Self::NoRoom(E_NO_SUCH_PERSON) => {
@@ -559,6 +567,58 @@ pub fn rooms_keeping(store_dir: &Path, timeout: Duration) -> Result<(Vec<OwnRoom
     let mut link = connect(store_dir, timeout)?;
     let rooms = link.rooms().map_err(ServiceError::Link)?;
     Ok((rooms, keep_certificate(store_dir, &mut link, unix_now())))
+}
+
+/// The rooms of the server that have `words` in their name or in the address of somebody in them, the one with the newest
+/// message first, for the service whose record is in `store_dir` (task T554). Then `keep_certificate`.
+pub fn every_room_keeping(store_dir: &Path, words: &str, timeout: Duration) -> Result<(Vec<SomeRoom>, Certificate), ServiceError> {
+    let mut link = connect(store_dir, timeout)?;
+    let (mut rooms, mut after) = (Vec::new(), None);
+    loop {
+        let (Page::Rooms(page), more) = link.look(Ask::Rooms { words: words.to_owned(), after }).map_err(not_looked)? else {
+            return Err(ServiceError::Link(LinkError::Protocol));
+        };
+        after = page.last().map(|room| room.place.clone());
+        rooms.extend(page);
+        if !more || after.is_none() {
+            return Ok((rooms, keep_certificate(store_dir, &mut link, unix_now())));
+        }
+    }
+}
+
+/// What a service saw of a room it need not be in (task T554).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Looked {
+    /// The oldest first.
+    pub messages: Vec<SomeMessage>,
+    /// There are older ones that were not asked for.
+    pub older: bool,
+}
+
+/// The messages of `room` after the one at `after`, or without it the newest ones (task T554). Then `keep_certificate`.
+pub fn look_keeping(store_dir: &Path, room: &str, after: Option<u64>, timeout: Duration) -> Result<(Looked, Certificate), ServiceError> {
+    let mut link = connect(store_dir, timeout)?;
+    let (mut messages, mut before) = (Vec::new(), 0);
+    let older = loop {
+        let (Page::Messages(page), more) = link.look(Ask::Messages { room: room.to_owned(), before }).map_err(not_looked)? else {
+            return Err(ServiceError::Link(LinkError::Protocol));
+        };
+        let known = page.iter().any(|message| Some(message.cursor) <= after);
+        before = page.last().map_or(0, |oldest| oldest.cursor);
+        messages.extend(page.into_iter().filter(|message| Some(message.cursor) > after));
+        if known || !more || before == 0 || after.is_none() {
+            break known || more;
+        }
+    };
+    messages.reverse();
+    Ok((Looked { messages, older }, keep_certificate(store_dir, &mut link, unix_now())))
+}
+
+fn not_looked(error: LinkError) -> ServiceError {
+    match error {
+        LinkError::Refused(code) => ServiceError::NotLooked(code),
+        other => ServiceError::Link(other),
+    }
 }
 
 /// `service link` (task T498): a link to `room`, or to the message at the cursor `message` in it, on the server of

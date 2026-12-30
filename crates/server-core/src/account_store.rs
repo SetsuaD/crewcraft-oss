@@ -155,6 +155,8 @@ pub struct ServiceAccount {
     pub removed: bool,
     /// People may write to it directly (task T552).
     pub direct: bool,
+    /// It may read rooms it is not in (task T554).
+    pub looks: bool,
 }
 
 /// One device of a service: the invitation (by its bootstrap key) and the device.
@@ -456,7 +458,9 @@ impl<L: AppendLog> AccountStore<L> {
                 }
                 if self.services.contains_key(name) { Err(StoreError::ServiceExists) } else { Ok(()) }
             }
-            AccountOp::ServiceRemoved { name } | AccountOp::ServiceDirect { name, .. } => self.live_service(name),
+            AccountOp::ServiceRemoved { name } | AccountOp::ServiceDirect { name, .. } | AccountOp::ServiceLooks { name, .. } => {
+                self.live_service(name)
+            }
             AccountOp::Moderator { email, .. } => {
                 canonical(email)?;
                 if self.people.contains_key(email) { Ok(()) } else { Err(StoreError::NoSuchPerson) }
@@ -614,7 +618,7 @@ impl<L: AppendLog> AccountStore<L> {
                 Ok(())
             }
             AccountOp::ServiceCreated { name, now_ms } => {
-                self.services.insert(name.clone(), ServiceAccount { created_ms: *now_ms, removed: false, direct: false });
+                self.services.insert(name.clone(), ServiceAccount { created_ms: *now_ms, removed: false, direct: false, looks: false });
                 Ok(())
             }
             AccountOp::ServiceRemoved { name } => {
@@ -622,6 +626,10 @@ impl<L: AppendLog> AccountStore<L> {
                 let address = service::address(name);
                 self.devices.revoke_all(&address);
                 self.invites.revoke_for(&address);
+                Ok(())
+            }
+            AccountOp::ServiceLooks { name, on } => {
+                self.services.get_mut(name).ok_or(StoreError::NoSuchService)?.looks = *on;
                 Ok(())
             }
             AccountOp::ServiceDirect { name, on } => {
@@ -980,6 +988,27 @@ impl<L: AppendLog> AccountStore<L> {
             self.commit(AccountOp::ServiceDirect { name: name.to_string(), on })?;
         }
         Ok(changes)
+    }
+
+    /// Let the service `name` read rooms it is not in, or no longer (task T554). `Ok(false)` when it was so already.
+    pub fn set_service_looks(&mut self, name: &str, on: bool) -> Result<bool, StoreError> {
+        self.live_service(name)?;
+        let changes = self.services.get(name).is_some_and(|account| account.looks != on);
+        if changes {
+            self.commit(AccountOp::ServiceLooks { name: name.to_string(), on })?;
+        }
+        Ok(changes)
+    }
+
+    /// Whether `address` is a service that may read rooms it is not in (task T554).
+    pub fn service_looks(&self, address: &str) -> bool {
+        let account = service::name_of(address).and_then(|name| self.services.get(name));
+        !self.poisoned && account.is_some_and(|account| account.looks && !account.removed)
+    }
+
+    /// Whether any service may (task T554).
+    pub fn any_service_looks(&self) -> bool {
+        self.services.values().any(|account| account.looks && !account.removed)
     }
 
     /// Whether `address` is a service people may write to directly (task T552).

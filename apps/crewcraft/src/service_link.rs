@@ -2,7 +2,7 @@
 //! transport presented is its credential, so the first frame is the `Hello`, and requests follow.
 //!
 //! Owns: the greeting, one request with its answer, a post with the frame that follows its answer (task T620f), a page of
-//! a room with its answer (task T622b), a record's room (task T494), and a certificate request with the certificate that follows its answer (task
+//! a room with its answer (task T622b), a record's room (task T494), a look into any room (task T554), and a certificate request with the certificate that follows its answer (task
 //! T620h), and the service's rooms (task T551), over a stream that has already authenticated both ends.
 //! Called by `service_cli` and `service_news`. The server decides what a service may ask (`Connection::for_service` in the server's
 //! core); nothing here is a gate.
@@ -13,6 +13,7 @@ use std::io::{self, Read, Write};
 use crewcraft_proto::frame;
 use crewcraft_proto::handshake::{Hello, Reply, decode_reply, encode_hello};
 use crewcraft_proto::linked_room::{self, LinkedRoom, decode_linked};
+use crewcraft_proto::look_into::{Ask, Page, decode_page as decode_look};
 use crewcraft_proto::renewal::{Renewed, decode_renewed};
 use crewcraft_proto::request::{FEATURE_RENEWAL, Request, Response, decode_response, encode_request};
 use crewcraft_proto::service_post::decode_posted;
@@ -111,6 +112,15 @@ impl<S: Read + Write> ServiceLink<S> {
         let (id, _) = self.answered(&Request::ServiceSuggestions { withdraw })?;
         match decode_fates(&receive(&mut self.stream, MAX_PAGE)?).map_err(|_| LinkError::Protocol)? {
             (answered, told) if answered == id => Ok(told),
+            _ => Err(LinkError::Protocol),
+        }
+    }
+
+    /// The server's rooms or the messages of one, page after page as `ask` says, and whether there are more (task T554).
+    pub fn look(&mut self, ask: Ask) -> Result<(Page, bool), LinkError> {
+        let (id, _) = self.answered(&Request::LookInto(ask))?;
+        match decode_look(&receive(&mut self.stream, frame::MAX_FRAME)?).map_err(|_| LinkError::Protocol)? {
+            (answered, more, page) if answered == id => Ok((page, more)),
             _ => Err(LinkError::Protocol),
         }
     }

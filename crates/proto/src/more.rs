@@ -86,6 +86,10 @@ pub const LIBRARIES: u64 = 16_777_216;
 /// Messages that service accounts suggest to a person: `suggestions` (task T553).
 pub const SUGGESTIONS: u64 = 67_108_864;
 
+/// A service may read rooms it is not in, so the app says so under their members (task T554). A server grants it only while
+/// that is so.
+pub const SERVICE_LOOKS: u64 = 134_217_728;
+
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
     | SECTIONS
@@ -112,4 +116,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | POSTERS
     | SHARED
     | LIBRARIES
-    | SUGGESTIONS;
+    | SUGGESTIONS
+    | SERVICE_LOOKS;

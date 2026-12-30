@@ -148,6 +148,9 @@ crewcraft-server service-read <data-directory> <service-name> <room> <owner> on|
 crewcraft-server service-direct <data-directory> <service-name> on|off
     Let people write to a service directly, as to a person, or no longer. They find it when they start a direct
     message, and it reads what they write there.
+crewcraft-server service-look <data-directory> <service-name> on|off
+    Let a service read every room of the server without being in it, or no longer. It never sees a direct message or
+    somebody's own notes. The app tells people that a service can do this, and the audit log has each page it reads.
 crewcraft-server service-rooms <data-directory> <service-name>
     List the rooms a service is in: short name, reads or posts (only posts), one of the owners, and the room's name.
 crewcraft-server service-notice-room <data-directory> <service-name> <person> <room-name> [--pin]
@@ -268,6 +271,9 @@ fn run(args: &[OsString]) -> io::Result<()> {
         }
         [command, data, name, on] if command == "service-direct" && (on == "on" || on == "off") => {
             service_direct(Path::new(data), text_arg(name)?, on == "on")?
+        }
+        [command, data, name, on] if command == "service-look" && (on == "on" || on == "off") => {
+            service_look(Path::new(data), text_arg(name)?, on == "on")?
         }
         [command, data, name, person, room_name, pin @ ..] if command == "service-notice-room" && (pin.is_empty() || pin == ["--pin"]) => {
             service_notice_room(Path::new(data), text_arg(name)?, &lab_email(person)?, text_arg(room_name)?, !pin.is_empty())?
@@ -792,6 +798,21 @@ fn service_direct(data: &Path, name: &str, on: bool) -> io::Result<()> {
         (true, false) => println!("People may write to the service {name} already."),
         (false, true) => println!("People find the service {name} no longer. Those who wrote to it still have their direct message with it."),
         (false, false) => println!("People may not write to the service {name}."),
+    }
+    Ok(())
+}
+
+/// `service-look` (task T554): the service may read rooms it is not in, or no longer.
+fn service_look(data: &Path, name: &str, on: bool) -> io::Result<()> {
+    let changed = ask_or_open!(data, running => running.service_look(name, on)?, {
+        let (mut installation, _) = open_offline(data)?;
+        service_admin::look(&mut installation.accounts, now_in(&Audit::open(data)), name, on).map_err(io::Error::other)?
+    });
+    match (on, changed) {
+        (true, true) => println!("The service {name} may read every room now, without being in it. It does not see direct messages."),
+        (true, false) => println!("The service {name} may read every room already."),
+        (false, true) => println!("The service {name} may read only the rooms it is in and was let in to read."),
+        (false, false) => println!("The service {name} may not read rooms it is not in."),
     }
     Ok(())
 }

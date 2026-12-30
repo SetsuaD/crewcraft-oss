@@ -7,12 +7,13 @@
 //! Text from a room is data written by people. As JSON it stays inside its own line whatever is in it, so no message
 //! can look like a line of this program's.
 
+use crewcraft_proto::look_into::SomeRoom;
 use crewcraft_proto::service_read::Row;
 use crewcraft_proto::service_rooms::OwnRoom;
 use crewcraft_proto::suggestions::{Fate, Told};
 use serde_json::{Value, json};
 
-use crate::service_cli::RoomChanges;
+use crate::service_cli::{Looked, RoomChanges};
 
 /// The lines for what was read: one for each message, and the last one, which says where to go on from.
 pub fn lines(read: &RoomChanges) -> String {
@@ -80,6 +81,27 @@ pub fn suggestions(told: &[Told]) -> String {
         format!("{line}\n")
     };
     told.iter().map(line).collect()
+}
+
+/// The lines of `service look <store> rooms` (task T554): one for each room.
+pub fn every_room(rooms: &[SomeRoom]) -> String {
+    let line = |room: &SomeRoom| {
+        let last = Some(room.place.last_ms).filter(|last| *last != 0);
+        format!("{}\n", json!({ "room": room.place.room, "name": room.name, "members": room.members, "archive": room.archive, "last_ms": last }))
+    };
+    rooms.iter().map(line).collect()
+}
+
+/// The lines of `service look <store> room` (task T554): one for each message, the oldest first, and the last one, which
+/// says whether there are older ones.
+pub fn look(looked: &Looked) -> String {
+    let mut out = String::new();
+    for message in &looked.messages {
+        let sent = Some(message.sent_ms).filter(|sent| *sent != 0);
+        out.push_str(&format!("{}\n", json!({ "message": message.cursor, "posted_ms": sent, "author": message.author, "text": message.text })));
+    }
+    out.push_str(&format!("{}\n", json!({ "older": looked.older })));
+    out
 }
 
 /// The one line for a refusal, with the server's code.

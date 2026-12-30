@@ -1267,6 +1267,11 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.request(Request::SetAbsence { absence }, 0, 0, deadline).map(|_| ())
     }
 
+    /// Whether a service may read rooms it is not in (`more::SERVICE_LOOKS`, task T554).
+    pub fn a_service_looks(&self) -> bool {
+        self.more & crewcraft_proto::more::SERVICE_LOOKS != 0
+    }
+
     /// Whether the server lets moderators look into rooms they are not in (`more::LOOK_INTO`, task T495).
     pub fn looks_into(&self) -> bool {
         self.more & crewcraft_proto::more::LOOK_INTO != 0
