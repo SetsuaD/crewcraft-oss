@@ -1,0 +1,30 @@
+{
+  "id": "T562-call-window",
+  "title": "Pop out the call into its own window",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "apps/crewcraft/src/app.rs",
+    "crates/desktop-ui/src/call_bar.rs",
+    "crates/desktop-ui/src/call_stage.rs",
+    "crates/desktop-ui/src/call_window.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/share.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/CALLS.md",
+    "docs/PARITY.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t562_call_window.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t562_call_window",
+  "depends_on": [
+    "T561-pictures"
+  ],
+  "spec": "A person in a call on a computer moves it into a window of its own (REQUIREMENTS 2.20) with 'Pop out the call' in the call bar, Ctrl+Shift+O or the Ctrl+K box. That window has the pictures, as large as it is, who is in the call, the microphone, the camera, the screen, a raised hand, the reactions, 'Leave call', and 'Keep on top' where the system lets an app ask for it. The first window keeps the microphone's button and goes on with the rooms; it can be minimized. Closing the window, its button and the keys bring the call back and do not leave it; the call's end closes it, and the next call begins in the first window. The call's keys work in both windows, what is announced about the call is said in both, and focus goes into the window and back to the button. The dialog that asks what to share is in the first window, which comes to the front. A phone does not offer it. Nothing goes to the server for it.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "crates/desktop-ui/src/call_bar.rs",
+    "crates/desktop-ui/src/call_stage.rs"
+  ]
+}

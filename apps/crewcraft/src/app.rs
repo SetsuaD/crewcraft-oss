@@ -22,7 +22,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crewcraft_desktop_ui::appearance::Appearance;
-use crewcraft_desktop_ui::{AccessEnds, Action, Update, Window};
+use crewcraft_desktop_ui::{AccessEnds, Action, CallWindowOffer, Update, Window};
 use crewcraft_enroll::{EnrollmentCode, InvitationLink};
 use crewcraft_ui_model::library::{self, News, Put};
 use crewcraft_ui_model::{Command, DeviceChoice};
@@ -1463,6 +1463,9 @@ impl DesktopApp {
         app.window.set_title(appearance.title());
         let (stage, has_camera) = app.controller.call_stage();
         app.window.set_call_stage(stage, has_camera);
+        if cfg!(not(any(target_os = "android", target_os = "ios"))) {
+            app.window.offer_call_window(call_window_offer());
+        }
         if app.controller.has_screens() {
             app.window.offer_screens();
         }
@@ -1568,6 +1571,15 @@ impl DesktopApp {
             }
         }
     }
+}
+
+/// The icon of the call's own window, and whether that window can stay above others.
+fn call_window_offer() -> CallWindowOffer {
+    const SIDE: u32 = 64;
+    let icon = crate::tray::icon_rgba(SIDE).map(|rgba| Arc::new(eframe::egui::IconData { rgba, width: SIDE, height: SIDE }));
+    // Wayland lets no app say so; the window is a Wayland one where these name a compositor.
+    let wayland = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"].into_iter().any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
+    CallWindowOffer { icon, stays_on_top: !(cfg!(target_os = "linux") && wayland) }
 }
 
 /// Bring the window back from the tray or the taskbar and give it the keyboard.

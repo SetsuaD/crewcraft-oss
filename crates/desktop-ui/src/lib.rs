@@ -21,6 +21,7 @@ mod calendar;
 mod call_acts;
 mod call_bar;
 mod call_stage;
+mod call_window;
 mod calls_page;
 mod clock;
 mod colors;
@@ -82,6 +83,7 @@ pub use app_update::NewerApp;
 pub use attendance::{attendance_csv, attendance_file_name, attendance_words, attended_name, attended_words};
 pub use calendar::{parse_start, read_start};
 pub use call_bar::{camera_problem, no_room_problem, problems as call_problems};
+pub use call_window::CallWindowOffer;
 pub use calls_page::{call_when, call_words};
 pub use clock::{Clock, dated_time, shown_time};
 pub use directory::{person_words, work_words};
@@ -1334,6 +1336,7 @@ pub struct Window {
     call_sound: Option<crewcraft_ui_model::CallSoundState>,
     /// The pictures of the call this app is in (T459).
     pictures: call_stage::Pictures,
+    call_window: call_window::CallWindow,
     /// Raised hands and reactions in it (T510).
     acts: call_acts::Acts,
     /// Whose sender keys reached this app in the call it is in (T360d3).
@@ -2328,6 +2331,7 @@ impl Window {
             self.ring_ui(ui);
             self.call_bar(ui);
             self.call_stage(ui);
+            self.call_window_ui(ui);
             // The chat draws in a scope of its own id, so its controls keep their ids whether or not the status line
             // shows: otherwise a line appearing or going would move keyboard focus off the control that has it.
             let chat = ui.scope_id().with("crewcraft-chat");

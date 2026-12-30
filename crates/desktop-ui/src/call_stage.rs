@@ -155,7 +155,7 @@ impl Window {
     }
 
     /// Take what is new from the stage.
-    fn take_pictures(&mut self, ctx: &egui::Context) {
+    pub(crate) fn take_pictures(&mut self, ctx: &egui::Context) {
         let there = self.pictures.stage.as_ref().map(CallStage::pictures).unwrap_or_default();
         self.pictures.textures.retain(|of, _| there.contains_key(of));
         for (of, picture) in there {
@@ -178,9 +178,21 @@ impl Window {
         }
     }
 
-    /// Everybody's pictures, while there are any.
+    /// Whose pictures there are, in the order they are drawn, and the one that is large.
+    pub(crate) fn stage_tiles(&self) -> (Vec<PictureOf>, Option<PictureOf>) {
+        // Screens first, one's own last.
+        let mut tiles: Vec<PictureOf> = self.pictures.textures.keys().cloned().collect();
+        tiles.sort_by_key(|(person, picture)| (*picture != CallPicture::Screen, person.is_none(), person.clone()));
+        let screen = tiles.first().filter(|(person, picture)| *picture == CallPicture::Screen && person.is_some()).cloned();
+        // Whoever leads the call chose them for everybody: their screen, or else their camera (T510).
+        let spotlight = self.in_spotlight().and_then(|person| tiles.iter().find(|of| of.0 == person).cloned());
+        let large = self.pictures.chosen.clone().unwrap_or(spotlight.or(screen)).filter(|of| tiles.contains(of));
+        (tiles, large)
+    }
+
+    /// Everybody's pictures, while there are any, and they are not in the call's own window.
     pub(crate) fn call_stage(&mut self, ui: &mut Ui) {
-        if self.in_call.is_none() {
+        if self.in_call.is_none() || self.call_popped_out() == Some(true) {
             return;
         }
         self.take_pictures(ui.ctx());
@@ -189,13 +201,7 @@ impl Window {
         }
         let phone = ui.available_width() < PHONE_MAX_WIDTH;
         let button = vec2(0.0, if phone { TOUCH_TARGET } else { 0.0 });
-        // Screens first, one's own last.
-        let mut tiles: Vec<PictureOf> = self.pictures.textures.keys().cloned().collect();
-        tiles.sort_by_key(|(person, picture)| (*picture != CallPicture::Screen, person.is_none(), person.clone()));
-        let screen = tiles.first().filter(|(person, picture)| *picture == CallPicture::Screen && person.is_some()).cloned();
-        // Whoever leads the call chose them for everybody: their screen, or else their camera (T510).
-        let spotlight = self.in_spotlight().and_then(|person| tiles.iter().find(|of| of.0 == person).cloned());
-        let focus = self.pictures.chosen.clone().unwrap_or(spotlight.or(screen)).filter(|of| tiles.contains(of));
+        let (tiles, large) = self.stage_tiles();
         let height = ui.available_height();
         let part = if self.pictures.larger { LARGE_PART } else { PART };
         // Whoever wants them larger on a phone sees less of what is below.
@@ -223,29 +229,37 @@ impl Window {
                 // Pictures of one size that fill the width leave some of the height to the pane below.
                 let most = Rect::from_min_size(pos2(0.0, 0.0), vec2(ui.available_width(), height));
                 let used = grid(most, tiles.len(), SHAPE).into_iter().reduce(Rect::union).map_or(height, |used| used.height());
-                let size = vec2(most.width(), if focus.is_some() { height } else { used });
-                let (area, _) = ui.allocate_exact_size(size, Sense::hover());
-                let places = match &focus {
-                    None => tiles.iter().cloned().zip(grid(area, tiles.len(), SHAPE)).collect::<Vec<_>>(),
-                    Some(focus) => {
-                        let others: Vec<_> = tiles.iter().filter(|of| *of != focus).cloned().collect();
-                        let (mut large, mut rest) = (area, area);
-                        if !others.is_empty() && phone {
-                            large.max.y -= BELOW + GAP;
-                            rest.min.y = large.max.y + GAP;
-                        } else if !others.is_empty() {
-                            large.max.x -= BESIDE + GAP;
-                            rest.min.x = large.max.x + GAP;
-                        }
-                        let beside = grid(rest, others.len(), SHAPE);
-                        std::iter::once((focus.clone(), large)).chain(others.into_iter().zip(beside)).collect()
-                    }
-                };
-                for (of, place) in places {
-                    self.tile(ui, &of, place, focus.as_ref() == Some(&of));
-                }
+                let size = vec2(most.width(), if large.is_some() { height } else { used });
+                self.tiles_ui(ui, tiles, large, size, phone);
             });
         });
+    }
+
+    /// `tiles` in `size`, with the `large` one beside the others, or above them on a `phone`.
+    pub(crate) fn tiles_ui(&mut self, ui: &mut Ui, tiles: Vec<PictureOf>, large: Option<PictureOf>, size: egui::Vec2, phone: bool) {
+        let (area, _) = ui.allocate_exact_size(size, Sense::hover());
+        let places = match &large {
+            None => {
+                let grid = grid(area, tiles.len(), SHAPE);
+                tiles.into_iter().zip(grid).collect::<Vec<_>>()
+            }
+            Some(large) => {
+                let others: Vec<_> = tiles.into_iter().filter(|of| of != large).collect();
+                let (mut most, mut rest) = (area, area);
+                if !others.is_empty() && phone {
+                    most.max.y -= BELOW + GAP;
+                    rest.min.y = most.max.y + GAP;
+                } else if !others.is_empty() {
+                    most.max.x -= BESIDE + GAP;
+                    rest.min.x = most.max.x + GAP;
+                }
+                let beside = grid(rest, others.len(), SHAPE);
+                std::iter::once((large.clone(), most)).chain(others.into_iter().zip(beside)).collect()
+            }
+        };
+        for (of, place) in places {
+            self.tile(ui, &of, place, large.as_ref() == Some(&of));
+        }
     }
 
     fn tile(&mut self, ui: &mut Ui, of: &PictureOf, place: Rect, large: bool) {

@@ -407,6 +407,17 @@ bar and the pane that is open, whichever that is (`crates/desktop-ui/src/call_st
 - One's own camera is shown as a mirror, except a phone's back camera. The others see it as it is.
 - The call has the window drawn when a picture arrives; nothing is drawn for the call otherwise.
 
+**The call in its own window, built (T562).** "Pop out the call" in the call bar, Ctrl+Shift+O or the Ctrl+K box moves the
+pictures and the buttons of the call into a second window of the system's (`crates/desktop-ui/src/call_window.rs`); the
+first window goes on with the rooms and keeps the microphone's button.
+
+- "Bring the call back", the same keys and closing that window all put the call back into the first one. None of them leaves
+  the call; "Leave call" does. The next call begins in the first window.
+- "Keep on top" holds the window above those of other apps. It is not offered on Wayland, where no app may ask for that.
+- The first window can be minimized meanwhile. Choosing what to share is asked there, and brings it back to the front.
+- Ctrl+D, Ctrl+Shift+D, Ctrl+Shift+H and Ctrl+Shift+O work in the call's window too.
+- A phone has no second window, and does not offer it.
+
 **Sharing a screen, built (T460).** "Share screen" is in the call bar and in the Ctrl+K box of a computer.
 
 - Where the system has a dialog of its own to choose with, that one asks (Linux through its portal, macOS 14). Elsewhere

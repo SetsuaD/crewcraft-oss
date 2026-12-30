@@ -29,7 +29,8 @@ REQUIREMENTS section is fully met.
 | Calls | Audio and video calls in any chat, screen sharing, device choice | 2.5 | M7 | partial (start, join and ring in any room, end-to-end encrypted media through CrewCraft's media server; sound and mute on computers and phones; device choice on computers; cameras on computers and phones; screen sharing on computers) |
 | Calls | Call history, missed calls, call from the directory | 2.5, 2.17 | M7, M9 | built |
 | Meetings | Scheduled and instant meetings with chat, lobby, raise hand, reactions | 2.5 | M7 | partial (scheduled meetings from the calendar, join and start now, guest lobby with admit, decline and remove, raise hand, reactions, mute everybody else and the spotlight, who came and for how long, notes that everybody writes; no roles that are chosen per meeting) |
-| Meetings | Grid and focus layouts, pop-out windows, background blur | 2.5, 2.20 | M7 | planned |
+| Meetings | Grid and focus layouts, a window of its own for the call | 2.5, 2.20 | M7 | built |
+| Meetings | Background blur | 2.5, 2.20 | M7 | planned |
 | Meetings | Recording and transcription with consent, live captions | 2.5 | M12 | planned (local processing only) |
 | Meetings | Breakout rooms, polls, meeting notes | 2.5, 2.15 | M12 | partial (polls in every room, and so in a meeting's; one text of notes for each meeting; no breakout rooms yet) |
 | Meetings | Webinars and town halls (large audiences, presenters, Q and A) | 2.5 | M12 | planned |

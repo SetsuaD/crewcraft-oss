@@ -58,6 +58,9 @@ fn device_problem(device: &str, trouble: &DeviceTrouble, so: &str) -> String {
     }
 }
 
+/// The width in which the call bar's buttons fit beside each other, with some of the text.
+const ONE_ROW: f32 = 960.0;
+
 impl Window {
     /// Whether the person is muted in the call this app is in; `None` with no call, or one without sound.
     pub fn call_muted(&self) -> Option<bool> {
@@ -101,11 +104,9 @@ impl Window {
         }
     }
 
-    pub(crate) fn call_bar(&mut self, ui: &mut Ui) {
-        let Some((room, _)) = self.in_call.clone() else { return };
-        let phone = ui.available_width() < PHONE_MAX_WIDTH;
-        let height = if phone { TOUCH_TARGET } else { 0.0 };
-        let mut text = format!("In a call in {}.", self.rooms.label(&room));
+    /// Where the call is, what the others get of this person, and who speaks.
+    pub(crate) fn call_text(&self, room: &str) -> String {
+        let mut text = format!("In a call in {}.", self.rooms.label(room));
         if self.call_muted() == Some(true) {
             text.push_str(" You are muted.");
         }
@@ -116,36 +117,74 @@ impl Window {
         if !speaking.is_empty() {
             text = format!("{text} Speaking: {speaking}");
         }
+        text
+    }
+
+    fn mute_button(&mut self, ui: &mut Ui, height: f32) {
+        if let Some(muted) = self.call_muted() {
+            let text = if muted { "Unmute microphone" } else { "Mute microphone" };
+            if ui.add(Button::new(text).min_size(vec2(0.0, height))).clicked() {
+                self.toggle_mute();
+            }
+        }
+    }
+
+    /// The microphone, the camera and the screen. `apart` in the call's own window: the dialog that asks which screen
+    /// is in the first window.
+    pub(crate) fn device_buttons(&mut self, ui: &mut Ui, height: f32, apart: bool) {
+        self.mute_button(ui, height);
+        if let Some(on) = self.camera_on() {
+            let text = if on { "Turn camera off" } else { "Turn camera on" };
+            if ui.add(Button::new(text).min_size(vec2(0.0, height))).clicked() {
+                self.toggle_camera();
+            }
+        }
+        if let Some(away) = self.camera_looks_away() {
+            let text = if away { "Use front camera" } else { "Use back camera" };
+            if ui.add(Button::new(text).min_size(vec2(0.0, height))).clicked() {
+                self.actions.push(Action::Room(Command::CallOtherCamera));
+            }
+        }
+        if let Some(on) = self.screen_on() {
+            let share = ui.add(Button::new(if on { "Stop sharing" } else { "Share screen" }).min_size(vec2(0.0, height)));
+            if share.clicked() {
+                self.toggle_screen((!apart).then_some(share.id));
+            }
+        }
+    }
+
+    /// What is wrong with the call, while something is.
+    pub(crate) fn call_problems(&self, ui: &mut Ui) {
+        let mut problems = self.call_sound.as_ref().map(problems).unwrap_or_default();
+        problems.extend(camera_problem(&self.pictures.state));
+        problems.extend(screen_problem(&self.pictures.state));
+        problems.extend(no_room_problem(&self.pictures.state));
+        let problems = problems.join(" ");
+        if !problems.is_empty() {
+            live_label(ui, "crewcraft-call-sound", RichText::new(problems).color(ui.visuals().warn_fg_color));
+        }
+    }
+
+    pub(crate) fn call_bar(&mut self, ui: &mut Ui) {
+        let Some((room, _)) = self.in_call.clone() else { return };
+        let phone = ui.available_width() < PHONE_MAX_WIDTH;
+        let height = if phone { TOUCH_TARGET } else { 0.0 };
+        // Too narrow for all the buttons and the text in one row.
+        let narrow = ui.available_width() < ONE_ROW;
+        let text = self.call_text(&room);
+        // What is in the call's own window is not here a second time, but for the microphone.
+        let out = self.call_popped_out() == Some(true);
         // A scope of its own id: what shows above the bar comes and goes, and must not take the focus off its buttons.
         let scope = egui::UiBuilder::new().scope_id(egui::Id::unique("crewcraft-call-bar-buttons"));
         egui::Panel::top("crewcraft-call-bar").show(ui, |ui| {
             ui.scope_builder(scope, |ui| {
                 let buttons = |ui: &mut Ui| {
-                    if let Some(muted) = self.call_muted() {
-                        let text = if muted { "Unmute microphone" } else { "Mute microphone" };
-                        if ui.add(Button::new(text).min_size(vec2(0.0, height))).clicked() {
-                            self.toggle_mute();
-                        }
+                    if out {
+                        self.mute_button(ui, height);
+                    } else {
+                        self.device_buttons(ui, height, false);
+                        self.act_buttons(ui, height);
                     }
-                    if let Some(on) = self.camera_on() {
-                        let text = if on { "Turn camera off" } else { "Turn camera on" };
-                        if ui.add(Button::new(text).min_size(vec2(0.0, height))).clicked() {
-                            self.toggle_camera();
-                        }
-                    }
-                    if let Some(away) = self.camera_looks_away() {
-                        let text = if away { "Use front camera" } else { "Use back camera" };
-                        if ui.add(Button::new(text).min_size(vec2(0.0, height))).clicked() {
-                            self.actions.push(Action::Room(Command::CallOtherCamera));
-                        }
-                    }
-                    if let Some(on) = self.screen_on() {
-                        let share = ui.add(Button::new(if on { "Stop sharing" } else { "Share screen" }).min_size(vec2(0.0, height)));
-                        if share.clicked() {
-                            self.toggle_screen(Some(share.id));
-                        }
-                    }
-                    self.act_buttons(ui, height);
                     if self.sound_offered() {
                         let text = if self.pictures.has_camera { "Devices" } else { "Sound" };
                         let sound = ui.add(Button::new(text).min_size(vec2(0.0, height)));
@@ -153,28 +192,22 @@ impl Window {
                             self.open_sound(Some(sound.id));
                         }
                     }
+                    self.call_window_button(ui, height, false);
                     if self.room_shown() != Some(room.as_str()) && ui.add(Button::new("Go to the call").min_size(vec2(0.0, height))).clicked() {
                         self.go_to_room(&room);
                     }
-                    if !phone {
+                    if !narrow {
                         ui.add(Label::new(text.as_str()).truncate());
                     }
                 };
-                // A phone is too narrow for all of them in one row.
-                if phone { ui.horizontal_wrapped(buttons) } else { ui.horizontal(buttons) }
+                if narrow { ui.horizontal_wrapped(buttons) } else { ui.horizontal(buttons) }
             });
-            // Beside the buttons of a phone there is no room left for who is speaking.
-            if phone {
+            if narrow {
                 ui.add(Label::new(text.as_str()).truncate());
             }
-            self.act_rows(ui, height);
-            let mut problems = self.call_sound.as_ref().map(problems).unwrap_or_default();
-            problems.extend(camera_problem(&self.pictures.state));
-            problems.extend(screen_problem(&self.pictures.state));
-            problems.extend(no_room_problem(&self.pictures.state));
-            let problems = problems.join(" ");
-            if !problems.is_empty() {
-                live_label(ui, "crewcraft-call-sound", RichText::new(problems).color(ui.visuals().warn_fg_color));
+            if !out {
+                self.act_rows(ui, height);
+                self.call_problems(ui);
             }
         });
     }

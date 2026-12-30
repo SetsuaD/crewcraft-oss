@@ -53,6 +53,7 @@ enum Do {
     Mute,
     Camera,
     Hand,
+    CallWindow,
     MuteOthers,
     Share,
     StopSharing,
@@ -86,7 +87,7 @@ const COMMAND_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
 const ALT_SHIFT: Modifiers = Modifiers::ALT.plus(Modifiers::SHIFT);
 
 /// The keys, in the order the list shows them.
-const KEYS: [(Modifiers, Key, Do); 20] = [
+const KEYS: [(Modifiers, Key, Do); 21] = [
     (Modifiers::COMMAND, Key::K, Do::Find),
     (Modifiers::NONE, Key::F1, Do::Keys),
     (Modifiers::COMMAND, Key::Num1, Do::Activity),
@@ -107,7 +108,11 @@ const KEYS: [(Modifiers, Key, Do); 20] = [
     (Modifiers::COMMAND, Key::D, Do::Mute),
     (COMMAND_SHIFT, Key::D, Do::Camera),
     (COMMAND_SHIFT, Key::H, Do::Hand),
+    (COMMAND_SHIFT, Key::O, Do::CallWindow),
 ];
+
+/// Those that count in the call's own window too.
+const CALL_KEYS: [Do; 4] = [Do::Mute, Do::Camera, Do::Hand, Do::CallWindow];
 
 /// Keys that belong to the control they are pressed in, which the list names too.
 const OTHER_KEYS: [(&str, &str); 4] = [
@@ -164,6 +169,7 @@ impl Do {
             Self::Mute => "Mute or unmute your microphone in the call",
             Self::Camera => "Turn your camera on or off in the call",
             Self::Hand => "Raise your hand in the call, or lower it",
+            Self::CallWindow => "Pop out the call into its own window, or bring it back",
             Self::MuteOthers => "Mute everybody else in the call",
             Self::Share => "Share your screen with the call",
             Self::StopSharing => "Stop sharing your screen",
@@ -330,6 +336,7 @@ impl Window {
         can.extend(self.call_muted().map(|_| Do::Mute));
         can.extend(self.camera_on().map(|_| Do::Camera));
         can.extend(self.hand_up().map(|_| Do::Hand));
+        can.extend(self.call_popped_out().map(|_| Do::CallWindow));
         can.extend(self.leads_call().then_some(Do::MuteOthers));
         can.extend(self.screen_on().map(|on| if on { Do::StopSharing } else { Do::Share }));
         can.extend(self.sound_offered().then_some(if self.pictures.has_camera { Do::Devices } else { Do::Sound }));
@@ -489,6 +496,10 @@ impl Window {
                 self.toggle_hand();
                 return false;
             }
+            Do::CallWindow => {
+                self.toggle_call_window();
+                return false;
+            }
             Do::MuteOthers => {
                 self.call_act(crewcraft_client_core::call_acts::CallAct::MuteOthers);
                 return false;
@@ -614,6 +625,15 @@ impl Window {
         let pressed = ui.input_mut(|input| pressed.into_iter().find(|(modifiers, key, _)| take(input, *modifiers, *key)));
         if let Some((.., what)) = pressed {
             self.go_to.before = ui.memory(|memory| memory.focused());
+            self.run(what);
+        }
+    }
+
+    /// The keys pressed in the call's own window.
+    pub(crate) fn call_keys(&mut self, ui: &mut Ui) {
+        let can = self.can_do();
+        let pressed = KEYS.into_iter().filter(|(.., what)| CALL_KEYS.contains(what) && can.contains(what));
+        if let Some((.., what)) = ui.input_mut(|input| pressed.into_iter().find(|(modifiers, key, _)| take(input, *modifiers, *key))) {
             self.run(what);
         }
     }

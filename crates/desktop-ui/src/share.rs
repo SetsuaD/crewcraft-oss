@@ -87,6 +87,8 @@ impl Window {
             Err(why) => Err(trouble(&why)),
         };
         (self.share.chosen, self.share.focus_first, self.share.open) = (None, true, true);
+        // The person may have asked in the call's own window.
+        self.call_window.raise = self.call_popped_out() == Some(true);
     }
 
     /// The dialog, over whatever the window shows. Esc closes it.
