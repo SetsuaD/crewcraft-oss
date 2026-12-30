@@ -127,6 +127,8 @@ pub struct RoomService {
     settings: HashMap<String, (RoomSettings, u64)>,
     /// Who can write here (task T521).
     posting: Posting,
+    /// The members an admin lets post whatever `posting` says (task T540). Nobody while everyone can write.
+    posters: BTreeSet<String>,
     /// The named groups of the server (task T520).
     groups: std::sync::Arc<Groups>,
 }
@@ -149,6 +151,7 @@ impl RoomService {
             team_away: false,
             settings: HashMap::new(),
             posting: Posting::default(),
+            posters: BTreeSet::new(),
             groups: Default::default(),
         }
     }
@@ -177,6 +180,7 @@ impl RoomService {
     pub fn remove_member(&mut self, actor: &str, user: &str) -> Result<u64, ServiceError> {
         self.room.remove(actor, user).map_err(ServiceError::Room)?;
         self.joined.remove(user);
+        self.posters.remove(user);
         let event = Event {
             cursor: self.log.head() + 1,
             actor: actor.to_string(),
@@ -214,16 +218,26 @@ impl RoomService {
         if self.rule_for(author).may_reply() { Ok(()) } else { Err(ServiceError::NotAllowed) }
     }
 
-    /// Who can write here, for `person` (task T521). The rule does not hold for admins and owners, nor for a service, which
-    /// is in a room only to post there.
+    /// Who can write here, for `person` (task T521). The rule does not hold for admins and owners, nor for whom they let
+    /// post (task T540), nor for a service, which is in a room only to post there.
     pub(crate) fn rule_for(&self, person: &str) -> Rule {
-        let free = self.room.role(person).is_some_and(|role| role >= Role::Admin) || crewcraft_proto::service::name_of(person).is_some();
+        let leads = self.room.role(person).is_some_and(|role| role >= Role::Admin);
+        let free = leads || self.posters.contains(person) || crewcraft_proto::service::name_of(person).is_some();
         Rule { posting: self.posting, free }
     }
 
-    /// Say who can write here (task T521). `room_details` decides who may.
+    /// Say who can write here (task T521). `room_details` decides who may. Once everyone can write nobody is let post any
+    /// more: a later rule starts without exceptions (task T540).
     pub(crate) fn set_posting(&mut self, posting: Posting) {
         self.posting = posting;
+        if posting == Posting::Everyone {
+            self.posters.clear();
+        }
+    }
+
+    /// The members let post though only admins may (task T540).
+    pub(crate) fn posters(&self) -> &BTreeSet<String> {
+        &self.posters
     }
 
     /// Whether `author` can take part here now: vote in a poll, and write what the room's rule lets them.
@@ -581,6 +595,12 @@ impl RoomService {
             MemberChange::MakeMember => self.room.may_set_role(actor, person, Role::Member),
             MemberChange::MakeAdmin => self.room.may_set_role(actor, person, Role::Admin),
             MemberChange::MakeOwner => self.room.may_set_role(actor, person, Role::Owner),
+            // Who may, and in which rooms, is `members`'s to say. Only a member needs it, and a guest never posts.
+            MemberChange::AllowPosts | MemberChange::StopPosts => match self.room.role(person) {
+                Some(Role::Member) => Ok(()),
+                Some(_) => Err(RoomError::Forbidden),
+                None => Err(RoomError::NotMember),
+            },
         }
     }
 
@@ -596,6 +616,14 @@ impl RoomService {
             MemberChange::MakeMember => self.room.set_role(actor, person, Role::Member),
             MemberChange::MakeAdmin => self.room.set_role(actor, person, Role::Admin),
             MemberChange::MakeOwner => self.room.set_role(actor, person, Role::Owner),
+            MemberChange::AllowPosts => {
+                self.posters.insert(person.to_owned());
+                Ok(())
+            }
+            MemberChange::StopPosts => {
+                self.posters.remove(person);
+                Ok(())
+            }
         };
         done.map_err(ServiceError::Room)?;
         let event = Event {
@@ -613,8 +641,13 @@ impl RoomService {
             }
             MemberChange::Remove => {
                 self.joined.remove(person);
+                self.posters.remove(person);
             }
-            MemberChange::MakeMember | MemberChange::MakeAdmin | MemberChange::MakeOwner => {}
+            // Whoever stops being an admin is a member like the others.
+            MemberChange::MakeMember | MemberChange::MakeAdmin | MemberChange::MakeOwner => {
+                self.posters.remove(person);
+            }
+            MemberChange::AllowPosts | MemberChange::StopPosts => {}
         }
         Ok(cursor)
     }
@@ -625,6 +658,7 @@ impl RoomService {
     pub(crate) fn copy_people(&mut self, people: &BTreeMap<String, Role>) {
         self.room.copy(people, |member| crate::service::name_of(member).is_some());
         self.joined.retain(|person, _| self.room.role(person).is_some());
+        self.posters.retain(|person| self.room.role(person) == Some(Role::Member));
         let head = self.log.head();
         for person in people.keys().filter(|person| !self.joined.contains_key(*person)).cloned().collect::<Vec<_>>() {
             if let Some((settings, revision)) = self.settings.get_mut(&person) {

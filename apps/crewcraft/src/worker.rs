@@ -484,6 +484,12 @@ pub enum Event {
         room: String,
         may: bool,
     },
+    /// The members of `room` who can post though only admins may, before each `Members`, where the server has that (task
+    /// T540).
+    Posters {
+        room: String,
+        people: Vec<String>,
+    },
     /// Who is in `room`, whose Members pane is open: after `ShowMembers`, and whenever it changed (task T319b).
     Members {
         room: String,
@@ -1004,6 +1010,7 @@ fn member_refusal(code: u16, person: &str, change: MemberChange) -> String {
         E_NO_SUCH_ROOM => "You are no longer in this room.".to_owned(),
         E_RATE_LIMITED => "Too many changes at once. Try again in a moment.".to_owned(),
         E_NOT_ALLOWED => "You cannot make that change in this room.".to_owned(),
+        E_CONFLICT if change == MemberChange::AllowPosts => "Everyone can write in this room now.".to_owned(),
         E_CONFLICT => format!("{person} has another role now. Look at the list and try again."),
         E_NO_SUCH_PERSON if change == MemberChange::Add => format!("{person} cannot be added: they cannot use this server."),
         E_NO_SUCH_PERSON if change == MemberChange::MakeOwner => {
@@ -1016,6 +1023,9 @@ fn member_refusal(code: u16, person: &str, change: MemberChange) -> String {
         _ => "The server did not make the change.".to_owned(),
     }
 }
+
+/// Who was last said to be in a room, and whom of them it lets post though only admins may (task T540).
+type Told = (Members, Vec<String>);
 
 /// What the person asked to make: the channel in this team, for all of it or `private`.
 enum New {
@@ -1533,7 +1543,7 @@ struct Run {
     /// Every room the server last listed, also those past `MAX_FOLLOWED` (task T319a).
     listed: BTreeSet<String>,
     /// The room whose Members pane is open, and who was last said to be in it (task T319b).
-    members_open: Option<(String, Option<Members>)>,
+    members_open: Option<(String, Option<Told>)>,
     /// Whether the person may delete what others wrote, by room, as last said (task T477). A room is asked about once
     /// it is open, and again after a line in it that may be about the person's role.
     moderates: BTreeMap<String, bool>,
@@ -2899,8 +2909,13 @@ impl Run {
             Some(session) if !session.manages_members() => "This server does not say who is in a room.".to_owned(),
             Some(session) => match session.list_members(&room) {
                 Ok(members) => {
-                    if sent.as_ref() != Some(&members) {
-                        self.members_open = Some((room.clone(), Some(members.clone())));
+                    let posters = session.posters().to_vec();
+                    let offered = session.allows_posters();
+                    if sent.as_ref().is_none_or(|sent| sent.0 != members || sent.1 != posters) {
+                        self.members_open = Some((room.clone(), Some((members.clone(), posters.clone()))));
+                        if offered {
+                            self.emit(Event::Posters { room: room.clone(), people: posters });
+                        }
                         self.emit(Event::Members { room, members });
                     }
                     return;

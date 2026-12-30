@@ -395,8 +395,10 @@ Who can write in a room (T521). A room's admins and owners say it, in the same j
 room: everyone, only admins with replies by everyone, or only admins. The server holds a member to it when they post,
 quote, forward, attach, ask a poll, pin, or have a message sent later, which is checked again at its time; replies follow
 the second and third rule. Admins and owners are free of it, and so is a service, which is in a room only to post there.
-Changing or deleting what one wrote before, reactions, votes, calls and meetings are not posts and stay as they were. A
-conversation that is or was a direct message takes no such rule. An app from before this feature is not told the rule and
+Changing or deleting what one wrote before, reactions, votes, calls and meetings are not posts and stay as they were. An
+admin or an owner can let a single member post all the same (T540), with a line in the room; a guest cannot be let. That
+ends when the member leaves the room or is taken out, when their role changes, and when everyone is let write, so a later
+rule starts without exceptions. In a channel of a team it is said for that channel alone. A conversation that is or was a direct message takes no such rule. An app from before this feature is not told the rule and
 its posts are refused.
 
 Teams and channels (T533). A team is a set of rooms, and its people are the people of one of them, General. There is no

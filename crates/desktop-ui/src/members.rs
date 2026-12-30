@@ -6,6 +6,9 @@
 //! `Command::ShowMembers` and `Command::ChangeMember` to the worker, and shows a change only once the server's list
 //! has it.
 //!
+//! In a room where only admins may post, a member's row offers to let them post too (T540). That is a change of what the
+//! person may do there, not of who is in the room, so a channel with the people of its team offers it as well.
+//!
 //! What a row offers follows the server's rules (`crewcraft_server_core::members`), so that a button is not there
 //! only to be refused; the server still decides. Finding people to add (`PeopleSearch`) is shared with the New room
 //! and Direct message forms.
@@ -35,6 +38,8 @@ pub(crate) struct MembersPane {
     room: Option<String>,
     /// Who is in it, as the server last said.
     list: Option<Arc<Members>>,
+    /// Who can post though only admins may (T540); none when the server does not say.
+    posters: Option<Vec<String>>,
     /// Why that could not be read.
     failed: Option<String>,
     /// Finding people to add.
@@ -136,7 +141,7 @@ fn role_given(change: MemberChange) -> Option<MemberRole> {
         MemberChange::MakeMember => Some(MemberRole::Member),
         MemberChange::MakeAdmin => Some(MemberRole::Admin),
         MemberChange::MakeOwner => Some(MemberRole::Owner),
-        MemberChange::Add | MemberChange::Remove => None,
+        MemberChange::Add | MemberChange::Remove | MemberChange::AllowPosts | MemberChange::StopPosts => None,
     }
 }
 
@@ -147,11 +152,15 @@ fn only_owner(list: &Members) -> bool {
 
 /// What the person may do to someone with `role` (`own`: to themselves, other than leaving), by the server's rules: an
 /// owner gives any role and removes anyone, and steps down once someone else is an owner; an admin only acts on those
-/// below an admin.
-fn choices(list: &Members, role: MemberRole, own: bool) -> Vec<MemberChange> {
+/// below an admin. Both let a member post where only admins may, or no longer: `posts` says whether the person is let,
+/// and is none where nobody needs to be (T540).
+fn choices(list: &Members, role: MemberRole, own: bool, posts: Option<bool>) -> Vec<MemberChange> {
     let roles = list.changes == Changes::Any;
     let removes = list.changes != Changes::Fixed;
     let mut offered = Vec::new();
+    if let Some(let_post) = posts.filter(|_| list.mine >= MemberRole::Admin && role == MemberRole::Member) {
+        offered.push(if let_post { MemberChange::StopPosts } else { MemberChange::AllowPosts });
+    }
     match (list.mine, own) {
         (MemberRole::Owner, false) => {
             if roles {
@@ -180,8 +189,14 @@ fn choices(list: &Members, role: MemberRole, own: bool) -> Vec<MemberChange> {
 }
 
 /// Whether the person has a Change button in `list`.
-fn offers(list: &Members, person: &str, me: &str) -> bool {
-    role_in(list, person).is_some_and(|role| !choices(list, role, person == me).is_empty())
+fn offers(list: &Members, person: &str, me: &str, posts: Option<bool>) -> bool {
+    role_in(list, person).is_some_and(|role| !choices(list, role, person == me, posts).is_empty())
+}
+
+/// Whether `person` is let post though only admins may; none in a room without such a rule (`ruled`), or when the server
+/// does not say.
+fn let_post(posters: Option<&Vec<String>>, ruled: bool, person: &str) -> Option<bool> {
+    posters.filter(|_| ruled).map(|posters| posters.iter().any(|poster| poster == person))
 }
 
 /// What a change is called on its button.
@@ -190,6 +205,8 @@ fn choice_text(change: MemberChange, own: bool) -> &'static str {
         (MemberChange::Add, _) => "Add",
         (MemberChange::Remove, true) => "Leave room",
         (MemberChange::Remove, false) => "Remove from room",
+        (MemberChange::AllowPosts, _) => "Allow to post",
+        (MemberChange::StopPosts, _) => "Stop allowing to post",
         (MemberChange::MakeMember, true) => "Become a member",
         (MemberChange::MakeAdmin, true) => "Become an admin",
         (MemberChange::MakeOwner, true) => "Become an owner",
@@ -222,6 +239,8 @@ fn doing(person: &str, change: MemberChange, own: bool) -> String {
         MemberChange::Add => format!("Adding {person}..."),
         MemberChange::Remove if own => "Leaving...".to_owned(),
         MemberChange::Remove => format!("Removing {person}..."),
+        MemberChange::AllowPosts => format!("Allowing {person} to post..."),
+        MemberChange::StopPosts => format!("Stopping {person} from posting..."),
         MemberChange::MakeMember | MemberChange::MakeAdmin | MemberChange::MakeOwner => {
             if own {
                 "Changing your role...".to_owned()
@@ -237,6 +256,8 @@ fn done(person: &str, change: MemberChange, own: bool) -> String {
     let role = match change {
         MemberChange::Add => return format!("Added {person}."),
         MemberChange::Remove => return format!("Removed {person}."),
+        MemberChange::AllowPosts => return format!("{person} is allowed to post now."),
+        MemberChange::StopPosts => return format!("{person} is no longer allowed to post."),
         MemberChange::MakeMember => "a member",
         MemberChange::MakeAdmin => "an admin",
         MemberChange::MakeOwner => "an owner",
@@ -244,9 +265,10 @@ fn done(person: &str, change: MemberChange, own: bool) -> String {
     if own { format!("You are now {role}.") } else { format!("{person} is now {role}.") }
 }
 
-fn row_text(address: &str, role: MemberRole, own: bool) -> String {
+fn row_text(address: &str, role: MemberRole, own: bool, posts: bool) -> String {
     let role = role_word(role);
-    if own { format!("{address} (you), {role}") } else { format!("{address}, {role}") }
+    let posts = if posts { ", allowed to post" } else { "" };
+    if own { format!("{address} (you), {role}{posts}") } else { format!("{address}, {role}{posts}") }
 }
 
 /// Focus `response` if it is the control `focus_to` names, once.
@@ -356,8 +378,11 @@ impl Window {
         }
         let show = self.members_show();
         let adds = self.adds_to(&members);
+        let ruled = self.details.ruled(room);
         let me = &self.email;
         let pane = &mut self.members;
+        let posters = pane.posters.as_ref();
+        let offers = |members: &Members, person: &str| offers(members, person, me, let_post(posters, ruled, person));
         let before = pane.list.take();
         let stale = |person: &str| before.as_deref().is_none_or(|old| old.mine != members.mine || role_in(old, person) != role_in(&members, person));
         let mut closed = None;
@@ -379,19 +404,54 @@ impl Window {
             }
         }
         pane.focus_to = match pane.focus_to.take() {
-            Some(Return::Change(person)) if !offers(&members, &person, me) => Some(Return::Close),
+            Some(Return::Change(person)) if !offers(&members, &person) => Some(Return::Close),
             Some(Return::Find) if !adds => Some(Return::Close),
             Some(Return::Leave) if no_leave => Some(Return::Close),
             Some(to) => Some(to),
             None if on_leave && no_leave => Some(Return::Close),
             None => match was_on {
-                Some(person) if !offers(&members, &person, me) => Some(Return::Close),
+                Some(person) if !offers(&members, &person) => Some(Return::Close),
                 Some(person) if closed.as_ref() == Some(&person) => Some(Return::Change(person)),
                 _ => None,
             },
         };
         pane.list = Some(Arc::new(members));
         pane.failed = None;
+    }
+
+    /// What the person may do now to `person`, one of those listed.
+    fn offered_to(&self, person: &str) -> Vec<MemberChange> {
+        let Some((list, room)) = self.members.list.as_deref().zip(self.members.room.as_deref()) else { return Vec::new() };
+        let posts = let_post(self.members.posters.as_ref(), self.details.ruled(room), person);
+        role_in(list, person).map_or_else(Vec::new, |role| choices(list, role, person == self.email, posts))
+    }
+
+    /// Make a `change` to what rows of the open pane offer (T540). Choices that are not the same any more are put away, so that
+    /// nobody presses what a button said before; focus that was in a row goes to a control that is still there.
+    pub(crate) fn members_offer(&mut self, change: impl FnOnce(&mut Self)) {
+        let choosing = self.members.choosing.clone();
+        let offered = |window: &Self| choosing.as_deref().map(|person| window.offered_to(person));
+        let before = offered(self);
+        change(self);
+        let closed = offered(self) != before;
+        if closed {
+            self.members.asking.take_if(|(person, _)| Some(&*person) == choosing.as_ref());
+            self.members.choosing = None;
+        }
+        let Some(row) = self.members.focus_row.clone().filter(|_| self.members.drawn) else { return };
+        if self.offered_to(&row).is_empty() {
+            self.members.focus_to = Some(Return::Close);
+        } else if closed && choosing.as_ref() == Some(&row) {
+            self.members.focus_to = Some(Return::Change(row));
+        }
+    }
+
+    /// Who can post in `room` though only admins may (T540).
+    pub(crate) fn posters_listed(&mut self, room: &str, people: Vec<String>) {
+        if self.members.shows(room) {
+            self.details.lets_post = true;
+            self.members_offer(|window| window.members.posters = Some(people));
+        }
     }
 
     pub(crate) fn members_failed(&mut self, room: &str, reason: String) {
@@ -422,7 +482,7 @@ impl Window {
                 MemberChange::Add => {}
                 // Their row goes with the next list.
                 MemberChange::Remove => pane.focus_to = Some(if adds { Return::Find } else { Return::Close }),
-                MemberChange::MakeMember | MemberChange::MakeAdmin | MemberChange::MakeOwner => {
+                MemberChange::MakeMember | MemberChange::MakeAdmin | MemberChange::MakeOwner | MemberChange::AllowPosts | MemberChange::StopPosts => {
                     pane.focus_to = Some(Return::Change(person.to_owned()))
                 }
             }
@@ -497,6 +557,7 @@ impl Window {
         let away: Vec<_> = self.members.list.iter().flat_map(|list| &list.people).map(|(person, _)| away(person)).collect();
         let status = &self.status;
         let looked_into = self.look_into.offered;
+        let ruled = self.details.ruled(room);
         let details = &mut self.details;
         let pane = &mut self.members;
         let busy = pane.changing.is_some();
@@ -574,11 +635,12 @@ impl Window {
             for (index, (address, role)) in list.people.iter().enumerate() {
                 let shown = shown.get(index).cloned().flatten();
                 let own = *address == me;
-                let offered = choices(&list, *role, own);
+                let posts = let_post(pane.posters.as_ref(), ruled, address);
+                let offered = choices(&list, *role, own, posts);
                 part(ui, ("members-row", address), |ui| {
                     let mut focused = false;
                     ui.horizontal_wrapped(|ui| {
-                        let mut text = row_text(address, *role, own);
+                        let mut text = row_text(address, *role, own, posts == Some(true));
                         if let Some(shown) = &shown {
                             status.mark(ui, shown.state, ui.text_style_height(&egui::TextStyle::Body));
                             text = format!("{text}. {}", crate::shown_words(shown));

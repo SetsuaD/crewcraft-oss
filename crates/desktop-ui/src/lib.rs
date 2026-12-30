@@ -623,6 +623,12 @@ pub enum Update {
         room: String,
         may: bool,
     },
+    /// The members of `room`, whose Members pane is open, who can post though only admins may: before `Members`, where the
+    /// server lets an admin say so (T540).
+    Posters {
+        room: String,
+        people: Vec<String>,
+    },
     /// Who is in `room`, whose Members pane is open (task T319b).
     Members {
         room: String,
@@ -917,6 +923,7 @@ impl fmt::Debug for Update {
             Self::Unsent { room, text } => f.debug_struct("Unsent").field("room", room).field("text", &text.len()).finish(),
             Self::Moderates { room, may } => f.debug_struct("Moderates").field("room", room).field("may", may).finish(),
             Self::MembersOffered(offered) => f.debug_tuple("MembersOffered").field(offered).finish(),
+            Self::Posters { room, people } => f.debug_struct("Posters").field("room", room).field("people", &people.len()).finish(),
             Self::Members { room, members } => f.debug_struct("Members").field("room", room).field("people", &members.people.len()).finish(),
             Self::MembersFailed { room, reason } => f.debug_struct("MembersFailed").field("room", room).field("reason", reason).finish(),
             Self::MemberChanged { room, change, .. } => f.debug_struct("MemberChanged").field("room", room).field("change", change).finish(),
@@ -1918,6 +1925,7 @@ impl Window {
             Update::RoomsShown { rooms } => self.rooms_shown(&rooms),
             Update::MembersOffered(offered) => self.members_offered(offered),
             Update::Moderates { room, may } => self.moderates_told(room, may),
+            Update::Posters { room, people } => self.posters_listed(&room, people),
             Update::Members { room, members } => self.members_listed(&room, members),
             Update::MembersFailed { room, reason } => self.members_failed(&room, reason),
             Update::MemberChanged { room, person, change } => self.member_changed(&room, &person, change),

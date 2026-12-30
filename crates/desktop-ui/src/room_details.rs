@@ -59,6 +59,8 @@ pub(crate) struct RoomDetails {
     archived: BTreeSet<String>,
     /// A room can say who writes in it (T521).
     pub(crate) sets_posting: bool,
+    /// A single member can be let post where only admins may (T540).
+    pub(crate) lets_post: bool,
     /// The rooms where not everyone can write.
     rules: BTreeMap<String, Rule>,
     /// The person pressed Archive room, and is asked whether they mean it.
@@ -161,6 +163,11 @@ impl RoomDetails {
         self.rules.get(room).copied().unwrap_or_default()
     }
 
+    /// Whether not everyone can write in the room.
+    pub(crate) fn ruled(&self, room: &str) -> bool {
+        self.rule(room).posting != Posting::Everyone
+    }
+
     /// Who can write in the room: one of three. Returns the one the person chose instead of the present one. The choices can
     /// be pressed while the server answers, and do nothing then: a disabled one would drop the keyboard's place.
     fn posting_ui(&self, ui: &mut Ui, room: &str, waiting: bool) -> Option<Posting> {
@@ -177,6 +184,9 @@ impl RoomDetails {
             if ui.radio(rule == now, says).clicked() && rule != now && !waiting {
                 chosen = Some(rule);
             }
+        }
+        if self.lets_post && now != Posting::Everyone {
+            ui.label("To let a member post too, press Change next to their name.");
         }
         chosen
     }
@@ -347,7 +357,7 @@ impl Window {
         self.details.sets_posting = offered;
         let open = self.rooms.selected().map(str::to_owned);
         let before = open.as_ref().map(|room| (self.details.rule(room), self.has_message_box(room)));
-        self.details.rules = rules;
+        self.members_offer(|window| window.details.rules = rules);
         let (Some(room), Some((before, had_box))) = (open, before) else { return };
         let now = self.details.rule(&room);
         if self.archived.contains(&room) || (now.may_start(), now.may_reply()) == (before.may_start(), before.may_reply()) {

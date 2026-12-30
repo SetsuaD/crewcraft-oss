@@ -1,0 +1,44 @@
+{
+  "id": "T540-single-posters",
+  "title": "Let single members post where only admins may",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/tests/t540_posters_app.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/members.rs",
+    "crates/desktop-ui/src/room_details.rs",
+    "crates/desktop-ui/tests/t540_single_posters_window.rs",
+    "crates/proto/src/members.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/posting.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/leaving.rs",
+    "crates/server-core/src/members.rs",
+    "crates/server-core/src/room_service.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/PARITY.md",
+    "docs/REQUIREMENTS.md",
+    "docs/SECURITY-DESIGN.md"
+  ],
+  "test_path": "crates/server-core/tests/t540_single_posters.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t540_single_posters",
+  "depends_on": [
+    "T319a-members",
+    "T521-who-can-write",
+    "T533-teams"
+  ],
+  "spec": "An owner or an admin lets a single member post in a room where only admins may start posts, or write at all (T521), without making them an admin, and takes it back. The member then posts, quotes, forwards, attaches, asks polls, pins and sends later like an admin, and nothing more. The room says each change in a line. It is refused for a guest, in a conversation that is or was a direct message, and where everyone can write; for an admin there is nothing to do. It ends when the member leaves the room or is taken out, when their role changes, and when everyone is let write. In a team it is said for each channel, also in one with the people of the whole team, where nobody is added or removed. It is the same after a restart. With `more::POSTERS`, `ChangeMember` takes the changes 6 and 7, and a posters frame (176) with the members who are let comes before every members frame; the posting frame's `free` holds for them. The Members pane says 'allowed to post' in the member's row, and Change offers 'Allow to post' or 'Stop allowing to post'; whoever has the room open hears that they can write now. On the command line: `member allow <email>`, `member disallow <email>`, and `members` says who is allowed. By keyboard and by screen reader, on a wide window and a phone.",
+  "status": "done",
+  "context": [
+    "docs/SECURITY-DESIGN.md",
+    "crates/proto/src/posting.rs",
+    "crates/server-core/src/members.rs"
+  ]
+}

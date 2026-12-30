@@ -559,7 +559,8 @@ fn chat_loop(device: &LabDevice<'_>, server: &str, email: &str, room: &str) -> i
                 match active.list_members(room) {
                     Ok(members) => {
                         for (person, role) in &members.people {
-                            println!("{} {}", role_word(*role), printable(person));
+                            let posts = if active.posters().contains(person) { " (allowed to post)" } else { "" };
+                            println!("{} {}{posts}", role_word(*role), printable(person));
                         }
                         let more = if members.more { ", and more" } else { "" };
                         println!("{} people{more}. {}", members.people.len(), changes_sentence(active, room, members.changes));
@@ -607,7 +608,7 @@ fn chat_loop(device: &LabDevice<'_>, server: &str, email: &str, room: &str) -> i
     }
 }
 
-const MEMBER_COMMANDS: &str = "members, member add|remove|member|admin|owner <email>";
+const MEMBER_COMMANDS: &str = "members, member add|remove|member|admin|owner|allow|disallow <email>";
 const ROOM_COMMANDS: &str = "room, rename <name>, topic [<text>], archive, restore, posting everyone|replies|admins";
 /// Who can write in a room (T521): the word for it, the rule, and what `room` says of it.
 const POSTING: [(&str, Posting, &str); 3] = [
@@ -684,7 +685,8 @@ fn changes_sentence(active: &mut LabSession, room: &str, changes: Changes) -> &'
     }
 }
 
-/// `member <change> <email>`: add or remove someone (one's own address: leave), or give them another role. The role
+/// `member <change> <email>`: add or remove someone (one's own address: leave), give them another role, or let them post
+/// where only admins may (T540) and no longer. The role
 /// the person has now is read first, because the server refuses a role change made against an old list.
 fn member_command(active: &mut LabSession, room: &str, arguments: &str) {
     let change = arguments.split_once(' ').and_then(|(word, person)| {
@@ -694,12 +696,14 @@ fn member_command(active: &mut LabSession, room: &str, arguments: &str) {
             "member" => MemberChange::MakeMember,
             "admin" => MemberChange::MakeAdmin,
             "owner" => MemberChange::MakeOwner,
+            "allow" => MemberChange::AllowPosts,
+            "disallow" => MemberChange::StopPosts,
             _ => return None,
         };
         Some((change, person.trim()))
     });
     let Some((change, person)) = change else {
-        eprintln!("Use member add|remove|member|admin|owner <email>.");
+        eprintln!("Use member add|remove|member|admin|owner|allow|disallow <email>.");
         return;
     };
     let seen = match active.list_members(room) {

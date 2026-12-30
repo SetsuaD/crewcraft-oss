@@ -1095,6 +1095,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::RoomGone { room } => vec![Update::RoomGone { room }],
         Event::MembersOffered(offered) => vec![Update::MembersOffered(offered)],
         Event::Moderates { room, may } => vec![Update::Moderates { room, may }],
+        Event::Posters { room, people } => vec![Update::Posters { room, people }],
         Event::Members { room, members } => vec![Update::Members { room, members }],
         Event::MembersFailed { room, reason } => vec![Update::MembersFailed { room, reason }],
         Event::MemberChanged { room, person, change } => vec![Update::MemberChanged { room, person, change }],

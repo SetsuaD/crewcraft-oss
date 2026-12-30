@@ -82,7 +82,8 @@ under `tasks/`.
   still reads and searches an archived room, listed under Archive, and nobody writes in it until it is restored.
 - And they say who can write in a room: everyone, only admins with replies by everyone, or only admins. That makes a room
   for announcements. It is in the Members pane, or `posting everyone|replies|admins` on the command line; whoever cannot
-  start a post there reads why in place of the message box.
+  start a post there reads why in place of the message box. A single member can be let post there too, with Change next
+  to their name or `member allow <email>` and `member disallow <email>`.
 - Teams, each with channels: a team has a General channel from the start, its owners and admins add others, and everyone
   in the team is in all of them. People are added to the team or taken out of it in General, once for every channel. The
   room list has each team with its channels under it, and New team and Add channel make them. On the command line:

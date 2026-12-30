@@ -108,6 +108,8 @@ pub enum ClientEvent {
     People { id: u32, found: crewcraft_proto::new_room::FoundPeople },
     /// The people of a room, after the `Ok` answering `ListMembers` request `id` (task T319a).
     Members { id: u32, members: crewcraft_proto::members::Members },
+    /// The members of that room who can post though only admins may, before `Members` of the same request (task T540).
+    Posters { id: u32, people: Vec<String> },
     /// The room `CreateRoom` request `id` made (task T317) or `OpenDirect` request `id` opened (task T318), after its `Ok`.
     RoomMade { id: u32, room: String },
     /// The meetings frame answering `MeetingSave` or `MeetingList` request `id` (task T370a).
@@ -373,6 +375,9 @@ impl Client {
             } else if first == crewcraft_proto::new_room::PEOPLE_TAG {
                 let (id, found) = crewcraft_proto::new_room::decode_people(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::People { id, found });
+            } else if first == crewcraft_proto::posting::POSTERS_TAG {
+                let (id, people) = crewcraft_proto::posting::decode_posters(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Posters { id, people });
             } else if first == crewcraft_proto::members::MEMBERS_TAG {
                 let (id, members) = crewcraft_proto::members::decode_members(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Members { id, members });

@@ -406,6 +406,7 @@ impl Connection {
             let presence_on = self.more & crewcraft_proto::more::PRESENCE != 0;
             let groups_on = self.more & crewcraft_proto::more::GROUPS != 0;
             let teams_on = self.more & crewcraft_proto::more::TEAMS != 0;
+            let posters_on = self.more & crewcraft_proto::more::POSTERS != 0;
             let absence_on = self.more & crewcraft_proto::more::ABSENCE != 0;
             let writing_on = self.more & crewcraft_proto::more::WRITING != 0;
             let receipts_on = self.more & crewcraft_proto::more::RECEIPTS != 0;
@@ -465,6 +466,13 @@ impl Connection {
                 || (matches!(request, Request::FindPeople { .. } | Request::CreateRoom { .. }) && !creates_rooms)
                 || (matches!(request, Request::OpenDirect { .. }) && !directs)
                 || (matches!(request, Request::ListMembers { .. } | Request::ChangeMember { .. }) && !members_on)
+                || (matches!(
+                    request,
+                    Request::ChangeMember {
+                        change: crewcraft_proto::members::MemberChange::AllowPosts | crewcraft_proto::members::MemberChange::StopPosts,
+                        ..
+                    }
+                ) && !posters_on)
                 || (matches!(request, Request::DescribeRoom { .. }) && !details_on)
                 || (matches!(request, Request::DescribeRoom { what: crewcraft_proto::room_details::Detail::Archived, .. }) && !archiving_on)
                 || (matches!(request, Request::DescribeRoom { what: crewcraft_proto::room_details::Detail::Posting, .. }) && !posting_on)
@@ -568,7 +576,11 @@ impl Connection {
                     let frame = crewcraft_proto::new_room::encode_room(id, &room).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
-                Some(Follow::Members(members)) => {
+                Some(Follow::Members { members, posters }) => {
+                    if posters_on {
+                        let frame = crewcraft_proto::posting::encode_posters(id, &posters).map_err(ConnError::Request)?;
+                        out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                    }
                     let frame = crewcraft_proto::members::encode_members(id, &members).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
@@ -1453,9 +1465,10 @@ fn members(s: &mut DurableServer, people: &dyn People, user: &str, request: &Req
     use crate::dispatch as code;
     use crate::members::MemberError;
     let answered = match request {
-        Request::ListMembers { room } => {
-            s.members_of(user, room).map(|members| (Response::Ok { cursor: members.people.len() as u64 }, Some(Follow::Members(members))))
-        }
+        Request::ListMembers { room } => s.members_of(user, room).map(|members| {
+            let posters = s.posters_of(room, &members);
+            (Response::Ok { cursor: members.people.len() as u64 }, Some(Follow::Members { members, posters }))
+        }),
         Request::ChangeMember { room, person, change, seen } => {
             let asked = crate::members::Asked { room, person, change: *change, seen: *seen };
             s.change_member(user, &asked, people, now_ms).map(|cursor| (Response::Ok { cursor }, None))
@@ -1759,7 +1772,11 @@ enum Follow {
     People(crewcraft_proto::new_room::FoundPeople),
     Room(String),
     /// The members frame answering `ListMembers` (task T319a).
-    Members(crewcraft_proto::members::Members),
+    Members {
+        members: crewcraft_proto::members::Members,
+        /// Whom of them the room lets post though only admins may (task T540).
+        posters: Vec<String>,
+    },
     /// The versions frame answering `ListVersions` (task T479).
     Versions(crate::versions::VersionsPage),
     /// The groups frame answering `ListGroups` (task T520).

@@ -63,7 +63,8 @@ organization plug in its own identity provider and authorization service instead
 ### 2.2 Rooms, teams and channels
 
 - **Group rooms.** Created with a name (required), an optional topic and initial members. Members can be added, the room
-  renamed, left or hidden.
+  renamed, left or hidden. Everyone can write in it, or only its admins and the members they allow, with or without
+  replies by everyone.
 - **Teams and channels.** A team has members and owners and always has a "General" channel, which cannot be renamed. A
   channel is a group room that belongs to a team. Team membership is copied into every channel's membership, and the
   channel membership stays the one check that authorizes messages. People are added to the team, not to a single

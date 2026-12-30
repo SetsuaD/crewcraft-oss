@@ -1132,8 +1132,18 @@ impl SignedInSession {
         self.chat.list_members(room, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
+    /// Whether single members can be let post where only admins may (task T540).
+    pub fn allows_posters(&self) -> bool {
+        self.chat.allows_posters()
+    }
+
+    /// Those of the room whose members were listed last.
+    pub fn posters(&self) -> &[String] {
+        self.chat.posters()
+    }
+
     /// Make one `change` to `person` in `room`, who had the role `seen` when last listed (task T319a): add them, remove
-    /// them (one's own address: leave), or give them another role. Returns the cursor of the line the change wrote.
+    /// them (one's own address: leave), give them another role, or say whether they are let post (task T540). Returns the cursor of the line the change wrote.
     pub fn change_member(&mut self, room: &str, person: &str, change: MemberChange, seen: MemberRole) -> Result<u64, LabError> {
         if !valid_room(room) || person.is_empty() || person.len() > crewcraft_proto::request::MAX_AUTHOR {
             return Err(LabError::Usage);

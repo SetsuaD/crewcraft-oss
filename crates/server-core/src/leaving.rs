@@ -90,8 +90,17 @@ impl DurableServer {
         Ok(left)
     }
 
-    fn change_and_record(&mut self, slug: &str, actor: &str, person: &str, change: MemberChange, now_ms: u64) -> Result<(), DurableError> {
-        members::apply(&mut self.server, slug, actor, person, change).map_err(DurableError::Server)?;
-        self.record(&Op::Member { slug: slug.to_owned(), actor: actor.to_owned(), person: person.to_owned(), change, now_ms })
+    /// Make a change to who is in a room, or what they may do there, and record it. The cursor of its line.
+    pub(crate) fn change_and_record(
+        &mut self,
+        slug: &str,
+        actor: &str,
+        person: &str,
+        change: MemberChange,
+        now_ms: u64,
+    ) -> Result<u64, DurableError> {
+        let cursor = members::apply(&mut self.server, slug, actor, person, change).map_err(DurableError::Server)?;
+        self.record(&Op::Member { slug: slug.to_owned(), actor: actor.to_owned(), person: person.to_owned(), change, now_ms })?;
+        Ok(cursor)
     }
 }

@@ -73,6 +73,10 @@ pub const POSTING: u64 = 1_048_576;
 /// Teams and their channels: `teams` (task T533).
 pub const TEAMS: u64 = 2_097_152;
 
+/// Single members who can post where only admins may: `members::MemberChange::AllowPosts`, `posting::encode_posters` (task
+/// T540).
+pub const POSTERS: u64 = 4_194_304;
+
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
     | SECTIONS
@@ -95,4 +99,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | ABSENCE
     | GROUPS
     | POSTING
-    | TEAMS;
+    | TEAMS
+    | POSTERS;

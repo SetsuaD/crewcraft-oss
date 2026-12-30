@@ -108,6 +108,8 @@ pub struct ChatSession<S, D> {
     archived_rooms: std::collections::BTreeSet<String>,
     /// The rooms last listed where not everyone can write (task T521).
     posting: std::collections::BTreeMap<String, crewcraft_proto::posting::Rule>,
+    /// `posters` of the room whose members were listed last (task T540).
+    posters: Vec<String>,
     /// The person's teams (task T533).
     teams: Vec<crewcraft_proto::teams::Team>,
     /// The second set of features both sides know (task T443; `crewcraft_proto::more`).
@@ -178,6 +180,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             room_details: std::collections::BTreeMap::new(),
             archived_rooms: std::collections::BTreeSet::new(),
             posting: std::collections::BTreeMap::new(),
+            posters: Vec::new(),
             teams: Vec::new(),
             more: 0,
         };
@@ -815,8 +818,8 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     }
 
     /// The people in `room` and their roles (task T319a): `ListMembers`, then the members frame. `Unsupported`, with
-    /// nothing sent, without the feature. An answer that counts other people than it lists is `UnexpectedResponse` and
-    /// closes the session.
+    /// nothing sent, without the feature. An answer that counts other people than it lists, or without the posters frame
+    /// that comes first where the server has it, is `UnexpectedResponse` and closes the session.
     pub fn list_members(&mut self, room: &str, deadline: Instant) -> Result<Members, ChatError> {
         if !self.manages_members() {
             return Err(ChatError::Unsupported);
@@ -825,26 +828,45 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             (id, Response::Ok { cursor }) => (id, cursor),
             (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
         };
+        let mut posters = (!self.allows_posters()).then(Vec::new);
         loop {
             for event in self.receive(0, 0, deadline)? {
-                if let ClientEvent::Members { id: answered, members } = event
-                    && answered == id
-                {
-                    if u64::try_from(members.people.len()).ok() != Some(count) {
-                        self.closed = true;
-                        return Err(ChatError::UnexpectedResponse);
+                match event {
+                    ClientEvent::Posters { id: answered, people } if answered == id => posters = Some(people),
+                    ClientEvent::Members { id: answered, members } if answered == id => {
+                        let whole = u64::try_from(members.people.len()).ok() == Some(count);
+                        let Some(posters) = posters.filter(|_| whole) else {
+                            self.closed = true;
+                            return Err(ChatError::UnexpectedResponse);
+                        };
+                        self.posters = posters;
+                        return Ok(members);
                     }
-                    return Ok(members);
+                    _ => {}
                 }
             }
         }
+    }
+
+    /// Whether single members can be let post where only admins may (`more::POSTERS`, task T540).
+    pub fn allows_posters(&self) -> bool {
+        self.manages_members() && self.more & crewcraft_proto::more::POSTERS != 0
+    }
+
+    /// Those of the room whose members were listed last.
+    pub fn posters(&self) -> &[String] {
+        &self.posters
     }
 
     /// Make one `change` to `person` in `room`, who had the role `seen` when the asker last looked (task T319a), and
     /// return the cursor of the line it wrote there, or the room's head when there was nothing to change. `Unsupported`,
     /// with nothing sent, without the feature.
     pub fn change_member(&mut self, room: &str, person: &str, change: MemberChange, seen: MemberRole, deadline: Instant) -> Result<u64, ChatError> {
-        if !self.manages_members() {
+        let offered = match change {
+            MemberChange::AllowPosts | MemberChange::StopPosts => self.allows_posters(),
+            _ => self.manages_members(),
+        };
+        if !offered {
             return Err(ChatError::Unsupported);
         }
         self.request(Request::ChangeMember { room: room.to_owned(), person: person.to_owned(), change, seen }, 0, 0, deadline)

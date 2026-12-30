@@ -1,5 +1,5 @@
 //! Who is in a room: its people and roles, and adding, removing, leaving and changing a role (T319a, REQUIREMENTS 2.2
-//! "Group rooms").
+//! "Group rooms"), and letting a member post where only admins may (T540).
 //!
 //! Owns: `DurableServer::members_of` and `DurableServer::change_member`, the replay of the change's record (`replay`,
 //! called by `DurableServer::open`), the words of the line a change writes in the room, and who was taken out of a
@@ -13,6 +13,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crewcraft_proto::members::{Changes, MAX_LISTED_MEMBERS, MemberChange, MemberRole, Members};
+use crewcraft_proto::posting::Posting;
 use crewcraft_proto::teams::ChannelKind;
 
 use crate::direct;
@@ -39,7 +40,8 @@ pub enum MemberError {
     /// The person to add or to make an owner has no account they can use, the person to add to a private channel is not in
     /// its team, or the person to change is not in the room.
     NoSuchPerson,
-    /// The person has another role than the asker saw.
+    /// The person has another role than the asker saw. Or everyone can write in the room by now, so nobody needs to be let
+    /// post (task T540).
     Changed,
     /// The room would be left without an owner who can sign in.
     LastOwner,
@@ -63,7 +65,7 @@ fn wire(role: Role) -> MemberRole {
 /// The role a change gives; none for adding and removing.
 fn role_given(change: MemberChange) -> Option<Role> {
     match change {
-        MemberChange::Add | MemberChange::Remove => None,
+        MemberChange::Add | MemberChange::Remove | MemberChange::AllowPosts | MemberChange::StopPosts => None,
         MemberChange::MakeMember => Some(Role::Member),
         MemberChange::MakeAdmin => Some(Role::Admin),
         MemberChange::MakeOwner => Some(Role::Owner),
@@ -102,6 +104,8 @@ fn line(actor: &str, person: &str, change: MemberChange) -> String {
         MemberChange::Add => return format!("{actor} added {person}."),
         MemberChange::Remove if actor == person => return format!("{person} left."),
         MemberChange::Remove => return format!("{actor} removed {person}."),
+        MemberChange::AllowPosts => return format!("{actor} allowed {person} to post in this room."),
+        MemberChange::StopPosts => return format!("{actor} no longer allows {person} to post in this room."),
         MemberChange::MakeMember => "a member",
         MemberChange::MakeAdmin => "an admin",
         MemberChange::MakeOwner => "an owner",
@@ -142,7 +146,12 @@ pub(crate) fn apply(server: &mut Server, slug: &str, actor: &str, person: &str, 
         MemberChange::Remove if actor != person => {
             server.taken_out.entry(slug.to_owned()).or_default().insert(person.to_owned());
         }
-        MemberChange::Remove | MemberChange::MakeMember | MemberChange::MakeAdmin | MemberChange::MakeOwner => {}
+        MemberChange::Remove
+        | MemberChange::MakeMember
+        | MemberChange::MakeAdmin
+        | MemberChange::MakeOwner
+        | MemberChange::AllowPosts
+        | MemberChange::StopPosts => {}
     }
     Ok(cursor)
 }
@@ -180,6 +189,42 @@ impl DurableServer {
         Ok(Members { mine, changes: changes_of(&self.server, slug), more, people })
     }
 
+    /// Whom of the people `members_of` lists the room `slug` lets post though only admins may (task T540), in their order.
+    pub(crate) fn posters_of(&self, slug: &str, listed: &Members) -> Vec<String> {
+        let Ok(room) = self.server.room(slug) else { return Vec::new() };
+        listed.people.iter().map(|(person, _)| person).filter(|person| room.posters().contains(*person)).cloned().collect()
+    }
+
+    /// Let `person` post in the room `slug` though only admins may, or no longer (task T540): `change_member`, for a change
+    /// that is about what the person may do here and not about who is in the room, so that it is made in a channel of a
+    /// whole team too. Checks, in order: `actor` is in the room; it is a room with a rule of its own to except someone
+    /// from; `actor` is an admin or an owner; `person` is in it, and no guest; and `actor`'s message bucket.
+    fn change_poster(&mut self, actor: &str, asked: &Asked<'_>, now_ms: u64) -> Result<u64, MemberError> {
+        let Asked { room: slug, person, change, .. } = *asked;
+        let room = self.server.room(slug).map_err(|_| MemberError::NoSuchRoom)?;
+        let mine = room.role(actor).ok_or(MemberError::NoSuchRoom)?;
+        if own_changes(&self.server, slug) != Changes::Any {
+            return Err(MemberError::Fixed);
+        }
+        if mine < Role::Admin {
+            return Err(MemberError::NotAllowed);
+        }
+        let rule = room.rule_for(person);
+        match room.role(person) {
+            None => return Err(MemberError::NoSuchPerson),
+            Some(Role::Guest) => return Err(MemberError::NotAllowed),
+            // An admin posts anyway.
+            Some(Role::Admin | Role::Owner) => return Ok(room.head()),
+            Some(Role::Member) if rule.free == (change == MemberChange::AllowPosts) => return Ok(room.head()),
+            Some(Role::Member) if rule.posting == Posting::Everyone => return Err(MemberError::Changed),
+            Some(Role::Member) => {}
+        }
+        if !self.server.take_token(actor, now_ms) {
+            return Err(MemberError::RateLimited);
+        }
+        self.change_and_record(slug, actor, person, change, now_ms).map_err(MemberError::Durable)
+    }
+
     /// Make one `change` to `person` in the room `slug` as `actor`, and return the cursor of the line it wrote there,
     /// or the room's head when there was nothing to change (someone added who is in, a role they have). Checks, in
     /// order: `actor` is in the room; the room allows the change; `actor`'s role may make it at all; `person` is in the
@@ -191,6 +236,9 @@ impl DurableServer {
     pub fn change_member(&mut self, actor: &str, asked: &Asked<'_>, known: &dyn People, now_ms: u64) -> Result<u64, MemberError> {
         let Asked { room: slug, person, change, seen } = *asked;
         self.check_alive().map_err(MemberError::Durable)?;
+        if matches!(change, MemberChange::AllowPosts | MemberChange::StopPosts) {
+            return self.change_poster(actor, asked, now_ms);
+        }
         let room = self.server.room(slug).map_err(|_| MemberError::NoSuchRoom)?;
         let mine = room.role(actor).ok_or(MemberError::NoSuchRoom)?;
         let own = actor == person;
