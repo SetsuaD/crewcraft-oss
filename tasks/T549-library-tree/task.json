@@ -3,7 +3,20 @@
   "title": "Libraries as folders of the computer, from the command line",
   "crate": "crewcraft",
   "files": [
-    "crates/dav/src/server.rs"
+    "Cargo.lock",
+    "README.md",
+    "apps/crewcraft-server/Cargo.toml",
+    "apps/crewcraft/Cargo.toml",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/library_commands.rs",
+    "apps/crewcraft/src/library_tree.rs",
+    "apps/crewcraft/src/main.rs",
+    "crates/dav/src/lib.rs",
+    "crates/dav/src/server.rs",
+    "docs/FILES.md",
+    "docs/PARITY.md",
+    "docs/SECURITY-DESIGN.md",
+    "docs/SPEC.md"
   ],
   "test_path": "apps/crewcraft-server/tests/t549_library_tree.rs",
   "test_cmd": "cargo test -p crewcraft-server --test t549_library_tree",
