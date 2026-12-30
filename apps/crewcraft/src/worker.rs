@@ -40,6 +40,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crewcraft_client_core::administration::AdminAct;
 use crewcraft_client_core::answers::{AnswerAct, Answered};
 use crewcraft_client_core::call_acts::{CallAct, CallNow};
 use crewcraft_client_core::call_history::PastCall;
@@ -73,6 +74,7 @@ use crewcraft_proto::room_details::Detail;
 use crewcraft_proto::suggestions::Suggested;
 use crewcraft_proto::teams::{ChannelKind, SharedChannel, Team, TeamAsk};
 use crewcraft_proto::work_hours::{AllHours, Hours};
+use crewcraft_ui_model::administration::Administered;
 use crewcraft_ui_model::guest::{GuestCommand, GuestMeetingChange, GuestUpdate};
 use crewcraft_ui_model::library::{self, News, NotPut, Put};
 use crewcraft_ui_model::{CallPicturesState, CallSoundState, Command, DeviceTrouble, ScreensOffered, SoundLink, Transfer};
@@ -356,6 +358,13 @@ pub enum Event {
     ServiceLooks(bool),
     /// Whether a new team can start with the channels of another (task T556).
     TeamsLike(bool),
+    /// Whether the person was an administrator of the server when they signed in (task T572).
+    AdministrationOffered(bool),
+    /// The answer to `act`, after `Command::Administer`, or why it was not done.
+    Administered {
+        act: AdminAct,
+        answer: Result<Administered, String>,
+    },
     /// The page `Command::LookInto` asked for and whether there are more; or why there is none.
     Looked {
         ask: crewcraft_proto::look_into::Ask,
@@ -2048,6 +2057,7 @@ impl Run {
                     }
                 }
                 Some(Input::Command(Command::Find(ask))) => self.find(ask),
+                Some(Input::Command(Command::Administer(act))) => self.administer(act),
                 Some(Input::Command(Command::LookInto(ask))) => self.look_into(ask),
                 Some(Input::Command(Command::FindFiles(ask))) => self.find_files(ask),
                 Some(Input::Command(Command::Library(ask))) => self.library(ask),
@@ -2456,6 +2466,7 @@ impl Run {
         let feedback_offered = session.feedback_offered();
         let polls_offered = session.polls_offered();
         let finds = session.finds();
+        let administers = session.administers();
         let looks_into = session.looks_into();
         let a_service_looks = session.a_service_looks();
         let teams_like = session.makes_teams_like();
@@ -2527,6 +2538,7 @@ impl Run {
         self.emit(Event::RepeatsOffered(repeats_offered));
         self.emit(Event::PollsOffered(polls_offered));
         self.emit(Event::FindOffered(finds));
+        self.emit(Event::AdministrationOffered(administers));
         self.emit(Event::LookIntoOffered(looks_into));
         self.emit(Event::ServiceLooks(a_service_looks));
         self.emit(Event::TeamsLike(teams_like));
@@ -3722,6 +3734,27 @@ impl Run {
             self.next_here = Instant::now();
             self.say_here();
         }
+    }
+
+    /// What an administrator asks about the people of the server, or changes (T572).
+    fn administer(&mut self, act: AdminAct) {
+        let changes = !matches!(act, AdminAct::People { .. } | AdminAct::Devices { .. });
+        let answer = match self.session.as_mut().map(|session| session.administer(&self.endpoint, act.clone())) {
+            None => Err(NOT_CONNECTED.to_owned()),
+            Some(Ok(done)) => Ok(done),
+            Some(Err(LabError::Chat(ChatError::Rejected(code)))) => Err(crate::people_commands::refusal(code).to_owned()),
+            // Such an address is not even sent.
+            Some(Err(LabError::Chat(ChatError::Request(_)))) => Err(crate::people_commands::refusal(E_BAD_TEXT).to_owned()),
+            Some(Err(error)) => {
+                let problem = self.request_failed(error);
+                Err(if changes && problem.ends_session() {
+                    "The connection was lost before the server answered. It may have been done.".to_owned()
+                } else {
+                    problem.to_string()
+                })
+            }
+        };
+        self.emit(Event::Administered { act, answer });
     }
 
     /// What a moderator reads in rooms they need not be in (T495).

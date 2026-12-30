@@ -122,6 +122,8 @@
 //!   `answers` for its fields and the frame (195).
 //! - tag 125 `FreeTimes` (task T571), announced by `more::FREE_TIMES`: when the people of a room are taken. See `free_times`
 //!   for its fields and the frame (196).
+//! - tag 126 `Administer` (task T572), announced by `more::ADMINISTRATION`: an administrator looks after the server's people.
+//!   See `administration` for its fields and the frame (197).
 //! - tags 104 `LIST_FOLDER`, 105 `LIST_DOCUMENT` and 106 `CHANGE_LIBRARY` (task T541), announced by `more::LIBRARIES`:
 //!   `Library`. See `library` for their fields and the frames that follow the first two (178, 179). 107 `TAKE_FILE` (T543)
 //!   is another `Library`, answered by an id frame (133), and so is 108 `FIND_DOCUMENTS` (T546), answered by a found frame
@@ -491,6 +493,8 @@ pub const MEETING_SERIES: u8 = 123;
 pub const MEETING_ANSWERS: u8 = 124;
 /// `FreeTimes` (task T571).
 pub const FREE_TIMES: u8 = 125;
+/// `Administer` (task T572).
+pub const ADMINISTER: u8 = 126;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -949,6 +953,8 @@ pub enum Request {
     MeetingAnswers(crate::answers::AnswerAct),
     /// When the people of a room are taken (task T571; `free_times`).
     FreeTimes(crate::free_times::TimesAsk),
+    /// Look after the people of the server (task T572; `administration`).
+    Administer(crate::administration::AdminAct),
     /// Read when people work, or give the person's own hours (task T559; `work_hours`).
     WorkHours(crate::work_hours::HoursAsk),
     /// Find people, read a card, or give the person's own details (task T560; `directory`).
@@ -1420,6 +1426,11 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.extend_from_slice(&id.to_be_bytes());
             crate::free_times::write_ask(&mut out, ask)?;
         }
+        Request::Administer(act) => {
+            out.push(ADMINISTER);
+            out.extend_from_slice(&id.to_be_bytes());
+            crate::administration::write_act(&mut out, act)?;
+        }
         Request::MeetingRoles { meeting, act } => {
             out.push(MEETING_ROLES);
             out.extend_from_slice(&id.to_be_bytes());
@@ -1875,7 +1886,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != CALL_ACT
         && tag != SET_ABSENCE
         && tag != LIST_GROUPS
-        && !(CREATE_TEAM..=FREE_TIMES).contains(&tag)
+        && !(CREATE_TEAM..=ADMINISTER).contains(&tag)
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -2290,6 +2301,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         MEETING_SERIES => Request::MeetingSeries(crate::series::read_series(bytes, &mut pos)?),
         MEETING_ANSWERS => Request::MeetingAnswers(crate::answers::read_answers(bytes, &mut pos)?),
         FREE_TIMES => Request::FreeTimes(crate::free_times::read_ask(bytes, &mut pos)?),
+        ADMINISTER => Request::Administer(crate::administration::read_act(bytes, &mut pos)?),
         MEETING_ROLES => {
             let meeting = read_u64(bytes, &mut pos)?;
             let act = crate::call_acts::read_act(bytes, &mut pos)?;
@@ -3009,7 +3021,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 126, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 127, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

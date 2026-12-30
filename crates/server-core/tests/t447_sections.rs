@@ -80,7 +80,7 @@ impl Fixture {
 fn newer(fixture: &mut Fixture, user: &str) -> Connection {
     let mut connection = Connection::with_features(user, FEATURE_MORE);
     let (answer, _) = fixture.ask(&mut connection, &Request::MoreFeatures { features: more::ALL }, T0);
-    assert_eq!(answer, Response::Ok { cursor: more::ALL & !more::FEEDBACK & !more::SERVICE_LOOKS });
+    assert_eq!(answer, Response::Ok { cursor: more::ALL & !more::FEEDBACK & !more::SERVICE_LOOKS & !more::ADMINISTRATION });
     connection
 }
 

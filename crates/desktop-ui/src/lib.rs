@@ -14,6 +14,7 @@
 mod about;
 mod absence;
 mod access;
+mod administration;
 mod app_update;
 pub mod appearance;
 mod attendance;
@@ -389,6 +390,13 @@ pub enum Update {
     ServiceLooks(bool),
     /// Whether a new team can start with the channels of another (T556).
     TeamsLike(bool),
+    /// Whether the person was an administrator of the server when they signed in (task T572).
+    AdministrationOffered(bool),
+    /// The answer to `act`, after `Command::Administer`, or why it was not done.
+    Administered {
+        act: crewcraft_client_core::administration::AdminAct,
+        answer: Result<crewcraft_ui_model::administration::Administered, String>,
+    },
     /// The page `Command::LookInto` asked for and whether there are more; or why there is none.
     Looked {
         ask: crewcraft_client_core::look_into::Ask,
@@ -951,6 +959,8 @@ impl fmt::Debug for Update {
             Self::ServiceLooks(looks) => f.debug_tuple("ServiceLooks").field(looks).finish(),
             Self::TeamsLike(offered) => f.debug_tuple("TeamsLike").field(offered).finish(),
             Self::LookIntoOffered(offered) => f.debug_tuple("LookIntoOffered").field(offered).finish(),
+            Self::AdministrationOffered(offered) => f.debug_tuple("AdministrationOffered").field(offered).finish(),
+            Self::Administered { answer, .. } => f.debug_struct("Administered").field("done", &answer.is_ok()).finish_non_exhaustive(),
             // What people wrote is not for a log.
             Self::Looked { ask, .. } => f.debug_struct("Looked").field("ask", ask).finish_non_exhaustive(),
             Self::FilePagesOffered(offered) => f.debug_tuple("FilePagesOffered").field(offered).finish(),
@@ -1278,6 +1288,7 @@ pub struct Window {
     receipts: receipts::Receipts,
     reports: reports::Reports,
     feedback: feedback::Feedback,
+    administration: administration::Administration,
     look_into: look_into::LookInto,
     later: later::Later,
     polls: polls::Polls,
@@ -1993,6 +2004,14 @@ impl Window {
                 self.files_page.offered = offered;
             }
             Update::LookIntoOffered(offered) => self.look_into.offered = offered,
+            Update::AdministrationOffered(offered) => {
+                // Somebody who is no administrator any more sees nobody's devices.
+                if self.administration.offered && !offered {
+                    self.administration = administration::Administration::default();
+                }
+                self.administration.offered = offered;
+            }
+            Update::Administered { act, answer } => self.administered(&act, answer),
             Update::ServiceLooks(looks) => self.look_into.service_looks = looks,
             Update::TeamsLike(offered) => self.new_room.likes_offered = offered,
             Update::Looked { ask, answer } => self.looked_into(&ask, answer),
@@ -2291,6 +2310,7 @@ impl Window {
                 self.receipts = receipts::Receipts::default();
                 self.reports = reports::Reports::default();
                 self.feedback = feedback::Feedback::default();
+                self.administration = administration::Administration::default();
                 self.look_into = look_into::LookInto::default();
                 self.later = later::Later::default();
                 self.polls = polls::Polls::default();
@@ -2435,6 +2455,7 @@ impl Window {
             self.versions_ui(ui);
             self.reports_ui(ui);
             self.feedback_ui(ui);
+            self.administration_ui(ui);
             self.look_into_ui(ui);
             self.later_ui(ui);
             self.polls_ui(ui);
@@ -3307,6 +3328,7 @@ impl Window {
                     self.quiet_button(ui, true);
                     self.colors_button(ui, true);
                     self.own_devices_button(ui, true);
+                    self.administration_button(ui);
                     self.feedback_button(ui, true);
                     self.about_button(ui, true);
                     if ui.add_sized([ui.available_width(), TOUCH_TARGET], egui::Button::new("Sign out")).clicked() {
@@ -3455,6 +3477,7 @@ impl Window {
             || self.versions.open
             || self.reports.dialog_open()
             || self.feedback.open
+            || self.administration.open
             || self.look_into.open
             || self.later.dialog_open()
             || self.polls.dialog_open()

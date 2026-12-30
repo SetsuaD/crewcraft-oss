@@ -349,6 +349,20 @@ impl<A: DeviceAuth> DeviceAuth for BeforeSignIn<A> {
         self.inner.own_devices(session, ask, now_ms)
     }
 
+    // The defaults would know of no administrator (task T572).
+    fn administers(&self) -> bool {
+        self.inner.administers()
+    }
+
+    fn administer(
+        &self,
+        session: &Self::Session,
+        act: &crewcraft_proto::administration::AdminAct,
+        now_ms: u64,
+    ) -> Result<Option<crate::administration::Administered>, AuthError> {
+        self.inner.administer(session, act, now_ms)
+    }
+
     // The default would renew nothing (task T242).
     fn renew(&self, session: &Self::Session, csr: &[u8], now_ms: u64) -> Result<Option<crate::device_session::Renewal>, AuthError> {
         self.inner.renew(session, csr, now_ms)

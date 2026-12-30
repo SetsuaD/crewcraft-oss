@@ -1,5 +1,6 @@
 //! Transport adapters for the CrewCraft server binary.
 
+pub mod administration;
 pub mod app_releases;
 pub mod audit_file;
 pub mod backup;

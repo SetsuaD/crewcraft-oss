@@ -10,6 +10,7 @@ use crewcraft_client_core::requests::Reply as RequestReply;
 use crewcraft_client_core::room_view::{CurrentWindow, GuestLobbyState, Importance, RoomView, Unloaded};
 use crewcraft_client_core::session::{ClientSession, Phase, SessionError};
 use crewcraft_proto::activity::{ActivityFilter, ActivityKind, ActivitySnapshot};
+use crewcraft_proto::administration::{AdminAct, AdminAnswer};
 use crewcraft_proto::answers::{AnswerAct, Answered};
 use crewcraft_proto::attendance::Attendance;
 use crewcraft_proto::call_acts::{CallAct, CallNow};
@@ -45,7 +46,10 @@ use crewcraft_proto::series::{Occurrence, SeriesAct};
 use crewcraft_proto::signin::{self, Opening, SignIn};
 use crewcraft_proto::versions::EarlierVersion;
 use crewcraft_proto::work_hours::{AllHours, Hours, HoursAsk};
+use crewcraft_ui_model::administration::{Administered, Invited};
 use zeroize::Zeroizing;
+
+use crate::server_endpoint::ServerEndpoint;
 
 /// The most earlier versions of one message the app reads (task T479).
 const MAX_VERSIONS: usize = 96;
@@ -1394,6 +1398,42 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     /// Whether a service may read rooms it is not in (`more::SERVICE_LOOKS`, task T554).
     pub fn a_service_looks(&self) -> bool {
         self.more & crewcraft_proto::more::SERVICE_LOOKS != 0
+    }
+
+    /// Whether this person was an administrator when they signed in (`more::ADMINISTRATION`, task T572).
+    pub fn administers(&self) -> bool {
+        self.more & crewcraft_proto::more::ADMINISTRATION != 0
+    }
+
+    /// Look after the people of the server (task T572). `endpoint` is what an invitation is made for.
+    pub fn administer(&mut self, endpoint: &ServerEndpoint, act: AdminAct, deadline: Instant) -> Result<Administered, ChatError> {
+        if !self.administers() {
+            return Err(ChatError::Unsupported);
+        }
+        let follows = matches!(act, AdminAct::People { .. } | AdminAct::Devices { .. } | AdminAct::Invite { .. });
+        let id = match self.exchange(Request::Administer(act), 0, 0, deadline)? {
+            (_, Response::Ok { cursor }) if !follows => return Ok(Administered::Done(cursor)),
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                match event {
+                    ClientEvent::Devices { id: answered, devices } if answered == id => return Ok(Administered::Devices(devices)),
+                    ClientEvent::Administration { id: answered, answer } if answered == id => {
+                        return match answer {
+                            AdminAnswer::People { people, more } => Ok(Administered::People { people, more }),
+                            AdminAnswer::Invitation(invitation) => {
+                                let link =
+                                    endpoint.invitation_link(&invitation.code, invitation.organization).ok_or(ChatError::UnexpectedResponse)?;
+                                Ok(Administered::Invited(Invited { link, expires_ms: invitation.expires_ms }))
+                            }
+                        };
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 
     /// Whether the server lets moderators look into rooms they are not in (`more::LOOK_INTO`, task T495).

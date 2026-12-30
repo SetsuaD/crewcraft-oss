@@ -27,6 +27,7 @@ use crewcraft::lab_device::{LabDevice, LabDeviceKey};
 use crewcraft::library_commands::{self, COMMANDS as LIBRARY_COMMANDS};
 use crewcraft::library_tree::{self, Shown};
 use crewcraft::meeting_commands;
+use crewcraft::people_commands;
 use crewcraft::room_commands::{self, printable};
 use crewcraft::second_start;
 #[cfg(not(target_os = "ios"))]
@@ -118,10 +119,10 @@ fn run(args: &[OsString]) -> io::Result<()> {
             drop(password);
             println!("Enrollment complete. Use a newer authenticator code for the first sign-in.");
             println!("Keep this client open to retain its lab device key across server restarts.");
+            let server = ServerEndpoint::new(address, LAB_SERVER, pin, &root_der).map_err(lab_error)?;
             if what == "chat" {
-                chat_loop(&device, LAB_SERVER, email, room)?;
+                chat_loop(&device, &server, email, room)?;
             } else {
-                let server = ServerEndpoint::new(address, LAB_SERVER, pin, &root_der).map_err(lab_error)?;
                 call(server, &device, email, room, meeting)?;
             }
         }
@@ -670,7 +671,8 @@ fn call(server: ServerEndpoint, device: &LabDevice<'_>, email: &str, room: &str,
     crewcraft::call_command::join(&worker, credentials, room, meeting, &lines, &mut |line| println!("{line}")).map_err(io::Error::other)
 }
 
-fn chat_loop(device: &LabDevice<'_>, server: &str, email: &str, room: &str) -> io::Result<()> {
+fn chat_loop(device: &LabDevice<'_>, endpoint: &ServerEndpoint, email: &str, room: &str) -> io::Result<()> {
+    let server = LAB_SERVER;
     let mut session = None;
     println!("Type signin to connect.");
     loop {
@@ -777,6 +779,7 @@ fn chat_loop(device: &LabDevice<'_>, server: &str, email: &str, room: &str) -> i
                 .or_else(|| meeting_commands::run_file(active, server, command))
                 .or_else(|| meeting_commands::run(active, room, command))
                 .or_else(|| device_commands::run(active, command))
+                .or_else(|| people_commands::run(active, endpoint, command))
             {
                 match answer {
                     Ok(said) => println!("{said}"),
@@ -784,10 +787,11 @@ fn chat_loop(device: &LabDevice<'_>, server: &str, email: &str, room: &str) -> i
                 }
             } else {
                 println!(
-                    "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {TEAM_COMMANDS}, {LIBRARY_COMMANDS}, {SHARE_COMMANDS}, {}, {}, {}, signin, quit.",
+                    "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {TEAM_COMMANDS}, {LIBRARY_COMMANDS}, {SHARE_COMMANDS}, {}, {}, {}, {}, signin, quit.",
                     room_commands::COMMANDS,
                     meeting_commands::COMMANDS,
-                    device_commands::COMMANDS
+                    device_commands::COMMANDS,
+                    people_commands::COMMANDS
                 );
             }
         } else {

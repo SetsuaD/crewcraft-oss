@@ -225,6 +225,18 @@ directory (Linux and macOS; task T238). It is a local channel for the server's o
 On Windows the Rust standard library offers neither Unix domain sockets nor named pipes, and CrewCraft's crates use no
 `unsafe` code, so a Windows server has no control socket: there, these commands still need the server stopped.
 
+### Administration from the app (task T572)
+
+An administrator looks after people over their own signed-in session: their device's certificate and its sign-in are checked as
+for any request, and the server looks the role up again for each one, so taking it away counts at once. The role covers only
+people who have none: not oneself, no other administrator and no moderator, so a stolen administrator's session cannot take
+over a more trusted one. It can take over anybody else, by letting them start over and inviting them: there is no second
+approval and no fresh code is asked for yet (REQUIREMENTS.md section 2.12 wants one for TOTP). What there is, is the audit log:
+the entry with the administrator's name is written before anything is changed, and without it nothing is.
+
+The invitation is made as for the command and leaves the server once, in the answer to that request. Neither side writes it to
+a log, and the app forgets it when the page is left.
+
 ### Another device of someone who has an account (task T418b)
 
 Someone who has an account enrolls another device with a new invitation for their address, over the same two calls:

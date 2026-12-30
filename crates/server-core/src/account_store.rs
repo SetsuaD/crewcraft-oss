@@ -234,6 +234,8 @@ pub struct AccountStore<L: AppendLog = AccountJournal> {
     expected: std::collections::BTreeSet<String>,
     /// The people `set_moderator` made moderators.
     moderators: std::collections::BTreeSet<String>,
+    /// Those who look after its people (task T572).
+    administrators: std::collections::BTreeSet<String>,
     sessions: Sessions,
     /// The person each external `(issuer, subject)` signs in as, and the reverse (T611b).
     external: BTreeMap<(String, String), String>,
@@ -304,6 +306,7 @@ impl<L: AppendLog> AccountStore<L> {
             services: BTreeMap::new(),
             expected: std::collections::BTreeSet::new(),
             moderators: std::collections::BTreeSet::new(),
+            administrators: std::collections::BTreeSet::new(),
             sessions: Sessions::new(),
             external: BTreeMap::new(),
             bound: BTreeMap::new(),
@@ -461,7 +464,7 @@ impl<L: AppendLog> AccountStore<L> {
             AccountOp::ServiceRemoved { name } | AccountOp::ServiceDirect { name, .. } | AccountOp::ServiceLooks { name, .. } => {
                 self.live_service(name)
             }
-            AccountOp::Moderator { email, .. } => {
+            AccountOp::Moderator { email, .. } | AccountOp::Administrator { email, .. } => {
                 canonical(email)?;
                 if self.people.contains_key(email) { Ok(()) } else { Err(StoreError::NoSuchPerson) }
             }
@@ -636,11 +639,12 @@ impl<L: AppendLog> AccountStore<L> {
                 self.services.get_mut(name).ok_or(StoreError::NoSuchService)?.direct = *on;
                 Ok(())
             }
-            AccountOp::Moderator { email, on } => {
+            AccountOp::Moderator { email, on } | AccountOp::Administrator { email, on } => {
+                let role = if matches!(op, AccountOp::Moderator { .. }) { &mut self.moderators } else { &mut self.administrators };
                 if *on {
-                    self.moderators.insert(email.clone())
+                    role.insert(email.clone())
                 } else {
-                    self.moderators.remove(email)
+                    role.remove(email)
                 };
                 Ok(())
             }
@@ -652,6 +656,7 @@ impl<L: AppendLog> AccountStore<L> {
                 self.people.remove(email);
                 self.expected.remove(email);
                 self.moderators.remove(email);
+                self.administrators.remove(email);
                 if let Some(identity) = self.bound.remove(email) {
                     self.external.remove(&identity);
                 }
@@ -937,14 +942,42 @@ impl<L: AppendLog> AccountStore<L> {
     /// Whether the person is a moderator (task T486). For somebody whose access an `authorizer` decides, it decides this too,
     /// with the capability "moderate"; for everybody else `set_moderator` does.
     pub fn moderates(&self, email: &str, authorizer: bool) -> bool {
+        self.has_role(email, authorizer, crewcraft_authz::Capability::Moderate, &self.moderators)
+    }
+
+    /// Make a person an administrator of the server, or no longer (task T572). `Ok(false)` when they were that already.
+    pub fn set_administrator(&mut self, email: &str, on: bool) -> Result<bool, StoreError> {
+        let changes = on != self.administrators.contains(email);
+        if changes || !self.people.contains_key(email) {
+            self.commit(AccountOp::Administrator { email: email.to_string(), on })?;
+        }
+        Ok(changes)
+    }
+
+    /// Whether the person is an administrator (task T572), decided as `moderates` is, with the capability "administer".
+    pub fn administers(&self, email: &str, authorizer: bool) -> bool {
+        self.has_role(email, authorizer, crewcraft_authz::Capability::Administer, &self.administrators)
+    }
+
+    fn has_role(&self, email: &str, authorizer: bool, needs: crewcraft_authz::Capability, named: &std::collections::BTreeSet<String>) -> bool {
         if !self.can_take_part(email, authorizer) {
             return false;
         }
         if authorizer && self.bound.contains_key(email) {
             let grant = self.authorization.get(email).and_then(|record| record.grant.as_ref());
-            return grant.is_some_and(|grant| grant.capabilities.has(crewcraft_authz::Capability::Moderate));
+            return grant.is_some_and(|grant| grant.capabilities.has(needs));
         }
-        self.moderators.contains(email)
+        named.contains(email)
+    }
+
+    /// Whether an invitation for the person was not used yet.
+    pub fn invited(&self, email: &str) -> bool {
+        !self.poisoned && self.invites.holds_for(email)
+    }
+
+    /// The addresses such invitations are for, services among them.
+    pub fn all_invited(&self) -> impl Iterator<Item = &str> {
+        self.invites.addresses().filter(|_| !self.poisoned)
     }
 
     /// Let a person start over (task T468), in one record: their password, authenticator and binding to an external

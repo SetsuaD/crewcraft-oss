@@ -218,12 +218,22 @@ fn the_operator_says_who_moderates() {
     assert_eq!(says("on"), format!("{PERSON} is now a moderator."));
     assert_eq!(says("on"), format!("{PERSON} was already a moderator."));
     assert!(!server(&["person-moderator", d, PERSON, "maybe"]).status.success());
+    // And who looks after its people (task T572).
+    let administers = |on: &str| succeeded(&server(&["person-administrator", d, "Person@Example.org", on])).trim_end().to_owned();
+    assert_eq!(administers("on"), format!("{PERSON} is now an administrator."));
+    assert_eq!(administers("on"), format!("{PERSON} already was an administrator."));
+    assert!(succeeded(&server(&["people", d])).contains("\tadministrator, moderator"));
     serving.terminate();
+    assert_eq!(administers("off"), format!("{PERSON} is now no administrator."));
     // Stopped, the command opens the directory itself.
     assert_eq!(says("on"), format!("{PERSON} was already a moderator."));
     assert_eq!(says("off"), format!("{PERSON} is now not a moderator."));
 
     let audit = succeeded(&server(&["audit", d]));
     let told: Vec<&str> = audit.lines().filter_map(|line| line.split_once(": ")).map(|(_, action)| action).collect();
-    assert_eq!(told, ["invite {}", "moderator {} on", "moderator {} off"].map(|what| format!("person.{}", what.replace("{}", PERSON))));
+    assert_eq!(
+        told,
+        ["invite {}", "moderator {} on", "administrator {} on", "administrator {} off", "moderator {} off"]
+            .map(|what| format!("person.{}", what.replace("{}", PERSON)))
+    );
 }

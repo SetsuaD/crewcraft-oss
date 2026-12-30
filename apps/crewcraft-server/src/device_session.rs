@@ -20,6 +20,8 @@ use crewcraft_server_core::look_into::Looked;
 use crewcraft_server_core::new_room::{Nobody, People};
 use crewcraft_server_core::session::{DurableSessionError, Phase, Session};
 
+use crate::administration::{self, Administered};
+
 const PASSWORD_SIGN_IN_FRAME: usize = 1 + 2 + MAX_EMAIL_BYTES + 2 + MAX_PASSWORD_BYTES + CODE_LEN;
 /// The largest `FinishExternal` opening (task T611a): code, verifier and redirect URI, each with a `u16` length.
 const FINISH_EXTERNAL_FRAME: usize = 1 + 2 + MAX_AUTH_CODE_BYTES + 2 + MAX_VERIFIER_LEN + 2 + MAX_REDIRECT_BYTES;
@@ -122,6 +124,23 @@ pub trait DeviceAuth {
         Ok(Some(DevicesAnswer::NoSuchDevice))
     }
 
+    /// Whether this person is an administrator of the server (task T572). The default knows of none.
+    fn administers(&self) -> bool {
+        false
+    }
+
+    /// Do what an administrator asks about the server's people (task T572). `Ok(None)` when the session is no longer live, as
+    /// `with_live_session`. The default refuses.
+    fn administer(
+        &self,
+        session: &Self::Session,
+        act: &crewcraft_proto::administration::AdminAct,
+        now_ms: u64,
+    ) -> Result<Option<Administered>, AuthError> {
+        let _ = (session, act, now_ms);
+        Ok(Some(Administered::Refused(crewcraft_server_core::dispatch::E_NOT_ALLOWED)))
+    }
+
     /// The enrolled device the transport verified, when known: media credentials name it (task T360b2).
     fn device(&self) -> Option<u64> {
         None
@@ -216,6 +235,8 @@ pub enum DeviceSessionError {
     InvalidAppReply,
     /// The answer about the person's devices could not be encoded (task T469).
     InvalidDevicesReply,
+    /// The answer to an administrator could not be encoded (task T572).
+    InvalidAdministrationReply,
     /// The answer to feedback could not be encoded (task T506).
     InvalidFeedbackReply,
     /// What a moderator read cannot be written to the audit log, so they get nothing (task T495).
@@ -424,7 +445,8 @@ pub fn serve_with_media<S: Read + Write, A: DeviceAuth>(
         };
         (user, session)
     };
-    let mut session = Session::new(&user, server_side).with_device(auth.device()).with_feedback(auth.takes_feedback());
+    let mut session =
+        Session::new(&user, server_side).with_device(auth.device()).with_feedback(auth.takes_feedback()).with_administrator(auth.administers());
     loop {
         reset_deadline(stream)?;
         let Some(request) = frame::read_frame(stream, MAX_FRAME)? else {
@@ -494,6 +516,16 @@ pub fn serve_with_media<S: Read + Write, A: DeviceAuth>(
                 return Err(DeviceSessionError::SessionEnded);
             };
             let answer = answer_devices(devices, &answer)?;
+            reset_deadline(stream)?;
+            stream.write_all(&answer)?;
+            stream.flush()?;
+        }
+        // And what an administrator asks (task T572), which is in the accounts too.
+        if let Some(asked) = session.take_administer() {
+            let Some(done) = auth.administer(&handle, &asked.act, now_ms()).map_err(DeviceSessionError::Auth)? else {
+                return Err(DeviceSessionError::SessionEnded);
+            };
+            let answer = administration::frames(asked.id, &done).map_err(|_| DeviceSessionError::InvalidAdministrationReply)?;
             reset_deadline(stream)?;
             stream.write_all(&answer)?;
             stream.flush()?;

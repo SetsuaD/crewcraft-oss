@@ -28,6 +28,7 @@ use crewcraft_accounts::throttle::Throttle;
 use crewcraft_authz::{Access, Area, Capability, commit_decision};
 use crewcraft_oidc::Identity;
 use crewcraft_pki::{Claims, DeviceIssuer};
+use crewcraft_proto::administration::AdminAct;
 use crewcraft_proto::devices::{EndDevice, OwnDevice};
 use crewcraft_proto::signin::SignIn;
 use crewcraft_server_core::account_store::{AccountStore, StoreError};
@@ -41,6 +42,7 @@ use crewcraft_totp::Totp;
 use rand_core::{OsRng, RngCore};
 use x509_parser::parse_x509_certificate;
 
+use crate::administration::{self, Administered, Asking};
 use crate::app_releases::AppReleases;
 use crate::audit_file::Audit;
 use crate::device_session::{AuthError, CommittedSignIn, DeviceAuth, DevicesAnswer, Renewal};
@@ -342,6 +344,16 @@ impl DeviceAuth for StoredDeviceAuth {
 
     fn own_devices(&self, session: &Self::Session, ask: DevicesAsk, now_ms: u64) -> Result<Option<DevicesAnswer>, AuthError> {
         self.with_live_store(session, now_ms, |store| self.answer_devices(store, ask, now_ms))?.transpose()
+    }
+
+    fn administers(&self) -> bool {
+        self.store.lock().is_ok_and(|store| store.administers(&self.user, self.asks_authorizer()))
+    }
+
+    fn administer(&self, session: &Self::Session, act: &AdminAct, now_ms: u64) -> Result<Option<Administered>, AuthError> {
+        let (authorizer, organization) = (self.asks_authorizer(), self.external.is_some());
+        let asking = Asking { user: &self.user, authorizer, organization, audit: self.audit.as_deref(), now_ms };
+        self.with_live_store(session, now_ms, |store| administration::administer(store, &asking, act))
     }
 
     fn renew(&self, session: &Self::Session, csr: &[u8], now_ms: u64) -> Result<Option<Renewal>, AuthError> {

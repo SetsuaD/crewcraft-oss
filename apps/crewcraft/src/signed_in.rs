@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use crewcraft_client_core::notify::Settings;
 use crewcraft_client_core::room_view::{GuestLobbyState, Importance, Shown, Unloaded};
 use crewcraft_client_core::sections::{self, Edit, Section};
+use crewcraft_proto::administration::AdminAct;
 use crewcraft_proto::answers::{AnswerAct, Answered};
 use crewcraft_proto::call_acts::{CallAct, CallNow};
 use crewcraft_proto::call_history::PastCall;
@@ -48,11 +49,13 @@ use crewcraft_proto::series::{Occurrence, SeriesAct};
 use crewcraft_proto::signin::{CODE_LEN, MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES, SignIn, TOKEN_LEN};
 use crewcraft_proto::versions::EarlierVersion;
 use crewcraft_proto::work_hours::{AllHours, Hours};
+use crewcraft_ui_model::administration::Administered;
 use zeroize::Zeroizing;
 
 use crate::chat_session::{ChatError, ChatSession, Negotiation};
 use crate::connect::Transport;
 use crate::lab_client::LabError;
+use crate::server_endpoint::ServerEndpoint;
 use crate::transfers::{Download, Save, Upload};
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
@@ -537,6 +540,16 @@ impl SignedInSession {
     /// Find people, read a card, or give the person's own details, which is answered `None` (task T560).
     pub fn directory(&mut self, ask: DirectoryAsk) -> Result<Option<DirectoryAnswer>, LabError> {
         self.chat.directory(ask, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether this person was an administrator of the server when they signed in (task T572).
+    pub fn administers(&self) -> bool {
+        self.chat.administers()
+    }
+
+    /// Look after the people of the server, as an administrator (task T572). `endpoint` is this server.
+    pub fn administer(&mut self, endpoint: &ServerEndpoint, act: AdminAct) -> Result<Administered, LabError> {
+        self.chat.administer(endpoint, act, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether the server lets moderators look into rooms they are not in (task T495).

@@ -159,7 +159,13 @@ fn people<L: AppendLog>(accounts: &AccountStore<L>) -> Vec<String> {
     let line = |email: &str| {
         let devices = accounts.devices_of(email).iter().filter(|device| !device.revoked).count();
         let state = if accounts.expects(email) { "added" } else { ["active", "no device"][usize::from(devices == 0)] };
-        format!("{email}\t{state}\t{devices}\t{}", if accounts.moderates(email, false) { "moderator" } else { "-" })
+        let roles = match (accounts.administers(email, false), accounts.moderates(email, false)) {
+            (true, true) => "administrator, moderator",
+            (true, false) => "administrator",
+            (false, true) => "moderator",
+            (false, false) => "-",
+        };
+        format!("{email}\t{state}\t{devices}\t{roles}")
     };
     accounts.emails().chain(accounts.expected()).map(line).collect()
 }

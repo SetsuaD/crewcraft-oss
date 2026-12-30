@@ -1116,6 +1116,8 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::Versions { room, target, answer } => vec![Update::Versions { room, target, answer }],
         Event::PresenceOffered(offered) => vec![Update::PresenceOffered(offered)],
         Event::Presence(presence) => vec![Update::Presence(presence)],
+        Event::AdministrationOffered(offered) => vec![Update::AdministrationOffered(offered)],
+        Event::Administered { act, answer } => vec![Update::Administered { act, answer }],
         Event::LookIntoOffered(offered) => vec![Update::LookIntoOffered(offered)],
         Event::ServiceLooks(looks) => vec![Update::ServiceLooks(looks)],
         Event::TeamsLike(offered) => vec![Update::TeamsLike(offered)],

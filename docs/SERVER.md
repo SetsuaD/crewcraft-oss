@@ -153,7 +153,7 @@ these commands cannot open data in which someone was reset.
 ### Who and what there is
 
 ```sh
-sudo -u crewcraft crewcraft-server people /var/lib/crewcraft                    # address, state, devices that work, moderator
+sudo -u crewcraft crewcraft-server people /var/lib/crewcraft                    # address, state, devices that work, roles
 sudo -u crewcraft crewcraft-server rooms /var/lib/crewcraft                     # short name, kind, people, an owner, name
 sudo -u crewcraft crewcraft-server rooms /var/lib/crewcraft person@example.org  # the rooms of one person
 sudo -u crewcraft crewcraft-server room-members /var/lib/crewcraft <room>       # address and role
@@ -263,6 +263,33 @@ the connection ends and the moderator sees nothing.
 Someone who starts over (`person-reset`) is no moderator afterwards. For people whose access an external authorizer
 decides, its capability `moderate` decides this too, and this command does not ([AUTHORIZER.md](AUTHORIZER.md)). A server
 from before this command cannot open data in which someone was made a moderator or a message was reported.
+
+### Administrators
+
+Somebody can look after the people of the server from the app, without a shell on this machine:
+
+```sh
+sudo -u crewcraft crewcraft-server person-administrator /var/lib/crewcraft person@example.org on       # or off
+```
+
+In the app it is "People of this server" (Ctrl+K, "Look after the people of this server"; on a phone under Account), and on
+the command line `server-people` and `server-person`. An administrator lists everybody with an account, added or invited, adds
+somebody, makes an invitation for them, sees a person's devices and removes a lost one, and lets somebody start over who lost
+their password or authenticator. It is what `person-add`, `invite`, `person-devices`, `person-revoke` and `person-reset` do here.
+
+An administrator cannot change themselves, another administrator or a moderator: do that with the commands here. The app shows
+an invitation link once and does not keep it. It names the server as you named it at `first-run`, so people must reach it by
+that name and port.
+
+Each change is in the audit log (`crewcraft-server audit`) with the administrator's name: `person.add`, `person.invite`,
+`device.revoke` and `person.reset`. The entry is written first; when it cannot be written, nothing is changed. Name as
+administrators only people you trust with every account that has no role: whoever may let somebody start over and invite them
+again could take their place, and only the audit log would show it.
+
+Someone who starts over is no administrator afterwards, and nobody is one at first, also not the person named with `--admin` at
+`first-run`. For people whose access an external authorizer decides, its capability `administer` decides this too, and this
+command does not ([AUTHORIZER.md](AUTHORIZER.md)). A server from before this command cannot open data in which someone was made
+an administrator.
 
 ### Service accounts
 

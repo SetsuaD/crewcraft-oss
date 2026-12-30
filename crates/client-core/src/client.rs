@@ -73,6 +73,8 @@ pub enum ClientEvent {
     Presence { id: u32, presence: crewcraft_proto::presence::Presence },
     /// Who else writes in the room that `Writing` request `id` asked about (T483).
     Writing { id: u32, people: Vec<String> },
+    /// People of the server or an invitation, answering `Administer` request `id` (T572).
+    Administration { id: u32, answer: crewcraft_proto::administration::AdminAnswer },
     /// The rooms or messages `LookInto` request `id` asked for, and whether there are more (T495).
     Looked { id: u32, more: bool, page: crewcraft_proto::look_into::Page },
     /// What became of the feedback of `Feedback` request `id` (T506).
@@ -359,6 +361,9 @@ impl Client {
             } else if first == crewcraft_proto::feedback::FEEDBACK_TAG {
                 let (id, answer) = crewcraft_proto::feedback::decode_answer(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Feedback { id, answer });
+            } else if first == crewcraft_proto::administration::ADMINISTRATION_TAG {
+                let (id, answer) = crewcraft_proto::administration::decode_administration(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Administration { id, answer });
             } else if first == crewcraft_proto::look_into::LOOK_TAG {
                 let (id, more, page) = crewcraft_proto::look_into::decode_page(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Looked { id, more, page });

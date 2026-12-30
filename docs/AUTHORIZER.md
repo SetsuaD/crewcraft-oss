@@ -18,6 +18,7 @@ told an identity and answers with capabilities. Having an identity never grants 
 |---|---|
 | `use` | Everything a member does: needed for every page and API. Without it, nothing else counts. |
 | `moderate` | Delete other people's messages and read revisions (audited). So far: read the messages people reported, close the reports and delete those messages; list all rooms and read any of them except people's own notes (audited). |
+| `administer` | Look after the people of the server from the app (audited): list them, add and invite somebody, remove a device, let somebody start over. Never oneself, nor somebody who may `moderate` or `administer`. |
 | `respond` | Answer visitors in the visitor module. |
 | `dispatch` | Assign visitor conversations to responders. |
 

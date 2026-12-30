@@ -34,6 +34,7 @@ pub mod loopback;
 pub mod meeting_commands;
 pub mod meeting_file;
 mod notices;
+pub mod people_commands;
 pub mod phone_files;
 pub mod phone_sound;
 mod pictures;

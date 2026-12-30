@@ -49,6 +49,7 @@
 //! - tag 21 `PersonExpected` (task T497): `str email`. The person has no account yet; others can write to them and put them
 //!   in rooms. Their first enrollment, or a `PersonReset`, ends it.
 //! - tag 22 `ServiceDirect` (task T552): `str name | u8 on (0 or 1)`: whether people may write to the service directly.
+//! - tag 24 `Administrator` (task T572): `str email | u8 on (0 or 1)`: whether the person is an administrator of the server.
 //! - tag 23 `ServiceLooks` (task T554): `str name | u8 on (0 or 1)`: whether the service may read rooms it is not in.
 //!
 //! A raw session token is never in a record: only its SHA-256.
@@ -198,6 +199,11 @@ pub enum AccountOp {
         email: String,
         on: bool,
     },
+    /// Whether the person looks after the people of the server (task T572).
+    Administrator {
+        email: String,
+        on: bool,
+    },
     PersonExpected {
         email: String,
     },
@@ -275,6 +281,7 @@ impl fmt::Debug for AccountOp {
             AccountOp::ServiceLooks { name, on } => write!(f, "ServiceLooks {{ name: {name:?}, on: {on} }}"),
             AccountOp::ServiceDirect { name, on } => write!(f, "ServiceDirect {{ name: {name:?}, on: {on} }}"),
             AccountOp::Moderator { email, on } => write!(f, "Moderator {{ email: {email:?}, on: {on} }}"),
+            AccountOp::Administrator { email, on } => write!(f, "Administrator {{ email: {email:?}, on: {on} }}"),
             AccountOp::PersonExpected { email } => write!(f, "PersonExpected {{ email: {email:?} }}"),
             AccountOp::PersonReset { email } => write!(f, "PersonReset {{ email: {email:?} }}"),
             AccountOp::SessionRevoked { .. } => f.write_str("SessionRevoked { .. }"),
@@ -400,8 +407,8 @@ pub fn encode_account_op(op: &AccountOp) -> Result<Vec<u8>, CodecError> {
             put_str(&mut out, name)?;
             out.push(u8::from(*on));
         }
-        AccountOp::Moderator { email, on } => {
-            out.push(20);
+        AccountOp::Moderator { email, on } | AccountOp::Administrator { email, on } => {
+            out.push(if matches!(op, AccountOp::Moderator { .. }) { 20 } else { 24 });
             put_str(&mut out, email)?;
             out.push(u8::from(*on));
         }
@@ -605,7 +612,7 @@ pub fn decode_account_op(bytes: &[u8]) -> Result<AccountOp, CodecError> {
         },
         18 => AccountOp::ServiceRemoved { name: r.str()? },
         19 => AccountOp::PersonReset { email: r.str()? },
-        20 | 22 | 23 => {
+        20 | 22..=24 => {
             let who = r.str()?;
             let on = match r.u8()? {
                 0 => false,
@@ -615,6 +622,7 @@ pub fn decode_account_op(bytes: &[u8]) -> Result<AccountOp, CodecError> {
             match tag {
                 20 => AccountOp::Moderator { email: who, on },
                 22 => AccountOp::ServiceDirect { name: who, on },
+                24 => AccountOp::Administrator { email: who, on },
                 _ => AccountOp::ServiceLooks { name: who, on },
             }
         }

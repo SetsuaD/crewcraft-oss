@@ -118,6 +118,9 @@ pub const MEETING_ANSWERS: u64 = 274_877_906_944;
 /// When the people of a room are taken, to find a time for a meeting: `free_times` (task T571).
 pub const FREE_TIMES: u64 = 549_755_813_888;
 
+/// An administrator looks after the people of the server: `administration` (task T572). Only they are granted it.
+pub const ADMINISTRATION: u64 = 1_099_511_627_776;
+
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
     | SECTIONS
@@ -157,4 +160,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | MEETING_ROLES
     | MEETING_SERIES
     | MEETING_ANSWERS
-    | FREE_TIMES;
+    | FREE_TIMES
+    | ADMINISTRATION;

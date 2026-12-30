@@ -85,7 +85,7 @@ crewcraft-server person-add <data-directory> <email>
     all of it when they come. They still need an invitation (invite). person-reset takes this back.
 crewcraft-server people <data-directory>
     List the people of this server, one a line: address, active, added (not signed in yet) or no device, how many
-    devices work, and moderator or -.
+    devices work, and administrator, moderator, both or -.
 crewcraft-server person-devices <data-directory> <email>
     List a person's devices: number, live or revoked, and name.
 crewcraft-server person-revoke <data-directory> <email> <device-number>
@@ -94,6 +94,11 @@ crewcraft-server person-moderator <data-directory> <email> on|off
     Make a person a moderator of this server, or no longer. Moderators read the messages that people report, and can
     delete those, also in rooms they are not in; the audit log says what they did. For people whose access an external
     authorizer decides, it decides this too (its capability moderate), not this command.
+crewcraft-server person-administrator <data-directory> <email> on|off
+    Make a person an administrator of this server, or no longer. Administrators see its people in the app, add and
+    invite them, remove a lost device and let somebody start over; the audit log says what they did. They cannot change
+    themselves, moderators or other administrators there. It works from their next sign-in. For people whose access an
+    external authorizer decides, it decides this too (its capability administer), not this command.
 crewcraft-server person-archives <data-directory> <email> [--direct] [--dry-run]
     Put a person in every archive room, for example a new colleague after the import: they can read and search all of
     it from then on. Archived one-to-one conversations of others are left out, and only counted, without --direct.
@@ -230,6 +235,9 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [command, data, email] if command == "person-add" => person_add(Path::new(data), &lab_email(email)?)?,
         [command, data, email] if command == "person-devices" => person_devices(Path::new(data), &lab_email(email)?)?,
         [command, data, email, device] if command == "person-revoke" => person_revoke(Path::new(data), &lab_email(email)?, text_arg(device)?)?,
+        [command, data, email, on] if command == "person-administrator" && (on == "on" || on == "off") => {
+            person_administrator(Path::new(data), &lab_email(email)?, on == "on")?
+        }
         [command, data, email, on] if command == "person-moderator" && (on == "on" || on == "off") => {
             person_moderator(Path::new(data), &lab_email(email)?, on == "on")?
         }
@@ -687,6 +695,17 @@ fn person_add(data: &Path, email: &str) -> io::Result<()> {
         person_admin::add(&mut installation.accounts, now_in(&Audit::open(data)), email).map_err(io::Error::other)?
     });
     println!("{email} {} added. Others can write to them now. To let them sign in, invite them.", if added { "is" } else { "was already" });
+    Ok(())
+}
+
+/// `person-administrator`: whether the person looks after the people of the server in the app (task T572).
+fn person_administrator(data: &Path, email: &str, on: bool) -> io::Result<()> {
+    let changed = ask_or_open!(data, running => running.person_administrator(email, on)?, {
+        let (mut installation, _) = open_offline(data)?;
+        person_admin::administrator(&mut installation.accounts, now_in(&Audit::open(data)), email, on).map_err(io::Error::other)?
+    });
+    let was = if changed { "is now" } else { "already was" };
+    println!("{email} {was} {} administrator.", if on { "an" } else { "no" });
     Ok(())
 }
 

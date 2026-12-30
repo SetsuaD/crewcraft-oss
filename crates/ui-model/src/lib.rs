@@ -8,6 +8,7 @@
 //! and gets back room snapshots (`Vec<Shown>`) and unread counts. Nothing here blocks, draws or touches the network,
 //! so all of it is tested without a window.
 
+pub mod administration;
 pub mod composer;
 pub mod feed;
 pub mod guest;
@@ -169,6 +170,8 @@ pub enum Command {
     Library(library::Ask),
     /// The server's rooms, or what is written in one, for a moderator (task T495).
     LookInto(crewcraft_client_core::look_into::Ask),
+    /// Look after the people of the server, as an administrator (task T572).
+    Administer(crewcraft_client_core::administration::AdminAct),
     /// List the calls the person had or missed, or only the missed ones, that started before call `before` (0: the newest;
     /// task T480).
     ListCalls { missed: bool, before: u64 },

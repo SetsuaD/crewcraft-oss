@@ -125,6 +125,10 @@ pub struct Connection {
     app: Option<PendingApp>,
     /// A `ListDevices` or `EndDevice` waiting for the caller, which holds the accounts (task T469).
     devices: Option<PendingDevices>,
+    /// An `Administer` waiting for the caller, which holds the accounts (task T572).
+    administer: Option<PendingAdminister>,
+    /// Whether the person was an administrator when they signed in: only then is the feature granted (task T572).
+    administrator: bool,
     /// A `Feedback` waiting for the caller, which knows where to send it (task T506).
     feedback: Option<PendingFeedback>,
     /// Whether the caller has somewhere to send feedback: only then is the feature granted (task T506).
@@ -159,6 +163,13 @@ pub struct PendingApp {
 pub struct PendingDevices {
     pub id: u32,
     pub ask: DevicesAsk,
+}
+
+/// What an administrator asks about the server's people (task T572); the caller answers request `id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingAdminister {
+    pub id: u32,
+    pub act: crewcraft_proto::administration::AdminAct,
 }
 
 /// What a person says about the app (task T506); the caller passes it on and answers request `id`.
@@ -203,6 +214,8 @@ impl Connection {
             renewal: None,
             app: None,
             devices: None,
+            administer: None,
+            administrator: false,
             feedback: None,
             takes_feedback: false,
             a_service_looks: false,
@@ -249,6 +262,17 @@ impl Connection {
     /// `take_renewal`'s is.
     pub fn take_devices(&mut self) -> Option<PendingDevices> {
         self.devices.take()
+    }
+
+    /// The `Administer` the last `receive_durable` stopped at, if any (task T572), to answer as `take_renewal`'s is.
+    pub fn take_administer(&mut self) -> Option<PendingAdminister> {
+        self.administer.take()
+    }
+
+    /// The same connection, for somebody who is an administrator, if `is` (task T572).
+    pub fn with_administrator(mut self, is: bool) -> Self {
+        self.administrator = is;
+        self
     }
 
     /// The `Feedback` the last `receive_durable` stopped at, if any (task T506), to answer as `take_renewal`'s is.
@@ -478,6 +502,13 @@ impl Connection {
                 self.devices = Some(PendingDevices { id, ask });
                 break;
             }
+            // And what an administrator asks (task T572).
+            if self.more & crewcraft_proto::more::ADMINISTRATION != 0
+                && let Request::Administer(act) = &request
+            {
+                self.administer = Some(PendingAdminister { id, act: act.clone() });
+                break;
+            }
             // And what they say about the app (task T506).
             if self.more & crewcraft_proto::more::FEEDBACK != 0
                 && let Request::Feedback(feedback) = &request
@@ -551,13 +582,14 @@ impl Connection {
                 || (is_guest_meeting(&request) && !guests_on)
                 || (matches!(request, Request::ListActivity { .. } | Request::MarkActivitySeen { .. }) && !activity)
                 || matches!(request, Request::RenewCertificate { .. } | Request::AppUpdate { .. } | Request::ListDevices | Request::EndDevice { .. })
-                || matches!(request, Request::Feedback(_))
+                || matches!(request, Request::Feedback(_) | Request::Administer(_))
             {
                 (refusal_of(crate::dispatch::E_NOT_ALLOWED), None)
             } else if let Request::MoreFeatures { features } = &request {
                 let feedback = if self.takes_feedback { 0 } else { crewcraft_proto::more::FEEDBACK };
                 let service_looks = if self.a_service_looks { 0 } else { crewcraft_proto::more::SERVICE_LOOKS };
-                self.more = features & crewcraft_proto::more::ALL & !feedback & !service_looks;
+                let administration = if self.administrator { 0 } else { crewcraft_proto::more::ADMINISTRATION };
+                self.more = features & crewcraft_proto::more::ALL & !feedback & !service_looks & !administration;
                 (Response::Ok { cursor: self.more }, None)
             } else {
                 dispatch(server, &self.user, id, &request, now_ms)?

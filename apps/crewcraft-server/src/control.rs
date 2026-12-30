@@ -55,7 +55,7 @@
 //! - `[VERSION, "person-devices", email]` is answered as `service-devices` is, and `[VERSION, "person-revoke", email,
 //!   number]` as `service-revoke`; `[VERSION, "person-reset", email]` is answered `["ok", devices]`, the number of
 //!   devices that stopped working (task T468). `[VERSION, "person-moderator", email, "on" or "off"]` is answered
-//!   `["ok", "changed"]` or `["ok", "already so"]` (task T486). `[VERSION, "person-archives", email, "all" or "no-direct",
+//!   `["ok", "changed"]` or `["ok", "already so"]` (task T486), and so is `person-administrator` (task T572). `[VERSION, "person-archives", email, "all" or "no-direct",
 //!   "do" or "try"]` is answered `["ok", added, already, left out]`, three numbers of rooms (task T496). `[VERSION, "person-add",
 //!   email]` is answered as `person-moderator` is (task T497). `[VERSION, "person-left", email, successor or empty, "do" or
 //!   "try"]` is answered `["left", devices, rooms, conversations, handed, kept]`: three numbers, `room TAB new owner` a line, and
@@ -271,6 +271,9 @@ fn answer(
         [VERSION, "person-moderator", email, on @ ("on" | "off")] => {
             accounts_change(accounts, |accounts| person_admin::moderator(accounts, record, &canonical(email)?, *on == "on"))
                 .map(|changed| vec!["ok".to_owned(), if changed { "changed" } else { "already so" }.to_owned()])
+        }
+        [VERSION, "person-administrator", email, on @ ("on" | "off")] => {
+            accounts_change(accounts, |accounts| person_admin::administrator(accounts, record, &canonical(email)?, *on == "on")).map(changed_reply)
         }
         [VERSION, "person-add", email] => accounts_change(accounts, |accounts| person_admin::add(accounts, record, &canonical(email)?))
             .map(|changed| vec!["ok".to_owned(), if changed { "changed" } else { "already so" }.to_owned()]),
@@ -589,6 +592,11 @@ impl ControlClient {
     /// Revoke device `device` of the person `email`; `false` when it was revoked already (task T468).
     pub fn person_revoke(self, email: &str, device: u64) -> io::Result<bool> {
         self.revoke_of("person-revoke", email, device)
+    }
+
+    /// Make the person `email` an administrator, or no longer (task T572); `false` when they were that already.
+    pub fn person_administrator(self, email: &str, on: bool) -> io::Result<bool> {
+        self.changed(&[VERSION, "person-administrator", email, if on { "on" } else { "off" }])
     }
 
     /// Make the person `email` a moderator, or no longer (task T486); `false` when they were that already.

@@ -56,6 +56,7 @@ pub struct Session {
     device: Option<u64>,
     /// Whether the server has somewhere to send feedback (task T506).
     takes_feedback: bool,
+    administrator: bool,
     /// A service account's session (task T620e): its connection answers only its allow-list.
     service: bool,
 }
@@ -71,6 +72,7 @@ impl Session {
             connection: None,
             device: None,
             takes_feedback: false,
+            administrator: false,
             service: false,
         }
     }
@@ -91,6 +93,18 @@ impl Session {
     pub fn with_feedback(mut self, takes: bool) -> Self {
         self.takes_feedback = takes;
         self
+    }
+
+    /// The same session, for somebody who is an administrator, if `is` (task T572).
+    pub fn with_administrator(mut self, is: bool) -> Self {
+        self.administrator = is;
+        self
+    }
+
+    /// What an administrator asks, which the connection stopped at, waiting for its answer (task T572;
+    /// `Connection::take_administer`).
+    pub fn take_administer(&mut self) -> Option<crate::connection::PendingAdminister> {
+        self.connection.as_mut().and_then(|connection| connection.take_administer())
     }
 
     /// The `CallOffer` the connection stopped at, waiting to be relayed and answered (task T360b6;
@@ -229,7 +243,10 @@ impl Session {
             Reply::Welcome { version, features, server: _ } => {
                 self.phase = Phase::Open { version, features };
                 // The connection pushes attachments only when the client agreed to files (task T330c).
-                let mut conn = Connection::with_features(&self.user, features).with_device(self.device).with_feedback(self.takes_feedback);
+                let mut conn = Connection::with_features(&self.user, features)
+                    .with_device(self.device)
+                    .with_feedback(self.takes_feedback)
+                    .with_administrator(self.administrator);
                 if self.service {
                     conn = conn.for_service();
                 }
