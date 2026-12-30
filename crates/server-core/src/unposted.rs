@@ -51,14 +51,21 @@ impl DurableServer {
             if now_ms.saturating_sub(since) < KEPT_MS {
                 continue;
             }
-            self.record(&Op::DropFile { file })?;
-            self.unposted.since.remove(&file);
-            if let Some(gone) = self.files.remove(&file) {
-                self.remove_bytes(&[gone.sha256]);
-            }
+            self.drop_file(file)?;
             dropped += 1;
         }
         Ok(dropped)
+    }
+
+    /// `file`, which no message has, is gone, with its bytes unless another file has the same.
+    pub(crate) fn drop_file(&mut self, file: [u8; 16]) -> Result<(), DurableError> {
+        self.record(&Op::DropFile { file })?;
+        self.unposted.since.remove(&file);
+        self.detached.remove(&file);
+        if let Some(gone) = self.files.remove(&file) {
+            self.remove_bytes(&[gone.sha256]);
+        }
+        Ok(())
     }
 
     /// The SHA-256 of the bytes messages and pictures need: `referenced_hashes` without those only unposted files have. A backup made

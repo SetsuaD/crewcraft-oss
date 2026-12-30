@@ -1,0 +1,52 @@
+{
+  "id": "T578-erase-removed",
+  "title": "The words of removed and deleted messages go from the server's disk",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/src/audit_file.rs",
+    "apps/crewcraft-server/src/backup.rs",
+    "apps/crewcraft-server/src/control.rs",
+    "apps/crewcraft-server/src/erase.rs",
+    "apps/crewcraft-server/src/export.rs",
+    "apps/crewcraft-server/src/lib.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/tests/t578_erase_removed.rs",
+    "crates/server-core/src/activity.rs",
+    "crates/server-core/src/cursor_log.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/erase.rs",
+    "crates/server-core/src/import.rs",
+    "crates/server-core/src/journal.rs",
+    "crates/server-core/src/keeping.rs",
+    "crates/server-core/src/later.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/polls.rs",
+    "crates/server-core/src/reports.rs",
+    "crates/server-core/src/room.rs",
+    "crates/server-core/src/room_service.rs",
+    "crates/server-core/src/server.rs",
+    "crates/server-core/src/suggestions.rs",
+    "crates/server-core/src/unposted.rs",
+    "crates/server-core/src/unread.rs",
+    "docs/PARITY.md",
+    "docs/SERVER.md",
+    "docs/SPEC.md"
+  ],
+  "test_path": "crates/server-core/tests/t578_erase.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t578_erase",
+  "depends_on": [
+    "T486-report-message",
+    "T487-send-later",
+    "T489-backup",
+    "T576-export",
+    "T577-retention-rules"
+  ],
+  "spec": "`crewcraft-server erase-removed <data>` takes what removed and deleted messages said out of `rooms.journal`, with their files, while the server runs or not (REQUIREMENTS 2.11, 2.12, docs/SERVER.md). The command makes a new journal from a copy, in its own process: every record stays at its place and number, and in those of a message that is gone its text, earlier versions, poll, closed reports, file names, and what waited or was suggested as it are replaced; whom it mentioned, who wrote it, when and where stay. It then reads the new journal as a server would and compares the two; any difference changes nothing. The running server adds what was written meanwhile and goes on in the new file in one step, only after the audit log has the SHA-256 of both, and not when something was put on hold meanwhile. Nothing is taken that a legal case holds or an open report quotes. With nothing to erase nothing is written. Backups leave the folder it works in out, and nothing of a run stays behind.",
+  "status": "done",
+  "context": [
+    "crates/server-core/src/erase.rs",
+    "apps/crewcraft-server/src/erase.rs",
+    "crates/server-core/src/journal.rs"
+  ]
+}

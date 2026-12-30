@@ -89,6 +89,10 @@ impl Suggestions {
         self.all.insert(number, Asked { by: by.to_owned(), person, room, key, print, fate: Fate::Waiting });
     }
 
+    pub(crate) fn is_open(&self, number: u64) -> bool {
+        self.open.contains_key(&number)
+    }
+
     /// `number` waits for the person no more, if it is a suggestion.
     pub(crate) fn decided(&mut self, number: u64, fate: Fate) {
         self.open.remove(&number);

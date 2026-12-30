@@ -11,7 +11,7 @@ pub enum Since<T> {
 }
 
 /// A log that keeps the newest `capacity` events. Appends assign cursors starting at 1.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct EventLog<T> {
     events: VecDeque<(u64, T)>,
     head: u64,

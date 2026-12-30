@@ -213,6 +213,25 @@ impl Imports {
         self.messages.insert(key, imported);
     }
 
+    /// The message that has the external key `key`.
+    pub(crate) fn place(&self, key: &str) -> Option<(String, u64)> {
+        self.messages.get(key).map(|message| (message.slug.clone(), message.cursor))
+    }
+
+    /// The stored files of the messages that are deleted, with their rooms.
+    pub(crate) fn files_of_deleted(&self) -> impl Iterator<Item = (&str, [u8; 16])> {
+        let deleted = self.messages.values().filter(|message| message.deleted);
+        deleted.flat_map(|message| message.files.iter().filter_map(|file| Some((message.slug.as_str(), file.id?))))
+    }
+
+    /// Whether a later import finds the same in both (task T578): of a deleted message it asks only that it is deleted.
+    pub(crate) fn says_the_same(&self, other: &Self) -> bool {
+        self.rooms == other.rooms
+            && self.by_cursor == other.by_cursor
+            && self.messages.len() == other.messages.len()
+            && self.messages.iter().all(|(key, message)| other.messages.get(key).is_some_and(|had| had == message || message.deleted && had.deleted))
+    }
+
     /// The message at `place` is taken out of the server (task T577): a later import does not bring it back. Returns its files.
     pub(crate) fn take_out(&mut self, place: &(String, u64)) -> Vec<[u8; 16]> {
         let Some(imported) = self.by_cursor.get(place).and_then(|key| self.messages.get_mut(key)) else { return Vec::new() };

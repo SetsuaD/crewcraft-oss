@@ -9,7 +9,7 @@
 //! `rooms`, the uploaded files in `files`, the same messages for programs in `messages.jsonl` and `documents.jsonl`,
 //! `manifest.json` with the counts, and `SHA256SUMS` over all of these.
 //!
-//! How somebody checks it later: the journal is only ever appended to, so the length and SHA-256 of what was read, which
+//! How somebody checks it later: the journal is only ever appended to, but for `erase`, so the length and SHA-256 of what was read, which
 //! `manifest.json` has, say which state of the server this is, and the same can be exported from a backup again. The
 //! SHA-256 of `SHA256SUMS` is in the audit log, so a changed export shows.
 //!
@@ -551,7 +551,8 @@ fn index_html(manifest: &Value, exported: &Exported, rooms: &str) -> String {
          <h2>How to check it</h2>\n<p>SHA256SUMS has the SHA-256 of every file here: <code>sha256sum -c SHA256SUMS</code>. The SHA-256 of \
          SHA256SUMS itself is in the audit log of the server, in the line <code>export.made</code>.</p>\n\
          <p>This was read from the first {} bytes of <code>{ROOMS}</code>, whose SHA-256 is <code>{}</code>. That file is only ever added \
-         to, so whoever has the server or a later backup can take the same bytes, check them, export again and compare.</p>\n{PAGE_END}",
+         to, so whoever has the server or a later backup can take the same bytes, check them, export again and compare. Only the command \
+         <code>erase-removed</code> writes it anew, and then the audit log has <code>erase.journal</code>: a backup from before that has these bytes.</p>\n{PAGE_END}",
         text(&manifest["server"]),
         text(&manifest["made"]),
         text(&manifest["made_by"]),

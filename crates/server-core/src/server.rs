@@ -79,6 +79,17 @@ pub struct Server {
     pub(crate) teams: crate::teams::Teams,
 }
 
+impl Server {
+    /// Whether `other` has the same rooms with the same events, reports and waiting messages (task T578).
+    pub(crate) fn says_the_same(&self, other: &Self) -> bool {
+        self.rooms == other.rooms
+            && self.room_names == other.room_names
+            && self.room_topics == other.room_topics
+            && self.reports == other.reports
+            && self.later.says_the_same(&other.later)
+    }
+}
+
 impl Default for Server {
     fn default() -> Self {
         Self::new()

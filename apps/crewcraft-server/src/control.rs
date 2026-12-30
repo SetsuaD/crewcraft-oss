@@ -27,6 +27,9 @@
 //!   `groups`, `group`, `directory`, `usage` or `kept`, and `of` a person, a room, a group, a number of days or empty (tasks T507, T520, T522);
 //! - `[VERSION, "group", "add" or "remove", group, person]` is answered `["ok", "changed"]` or `["ok", "already so"]` (task
 //!   T520);
+//! - `[VERSION, "erase-files"]` is answered `["erased", how many]`, and `[VERSION, "erase-journal", length and number of records of the
+//!   journal that was read, its SHA-256, the new one's, how many messages]` is answered `["ok"]` once the server goes on in
+//!   the new journal, which the command left in the data directory (`erase`, task T578);
 //! - `[VERSION, "retention", room or empty, days, "forever" or "server"]`, `[VERSION, "hold", case, "person", "room" or
 //!   "everything", which]` and `[VERSION, "hold-end", case]` are answered the same way (task T577);
 //! - `[VERSION, "person-detail", person, field, text]` is answered the same way (task T560), and so is
@@ -81,6 +84,7 @@ use std::time::{Duration, Instant};
 
 use crate::audit_file::Audit;
 use crate::directory_admin;
+use crate::erase;
 use crate::export;
 use crate::group_admin;
 use crate::health::{HealthProbe, Report};
@@ -94,6 +98,7 @@ use crewcraft_accounts::identity::normalize_email;
 use crewcraft_server_core::account_store::AccountStore;
 use crewcraft_server_core::archive_people::ArchivesOf;
 use crewcraft_server_core::durable::DurableServer;
+use crewcraft_server_core::erase::{Bytes, Rewritten};
 use crewcraft_server_core::export::Asked;
 
 /// The control socket's name in the data directory.
@@ -170,10 +175,11 @@ impl ControlSocket {
         mut health: HealthProbe,
         audit: &Audit,
     ) {
+        let data = self.path.parent().unwrap_or(Path::new("."));
         while !stopped() {
             match self.listener.accept() {
                 Ok((stream, _)) => {
-                    let _ = answer(stream, accounts, rooms, now_ms, &mut health, audit);
+                    let _ = answer(stream, data, (accounts, rooms), now_ms, &mut health, audit);
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => thread::sleep(IDLE_POLL),
                 Err(error) if matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted) => {}
@@ -197,8 +203,8 @@ const STORE_UNAVAILABLE: &str = "the running server's state is unavailable; rest
 
 fn answer(
     stream: UnixStream,
-    accounts: &Mutex<AccountStore>,
-    rooms: &Mutex<DurableServer>,
+    data: &Path,
+    (accounts, rooms): (&Mutex<AccountStore>, &Mutex<DurableServer>),
     now_ms: &dyn Fn() -> u64,
     health: &mut HealthProbe,
     audit: &Audit,
@@ -360,6 +366,13 @@ fn answer(
             Some(asked) => export::made(record, asked, says).map(|()| ok()),
             None => Err("the running server does not export that".to_owned()),
         },
+        [VERSION, "erase-files"] => {
+            rooms_change(rooms, |rooms| erase::files(rooms, record)).map(|files| vec!["erased".to_owned(), files.to_string()])
+        }
+        [VERSION, "erase-journal", length, records, was, is, messages] => match rewritten(length, records, [was, is], messages) {
+            Some(new) => rooms_change(rooms, |rooms| erase::go_on(rooms, record, data, &new)).map(|()| ok()),
+            None => Err("the running server does not know that journal".to_owned()),
+        },
         [VERSION, "health"] => {
             let report = health.run(accounts, rooms, now_ms());
             let mut reply = vec!["health".to_owned(), report.encode()];
@@ -416,6 +429,13 @@ fn list_words(list: List<'_>) -> (&'static str, &str) {
 fn accounts_change<T>(accounts: &Mutex<AccountStore>, change: impl FnOnce(&mut AccountStore) -> Result<T, String>) -> Result<T, String> {
     let mut accounts = accounts.lock().map_err(|_| STORE_UNAVAILABLE.to_owned())?;
     change(&mut accounts)
+}
+
+/// A new journal, as `ControlClient::erase_journal` sends it. How long it is now is in the file.
+fn rewritten(length: &str, records: &str, sums: [&str; 2], messages: &str) -> Option<Rewritten> {
+    let sha256 = crate::audit_file::unhex;
+    let was = Bytes { length: length.parse().ok()?, sha256: sha256(sums[0])? };
+    Some(Rewritten { was, records: records.parse().ok()?, is: Bytes { length: 0, sha256: sha256(sums[1])? }, messages: messages.parse().ok()? })
 }
 
 fn rooms_change<T>(rooms: &Mutex<DurableServer>, change: impl FnOnce(&mut DurableServer) -> Result<T, String>) -> Result<T, String> {
@@ -652,6 +672,25 @@ impl ControlClient {
     /// Put `person` in the group `name`, or take them out; `false` when it was so already (task T520).
     pub fn group(self, name: &str, person: &str, on: bool) -> io::Result<bool> {
         self.changed(&[VERSION, "group", if on { "add" } else { "remove" }, name, person])
+    }
+
+    /// Begin to erase (`erase::files`): how many files of deleted messages went (task T578).
+    pub fn erase_files(mut self) -> io::Result<usize> {
+        write_message(&mut self.0, &[VERSION, "erase-files"])?;
+        let reply = read_message(&mut self.0)?;
+        match reply.as_slice() {
+            [erased, files] if erased == "erased" => files.parse().map_err(|_| refused(&reply)),
+            _ => Err(refused(&reply)),
+        }
+    }
+
+    /// Let the server go on in the new journal (`erase::go_on`).
+    pub fn erase_journal(mut self, new: &Rewritten) -> io::Result<()> {
+        let [length, records, messages] = [new.was.length.to_string(), new.records.to_string(), new.messages.to_string()];
+        let [was, is] = [new.was.sha256, new.is.sha256].map(|sum| crewcraft_server_core::file_store::hex(&sum));
+        write_message(&mut self.0, &[VERSION, "erase-journal", &length, &records, &was, &is, &messages])?;
+        let reply = read_message(&mut self.0)?;
+        if matches!(reply.as_slice(), [ok] if ok == "ok") { Ok(()) } else { Err(refused(&reply)) }
     }
 
     /// Keep messages for `period` in `room`, or without one on the server (task T577); `false` when it was so already.

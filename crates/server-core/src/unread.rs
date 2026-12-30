@@ -2,12 +2,12 @@
 
 use std::collections::HashMap;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct ReadMarkers {
     markers: HashMap<(String, String), ReadPosition>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct ReadPosition {
     cursor: u64,
     revision: u64,

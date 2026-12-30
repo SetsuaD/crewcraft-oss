@@ -32,8 +32,8 @@ struct InRoom {
     polls: BTreeMap<u64, Kept>,
 }
 
-#[derive(Debug)]
-struct Kept {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Kept {
     poll: NewPoll,
     author: String,
     votes: BTreeMap<String, u16>,
@@ -144,6 +144,12 @@ impl DurableServer {
         // A refused post took no poll.
         self.server.polls.next = None;
         Ok(posted?)
+    }
+
+    /// The polls whose message is there, by room and number (task T578).
+    pub(crate) fn live_polls(&self) -> BTreeMap<(&str, u64), &Kept> {
+        let all = self.server.polls.rooms.iter().flat_map(|(slug, room)| room.polls.iter().map(move |(at, kept)| ((slug.as_str(), *at), kept)));
+        all.filter(|((slug, at), _)| self.previews.get(*slug).is_some_and(|room| room.contains_key(at))).collect()
     }
 
     /// The open poll at `cursor`, which `user` can take part in.

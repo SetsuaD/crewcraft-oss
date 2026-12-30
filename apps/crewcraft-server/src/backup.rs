@@ -23,6 +23,7 @@ use crewcraft_server_core::journal;
 use sha2::{Digest, Sha256};
 
 use crate::audit_file::{self, AUDIT_FILE};
+use crate::erase;
 use crate::health::PROBE_FILE;
 use crate::lab_installation::{ACCOUNTS, FILES, LabInstallation, ROOMS};
 use crate::lab_state::LOCK_FILE;
@@ -119,7 +120,7 @@ fn fill(from: &Path, to: &Path, damage: Damage, now_ms: u64) -> io::Result<Copie
     rest.sort_by_key(|path| path.file_name() == Some(OsStr::new(FILES)));
     for path in rest {
         let Some(name) = path.file_name() else { continue };
-        if [ROOMS, ACCOUNTS, LOCK_FILE, CONTROL_SOCKET, PROBE_FILE].iter().any(|skip| name == OsStr::new(skip)) {
+        if [ROOMS, ACCOUNTS, LOCK_FILE, CONTROL_SOCKET, PROBE_FILE, erase::FOLDER].iter().any(|skip| name == OsStr::new(skip)) {
             continue;
         }
         if name == OsStr::new(AUDIT_FILE) {

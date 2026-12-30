@@ -9,6 +9,7 @@ pub mod backup;
 pub mod control;
 pub mod device_session;
 pub mod directory_admin;
+pub mod erase;
 pub mod export;
 pub mod export_teams;
 pub mod external_signin;

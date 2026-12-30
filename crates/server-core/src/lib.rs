@@ -29,6 +29,7 @@ pub mod directory;
 pub mod dispatch;
 pub mod durable;
 pub mod enrollment;
+pub mod erase;
 pub mod export;
 pub mod file_pages;
 pub mod file_store;

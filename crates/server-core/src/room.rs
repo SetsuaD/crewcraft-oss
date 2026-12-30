@@ -21,6 +21,7 @@ pub enum RoomError {
     LastOwner,
 }
 
+#[derive(PartialEq, Eq)]
 pub struct Room {
     members: BTreeMap<String, Role>,
 }

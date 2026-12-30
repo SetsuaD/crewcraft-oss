@@ -33,6 +33,7 @@ use crewcraft_server::backup::{self, Damage};
 #[cfg(unix)]
 use crewcraft_server::control::{self, ControlClient, ControlSocket};
 use crewcraft_server::directory_admin;
+use crewcraft_server::erase;
 use crewcraft_server::export;
 use crewcraft_server::group_admin;
 use crewcraft_server::guest_lab;
@@ -143,6 +144,9 @@ crewcraft-server hold <data-directory> <case> --person <email>|--room <room>|--e
 crewcraft-server hold-end <data-directory> <case>
     Keep what a legal case needs, however old it is: what a person wrote and their direct messages, a room, or everything.
     Run it once for each thing the case needs; hold-end lets go of all of them.
+crewcraft-server erase-removed <data-directory>
+    Take what deleted and removed messages said, and their files, off this server's disk, while it runs or not. Nobody is
+    shown them before that either. What a legal case holds stays. Old backups still have the words: remove those yourself.
 crewcraft-server person-detail <data-directory> <email> name|title|department|manager <text>
     What the directory says of a person: their name, job title, department, or the email address of their manager. They
     cannot change what you give. With an empty text in quotes you give nothing, and what they gave themself shows again.
@@ -268,6 +272,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
             hold(Path::new(data), text_arg(case)?, ("room", text_arg(which)?))?
         }
         [command, data, case] if command == "hold-end" => hold_end(Path::new(data), text_arg(case)?)?,
+        [command, data] if command == "erase-removed" => erase_removed(Path::new(data))?,
         [command, data] if command == "health" => check_health(Path::new(data))?,
         [command, data, email] if command == "invite" => invite(Path::new(data), text_arg(email)?, None)?,
         [command, data, email, flag, path] if command == "invite" && flag == "--invitation-file" => {
@@ -1267,6 +1272,26 @@ fn change_group(data: &Path, name: &str, person: &str, on: bool) -> io::Result<(
         (false, false) => "was not in",
     };
     println!("{person} {now} the group {name}.");
+    Ok(())
+}
+
+/// `erase-removed` (task T578).
+fn erase_removed(data: &Path) -> io::Result<()> {
+    let work = erase::Work::begin(data)?;
+    let files = ask_or_open!(data, running => running.erase_files()?, {
+        let (mut installation, _) = open_offline(data)?;
+        erase::files(&mut installation.rooms, now_in(&Audit::open(data))).map_err(io::Error::other)?
+    });
+    println!("{files} files of deleted messages are gone.");
+    let Some(new) = work.rewrite(data)? else {
+        println!("No removed or deleted message has any words left on this server's disk, but for those that are held.");
+        return Ok(());
+    };
+    ask_or_open!(data, running => running.erase_journal(&new)?, {
+        let (mut installation, _) = open_offline(data)?;
+        erase::go_on(&mut installation.rooms, now_in(&Audit::open(data)), data, &new).map_err(io::Error::other)?;
+    });
+    println!("What {} removed and deleted messages said is gone from this server's disk. Backups made before still have it.", new.messages);
     Ok(())
 }
 

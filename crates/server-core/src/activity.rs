@@ -23,19 +23,19 @@ pub enum ActivityError {
     Storage(DurableError),
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 pub(crate) struct Activity {
     people: HashMap<String, Personal>,
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 struct Personal {
     head: u64,
     seen: u64,
     items: VecDeque<Reference>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Reference {
     id: u64,
     room: String,

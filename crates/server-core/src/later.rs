@@ -101,6 +101,16 @@ impl Later {
         self.suggestions.keep(number, by, suggest, now_ms);
     }
 
+    /// Whether `number` waits for its time, or for the person it is suggested to.
+    pub(crate) fn is_open(&self, number: u64) -> bool {
+        self.waiting.contains_key(&number) || self.suggestions.is_open(number)
+    }
+
+    /// Whether the same messages wait in both (task T578).
+    pub(crate) fn says_the_same(&self, other: &Self) -> bool {
+        self.last == other.last && self.waiting == other.waiting
+    }
+
     pub(crate) fn next(&self) -> u64 {
         self.last + 1
     }

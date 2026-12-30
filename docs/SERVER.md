@@ -219,14 +219,47 @@ all removing. The bin of a library is not emptied while its room is held, or som
 library. Several cases can hold the same; it goes only when no case holds it any more, and a day after `hold-end`.
 
 What a hold does not do: it does not stop people from deleting or changing their own messages in the app. The words then stay
-in `rooms.journal`, but no command shows them, and the export does not have them. When a case begins, make an export and a
-backup too.
-
-**Not gone yet:** removed and deleted messages are not shown to anybody any more, but their words are still in `rooms.journal`
-on the server's disk, and in every backup made before. Do not rely on this where the law asks that nothing is left.
+in `rooms.journal`, also when you erase (below), but no command shows them, and the export does not have them. When a case
+begins, make an export and a backup too.
 
 Every change is in the audit log (`retention.set`, `hold.begin`, `hold.end`), and so is how many messages go
 (`retention.remove`, by `server`), before they do. When it cannot be written, nothing goes.
+
+### Take deleted words off the disk
+
+Nobody is shown a removed or deleted message any more, but its words are still in `rooms.journal` on the server's disk, and a
+deleted message's files in `files/`. This takes them off:
+
+```sh
+sudo -u crewcraft crewcraft-server erase-removed /var/lib/crewcraft
+```
+
+Run it every day or every week (cron or a systemd timer) when messages have to be gone after some time, and look at the exit
+status: zero only when all is well. The server can go on running and people notice nothing. The command writes the whole
+journal again next to the old one, reads it as a server would, and compares what both say. Only when that is the same does the
+server go on in the new one. So it needs twice as much free disk space as `rooms.journal` has, and for that time twice the memory
+of the server beside it: with half a million messages one minute and 3.6 GB on our test machine. When anything is wrong it changes nothing, says why, and can be run again.
+
+What goes, of every message that is removed or deleted: its text and what it said before each edit; its poll; the text and
+the reason of a report on it, once that is closed; the names of its files, and the files themselves, unless something else has
+the same. The text of messages that waited to be sent, or were suggested, and never were, goes too.
+
+What stays:
+
+- **What a legal case holds**, and what a report says that a moderator has not seen to yet.
+- **Who wrote it, when, in which room, how long its files were, and whom it mentioned** (`@person@example.org`). Everything
+  keeps its number, so that nothing else changes.
+- What a message that is there said before an edit: people can look at that.
+- **Backups and exports made before.** Remove those yourself, or keep them only as long as the words may be kept.
+- Other things than messages: rooms' names and topics, meetings, calls, libraries' lists of documents, what people say of
+  themselves.
+- Perhaps traces on the disk itself: deleting a file does not overwrite it. Encrypt the server's disk.
+
+A service that posted a message which was erased, and asks after a restart of the server to post the same again under the same
+key, is told that the key is taken (code 13). Nothing is posted twice.
+
+The audit log has `erase.begin`, and `erase.journal` with the SHA-256 of the journal as it was read and as it was written, before
+the server goes on in it. When that cannot be written, the words stay.
 
 ### Export what somebody wrote, or a room
 
@@ -253,8 +286,9 @@ The new folder has:
 
 What shows later that nothing was left out or changed: the command prints the SHA-256 of `SHA256SUMS`, and the audit log has it
 too (`export.made`). The manifest names how many bytes of `rooms.journal` were read, and their SHA-256. That file is only ever
-added to, so whoever has the server or a later backup can take the same bytes, check them, export again and compare. Each
-page names the numbers of the messages that were deleted in the room.
+added to, so whoever has the server or a later backup can take the same bytes, check them, export again and compare. Only
+`erase-removed` writes it again, which the audit log shows (`erase.journal`): keep a backup from before that as long as you may
+have to show it. Each page names the numbers of the messages that were deleted in the room.
 
 Not in it: what deleted messages said, and whose they were; anybody's own notes, which nobody else may know of; reactions and
 answers to polls; calls; meetings with their agendas and notes; messages that wait to be sent. `index.html` says so too.

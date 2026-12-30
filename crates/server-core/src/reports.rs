@@ -21,7 +21,7 @@ use crate::server::{Server, ServerError};
 /// The most open reports one person has.
 pub const MAX_OPEN_REPORTS: usize = 20;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Open {
     /// The number of the last one there was.
     last: u64,

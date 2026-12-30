@@ -55,8 +55,8 @@ pub(crate) struct Quoting<'a> {
 pub struct DurableServer {
     pub(crate) server: Server,
     pub(crate) activity: Activity,
-    journal: Journal,
-    poisoned: bool,
+    pub(crate) journal: Journal,
+    pub(crate) poisoned: bool,
     /// Every message's searchable text, by room (task T320a).
     pub(crate) search: RoomSearch,
     /// The authoritative current bodies and authors, including messages outside the bounded room log (task T343).
@@ -142,7 +142,7 @@ pub enum Moderation {
     SavedByLink,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CurrentMessage {
     pub(crate) author: String,
     pub(crate) html: String,
@@ -286,6 +286,16 @@ impl DurableServer {
     /// is `Corrupt { index }`. A journal that is damaged before its last record is `JournalError::Damaged`, unchanged.
     pub fn open(path: &Path) -> Result<Self, DurableError> {
         let (journal, records) = Journal::open(path).map_err(DurableError::Journal)?;
+        Self::replayed(journal, &records, &mut |_, _, _| {})
+    }
+
+    /// The server that `records`, all that `journal` has, make. `watch` sees each one before it changes anything, with what
+    /// there is then (task T578).
+    pub(crate) fn replayed(
+        journal: Journal,
+        records: &[Vec<u8>],
+        watch: &mut dyn FnMut(&Op, &Server, &crate::import::Imports),
+    ) -> Result<Self, DurableError> {
         let mut server = Server::new();
         let mut search = RoomSearch::new();
         let mut previews = HashMap::new();
@@ -312,6 +322,7 @@ impl DurableServer {
         let mut keeping = crate::keeping::Keeping::default();
         for (index, record) in records.iter().enumerate() {
             let op = decode_op(record).map_err(|_| DurableError::Corrupt { index })?;
+            watch(&op, &server, &imports);
             // A message that waited for its time is a post from here on, and waits no more (task T487).
             let op = if let Op::SentLater { number, post } = op {
                 server.later.sent(number);
@@ -490,6 +501,7 @@ impl DurableServer {
                 if attached.contains_key(&file) || files.remove(&file).is_none() {
                     return Err(DurableError::Corrupt { index });
                 }
+                detached.remove(&file);
                 continue;
             }
             // A forwarded message (task T440) is nobody's news: activity does not hear of it.

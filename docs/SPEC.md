@@ -69,8 +69,8 @@ CrewCraft implements REQUIREMENTS.md sections 2.1 to 2.7 and 2.9 to 2.21 as writ
 > earlier versions are for its author and for an admin or an owner of its room, whose reading is in the audit log; in a
 > direct message for its author only (task T479).
 > Sync preserves the cursor order and sends the deletion event without the redacted bodies or mentions, including after
-> reopening the journal. The append-only journal still retains the recorded operations. Storage redaction remains open
-> for ROADMAP M2.
+> reopening the journal. The append-only journal still retains the recorded operations, until the operator's
+> `erase-removed` writes it again without the words of messages that are gone (task T578).
 
 - **Accounts.** CrewCraft is standalone: it has its own account store (email, TOTP, devices) because a public product
   cannot depend on any one organization's identity system. The password is the person's mailbox password, checked at

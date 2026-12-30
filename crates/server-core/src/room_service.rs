@@ -103,6 +103,7 @@ pub enum ServiceError {
 
 const ROOM_ID: &str = "room";
 
+#[derive(PartialEq, Eq)]
 pub struct RoomService {
     room: Room,
     /// Current membership's join cursor; never inferred from the bounded event tail (T347).

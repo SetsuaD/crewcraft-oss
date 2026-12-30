@@ -72,7 +72,7 @@ impl From<DurableError> for KeepError {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Keeping {
     server: Period,
     /// The rooms with a period of their own.
@@ -127,7 +127,11 @@ impl Keeping {
         self.holds.values().flatten()
     }
 
-    fn holds_author(&self, person: &str) -> bool {
+    pub(crate) fn holds_people(&self) -> bool {
+        self.held().any(|held| matches!(held, Held::Person(_)))
+    }
+
+    pub(crate) fn holds_author(&self, person: &str) -> bool {
         self.held().any(|held| matches!(held, Held::Person(held) if held == person))
     }
 }
@@ -235,7 +239,7 @@ impl DurableServer {
     }
 
     /// Whether all of `slug` is held: by itself, with everything, or as a conversation of a person who is held.
-    fn is_held(&self, slug: &str) -> bool {
+    pub(crate) fn is_held(&self, slug: &str) -> bool {
         let one_to_one = self.is_direct(slug) || self.was_one_to_one(slug);
         self.keeping.held().any(|held| match held {
             Held::Everything => true,

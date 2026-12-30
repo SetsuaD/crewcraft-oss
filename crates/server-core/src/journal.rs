@@ -94,6 +94,15 @@ pub fn whole_records(buf: &[u8]) -> Result<usize, usize> {
     Ok(offset)
 }
 
+/// A record as it stands in the file.
+pub(crate) fn frame(record: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(FRAME + record.len());
+    frame.extend_from_slice(&(record.len() as u32).to_be_bytes());
+    frame.extend_from_slice(record);
+    frame.extend_from_slice(&Sha256::digest(record));
+    frame
+}
+
 pub struct Journal {
     file: File,
     len: usize,
@@ -157,14 +166,7 @@ impl Journal {
             return Err(JournalError::TooLarge);
         }
 
-        let mut hasher = Sha256::new();
-        hasher.update(record);
-        let mut frame = Vec::with_capacity(4 + record.len() + 32);
-        frame.extend_from_slice(&(record.len() as u32).to_be_bytes());
-        frame.extend_from_slice(record);
-        frame.extend_from_slice(&hasher.finalize());
-
-        if let Err(e) = self.file.write_all(&frame).and_then(|()| self.file.sync_data()) {
+        if let Err(e) = self.file.write_all(&frame(record)).and_then(|()| self.file.sync_data()) {
             // Cut off whatever part of the frame reached the file, so the next append does not follow a torn record
             // (which the next open would truncate, taking every later record with it).
             let _ = self.file.set_len(self.size);
@@ -175,6 +177,42 @@ impl Journal {
         self.len += 1;
         self.size += (4 + record.len() + 32) as u64;
 
+        Ok(())
+    }
+
+    /// The records written after the first `records`, which take `from` bytes. `None` when this file does not have so many
+    /// there: it is another one (task T578).
+    pub(crate) fn since(&mut self, from: u64, records: usize) -> Result<Option<Vec<Vec<u8>>>, JournalError> {
+        let mut buf = Vec::new();
+        let read = self.file.seek(SeekFrom::Start(from)).and_then(|_| self.file.read_to_end(&mut buf));
+        self.file.seek(SeekFrom::End(0)).map_err(|e| JournalError::Io(e.kind()))?;
+        read.map_err(|e| JournalError::Io(e.kind()))?;
+        let (mut found, mut offset) = (Vec::new(), 0);
+        while let Found::Record(data, end) = record_at(&buf, offset) {
+            found.push(buf[data].to_vec());
+            offset = end;
+        }
+        Ok((from <= self.size && offset == buf.len() && records + found.len() == self.len).then_some(found))
+    }
+
+    /// Go on in the journal at `new` instead: add the records `since` to it, and give it the name `at` of this one, in one step.
+    /// `new` has as many records as this one had before those (task T578).
+    pub(crate) fn move_to(&mut self, new: &Path, at: &Path, since: &[Vec<u8>]) -> Result<(), JournalError> {
+        let moved = || -> std::io::Result<(File, u64)> {
+            let mut file = OpenOptions::new().read(true).write(true).open(new)?;
+            file.seek(SeekFrom::End(0))?;
+            for record in since {
+                file.write_all(&frame(record))?;
+            }
+            file.sync_all()?;
+            let size = file.metadata()?.len();
+            std::fs::rename(new, at)?;
+            // What is written from here on must not be lost with the new name.
+            #[cfg(unix)]
+            File::open(at.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new(".")))?.sync_all()?;
+            Ok((file, size))
+        };
+        (self.file, self.size) = moved().map_err(|e| JournalError::Io(e.kind()))?;
         Ok(())
     }
 
