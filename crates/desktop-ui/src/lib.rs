@@ -75,6 +75,7 @@ mod teams;
 pub mod text;
 mod thread;
 mod transfers;
+mod unanswered;
 mod versions;
 pub mod voice;
 mod work_hours;
@@ -1238,6 +1239,7 @@ pub struct Window {
     directory: directory::Directory,
     faces: pictures::Faces,
     voice: voice::Voice,
+    unanswered: unanswered::Unanswered,
     saved_file: Option<saved_file::Saved>,
     /// The files being sent or saved (T528).
     transfers: Vec<crewcraft_ui_model::Transfer>,
@@ -2069,6 +2071,7 @@ impl Window {
                 }
                 self.call_lines.insert(room, lines.into_iter().collect());
                 self.calls_changed();
+                self.call_told();
             }
             Update::CallSecurity { room, call, from, .. } => {
                 if self.in_call.as_ref().is_some_and(|(r, c)| *r == room && *c == call) {
@@ -2092,6 +2095,7 @@ impl Window {
                     self.forget_call_said();
                     self.call_pictures_anew();
                     self.call_acts_anew();
+                    self.calling();
                 }
                 if let Some(reason) = reason {
                     self.notice = Some(reason);
@@ -2301,6 +2305,7 @@ impl Window {
                 self.direct = direct::DirectForm::default();
                 self.room_labels.clear();
                 self.in_call = None;
+                self.unanswered = unanswered::Unanswered::default();
                 self.open_thread = None;
                 self.thread_edit = None;
                 self.thread_draft.clear();
@@ -4589,6 +4594,7 @@ impl Window {
                 self.play(chip);
             }
         }
+        self.unanswered_ui(ui, room);
         self.recording_ui(ui, room);
         let something = !self.draft.trim().is_empty() || !pending.is_empty();
         let can_wait = self.sends_later() && something && self.phone_files.adding_to(room) == 0 && !self.voice.records_for(room);

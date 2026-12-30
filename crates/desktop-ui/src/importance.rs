@@ -132,6 +132,7 @@ impl Window {
     /// `post`, with the mark chosen for it. The room's next message has none.
     pub(crate) fn marked(&mut self, room: &str, post: Command) -> Command {
         self.marks.open.take_if(|open| open == room);
+        self.unanswered.settled(room);
         match self.marks.chosen.remove(room) {
             Some(importance) => Command::Marked { importance, post: Box::new(post) },
             None => post,

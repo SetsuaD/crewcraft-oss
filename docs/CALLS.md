@@ -502,6 +502,11 @@ filter of calls does not run on it. Nothing is written to the disk: what was rec
 is played is fetched into memory, at most 8 MiB. None begins in a call, and joining one ends a recording. A file from
 somebody else is read with limits: what is damaged ends it early, and it is never played for longer than the sound in it.
 
+**Nobody answered, built (T568).** When a call that the person began in a direct message is over and the other one was
+never in it, the row above the message box offers to leave a voice message (`crates/desktop-ui/src/unanswered.rs`). It is
+the voice message above, sent like any other: the server knows nothing of it. The window decides from the call's own
+reports, so an app that was not in the call offers nothing. `crewcraft call` says that nobody else came.
+
 ## The app (T360g)
 
 **Ringing, built (T476).** A call that someone else starts while the app is signed in rings for 30 seconds: the window

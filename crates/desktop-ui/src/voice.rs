@@ -151,6 +151,7 @@ impl Window {
             self.voice.heard.playing = None;
             self.voice.recording = Some(Recording { room: room.to_owned(), seconds: None, stopped: false, drawn: true, focused: false });
             self.focus_to = Some(Return::StopRecording);
+            self.unanswered.settled(room);
             self.ask_voice(VoiceAsk::Record { room: room.to_owned() });
         }
     }
@@ -260,7 +261,7 @@ impl Window {
     }
 
     /// To the message box, where Enter sends; on a phone that would raise the keyboard, so to Record there.
-    fn focus_beside(&mut self) {
+    pub(crate) fn focus_beside(&mut self) {
         self.focus_to = Some(if self.go_to.narrow { Return::Record } else { Return::Composer });
     }
 

@@ -1,0 +1,28 @@
+{
+  "id": "T568-nobody-answered",
+  "title": "Leave a voice message when nobody answers a call",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "apps/crewcraft-server/tests/t568_nobody_answered_app.rs",
+    "apps/crewcraft/src/call_command.rs",
+    "crates/desktop-ui/src/importance.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/unanswered.rs",
+    "crates/desktop-ui/src/voice.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/CALLS.md",
+    "docs/PARITY.md",
+    "docs/REQUIREMENTS.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t568_nobody_answered.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t568_nobody_answered",
+  "depends_on": [
+    "T567-voice-messages"
+  ],
+  "spec": "When a call that the person began in a direct message is over, and the other person was never in it, the window says so and a row above that conversation's message box offers Leave a voice message and Not now (REQUIREMENTS 2.5). Leaving one is recording a voice message as in T567. Nothing is offered for somebody else's call, in a room of several people, in one's own notes, when the other person came and left again, while the call goes on without this device, where the app cannot record, or in another conversation. The offer goes when the person begins to record, sends something there, says Not now, or is in a call again; then the status line does not say it any more either. crewcraft call says at the end that nobody else was in the call.",
+  "status": "done",
+  "context": [
+    "crates/desktop-ui/src/unanswered.rs",
+    "crates/desktop-ui/src/voice.rs"
+  ]
+}

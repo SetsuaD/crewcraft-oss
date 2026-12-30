@@ -31,6 +31,8 @@ struct Now {
     meeting: Option<u64>,
     call: Option<u64>,
     people: Vec<String>,
+    /// Somebody else was in the call at some time.
+    met: bool,
     sound: Option<CallSoundState>,
     pictures: CallPicturesState,
     /// What `screen on` listed, for the number after it.
@@ -216,11 +218,17 @@ fn happened(worker: &Worker, now: &mut Now, room: &str, event: Event, say: &mut 
             now.call = Some(call);
             say(&format!("You are in the call in {}. Commands: {COMMANDS}.", printable(room)));
         }
-        Event::Calls { room: at, open: Some(open), .. } if at == room => now.people = open.participants,
+        Event::Calls { room: at, open: Some(open), .. } if at == room => {
+            now.met |= open.participants.len() > 1;
+            now.people = open.participants;
+        }
         Event::CallSound(sound) => sounds(now, sound, say),
         Event::CallPictures(pictures) => shows(now, pictures, say),
         Event::CallNow(acts) => acted(now, acts, say),
         Event::LeftCall { reason, .. } if now.call.is_some() => {
+            if !now.met && reason.is_none() {
+                say("Nobody else was in the call. In the chat, voice <seconds> leaves a voice message.");
+            }
             return Some(match reason {
                 Some(reason) if now.leaving.is_none() => Err(reason),
                 _ => Ok(()),

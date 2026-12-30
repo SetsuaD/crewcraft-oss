@@ -147,6 +147,8 @@ organization plug in its own identity provider and authorization service instead
   ends, the next one is a new call record.
 - **End-to-end encryption by default.** Audio, video and in-call chat are encrypted with a per-call key that only
   admitted participants receive; the media server forwards only ciphertext.
+- **Nobody answers.** When a call I began in a direct message ends and the other person was never in it, I am offered to
+  leave a voice message (2.4) there.
 - **Call history and missed calls.** The room records "started a call" and "call ended", with the duration and the
   participants. A missed call is a call in one of my rooms that someone else started, that has ended, that I never
   joined, and that started after I joined the room; it is dated by when it ended. A guest meeting's call is never a
