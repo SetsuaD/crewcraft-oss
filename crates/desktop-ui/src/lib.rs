@@ -39,6 +39,7 @@ mod library_page;
 pub mod licenses;
 mod look_into;
 mod markup;
+mod meeting_notes;
 mod members;
 mod mentions;
 mod new_room;
@@ -383,6 +384,20 @@ pub enum Update {
     Found {
         ask: crewcraft_client_core::find::Ask,
         answer: Result<(Vec<crewcraft_client_core::find::Found>, bool), String>,
+    },
+    /// Whether the server keeps notes for meetings (T558).
+    NotesOffered(bool),
+    /// The notes of meeting `meeting` as they are now, or why they cannot be read. After `Command::Notes`, and again whenever
+    /// somebody changed them.
+    Notes {
+        meeting: u64,
+        answer: Result<crewcraft_client_core::meeting_notes::Notes, String>,
+    },
+    /// The notes as `Command::SaveNotes` saved them, or why it did not: `None` when somebody else saved first, whose notes
+    /// follow in a `Notes`.
+    NotesSaved {
+        meeting: u64,
+        answer: Result<crewcraft_client_core::meeting_notes::Notes, Option<String>>,
     },
     /// Whether the server tells who came to a meeting (T557).
     AttendanceOffered(bool),
@@ -868,6 +883,9 @@ impl fmt::Debug for Update {
                 let found = answer.as_ref().map(|(found, more)| (found.len(), more));
                 f.debug_struct("Found").field("ask", ask).field("found", &found).finish()
             }
+            Self::NotesOffered(offered) => f.debug_tuple("NotesOffered").field(offered).finish(),
+            Self::Notes { meeting, .. } => f.debug_struct("Notes").field("meeting", meeting).finish_non_exhaustive(),
+            Self::NotesSaved { meeting, .. } => f.debug_struct("NotesSaved").field("meeting", meeting).finish_non_exhaustive(),
             Self::AttendanceOffered(offered) => f.debug_tuple("AttendanceOffered").field(offered).finish(),
             Self::Attendance { meeting, .. } => f.debug_struct("Attendance").field("meeting", meeting).finish_non_exhaustive(),
             Self::CallHistoryOffered(offered) => f.debug_tuple("CallHistoryOffered").field(offered).finish(),
@@ -1295,6 +1313,7 @@ pub struct Window {
     /// The Calendar area (T370b).
     calendar: calendar::Calendar,
     attendance: attendance::Attending,
+    notes: meeting_notes::Writing,
     /// The New room form (T317).
     new_room: new_room::NewRoom,
     members: members::MembersPane,
@@ -1868,6 +1887,9 @@ impl Window {
                 self.find.open &= offered;
             }
             Update::Found { ask, answer } => self.found(&ask, answer),
+            Update::NotesOffered(offered) => self.notes.offered = offered,
+            Update::Notes { meeting, answer } => self.notes_told(meeting, answer),
+            Update::NotesSaved { meeting, answer } => self.notes_saved(meeting, answer),
             Update::AttendanceOffered(offered) => self.attendance.offered = offered,
             Update::Attendance { meeting, answer } => self.attendance_told(meeting, answer),
             Update::CallHistoryOffered(offered) => {
@@ -2172,6 +2194,7 @@ impl Window {
                 self.continued.clear();
                 self.calendar = calendar::Calendar::default();
                 self.attendance.shown = None;
+                self.notes.page = None;
                 self.new_room = new_room::NewRoom::default();
                 self.members = members::MembersPane::default();
                 self.mentions = mentions::Picker::default();

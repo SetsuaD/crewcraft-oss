@@ -104,6 +104,8 @@
 //!   (T556), announced by `more::LIKE_TEAMS`.
 //! - tag 116 `Attendance` (task T557), announced by `more::ATTENDANCE`: who came to a meeting. See `attendance` for its
 //!   field and the frame (186).
+//! - tag 117 `MeetingNotes` (task T558), announced by `more::MEETING_NOTES`: read or save the notes of a meeting. See
+//!   `meeting_notes` for its fields and the frame (187).
 //! - tags 104 `LIST_FOLDER`, 105 `LIST_DOCUMENT` and 106 `CHANGE_LIBRARY` (task T541), announced by `more::LIBRARIES`:
 //!   `Library`. See `library` for their fields and the frames that follow the first two (178, 179). 107 `TAKE_FILE` (T543)
 //!   is another `Library`, answered by an id frame (133), and so is 108 `FIND_DOCUMENTS` (T546), answered by a found frame
@@ -195,6 +197,7 @@
 
 use crate::activity::ActivityFilter;
 use crate::guest::{GuestDecision, GuestMeetingChange, GuestMeetingDraft, MAX_GUEST_NAME_BYTES};
+use crate::meeting_notes::NotesAsk;
 use crate::message::{CodecError, MAX_BODY, MAX_NAME};
 use crate::teams::TeamAsk;
 
@@ -455,6 +458,8 @@ pub const SERVICE_SUGGESTIONS: u8 = 113;
 pub const SUGGESTIONS: u8 = 114;
 /// `Attendance` (task T557).
 pub const ATTENDANCE: u8 = 116;
+/// `MeetingNotes` (task T558).
+pub const MEETING_NOTES: u8 = 117;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -895,6 +900,8 @@ pub enum Request {
     Attendance {
         meeting: u64,
     },
+    /// Read or save the notes of a meeting (task T558; `meeting_notes`).
+    MeetingNotes(NotesAsk),
     /// Explicitly create a guest meeting or update its lobby setting (T370c).
     GuestMeetingSave {
         change: GuestMeetingChange,
@@ -1623,6 +1630,20 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.extend_from_slice(&id.to_be_bytes());
             out.extend_from_slice(&meeting.to_be_bytes());
         }
+        Request::MeetingNotes(ask) => {
+            let (kind, version) = match ask {
+                NotesAsk::Read { known, .. } => (1, known),
+                NotesAsk::Save { version, .. } => (2, version),
+            };
+            out.push(MEETING_NOTES);
+            out.extend_from_slice(&id.to_be_bytes());
+            out.push(kind);
+            out.extend_from_slice(&ask.meeting().to_be_bytes());
+            out.extend_from_slice(&version.to_be_bytes());
+            if let NotesAsk::Save { text, .. } = ask {
+                write_str(&mut out, text, 0, MAX_BODY)?;
+            }
+        }
         Request::MeetingJoin { meeting } => {
             out.push(MEETING_JOIN);
             out.extend_from_slice(&id.to_be_bytes());
@@ -1759,7 +1780,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != CALL_ACT
         && tag != SET_ABSENCE
         && tag != LIST_GROUPS
-        && !(CREATE_TEAM..=ATTENDANCE).contains(&tag)
+        && !(CREATE_TEAM..=MEETING_NOTES).contains(&tag)
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -2169,6 +2190,16 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             Request::MeetingList { from_ms, to_ms }
         }
         ATTENDANCE => Request::Attendance { meeting: read_u64(bytes, &mut pos)? },
+        MEETING_NOTES => {
+            let [kind] = read_array(bytes, &mut pos)?;
+            let meeting = read_u64(bytes, &mut pos)?;
+            let version = read_u64(bytes, &mut pos)?;
+            Request::MeetingNotes(match kind {
+                1 => NotesAsk::Read { meeting, known: version },
+                2 => NotesAsk::Save { meeting, version, text: read_string(bytes, &mut pos, 0, MAX_BODY)? },
+                other => return Err(CodecError::BadKind(other)),
+            })
+        }
         MEETING_JOIN => Request::MeetingJoin { meeting: read_u64(bytes, &mut pos)? },
         GUEST_MEETING_SAVE => {
             let [kind] = read_array(bytes, &mut pos)?;
@@ -2865,7 +2896,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 117, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 118, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

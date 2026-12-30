@@ -30,6 +30,7 @@ pub mod linked_room;
 pub mod look_into;
 pub mod media_control;
 pub mod meeting;
+pub mod meeting_notes;
 pub mod members;
 pub mod mention;
 pub mod message;

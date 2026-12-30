@@ -24,6 +24,7 @@ use crewcraft_proto::handshake::Hello;
 use crewcraft_proto::later::{Act, Draft, Waiting};
 use crewcraft_proto::library::{Change, Find, FoundDocument, Page, Place, Version, Where};
 use crewcraft_proto::library_shares::{Link, MAX_DAYS, Shared};
+use crewcraft_proto::meeting_notes::Notes;
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::MAX_NAME;
 use crewcraft_proto::new_room::{FoundPeople, MAX_ROOM_NAME, MAX_ROOM_PEOPLE};
@@ -1150,6 +1151,21 @@ impl SignedInSession {
         }
         let request = Request::MeetingCancel { room: room.to_owned(), meeting, version };
         self.chat.meeting_request(request, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server keeps notes for meetings (task T558).
+    pub fn notes_offered(&self) -> bool {
+        self.chat.notes_offered()
+    }
+
+    /// The notes of meeting `meeting` (task T558); `None` when they are still at version `known`.
+    pub fn notes(&mut self, meeting: u64, known: u64) -> Result<Option<Notes>, LabError> {
+        self.chat.notes(meeting, known, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Save `text` as the notes of meeting `meeting`, in the place of version `version` (task T558).
+    pub fn save_notes(&mut self, meeting: u64, version: u64, text: &str) -> Result<u64, LabError> {
+        self.chat.save_notes(meeting, version, text, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether the server tells who came to a meeting (task T557).

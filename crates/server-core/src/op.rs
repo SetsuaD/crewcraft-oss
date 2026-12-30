@@ -95,7 +95,8 @@
 //! - tag 40 `Meeting` (task T370a, docs/MEETINGS.md): `u8 kind | str slug | u64 meeting | fields`; kind 1 scheduled:
 //!   `str actor | u64 now_ms | u64 start_ms | u16 duration | str title | str agenda`; kind 2 edited: `str actor | u64
 //!   now_ms | u64 version | u64 start_ms | u16 duration | str title | str agenda`; kind 3 cancelled: `str actor | u64
-//!   now_ms | u64 version`; kind 4 call linked: `u64 call`
+//!   now_ms | u64 version`; kind 4 call linked: `u64 call`; kind 5 notes saved (task T558): `str actor | u64 now_ms | u64
+//!   version | str text`
 //! - tag 24 `ImportFiles` (task T350e): `str slug | str key | u8 count | count × (str name | u64 size | u8 stored (0 or
 //!   1) | [16 file id when stored])`, the message's whole file list
 //! - tag 52 `ImportDetails` (task T350g): `str slug | str key | u64 quoted (0 for none, or as it was) | u16 count | count
@@ -121,6 +122,8 @@ pub enum MeetingOp {
     Cancelled { slug: String, meeting: u64, actor: String, now_ms: u64, version: u64 },
     /// The room's call `call` was joined through the meeting.
     Call { slug: String, meeting: u64, call: u64 },
+    /// `actor` saved the meeting's notes, which are then `text` at `version` (task T558).
+    Notes { slug: String, meeting: u64, actor: String, now_ms: u64, version: u64, text: String },
 }
 
 /// Longest string field, in bytes.
@@ -2139,13 +2142,22 @@ fn encode_meeting(out: &mut Vec<u8>, record: &MeetingOp) -> Result<(), CodecErro
             out.extend_from_slice(&meeting.to_be_bytes());
             out.extend_from_slice(&call.to_be_bytes());
         }
+        MeetingOp::Notes { slug, meeting, actor, now_ms, version, text } => {
+            out.push(5);
+            encode_str(out, slug)?;
+            out.extend_from_slice(&meeting.to_be_bytes());
+            encode_str(out, actor)?;
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            out.extend_from_slice(&version.to_be_bytes());
+            encode_str(out, text)?;
+        }
     }
     Ok(())
 }
 
 fn decode_meeting(bytes: &[u8], pos: &mut usize) -> Result<MeetingOp, CodecError> {
     let [kind] = decode_array::<1>(bytes, pos)?;
-    if !(1..=4).contains(&kind) {
+    if !(1..=5).contains(&kind) {
         return Err(CodecError::BadKind(kind));
     }
     let slug = decode_str(bytes, pos)?;
@@ -2159,6 +2171,9 @@ fn decode_meeting(bytes: &[u8], pos: &mut usize) -> Result<MeetingOp, CodecError
     let version = if kind == 1 { 1 } else { decode_u64(bytes, pos)? };
     if kind == 3 {
         return Ok(MeetingOp::Cancelled { slug, meeting, actor, now_ms, version });
+    }
+    if kind == 5 {
+        return Ok(MeetingOp::Notes { slug, meeting, actor, now_ms, version, text: decode_str(bytes, pos)? });
     }
     let start_ms = decode_u64(bytes, pos)?;
     let duration = u16::from_be_bytes(decode_array::<2>(bytes, pos)?);

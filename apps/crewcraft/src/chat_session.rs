@@ -21,6 +21,7 @@ use crewcraft_proto::handshake::Hello;
 use crewcraft_proto::later::{Act, Draft, Waiting};
 use crewcraft_proto::library_shares;
 use crewcraft_proto::meeting::{Meeting, MeetingPage};
+use crewcraft_proto::meeting_notes::{Notes, NotesAsk};
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::{CodecError, MAX_NAME};
 use crewcraft_proto::new_room::FoundPeople;
@@ -1750,6 +1751,47 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     return Ok(attendance);
                 }
             }
+        }
+    }
+
+    /// Whether the server keeps notes for meetings (`more::MEETING_NOTES`, task T558).
+    pub fn notes_offered(&self) -> bool {
+        self.meetings() && self.more & crewcraft_proto::more::MEETING_NOTES != 0
+    }
+
+    /// The notes of meeting `meeting` (task T558); `None` when they are still at version `known`.
+    pub fn notes(&mut self, meeting: u64, known: u64, deadline: Instant) -> Result<Option<Notes>, ChatError> {
+        let (id, version) = self.ask_notes(NotesAsk::Read { meeting, known }, deadline)?;
+        if version == known {
+            return Ok(None);
+        }
+        if version == 0 {
+            return Ok(Some(Notes::default()));
+        }
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Notes { id: answered, notes } = event
+                    && answered == id
+                {
+                    return Ok(Some(notes));
+                }
+            }
+        }
+    }
+
+    /// Save `text` as the notes of meeting `meeting`, in the place of version `version` (task T558); returns the version
+    /// they have then. `Rejected(E_CONFLICT)` when somebody else saved since.
+    pub fn save_notes(&mut self, meeting: u64, version: u64, text: &str, deadline: Instant) -> Result<u64, ChatError> {
+        self.ask_notes(NotesAsk::Save { meeting, version, text: text.to_owned() }, deadline).map(|(_, version)| version)
+    }
+
+    fn ask_notes(&mut self, ask: NotesAsk, deadline: Instant) -> Result<(u32, u64), ChatError> {
+        if !self.notes_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        match self.exchange(Request::MeetingNotes(ask), 0, 0, deadline)? {
+            (id, Response::Ok { cursor }) => Ok((id, cursor)),
+            (_, Response::Error { code, .. }) => Err(ChatError::Rejected(code)),
         }
     }
 

@@ -88,6 +88,9 @@ frames and gets `Other` for a meeting line. Strings as elsewhere in `request` (`
   1 in progress (its call is open), 2 held (it had calls, none open), 3 cancelled.
 - Request 116 `Attendance` (T557): `u64 meeting`, only with `more::ATTENDANCE`. Answered `Ok { cursor }` with the number of
   people, then frame 186 (`crates/proto/src/attendance.rs`).
+- Request 117 `MeetingNotes` (T558): `u8 ask | u64 meeting | u64 version`, and to save `text` after it, only with
+  `more::MEETING_NOTES`. Answered `Ok { cursor }` with the version of the notes, 0 when there are none. Reading them names
+  the version the client has, and frame 187 follows only when they are another (`crates/proto/src/meeting_notes.rs`).
 - Push 85 `MeetingLine`: `u64 meeting | u8 change (1 scheduled, 2 edited, 3 cancelled) | u64 version | str author | str
   text`, an event that advances the cursor, like `CallLine`. A client refreshes its agenda when it sees one.
 - Errors: unknown meeting or not in its room, `E_NO_SUCH_MEETING` (14); stale version, `E_CONFLICT` (13); started or
@@ -307,6 +310,23 @@ Save as a file for a spreadsheet writes the list as comma-separated values with 
 guest, came, left, and whole minutes. Guests choose their own names. One that begins as a formula does gets an apostrophe before it, which
 makes it plain text.
 
+## The notes of a meeting (T558)
+
+**Built.** Notes of, at every meeting that is not cancelled, opens a page of the Calendar with one plain text of up to 16 KiB
+that everybody in the meeting's room writes. A guest of the room can read it and not write, and so can everybody when the
+room is archived. The first save puts a line in the room, so that people learn of the notes; later ones do not.
+
+Whoever saves says which version their text took the place of. When somebody else saved since, the server changes nothing
+and answers `E_CONFLICT`. The client then reads the newer text, puts the two together by lines (`crates/ui-model/src/notes.rs`)
+and saves again. Where both changed the same lines, both versions of those lines are in the notes, theirs first, and the
+page says so. The server never decides whose words are lost. It keeps the last text, with who saved it and when; the
+earlier ones are in its journal and are not shown.
+
+While the page is open the app asks every three seconds whether there is a newer version. A change by somebody else shows
+at once when the person has nothing unsaved, and is announced otherwise; it never changes the text under their hands.
+Leaving the page or the calendar saves it, and the page closes when the server has it. When it could not be saved, the
+page and its words stay, also behind the closed calendar, until the person saves or discards them or signs out.
+
 ## From the command line (T531)
 
 The development client `crewcraft lab chat` does what the calendar and the lobby do (`apps/crewcraft/src/meeting_commands.rs`).
@@ -321,6 +341,8 @@ Starts are written and shown as `YYYY-MM-DD HH:MM` in the time zone of the compu
   is in, as for `meetings`; without it that is this week, and without a folder the file goes to Downloads.
 - `meeting attendance <number.version>` tells who came to a meeting (T557). With `file` after it, and a folder or nothing for
   Downloads, it is saved as a file for a spreadsheet.
+- `meeting notes <number.version>` shows the notes of a meeting (T558). With `add` and a text after it that text becomes their
+  last line, and with `from` and a file the file takes their place.
 - `meeting guests <start> <minutes> <days> <name> | <title> | <agenda>` schedules a meeting with guests, whose link works that
   many days, and prints its code. The code is not shown again.
 - `lobby <meeting>` shows the guests by number. After it, `admit`, `decline` or `remove` and a number decide about one,

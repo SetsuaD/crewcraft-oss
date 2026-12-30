@@ -55,6 +55,7 @@ use crewcraft_proto::feedback::{Answer, Feedback, MAX_PICTURE};
 use crewcraft_proto::find::Ask;
 use crewcraft_proto::later::{Act, Draft, MAX_WAITING, Waiting};
 use crewcraft_proto::library_shares;
+use crewcraft_proto::meeting_notes::Notes;
 use crewcraft_proto::members::{Changes, MemberChange, MemberRole, Members};
 use crewcraft_proto::new_room::FoundPeople;
 use crewcraft_proto::people_groups::Group;
@@ -96,6 +97,8 @@ const HERE_EVERY: Duration = Duration::from_secs(20);
 /// An app nobody used for this long does not ask who is writing in its open room (task T483), and what arrives there is not
 /// read (T484).
 const WATCHED_FOR: Duration = Duration::from_secs(60);
+/// How often the notes on the screen are asked for again (task T558).
+const NOTES_EVERY: Duration = Duration::from_secs(3);
 
 /// Opens a URL (the provider's https sign-in page) in the system browser (task T611h): `loopback::open_browser`, or a
 /// test's or a phone's own.
@@ -384,6 +387,19 @@ pub enum Event {
     },
     /// The status of `SetStatus` holds, or why it was not set.
     StatusSet(Result<(), String>),
+    /// Whether the server keeps notes for meetings, before every `SignedIn` (task T558).
+    NotesOffered(bool),
+    /// The notes of meeting `meeting` as they are now, or why they cannot be read. After `Notes`, and whenever they changed
+    /// until `CloseNotes`.
+    Notes {
+        meeting: u64,
+        answer: Result<Notes, String>,
+    },
+    /// The notes as `SaveNotes` saved them, or why it did not; `None` when somebody else saved first, and a `Notes` follows.
+    NotesSaved {
+        meeting: u64,
+        answer: Result<Notes, Option<String>>,
+    },
     /// Whether the server tells who came to a meeting, before every `SignedIn` (task T557).
     AttendanceOffered(bool),
     /// Who came to meeting `meeting`, or why that cannot be read. After `Attendance`.
@@ -1141,6 +1157,15 @@ pub(crate) fn meeting_refusal(code: u16) -> &'static str {
     }
 }
 
+/// Why the server refused something about a meeting's notes.
+pub(crate) fn notes_refusal(code: u16) -> &'static str {
+    match code {
+        3 => "You cannot change these notes: the meeting is cancelled, its room is archived, or you are a guest there.",
+        4 => "The notes are too long, or they have a character that cannot be saved.",
+        other => meeting_refusal(other),
+    }
+}
+
 /// Why the server refused something about a meeting's guests.
 pub(crate) fn guest_refusal(code: u16) -> &'static str {
     match code {
@@ -1151,6 +1176,15 @@ pub(crate) fn guest_refusal(code: u16) -> &'static str {
         14 | 18 => "That guest or meeting is unavailable.",
         _ => "The guest lobby could not be opened or changed.",
     }
+}
+
+/// The notes the window shows (task T558).
+struct OpenNotes {
+    meeting: u64,
+    /// The version the window has. `None` until they were read.
+    known: Option<u64>,
+    /// When they were last asked for.
+    asked: Instant,
 }
 
 /// Whether the unread messages of a room in front of the person only arrived there: nothing was unread at the same
@@ -1462,6 +1496,7 @@ impl Worker {
             meeting_changes_seen: 0,
             guest_lobbies_seen: BTreeMap::new(),
             open_guest_lobby: None,
+            open_notes: None,
             to_self: inputs.clone(),
             devices: sound,
             in_call: None,
@@ -1697,6 +1732,8 @@ struct Run {
     guest_lobbies_seen: BTreeMap<String, GuestLobbyState>,
     /// The room and meeting of the staff lobby currently open in the window.
     open_guest_lobby: Option<(String, u64)>,
+    /// The notes the window shows (task T558).
+    open_notes: Option<OpenNotes>,
     /// The last reactions sent, per room (task T341b).
     reactions_sent: BTreeMap<String, crewcraft_ui_model::RoomReactions>,
     /// Pin metadata is sent even when the room's message snapshot stays unchanged (T343).
@@ -1975,6 +2012,12 @@ impl Run {
                         Err(error) => Event::Failed(Problem::LocalFile(error.kind())),
                     });
                 }
+                Some(Input::Command(Command::Notes { meeting })) => {
+                    self.open_notes = Some(OpenNotes { meeting, known: None, asked: Instant::now() });
+                    self.read_notes();
+                }
+                Some(Input::Command(Command::SaveNotes { meeting, version, text })) => self.save_notes(meeting, version, text),
+                Some(Input::Command(Command::CloseNotes)) => self.open_notes = None,
                 Some(Input::Command(Command::Attendance { meeting })) => self.tell_attendance(meeting),
                 Some(Input::Command(Command::AttendanceFile { title, attendance, to })) => {
                     let to = to.or_else(|| downloads_path(&crewcraft_desktop_ui::attendance_file_name(&title)));
@@ -2221,6 +2264,7 @@ impl Run {
         let versions_offered = session.versions_offered();
         let call_history_offered = session.call_history_offered();
         let attendance_offered = session.attendance_offered();
+        let notes_offered = session.notes_offered();
         let presence_offered = session.presence_offered();
         let absences_offered = session.absences_offered();
         let writing_offered = session.writing_offered();
@@ -2284,6 +2328,7 @@ impl Run {
         self.emit(Event::VersionsOffered(versions_offered));
         self.emit(Event::CallHistoryOffered(call_history_offered));
         self.emit(Event::AttendanceOffered(attendance_offered));
+        self.emit(Event::NotesOffered(notes_offered));
         self.emit(Event::PresenceOffered(presence_offered));
         self.emit(Event::AbsencesOffered(absences_offered));
         self.emit(Event::WritingOffered(writing_offered));
@@ -3729,6 +3774,54 @@ impl Run {
         self.emit(Event::AbsenceSet(answer));
     }
 
+    /// Read the notes on the screen again, and say so when they are others than before (T558).
+    fn read_notes(&mut self) {
+        let Some(open) = self.open_notes.as_mut() else { return };
+        open.asked = Instant::now();
+        let (meeting, known) = (open.meeting, open.known);
+        let answer = match self.session.as_mut().map(|session| session.notes(meeting, known.unwrap_or(0))) {
+            None => Err(NOT_CONNECTED.to_owned()),
+            Some(Ok(Some(notes))) => Ok(notes),
+            Some(Ok(None)) if known.is_some() => return,
+            Some(Ok(None)) => Ok(Notes::default()),
+            Some(Err(LabError::Chat(ChatError::Rejected(code)))) => {
+                self.open_notes = None;
+                Err(notes_refusal(code).to_owned())
+            }
+            Some(Err(error)) => {
+                let problem = self.request_failed(error).to_string();
+                // What was read once stays on the screen while the connection is away.
+                if known.is_some() {
+                    return;
+                }
+                Err(problem)
+            }
+        };
+        if let (Ok(notes), Some(open)) = (&answer, self.open_notes.as_mut()) {
+            open.known = Some(notes.version);
+        }
+        self.emit(Event::Notes { meeting, answer });
+    }
+
+    fn save_notes(&mut self, meeting: u64, version: u64, text: String) {
+        let answer = match self.session.as_mut().map(|session| session.save_notes(meeting, version, &text)) {
+            None => Err(Some(NOT_CONNECTED.to_owned())),
+            Some(Ok(version)) => Ok(Notes { version, by: self.me.clone(), at_ms: wall_ms(), text }),
+            Some(Err(LabError::Chat(ChatError::Rejected(E_CONFLICT)))) => Err(None),
+            Some(Err(LabError::Chat(ChatError::Rejected(code)))) => Err(Some(notes_refusal(code).to_owned())),
+            Some(Err(error)) => Err(Some(self.request_failed(error).to_string())),
+        };
+        let conflict = answer == Err(None);
+        if let (Ok(notes), Some(open)) = (&answer, self.open_notes.as_mut().filter(|open| open.meeting == meeting)) {
+            open.known = Some(notes.version);
+        }
+        self.emit(Event::NotesSaved { meeting, answer });
+        if conflict {
+            self.open_notes = Some(OpenNotes { meeting, known: Some(version), asked: Instant::now() });
+            self.read_notes();
+        }
+    }
+
     /// Read who came to a meeting (T557).
     fn tell_attendance(&mut self, meeting: u64) {
         let answer = match self.session.as_mut().map(|session| session.attendance(meeting)) {
@@ -4776,7 +4869,7 @@ impl Run {
             self.refresh_waiting();
             self.refresh_suggestions();
         }
-        if self.followed.is_empty() && self.open_guest_lobby.is_none() {
+        if self.followed.is_empty() && self.open_guest_lobby.is_none() && self.open_notes.is_none() {
             if let Some(session) = self.session.as_mut()
                 && let Err(error) = session.ping()
             {
@@ -4806,6 +4899,9 @@ impl Run {
             };
         }
         self.poll_open_guest_lobby();
+        if self.session.is_some() && self.open_notes.as_ref().is_some_and(|open| open.asked.elapsed() >= NOTES_EVERY) {
+            self.read_notes();
+        }
         // After the room was read: who wrote and sent their message is not said to write.
         if self.session.is_some() && !self.gone {
             self.ask_writing(false);

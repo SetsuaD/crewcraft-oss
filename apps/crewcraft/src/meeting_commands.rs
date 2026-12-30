@@ -1,6 +1,6 @@
 //! The commands of the command-line chat about meetings (task T531): the week's meetings in all the person's rooms,
-//! schedule, change and cancel one, save one as a calendar file (T532), tell who came to one (T557), and the lobby of a meeting
-//! with guests. `main.rs` reads the line and prints the answer; here each
+//! schedule, change and cancel one, save one as a calendar file (T532), tell who came to one (T557), read and write its notes
+//! (T558), and the lobby of a meeting with guests. `main.rs` reads the line and prints the answer; here each
 //! runs on a signed-in session, so a test can drive it. Joining a meeting is `crewcraft lab call` (`call_command`).
 //!
 //! A meeting is named as `meetings` shows it, `<number>.<version>`: a change of a meeting that somebody changed since is
@@ -13,24 +13,30 @@ use crewcraft_client_core::invitation::file_name;
 use crewcraft_desktop_ui::{attendance_file_name, attendance_words, attended_name, attended_words, dated_time, read_start};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestMeetingDraft, GuestReply, GuestState};
 use crewcraft_proto::meeting::{Audience, Meeting, MeetingPage, MeetingState};
+use crewcraft_proto::message::MAX_BODY;
+use crewcraft_ui_model::notes::merge;
 
 use crate::chat_session::ChatError;
 use crate::lab_client::LabError;
 use crate::local_clock::clock;
 use crate::meeting_file;
 use crate::room_commands::printable;
-use crate::signed_in::{MeetingSave, SignedInSession};
-use crate::worker::{downloads_path, guest_refusal, meeting_refusal, path_in};
+use crate::signed_in::{E_CONFLICT, MeetingSave, SignedInSession};
+use crate::worker::{downloads_path, guest_refusal, meeting_refusal, notes_refusal, path_in};
 
 /// The commands, for the chat's help.
 pub const COMMANDS: &str = "meetings [<weeks from this one>], meeting new <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting change \
                             <number.version> <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting cancel <number.version>, meeting file <number.version> \
-                            [<weeks from this one> [<folder>]], meeting attendance <number.version> [file [<folder>]], meeting guests \
+                            [<weeks from this one> [<folder>]], meeting attendance <number.version> [file [<folder>]], meeting notes \
+                            <number.version> [add <text>|from <file>], meeting guests \
                             <YYYY-MM-DD HH:MM> <minutes> <days the link works> <your name for guests> | <title> [| <agenda>], lobby <meeting> \
                             [admit|decline|remove <guest>|on|off|close]";
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 const NO_MEETINGS: &str = "This server does not offer meetings.";
+/// How often notes are saved again when somebody else was faster.
+const SAVES: usize = 5;
 const NO_ATTENDANCE: &str = "This server does not tell who came to a meeting.";
+const NO_NOTES: &str = "This server does not keep notes for meetings.";
 const NO_GUESTS: &str = "This server does not offer meetings with guests.";
 
 /// Run `command` for `room` if it is one of these: what to say, or why it was not done. `None` for any other command.
@@ -161,6 +167,7 @@ fn meeting(session: &mut SignedInSession, room: &str, rest: &str) -> Result<Stri
         }
         "guests" => return with_guests(session, room, rest),
         "attendance" => return attendance(session, rest),
+        "notes" => return notes(session, rest),
         _ => return Err(format!("Use {COMMANDS}.")),
     };
     let (start_ms, duration, rest) = when(rest)?;
@@ -194,6 +201,46 @@ fn attendance(session: &mut SignedInSession, rest: &str) -> Result<String, Strin
     let to = if folder.is_empty() { downloads_path(&name) } else { path_in(Path::new(folder), &name) };
     let saved = meeting_file::write_attendance(&attendance, to).map_err(|error| format!("The file could not be written ({error})."))?;
     Ok(format!("Saved {}.", printable(&saved.display().to_string())))
+}
+
+/// `meeting notes <number>.<version> [add <text>|from <file>]`: the notes of a meeting, with a line added to their end, or with
+/// the text of a file in their place. What somebody else saves at that moment stays in them.
+fn notes(session: &mut SignedInSession, rest: &str) -> Result<String, String> {
+    let (name, rest) = word(rest);
+    let (id, _) = named(name)?;
+    let (what, rest) = word(rest);
+    if !session.notes_offered() {
+        return Err(NO_NOTES.into());
+    }
+    let read = |session: &mut SignedInSession, known| session.notes(id, known).map_err(|error| failed(error, notes_refusal));
+    let mut now = read(session, 0)?.unwrap_or_default();
+    let mut text = match (what, rest.trim()) {
+        ("", _) if now.text.is_empty() => return Ok("This meeting has no notes.".into()),
+        ("", _) => {
+            let lines = now.text.split('\n').map(printable).collect::<Vec<_>>().join("\n");
+            return Ok(format!("Saved by {}, {}:\n{lines}", printable(&now.by), dated_time(Some(clock()), now.at_ms)));
+        }
+        ("add", "") | ("from", "") => return Err("Say what to add, or which file to read.".into()),
+        ("add", line) if now.text.is_empty() => line.to_owned(),
+        ("add", line) => format!("{}\n{line}", now.text),
+        ("from", file) => std::fs::read_to_string(file).map_err(|error| format!("The file could not be read ({error})."))?.replace("\r\n", "\n"),
+        _ => return Err("After the meeting's number comes nothing, add and a text, or from and a file.".into()),
+    };
+    if text.len() > MAX_BODY {
+        return Err(format!("Notes can be up to {MAX_BODY} bytes."));
+    }
+    for _ in 0..SAVES {
+        match session.save_notes(id, now.version, &text) {
+            Ok(_) => return Ok("Saved the notes.".into()),
+            Err(LabError::Chat(ChatError::Rejected(E_CONFLICT))) => {
+                let Some(newer) = read(session, now.version)? else { continue };
+                text = merge(&now.text, &text, &newer.text).0;
+                now = newer;
+            }
+            Err(error) => return Err(failed(error, notes_refusal)),
+        }
+    }
+    Err("Others keep changing the notes. Try again.".into())
 }
 
 /// `meeting guests <start> <minutes> <days> <name> | <title> [| <agenda>]`: the code of the link is said once, here.

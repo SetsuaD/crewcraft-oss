@@ -207,7 +207,8 @@ under `tasks/`.
 - A calendar showing a week of meetings, in your own time zone: schedule, edit, cancel and join, with conflict
   handling and changes made by others shown as they happen. A meeting can be saved as a calendar file (iCalendar) for
   another calendar of yours. During and after a meeting you see who came, when and for how long, guests too, and can save
-  that as a file for a spreadsheet. The command-line chat does all of it too, the lobby included.
+  that as a file for a spreadsheet. A meeting has notes that everybody in its room writes together, before, during and
+  after it. The command-line chat does all of it too, the lobby included.
 - Guest meetings on the server: an expiring guest link, a lobby, admit, decline and remove. Guests cannot join from a
   browser yet.
 

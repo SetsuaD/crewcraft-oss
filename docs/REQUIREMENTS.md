@@ -166,6 +166,10 @@ organization plug in its own identity provider and authorization service instead
 - **Who came.** During and after a meeting, everybody in its room can see who came, when they came and left and for how
   long they were there, over all calls of the meeting, with the guests who were let in marked as guests. The list can be
   saved as a file for a spreadsheet, in which a name that a guest chose is never a formula.
+- **Notes.** A meeting has one text of notes, which everybody in its room can read and write from the calendar before, during
+  and after it; a guest of the room reads it. A change shows within seconds to whoever has the notes open. When two people
+  write at the same time, both changes are kept, and when they changed the same lines the one who saved last is told to look
+  through them. Leaving the notes saves them, and words that could not be saved stay on the screen.
 - **Restricted networks.** For networks that allow only TCP port 443, media can go through a TLS-wrapped relay that
   answers only to its own server name.
 - **Also in scope:** background blur processed without any outside service; recording and transcription, which ask

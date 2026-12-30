@@ -103,6 +103,8 @@ pub enum ClientEvent {
     Receipts { id: u32, receipts: crewcraft_proto::receipts::Receipts },
     /// Calls the person had or missed, answering `ListCalls` request `id`: newest first, and whether there are older ones (T480).
     PastCalls { id: u32, more: bool, calls: Vec<crewcraft_proto::call_history::PastCall> },
+    /// The notes of the meeting that `MeetingNotes` request `id` asked about (T558).
+    Notes { id: u32, notes: crewcraft_proto::meeting_notes::Notes },
     /// Who came to the meeting that `Attendance` request `id` asked about (T557).
     Attendance { id: u32, attendance: crewcraft_proto::attendance::Attendance },
     /// How the call is that `CallAct` request `id` was about (T510).
@@ -388,6 +390,9 @@ impl Client {
             } else if first == crewcraft_proto::call_acts::CALL_NOW_TAG {
                 let (id, now) = crewcraft_proto::call_acts::decode_call_now(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::CallNow { id, now });
+            } else if first == crewcraft_proto::meeting_notes::NOTES_TAG {
+                let (id, notes) = crewcraft_proto::meeting_notes::decode_notes(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Notes { id, notes });
             } else if first == crewcraft_proto::attendance::ATTENDANCE_TAG {
                 let (id, attendance) = crewcraft_proto::attendance::decode_attendance(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Attendance { id, attendance });

@@ -432,6 +432,7 @@ impl Connection {
             let file_pages_on = self.more & crewcraft_proto::more::FILE_PAGES != 0;
             let look_into_on = self.more & crewcraft_proto::more::LOOK_INTO != 0;
             let attendance_on = self.more & crewcraft_proto::more::ATTENDANCE != 0;
+            let notes_on = self.more & crewcraft_proto::more::MEETING_NOTES != 0;
             let suggestions_on = self.more & crewcraft_proto::more::SUGGESTIONS != 0;
             let later_on = self.more & crewcraft_proto::more::LATER != 0;
             let reports_on = self.more & crewcraft_proto::more::REPORTS != 0;
@@ -498,6 +499,7 @@ impl Connection {
                 || (matches!(request, Request::ListVersions { .. }) && !versions_on)
                 || (matches!(request, Request::ListCalls { .. }) && !call_history_on)
                 || (matches!(request, Request::Attendance { .. }) && !attendance_on)
+                || (matches!(request, Request::MeetingNotes(_)) && !notes_on)
                 || (matches!(request, Request::CallAct { .. }) && !call_acts_on)
                 || (matches!(request, Request::Find(_)) && !find_on)
                 || (matches!(request, Request::FindFiles(_)) && !file_pages_on)
@@ -695,6 +697,10 @@ impl Connection {
                 }
                 Some(Follow::Meetings(page)) => {
                     let frame = crewcraft_proto::meeting::encode_meetings(id, &page).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::Notes(notes)) => {
+                    let frame = crewcraft_proto::meeting_notes::encode_notes(id, &notes).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Attendance(attendance)) => {
@@ -1699,6 +1705,7 @@ fn is_meeting(request: &Request) -> bool {
             | Request::MeetingList { .. }
             | Request::MeetingJoin { .. }
             | Request::Attendance { .. }
+            | Request::MeetingNotes(_)
     )
 }
 
@@ -1729,11 +1736,13 @@ fn meetings(
 ) -> Option<Result<Answered, DurableConnError>> {
     use crate::meetings::{Draft, MeetingError};
     use crewcraft_proto::meeting::MeetingPage;
+    use crewcraft_proto::meeting_notes::NotesAsk;
     let existing = match request {
         Request::MeetingSave { meeting, .. }
         | Request::MeetingCancel { meeting, .. }
         | Request::MeetingJoin { meeting }
         | Request::Attendance { meeting } => *meeting,
+        Request::MeetingNotes(ask) => ask.meeting(),
         _ => 0,
     };
     if !guests_on && existing != 0 && server.guest_meeting_for(user, existing) {
@@ -1761,6 +1770,13 @@ fn meetings(
         Request::Attendance { meeting } => server
             .attendance(user, *meeting, now_ms)
             .map(|attendance| (Response::Ok { cursor: attendance.people.len() as u64 }, Some(Follow::Attendance(attendance)))),
+        Request::MeetingNotes(NotesAsk::Read { meeting, known }) => server.meeting_notes(user, *meeting).map(|notes| {
+            let follow = notes.filter(|notes| notes.version != *known).cloned().map(Follow::Notes);
+            (Response::Ok { cursor: notes.map_or(0, |notes| notes.version) }, follow)
+        }),
+        Request::MeetingNotes(NotesAsk::Save { meeting, version, text }) => {
+            server.save_meeting_notes(user, *meeting, *version, text, now_ms).map(|version| (Response::Ok { cursor: version }, None))
+        }
         Request::MeetingJoin { meeting } => server.join_meeting(user, *meeting, now_ms).map(|(room, call)| {
             let follow = media_device.and_then(|device| media_follow(server, &room, user, call, device, now_ms));
             (Response::Ok { cursor: call }, follow)
@@ -2020,6 +2036,8 @@ enum Follow {
     },
     /// The meetings frame after a saved meeting or a list (task T370a).
     Meetings(crewcraft_proto::meeting::MeetingPage),
+    /// The notes frame after `MeetingNotes` (task T558).
+    Notes(crewcraft_proto::meeting_notes::Notes),
     /// The attendance frame answering `Attendance` (task T557).
     Attendance(crewcraft_proto::attendance::Attendance),
     Guest(GuestReply),

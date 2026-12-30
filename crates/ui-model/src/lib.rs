@@ -12,6 +12,7 @@ pub mod composer;
 pub mod feed;
 pub mod guest;
 pub mod library;
+pub mod notes;
 pub mod pictures;
 pub mod room_list;
 
@@ -267,6 +268,12 @@ pub enum Command {
     /// Write a meeting as a calendar file, for a calendar of the person's own (task T532): to `to`, or, with `None`, to a new file
     /// in their Downloads folder. `place` is the room as they know it.
     MeetingFile { meeting: crewcraft_client_core::meeting::Meeting, place: String, to: Option<std::path::PathBuf> },
+    /// Read the notes of meeting `meeting`, and again when somebody changes them, until `CloseNotes` (task T558).
+    Notes { meeting: u64 },
+    /// Save `text` as the notes of meeting `meeting`, in the place of version `version`.
+    SaveNotes { meeting: u64, version: u64, text: String },
+    /// Stop reading them.
+    CloseNotes,
     /// Tell who came to meeting `meeting` (task T557).
     Attendance { meeting: u64 },
     /// Write who came to the meeting called `title` as a file for a spreadsheet (task T557): to `to`, or, with `None`, to a new

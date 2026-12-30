@@ -28,10 +28,10 @@ REQUIREMENTS section is fully met.
 | Presence | Automatic and chosen presence, status message, out of office | 2.3, 2.16 | M1, M9 | partial (automatic, chosen and in-a-call presence, a status message with an end, do not disturb, out of office with dates and a message; no "in a meeting") |
 | Calls | Audio and video calls in any chat, screen sharing, device choice | 2.5 | M7 | partial (start, join and ring in any room, end-to-end encrypted media through CrewCraft's media server; sound and mute on computers and phones; device choice on computers; cameras on computers and phones; screen sharing on computers) |
 | Calls | Call history, missed calls, call from the directory | 2.5, 2.17 | M7, M9 | partial |
-| Meetings | Scheduled and instant meetings with chat, lobby, raise hand, reactions | 2.5 | M7 | partial (scheduled meetings from the calendar, join and start now, guest lobby with admit, decline and remove, raise hand, reactions, mute everybody else and the spotlight, who came and for how long; no roles that are chosen per meeting) |
+| Meetings | Scheduled and instant meetings with chat, lobby, raise hand, reactions | 2.5 | M7 | partial (scheduled meetings from the calendar, join and start now, guest lobby with admit, decline and remove, raise hand, reactions, mute everybody else and the spotlight, who came and for how long, notes that everybody writes; no roles that are chosen per meeting) |
 | Meetings | Grid and focus layouts, pop-out windows, background blur | 2.5, 2.20 | M7 | planned |
 | Meetings | Recording and transcription with consent, live captions | 2.5 | M12 | planned (local processing only) |
-| Meetings | Breakout rooms, polls, meeting notes | 2.5, 2.15 | M12 | partial (polls in every room, and so in a meeting's; no breakout rooms or meeting notes yet) |
+| Meetings | Breakout rooms, polls, meeting notes | 2.5, 2.15 | M12 | partial (polls in every room, and so in a meeting's; one text of notes for each meeting; no breakout rooms yet) |
 | Meetings | Webinars and town halls (large audiences, presenters, Q and A) | 2.5 | M12 | planned |
 | Meetings | Guests join from a browser without an account | 2.5, 2.13 | M7 | planned |
 | Guests | Guests added to teams and chats by invitation, clearly labelled, limited | 2.13 | M7 | planned |

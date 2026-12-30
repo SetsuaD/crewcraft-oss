@@ -96,6 +96,9 @@ pub const LIKE_TEAMS: u64 = 268_435_456;
 /// Who came to a meeting, and when: `attendance` (task T557).
 pub const ATTENDANCE: u64 = 536_870_912;
 
+/// The notes of a meeting, which its room writes together: `meeting_notes` (task T558).
+pub const MEETING_NOTES: u64 = 1_073_741_824;
+
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
     | SECTIONS
@@ -125,4 +128,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | SUGGESTIONS
     | SERVICE_LOOKS
     | LIKE_TEAMS
-    | ATTENDANCE;
+    | ATTENDANCE
+    | MEETING_NOTES;
