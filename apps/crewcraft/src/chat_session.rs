@@ -1325,6 +1325,62 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         }
     }
 
+    /// Whether each room has a library (`more::LIBRARIES`, task T541).
+    pub fn libraries(&self) -> bool {
+        self.files() && self.more & crewcraft_proto::more::LIBRARIES != 0
+    }
+
+    /// Ask for something of a library: the number of the request, or of the entry a change made.
+    fn ask_library(&mut self, ask: crewcraft_proto::library::Ask, deadline: Instant) -> Result<(u32, u64), ChatError> {
+        if !self.libraries() {
+            return Err(ChatError::Unsupported);
+        }
+        match self.exchange(Request::Library(ask), 0, 0, deadline)? {
+            (id, Response::Ok { cursor }) => Ok((id, cursor)),
+            (_, Response::Error { code, .. }) => Err(ChatError::Rejected(code)),
+        }
+    }
+
+    /// One page of what is in a folder of the library of `room`, or in its bin (task T541).
+    pub fn library_page(
+        &mut self,
+        room: &str,
+        at: crewcraft_proto::library::Where,
+        after: Option<crewcraft_proto::library::Place>,
+        deadline: Instant,
+    ) -> Result<crewcraft_proto::library::Page, ChatError> {
+        let (id, _) = self.ask_library(crewcraft_proto::library::Ask::Folder { room: room.to_owned(), at, after }, deadline)?;
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Shelf { id: answered, page } = event
+                    && answered == id
+                {
+                    return Ok(page);
+                }
+            }
+        }
+    }
+
+    /// The versions of a document in the library of `room`, the newest first (task T541).
+    pub fn document_versions(&mut self, room: &str, entry: u32, deadline: Instant) -> Result<Vec<crewcraft_proto::library::Version>, ChatError> {
+        let (id, _) = self.ask_library(crewcraft_proto::library::Ask::Versions { room: room.to_owned(), entry }, deadline)?;
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::DocVersions { id: answered, versions } = event
+                    && answered == id
+                {
+                    return Ok(versions);
+                }
+            }
+        }
+    }
+
+    /// Change the library of `room`: the number of the entry it is about (task T541).
+    pub fn change_library(&mut self, room: &str, change: crewcraft_proto::library::Change, deadline: Instant) -> Result<u32, ChatError> {
+        let (_, entry) = self.ask_library(crewcraft_proto::library::Ask::Change { room: room.to_owned(), change }, deadline)?;
+        u32::try_from(entry).map_err(|_| ChatError::Unsupported)
+    }
+
     /// Whether the server searches page after page (`more::FIND`, task T492).
     pub fn finds(&self) -> bool {
         self.more & crewcraft_proto::more::FIND != 0

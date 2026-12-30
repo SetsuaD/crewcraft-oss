@@ -27,7 +27,7 @@ pub const E_BAD_FILE: u16 = 6;
 pub const E_NO_STORAGE: u16 = 7;
 /// No such upload in progress for this person (task T330b).
 pub const E_NO_SUCH_UPLOAD: u16 = 8;
-/// No such file, or not one this person can reach (task T330d).
+/// No such file, or not one this person can reach (task T330d); no such folder or document in the library (task T541).
 pub const E_NO_SUCH_FILE: u16 = 9;
 /// A post's files are not the poster's own unattached uploads in that room (task T330c).
 pub const E_BAD_ATTACHMENT: u16 = 10;
@@ -36,7 +36,7 @@ pub const E_NO_SUCH_CALL: u16 = 11;
 /// The upload would take the person past their storage quota (task T332a).
 pub const E_OVER_QUOTA: u16 = 12;
 /// A meeting edit or cancel carried a version that is no longer current (task T370a), or a person's sections were changed
-/// on another device since (task T447): reload, never resend blindly.
+/// on another device since (task T447), or somebody else saved a version of a document (task T541): reload, never resend blindly.
 pub const E_CONFLICT: u16 = 13;
 /// No such meeting, or one in a room the person is not in (task T370a).
 pub const E_NO_SUCH_MEETING: u16 = 14;
@@ -74,8 +74,12 @@ pub const E_TOO_MANY_WAITING: u16 = 29;
 /// The poll is closed, or as many polls of the room are open as can be (task T488).
 pub const E_POLL_CLOSED: u16 = 30;
 pub const E_TOO_MANY_POLLS: u16 = 31;
-/// Another channel of the team has this name (task T533).
+/// Another channel of the team has this name (task T533), or something else in the library's folder (task T541).
 pub const E_NAME_TAKEN: u16 = 32;
+/// The folders of a library would go too deep, or one into itself (task T541).
+pub const E_TOO_DEEP: u16 = 33;
+/// The library has as much in it as it can (task T541).
+pub const E_LIBRARY_FULL: u16 = 34;
 /// Anything else (`AlreadyMember`, `LastOwner`, `BadName`).
 pub const E_OTHER: u16 = 99;
 
@@ -286,6 +290,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::SetAbsence { .. }
         | Request::ListGroups { .. }
         | Request::Team(_)
+        | Request::Library(_)
         | Request::Writing { .. }
         | Request::Receipts { .. }
         | Request::Report { .. }

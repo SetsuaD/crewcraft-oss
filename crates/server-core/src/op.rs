@@ -75,6 +75,9 @@
 //! - tag 74 `PrivateChannel` (T536): the same fields: `actor` added a private channel to the team, with only them in it
 //! - tag 75 `ShareChannel` (T539): `u64 now_ms | str room | str team | str actor | u8 on (0 or 1)`: `actor` let everyone in
 //!   the team into this channel of another, or no longer
+//! - tag 76 `Library` (T541): `u64 now_ms | str room | str actor | change | u8 copied (0 or 1) | [16 file id]`: one change
+//!   to the room's library, as `proto::library` writes it; `copied` with the id of the file its version has
+//! - tag 77 `LibraryDrop` (T541): `str room | u32 entry`: this entry of the bin is gone for good, with what was in it
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -153,6 +156,19 @@ pub enum Op {
         actor: String,
         on: bool,
         now_ms: u64,
+    },
+    /// `actor` changed the library of `room`; a new version has the file `file` (task T541).
+    Library {
+        room: String,
+        actor: String,
+        now_ms: u64,
+        change: crewcraft_proto::library::Change,
+        file: Option<[u8; 16]>,
+    },
+    /// What was deleted from the library long ago is gone (task T541).
+    LibraryDrop {
+        room: String,
+        entry: u32,
     },
     /// `actor` gave the team the name `name`.
     TeamName {
@@ -877,6 +893,20 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             }
             out.push(u8::from(*on));
         }
+        Op::Library { room, actor, now_ms, change, file } => {
+            out.push(LIBRARY);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            encode_str(&mut out, room)?;
+            encode_str(&mut out, actor)?;
+            crewcraft_proto::library::write_change(&mut out, change)?;
+            out.push(u8::from(file.is_some()));
+            out.extend_from_slice(file.as_ref().map_or(&[][..], |file| file));
+        }
+        Op::LibraryDrop { room, entry } => {
+            out.push(LIBRARY_DROP);
+            encode_str(&mut out, room)?;
+            out.extend_from_slice(&entry.to_be_bytes());
+        }
         Op::TeamChannel { team, actor, name, now_ms }
         | Op::PrivateChannel { team, actor, name, now_ms }
         | Op::TeamName { team, actor, name, now_ms } => {
@@ -1509,6 +1539,27 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(Op::ShareChannel { room, team, actor, on, now_ms })
         }
+        LIBRARY => {
+            let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            let (room, actor) = (decode_str(bytes, &mut pos)?, decode_str(bytes, &mut pos)?);
+            let change = crewcraft_proto::library::read_change(bytes, &mut pos)?;
+            let file = match decode_array::<1>(bytes, &mut pos)? {
+                [0] => None,
+                [1] => Some(decode_array::<16>(bytes, &mut pos)?),
+                [other] => return Err(CodecError::BadKind(other)),
+            };
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Library { room, actor, now_ms, change, file })
+        }
+        LIBRARY_DROP => {
+            let (room, entry) = (decode_str(bytes, &mut pos)?, u32::from_be_bytes(decode_array::<4>(bytes, &mut pos)?));
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::LibraryDrop { room, entry })
+        }
         TEAM_CHANNEL | TEAM_NAME | PRIVATE_CHANNEL => {
             let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
             let (team, actor, name) = (decode_str(bytes, &mut pos)?, decode_str(bytes, &mut pos)?, decode_str(bytes, &mut pos)?);
@@ -1731,6 +1782,9 @@ const TEAM_NAME: u8 = 73;
 const PRIVATE_CHANNEL: u8 = 74;
 /// The tag of `Op::ShareChannel` (task T539).
 const SHARE_CHANNEL: u8 = 75;
+/// The tags of `Op::Library` and `Op::LibraryDrop` (task T541).
+const LIBRARY: u8 = 76;
+const LIBRARY_DROP: u8 = 77;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 
@@ -2178,6 +2232,10 @@ mod new_room_tests {
         let channel = Op::TeamChannel { team: "crew".into(), actor: "ana@example.org".into(), name: "Site".into(), now_ms: 7 };
         let private = Op::PrivateChannel { team: "crew".into(), actor: "ana@example.org".into(), name: "Pay".into(), now_ms: 7 };
         let shared = Op::ShareChannel { room: "crew-site".into(), team: "office".into(), actor: "ana@example.org".into(), on: true, now_ms: 7 };
+        let library = |change, file| Op::Library { room: "plans".into(), actor: "ana@example.org".into(), now_ms: 7, change, file };
+        let put = library(crewcraft_proto::library::Change::NewVersion { entry: 3, seen: 1, file: [1; 16] }, Some([2; 16]));
+        let deleted = library(crewcraft_proto::library::Change::Delete { entry: 3 }, None);
+        let dropped = Op::LibraryDrop { room: "plans".into(), entry: 3 };
         let named = Op::TeamName { team: "crew".into(), actor: "ana@example.org".into(), name: "Field crew".into(), now_ms: 7 };
         let direct = Op::Direct { actor: "bo@example.org".into(), person: "ana@example.org".into(), now_ms: 7 };
         let service_post =
@@ -2215,6 +2273,9 @@ mod new_room_tests {
             channel,
             private,
             shared,
+            put,
+            deleted,
+            dropped,
             named,
             direct,
             drop_file,

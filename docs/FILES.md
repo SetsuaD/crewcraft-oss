@@ -91,7 +91,29 @@ is turned.
 
 One part (256 KiB) may take 30 seconds each way, so files get through a connection of about 70 kbit/s (T525).
 
+## Libraries (T541)
+
+Every room has a library (REQUIREMENTS 2.14): folders, and documents with their versions. The library of a direct message
+is of the two in it, a channel's is of the team, and that of the room with a person's own notes is their own files. Whoever
+is in the room reads it. Whoever may start a post there changes it: so nobody in an archived room, and only admins and those
+let post where only admins may.
+
+- **Entries.** A folder or a document has a number of its own in the room, never used again. Names are unique in a folder,
+  whatever the case. Folders go 10 deep, and a room has at most 10,000 entries, those in the bin among them.
+- **Versions.** A version is a file record like one on a message, so download, quotas and storage by content work as above:
+  it counts for the storage of whoever put it there. It is made from the person's own upload to the room, or as a copy of any
+  file they can read: one on a message, in another library, or an earlier version, which is how one is brought back. Who
+  saves says which version they had; if somebody saved another one meanwhile, the save is refused (`E_CONFLICT`), so nobody
+  writes over what they have not seen. The newest 50 are kept.
+- **Bin.** What is deleted goes to the bin with all that is in it. It can be restored for 30 days: to where it was, or to the
+  top when that folder is gone, with a number after its name when the name is taken. After that its record goes and then its
+  bytes, unless another file has the same.
+- **Journal.** Each change is one record (`Op::Library`), as it is on the wire, and an entry that leaves the bin for good is
+  one more (`Op::LibraryDrop`). A server from before T541 does not start on a journal that has them.
+- Wire: `crates/proto/src/library.rs`. Command line: `library`, with `list`, `new`, `put`, `get`, `versions`, `again`,
+  `rename`, `move`, `copy`, `delete`, `bin` and `restore`.
+
 ## Later
 
-The file browser across rooms (REQUIREMENTS 2.4), quotas and storage use, team files (2.14), and imported media
-("not archived" for missing originals) follow once the parts above are in.
+The app's window for libraries, sharing one by link, WebDAV, storage per team and search in what documents say
+(REQUIREMENTS 2.14).

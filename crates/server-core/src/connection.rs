@@ -339,6 +339,7 @@ impl Connection {
                 .or_else(|| groups(s, user, request))
                 .or_else(|| find(s, user, request))
                 .or_else(|| find_files(s, user, request))
+                .or_else(|| library(s, user, request, now))
                 .or_else(|| look_into(s, people, user, request))
                 .or_else(|| presence(s, &expected, absences, user, request, now))
                 .or_else(|| writing(s, user, request, now))
@@ -408,6 +409,7 @@ impl Connection {
             let teams_on = self.more & crewcraft_proto::more::TEAMS != 0;
             let posters_on = self.more & crewcraft_proto::more::POSTERS != 0;
             let shared_on = teams_on && self.more & crewcraft_proto::more::SHARED != 0;
+            let libraries_on = self.more & crewcraft_proto::more::LIBRARIES != 0;
             let absence_on = self.more & crewcraft_proto::more::ABSENCE != 0;
             let writing_on = self.more & crewcraft_proto::more::WRITING != 0;
             let receipts_on = self.more & crewcraft_proto::more::RECEIPTS != 0;
@@ -488,6 +490,7 @@ impl Connection {
                 || (matches!(request, Request::ListGroups { .. }) && !groups_on)
                 || (matches!(request, Request::Team(_)) && !teams_on)
                 || (matches!(request, Request::Team(crewcraft_proto::teams::TeamAsk::Share { .. })) && !shared_on)
+                || (matches!(request, Request::Library(_)) && !libraries_on)
                 || (matches!(request, Request::Writing { .. }) && !writing_on)
                 || (matches!(request, Request::Receipts { .. }) && !receipts_on)
                 || (matches!(request, Request::PostPoll { .. } | Request::Polls { .. } | Request::Vote { .. } | Request::ClosePoll { .. })
@@ -597,6 +600,14 @@ impl Connection {
                 }
                 Some(Follow::Presence(presence)) => {
                     let frame = crewcraft_proto::presence::encode_presence(id, &presence).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::Shelf(page)) => {
+                    let frame = crewcraft_proto::library::encode_page(id, &page).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::DocumentVersions(versions)) => {
+                    let frame = crewcraft_proto::library::encode_versions(id, &versions).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::FilePage { files, more }) => {
@@ -1468,6 +1479,39 @@ fn find_files(s: &DurableServer, user: &str, request: &Request) -> Option<Result
     Some(Ok((Response::Ok { cursor: files.len() as u64 }, Some(Follow::FilePage { files, more }))))
 }
 
+/// Answer `Library` (task T541): `None` for any other request. A storage failure is fatal.
+fn library(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+    use crate::dispatch as code;
+    use crate::library::LibraryError;
+    use crewcraft_proto::library::Ask;
+    let Request::Library(ask) = request else { return None };
+    let answered = match ask {
+        Ask::Folder { room, at, after } => s
+            .library_page(user, room, *at, after.as_ref())
+            .map(|page| (Response::Ok { cursor: page.entries.len() as u64 }, Some(Follow::Shelf(page)))),
+        Ask::Versions { room, entry } => s
+            .document_versions(user, room, *entry)
+            .map(|versions| (Response::Ok { cursor: versions.len() as u64 }, Some(Follow::DocumentVersions(versions)))),
+        Ask::Change { room, change } => s.change_library(user, room, change, now_ms).map(|entry| (Response::Ok { cursor: u64::from(entry) }, None)),
+    };
+    let code = match answered {
+        Ok(answered) => return Some(Ok(answered)),
+        Err(LibraryError::Durable(error)) => return Some(Err(DurableConnError::Storage(error))),
+        Err(LibraryError::NoSuchRoom) => code::E_NO_SUCH_ROOM,
+        Err(LibraryError::NotAllowed) => code::E_NOT_ALLOWED,
+        Err(LibraryError::NoSuchEntry | LibraryError::NoSuchFile) => code::E_NO_SUCH_FILE,
+        Err(LibraryError::BadName) => code::E_BAD_NAME,
+        Err(LibraryError::NameTaken) => code::E_NAME_TAKEN,
+        Err(LibraryError::TooDeep) => code::E_TOO_DEEP,
+        Err(LibraryError::Full) => code::E_LIBRARY_FULL,
+        Err(LibraryError::Changed) => code::E_CONFLICT,
+        Err(LibraryError::OverQuota) => code::E_OVER_QUOTA,
+        Err(LibraryError::RateLimited) => code::E_RATE_LIMITED,
+        Err(LibraryError::NoStorage) => code::E_NO_STORAGE,
+    };
+    Some(Ok((refusal_of(code), None)))
+}
+
 /// Answer `ListMembers` and `ChangeMember` (task T319a) over a durable server: `None` for any other request. A storage
 /// failure is fatal.
 fn members(s: &mut DurableServer, people: &dyn People, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
@@ -1809,6 +1853,9 @@ enum Follow {
         page: crewcraft_proto::look_into::Page,
         more: bool,
     },
+    /// The page and versions frames answering `Library` (task T541).
+    Shelf(crewcraft_proto::library::Page),
+    DocumentVersions(Vec<crewcraft_proto::library::Version>),
     /// The page frame answering `FindFiles` (task T493).
     FilePage {
         files: Vec<crewcraft_proto::file_pages::PagedFile>,

@@ -35,7 +35,7 @@ REQUIREMENTS section is fully met.
 | Meetings | Webinars and town halls (large audiences, presenters, Q and A) | 2.5 | M12 | planned |
 | Meetings | Guests join from a browser without an account | 2.5, 2.13 | M7 | planned |
 | Guests | Guests added to teams and chats by invitation, clearly labelled, limited | 2.13 | M7 | planned |
-| Files | Channel and chat files, personal files, folders, versions, recycle bin | 2.4, 2.14 | M8 | partial |
+| Files | Channel and chat files, personal files, folders, versions, recycle bin | 2.4, 2.14 | M8 | partial (a library in every room, on the server and the command line; not in the app yet) |
 | Files | Share links with permissions and expiry, file requests | 2.14 | M8 | planned |
 | Files | Open files from the OS file manager, sync folder | 2.14 | M8 | planned |
 | Documents | Edit documents together in the app, comments, history | 2.15 | M10 | planned |

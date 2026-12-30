@@ -1,9 +1,8 @@
-//! Sending the messages whose time has come (task T487) and removing files nobody posted (task T530), while the server
-//! runs.
+//! Sending the messages whose time has come (task T487), removing files nobody posted (task T530) and emptying the bins of
+//! the libraries (task T541), while the server runs.
 //!
-//! Owns: how often it looks. What waits, and how one is sent, is `crewcraft_server_core::later`, and which files go is
-//! `unposted` there. Run on a thread of its own
-//! by `lab_runtime`.
+//! Owns: how often it looks. What waits, and how one is sent, is `crewcraft_server_core::later`; which files go is
+//! `unposted` and `library` there. Run on a thread of its own by `lab_runtime`.
 
 use std::sync::Mutex;
 use std::thread;
@@ -35,6 +34,7 @@ pub(crate) fn run(
         }
         let Ok(mut rooms) = rooms.lock() else { return };
         let _ = rooms.drop_unposted(now_ms());
+        let _ = rooms.empty_bins(now_ms());
         drop(rooms);
         thread::sleep(EVERY);
     }

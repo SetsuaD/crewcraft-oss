@@ -109,7 +109,7 @@ fn sync(session: &mut SignedInSession, room: &str) -> Result<String, String> {
 }
 
 /// Why a file was not sent or saved.
-fn file_failed(what: &str, error: FileOpError) -> String {
+pub(crate) fn file_failed(what: &str, error: FileOpError) -> String {
     match error {
         FileOpError::Local(kind) => format!("{what} failed: this computer could not read or write it ({kind})."),
         FileOpError::Lab(LabError::Chat(ChatError::Unsupported)) => "This server does not keep files.".into(),

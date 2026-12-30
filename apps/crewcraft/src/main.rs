@@ -24,6 +24,7 @@ use crewcraft::device_commands;
 use crewcraft::enroll_client::{FirstTotpCode, TotpSetup};
 use crewcraft::lab_client::LabSession;
 use crewcraft::lab_device::{LabDevice, LabDeviceKey};
+use crewcraft::library_commands::{self, COMMANDS as LIBRARY_COMMANDS};
 use crewcraft::meeting_commands;
 use crewcraft::room_commands::{self, printable};
 use crewcraft::second_start;
@@ -515,7 +516,7 @@ fn chat_loop(device: &LabDevice<'_>, server: &str, email: &str, room: &str) -> i
                     session = Some(open);
                     println!("Signed in.");
                     println!(
-                        "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {TEAM_COMMANDS}, {}, {}, quit.",
+                        "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {TEAM_COMMANDS}, {LIBRARY_COMMANDS}, {}, {}, quit.",
                         room_commands::COMMANDS,
                         meeting_commands::COMMANDS
                     );
@@ -586,6 +587,7 @@ fn chat_loop(device: &LabDevice<'_>, server: &str, email: &str, room: &str) -> i
                 }
             } else if let Some(answer) = room_commands::run(active, room, command)
                 .or_else(|| team_commands::run(active, room, command))
+                .or_else(|| library_commands::run(active, room, command))
                 .or_else(|| meeting_commands::run_file(active, server, command))
                 .or_else(|| meeting_commands::run(active, room, command))
                 .or_else(|| device_commands::run(active, command))
@@ -596,7 +598,7 @@ fn chat_loop(device: &LabDevice<'_>, server: &str, email: &str, room: &str) -> i
                 }
             } else {
                 println!(
-                    "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {TEAM_COMMANDS}, {}, {}, {}, signin, quit.",
+                    "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {TEAM_COMMANDS}, {LIBRARY_COMMANDS}, {}, {}, {}, signin, quit.",
                     room_commands::COMMANDS,
                     meeting_commands::COMMANDS,
                     device_commands::COMMANDS

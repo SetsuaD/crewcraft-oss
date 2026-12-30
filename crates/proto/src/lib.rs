@@ -23,6 +23,7 @@ pub mod guest;
 pub mod handshake;
 pub mod importance;
 pub mod later;
+pub mod library;
 pub mod linked_room;
 pub mod look_into;
 pub mod media_control;

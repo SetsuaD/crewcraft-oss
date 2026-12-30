@@ -80,6 +80,9 @@ pub const POSTERS: u64 = 4_194_304;
 /// Channels shared by several teams: `teams::TeamAsk::Share`, `teams::encode_shared` (task T539).
 pub const SHARED: u64 = 8_388_608;
 
+/// The library of each room, folders and documents with versions: `library` (task T541).
+pub const LIBRARIES: u64 = 16_777_216;
+
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
     | SECTIONS
@@ -104,4 +107,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | POSTING
     | TEAMS
     | POSTERS
-    | SHARED;
+    | SHARED
+    | LIBRARIES;

@@ -22,6 +22,7 @@ use crewcraft_proto::find::{Ask, Found};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
 use crewcraft_proto::handshake::Hello;
 use crewcraft_proto::later::{Act, Draft, Waiting};
+use crewcraft_proto::library::{Change, Page, Place, Version, Where};
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::MAX_NAME;
 use crewcraft_proto::new_room::{FoundPeople, MAX_ROOM_NAME, MAX_ROOM_PEOPLE};
@@ -522,6 +523,35 @@ impl SignedInSession {
             return Err(LabError::Usage);
         }
         self.chat.find_files(ask, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether each room has a library (task T541).
+    pub fn libraries_offered(&self) -> bool {
+        self.chat.libraries()
+    }
+
+    /// One page of what is in a folder of the library of `room`, or in its bin (task T541).
+    pub fn library_page(&mut self, room: &str, at: Where, after: Option<Place>) -> Result<Page, LabError> {
+        if !valid_room(room) {
+            return Err(LabError::Usage);
+        }
+        self.chat.library_page(room, at, after, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// The versions of a document in the library of `room`, the newest first (task T541).
+    pub fn document_versions(&mut self, room: &str, entry: u32) -> Result<Vec<Version>, LabError> {
+        if !valid_room(room) {
+            return Err(LabError::Usage);
+        }
+        self.chat.document_versions(room, entry, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Change the library of `room`: the number of the entry it is about (task T541).
+    pub fn change_library(&mut self, room: &str, change: Change) -> Result<u32, LabError> {
+        if !valid_room(room) {
+            return Err(LabError::Usage);
+        }
+        self.chat.change_library(room, change, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether the server searches page after page (task T492).

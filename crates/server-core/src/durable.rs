@@ -104,6 +104,8 @@ pub struct DurableServer {
     pub(crate) notice_rooms: crate::service_notice::NoticeRooms,
     /// Which room each service account has for each record of another system (task T494).
     pub(crate) linked_rooms: crate::linked_room::LinkedRooms,
+    /// The folders and documents of each room (task T541).
+    pub(crate) libraries: crate::library::Libraries,
     /// Which rooms each service account may read, and what was written there since (task T622a).
     pub(crate) service_reads: crate::service_reads::ServiceReads,
     /// What was done to other people's messages and `take_moderated` has not returned yet (tasks T477, T479).
@@ -297,6 +299,7 @@ impl DurableServer {
         let mut service_posts = crate::service_post::ServicePosts::default();
         let mut notice_rooms = crate::service_notice::NoticeRooms::default();
         let mut linked_rooms = crate::linked_room::LinkedRooms::default();
+        let mut libraries = crate::library::Libraries::default();
         let mut service_reads = crate::service_reads::ServiceReads::default();
         for (index, record) in records.iter().enumerate() {
             let op = decode_op(record).map_err(|_| DurableError::Corrupt { index })?;
@@ -445,6 +448,13 @@ impl DurableServer {
                 Ok(crate::meetings::Replayed::NotMeeting(op)) => op,
                 Err(()) => return Err(DurableError::Corrupt { index }),
             };
+            // And a change to a room's library (task T541).
+            let shelves = crate::library::Shelves { server: &server, libraries: &mut libraries, files: &mut files, attached: &mut attached };
+            let op = match crate::library::replay(shelves, op) {
+                Ok(None) => continue,
+                Ok(Some(op)) => op,
+                Err(()) => return Err(DurableError::Corrupt { index }),
+            };
             if let Op::FileStored { slug, uploader, file, sha256, size, name, image } = op {
                 check_file(&server, &files, &slug, &uploader, &file, size, &name).map_err(|_| DurableError::Corrupt { index })?;
                 files.insert(file, StoredFile { room: slug, uploader, sha256, size, name, image });
@@ -582,6 +592,7 @@ impl DurableServer {
             service_posts,
             notice_rooms,
             linked_rooms,
+            libraries,
             service_reads,
             moderated: Vec::new(),
             looked: Vec::new(),
@@ -1360,6 +1371,8 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         // Handled before `replay` is called: a file record changes no room, and a post with files needs the records.
         Op::FileStored { .. }
         | Op::DropFile { .. }
+        | Op::Library { .. }
+        | Op::LibraryDrop { .. }
         | Op::PostFiles { .. }
         | Op::Reply { .. }
         | Op::Quote { .. }

@@ -418,6 +418,12 @@ either team can stop it alone, so nobody's people are kept in a channel against 
 another team is a member in it, with no say over its messages, name or people. An app of whoever is in the channel is told
 the names of the teams that share it.
 
+A room's library (T541) has no rights of its own: whoever is in the room now reads it, and whoever may start a post there
+now changes it, asked at each request. So who is taken out of a room is out of its library in the same step, and who comes
+in reads all of it, earlier versions and the bin too. What somebody puts there from a message or another library is a copy:
+the server makes it only from a file they can read at that moment, and it stays when the first one is deleted. To take a
+file back from everybody, its copies are deleted too, and the bin keeps each for 30 days.
+
 ## 8. Standalone accounts, and a shared 2FA for mail clients (proposal)
 
 CrewCraft owns its accounts. It needs no outside identity system to run; the OIDC and authorizer plug-ins (SPEC.md
