@@ -106,6 +106,14 @@ impl Item {
     }
 }
 
+/// Where a document is, in words.
+pub(crate) struct Shelved {
+    pub(crate) name: String,
+    pub(crate) folders: Vec<String>,
+    /// It or a folder above it was deleted.
+    pub(crate) in_bin: bool,
+}
+
 impl Library {
     /// The folders from the top to `folder`, which is the last; `None` when it is no folder, or it or one above it was
     /// deleted.
@@ -124,6 +132,24 @@ impl Library {
     fn live(&self, entry: u32) -> Result<&Item, LibraryError> {
         let item = self.entries.get(&entry).filter(|item| item.deleted.is_none()).ok_or(LibraryError::NoSuchEntry)?;
         self.path(item.folder).map(|_| item).ok_or(LibraryError::NoSuchEntry)
+    }
+
+    /// Every version of every document, those in the bin among them, for an export (task T576).
+    pub(crate) fn exported(&self) -> impl Iterator<Item = (u32, &Version, Shelved)> {
+        self.entries.iter().flat_map(|(number, item)| item.versions.iter().map(|version| (*number, version, self.shelved(item))))
+    }
+
+    fn shelved(&self, item: &Item) -> Shelved {
+        let (mut folders, mut in_bin, mut above) = (Vec::new(), item.deleted.is_some(), item.folder);
+        while let Some(folder) = self.entries.get(&above) {
+            in_bin |= folder.deleted.is_some();
+            folders.push(folder.name.clone());
+            above = folder.folder;
+        }
+        // The folder it was in is gone for good, and only the bin still has it.
+        in_bin |= above != TOP;
+        folders.reverse();
+        Shelved { name: item.name.clone(), folders, in_bin }
     }
 
     /// Whether something other than `but` in `folder` has this name.

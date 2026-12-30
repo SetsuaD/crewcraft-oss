@@ -60,6 +60,8 @@
 //!   email]` is answered as `person-moderator` is (task T497). `[VERSION, "person-left", email, successor or empty, "do" or
 //!   "try"]` is answered `["left", devices, rooms, conversations, handed, kept]`: three numbers, `room TAB new owner` a line, and
 //!   the rooms the person still owns, a line each, both at most half of `DEVICE_LINES_BYTES` (task T507).
+//!   `[VERSION, "export", "begin", "person" or "room", address or short name, days]` and `[VERSION, "export", "made", "person" or
+//!   "room", address or short name, SHA-256]` are answered `["ok"]` once the audit log has it (task T576).
 //!
 //! Any request the server cannot carry out is answered `["error", text]`, with the text the offline command prints.
 //!
@@ -77,6 +79,7 @@ use std::time::{Duration, Instant};
 
 use crate::audit_file::Audit;
 use crate::directory_admin;
+use crate::export;
 use crate::group_admin;
 use crate::health::{HealthProbe, Report};
 use crate::lab_admin::{self, AdminError, DisplayFailed, InviteReceipt, IssuedCode, ProtectedDisplay};
@@ -88,6 +91,7 @@ use crewcraft_accounts::identity::normalize_email;
 use crewcraft_server_core::account_store::AccountStore;
 use crewcraft_server_core::archive_people::ArchivesOf;
 use crewcraft_server_core::durable::DurableServer;
+use crewcraft_server_core::export::Asked;
 
 /// The control socket's name in the data directory.
 pub const SOCKET_FILE: &str = "control.sock";
@@ -334,6 +338,13 @@ fn answer(
                 [vec!["left".to_owned()], numbers.to_vec(), vec![lines(&left.handed), lines(&left.kept)]].concat()
             })
         }
+        [VERSION, "export", step @ ("begin" | "made"), kind, which, says] => match export::asked_of(kind, which) {
+            Some(asked) if *step == "begin" => {
+                both(accounts, rooms, |accounts, rooms| export::begin(accounts, rooms, record, asked, says)).map(|()| ok())
+            }
+            Some(asked) => export::made(record, asked, says).map(|()| ok()),
+            None => Err("the running server does not export that".to_owned()),
+        },
         [VERSION, "health"] => {
             let report = health.run(accounts, rooms, now_ms());
             let mut reply = vec!["health".to_owned(), report.encode()];
@@ -597,6 +608,23 @@ impl ControlClient {
     /// Make the person `email` an administrator, or no longer (task T572); `false` when they were that already.
     pub fn person_administrator(self, email: &str, on: bool) -> io::Result<bool> {
         self.changed(&[VERSION, "person-administrator", email, if on { "on" } else { "off" }])
+    }
+
+    /// Have the audit log say that `asked` is exported now, for the days `range` (task T576). Refused when there is no such thing.
+    pub fn export_begins(self, asked: Asked<'_>, range: &str) -> io::Result<()> {
+        self.export_step("begin", asked, range)
+    }
+
+    /// Have the audit log say that it was exported, with the SHA-256 of the export's `SHA256SUMS`.
+    pub fn export_made(self, asked: Asked<'_>, sums: &str) -> io::Result<()> {
+        self.export_step("made", asked, sums)
+    }
+
+    fn export_step(mut self, step: &str, asked: Asked<'_>, says: &str) -> io::Result<()> {
+        let [kind, which] = export::words(asked);
+        write_message(&mut self.0, &[VERSION, "export", step, kind, which, says])?;
+        let reply = read_message(&mut self.0)?;
+        if matches!(reply.as_slice(), [ok] if ok == "ok") { Ok(()) } else { Err(refused(&reply)) }
     }
 
     /// Make the person `email` a moderator, or no longer (task T486); `false` when they were that already.

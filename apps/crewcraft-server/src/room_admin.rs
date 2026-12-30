@@ -146,7 +146,7 @@ fn usage_line(day: &str, counts: &Counts) -> String {
     format!("{day}\t{people}\t{messages}\t{by_services}\t{files}\t{calls}\t{unanswered}\t{minutes}")
 }
 
-fn role_word(role: Role) -> &'static str {
+pub(crate) fn role_word(role: Role) -> &'static str {
     match role {
         Role::Guest => "guest",
         Role::Member => "member",

@@ -2,7 +2,7 @@
 //!
 //! Owns: what is copied and in which order, and the check of the copy. A backup is itself a data directory, so
 //! restoring is the same copy the other way, and copying a backup is also how an old one is checked.
-//! Called by: `main.rs`. Calls: `LabInstallation::open` on the copy, never on the source.
+//! Called by: `main.rs`, and `export` for the new folder. Calls: `LabInstallation::open` on the copy, never on the source.
 //!
 //! The server may go on running. What messages need only ever grows: journals and the audit log are appended to, and a
 //! finished file is stored before the record that names it and never changes. Only a file no message carries is ever
@@ -32,7 +32,7 @@ use crate::server_install;
 const CONTROL_SOCKET: &str = "control.sock";
 /// Folders inside folders, at most: a link that leads back to a folder above it ends here.
 const MAX_DEPTH: usize = 8;
-const CHUNK: usize = 1 << 20;
+pub(crate) const CHUNK: usize = 1 << 20;
 
 /// What a finished copy holds.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -59,11 +59,11 @@ pub enum Damage {
     LeaveOut,
 }
 
-fn invalid(message: String) -> io::Error {
+pub(crate) fn invalid(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn named(what: &str, path: &Path, error: &io::Error) -> io::Error {
+pub(crate) fn named(what: &str, path: &Path, error: &io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{what} {}: {error}", path.display()))
 }
 
@@ -72,6 +72,12 @@ fn named(what: &str, path: &Path, error: &io::Error) -> io::Error {
 pub fn copy(from: &Path, to: &Path, damage: Damage, now_ms: u64) -> io::Result<Copied> {
     // Says first whether `from` is a server's data at all.
     server_install::read_config(from).map_err(|error| named("no server's data in", from, &error))?;
+    new_folder(from, to, |part| fill(from, part, damage, now_ms))
+}
+
+/// Make the new folder `to`, which cannot be inside `from`, with what `fill` puts in it. It has another name until `fill`
+/// is done; after an error there is nothing of it left.
+pub(crate) fn new_folder<T>(from: &Path, to: &Path, fill: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
     let name = to.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the new folder needs a name"))?;
     let parent = to.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let parent = parent.canonicalize().map_err(|error| named("cannot use", parent, &error))?;
@@ -89,15 +95,15 @@ pub fn copy(from: &Path, to: &Path, damage: Damage, now_ms: u64) -> io::Result<C
         }
     }
     create_dir(&part)?;
-    let copied = fill(from, &part, damage, now_ms).and_then(|copied| {
+    let filled = fill(&part).and_then(|filled| {
         fs::rename(&part, &to)?;
         sync_dir(&parent)?;
-        Ok(copied)
+        Ok(filled)
     });
-    if copied.is_err() {
+    if filled.is_err() {
         let _ = fs::remove_dir_all(&part);
     }
-    copied
+    filled
 }
 
 fn fill(from: &Path, to: &Path, damage: Damage, now_ms: u64) -> io::Result<Copied> {
@@ -215,7 +221,7 @@ fn sha256_of(path: &Path) -> io::Result<[u8; 32]> {
 }
 
 /// A new folder only its owner can use (Unix), as the data directory is.
-fn create_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn create_dir(path: &Path) -> io::Result<()> {
     let builder = &mut DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(builder, 0o700);
@@ -223,7 +229,7 @@ fn create_dir(path: &Path) -> io::Result<()> {
 }
 
 /// A new file only its owner can read (Unix). The data directory lets nobody else in either, whatever its files say.
-fn new_file(path: &Path) -> io::Result<File> {
+pub(crate) fn new_file(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -238,11 +244,11 @@ fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn sync_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
 
 #[cfg(not(unix))]
-fn sync_dir(_: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(_: &Path) -> io::Result<()> {
     Ok(())
 }

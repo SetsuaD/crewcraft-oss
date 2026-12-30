@@ -1,0 +1,36 @@
+{
+  "id": "T576-export",
+  "title": "Export what somebody wrote, or a whole room",
+  "crate": "crewcraft-server",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/src/backup.rs",
+    "apps/crewcraft-server/src/control.rs",
+    "apps/crewcraft-server/src/export.rs",
+    "apps/crewcraft-server/src/lib.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/room_admin.rs",
+    "crates/server-core/src/export.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/library.rs",
+    "crates/server-core/src/render.rs",
+    "crates/server-core/src/room_service.rs",
+    "docs/PARITY.md",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t576_export.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t576_export",
+  "depends_on": [
+    "T479-earlier-versions",
+    "T489-backup",
+    "T495-moderator-reads",
+    "T541-room-libraries"
+  ],
+  "spec": "`crewcraft-server export <data> <new-directory> --person <email> | --room <room> [--from <day>] [--to <day>]` (REQUIREMENTS 2.11, docs/SERVER.md) writes every message a person wrote in every room, direct message and archive with the versions of documents they saved, or all of one room, into a new folder: index.html and a page for each room, messages.jsonl and documents.jsonl for programs, the uploaded files, manifest.json and SHA256SUMS. The server may run; its data is only read, from a copy of the rooms' journal. Earlier versions of edited messages are in it; what deleted messages said is not, but their numbers are; anybody's own notes are not, and asking for them is answered like asking for a room there is not. Days are in UTC, the last one included. The audit log has export.begin before anything is read, or there is no export, and export.made with the SHA-256 of SHA256SUMS; the manifest has the length and SHA-256 of the journal that was read. The folder gets its name only when it is whole, for its owner only, and an existing one is never changed. A damaged or missing uploaded file is named, left out, and makes the command fail. A person needs no account if they wrote something; an address nobody has, a room there is not and wrong days are refused.",
+  "status": "done",
+  "context": [
+    "apps/crewcraft-server/src/export.rs",
+    "crates/server-core/src/export.rs",
+    "apps/crewcraft-server/src/backup.rs"
+  ]
+}

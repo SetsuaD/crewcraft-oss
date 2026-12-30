@@ -33,6 +33,7 @@ use crewcraft_server::backup::{self, Damage};
 #[cfg(unix)]
 use crewcraft_server::control::{self, ControlClient, ControlSocket};
 use crewcraft_server::directory_admin;
+use crewcraft_server::export;
 use crewcraft_server::group_admin;
 use crewcraft_server::guest_lab;
 #[cfg(unix)]
@@ -47,6 +48,7 @@ use crewcraft_server::room_admin::{self, List};
 use crewcraft_server::server_install::{self, ServerConfig};
 use crewcraft_server::server_name::ServerName;
 use crewcraft_server::service_admin::{self, Record};
+use crewcraft_server_core::export::Asked;
 use crewcraft_server_core::room::Role;
 use sha2::{Digest, Sha256};
 
@@ -77,6 +79,13 @@ crewcraft-server restore <backup-directory> <new-data-directory>
 crewcraft-server restore <data-directory> <new-data-directory> --up-to-damage
     Without a backup to go back to: copy a data directory whose rooms.journal is damaged, without everything that was
     written to the rooms from the damaged place on. The damaged directory stays as it is.
+crewcraft-server export <data-directory> <new-directory> --person <email> [--from <day>] [--to <day>]
+crewcraft-server export <data-directory> <new-directory> --room <room> [--from <day>] [--to <day>]
+    Write everything one person wrote, in every room and direct message, or everything in one room, into a new
+    directory: pages to read (index.html), the same for programs (messages.jsonl, documents.jsonl), the uploaded files,
+    and what proves that it is complete and unchanged. Days are in UTC, such as 2026-01-31, the last one included. The
+    server can go on running. The audit log says that it was made; index.html says what is not in it. Whoever has the
+    directory can read all of it, so keep it private. Exits non-zero when an uploaded file is damaged or missing.
 crewcraft-server invite <data-directory> <email> [--invitation-file <new-file>]
     Invite a person; shows the code and link in a private interactive terminal, or writes them to a new owner-only
     file.
@@ -226,6 +235,14 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [command, backup, new] if command == "restore" => copy_data("Restored", Path::new(backup), Path::new(new), Damage::Refuse)?,
         [command, data, new, flag] if command == "restore" && flag == "--up-to-damage" => {
             copy_data("Restored", Path::new(data), Path::new(new), Damage::LeaveOut)?;
+        }
+        [command, data, new, kind, which, days @ ..] if command == "export" && (kind == "--person" || kind == "--room") => {
+            let days = export_days(days)?;
+            if kind == "--person" {
+                export_data(Path::new(data), Path::new(new), Asked::Person(&lab_email(which)?), days)?;
+            } else {
+                export_data(Path::new(data), Path::new(new), Asked::Room(text_arg(which)?), days)?;
+            }
         }
         [command, data] if command == "health" => check_health(Path::new(data))?,
         [command, data, email] if command == "invite" => invite(Path::new(data), text_arg(email)?, None)?,
@@ -617,6 +634,50 @@ macro_rules! ask_or_open {
         #[cfg(not(unix))]
         $offline
     }};
+}
+
+/// `--from <day>` and `--to <day>`, each once at most.
+fn export_days(options: &[OsString]) -> io::Result<export::Range> {
+    let mut range = export::Range::default();
+    for option in options.chunks(2) {
+        let [name, day] = option else { return Err(usage("--from and --to are followed by a day such as 2026-01-31")) };
+        let place = match name.to_str() {
+            Some("--from") => &mut range.from,
+            Some("--to") => &mut range.to,
+            _ => return Err(usage("export takes --person or --room, then --from and --to")),
+        };
+        if place.replace(export::Range::day(text_arg(day)?).map_err(usage_owned)?).is_some() {
+            return Err(usage("a day is given twice"));
+        }
+    }
+    range.span().map_err(usage_owned)?;
+    Ok(range)
+}
+
+/// `export` (task T576).
+fn export_data(data: &Path, to: &Path, asked: Asked<'_>, days: export::Range) -> io::Result<()> {
+    ask_or_open!(data, running => running.export_begins(asked, &days.words())?, {
+        let (installation, _) = open_offline(data)?;
+        export::begin(&installation.accounts, &installation.rooms, now_in(&Audit::open(data)), asked, &days.words()).map_err(io::Error::other)?
+    });
+    let export::Exported { rooms, messages, versions, files, damaged, sums } = export::write(data, to, asked, days, now_ms())?;
+    println!(
+        "Exported to {}: {messages} messages, {versions} saved versions of documents and {files} files, from {rooms} rooms and direct messages.",
+        to.display()
+    );
+    println!("SHA-256 of its SHA256SUMS: {sums}");
+    ask_or_open!(data, running => running.export_made(asked, &sums)?, {
+        // Holds the data directory, so that nothing else writes to the audit log.
+        let _held = open_offline(data)?;
+        export::made(now_in(&Audit::open(data)), asked, &sums).map_err(io::Error::other)?
+    });
+    for name in &damaged {
+        println!("  damaged or missing on the server: {name}");
+    }
+    if damaged.is_empty() {
+        return Ok(());
+    }
+    Err(io::Error::other(format!("{} uploaded files are damaged or missing on the server; everything else was exported", damaged.len())))
 }
 
 fn show_service_invitation(data: &Path, name: &str, out: InvitationOut, invitation_file: Option<&Path>) -> io::Result<()> {

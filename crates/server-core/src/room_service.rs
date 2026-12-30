@@ -775,6 +775,13 @@ impl RoomService {
         self.deleted.contains(&target)
     }
 
+    /// The numbers of the messages that were deleted, the oldest first (task T576).
+    pub(crate) fn deleted_messages(&self) -> Vec<u64> {
+        let mut deleted: Vec<u64> = self.deleted.iter().copied().collect();
+        deleted.sort_unstable();
+        deleted
+    }
+
     /// The events after `cursor` (as `EventLog::since`), for members only (`Room(NotMember)` otherwise).
     pub fn sync(&self, user: &str, cursor: u64) -> Result<Since<Event>, ServiceError> {
         if self.room.role(user).is_none() {
