@@ -51,6 +51,7 @@ use crewcraft_client_core::timeline::Line;
 use crewcraft_client_core::versions::EarlierVersion;
 use crewcraft_desktop_ui::pasted::ColorImage;
 use crewcraft_proto::activity::{ActivityFilter, ActivitySnapshot};
+use crewcraft_proto::directory::{DirectoryAnswer, DirectoryAsk};
 use crewcraft_proto::feedback::{Answer, Feedback, MAX_PICTURE};
 use crewcraft_proto::find::Ask;
 use crewcraft_proto::later::{Act, Draft, MAX_WAITING, Waiting};
@@ -320,6 +321,13 @@ pub enum Event {
     WorkHours(AllHours),
     /// What `SetWorkHours` said holds, or why it does not.
     WorkHoursSet(Result<(), String>),
+    /// Whether the server has a directory of its people, before every `SignedIn` (task T560).
+    DirectoryOffered(bool),
+    /// The answer to `Command::Directory`; `None`: the person's details are kept.
+    Directory {
+        ask: DirectoryAsk,
+        answer: Result<Option<DirectoryAnswer>, String>,
+    },
     /// Whether the server says who writes a message, before every `SignedIn` (task T483).
     WritingOffered(bool),
     /// Whether the server lets moderators look into rooms, before every `SignedIn` (task T495).
@@ -1040,6 +1048,16 @@ const E_OVER_QUOTA: u16 = 12;
 const E_NO_SUCH_MESSAGE: u16 = 5;
 /// Why a room was not made (task T317).
 const E_NO_SUCH_PERSON: u16 = 20;
+
+/// Why the server refused what `ask` asks of the directory (T560).
+pub(crate) fn directory_refusal(code: u16, ask: &DirectoryAsk) -> &'static str {
+    match (code, ask) {
+        (E_NO_SUCH_PERSON, DirectoryAsk::Give { .. }) => "Nobody else here has the address you gave for your manager.",
+        (E_NO_SUCH_PERSON, _) => "Nobody here has this address.",
+        (E_BAD_TEXT, _) => "A detail is one line of at most 100 characters, without hidden ones.",
+        _ => "The server refused this. Try again in a moment.",
+    }
+}
 const E_TOO_MANY_WAITING: u16 = 29;
 const E_POLL_CLOSED: u16 = 30;
 const E_TOO_MANY_POLLS: u16 = 31;
@@ -1935,6 +1953,7 @@ impl Run {
                 Some(Input::Command(Command::SetReceipts { on })) => self.ask_receipts(Some(on)),
                 Some(Input::Command(Command::SetAbsence { absence })) => self.set_absence(absence),
                 Some(Input::Command(Command::SetWorkHours { hours })) => self.set_work_hours(hours),
+                Some(Input::Command(Command::Directory(ask))) => self.directory(ask),
                 Some(Input::Command(Command::SetStatus { choice, text, minutes })) => self.set_status(choice, &text, minutes),
                 Some(Input::Command(Command::Post { room, text })) => self.post(room, text),
                 Some(Input::Command(Command::Edit { room, target, text })) => self.edit(room, target, text),
@@ -2283,6 +2302,7 @@ impl Run {
         let presence_offered = session.presence_offered();
         let absences_offered = session.absences_offered();
         let work_hours_offered = session.work_hours_offered();
+        let directory_offered = session.directory_offered();
         let writing_offered = session.writing_offered();
         let libraries_offered = session.libraries_offered();
         let receipts_offered = session.receipts_offered();
@@ -2348,6 +2368,7 @@ impl Run {
         self.emit(Event::PresenceOffered(presence_offered));
         self.emit(Event::AbsencesOffered(absences_offered));
         self.emit(Event::WorkHoursOffered(work_hours_offered));
+        self.emit(Event::DirectoryOffered(directory_offered));
         self.emit(Event::WritingOffered(writing_offered));
         self.emit(Event::ReceiptsOffered(receipts_offered));
         self.emit(Event::ReportsOffered(reports_offered));
@@ -3791,6 +3812,17 @@ impl Run {
             Some(Err(error)) => Err(self.request_failed(error).to_string()),
         };
         self.emit(Event::AbsenceSet(answer));
+    }
+
+    /// Find people, read a card, or give the person's own details (T560).
+    fn directory(&mut self, ask: DirectoryAsk) {
+        let answer = match self.session.as_mut().map(|session| session.directory(ask.clone())) {
+            None => Err(NOT_CONNECTED.to_owned()),
+            Some(Ok(answer)) => Ok(answer),
+            Some(Err(LabError::Chat(ChatError::Rejected(code)))) => Err(directory_refusal(code, &ask).to_owned()),
+            Some(Err(error)) => Err(self.request_failed(error).to_string()),
+        };
+        self.emit(Event::Directory { ask, answer });
     }
 
     /// Say when the person works, or that they do not say (T559).

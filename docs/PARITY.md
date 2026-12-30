@@ -27,7 +27,7 @@ REQUIREMENTS section is fully met.
 | Presence | Who is writing a message | 2.3 | M3 | done (in the open room; not for a thread's reply box) |
 | Presence | Automatic and chosen presence, status message, out of office | 2.3, 2.16 | M1, M9 | partial (automatic, chosen and in-a-call presence, a status message with an end, do not disturb, out of office with dates and a message, working hours; no "in a meeting") |
 | Calls | Audio and video calls in any chat, screen sharing, device choice | 2.5 | M7 | partial (start, join and ring in any room, end-to-end encrypted media through CrewCraft's media server; sound and mute on computers and phones; device choice on computers; cameras on computers and phones; screen sharing on computers) |
-| Calls | Call history, missed calls, call from the directory | 2.5, 2.17 | M7, M9 | partial |
+| Calls | Call history, missed calls, call from the directory | 2.5, 2.17 | M7, M9 | built |
 | Meetings | Scheduled and instant meetings with chat, lobby, raise hand, reactions | 2.5 | M7 | partial (scheduled meetings from the calendar, join and start now, guest lobby with admit, decline and remove, raise hand, reactions, mute everybody else and the spotlight, who came and for how long, notes that everybody writes; no roles that are chosen per meeting) |
 | Meetings | Grid and focus layouts, pop-out windows, background blur | 2.5, 2.20 | M7 | planned |
 | Meetings | Recording and transcription with consent, live captions | 2.5 | M12 | planned (local processing only) |
@@ -46,7 +46,7 @@ REQUIREMENTS section is fully met.
 | Calendar | Personal and team calendars, day, week and month views, time zones | 2.16 | M9 | partial (work-week agenda in 2.5) |
 | Calendar | Invitations with RSVP, recurring meetings, scheduling assistant, room booking | 2.16 | M9 | planned |
 | Calendar | Calendar apps on the device (CalDAV), .ics import, export and subscriptions | 2.16 | M9 | partial (a meeting saved as an .ics file) |
-| Contacts | Organization directory, profile cards, org chart | 2.17 | M9 | planned |
+| Contacts | Organization directory, profile cards, org chart | 2.17 | M9 | partial (search, cards with chat, call and video call, the people above and below; no pictures, and nothing to email or schedule from a card) |
 | Contacts | Personal and team contacts, CardDAV, vCard and CSV | 2.17 | M9 | planned |
 | Admin | Users, groups, roles, bulk import and export, deactivation | 2.12 | M4 | partial |
 | Admin | Policies for messaging, meetings, files, guests and retention | 2.12 | M4 | planned |

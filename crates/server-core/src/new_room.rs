@@ -30,6 +30,10 @@ pub trait People {
     fn includes(&self, email: &str) -> bool;
     /// Those whose address contains `query`, ignoring case, in order: at most `MAX_PEOPLE`, without `asking`.
     fn find(&self, query: &str, asking: &str) -> FoundPeople;
+    /// All of them, in order.
+    fn everyone(&self) -> Vec<&str> {
+        Vec::new()
+    }
     /// Whether the person with exactly this address was named and has no account yet (task T497). Nobody can make them the
     /// owner of a room.
     fn is_expected(&self, _email: &str) -> bool {
@@ -103,6 +107,11 @@ impl<L: AppendLog> People for Accounts<'_, L> {
             people.push(query);
         }
         FoundPeople { people, more }
+    }
+
+    fn everyone(&self) -> Vec<&str> {
+        let everyone: BTreeSet<&str> = self.store.emails().chain(self.store.expected()).filter(|email| self.includes(email)).collect();
+        everyone.into_iter().collect()
     }
 
     fn is_expected(&self, email: &str) -> bool {

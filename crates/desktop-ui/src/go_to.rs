@@ -75,6 +75,8 @@ enum Do {
     Status,
     Away,
     WorkHours,
+    People,
+    OwnCard,
     OpenSaved,
     ShowSaved,
     SignOut,
@@ -179,6 +181,8 @@ impl Do {
             Self::Status => "Set your status",
             Self::Away => "Say when you are out of office",
             Self::WorkHours => "Set your working hours",
+            Self::People => "Find people and see their cards",
+            Self::OwnCard => "Show your card",
             Self::OpenSaved => "Open the file you saved last",
             Self::ShowSaved => "Show the file you saved last in its folder",
             Self::Poll => "Ask a poll",
@@ -338,6 +342,9 @@ impl Window {
         can.extend(self.status_known().then_some(Do::Status));
         can.extend(self.absence_known().then_some(Do::Away));
         can.extend(self.work_hours_known().then_some(Do::WorkHours));
+        if self.directory.offered {
+            can.extend([Do::People, Do::OwnCard]);
+        }
         can.extend(self.colors_offered().then_some(Do::Colors));
         can.extend(self.own_devices.offered.then_some(Do::OwnDevices));
         can.extend(self.reports_listed().then_some(Do::Reports));
@@ -550,6 +557,10 @@ impl Window {
             Do::WorkHours => {
                 let opener = self.go_to.before.take();
                 self.open_work_hours(opener);
+            }
+            Do::People | Do::OwnCard => {
+                let opener = self.go_to.before.take();
+                if what == Do::People { self.open_directory(opener) } else { self.open_card("", opener) }
             }
             Do::OpenSaved | Do::ShowSaved => {
                 self.actions.push(if what == Do::OpenSaved { Action::OpenSaved } else { Action::ShowSaved });

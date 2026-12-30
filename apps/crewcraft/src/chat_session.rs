@@ -14,6 +14,7 @@ use crewcraft_proto::attendance::Attendance;
 use crewcraft_proto::call_acts::{CallAct, CallNow};
 use crewcraft_proto::call_history::PastCall;
 use crewcraft_proto::devices::{EndDevice, OwnDevice};
+use crewcraft_proto::directory::{DirectoryAnswer, DirectoryAsk};
 use crewcraft_proto::find::{Ask, Found};
 use crewcraft_proto::frame::{self, ReceivedFrame};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
@@ -1315,6 +1316,39 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         match self.exchange(Request::WorkHours(ask), 0, 0, deadline)? {
             (id, Response::Ok { cursor }) => Ok((id, cursor)),
             (_, Response::Error { code, .. }) => Err(ChatError::Rejected(code)),
+        }
+    }
+
+    /// Whether the server has a directory of its people (`more::DIRECTORY`, task T560).
+    pub fn directory_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::DIRECTORY != 0
+    }
+
+    /// Find people, read a card, or give the person's own details, which is answered `None` (task T560).
+    pub fn directory(&mut self, ask: DirectoryAsk, deadline: Instant) -> Result<Option<DirectoryAnswer>, ChatError> {
+        if !self.directory_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let gives = matches!(ask, DirectoryAsk::Give { .. });
+        // Longer than the message can carry, which the server would refuse for its text.
+        if let DirectoryAsk::Give { details } = &ask
+            && crewcraft_proto::directory::write_details(&mut Vec::new(), details).is_err()
+        {
+            return Err(ChatError::Rejected(crate::signed_in::E_BAD_TEXT));
+        }
+        let id = match self.exchange(Request::Directory(ask), 0, 0, deadline)? {
+            (_, Response::Ok { .. }) if gives => return Ok(None),
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Directory { id: answered, answer } = event
+                    && answered == id
+                {
+                    return Ok(Some(answer));
+                }
+            }
         }
     }
 

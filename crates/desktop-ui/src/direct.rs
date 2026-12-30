@@ -16,6 +16,7 @@ use crewcraft_client_core::room_view::RoomSetting;
 use crewcraft_ui_model::Command;
 use egui::{Button, Key, Label, RichText, ScrollArea, TextEdit, Ui};
 
+use crate::directory::Then;
 use crate::new_room::{PeopleSearch, part};
 use crate::{Action, MAX_SEARCH_BYTES, PhonePane, Window, author_text, focus_if, live_label};
 
@@ -53,6 +54,16 @@ impl DirectForm {
 
     pub(crate) fn offered(&self) -> bool {
         self.offered
+    }
+
+    /// Whether an answer is still to come, which would be taken for that of a later question.
+    pub(crate) fn waits(&self) -> bool {
+        self.opening || self.cancelled > 0
+    }
+
+    /// Whoever asked for a direct message does not wait for it any more.
+    pub(crate) fn unwanted(&mut self) {
+        self.cancelled += 1;
     }
 
     fn answers_cancelled(&mut self) -> bool {
@@ -144,7 +155,12 @@ impl Window {
             }
             return;
         }
-        let here = self.form_shows(self.direct.open);
+        // Asked for from a person's card, or else in the form.
+        let then = self.directory_opened(None);
+        let here = then.is_some() || self.form_shows(self.direct.open);
+        if then.is_some() {
+            self.show_chat();
+        }
         self.direct = self.direct.cleared();
         // They asked for it by name, so it is in the list again if they had hidden it.
         if std::mem::take(&mut settings.hidden) {
@@ -160,11 +176,21 @@ impl Window {
         self.phone_pane = PhonePane::Conversation;
         self.focus_room = Some(room.to_owned());
         self.announce(format!("Opened {label}."));
+        if let Some(Then::Call { video }) = then {
+            self.begin_call(room, video);
+        }
     }
 
     pub(crate) fn direct_not_opened(&mut self, reason: String) {
         // For a form that was cancelled, or for one that signing out put away: not for the form there now.
-        if self.direct.answers_cancelled() || !std::mem::take(&mut self.direct.opening) {
+        if self.direct.answers_cancelled() {
+            self.notice = Some(reason);
+            return;
+        }
+        if self.directory_opened(Some(&reason)).is_some() {
+            return;
+        }
+        if !std::mem::take(&mut self.direct.opening) {
             self.notice = Some(reason);
             return;
         }

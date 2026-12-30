@@ -11,6 +11,7 @@
 //! - `room.add <room> <member> by <owner>`
 //! - `room.remove <room> <member> by <owner>`
 
+use crewcraft_proto::directory::{Entry, Field};
 use crewcraft_proto::members::{MemberChange, MemberRole};
 use crewcraft_server_core::account_store::{AccountStore, AppendLog};
 use crewcraft_server_core::durable::DurableServer;
@@ -91,6 +92,8 @@ pub enum List<'a> {
     Members { room: &'a str },
     /// `group TAB how many people`, of the groups a message can mention (task T520).
     Groups,
+    /// `address TAB name TAB title TAB department TAB manager TAB phone TAB location` of everybody (task T560).
+    Directory,
     /// The addresses in one group.
     Group { name: &'a str },
     /// `USAGE_HEAD`, a line with those numbers for each of the last `days` days up to `now_ms`, and one that starts with
@@ -115,6 +118,10 @@ pub fn lines<L: AppendLog>(accounts: &AccountStore<L>, rooms: &DurableServer, li
             let found = rooms.server().room(room).map_err(|_| format!("there is no room {room}"))?;
             let people = found.members().into_iter().filter(|(member, _)| member != ARCHIVE_OWNER);
             people.map(|(member, role)| format!("{member}\t{}", role_word(role))).collect()
+        }
+        List::Directory => {
+            let line = |entry: &Entry| Field::ALL.iter().fold(entry.address.clone(), |line, field| format!("{line}\t{}", entry.details.get(*field)));
+            rooms.directory(&Accounts { store: accounts, authorizer: true }).iter().map(line).collect()
         }
         List::Groups => rooms.server().groups().iter().map(|(name, people)| format!("{name}\t{}", people.len())).collect(),
         List::Group { name } => {

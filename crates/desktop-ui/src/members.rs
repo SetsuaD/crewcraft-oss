@@ -584,6 +584,8 @@ impl Window {
         let works = |person: &str| self.working.of(person, &me).map(|hours| crate::hours_words(self.clock, hours));
         let works: Vec<_> = self.members.list.iter().flat_map(|list| &list.people).map(|(person, _)| works(person)).collect();
         let status = &self.status;
+        let cards = self.directory.offered;
+        let mut card = None;
         let (looked_into, service_looks) = (self.look_into.offered, self.look_into.service_looks);
         let says = self.says_who_posts(room, self.members.list.as_deref().map_or(Changes::Fixed, |list| list.changes));
         let details = &mut self.details;
@@ -689,6 +691,9 @@ impl Window {
                             text = format!("{text}. Works {works}");
                         }
                         ui.label(text);
+                        if cards && crewcraft_proto::service::name_of(address).is_none() {
+                            card = Self::card_button(ui, address).or(card.take());
+                        }
                         if offered.is_empty() {
                             return;
                         }
@@ -826,6 +831,9 @@ impl Window {
             commands.push(Command::ShowMembers { room: Some(room.to_owned()) });
         }
         self.actions.extend(commands.into_iter().map(Action::Room));
+        if let Some((person, button)) = card {
+            self.open_card(&person, Some(button));
+        }
         if close {
             self.close_members();
         }

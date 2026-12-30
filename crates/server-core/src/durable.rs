@@ -1327,6 +1327,10 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
             server.statuses.work_at(&user, hours);
             Ok(0)
         }
+        Op::Card { person, by_operator, details } => {
+            server.cards.keep(&person, by_operator, details);
+            Ok(0)
+        }
         Op::Absence { user, absence } => {
             server.statuses.be_absent(&user, absence);
             Ok(0)

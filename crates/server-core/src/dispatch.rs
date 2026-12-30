@@ -271,6 +271,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::Attendance { .. }
         | Request::MeetingNotes(_)
         | Request::WorkHours(_)
+        | Request::Directory(_)
         | Request::GuestMeetingSave { .. }
         | Request::GuestLinkClose { .. }
         | Request::GuestLobbyList { .. }

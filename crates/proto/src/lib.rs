@@ -15,6 +15,7 @@ pub mod call_history;
 pub mod current;
 pub mod devices;
 pub mod direct;
+pub mod directory;
 pub mod feedback;
 pub mod file_pages;
 pub mod find;

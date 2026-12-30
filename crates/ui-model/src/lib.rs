@@ -153,6 +153,8 @@ pub enum Command {
     SetAbsence { absence: Option<crewcraft_client_core::presence::Absence> },
     /// Say when the person works, or, with `None`, that they do not say (task T559).
     SetWorkHours { hours: Option<crewcraft_client_core::work_hours::Hours> },
+    /// Find people, read a person's card, or give the person's own details (task T560).
+    Directory(crewcraft_client_core::directory::DirectoryAsk),
     /// One page of a search over all messages (task T492).
     Find(crewcraft_client_core::find::Ask),
     /// One page of the files in all rooms (task T493).

@@ -25,6 +25,7 @@ mod calls_page;
 mod clock;
 mod colors;
 mod direct;
+mod directory;
 mod feedback;
 mod files_page;
 mod find;
@@ -82,6 +83,7 @@ pub use calendar::{parse_start, read_start};
 pub use call_bar::{camera_problem, no_room_problem, problems as call_problems};
 pub use calls_page::{call_when, call_words};
 pub use clock::{Clock, dated_time, shown_time};
+pub use directory::{person_words, work_words};
 pub use notifications::Notification;
 pub use share::screen_problem;
 pub use status::{choice_words, shown_words, state_words};
@@ -442,6 +444,13 @@ pub enum Update {
     WorkHours(crewcraft_client_core::work_hours::AllHours),
     /// What `Command::SetWorkHours` said holds, or why it does not.
     WorkHoursSet(Result<(), String>),
+    /// The server has a directory of its people, or has none (T560).
+    DirectoryOffered(bool),
+    /// The answer to `Command::Directory`; `None`: the person's details are kept.
+    Directory {
+        ask: crewcraft_client_core::directory::DirectoryAsk,
+        answer: Result<Option<crewcraft_client_core::directory::DirectoryAnswer>, String>,
+    },
     /// What the person said about being out of office holds, or why it does not.
     AbsenceSet(Result<(), String>),
     /// Whether rooms can have polls (T488).
@@ -925,6 +934,8 @@ impl fmt::Debug for Update {
             Self::WorkHoursOffered(offered) => f.debug_tuple("WorkHoursOffered").field(offered).finish(),
             Self::WorkHours(all) => f.debug_tuple("WorkHours").field(&all.people.len()).finish(),
             Self::WorkHoursSet(answer) => f.debug_tuple("WorkHoursSet").field(answer).finish(),
+            Self::DirectoryOffered(offered) => f.debug_tuple("DirectoryOffered").field(offered).finish(),
+            Self::Directory { answer, .. } => f.debug_struct("Directory").field("done", &answer.is_ok()).finish(),
             Self::AbsenceSet(answer) => f.debug_tuple("AbsenceSet").field(answer).finish(),
             Self::WritingOffered(offered) => f.debug_tuple("WritingOffered").field(offered).finish(),
             Self::Writing { people, .. } => f.debug_tuple("Writing").field(&people.len()).finish(),
@@ -1179,6 +1190,7 @@ pub struct Window {
     status: status::Status,
     absences: absence::Absences,
     working: work_hours::Working,
+    directory: directory::Directory,
     saved_file: Option<saved_file::Saved>,
     /// The files being sent or saved (T528).
     transfers: Vec<crewcraft_ui_model::Transfer>,
@@ -1934,6 +1946,8 @@ impl Window {
             Update::WorkHoursOffered(offered) => self.working.offered(offered),
             Update::WorkHours(all) => self.working.told(all),
             Update::WorkHoursSet(answer) => self.work_hours_set(answer),
+            Update::DirectoryOffered(offered) => self.directory.offered(offered),
+            Update::Directory { ask, answer } => self.directory_told(ask, answer),
             Update::WritingOffered(offered) => self.writing.offered = offered,
             Update::Writing { room, people } => self.writing.told(room, people),
             Update::StatusSet(answer) => self.status_set(answer),
@@ -2161,6 +2175,7 @@ impl Window {
                 self.status = self.status.signed_out();
                 self.absences = absence::Absences::default();
                 self.working = work_hours::Working::default();
+                self.directory = directory::Directory::default();
                 self.saved_file = None;
                 self.transfers.clear();
                 self.writing = writing::Writing::default();
@@ -2302,6 +2317,7 @@ impl Window {
             self.status_ui(ui);
             self.absence_ui(ui);
             self.work_hours_ui(ui);
+            self.directory_ui(ui);
             self.versions_ui(ui);
             self.reports_ui(ui);
             self.feedback_ui(ui);
@@ -2644,6 +2660,7 @@ impl Window {
                         self.open_calls_page();
                     }
                 }
+                self.directory_button(ui);
                 // The Files area (T331b): every file in my rooms.
                 let files = app_bar_button(ui, 40.0, self.files_view.is_some(), "Files");
                 focus_if(&mut self.focus_to, Return::Files, &files);
@@ -3183,6 +3200,7 @@ impl Window {
                     // Side by side, so that they leave the rooms their place; five would not fit beside one another.
                     let mut areas = vec![("Saved", Some(Return::Saved)), ("Calendar", None)];
                     areas.extend(self.calls_page.offered.then_some(("Calls", Some(Return::Calls))));
+                    areas.extend(self.directory.offered.then_some(("People", None)));
                     areas.extend(self.files_page.offered.then_some(("Files", Some(Return::Files))));
                     areas.extend(self.find.offered.then_some(("Search", Some(Return::Find))));
                     let in_a_row = if areas.len() > 4 { 3 } else { areas.len() };
@@ -3193,21 +3211,22 @@ impl Window {
                                 let button = column.add_sized([column.available_width(), TOUCH_TARGET], egui::Button::new(*area));
                                 if let Some(back) = back {
                                     focus_if(&mut self.focus_to, *back, &button);
-                                } else if std::mem::take(&mut self.calendar.focus_button) {
+                                } else if *area == "Calendar" && std::mem::take(&mut self.calendar.focus_button) {
                                     button.request_focus();
                                 }
                                 if button.clicked() {
-                                    pressed = Some(*area);
+                                    pressed = Some((*area, button.id));
                                 }
                             }
                         });
                     }
                     match pressed {
-                        Some("Saved") => self.open_saved(),
-                        Some("Calendar") => self.open_calendar(),
-                        Some("Calls") => self.open_calls_page(),
-                        Some("Files") => self.open_files(),
-                        Some("Search") => self.open_find(),
+                        Some(("Saved", _)) => self.open_saved(),
+                        Some(("Calendar", _)) => self.open_calendar(),
+                        Some(("Calls", _)) => self.open_calls_page(),
+                        Some(("People", button)) => self.open_directory(Some(button)),
+                        Some(("Files", _)) => self.open_files(),
+                        Some(("Search", _)) => self.open_find(),
                         _ => {}
                     }
                     self.new_room_button(ui, TOUCH_TARGET);
@@ -3309,6 +3328,7 @@ impl Window {
             || self.status.open
             || self.absences.open
             || self.working.open
+            || self.directory.open
             || self.colors.open
             || self.about.open
             || self.versions.open
@@ -3840,6 +3860,11 @@ impl Window {
             }
             self.section_button(ui, room);
             self.members_button(ui, room);
+            if let Some(person) = self.room_labels.get(room).filter(|label| self.directory.offered && label.contains('@'))
+                && let Some((person, button)) = Self::card_button(ui, person)
+            {
+                self.open_card(&person, Some(button));
+            }
             self.library_button(ui, room);
         });
         if choice {

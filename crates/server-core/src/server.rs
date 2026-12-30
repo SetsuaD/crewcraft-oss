@@ -59,6 +59,8 @@ pub struct Server {
     pub(crate) sections: HashMap<String, (u64, Vec<crewcraft_proto::sections::Section>)>,
     /// What each person shows of themself (task T481, `status`).
     pub(crate) statuses: crate::status::Statuses,
+    /// What is known of each person (task T560, `directory`).
+    pub(crate) cards: crate::directory::Cards,
     /// Who writes a message now, and where (task T483, `writing`).
     pub(crate) writers: crate::writing::Writers,
     /// Who shows nobody what they read (task T485, `receipts`).
@@ -95,6 +97,7 @@ impl Server {
             room_topics: HashMap::new(),
             sections: HashMap::new(),
             statuses: Default::default(),
+            cards: Default::default(),
             writers: Default::default(),
             receipts_off: Default::default(),
             reports: Default::default(),

@@ -1100,6 +1100,8 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::WorkHoursOffered(offered) => vec![Update::WorkHoursOffered(offered)],
         Event::WorkHours(all) => vec![Update::WorkHours(all)],
         Event::WorkHoursSet(answer) => vec![Update::WorkHoursSet(answer)],
+        Event::DirectoryOffered(offered) => vec![Update::DirectoryOffered(offered)],
+        Event::Directory { ask, answer } => vec![Update::Directory { ask, answer }],
         Event::WritingOffered(offered) => vec![Update::WritingOffered(offered)],
         Event::Writing { room, people } => vec![Update::Writing { room, people }],
         Event::StatusSet(answer) => vec![Update::StatusSet(answer)],

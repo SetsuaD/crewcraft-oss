@@ -202,6 +202,21 @@ in one. The app offers the groups that have people in the room, with how many. A
 `ana@example.org` here, no group is `ana`. `person-left` takes the person out of every group. A server from before this
 command cannot open data in which there was ever a group.
 
+People find each other under "People" in the app, and read each other's card. You can say who somebody is:
+
+```sh
+sudo -u crewcraft crewcraft-server person-detail /var/lib/crewcraft person@example.org name "Ana Ray"
+sudo -u crewcraft crewcraft-server person-detail /var/lib/crewcraft person@example.org title "Dispatcher"
+sudo -u crewcraft crewcraft-server person-detail /var/lib/crewcraft person@example.org department "Field work"
+sudo -u crewcraft crewcraft-server person-detail /var/lib/crewcraft person@example.org manager boss@example.org
+sudo -u crewcraft crewcraft-server person-detail /var/lib/crewcraft person@example.org title ""    # you give none any more
+sudo -u crewcraft crewcraft-server directory /var/lib/crewcraft                                   # everybody, with tabs
+```
+
+People give these themselves too, but cannot change what you gave. A phone number and a location are only theirs to give.
+Everybody with an account can read every card. Someone who can no longer use the server is in no list. The audit log says
+which detail of whom you changed, not what it says. A server from before this command cannot open data with a card.
+
 After an [import](IMPORT.md) people find the conversations they were in. A new colleague can be put in all of them:
 
 ```sh

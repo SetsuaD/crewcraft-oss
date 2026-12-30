@@ -138,6 +138,11 @@ impl Status {
     }
 
     /// What `person` shows, if that is known.
+    /// Whether the server said something of `person`, who is there or was.
+    pub(crate) fn tells_of(&self, person: &str) -> bool {
+        self.people.contains_key(&person.to_lowercase())
+    }
+
     pub(crate) fn of(&self, person: &str, me: &str) -> Option<&Shown> {
         let now = self.now.as_ref()?;
         if person.eq_ignore_ascii_case(me) {

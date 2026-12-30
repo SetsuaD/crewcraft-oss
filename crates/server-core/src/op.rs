@@ -86,6 +86,8 @@
 //!   made with these channels, General first
 //! - tag 81 `WorkHours` (T559): `str user | u8 days | u16 from | u16 to | i16 offset`: when this person works (`work_hours`);
 //!   all 0: they do not say
+//! - tag 82 `Card` (T560): `str person | u8 by_operator (0 or 1) | details`: what the operator, or the person, gives of their
+//!   details from now on, as `crewcraft_proto::directory::write_details` writes them
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -488,6 +490,12 @@ pub enum Op {
         user: String,
         hours: Option<crewcraft_proto::work_hours::Hours>,
     },
+    /// All the details the operator, or the person, gives of the person from now on (task T560, `directory`).
+    Card {
+        person: String,
+        by_operator: bool,
+        details: crewcraft_proto::directory::Details,
+    },
     /// A person is in a named group, or no longer (task T520).
     PeopleGroup {
         name: String,
@@ -670,6 +678,12 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             out.push(WORK_HOURS);
             encode_str(&mut out, user)?;
             crewcraft_proto::work_hours::write_hours(&mut out, hours.as_ref())?;
+        }
+        Op::Card { person, by_operator, details } => {
+            out.push(CARD);
+            encode_str(&mut out, person)?;
+            out.push(u8::from(*by_operator));
+            crewcraft_proto::directory::write_details(&mut out, details)?;
         }
         Op::Absence { user, absence } => {
             out.push(ABSENCE);
@@ -1228,6 +1242,21 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
                 return Err(CodecError::TrailingBytes);
             }
             Ok(Op::WorkHours { user, hours })
+        }
+        CARD => {
+            let person = decode_str(bytes, &mut pos)?;
+            let by_operator = match bytes.get(pos) {
+                None => return Err(CodecError::Truncated),
+                Some(0) => false,
+                Some(1) => true,
+                Some(other) => return Err(CodecError::BadKind(*other)),
+            };
+            pos += 1;
+            let details = crewcraft_proto::directory::read_details(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Card { person, by_operator, details })
         }
         ABSENCE => {
             let user = decode_str(bytes, &mut pos)?;
@@ -1944,6 +1973,8 @@ const SUGGEST: u8 = 79;
 const TEAM_LIKE: u8 = 80;
 /// The tag of `Op::WorkHours` (task T559).
 const WORK_HOURS: u8 = 81;
+/// The tag of `Op::Card` (task T560).
+const CARD: u8 = 82;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 
@@ -2431,6 +2462,9 @@ mod new_room_tests {
         let (opened, ended) = (link(Sharing::Open), link(Sharing::End));
         let hours = crewcraft_proto::work_hours::Hours { days: 3, from: 480, to: 1020, offset: -90 };
         let works = |hours| Op::WorkHours { user: "ana@example.org".into(), hours };
+        let mut details = crewcraft_proto::directory::Details::default();
+        details.set(crewcraft_proto::directory::Field::Title, "Dispatcher");
+        let card = |by_operator| Op::Card { person: "ana@example.org".into(), by_operator, details: details.clone() };
         let suggested = Op::Suggest { number: 4, by: "service:helper".into(), suggest: suggestion(), now_ms: 7 };
         let named = Op::TeamName { team: "crew".into(), actor: "ana@example.org".into(), name: "Field crew".into(), now_ms: 7 };
         let direct = Op::Direct { actor: "bo@example.org".into(), person: "ana@example.org".into(), now_ms: 7 };
@@ -2489,6 +2523,8 @@ mod new_room_tests {
             suggested,
             works(Some(hours)),
             works(None),
+            card(true),
+            card(false),
         ] {
             let mut bytes = encode_op(&op)?;
             assert_eq!(decode_op(&bytes)?, op);

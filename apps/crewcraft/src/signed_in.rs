@@ -17,6 +17,7 @@ use crewcraft_client_core::sections::{self, Edit, Section};
 use crewcraft_proto::call_acts::{CallAct, CallNow};
 use crewcraft_proto::call_history::PastCall;
 use crewcraft_proto::devices::{EndDevice, OwnDevice};
+use crewcraft_proto::directory::{DirectoryAnswer, DirectoryAsk};
 use crewcraft_proto::feedback::{self, Feedback};
 use crewcraft_proto::find::{Ask, Found};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
@@ -511,6 +512,16 @@ impl SignedInSession {
     /// Say when the person works, or that they do not say (task T559).
     pub fn give_work_hours(&mut self, hours: Option<Hours>) -> Result<(), LabError> {
         self.chat.give_work_hours(hours, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server has a directory of its people (task T560).
+    pub fn directory_offered(&self) -> bool {
+        self.chat.directory_offered()
+    }
+
+    /// Find people, read a card, or give the person's own details, which is answered `None` (task T560).
+    pub fn directory(&mut self, ask: DirectoryAsk) -> Result<Option<DirectoryAnswer>, LabError> {
+        self.chat.directory(ask, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether the server lets moderators look into rooms they are not in (task T495).

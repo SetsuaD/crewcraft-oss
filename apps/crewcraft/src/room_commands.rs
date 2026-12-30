@@ -10,6 +10,7 @@ use std::path::Path;
 
 use crewcraft_client_core::room_view::{Importance, Shown as Entry};
 use crewcraft_client_core::sections::Edit;
+use crewcraft_proto::directory::{Card, DirectoryAnswer, DirectoryAsk, Entry as Person, Field};
 use crewcraft_proto::feedback::{Feedback, Kind, MAX_DETAILS, MAX_TITLE, Severity};
 use crewcraft_proto::find::{Ask, Scope};
 use crewcraft_proto::later::{Act, Draft, Waiting};
@@ -29,7 +30,7 @@ use crate::signed_in::{FileOpError, SignedInSession};
 use crate::worker::{downloads_path, path_in};
 
 /// The commands, for the chat's help.
-pub const COMMANDS: &str = "sync, send <file> [| <message>], save <cursor> [<folder>], read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], search [--active|--archive|--here] [--every] <words>, files [--images|--documents] [--here] [--every] [<words>], every-room [<words>], look <room> [<cursor>], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], out-of-office [off|[from <YYYY-MM-DD HH:MM>] until <YYYY-MM-DD HH:MM> [<message>]], working-hours [off|<mon-fri> <HH:MM> <HH:MM>], writing, seen, receipts [on|off], groups, report <cursor> [<why>], reports [close|delete <number>], feedback idea|problem [--little|--stops-me|--stops-all] <title> | <details>, later <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>], suggestions [send|delete <number>], suggestions send <number> <other text>, suggestions later <number> <YYYY-MM-DD HH:MM>, poll [--several] [--named] <question> | <choice> | <choice>..., polls [<cursor>], vote <cursor> <number>...|none, poll-close <cursor>";
+pub const COMMANDS: &str = "sync, send <file> [| <message>], save <cursor> [<folder>], read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], search [--active|--archive|--here] [--every] <words>, files [--images|--documents] [--here] [--every] [<words>], every-room [<words>], look <room> [<cursor>], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], out-of-office [off|[from <YYYY-MM-DD HH:MM>] until <YYYY-MM-DD HH:MM> [<message>]], working-hours [off|<mon-fri> <HH:MM> <HH:MM>], people [<words>], card [<address>], card name|title|department|manager|phone|location <text>|none, writing, seen, receipts [on|off], groups, report <cursor> [<why>], reports [close|delete <number>], feedback idea|problem [--little|--stops-me|--stops-all] <title> | <details>, later <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>], suggestions [send|delete <number>], suggestions send <number> <other text>, suggestions later <number> <YYYY-MM-DD HH:MM>, poll [--several] [--named] <question> | <choice> | <choice>..., polls [<cursor>], vote <cursor> <number>...|none, poll-close <cursor>";
 
 const NO_POLLS: &str = "This server has no polls.";
 const NO_LATER: &str = "This server does not send messages later.";
@@ -56,6 +57,8 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
         "status" => status(session, rest),
         "out-of-office" => out_of_office(session, rest),
         "working-hours" => working_hours(session, rest),
+        "people" => people(session, rest),
+        "card" => card(session, rest),
         "writing" if rest.is_empty() => writing(session, room),
         "seen" if rest.is_empty() => seen(session, room),
         "receipts" => receipts(session, rest),
@@ -613,6 +616,78 @@ fn working_hours(session: &mut SignedInSession, what: &str) -> Result<String, St
         format!("{}: {}{now}", printable(person), words(hours))
     });
     Ok(std::iter::once(own).chain(others).collect::<Vec<_>>().join("\n"))
+}
+
+fn ask_directory(session: &mut SignedInSession, ask: DirectoryAsk) -> Result<Option<DirectoryAnswer>, String> {
+    if !session.directory_offered() {
+        return Err("This server has no directory of its people.".into());
+    }
+    session.directory(ask.clone()).map_err(|error| match error {
+        LabError::Chat(ChatError::Rejected(code)) => crate::worker::directory_refusal(code, &ask).to_owned(),
+        error => failed("Asking the directory")(error),
+    })
+}
+
+fn person_line(entry: &Person) -> String {
+    let work = crewcraft_desktop_ui::work_words(&entry.details);
+    let work = if work.is_empty() { work } else { format!(": {work}") };
+    printable(&format!("{}{work}", crewcraft_desktop_ui::person_words(entry)))
+}
+
+/// `people`: the people of the server; `people <words>`: those with every word in their name, address, title, department or
+/// location.
+fn people(session: &mut SignedInSession, query: &str) -> Result<String, String> {
+    let Some(DirectoryAnswer::Found { people, more }) = ask_directory(session, DirectoryAsk::Find { query: query.to_owned() })? else {
+        return Ok(String::new());
+    };
+    let mut lines: Vec<String> = people.iter().map(person_line).collect();
+    if people.is_empty() {
+        lines.push("Nobody matches.".into());
+    } else if more {
+        lines.push("There are more: add words to find others.".into());
+    }
+    Ok(lines.join("\n"))
+}
+
+/// `card`: the person's own card; `card <address>`: that person's; `card <field> <text>`: the person's own `field` is that from
+/// now on, `none` for nothing.
+fn card(session: &mut SignedInSession, what: &str) -> Result<String, String> {
+    let (word, text) = what.split_once(' ').unwrap_or((what, ""));
+    let field = Field::from_word(word);
+    if field.is_some() && text.trim().is_empty() {
+        return Err(format!("Use card {word} <text>, or card {word} none."));
+    }
+    let address = if field.is_some() { String::new() } else { what.to_lowercase() };
+    let read = |session: &mut SignedInSession| match ask_directory(session, DirectoryAsk::Card { address: address.clone() })? {
+        Some(DirectoryAnswer::Card(card)) => Ok(*card),
+        _ => Err("The server did not answer with a card.".to_owned()),
+    };
+    let mut card = read(session)?;
+    if let Some(field) = field {
+        if card.is_fixed(field) {
+            return Err(format!("The administrator gave your {word}, so you cannot change it."));
+        }
+        card.person.details.set(field, if text.trim() == "none" { "" } else { text.trim() });
+        ask_directory(session, DirectoryAsk::Give { details: card.person.details })?;
+        card = read(session)?;
+    }
+    Ok(card_text(&card))
+}
+
+fn card_text(card: &Card) -> String {
+    let mut lines = vec![card.person.address.clone()];
+    for field in Field::ALL {
+        let text = card.person.details.get(field);
+        if !text.is_empty() && field != Field::Manager {
+            lines.push(format!("{}: {text}{}", field.word(), if card.is_fixed(field) { " (given by the administrator)" } else { "" }));
+        }
+    }
+    lines.extend(card.manager.iter().map(|manager| format!("reports to: {}", person_line(manager))));
+    lines.extend(card.reports.iter().map(|entry| format!("reports to them: {}", person_line(entry))));
+    if card.more {
+        lines.push("More people report to them.".into());
+    }
+    lines.iter().map(|line| printable(line)).collect::<Vec<_>>().join("\n")
 }
 
 /// `<days> <from> <until>`, such as `mon-fri 08:00 17:00` or `mon,wed,sat-sun 22:00 6:00`.

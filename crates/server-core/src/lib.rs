@@ -23,6 +23,7 @@ pub mod current;
 pub mod cursor_log;
 pub mod devices;
 pub mod direct;
+pub mod directory;
 pub mod dispatch;
 pub mod durable;
 pub mod enrollment;

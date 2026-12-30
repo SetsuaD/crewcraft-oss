@@ -32,6 +32,7 @@ use crewcraft_server::audit_file::{Audit, operator_name};
 use crewcraft_server::backup::{self, Damage};
 #[cfg(unix)]
 use crewcraft_server::control::{self, ControlClient, ControlSocket};
+use crewcraft_server::directory_admin;
 use crewcraft_server::group_admin;
 use crewcraft_server::guest_lab;
 #[cfg(unix)]
@@ -117,6 +118,12 @@ crewcraft-server group-remove <data-directory> <group> <person>
     A group is there from its first person to its last, and gives nobody access to anything.
 crewcraft-server groups <data-directory> [<group>]
     List the groups and how many people each has, or the people in one.
+crewcraft-server person-detail <data-directory> <email> name|title|department|manager <text>
+    What the directory says of a person: their name, job title, department, or the email address of their manager. They
+    cannot change what you give. With an empty text in quotes you give nothing, and what they gave themself shows again.
+crewcraft-server directory <data-directory>
+    List everybody with their details: address, name, title, department, manager, phone and location, with tabs between
+    them. Phone and location are only the person's own to give.
 crewcraft-server usage <data-directory> [<days>]
     How much the server is used, for each of the last 30 days or as many as you say, and for all of them together:
     people who wrote or called, messages, messages of services, files, calls, calls nobody else joined, and minutes of
@@ -240,6 +247,10 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [command, data, name, person] if command == "group-add" || command == "group-remove" => {
             change_group(Path::new(data), text_arg(name)?, &lab_email(person)?, command == "group-add")?
         }
+        [command, data, person, field, text] if command == "person-detail" => {
+            person_detail(Path::new(data), &lab_email(person)?, text_arg(field)?, text_arg(text)?)?
+        }
+        [command, data] if command == "directory" => show_list(Path::new(data), List::Directory, "Nobody has an account.")?,
         [command, data] if command == "groups" => show_list(Path::new(data), List::Groups, "No groups.")?,
         [command, data] if command == "usage" => show_list(Path::new(data), List::Usage { days: "30", now_ms: now_ms() }, "")?,
         [command, data, days] if command == "usage" => show_list(Path::new(data), List::Usage { days: text_arg(days)?, now_ms: now_ms() }, "")?,
@@ -1149,6 +1160,17 @@ fn change_group(data: &Path, name: &str, person: &str, on: bool) -> io::Result<(
         (false, false) => "was not in",
     };
     println!("{person} {now} the group {name}.");
+    Ok(())
+}
+
+/// `person-detail` (task T560).
+fn person_detail(data: &Path, person: &str, field: &str, text: &str) -> io::Result<()> {
+    let changed = ask_or_open!(data, running => running.person_detail(person, field, text)?, {
+        let (mut installation, _) = open_offline(data)?;
+        let (accounts, rooms) = (&installation.accounts, &mut installation.rooms);
+        directory_admin::change(accounts, rooms, now_in(&Audit::open(data)), person, field, text).map_err(io::Error::other)?
+    });
+    println!("The {field} of {person} {}.", if changed { "is changed" } else { "was that already" });
     Ok(())
 }
 

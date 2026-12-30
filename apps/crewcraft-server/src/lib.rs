@@ -7,6 +7,7 @@ pub mod backup;
 #[cfg(unix)]
 pub mod control;
 pub mod device_session;
+pub mod directory_admin;
 pub mod export_teams;
 pub mod external_signin;
 pub mod feedback;

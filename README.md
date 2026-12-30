@@ -162,6 +162,8 @@ under `tasks/`.
   reads it above their message box before they send.
 - Say which days and hours you work. Others see them in Members, with the time where you are when that is another than
   theirs, and are told above their message box when they write to you outside them. It moves with you to another time zone.
+- Find the people of your server by name, job title, department or location. Their card says how to reach them, who they
+  report to and who reports to them, and you write to or call them from it. You decide whether yours has a phone number.
 - See who is writing a message in the room you have open.
 - What arrives in the room you are reading is read at once, on all your devices.
 - See who has read your messages, in direct messages and in rooms of up to 20 people. Who turns this off shows nothing

@@ -349,6 +349,7 @@ impl Connection {
                 .or_else(|| look_into(s, people, user, request))
                 .or_else(|| presence(s, &expected, absences, user, request, now))
                 .or_else(|| work_hours(s, user, request, now))
+                .or_else(|| directory(s, people, user, request, now))
                 .or_else(|| writing(s, user, request, now))
                 .or_else(|| receipts(s, user, request, now))
                 .or_else(|| reports(s, people, user, request, now))
@@ -434,6 +435,7 @@ impl Connection {
             let look_into_on = self.more & crewcraft_proto::more::LOOK_INTO != 0;
             let attendance_on = self.more & crewcraft_proto::more::ATTENDANCE != 0;
             let hours_on = self.more & crewcraft_proto::more::WORK_HOURS != 0;
+            let directory_on = self.more & crewcraft_proto::more::DIRECTORY != 0;
             let notes_on = self.more & crewcraft_proto::more::MEETING_NOTES != 0;
             let suggestions_on = self.more & crewcraft_proto::more::SUGGESTIONS != 0;
             let later_on = self.more & crewcraft_proto::more::LATER != 0;
@@ -503,6 +505,7 @@ impl Connection {
                 || (matches!(request, Request::Attendance { .. }) && !attendance_on)
                 || (matches!(request, Request::MeetingNotes(_)) && !notes_on)
                 || (matches!(request, Request::WorkHours(_)) && !hours_on)
+                || (matches!(request, Request::Directory(_)) && !directory_on)
                 || (matches!(request, Request::CallAct { .. }) && !call_acts_on)
                 || (matches!(request, Request::Find(_)) && !find_on)
                 || (matches!(request, Request::FindFiles(_)) && !file_pages_on)
@@ -704,6 +707,10 @@ impl Connection {
                 }
                 Some(Follow::WorkHours(all)) => {
                     let frame = crewcraft_proto::work_hours::encode_work_hours(id, &all).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::Directory(answer)) => {
+                    let frame = crewcraft_proto::directory::encode_directory(id, &answer).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Notes(notes)) => {
@@ -1557,6 +1564,31 @@ fn work_hours(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64)
     Some(answered.map_err(|error| DurableConnError::Protocol(ConnError::Request(error))))
 }
 
+/// Answer `Directory` (task T560): `None` for any other request.
+fn directory(s: &mut DurableServer, people: &dyn People, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+    use crate::directory::CardError;
+    use crewcraft_proto::directory::{DirectoryAnswer, DirectoryAsk};
+    let Request::Directory(ask) = request else { return None };
+    let done = Response::Ok { cursor: 0 };
+    Some(match ask {
+        DirectoryAsk::Find { query } => {
+            let (people, more) = s.find_in_directory(query, people);
+            Ok((done, Some(Follow::Directory(DirectoryAnswer::Found { people, more }))))
+        }
+        DirectoryAsk::Card { address } => match s.card(user, if address.is_empty() { user } else { address }, people) {
+            Some(card) => Ok((done, Some(Follow::Directory(DirectoryAnswer::Card(Box::new(card)))))),
+            None => Ok((refusal_of(crate::dispatch::E_NO_SUCH_PERSON), None)),
+        },
+        DirectoryAsk::Give { details } => match s.give_details(user, details, people, now_ms) {
+            Ok(()) => Ok((done, None)),
+            Err(CardError::BadText) => Ok((refusal_of(crate::dispatch::E_BAD_TEXT), None)),
+            Err(CardError::NoSuchPerson) => Ok((refusal_of(crate::dispatch::E_NO_SUCH_PERSON), None)),
+            Err(CardError::Durable(DurableError::Server(error))) => Ok((refusal_of(crate::dispatch::error_code(error)), None)),
+            Err(CardError::Durable(error)) => Err(DurableConnError::Storage(error)),
+        },
+    })
+}
+
 /// Answer `ListCalls` (task T480): `None` for any other request.
 fn past_calls(s: &DurableServer, user: &str, request: &Request) -> Option<Result<Answered, DurableConnError>> {
     let Request::ListCalls { missed, before } = request else { return None };
@@ -2065,6 +2097,8 @@ enum Follow {
     Meetings(crewcraft_proto::meeting::MeetingPage),
     /// The frame after `WorkHours` (task T559).
     WorkHours(crewcraft_proto::work_hours::AllHours),
+    /// The frame after `Directory` (task T560).
+    Directory(crewcraft_proto::directory::DirectoryAnswer),
     /// The notes frame after `MeetingNotes` (task T558).
     Notes(crewcraft_proto::meeting_notes::Notes),
     /// The attendance frame answering `Attendance` (task T557).
