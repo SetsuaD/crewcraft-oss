@@ -6,6 +6,7 @@
 
 use egui::{Button, Response, RichText, ScrollArea, Ui, vec2};
 
+use crewcraft_proto::teams::ChannelKind;
 use crewcraft_ui_model::RoomRow;
 
 use super::new_room::part;
@@ -98,6 +99,9 @@ impl Window {
             for row in &mut rooms {
                 // The team's name is above it.
                 row.label = self.details.name(&row.name).unwrap_or(&row.name).to_owned();
+                if self.teams.kind(&row.name) == Some(ChannelKind::Private) {
+                    row.label.push_str(" (private)");
+                }
             }
             let folded = everything && self.teams.folded.contains(&team.team);
             let adds = everything && !folded && leads(team);

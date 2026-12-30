@@ -1,6 +1,6 @@
 //! T533 end to end: teams from the command line, against a server with its journal: make a team and a channel, name them,
 //! list them, and what is refused. And what the app says when a channel cannot have a name. The fixture is T521's own.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::VecDeque;
 use std::fs;
@@ -37,6 +37,8 @@ use crewcraft_server::lab_server::{LabOptions, Timeouts};
 use crewcraft_server::room_admin;
 use crewcraft_server::service_admin::Record;
 use crewcraft_server_core::invites::Invite;
+use crewcraft_server_core::new_room::Accounts;
+use crewcraft_server_core::teams::Done;
 use crewcraft_tls::client_config;
 use crewcraft_totp::Totp;
 use crewcraft_ui_model::Command;
@@ -283,6 +285,10 @@ fn a_team_and_its_channels_are_made_named_and_listed_from_the_command_line() {
     assert_eq!(done(&mut alice, "field-crew-site-visits", "team rename Outdoor crew"), "Done.");
     let listed = "Outdoor crew (member)\n  field-crew-general  General\n  field-crew-site-visits  Site visits";
     assert_eq!(done(&mut bob, "", "teams"), listed);
+    // A private channel is listed for the people in it (task T536).
+    assert_eq!(done(&mut alice, general, "channel private Pay"), "The private channel is made. Its room is field-crew-pay.");
+    assert!(done(&mut alice, "", "teams").contains("\n  field-crew-pay  Pay (private)\n"));
+    assert_eq!(done(&mut bob, "", "teams"), listed);
     let plans = alice.create_room("Plans", &[]).unwrap();
     assert_eq!(refused(&mut alice, &plans, "channel new More"), "This room is in no team.");
     assert!(run(&mut alice, general, "team").unwrap().is_err() && run(&mut alice, general, "post hello").is_none());
@@ -296,7 +302,7 @@ fn the_app_says_why_a_channel_was_not_renamed() {
     let mut session = fixture.sign_in(&running, 0);
     let made = |session: &mut SignedInSession, ask: &TeamAsk| session.team(ask).unwrap().unwrap();
     let general = made(&mut session, &TeamAsk::Create { name: "Crew".into(), people: vec![BOB.into(), CY.into()] });
-    let site = made(&mut session, &TeamAsk::AddChannel { team: "crew".into(), name: "Site".into() });
+    let site = made(&mut session, &TeamAsk::AddChannel { team: "crew".into(), name: "Site".into(), private: false });
     drop(session);
     let (alice, sees) = fixture.app(&running, 0, Duration::from_millis(50));
     let names = next(&sees, "names", |event| if let Event::RoomDetails { details, .. } = event { Some(details) } else { None });
@@ -318,6 +324,14 @@ fn the_app_says_why_a_channel_was_not_renamed() {
     let added = room_admin::add(&mut state.rooms, record(), &site, ALICE, DEE).unwrap_err();
     let removed = room_admin::remove(&state.accounts, &mut state.rooms, record(), &site, ALICE, CY).unwrap_err();
     assert!([added, removed].iter().all(|why| why.contains(&general)), "the room to use is named");
+    let ask = TeamAsk::AddChannel { team: "crew".into(), name: "Pay".into(), private: true };
+    let Ok(Done::Made(pay)) = state.rooms.team(ALICE, &ask, &Accounts { store: &state.accounts, authorizer: false }, wall_ms()) else {
+        panic!("a private channel")
+    };
+    room_admin::add(&mut state.rooms, record(), &pay, ALICE, CY).unwrap();
+    assert!(room_admin::remove(&state.accounts, &mut state.rooms, record(), &pay, ALICE, CY).unwrap());
+    let outside = room_admin::add(&mut state.rooms, record(), &pay, ALICE, DEE).unwrap_err();
+    assert!(outside.contains(&general), "where to add them first: {outside}");
 }
 
 #[test]

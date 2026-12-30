@@ -85,7 +85,7 @@ fn made(done: Result<Done, TeamError>) -> String {
 }
 
 fn add(server: &mut DurableServer, actor: &str, team: &str, name: &str) -> Result<Done, TeamError> {
-    server.team(actor, &TeamAsk::AddChannel { team: team.into(), name: name.into() }, &Everyone, NOW)
+    server.team(actor, &TeamAsk::AddChannel { team: team.into(), name: name.into(), private: false }, &Everyone, NOW)
 }
 
 fn crew(scratch: &Scratch) -> Crew {
@@ -313,7 +313,7 @@ fn an_app_reads_its_teams_after_its_rooms_and_one_without_them_reads_full_names(
     assert!(has(&full, b"Field crew / General") && !has(&names, b"Field crew"));
 
     let refusal = |id, code| answer(id, &Response::Error { code, detail: String::new() });
-    let ask = |name: &str| Request::Team(TeamAsk::AddChannel { team: team.clone(), name: name.into() });
+    let ask = |name: &str| Request::Team(TeamAsk::AddChannel { team: team.clone(), name: name.into(), private: false });
     assert_eq!(asked(&mut old, &mut server, 4, &ask("Stock")), refusal(4, E_NOT_ALLOWED));
     let room = encode(&encode_room(5, "field-crew-stock").unwrap()).unwrap();
     assert_eq!(asked(&mut new, &mut server, 5, &ask("Stock")), [answer(5, &Response::Ok { cursor: 0 }), room].concat());

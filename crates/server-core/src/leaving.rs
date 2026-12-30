@@ -18,7 +18,7 @@ use crate::teams;
 /// What `leave_every_room` did, or would do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Left {
-    /// Rooms the person was taken out of. A team is one of them, whatever its channels.
+    /// Rooms the person was taken out of. A team is one of them, whatever its channels but the private ones, which count.
     pub rooms: usize,
     /// Of those, the rooms that got another owner, with that person's address.
     pub handed: Vec<(String, String)>,
@@ -31,7 +31,8 @@ pub struct Left {
 impl DurableServer {
     /// Take `person` out of every room whose people can change. A room that would be left without an owner among `known`
     /// first gets one: `successor` when they are a member there, otherwise an admin, otherwise a member, the first by
-    /// address. A guest never becomes an owner. With `dry_run` nothing changes. `person` need not be one of `known`.
+    /// address. A guest never becomes an owner. A private channel nobody else can own is left with the team, and then has whom
+    /// `teams::follow` leaves in it. With `dry_run` nothing changes. `person` need not be one of `known`.
     pub fn leave_every_room(
         &mut self,
         person: &str,
@@ -42,9 +43,13 @@ impl DurableServer {
     ) -> Result<Left, DurableError> {
         self.check_alive()?;
         let mut left = Left::default();
-        for slug in self.server.rooms_of(person).into_iter().map(|room| room.slug) {
-            // A channel has the people of its team's General room, which is one of these rooms too (task T533).
-            if teams::kind_of(&self.server, &slug) == Some(ChannelKind::Whole) {
+        let mut rooms: Vec<String> = self.server.rooms_of(person).into_iter().map(|room| room.slug).collect();
+        // Private channels before the teams, which take the person out of them too (task T536).
+        rooms.sort_by_key(|slug| teams::kind_of(&self.server, slug) != Some(ChannelKind::Private));
+        for slug in rooms {
+            // Whoever leaves a team's General room, which is one of these rooms too, leaves its channels (task T533).
+            let kind = teams::kind_of(&self.server, &slug);
+            if kind == Some(ChannelKind::Whole) {
                 continue;
             }
             let changes = changes_of(&self.server, &slug);
@@ -63,7 +68,7 @@ impl DurableServer {
                 next = named.next().or_else(|| may_own(Role::Admin).min()).or_else(|| may_own(Role::Member).min()).cloned();
                 // A room that was a direct message keeps its roles, and so its owner.
                 if next.is_none() || changes == Changes::RemovalOnly {
-                    left.kept.push(slug);
+                    left.kept.extend((kind != Some(ChannelKind::Private)).then_some(slug));
                     continue;
                 }
             }

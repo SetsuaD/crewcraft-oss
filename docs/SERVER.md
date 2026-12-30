@@ -167,7 +167,8 @@ one-to-one conversations unless you add `--direct`, and never lists somebody's o
 taking somebody out in the app: the room says so, and a call they are in ends for them.
 
 A channel of a team has the people of its team. `add-member` and `remove-member` refuse a person there and name the
-team's General room, where one change counts for every channel.
+team's General room, where one change counts for every channel. A private channel has people of its own, who are changed
+there: `add-member` puts in it whoever is in the team already.
 
 ### How much it is used
 

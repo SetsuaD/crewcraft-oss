@@ -36,7 +36,8 @@ pub enum MemberError {
     Fixed,
     /// The asker's role does not allow it.
     NotAllowed,
-    /// The person to add or to make an owner has no account they can use, or the person to change is not in the room.
+    /// The person to add or to make an owner has no account they can use, the person to add to a private channel is not in
+    /// its team, or the person to change is not in the room.
     NoSuchPerson,
     /// The person has another role than the asker saw.
     Changed,
@@ -73,11 +74,12 @@ fn role_given(change: MemberChange) -> Option<Role> {
 /// who was in the conversation. A room that was a direct message and has someone else in it by now takes nobody new and
 /// keeps its roles, so neither of the two can show their conversation to more people.
 ///
-/// A channel other than General has the people of its team, who are changed in General (task T533).
+/// A channel other than General has the people of its team, who are changed in General (task T533). A private one has
+/// people of its own (task T536).
 pub(crate) fn changes_of(server: &Server, slug: &str) -> Changes {
     match crate::teams::kind_of(server, slug) {
         Some(ChannelKind::Whole) => Changes::Fixed,
-        Some(ChannelKind::General) | None => own_changes(server, slug),
+        Some(ChannelKind::General | ChannelKind::Private) | None => own_changes(server, slug),
     }
 }
 
@@ -205,7 +207,7 @@ impl DurableServer {
         match (change, room.role(person)) {
             (MemberChange::Add, Some(_)) => return Ok(room.head()),
             (MemberChange::Add, None) => {
-                if !known.includes(person) {
+                if !known.includes(person) || crate::teams::outside(&self.server, slug, person).is_some() {
                     return Err(MemberError::NoSuchPerson);
                 }
                 if room.members().len() >= MAX_ROOM_MEMBERS {

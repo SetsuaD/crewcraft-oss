@@ -968,10 +968,13 @@ impl DurableServer {
     }
 
     /// `Server::add_member`, recorded. A person is added to a team in its General room, never to one other channel
-    /// (`NotAllowed`, task T533); a service account is.
+    /// (`NotAllowed`, task T533) but for a private one, once they are in the team (T536); a service account is.
     pub fn add_member(&mut self, slug: &str, actor: &str, user: &str, role: Role) -> Result<u64, DurableError> {
         self.check_alive()?;
         self.check_own_people(slug, user)?;
+        if crate::teams::outside(&self.server, slug, user).is_some() {
+            return Err(DurableError::Server(ServerError::Service(ServiceError::NotAllowed)));
+        }
         let cursor = self.server.add_member(slug, actor, user, role).map_err(DurableError::Server)?;
         self.record(&Op::AddMember { slug: slug.to_string(), actor: actor.to_string(), user: user.to_string(), role })?;
         Ok(cursor)
@@ -986,7 +989,7 @@ impl DurableServer {
 
     /// `NotAllowed` for a person in a channel that has the people of its team (task T533).
     fn check_own_people(&self, slug: &str, user: &str) -> Result<(), DurableError> {
-        let follows = crate::teams::kind_of(&self.server, slug) == Some(crewcraft_proto::teams::ChannelKind::Whole);
+        let follows = crate::teams::general_of(&self.server, slug).is_some();
         if follows && crate::service::name_of(user).is_none() {
             return Err(DurableError::Server(ServerError::Service(ServiceError::NotAllowed)));
         }
@@ -1371,7 +1374,7 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         // Handled by `new_room::replay` (task T317).
         Op::CreateGroup { .. } => Ok(0),
         // Handled by `teams::replay` (task T533).
-        Op::Team { .. } | Op::TeamChannel { .. } | Op::TeamName { .. } => Ok(0),
+        Op::Team { .. } | Op::TeamChannel { .. } | Op::PrivateChannel { .. } | Op::TeamName { .. } => Ok(0),
         // Handled by `direct::replay` (task T318).
         Op::Direct { .. } => Ok(0),
         // Handled by `members::replay` (task T319a).

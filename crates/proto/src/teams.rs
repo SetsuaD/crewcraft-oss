@@ -5,19 +5,21 @@
 //!
 //! A channel is a room, and everything a room can do goes by the requests for rooms. The people of a team are the people
 //! of its General room: `members::ListMembers` and `ChangeMember` of that room are the team's, and the server gives every
-//! other channel the same people.
+//! other channel the same people, but for the private ones (task T536): their people are their own, changed there, and
+//! always some of the team's.
 //!
 //! Wire (integers big-endian; `str` is a `u16` byte length then UTF-8):
 //! - request `Team` with `TeamAsk::Create` (`request::CREATE_TEAM`, tag 99): `str name | u16 n | n × str address`, the
 //!   fields of a `CreateRoom`. Answered `Ok { cursor: 0 }` and then the room frame of `new_room`: the team's General room.
 //! - request `Team` with `TeamAsk::AddChannel` (`request::ADD_CHANNEL`, tag 100): `str team | str name`, answered in the
-//!   same way: the new channel.
+//!   same way: the new channel. With `private` it is `request::ADD_PRIVATE_CHANNEL`, tag 102 (task T536), of the same
+//!   fields.
 //! - request `Team` with `TeamAsk::Rename` (`request::RENAME_TEAM`, tag 101): `str team | str name`, answered `Ok {
 //!   cursor }`: the line in General that says so, or its head when the team has that name.
 //! - teams frame: `u8 tag (175) | u32 id | u16 n | n × (str team | str name | u8 role | u16 k | k × (str room | u8 kind))`,
 //!   the last of the frames after a room list, with its id: the teams the person is in, strictly ordered by `team`, their
 //!   role there (`members::MemberRole`), and those of the listed rooms that are its channels, in the order to show them.
-//!   `kind` is 0 for General and 1 for a channel of the whole team.
+//!   `kind` is 0 for General, 1 for a channel of the whole team and 2 for a private one, which only its people are told of.
 
 use std::collections::BTreeSet;
 
@@ -40,6 +42,8 @@ pub enum TeamAsk {
     AddChannel {
         team: String,
         name: String,
+        /// Only for the people who are put in it (task T536), the one who asks being the first.
+        private: bool,
     },
     Rename {
         team: String,
@@ -54,6 +58,8 @@ pub enum ChannelKind {
     General,
     /// Everyone in the team is in it.
     Whole,
+    /// Some of the team's people are in it (task T536).
+    Private,
 }
 
 /// One team, as a person in it is told of it.
@@ -77,7 +83,7 @@ impl TeamAsk {
                 write_str(out, name, 1, MAX_ROOM_NAME)?;
                 write_people(out, people)
             }
-            Self::AddChannel { team, name } | Self::Rename { team, name } => {
+            Self::AddChannel { team, name, .. } | Self::Rename { team, name } => {
                 write_str(out, team, 1, MAX_NAME)?;
                 write_str(out, name, 1, MAX_ROOM_NAME)
             }
@@ -109,7 +115,11 @@ pub fn encode_teams(id: u32, teams: &[Team]) -> Result<Vec<u8>, CodecError> {
         out.extend_from_slice(&count(team.channels.len())?);
         for (room, kind) in &team.channels {
             write_str(&mut out, room, 1, MAX_NAME)?;
-            out.push(u8::from(*kind == ChannelKind::Whole));
+            out.push(match kind {
+                ChannelKind::General => 0,
+                ChannelKind::Whole => 1,
+                ChannelKind::Private => 2,
+            });
         }
     }
     Ok(out)
@@ -139,6 +149,7 @@ pub fn decode_teams(bytes: &[u8]) -> Result<(u32, Vec<Team>), CodecError> {
             let kind = match read_array(bytes, &mut pos)? {
                 [0] => ChannelKind::General,
                 [1] => ChannelKind::Whole,
+                [2] => ChannelKind::Private,
                 [other] => return Err(CodecError::BadKind(other)),
             };
             channels.push((room, kind));
@@ -176,7 +187,8 @@ mod tests {
     fn the_requests_and_the_frame_round_trip_and_refuse_cuts_and_extra_bytes() -> Result<(), CodecError> {
         for ask in [
             TeamAsk::Create { name: "Field crew".into(), people: vec!["bo@example.org".into()] },
-            TeamAsk::AddChannel { team: "field-crew".into(), name: "Site visits".into() },
+            TeamAsk::AddChannel { team: "field-crew".into(), name: "Site visits".into(), private: false },
+            TeamAsk::AddChannel { team: "field-crew".into(), name: "Pay".into(), private: true },
             TeamAsk::Rename { team: "field-crew".into(), name: "Crew".into() },
         ] {
             let request = Request::Team(ask);
@@ -185,7 +197,8 @@ mod tests {
             assert!((0..bytes.len()).all(|end| decode_request(&bytes[..end]).is_err()));
             assert_eq!(decode_request(&[bytes, vec![0]].concat()), Err(CodecError::TrailingBytes));
         }
-        let teams = vec![team("a", &[("a-general", ChannelKind::General), ("a-site", ChannelKind::Whole)]), team("b", &[])];
+        let teams =
+            vec![team("a", &[("a-general", ChannelKind::General), ("a-site", ChannelKind::Whole), ("a-pay", ChannelKind::Private)]), team("b", &[])];
         let bytes = encode_teams(4, &teams)?;
         assert_eq!(decode_teams(&bytes)?, (4, teams));
         assert!((0..bytes.len()).all(|end| decode_teams(&bytes[..end]).is_err()));

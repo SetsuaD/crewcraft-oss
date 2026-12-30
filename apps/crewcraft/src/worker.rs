@@ -1017,11 +1017,11 @@ fn member_refusal(code: u16, person: &str, change: MemberChange) -> String {
     }
 }
 
-/// What the person asked to make: the channel in this team.
+/// What the person asked to make: the channel in this team, for all of it or `private`.
 enum New {
     Room,
     Team,
-    Channel(String),
+    Channel { team: String, private: bool },
 }
 
 impl New {
@@ -1029,7 +1029,7 @@ impl New {
         match self {
             Self::Room => "room",
             Self::Team => "team",
-            Self::Channel(_) => "channel",
+            Self::Channel { .. } => "channel",
         }
     }
 }
@@ -1039,7 +1039,7 @@ fn make(session: &mut SignedInSession, what: &New, name: &str, people: &[String]
     let ask = match what {
         New::Room => return session.create_room(name, people),
         New::Team => TeamAsk::Create { name: name.to_owned(), people: people.to_vec() },
-        New::Channel(team) => TeamAsk::AddChannel { team: team.clone(), name: name.to_owned() },
+        New::Channel { team, private } => TeamAsk::AddChannel { team: team.clone(), name: name.to_owned(), private: *private },
     };
     session.team(&ask)?.ok_or(LabError::Chat(ChatError::UnexpectedResponse))
 }
@@ -1852,7 +1852,9 @@ impl Run {
                 Some(Input::Command(Command::FindPeople { query })) => self.find_people(query),
                 Some(Input::Command(Command::CreateRoom { name, people })) => self.create_room(&New::Room, &name, &people),
                 Some(Input::Command(Command::CreateTeam { name, people })) => self.create_room(&New::Team, &name, &people),
-                Some(Input::Command(Command::AddChannel { team, name })) => self.create_room(&New::Channel(team), &name, &[]),
+                Some(Input::Command(Command::AddChannel { team, name, private })) => {
+                    self.create_room(&New::Channel { team, private }, &name, &[]);
+                }
                 Some(Input::Command(Command::OpenDirect { person })) => self.open_direct(&person),
                 Some(Input::Command(Command::ShowMembers { room })) => self.show_members(room),
                 Some(Input::Command(Command::ListMentionable { room })) => self.list_mentionable(room),
@@ -2858,14 +2860,14 @@ impl Run {
                 }
                 Err(LabError::Chat(ChatError::Rejected(code))) => match (code, what) {
                     (E_BAD_NAME, _) => format!("A {word} name is 1 to 64 characters on one line, none of them invisible. No {word} was made."),
-                    (E_TOO_MANY_ROOMS, New::Channel(_)) => {
+                    (E_TOO_MANY_ROOMS, New::Channel { .. }) => {
                         "This team has as many channels as it can, or you have made as many as one person can in a day. No channel was made."
                             .to_owned()
                     }
                     (E_TOO_MANY_ROOMS, _) => format!("You have made as many rooms as one person can in a day, so no {word} was made."),
                     (E_NAME_TAKEN, _) => "This team has a channel with that name. No channel was made.".to_owned(),
-                    (E_NOT_ALLOWED, New::Channel(_)) => "Only an admin or an owner of the team can add a channel.".to_owned(),
-                    (E_NO_SUCH_ROOM, New::Channel(_)) => "You are no longer in this team.".to_owned(),
+                    (E_NOT_ALLOWED, New::Channel { .. }) => "Only an admin or an owner of the team can add a channel.".to_owned(),
+                    (E_NO_SUCH_ROOM, New::Channel { .. }) => "You are no longer in this team.".to_owned(),
                     _ => format!("The server did not make the {word}."),
                 },
                 Err(error) => {
@@ -2970,6 +2972,12 @@ impl Run {
                 Err(LabError::Chat(ChatError::Rejected(E_NO_SUCH_ROOM))) if self.synced.contains(&room) => {
                     self.emit(Event::MemberNotChanged { room: room.clone(), person, change, reason: member_refusal(E_NO_SUCH_ROOM, "", change) });
                     return self.drop_room(&room);
+                }
+                Err(LabError::Chat(ChatError::Rejected(E_NO_SUCH_PERSON)))
+                    if change == MemberChange::Add && session.channel_kind(&room) == Some(ChannelKind::Private) =>
+                {
+                    let team = session.team_of(&room).map_or("the team", |team| team.name.as_str());
+                    format!("{person} cannot be added: only people in {team} can be in this channel. Add them to {team} first.")
                 }
                 Err(LabError::Chat(ChatError::Rejected(code))) => member_refusal(code, &person, change),
                 Err(error) => {

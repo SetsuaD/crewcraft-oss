@@ -54,6 +54,8 @@ pub(crate) struct NewRoom {
     pub(crate) open: bool,
     what: Making,
     name: String,
+    /// The channel is only for the people who are added to it (T536).
+    private: bool,
     pub(crate) people: PeopleSearch,
     picked: BTreeSet<String>,
     /// The room was asked for and the answer has not come.
@@ -317,6 +319,7 @@ impl Window {
         self.announce(match (self.teams.kind(room), self.teams.of(room)) {
             (Some(ChannelKind::General), Some(team)) => format!("Made the team {}.", team.name),
             (Some(ChannelKind::Whole), _) => format!("Made the channel {}.", self.label(room)),
+            (Some(ChannelKind::Private), _) => format!("Made the private channel {}. Only you are in it.", self.label(room)),
             _ => format!("Made the room {room}."),
         });
     }
@@ -391,7 +394,14 @@ impl Window {
                         name.request_focus();
                     }
                     ui.add_space(8.0);
-                    ui.label(format!("Everyone in {team} will be in the channel, and whoever joins the team later."));
+                    ui.strong("Who is in the channel");
+                    ui.radio_value(&mut form.private, false, format!("Everyone in {team}"));
+                    ui.radio_value(&mut form.private, true, "Only people you add");
+                    ui.weak(if form.private {
+                        format!("A private channel starts with only you. Then add people of {team} to it. Nobody else is told of it.")
+                    } else {
+                        "Whoever joins the team later will be in it too.".to_owned()
+                    });
                     (create, cancel) = form.buttons_ui(ui);
                     return;
                 }
@@ -460,7 +470,7 @@ impl Window {
             self.actions.push(Action::Room(match &form.what {
                 Making::Room => Command::CreateRoom { name, people },
                 Making::Team => Command::CreateTeam { name, people },
-                Making::Channel { team, .. } => Command::AddChannel { team: team.clone(), name },
+                Making::Channel { team, .. } => Command::AddChannel { team: team.clone(), name, private: form.private },
             }));
         }
         if cancel {

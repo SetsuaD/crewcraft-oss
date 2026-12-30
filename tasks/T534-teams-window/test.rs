@@ -239,7 +239,7 @@ fn a_channel_is_added_from_its_team_and_a_refusal_keeps_what_was_typed() {
         assert!(h.query_by_label("Find people by email address").is_none());
         type_text(&mut h, "Night shift");
         activate(&mut h, "Create channel");
-        assert_eq!(asked(&mut h), [Command::AddChannel { team: "crew".into(), name: "Night shift".into() }]);
+        assert_eq!(asked(&mut h), [Command::AddChannel { team: "crew".into(), name: "Night shift".into(), private: false }]);
         apply(&mut h, Update::RoomNotMade { reason: "This team has a channel with that name.".into() });
         assert!(announced(&h, "This team has a channel with that name."));
         assert_eq!(focus(&h), "Create channel");

@@ -225,8 +225,9 @@ pub enum Command {
     CreateRoom { name: String, people: Vec<String> },
     /// Make a team named `name` with `people`, answered as `CreateRoom` is, with its General room (task T534).
     CreateTeam { name: String, people: Vec<String> },
-    /// Make a channel named `name` in `team`, answered as `CreateRoom` is (task T534).
-    AddChannel { team: String, name: String },
+    /// Make a channel named `name` in `team`, answered as `CreateRoom` is (task T534). In a `private` one is only the person,
+    /// who then adds others of the team (T536).
+    AddChannel { team: String, name: String, private: bool },
     /// Open the direct message with `person`, or, when it is empty, the person's own notes (task T318).
     OpenDirect { person: String },
     /// Say who is in `room`, and again whenever that changes, until another room or `None` is named: the Members pane

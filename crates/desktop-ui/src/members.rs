@@ -480,7 +480,11 @@ impl Window {
         // The people of General are the team's.
         let general_of = team.as_ref().filter(|_| kind == Some(ChannelKind::General));
         let label = general_of.map_or_else(|| self.label(room), |team| team.name.clone());
-        let leaves = if general_of.is_some() { "Leave team" } else { "Leave room" };
+        let leaves = match kind {
+            Some(ChannelKind::General) => "Leave team",
+            Some(ChannelKind::Private) => "Leave channel",
+            Some(ChannelKind::Whole) | None => "Leave room",
+        };
         let mut open_team = false;
         self.members.drawn = true;
         let me = self.email.clone();
@@ -522,7 +526,9 @@ impl Window {
             }
             let Some(list) = pane.list.clone() else { return };
             if let Some(team) = general_of {
-                ui.label(format!("Everyone here is in every channel of {}.", team.name));
+                ui.label(format!("Everyone here is in every channel of {}, but for the private ones.", team.name));
+            } else if let Some(team) = team.as_ref().filter(|_| kind == Some(ChannelKind::Private)) {
+                ui.label(format!("This channel is private: only the people here see it. Whoever is added must be in {} already.", team.name));
             } else if let Some(team) = &team {
                 ui.label(format!("Everyone in {} is in this channel. People are added and removed for the whole team.", team.name));
                 open_team = ui.button(format!("Show the members of {}", team.name)).clicked();

@@ -1,10 +1,11 @@
 //! Commands of the text interface about teams and their channels (task T533).
 //!
 //! Owns: the words, what they print, and what a refusal means. Called by `main`; calls `signed_in`. The people of a team
-//! are those of its General room, so `members` and `member` there are the commands for them.
+//! are those of its General room, so `members` and `member` there are the commands for them, and in a private channel for
+//! its own (task T536).
 
 use crewcraft_proto::members::MemberRole;
-use crewcraft_proto::teams::{Team, TeamAsk};
+use crewcraft_proto::teams::{ChannelKind, Team, TeamAsk};
 
 use crate::chat_session::ChatError;
 use crate::lab_client::LabError;
@@ -12,7 +13,7 @@ use crate::room_commands::printable;
 use crate::signed_in::SignedInSession;
 
 /// What the command list says of these.
-pub const COMMANDS: &str = "teams, team new <name>, team rename <name>, channel new <name>";
+pub const COMMANDS: &str = "teams, team new <name>, team rename <name>, channel new <name>, channel private <name>";
 
 const E_NO_SUCH_ROOM: u16 = 1;
 const E_NOT_ALLOWED: u16 = 3;
@@ -41,8 +42,10 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
             },
             Err(why) => Err(why),
         },
-        ("channel", "new") if !name.is_empty() => {
-            team_of(session, room).and_then(|team| made(session.team(&TeamAsk::AddChannel { team, name: name.into() }), "The channel"))
+        ("channel", "new" | "private") if !name.is_empty() => {
+            let private = what == "private";
+            let ask = |team| TeamAsk::AddChannel { team, name: name.into(), private };
+            team_of(session, room).and_then(|team| made(session.team(&ask(team)), if private { "The private channel" } else { "The channel" }))
         }
         _ => Err(format!("Use {COMMANDS}.")),
     })
@@ -53,7 +56,8 @@ fn teams(session: &mut SignedInSession) -> Result<String, String> {
     session.list_rooms().map_err(|error| why(&error))?;
     let name = |room: &str| printable(session.room_details().get(room).map_or(room, |(name, _)| name.as_str()));
     let lines = |team: &Team| {
-        let channels = team.channels.iter().map(|(room, _)| format!("\n  {room}  {}", name(room)));
+        let mark = |kind: ChannelKind| if kind == ChannelKind::Private { " (private)" } else { "" };
+        let channels = team.channels.iter().map(|(room, kind)| format!("\n  {room}  {}{}", name(room), mark(*kind)));
         format!("{} ({}){}", printable(&team.name), role(team.role), channels.collect::<String>())
     };
     let teams: Vec<String> = session.teams().iter().map(lines).collect();

@@ -22,9 +22,10 @@ use crewcraft_bootstrap::Environment;
 use crewcraft_enroll::EnrollmentCode;
 use crewcraft_enroll::server_trust::RootFingerprint;
 use crewcraft_proto::handshake::ServerSide;
+use crewcraft_proto::members::{MemberChange, MemberRole};
 use crewcraft_proto::request::{FEATURE_CREATE_ROOMS, FEATURE_DIRECT, FEATURE_LIST_ROOMS, FEATURE_MEMBERS, FEATURE_MORE, FEATURE_ROOM_DETAILS};
 use crewcraft_proto::room_details::Detail;
-use crewcraft_proto::teams::Team;
+use crewcraft_proto::teams::{ChannelKind, Team};
 use crewcraft_server::lab_bootstrap::bootstrap_handler;
 use crewcraft_server::lab_installation::LabInstallation;
 use crewcraft_server::lab_runtime::LabRuntime;
@@ -277,7 +278,7 @@ fn a_team_and_a_channel_are_made_and_the_team_is_named_from_the_window() {
     // The window knows the team before it opens its room.
     assert_eq!(channels(&teams), [("Crew", vec![general.as_str()])]);
     let team = teams[0].team.clone();
-    let add = |team: &str, name: &str| assert!(alice.send(Command::AddChannel { team: team.to_owned(), name: name.to_owned() }));
+    let add = |team: &str, name: &str| assert!(alice.send(Command::AddChannel { team: team.to_owned(), name: name.to_owned(), private: false }));
     add(&team, "Site");
     let site = answered(&sees, &mut teams).unwrap();
     assert_eq!(channels(&teams), [("Crew", vec![general.as_str(), site.as_str()])]);
@@ -297,8 +298,24 @@ fn a_team_and_a_channel_are_made_and_the_team_is_named_from_the_window() {
     let his = next(&bob_sees, "teams", |event| if let Event::Teams { teams, .. } = event { Some(teams) } else { None });
     assert_eq!(channels(&his), channels(&teams));
     next(&bob_sees, "signed in", |event| matches!(event, Event::SignedIn { .. }).then_some(()));
-    assert!(bob.send(Command::AddChannel { team: team.clone(), name: "Mine".into() }));
+    assert!(bob.send(Command::AddChannel { team: team.clone(), name: "Mine".into(), private: false }));
     assert_eq!(answered(&bob_sees, &mut Vec::new()).unwrap_err(), "Only an admin or an owner of the team can add a channel.");
+
+    // A private channel is Alice's alone until she adds somebody, who has to be in the team (task T536).
+    assert!(alice.send(Command::AddChannel { team: team.clone(), name: "Pay".into(), private: true }));
+    let pay = answered(&sees, &mut teams).unwrap();
+    assert!(teams[0].channels.contains(&(pay.clone(), ChannelKind::Private)));
+    let put = |person: &str| {
+        let (room, person) = (pay.clone(), person.to_owned());
+        assert!(alice.send(Command::ChangeMember { room, person, change: MemberChange::Add, seen: MemberRole::Member }));
+    };
+    put(CY);
+    let why = next(&sees, "refusal", |event| if let Event::MemberNotChanged { reason, .. } = event { Some(reason) } else { None });
+    assert_eq!(why, format!("{CY} cannot be added: only people in Crew can be in this channel. Add them to Crew first."));
+    put(BOB);
+    let told =
+        |event| if let Event::Teams { teams, .. } = event { teams[0].channels.iter().any(|(room, _)| *room == pay).then_some(()) } else { None };
+    next(&bob_sees, "the private channel", told);
 
     // The name of General is the team's, and Bob's window hears of it.
     let name = |name: &str| assert!(alice.send(Command::DescribeRoom { room: general.clone(), what: Detail::Name, text: name.to_owned() }));

@@ -34,6 +34,9 @@ pub fn create(rooms: &mut DurableServer, record: Record<'_>, owner: &str, name: 
 /// Put `member` in `room`, in the name of its owner `owner`.
 pub fn add(rooms: &mut DurableServer, record: Record<'_>, room: &str, owner: &str, member: &str) -> Result<(), String> {
     of_the_team(rooms, room, member)?;
+    if let Some(general) = teams::outside(rooms.server(), room, member) {
+        return Err(format!("{room} is a private channel, for people of its team: add {member} to {general} first"));
+    }
     rooms.add_member(room, owner, member, Role::Member).map_err(|error| format!("{error:?}"))?;
     record.operator(&format!("{member} is in {room}"), &["room.add", room, member, "by", owner])
 }
