@@ -135,6 +135,7 @@ fn a_suggestion_is_sent_changed_or_deleted_by_the_person() {
             files: 0,
             stopped: None,
             text: "Not I?".into(),
+            again: None,
         };
         tell(&mut h, Update::Waiting(vec![waits]));
         assert!(h.query_by_label("Change: message 2 to general").is_some() && h.query_by_label("Send as you now").is_none());

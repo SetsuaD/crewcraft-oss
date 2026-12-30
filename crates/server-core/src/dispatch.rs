@@ -304,6 +304,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::Vote { .. }
         | Request::ClosePoll { .. }
         | Request::Later { .. }
+        | Request::Repeat { .. }
         | Request::Waiting { .. }
         | Request::Reports { .. }
         | Request::ChangeMember { .. }

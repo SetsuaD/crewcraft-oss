@@ -119,7 +119,7 @@ impl DurableServer {
     pub(crate) fn suggestion(&self, number: u64, person: &str) -> Option<Kept> {
         let (by, draft) = self.server.later.suggestions.draft(number, person)?;
         crate::direct::room_of(&self.server, by, person)?;
-        Some(Kept { author: person.to_owned(), draft, stopped: None })
+        Some(Kept { author: person.to_owned(), draft, repeat: None, stopped: None })
     }
 
     /// Take `suggest` from the service at `by`, once for its key.

@@ -378,7 +378,7 @@ impl Client {
             } else if first == crewcraft_proto::polls::POLLS_TAG {
                 let (id, answer) = crewcraft_proto::polls::decode_polls(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Polls { id, answer });
-            } else if first == crewcraft_proto::later::WAITING_TAG {
+            } else if [crewcraft_proto::later::WAITING_TAG, crewcraft_proto::later::REPEATING_TAG].contains(&first) {
                 let (id, waiting) = crewcraft_proto::later::decode_waiting(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Waiting { id, waiting });
             } else if first == crewcraft_proto::suggestions::SUGGESTIONS_TAG {

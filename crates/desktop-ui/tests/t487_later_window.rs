@@ -80,7 +80,7 @@ fn write(h: &mut Harnessed, label: &str, text: &str) {
 }
 
 fn waiting(number: u64, at_ms: u64, text: &str) -> Waiting {
-    Waiting { number, room: "general".into(), at_ms, importance: None, quoting: false, files: 0, stopped: None, text: text.into() }
+    Waiting { number, room: "general".into(), at_ms, importance: None, quoting: false, files: 0, stopped: None, text: text.into(), again: None }
 }
 
 #[test]

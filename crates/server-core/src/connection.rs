@@ -441,6 +441,7 @@ impl Connection {
             let notes_on = self.more & crewcraft_proto::more::MEETING_NOTES != 0;
             let suggestions_on = self.more & crewcraft_proto::more::SUGGESTIONS != 0;
             let later_on = self.more & crewcraft_proto::more::LATER != 0;
+            let repeats_on = later_on && self.more & crewcraft_proto::more::REPEATS != 0;
             let reports_on = self.more & crewcraft_proto::more::REPORTS != 0;
             let call_history_on = self.more & crewcraft_proto::more::CALL_HISTORY != 0;
             let room_stamps = self.features & crewcraft_proto::request::FEATURE_ROOM_STAMPS != 0;
@@ -525,6 +526,7 @@ impl Connection {
                 || (matches!(request, Request::PostPoll { .. } | Request::Polls { .. } | Request::Vote { .. } | Request::ClosePoll { .. })
                     && !polls_on)
                 || (matches!(request, Request::Later { .. } | Request::Waiting { .. }) && !later_on)
+                || (matches!(request, Request::Repeat { .. }) && !repeats_on)
                 || (matches!(request, Request::Suggestions) && !(suggestions_on && later_on))
                 || (matches!(request, Request::Report { .. } | Request::Reports { .. }) && !reports_on)
                 || (matches!(post, Request::Quote { .. }) && !quotes_on)
@@ -673,7 +675,7 @@ impl Connection {
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Waiting(waiting)) => {
-                    let frame = crewcraft_proto::later::encode_waiting(id, &waiting).map_err(ConnError::Request)?;
+                    let frame = crewcraft_proto::later::encode_waiting(id, &waiting, repeats_on).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Suggestions(suggestions)) => {
@@ -1468,13 +1470,14 @@ fn polls(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -> O
     })
 }
 
-/// Answer `Later` and `Waiting` (task T487): `None` for any other request. A storage failure is fatal.
+/// Answer `Later`, `Repeat` and `Waiting` (tasks T487 and T563): `None` for any other request. A storage failure is fatal.
 fn later(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
     use crate::dispatch::{E_BAD_ATTACHMENT, E_NO_SUCH_MESSAGE, E_TOO_MANY_WAITING};
     use crate::later::LaterError;
     use crate::quote::QuoteError;
     let done = match request {
         Request::Later { draft } => s.send_later(user, draft, now_ms).map(|number| (Response::Ok { cursor: number }, None)),
+        Request::Repeat { draft, repeat } => s.send_repeatedly(user, draft, repeat, now_ms).map(|number| (Response::Ok { cursor: number }, None)),
         Request::Waiting { act } => s.waiting(user, act.as_ref(), now_ms).map(|waiting| (Response::Ok { cursor: 0 }, Some(Follow::Waiting(waiting)))),
         _ => return None,
     };

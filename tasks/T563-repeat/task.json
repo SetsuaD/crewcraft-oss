@@ -1,0 +1,44 @@
+{
+  "id": "T563-repeat",
+  "title": "Send a message again and again",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/tests/t563_repeat_command.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/room_commands.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/desktop-ui/src/later.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/tests/t487_later_window.rs",
+    "crates/desktop-ui/tests/t553_suggestions_window.rs",
+    "crates/desktop-ui/tests/t563_repeat_window.rs",
+    "crates/proto/src/later.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/request.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/later.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/src/suggestions.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/PARITY.md"
+  ],
+  "test_path": "crates/server-core/tests/t563_repeat.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t563_repeat",
+  "depends_on": [
+    "T487-send-later",
+    "T562-call-window"
+  ],
+  "spec": "Whoever hands the server a message to send later (T487) can have it sent again: every day, every weekday, every week, every 2 weeks or every month, until a last day at most a year ahead. The app works out the times in the person's time zone, so 8 o'clock stays 8 o'clock when the clocks change, and a message on the 31st goes out on the last day of a shorter month; the server gets the list (request 121 `Repeat`, more::REPEATS, up to 366 times, at least an hour apart) and needs no calendar. The server sends it at each time while nobody runs the app, and after a restart; times that passed while it could not be sent are made up for once, not once each. The list of waiting messages says how often it is still sent and when for the last time (frame 191; an app without the feature gets frame 164 as before). Changing the words changes every time to come; a new time is for the next one only and takes the place of those before it; Send now sends the next one now; Delete ends it. When it cannot be sent it stops and says why, as one that is sent once does. A message with a file or a quote cannot repeat. The command line has it as `later every <day|weekday|week|2weeks|month> [until <day>] <time> <text>`. The journal keeps it under tag 84.",
+  "status": "done",
+  "context": [
+    "crates/proto/src/later.rs",
+    "crates/server-core/src/later.rs",
+    "crates/desktop-ui/src/later.rs"
+  ]
+}

@@ -54,7 +54,7 @@ use crewcraft_proto::activity::{ActivityFilter, ActivitySnapshot};
 use crewcraft_proto::directory::{DirectoryAnswer, DirectoryAsk};
 use crewcraft_proto::feedback::{Answer, Feedback, MAX_PICTURE};
 use crewcraft_proto::find::Ask;
-use crewcraft_proto::later::{Act, Draft, MAX_WAITING, Waiting};
+use crewcraft_proto::later::{Act, Draft, MAX_WAITING, Repeat, Waiting};
 use crewcraft_proto::library_shares;
 use crewcraft_proto::meeting_notes::Notes;
 use crewcraft_proto::members::{Changes, MemberChange, MemberRole, Members};
@@ -385,7 +385,9 @@ pub enum Event {
     PollFailed(String),
     /// Whether the server sends messages later, before every `SignedIn` (task T487).
     LaterOffered(bool),
-    /// The server keeps the message until its time, or why not. After `SendLater`.
+    /// Whether it sends one again and again, before every `SignedIn` (task T563).
+    RepeatsOffered(bool),
+    /// The server keeps the message until its time, or why not. After `SendLater` and `SendRepeatedly`.
     KeptForLater(Result<(), String>),
     /// The person's messages that wait to be sent, whenever they changed and after `Waiting`.
     Waiting(Vec<Waiting>),
@@ -1973,7 +1975,8 @@ impl Run {
                     self.polls_known = None;
                     self.ask_polls();
                 }
-                Some(Input::Command(Command::SendLater { draft })) => self.send_later(draft),
+                Some(Input::Command(Command::SendLater { draft })) => self.send_later(draft, None),
+                Some(Input::Command(Command::SendRepeatedly { draft, repeat })) => self.send_later(draft, Some(repeat)),
                 Some(Input::Command(Command::Waiting { act })) => self.waiting(act),
                 Some(Input::Command(Command::Report { room, target, reason })) => self.report(&room, target, &reason),
                 Some(Input::Command(Command::HandleReport { handle, number })) => self.handle_report(handle, number),
@@ -2343,6 +2346,7 @@ impl Run {
         let receipts_offered = session.receipts_offered();
         self.receipts_sent = None;
         let (reports_offered, later_offered) = (session.reports_offered(), session.later_offered());
+        let repeats_offered = session.repeats_offered();
         let feedback_offered = session.feedback_offered();
         let polls_offered = session.polls_offered();
         let finds = session.finds();
@@ -2410,6 +2414,7 @@ impl Run {
         self.emit(Event::ReportsOffered(reports_offered));
         self.emit(Event::FeedbackOffered(feedback_offered));
         self.emit(Event::LaterOffered(later_offered));
+        self.emit(Event::RepeatsOffered(repeats_offered));
         self.emit(Event::PollsOffered(polls_offered));
         self.emit(Event::FindOffered(finds));
         self.emit(Event::LookIntoOffered(looks_into));
@@ -3652,8 +3657,12 @@ impl Run {
     }
 
     /// Hand a message to the server to send later (T487).
-    fn send_later(&mut self, draft: Draft) {
-        let answer = match self.session.as_mut().map(|session| session.send_later(draft)) {
+    fn send_later(&mut self, draft: Draft, repeat: Option<Repeat>) {
+        let send = |session: &mut SignedInSession| match repeat {
+            Some(repeat) => session.send_repeatedly(draft, repeat),
+            None => session.send_later(draft),
+        };
+        let answer = match self.session.as_mut().map(send) {
             None => Err(NOT_CONNECTED.to_owned()),
             Some(Ok(_)) => Ok(()),
             Some(Err(LabError::Chat(ChatError::Rejected(E_TOO_MANY_WAITING)))) => {

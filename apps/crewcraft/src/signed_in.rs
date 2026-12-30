@@ -22,7 +22,7 @@ use crewcraft_proto::feedback::{self, Feedback};
 use crewcraft_proto::find::{Ask, Found};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
 use crewcraft_proto::handshake::Hello;
-use crewcraft_proto::later::{Act, Draft, Waiting};
+use crewcraft_proto::later::{Act, Draft, Repeat, Waiting};
 use crewcraft_proto::library::{Change, Find, FoundDocument, Page, Place, Version, Where};
 use crewcraft_proto::library_shares::{Link, MAX_DAYS, Shared};
 use crewcraft_proto::meeting_notes::Notes;
@@ -704,6 +704,19 @@ impl SignedInSession {
             return Err(LabError::Usage);
         }
         self.chat.send_later(draft, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server sends a message again and again (task T563).
+    pub fn repeats_offered(&self) -> bool {
+        self.chat.repeats_offered()
+    }
+
+    /// `send_later`, and again at each time of `repeat` (task T563).
+    pub fn send_repeatedly(&mut self, draft: Draft, repeat: Repeat) -> Result<u64, LabError> {
+        if !valid_room(&draft.room) {
+            return Err(LabError::Usage);
+        }
+        self.chat.send_repeatedly(draft, repeat, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// The messages that services suggest to the person (task T553): `waiting` does something with one. None from a server

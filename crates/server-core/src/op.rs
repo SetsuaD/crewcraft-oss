@@ -90,6 +90,8 @@
 //!   details from now on, as `crewcraft_proto::directory::write_details` writes them;
 //! - tag 83 `Picture` (T561): `str person | u8 has (0 or 1) | with 1: 32 bytes`: the SHA-256 of the person's profile picture from
 //!   now on, or that they have none
+//! - tag 84 (T563): `Later` of a message that is sent again: what tag 61 has, then `u8 every | u16 n | n x u64 at_ms`: the times
+//!   after `at_ms`. A `SentLater` of it makes the first of them its next time
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -709,9 +711,9 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             encode_str(&mut out, person)?;
             out.push(u8::from(*on));
         }
-        Op::Later { number, kept: crate::later::Kept { author, draft, stopped } } => {
+        Op::Later { number, kept: crate::later::Kept { author, draft, repeat, stopped } } => {
             let count = u8::try_from(draft.files.len()).map_err(|_| CodecError::FieldLength)?;
-            out.push(LATER);
+            out.push(if repeat.is_some() { REPEATING } else { LATER });
             out.extend_from_slice(&number.to_be_bytes());
             encode_str(&mut out, author)?;
             encode_str(&mut out, &draft.room)?;
@@ -722,6 +724,11 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             out.push(count);
             out.extend(draft.files.iter().flatten());
             out.push(stopped.map_or(0, crewcraft_proto::later::Stopped::code));
+            if let Some(repeat) = repeat {
+                out.push(repeat.every.code());
+                out.extend_from_slice(&u16::try_from(repeat.times.len()).map_err(|_| CodecError::FieldLength)?.to_be_bytes());
+                out.extend(repeat.times.iter().flat_map(|at_ms| at_ms.to_be_bytes()));
+            }
         }
         Op::Poll { poll, post } => {
             let post = encode_op(post)?;
@@ -1302,7 +1309,7 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             };
             Ok(Op::PeopleGroup { name, person, on })
         }
-        LATER => {
+        tag @ (LATER | REPEATING) => {
             let number = decode_u64(bytes, &mut pos)?;
             let author = decode_str(bytes, &mut pos)?;
             let room = decode_str(bytes, &mut pos)?;
@@ -1315,11 +1322,19 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             let files = (0..count).map(|_| decode_array::<16>(bytes, &mut pos)).collect::<Result<_, _>>()?;
             let [stopped] = decode_array::<1>(bytes, &mut pos)?;
             let stopped = if stopped == 0 { None } else { Some(crewcraft_proto::later::Stopped::from_code(stopped)?) };
+            let repeat = if tag == REPEATING {
+                let every = crewcraft_proto::later::Every::from_code(decode_array::<1>(bytes, &mut pos)?[0])?;
+                let count = u16::from_be_bytes(decode_array::<2>(bytes, &mut pos)?);
+                let times = (0..count).map(|_| decode_u64(bytes, &mut pos)).collect::<Result<_, _>>()?;
+                Some(crewcraft_proto::later::Repeat { every, times })
+            } else {
+                None
+            };
             if pos != bytes.len() {
                 return Err(CodecError::TrailingBytes);
             }
             let draft = crewcraft_proto::later::Draft { room, at_ms, importance, quoted, text, files };
-            Ok(Op::Later { number, kept: crate::later::Kept { author, draft, stopped } })
+            Ok(Op::Later { number, kept: crate::later::Kept { author, draft, repeat, stopped } })
         }
         POLL => {
             let question = decode_str(bytes, &mut pos)?;
@@ -2002,6 +2017,7 @@ const WORK_HOURS: u8 = 81;
 const CARD: u8 = 82;
 /// The tag of `Op::Picture` (task T561).
 const PICTURE: u8 = 83;
+const REPEATING: u8 = 84;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 

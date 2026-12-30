@@ -13,7 +13,7 @@ use crewcraft_client_core::sections::Edit;
 use crewcraft_proto::directory::{Card, DirectoryAnswer, DirectoryAsk, Entry as Person, Field};
 use crewcraft_proto::feedback::{Feedback, Kind, MAX_DETAILS, MAX_TITLE, Severity};
 use crewcraft_proto::find::{Ask, Scope};
-use crewcraft_proto::later::{Act, Draft, Waiting};
+use crewcraft_proto::later::{Act, Draft, Every, Waiting};
 use crewcraft_proto::people_groups::Group;
 use crewcraft_proto::polls::{MAX_CHOICES, NewPoll, Polls};
 use crewcraft_proto::presence::{
@@ -30,7 +30,7 @@ use crate::signed_in::{FileOpError, SignedInSession};
 use crate::worker::{downloads_path, path_in};
 
 /// The commands, for the chat's help.
-pub const COMMANDS: &str = "sync, send <file> [| <message>], save <cursor> [<folder>], read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], search [--active|--archive|--here] [--every] <words>, files [--images|--documents] [--here] [--every] [<words>], every-room [<words>], look <room> [<cursor>], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], out-of-office [off|[from <YYYY-MM-DD HH:MM>] until <YYYY-MM-DD HH:MM> [<message>]], working-hours [off|<mon-fri> <HH:MM> <HH:MM>], people [<words>], card [<address>], card name|title|department|manager|phone|location <text>|none, picture [<file>|none], picture save <address> [| <folder>], writing, seen, receipts [on|off], groups, report <cursor> [<why>], reports [close|delete <number>], feedback idea|problem [--little|--stops-me|--stops-all] <title> | <details>, later <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>], suggestions [send|delete <number>], suggestions send <number> <other text>, suggestions later <number> <YYYY-MM-DD HH:MM>, poll [--several] [--named] <question> | <choice> | <choice>..., polls [<cursor>], vote <cursor> <number>...|none, poll-close <cursor>";
+pub const COMMANDS: &str = "sync, send <file> [| <message>], save <cursor> [<folder>], read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], search [--active|--archive|--here] [--every] <words>, files [--images|--documents] [--here] [--every] [<words>], every-room [<words>], look <room> [<cursor>], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], out-of-office [off|[from <YYYY-MM-DD HH:MM>] until <YYYY-MM-DD HH:MM> [<message>]], working-hours [off|<mon-fri> <HH:MM> <HH:MM>], people [<words>], card [<address>], card name|title|department|manager|phone|location <text>|none, picture [<file>|none], picture save <address> [| <folder>], writing, seen, receipts [on|off], groups, report <cursor> [<why>], reports [close|delete <number>], feedback idea|problem [--little|--stops-me|--stops-all] <title> | <details>, later [every <day|weekday|week|2weeks|month> [until <YYYY-MM-DD>]] <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>], suggestions [send|delete <number>], suggestions send <number> <other text>, suggestions later <number> <YYYY-MM-DD HH:MM>, poll [--several] [--named] <question> | <choice> | <choice>..., polls [<cursor>], vote <cursor> <number>...|none, poll-close <cursor>";
 
 const NO_POLLS: &str = "This server has no polls.";
 const NO_LATER: &str = "This server does not send messages later.";
@@ -273,20 +273,51 @@ fn close_poll(session: &mut SignedInSession, room: &str, rest: &str) -> Result<S
     polls(session, room, rest)
 }
 
-/// `later <YYYY-MM-DD HH:MM> <text>`: the server sends the text at that time, in the time zone of this computer.
+/// `later [every <day|weekday|week|2weeks|month> [until <YYYY-MM-DD>]] <YYYY-MM-DD HH:MM> <text>`: the server sends the text at
+/// that time, in the time zone of this computer, and again until that day (task T563), or for a year.
 fn later(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String, String> {
+    const USE: &str = "Use later [every <day|weekday|week|2weeks|month> [until <YYYY-MM-DD>]] <YYYY-MM-DD HH:MM> <text>.";
     let clock = crate::local_clock::clock();
+    let (every, rest) = match rest.strip_prefix("every ") {
+        None => (None, rest),
+        Some(rest) => {
+            let (every, rest) = rest.split_once(' ').ok_or(USE)?;
+            let every = match every {
+                "day" => Every::Day,
+                "weekday" => Every::Weekday,
+                "week" => Every::Week,
+                "2weeks" => Every::TwoWeeks,
+                "month" => Every::Month,
+                _ => return Err(USE.into()),
+            };
+            let (last_day, rest) = match rest.strip_prefix("until ") {
+                Some(rest) => rest.split_once(' ').map(|(day, rest)| (day.to_owned(), rest)).ok_or(USE)?,
+                None => (crewcraft_desktop_ui::later::latest_day(clock), rest),
+            };
+            (Some((every, last_day)), rest)
+        }
+    };
     // The date, the time, and everything after them.
     let split = rest.match_indices(' ').nth(1).map_or((rest, ""), |(at, _)| rest.split_at(at));
     let at_ms = crewcraft_desktop_ui::later::read_time(clock, split.0)?;
     let text = split.1.trim().to_owned();
     if text.is_empty() {
-        return Err("Use later <YYYY-MM-DD HH:MM> <text>.".into());
+        return Err(USE.into());
     }
     if !session.later_offered() {
         return Err(NO_LATER.into());
     }
     let draft = Draft { room: room.to_owned(), at_ms, importance: None, quoted: None, text, files: Vec::new() };
+    if let Some((every, last_day)) = every {
+        if !session.repeats_offered() {
+            return Err("This server does not send a message again and again.".into());
+        }
+        let repeat = crewcraft_desktop_ui::later::repeat(clock, at_ms, every, &last_day)?;
+        let (times, last_ms) = (repeat.times.len() + 1, repeat.times.last().copied().unwrap_or(at_ms));
+        let number = session.send_repeatedly(draft, repeat).map_err(failed("Sending it later"))?;
+        let [first, last] = [at_ms, last_ms].map(|at_ms| crewcraft_desktop_ui::shown_time(Some(clock), at_ms));
+        return Ok(format!("It is sent {times} times, first {first}, last {last}. It waits as number {number}."));
+    }
     let number = session.send_later(draft).map_err(failed("Sending it later"))?;
     Ok(format!("It is sent {}. It waits as number {number}.", crewcraft_desktop_ui::shown_time(Some(clock), at_ms)))
 }
@@ -313,7 +344,9 @@ fn waiting(session: &mut SignedInSession, rest: &str) -> Result<String, String> 
         let at = if one.at_ms == 0 { "now".to_owned() } else { crewcraft_desktop_ui::shown_time(clock, one.at_ms) };
         let stopped = one.stopped.map(|why| format!(" ({})", crewcraft_desktop_ui::later::stopped_words(why))).unwrap_or_default();
         let files = if one.files == 0 { String::new() } else { format!(" [files: {}]", one.files) };
-        format!("{} {at} {}{stopped}: {}{files}", one.number, printable(&one.room), printable(&one.text.replace('\n', " ")))
+        let again = one.again.as_ref().zip(clock).map(|(again, clock)| format!(" ({})", crewcraft_desktop_ui::later::again_words(clock, again)));
+        let again = again.unwrap_or_default();
+        format!("{} {at} {}{again}{stopped}: {}{files}", one.number, printable(&one.room), printable(&one.text.replace('\n', " ")))
     };
     Ok(waiting.iter().map(line).collect::<Vec<_>>().join("\n"))
 }

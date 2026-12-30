@@ -484,6 +484,8 @@ pub enum Update {
     PollFailed(String),
     /// Whether the server sends messages later (T487).
     LaterOffered(bool),
+    /// Whether it sends one again and again (T563).
+    RepeatsOffered(bool),
     /// The server keeps the message until its time, or why not.
     KeptForLater(Result<(), String>),
     /// The person's messages that wait to be sent, whenever they changed.
@@ -936,6 +938,7 @@ impl fmt::Debug for Update {
             Self::Polls { polls, .. } => f.debug_tuple("Polls").field(&polls.polls.len()).finish(),
             Self::PollFailed(why) => f.debug_tuple("PollFailed").field(why).finish(),
             Self::LaterOffered(offered) => f.debug_tuple("LaterOffered").field(offered).finish(),
+            Self::RepeatsOffered(offered) => f.debug_tuple("RepeatsOffered").field(offered).finish(),
             Self::KeptForLater(answer) => f.debug_tuple("KeptForLater").field(answer).finish(),
             Self::Waiting(waiting) => f.debug_tuple("Waiting").field(waiting).finish(),
             Self::Suggestions(suggestions) => f.debug_tuple("Suggestions").field(suggestions).finish(),
@@ -1954,6 +1957,7 @@ impl Window {
             Update::Polls { room, polls } => self.polls.told(room, polls),
             Update::PollFailed(why) => self.notice = Some(why),
             Update::LaterOffered(offered) => self.later.offered = offered,
+            Update::RepeatsOffered(offered) => self.later.repeats = offered,
             Update::KeptForLater(answer) => self.kept_for_later(answer),
             Update::Waiting(waiting) => self.waiting_told(waiting),
             Update::Suggestions(suggestions) => self.suggestions_told(suggestions),

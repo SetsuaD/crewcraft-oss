@@ -177,7 +177,8 @@ under `tasks/`.
 - Moderators can list all rooms and read any conversation, except a person's own notes. The server writes each list and each
   page they read to its audit log before they see it, and the app tells everybody that moderators can do this.
 - Send a message later: the server sends it at the time you choose, also when your app is closed. Until then you can
-  change it, send it now or delete it.
+  change it, send it now or delete it. It can be sent again every day, weekday, week, 2 weeks or month until a day you
+  choose, always at the same time on your clock.
 - Polls: ask the people in a room something and let them choose, one answer or several. Everybody sees the count as it
   grows, and who chose what if the poll says so.
 - A system notification for a new message in a room you are not looking at, on Linux and Windows; choosing it opens

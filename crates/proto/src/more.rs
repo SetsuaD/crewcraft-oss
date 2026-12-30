@@ -104,6 +104,8 @@ pub const WORK_HOURS: u64 = 2_147_483_648;
 pub const DIRECTORY: u64 = 4_294_967_296;
 /// The pictures people give of themselves: `pictures` (task T561).
 pub const PICTURES: u64 = 8_589_934_592;
+/// Messages the server sends again and again: `later::Repeat` (task T563).
+pub const REPEATS: u64 = 17_179_869_184;
 
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
@@ -138,4 +140,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | MEETING_NOTES
     | WORK_HOURS
     | DIRECTORY
-    | PICTURES;
+    | PICTURES
+    | REPEATS;

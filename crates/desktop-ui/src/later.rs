@@ -7,10 +7,13 @@
 //! With them are the messages that services suggest to the person (task T553), who sends one as it is or changed, now or
 //! later, or not at all: `Update::Suggestions`. Nothing is sent but by a button here.
 //!
+//! A message can be sent again and again until a last day (task T563). The times are worked out here, where the person's time
+//! zone is known, so that "every Monday at 8" stays at 8 when the clocks change.
+//!
 //! What was written leaves the composer only once the server has it (`Update::KeptForLater`).
 
-use chrono::{Datelike, Days, NaiveDateTime, NaiveTime, Timelike};
-use crewcraft_client_core::later::{Act, Draft, MAX_AHEAD_MS, Stopped, Waiting};
+use chrono::{Datelike, Days, Months, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Weekday};
+use crewcraft_client_core::later::{Act, Again, Draft, Every, MAX_AHEAD_MS, MAX_TIMES, Repeat, Stopped, Waiting};
 use crewcraft_client_core::suggestions::Suggested;
 use crewcraft_ui_model::{Command, MAX_DRAFT_CHARS};
 use egui::{Align2, Button, Id, Key, Label, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};
@@ -42,6 +45,65 @@ pub fn read_time(clock: Clock, text: &str) -> Result<u64, String> {
     }
 }
 
+/// How often, by name.
+pub fn every_words(every: Every) -> &'static str {
+    match every {
+        Every::Day => "Every day",
+        Every::Weekday => "Every weekday",
+        Every::Week => "Every week",
+        Every::TwoWeeks => "Every 2 weeks",
+        Every::Month => "Every month",
+    }
+}
+
+/// What is left of a message that is sent again.
+pub fn again_words(clock: Clock, again: &Again) -> String {
+    let times = if again.times == 1 { "1 more time".to_owned() } else { format!("{} more times", again.times) };
+    format!("{} after that: {times}, the last {}", every_words(again.every), shown_time(Some(clock), again.last_ms))
+}
+
+fn is_weekday(day: NaiveDate) -> bool {
+    !matches!(day.weekday(), Weekday::Sat | Weekday::Sun)
+}
+
+/// The last day a message can be sent again.
+pub fn latest_day(clock: Clock) -> String {
+    written(clock, (clock.now_ms)() + MAX_AHEAD_MS).split(' ').next().unwrap_or_default().to_owned()
+}
+
+/// The times after `first_ms` until the end of the day that `last_day` names, at the same time of the day in the clock's
+/// time zone; or what is wrong. One on the 31st is sent on the last day of a shorter month.
+pub fn repeat(clock: Clock, first_ms: u64, every: Every, last_day: &str) -> Result<Repeat, String> {
+    let last_day =
+        NaiveDate::parse_from_str(last_day.trim(), "%Y-%m-%d").map_err(|_| format!("Write the last day like this: {}", latest_day(clock)))?;
+    let first = local(clock, first_ms).ok_or("That time cannot be used.")?.naive_utc();
+    if every == Every::Weekday && !is_weekday(first.date()) {
+        return Err("The first time is on a weekend. Choose a weekday for it.".to_owned());
+    }
+    let day = |count: usize| {
+        let count = u32::try_from(count).ok()?;
+        let days = |days: u32| first.date().checked_add_days(Days::new(u64::from(days)));
+        match every {
+            Every::Day | Every::Weekday => days(count),
+            Every::Week => days(count * 7),
+            Every::TwoWeeks => days(count * 14),
+            Every::Month => first.date().checked_add_months(Months::new(count)),
+        }
+    };
+    let latest = (clock.now_ms)() + MAX_AHEAD_MS;
+    let times: Vec<u64> = (1..=MAX_TIMES)
+        .map_while(day)
+        .take_while(|day| *day <= last_day)
+        .filter(|day| every != Every::Weekday || is_weekday(*day))
+        .map_while(|day| at_local(clock, day.and_time(first.time()).and_utc()))
+        .take_while(|at_ms| *at_ms <= latest)
+        .collect();
+    if times.is_empty() {
+        return Err("It is not sent again by that last day. Choose a later one.".to_owned());
+    }
+    Ok(Repeat { every, times })
+}
+
 /// Why it was not sent.
 pub fn stopped_words(why: Stopped) -> &'static str {
     match why {
@@ -70,9 +132,20 @@ pub(crate) fn offered_times(clock: Clock) -> Vec<(&'static str, u64)> {
 struct Form {
     room: String,
     when: String,
+    /// It is sent again, until `last_day`.
+    every: Option<Every>,
+    last_day: String,
+    /// How many times it was handed in to be sent.
+    times: usize,
     sent: bool,
     says: String,
-    focus: bool,
+    focus: Option<Field>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Field {
+    When,
+    LastDay,
 }
 
 /// A waiting message that is being changed.
@@ -100,6 +173,8 @@ enum Focus {
 #[derive(Default)]
 pub(crate) struct Later {
     pub(crate) offered: bool,
+    /// The server sends one again and again.
+    pub(crate) repeats: bool,
     /// The button was pressed.
     asked: bool,
     form: Option<Form>,
@@ -171,6 +246,35 @@ fn when_ui(ui: &mut Ui, clock: Clock, when: &mut String, focus: bool) {
     });
 }
 
+/// Whether it is sent again, how often and until when. `alone`: without a file and a quote, which go with one message.
+fn repeat_ui(ui: &mut Ui, clock: Clock, form: &mut Form, alone: bool) {
+    ui.add_space(6.0);
+    ui.label("Repeat");
+    ui.add_enabled_ui(alone, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.radio_value(&mut form.every, None, "Once");
+            for every in Every::ALL {
+                ui.radio_value(&mut form.every, Some(every), every_words(every));
+            }
+        });
+    });
+    if !alone {
+        ui.weak("A message with a file or a quote is sent once.");
+    }
+    let Some(every) = form.every else { return };
+    let label = ui.label("Last day");
+    let edit = ui.add(TextEdit::singleline(&mut form.last_day).char_limit(40).desired_width(120.0)).labelled_by(label.id);
+    if form.focus.take_if(|focus| *focus == Field::LastDay).is_some() {
+        edit.request_focus();
+    }
+    // What is wrong is said when it is to be sent.
+    let words = read_time(clock, &form.when).and_then(|first| repeat(clock, first, every, &form.last_day)).ok().and_then(|repeat| {
+        let last = repeat.times.last()?;
+        Some(format!("It is sent {} times, the last {}.", repeat.times.len() + 1, shown_time(Some(clock), *last)))
+    });
+    live_label(ui, "crewcraft-send-again", RichText::new(words.unwrap_or_default()));
+}
+
 impl Window {
     /// Whether messages can be sent later: a time needs a clock.
     pub(crate) fn sends_later(&self) -> bool {
@@ -214,7 +318,7 @@ impl Window {
         let Some(form) = self.later.form.as_mut().filter(|form| form.sent) else { return };
         match answer {
             Ok(()) => {
-                let (room, when) = (form.room.clone(), form.when.trim().to_owned());
+                let (room, when, times) = (form.room.clone(), form.when.trim().to_owned(), form.times);
                 self.later.form = None;
                 self.composer.set(&room, "");
                 self.pending_files.remove(&room);
@@ -222,7 +326,11 @@ impl Window {
                 self.forget_mark(&room);
                 self.back_to_draft(&room);
                 self.focus_to = Some(Return::Composer);
-                self.announce(format!("The message will be sent {when}."));
+                self.announce(if times > 1 {
+                    format!("The message will be sent {times} times, first {when}.")
+                } else {
+                    format!("The message will be sent {when}.")
+                });
             }
             Err(why) => (form.sent, form.says) = (false, why),
         }
@@ -268,14 +376,21 @@ impl Window {
             && let Some(room) = self.rooms.selected().map(str::to_owned)
         {
             let when = offered_times(clock).get(1).map(|(_, at)| written(clock, *at)).unwrap_or_default();
-            self.later.form = Some(Form { room, when, sent: false, says: String::new(), focus: true });
+            let last_day = latest_day(clock);
+            let focus = Some(Field::When);
+            self.later.form = Some(Form { room, when, every: None, last_day, times: 1, sent: false, says: String::new(), focus });
         }
         self.when_dialog(ui, clock);
         self.waiting_dialog(ui, clock);
     }
 
     fn when_dialog(&mut self, ui: &mut Ui, clock: Clock) {
+        let repeats = self.later.repeats;
         let Some(form) = &mut self.later.form else { return };
+        let alone = self.pending_files.get(&form.room).is_none_or(|files| files.is_empty()) && !self.quotes.writing.contains_key(&form.room);
+        if !alone {
+            form.every = None;
+        }
         let (mut send, mut close) = (false, false);
         let screen = ui.ctx().content_rect().size();
         let id = Id::unique("crewcraft-send-later");
@@ -290,7 +405,10 @@ impl Window {
             ui.add_space(8.0);
             let enter = ui.input(|input| input.key_pressed(Key::Enter));
             let focused = ui.memory(|memory| memory.focused());
-            when_ui(ui, clock, &mut form.when, std::mem::take(&mut form.focus));
+            when_ui(ui, clock, &mut form.when, form.focus.take_if(|focus| *focus == Field::When).is_some());
+            if repeats {
+                repeat_ui(ui, clock, form, alone);
+            }
             // Enter in the box is the button; on a button it is that button's.
             let in_box = enter && focused.is_some() && ui.memory(|memory| memory.focused()).is_none();
             live_label(ui, "crewcraft-send-later-says", RichText::new(&form.says).color(ui.visuals().warn_fg_color));
@@ -320,14 +438,19 @@ impl Window {
                     files,
                 })
             };
-            match read_time(clock, &form.when).and_then(draft) {
-                Ok(draft) => {
-                    form.sent = true;
-                    form.says.clear();
-                    self.actions.push(Action::Room(Command::SendLater { draft }));
-                }
-                Err(why) => (form.says, form.focus) = (why, true),
-            }
+            let draft = match read_time(clock, &form.when).and_then(draft) {
+                Ok(draft) => draft,
+                Err(why) => return (form.says, form.focus) = (why, Some(Field::When)),
+            };
+            let command = match form.every.map(|every| repeat(clock, draft.at_ms, every, &form.last_day)) {
+                None => Command::SendLater { draft },
+                Some(Ok(repeat)) => Command::SendRepeatedly { draft, repeat },
+                Some(Err(why)) => return (form.says, form.focus) = (why, Some(Field::LastDay)),
+            };
+            form.times = if let Command::SendRepeatedly { repeat, .. } = &command { 1 + repeat.times.len() } else { 1 };
+            form.sent = true;
+            form.says.clear();
+            self.actions.push(Action::Room(command));
         } else if close || dialog.should_close() || ui.input(|input| input.key_pressed(Key::Escape)) {
             self.later.form = None;
             self.focus_to = Some(Return::SendLater);
@@ -455,6 +578,9 @@ fn one_ui(ui: &mut Ui, clock: Clock, one: &Waiting, room: &str, asking: bool, fo
     ui.add_space(6.0);
     let at = if one.at_ms == 0 { "now".to_owned() } else { shown_time(Some(clock), one.at_ms) };
     ui.add(Label::new(RichText::new(format!("{at}, to {room}")).strong()).wrap());
+    if let Some(again) = &one.again {
+        ui.add(Label::new(again_words(clock, again)).wrap());
+    }
     if let Some(why) = one.stopped {
         ui.add(Label::new(RichText::new(stopped_words(why)).color(ui.visuals().warn_fg_color)).wrap());
     }
@@ -472,7 +598,7 @@ fn one_ui(ui: &mut Ui, clock: Clock, one: &Waiting, room: &str, asking: bool, fo
         ui.weak(with.join(", "));
     }
     if asking {
-        ui.label("Delete this message? It is not sent then.");
+        ui.label(if one.again.is_some() { "Delete this message? It is not sent again then." } else { "Delete this message? It is not sent then." });
     }
     ui.horizontal_wrapped(|ui| {
         // Its name says which message it is of.
@@ -498,7 +624,8 @@ fn one_ui(ui: &mut Ui, clock: Clock, one: &Waiting, room: &str, asking: bool, fo
             wanted = Some(Wanted::Change(number));
         }
         if button(ui, "Send now").clicked() {
-            wanted = Some(Wanted::Do(Act::Change { number, at_ms: 0, text: one.text.clone() }, "The message is being sent."));
+            let does = if one.again.is_some() { "The message is being sent, in place of its next time." } else { "The message is being sent." };
+            wanted = Some(Wanted::Do(Act::Change { number, at_ms: 0, text: one.text.clone() }, does));
         }
         let delete = button(ui, "Delete");
         focus_if(focus_to, Focus::Delete(number), &delete);

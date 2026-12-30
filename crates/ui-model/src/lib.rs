@@ -139,6 +139,8 @@ pub enum Command {
     PollNames { room: String, cursor: Option<u64> },
     /// Hand `draft` to the server, which sends it at its time (task T487).
     SendLater { draft: crewcraft_client_core::later::Draft },
+    /// Hand `draft` to the server, which sends it at its time and again at those of `repeat` (task T563).
+    SendRepeatedly { draft: crewcraft_client_core::later::Draft, repeat: crewcraft_client_core::later::Repeat },
     /// Do this with a message that waits to be sent (task T487).
     Waiting { act: crewcraft_client_core::later::Act },
     /// Report the message at `target` to the moderators, with what the person writes about it (task T486).

@@ -19,7 +19,7 @@ use crewcraft_proto::find::{Ask, Found};
 use crewcraft_proto::frame::{self, ReceivedFrame};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
 use crewcraft_proto::handshake::Hello;
-use crewcraft_proto::later::{Act, Draft, Waiting};
+use crewcraft_proto::later::{Act, Draft, Repeat, Waiting};
 use crewcraft_proto::library_shares;
 use crewcraft_proto::meeting::{Meeting, MeetingPage};
 use crewcraft_proto::meeting_notes::{Notes, NotesAsk};
@@ -1673,6 +1673,22 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             return Err(ChatError::Unsupported);
         }
         match self.exchange(Request::Later { draft }, 0, 0, deadline)?.1 {
+            Response::Ok { cursor } => Ok(cursor),
+            Response::Error { code, .. } => Err(ChatError::Rejected(code)),
+        }
+    }
+
+    /// Whether the server sends a message again and again (`more::REPEATS`, task T563).
+    pub fn repeats_offered(&self) -> bool {
+        self.later_offered() && self.more & crewcraft_proto::more::REPEATS != 0
+    }
+
+    /// `send_later`, and again at each time of `repeat` (task T563).
+    pub fn send_repeatedly(&mut self, draft: Draft, repeat: Repeat, deadline: Instant) -> Result<u64, ChatError> {
+        if !self.repeats_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        match self.exchange(Request::Repeat { draft, repeat }, 0, 0, deadline)?.1 {
             Response::Ok { cursor } => Ok(cursor),
             Response::Error { code, .. } => Err(ChatError::Rejected(code)),
         }
