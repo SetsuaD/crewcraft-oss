@@ -29,6 +29,7 @@ pub mod library_commands;
 mod library_desk;
 pub mod library_tree;
 pub mod license_files;
+pub mod link_previews;
 pub mod local_clock;
 pub mod loopback;
 pub mod meeting_commands;

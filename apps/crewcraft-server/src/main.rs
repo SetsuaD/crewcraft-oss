@@ -1413,6 +1413,8 @@ fn serve(data: &Path) -> io::Result<()> {
     let apps = AppReleases::open(data)?;
     // feedback.toml, if present, says where what people say about the app goes (task T506). The same holds.
     let feedback = crewcraft_server::feedback::load(data)?;
+    // previews.toml, if present, lists the sites whose links are looked behind (task T579). The same holds.
+    let links = crewcraft_server::link_previews::load(data)?;
     let mut options = config.serve_options();
     if media.is_some() {
         options.protocol.features |= crewcraft_proto::request::FEATURE_MEDIA;
@@ -1433,6 +1435,13 @@ fn serve(data: &Path) -> io::Result<()> {
         Some(feedback) => {
             println!("Feedback is passed on ({})", crewcraft_server::feedback::FEEDBACK_FILE);
             runtime.with_feedback(feedback)
+        }
+        None => runtime,
+    };
+    let runtime = match links {
+        Some(links) => {
+            println!("Links are looked behind ({})", crewcraft_server::link_previews::PREVIEWS_FILE);
+            runtime.with_link_previews(links)
         }
         None => runtime,
     };

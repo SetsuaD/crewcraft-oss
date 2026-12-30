@@ -129,6 +129,10 @@ pub struct Connection {
     administer: Option<PendingAdminister>,
     /// Whether the person was an administrator when they signed in: only then is the feature granted (task T572).
     administrator: bool,
+    /// A `LinkPreviews` waiting for the caller, which looks behind links (task T579).
+    links: Option<PendingLinks>,
+    /// Whether the caller looks behind links: only then is the feature granted (task T579).
+    looks_at_links: bool,
     /// A `Feedback` waiting for the caller, which knows where to send it (task T506).
     feedback: Option<PendingFeedback>,
     /// Whether the caller has somewhere to send feedback: only then is the feature granted (task T506).
@@ -170,6 +174,13 @@ pub struct PendingDevices {
 pub struct PendingAdminister {
     pub id: u32,
     pub act: crewcraft_proto::administration::AdminAct,
+}
+
+/// The links a person's messages hold (task T579); the caller looks behind them and answers request `id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingLinks {
+    pub id: u32,
+    pub addresses: Vec<String>,
 }
 
 /// What a person says about the app (task T506); the caller passes it on and answers request `id`.
@@ -216,6 +227,8 @@ impl Connection {
             devices: None,
             administer: None,
             administrator: false,
+            links: None,
+            looks_at_links: false,
             feedback: None,
             takes_feedback: false,
             a_service_looks: false,
@@ -272,6 +285,17 @@ impl Connection {
     /// The same connection, for somebody who is an administrator, if `is` (task T572).
     pub fn with_administrator(mut self, is: bool) -> Self {
         self.administrator = is;
+        self
+    }
+
+    /// The `LinkPreviews` the last `receive_durable` stopped at, if any (task T579), to answer as `take_renewal`'s is.
+    pub fn take_links(&mut self) -> Option<PendingLinks> {
+        self.links.take()
+    }
+
+    /// The same connection, on a server that looks behind links, if `looks` (task T579).
+    pub fn with_link_previews(mut self, looks: bool) -> Self {
+        self.looks_at_links = looks;
         self
     }
 
@@ -509,6 +533,13 @@ impl Connection {
                 self.administer = Some(PendingAdminister { id, act: act.clone() });
                 break;
             }
+            // And what is behind links (task T579).
+            if self.more & crewcraft_proto::more::LINK_PREVIEWS != 0
+                && let Request::LinkPreviews(addresses) = &request
+            {
+                self.links = Some(PendingLinks { id, addresses: addresses.clone() });
+                break;
+            }
             // And what they say about the app (task T506).
             if self.more & crewcraft_proto::more::FEEDBACK != 0
                 && let Request::Feedback(feedback) = &request
@@ -582,14 +613,15 @@ impl Connection {
                 || (is_guest_meeting(&request) && !guests_on)
                 || (matches!(request, Request::ListActivity { .. } | Request::MarkActivitySeen { .. }) && !activity)
                 || matches!(request, Request::RenewCertificate { .. } | Request::AppUpdate { .. } | Request::ListDevices | Request::EndDevice { .. })
-                || matches!(request, Request::Feedback(_) | Request::Administer(_))
+                || matches!(request, Request::Feedback(_) | Request::Administer(_) | Request::LinkPreviews(_))
             {
                 (refusal_of(crate::dispatch::E_NOT_ALLOWED), None)
             } else if let Request::MoreFeatures { features } = &request {
                 let feedback = if self.takes_feedback { 0 } else { crewcraft_proto::more::FEEDBACK };
                 let service_looks = if self.a_service_looks { 0 } else { crewcraft_proto::more::SERVICE_LOOKS };
                 let administration = if self.administrator { 0 } else { crewcraft_proto::more::ADMINISTRATION };
-                self.more = features & crewcraft_proto::more::ALL & !feedback & !service_looks & !administration;
+                let links = if self.looks_at_links { 0 } else { crewcraft_proto::more::LINK_PREVIEWS };
+                self.more = features & crewcraft_proto::more::ALL & !feedback & !service_looks & !administration & !links;
                 (Response::Ok { cursor: self.more }, None)
             } else {
                 dispatch(server, &self.user, id, &request, now_ms)?

@@ -56,6 +56,8 @@ pub struct Session {
     device: Option<u64>,
     /// Whether the server has somewhere to send feedback (task T506).
     takes_feedback: bool,
+    /// Whether the server looks behind links (task T579).
+    looks_at_links: bool,
     administrator: bool,
     /// A service account's session (task T620e): its connection answers only its allow-list.
     service: bool,
@@ -72,6 +74,7 @@ impl Session {
             connection: None,
             device: None,
             takes_feedback: false,
+            looks_at_links: false,
             administrator: false,
             service: false,
         }
@@ -93,6 +96,17 @@ impl Session {
     pub fn with_feedback(mut self, takes: bool) -> Self {
         self.takes_feedback = takes;
         self
+    }
+
+    /// The same session, on a server that looks behind links, if `looks` (task T579).
+    pub fn with_link_previews(mut self, looks: bool) -> Self {
+        self.looks_at_links = looks;
+        self
+    }
+
+    /// The links the connection stopped at, waiting for what is behind them (task T579; `Connection::take_links`).
+    pub fn take_links(&mut self) -> Option<crate::connection::PendingLinks> {
+        self.connection.as_mut().and_then(|connection| connection.take_links())
     }
 
     /// The same session, for somebody who is an administrator, if `is` (task T572).
@@ -246,6 +260,7 @@ impl Session {
                 let mut conn = Connection::with_features(&self.user, features)
                     .with_device(self.device)
                     .with_feedback(self.takes_feedback)
+                    .with_link_previews(self.looks_at_links)
                     .with_administrator(self.administrator);
                 if self.service {
                     conn = conn.for_service();

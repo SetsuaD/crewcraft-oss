@@ -77,6 +77,8 @@ pub enum ClientEvent {
     Administration { id: u32, answer: crewcraft_proto::administration::AdminAnswer },
     /// The rooms or messages `LookInto` request `id` asked for, and whether there are more (T495).
     Looked { id: u32, more: bool, page: crewcraft_proto::look_into::Page },
+    /// What is behind the links `LinkPreviews` request `id` asked about, in that order (T579).
+    LinkPreviews { id: u32, rows: Vec<crewcraft_proto::link_previews::Looked> },
     /// What became of the feedback of `Feedback` request `id` (T506).
     Feedback { id: u32, answer: crewcraft_proto::feedback::Answer },
     /// The part of a library that `Library` request `id` asked for (T541).
@@ -361,6 +363,9 @@ impl Client {
             } else if first == crewcraft_proto::feedback::FEEDBACK_TAG {
                 let (id, answer) = crewcraft_proto::feedback::decode_answer(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Feedback { id, answer });
+            } else if first == crewcraft_proto::link_previews::LINK_PREVIEWS_TAG {
+                let (id, rows) = crewcraft_proto::link_previews::decode_looked(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::LinkPreviews { id, rows });
             } else if first == crewcraft_proto::administration::ADMINISTRATION_TAG {
                 let (id, answer) = crewcraft_proto::administration::decode_administration(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Administration { id, answer });

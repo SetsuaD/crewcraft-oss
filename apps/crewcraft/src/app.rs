@@ -1131,6 +1131,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::PollPosted(answer) => vec![Update::PollPosted(answer)],
         Event::Polls { room, polls } => vec![Update::Polls { room, polls }],
         Event::PollFailed(why) => vec![Update::PollFailed(why)],
+        Event::LinkCards { room, cards } => vec![Update::LinkCards { room, cards }],
         Event::LaterOffered(offered) => vec![Update::LaterOffered(offered)],
         Event::RepeatsOffered(offered) => vec![Update::RepeatsOffered(offered)],
         Event::KeptForLater(answer) => vec![Update::KeptForLater(answer)],

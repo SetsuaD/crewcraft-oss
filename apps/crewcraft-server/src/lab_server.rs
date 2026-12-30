@@ -339,6 +339,15 @@ impl<A: DeviceAuth> DeviceAuth for BeforeSignIn<A> {
         self.inner.pass_on(user, feedback, now_ms)
     }
 
+    // The defaults would look behind no link (task T579).
+    fn looks_at_links(&self) -> bool {
+        self.inner.looks_at_links()
+    }
+
+    fn behind_links(&self, user: &str, addresses: &[String], now_ms: u64) -> Vec<crewcraft_proto::link_previews::Looked> {
+        self.inner.behind_links(user, addresses, now_ms)
+    }
+
     // The default would know of no devices (task T469).
     fn own_devices(
         &self,

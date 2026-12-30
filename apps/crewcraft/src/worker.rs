@@ -55,6 +55,7 @@ use crewcraft_client_core::sections::Section;
 use crewcraft_client_core::series::{Occurrence, SeriesAct};
 use crewcraft_client_core::timeline::Line;
 use crewcraft_client_core::versions::EarlierVersion;
+use crewcraft_desktop_ui::link_cards::LinkCard;
 use crewcraft_desktop_ui::pasted::ColorImage;
 use crewcraft_proto::activity::{ActivityFilter, ActivitySnapshot};
 use crewcraft_proto::directory::{DirectoryAnswer, DirectoryAsk};
@@ -88,6 +89,7 @@ use crate::external_flow::{BROWSER_TIMEOUT, ExternalServer, FlowError, run_unles
 use crate::file_manager::{FileManager, Folders};
 use crate::lab_client::LabError;
 use crate::library_tree::{self, Job};
+use crate::link_previews::Links;
 use crate::loopback::LoopbackError;
 use crate::pictures::picture_at;
 use crate::server_endpoint::ServerEndpoint;
@@ -397,6 +399,11 @@ pub enum Event {
     },
     /// Why `Vote` or `ClosePoll` did nothing.
     PollFailed(String),
+    /// What is behind the links in the open room's messages, whenever that changed (task T579).
+    LinkCards {
+        room: String,
+        cards: Vec<(u64, LinkCard)>,
+    },
     /// Whether the server sends messages later, before every `SignedIn` (task T487).
     LaterOffered(bool),
     /// Whether it sends one again and again, before every `SignedIn` (task T563).
@@ -1611,6 +1618,7 @@ impl Worker {
             reports_sent: None,
             waiting_sent: Vec::new(),
             suggestions_sent: None,
+            links: Links::default(),
             polls_known: None,
             poll_names: None,
             looking: None,
@@ -1902,6 +1910,8 @@ struct Run {
     /// When to ask who has a profile picture again, and the cursor of the list the window has.
     next_pictures: Instant,
     pictures_known: u64,
+    /// The links in the open room's messages (T579).
+    links: Links,
     /// The room of the last `Event::Polls` and the version of the server's answer (T488).
     polls_known: Option<(String, u64)>,
     /// The poll whose names the window shows.
@@ -2471,6 +2481,7 @@ impl Run {
         let a_service_looks = session.a_service_looks();
         let teams_like = session.makes_teams_like();
         let pages_files = session.pages_files();
+        self.links.start_over();
         self.polls_known = None;
         self.waiting_sent.clear();
         self.suggestions_sent = None;
@@ -3832,6 +3843,24 @@ impl Run {
         // The window shows what the person chose at once: it hears that it is not so.
         self.polls_known = None;
         self.ask_polls();
+    }
+
+    /// Ask what is behind the links in the open room's messages, as far as the server has not said it yet (T579).
+    fn ask_links(&mut self) {
+        let asked = self.links.to_ask();
+        let Some(session) = self.session.as_mut().filter(|session| session.link_previews_offered()) else { return };
+        if !asked.is_empty() {
+            match session.link_previews(&asked) {
+                Ok(rows) => self.links.heard(asked, rows),
+                Err(error) => {
+                    self.request_failed(error);
+                    return;
+                }
+            }
+        }
+        if let Some((room, cards)) = self.links.news() {
+            self.emit(Event::LinkCards { room, cards });
+        }
     }
 
     /// Look what changed in the polls of the open room (T488).
@@ -5353,6 +5382,7 @@ impl Run {
         // Also after it was read: the message that asks a poll is there first.
         if self.session.is_some() && !self.gone && self.last_used.elapsed() < WATCHED_FOR {
             self.ask_polls();
+            self.ask_links();
         }
         self.next_poll = Instant::now() + self.config.poll_interval;
     }
@@ -5601,6 +5631,10 @@ impl Run {
             if force || recovered || self.shown.get(room) != Some(&lines) {
                 self.shown.insert(room.to_owned(), lines.clone());
                 self.emit(Event::Room { room: room.to_owned(), shown: lines.clone() });
+                if is_open {
+                    self.links.note(room, &lines);
+                    self.ask_links();
+                }
             }
         }
         // The room's newest message, for a notification (T348): every followed room, whether or not it is open.

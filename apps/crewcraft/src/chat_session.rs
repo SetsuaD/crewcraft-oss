@@ -25,6 +25,7 @@ use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, Gues
 use crewcraft_proto::handshake::Hello;
 use crewcraft_proto::later::{Act, Draft, Repeat, Waiting};
 use crewcraft_proto::library_shares;
+use crewcraft_proto::link_previews::Looked;
 use crewcraft_proto::meeting::{Meeting, MeetingPage};
 use crewcraft_proto::meeting_notes::{Notes, NotesAsk};
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
@@ -1653,6 +1654,31 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     && answered == id
                 {
                     return Ok((found, more));
+                }
+            }
+        }
+    }
+
+    /// Whether the server looks behind links (`more::LINK_PREVIEWS`, task T579).
+    pub fn link_previews_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::LINK_PREVIEWS != 0
+    }
+
+    /// What the server knows now of what is behind `addresses`, one row for each (task T579).
+    pub fn link_previews(&mut self, addresses: &[String], deadline: Instant) -> Result<Vec<Looked>, ChatError> {
+        if !self.link_previews_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = match self.exchange(Request::LinkPreviews(addresses.to_vec()), 0, 0, deadline)? {
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::LinkPreviews { id: answered, rows } = event
+                    && answered == id
+                {
+                    return Ok(rows);
                 }
             }
         }

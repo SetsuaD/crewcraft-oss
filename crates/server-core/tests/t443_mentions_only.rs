@@ -82,7 +82,7 @@ fn newer(fixture: &mut Fixture, user: &str) -> Connection {
     let mut connection = Connection::with_features(user, FEATURE_ROOM_SETTINGS | FEATURE_MORE);
     // It is given what both know, and no bit the server has no name for.
     let (answer, _) = fixture.ask(&mut connection, &Request::MoreFeatures { features: u64::MAX });
-    assert_eq!(answer, Response::Ok { cursor: more::ALL & !more::FEEDBACK & !more::SERVICE_LOOKS & !more::ADMINISTRATION });
+    assert_eq!(answer, Response::Ok { cursor: more::ALL & !more::FEEDBACK & !more::SERVICE_LOOKS & !more::ADMINISTRATION & !more::LINK_PREVIEWS });
     connection
 }
 

@@ -19,6 +19,7 @@ pub use crewcraft_proto::free_times;
 pub use crewcraft_proto::later;
 pub use crewcraft_proto::library;
 pub use crewcraft_proto::library_shares;
+pub use crewcraft_proto::link_previews;
 pub use crewcraft_proto::look_into;
 pub use crewcraft_proto::meeting;
 pub use crewcraft_proto::meeting_notes;

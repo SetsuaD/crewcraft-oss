@@ -29,6 +29,7 @@ pub mod lab_runtime;
 pub mod lab_server;
 pub mod lab_state;
 mod later;
+pub mod link_previews;
 pub mod listener;
 pub mod media_check;
 pub mod media_link;

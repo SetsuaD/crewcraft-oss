@@ -106,6 +106,17 @@ pub trait DeviceAuth {
         None
     }
 
+    /// Whether the server looks behind links (task T579). The default does not.
+    fn looks_at_links(&self) -> bool {
+        false
+    }
+
+    /// What is behind `addresses`, as far as it is known now, for `user` (task T579), with no lock held.
+    fn behind_links(&self, user: &str, addresses: &[String], now_ms: u64) -> Vec<crewcraft_proto::link_previews::Looked> {
+        let _ = (user, now_ms);
+        vec![crewcraft_proto::link_previews::Looked::Nothing; addresses.len()]
+    }
+
     /// Whether there is somewhere to send what people say about the app (task T506). The default has nowhere.
     fn takes_feedback(&self) -> bool {
         false
@@ -240,6 +251,8 @@ pub enum DeviceSessionError {
     InvalidAdministrationReply,
     /// The answer to feedback could not be encoded (task T506).
     InvalidFeedbackReply,
+    /// The answer about links could not be encoded (task T579).
+    InvalidLinkPreviews,
     /// What a moderator read cannot be written to the audit log, so they get nothing (task T495).
     AuditUnavailable,
 }
@@ -324,6 +337,13 @@ fn answer_app(app: &PendingApp, offer: Option<&crewcraft_proto::app_update::Offe
         out.extend(frame(crewcraft_proto::app_update::encode_offer(app.id, offer))?);
     }
     Ok(out)
+}
+
+/// The frames answering request `id`: that it was done, and then `payload`.
+fn answer_with(id: u32, payload: Result<Vec<u8>, crewcraft_proto::message::CodecError>) -> Option<Vec<u8>> {
+    let mut out = frame::encode(&encode_response(id, &Response::Ok { cursor: 0 }).ok()?).ok()?;
+    out.extend(frame::encode(&payload.ok()?).ok()?);
+    Some(out)
 }
 
 /// The frames answering `Feedback` request `id` (task T506).
@@ -446,8 +466,11 @@ pub fn serve_with_media<S: Read + Write, A: DeviceAuth>(
         };
         (user, session)
     };
-    let mut session =
-        Session::new(&user, server_side).with_device(auth.device()).with_feedback(auth.takes_feedback()).with_administrator(auth.administers());
+    let mut session = Session::new(&user, server_side)
+        .with_device(auth.device())
+        .with_feedback(auth.takes_feedback())
+        .with_link_previews(auth.looks_at_links())
+        .with_administrator(auth.administers());
     loop {
         reset_deadline(stream)?;
         let Some(request) = frame::read_frame(stream, MAX_FRAME)? else {
@@ -527,6 +550,15 @@ pub fn serve_with_media<S: Read + Write, A: DeviceAuth>(
                 return Err(DeviceSessionError::SessionEnded);
             };
             let answer = administration::frames(asked.id, &done).map_err(|_| DeviceSessionError::InvalidAdministrationReply)?;
+            reset_deadline(stream)?;
+            stream.write_all(&answer)?;
+            stream.flush()?;
+        }
+        // And what is behind links (task T579), as far as it is known: nothing is waited for here.
+        if let Some(asked) = session.take_links() {
+            let rows = auth.behind_links(&user, &asked.addresses, now_ms());
+            let answer = answer_with(asked.id, crewcraft_proto::link_previews::encode_looked(asked.id, &rows))
+                .ok_or(DeviceSessionError::InvalidLinkPreviews)?;
             reset_deadline(stream)?;
             stream.write_all(&answer)?;
             stream.flush()?;

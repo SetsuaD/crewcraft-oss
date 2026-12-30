@@ -159,6 +159,9 @@ under `tasks/`.
 - Voice messages: Record beside the message box records up to 5 minutes, which you can play and take off again before you
   send it. It is an ordinary sound file (Opus in Ogg) that other programs open too, and Play stands beside every such file.
   In the command-line chat: `voice <seconds>`, `voice play <cursor>`.
+- A message shows what is behind its first link: the title of the page, what it says of itself, and its site. The server
+  looks, so the page never sees who reads the message, and only at the sites its operator lists. In the command-line chat:
+  `links <cursor>`.
 - Personal room settings shared across your devices: pin a room to the top, mute it, hide it.
 - An activity feed of mentions, replies, reactions and missed calls.
 - See who is there, busy, away or in a call, and say it of yourself with a line of your own, until a time you choose.

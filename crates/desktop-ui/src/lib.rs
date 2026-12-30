@@ -43,6 +43,7 @@ mod importance;
 pub mod later;
 mod library_page;
 pub mod licenses;
+pub mod link_cards;
 mod look_into;
 mod markup;
 pub mod meeting_answers;
@@ -535,6 +536,11 @@ pub enum Update {
     },
     /// Why the person's choice, or the end of a poll, did not count.
     PollFailed(String),
+    /// What is behind links in the open room's messages: all of its cards, whenever they changed (T579).
+    LinkCards {
+        room: String,
+        cards: Vec<(u64, link_cards::LinkCard)>,
+    },
     /// Whether the server sends messages later (T487).
     LaterOffered(bool),
     /// Whether it sends one again and again (T563).
@@ -1000,6 +1006,7 @@ impl fmt::Debug for Update {
             Self::PollPosted(answer) => f.debug_tuple("PollPosted").field(answer).finish(),
             Self::Polls { polls, .. } => f.debug_tuple("Polls").field(&polls.polls.len()).finish(),
             Self::PollFailed(why) => f.debug_tuple("PollFailed").field(why).finish(),
+            Self::LinkCards { cards, .. } => f.debug_tuple("LinkCards").field(&cards.len()).finish(),
             Self::LaterOffered(offered) => f.debug_tuple("LaterOffered").field(offered).finish(),
             Self::RepeatsOffered(offered) => f.debug_tuple("RepeatsOffered").field(offered).finish(),
             Self::KeptForLater(answer) => f.debug_tuple("KeptForLater").field(answer).finish(),
@@ -1428,6 +1435,8 @@ pub struct Window {
     clock: Option<Clock>,
     /// When each loaded message was sent, per room and cursor (T439); in an archive, first sent (T350d2).
     sent_times: HashMap<String, std::collections::BTreeMap<u64, u64>>,
+    /// What is behind links, by room and message (T579).
+    link_cards: HashMap<String, std::collections::BTreeMap<u64, link_cards::LinkCard>>,
     /// The lines that link back to the archives each room continues: by cursor, the archive and the text (T352).
     continued: HashMap<String, std::collections::BTreeMap<u64, (String, String)>>,
     /// The Calendar area (T370b).
@@ -1658,6 +1667,8 @@ struct Bubbles<'a> {
     times: &'a std::collections::BTreeMap<u64, u64>,
     /// The room's polls (T488).
     polls: &'a polls::Shown,
+    /// What is behind links in the room's messages (T579).
+    cards: &'a std::collections::BTreeMap<u64, link_cards::LinkCard>,
     /// Who has read the person's own messages, in words by cursor (T485).
     seen: &'a std::collections::BTreeMap<u64, String>,
     /// The message to highlight (a search result), and whether to scroll to it (T321).
@@ -1930,6 +1941,7 @@ impl Window {
                 self.reactions.remove(&room);
                 self.archived.remove(&room);
                 self.sent_times.remove(&room);
+                self.link_cards.remove(&room);
                 self.open_calls.remove(&room);
                 self.call_lines.remove(&room);
                 self.continued.remove(&room);
@@ -2062,6 +2074,9 @@ impl Window {
             Update::PollPosted(answer) => self.poll_posted(answer),
             Update::Polls { room, polls } => self.polls.told(room, polls),
             Update::PollFailed(why) => self.notice = Some(why),
+            Update::LinkCards { room, cards } => {
+                self.link_cards.insert(room, cards.into_iter().collect());
+            }
             Update::LaterOffered(offered) => self.later.offered = offered,
             Update::RepeatsOffered(offered) => self.later.repeats = offered,
             Update::KeptForLater(answer) => self.kept_for_later(answer),
@@ -2331,6 +2346,7 @@ impl Window {
                 self.look_into = look_into::LookInto::default();
                 self.later = later::Later::default();
                 self.polls = polls::Polls::default();
+                self.link_cards.clear();
                 self.looking = None;
                 self.versions = versions::Versions::default();
                 self.calls_page = calls_page::CallsPage::default();
@@ -2943,6 +2959,7 @@ impl Window {
         let reactions = self.reactions.get(&room).cloned().unwrap_or_default();
         let saved = self.saved_in(&room);
         let times = self.sent_times.get(&room).cloned().unwrap_or_default();
+        let cards = self.link_cards.get(&room).cloned().unwrap_or_default();
         let seen = self.seen_words(&room);
         let polls = self.polls_in(&room);
         let focus = self.focus.as_ref().filter(|(r, _)| *r == room).map(|(_, cursor)| *cursor);
@@ -2984,6 +3001,7 @@ impl Window {
             clock: self.clock,
             times: &times,
             polls: &polls,
+            cards: &cards,
             seen: &seen,
             thread: false,
             posts: self.teams.of(&room).is_some(),
@@ -3247,6 +3265,7 @@ impl Window {
                 let reactions = self.reactions.get(&room).cloned().unwrap_or_default();
                 let saved = self.saved_in(&room);
                 let times = self.sent_times.get(&room).cloned().unwrap_or_default();
+                let cards = self.link_cards.get(&room).cloned().unwrap_or_default();
                 let seen = self.seen_words(&room);
                 let polls = self.polls_in(&room);
                 let focus = self.focus.as_ref().filter(|(r, _)| *r == room).map(|(_, cursor)| *cursor);
@@ -3288,6 +3307,7 @@ impl Window {
                     clock: self.clock,
                     times: &times,
                     polls: &polls,
+                    cards: &cards,
                     seen: &seen,
                     thread: false,
                     posts: self.teams.of(&room).is_some(),
@@ -4371,6 +4391,7 @@ impl Window {
         let reactions = self.reactions.get(room).cloned().unwrap_or_default();
         let saved = self.saved_in(room);
         let times = self.sent_times.get(room).cloned().unwrap_or_default();
+        let cards = self.link_cards.get(room).cloned().unwrap_or_default();
         let seen = Default::default();
         let polls = self.polls_in(room).in_thread();
         let read_only = self.archived.contains(room);
@@ -4407,6 +4428,7 @@ impl Window {
             clock: self.clock,
             times: &times,
             polls: &polls,
+            cards: &cards,
             seen: &seen,
             thread: true,
             posts: self.teams.of(room).is_some(),
@@ -5221,6 +5243,10 @@ fn own_bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut 
                     }
                     if let Some(poll) = poll {
                         action = look.polls.ui(ui, poll.cursor, !look.read_only, focus_to).or(action.take());
+                    } else if let Some(card) = message_cursor.and_then(|cursor| look.cards.get(&cursor))
+                        && link_cards::card_ui(ui, card)
+                    {
+                        action = Some(MessageAction::OpenLink(card.address.clone()));
                     }
                 });
             });

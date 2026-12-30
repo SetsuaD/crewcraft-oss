@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use crewcraft_client_core::room_view::{Importance, Shown as Entry};
 use crewcraft_client_core::sections::Edit;
@@ -14,6 +15,7 @@ use crewcraft_proto::directory::{Card, DirectoryAnswer, DirectoryAsk, Entry as P
 use crewcraft_proto::feedback::{Feedback, Kind, MAX_DETAILS, MAX_TITLE, Severity};
 use crewcraft_proto::find::{Ask, Scope};
 use crewcraft_proto::later::{Act, Draft, Every, Waiting};
+use crewcraft_proto::link_previews::{Looked, Preview};
 use crewcraft_proto::people_groups::Group;
 use crewcraft_proto::polls::{MAX_CHOICES, NewPoll, Polls};
 use crewcraft_proto::presence::{
@@ -30,9 +32,11 @@ use crate::signed_in::{FileOpError, SignedInSession};
 use crate::worker::{downloads_path, path_in};
 
 /// The commands, for the chat's help.
-pub const COMMANDS: &str = "sync, send <file> [| <message>], save <cursor> [<folder>], voice <seconds>, voice play <cursor>, read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], search [--active|--archive|--here] [--every] <words>, files [--images|--documents] [--here] [--every] [<words>], every-room [<words>], look <room> [<cursor>], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], out-of-office [off|[from <YYYY-MM-DD HH:MM>] until <YYYY-MM-DD HH:MM> [<message>]], working-hours [off|<mon-fri> <HH:MM> <HH:MM>], people [<words>], card [<address>], card name|title|department|manager|phone|location <text>|none, picture [<file>|none], picture save <address> [| <folder>], writing, seen, receipts [on|off], groups, report <cursor> [<why>], reports [close|delete <number>], feedback idea|problem [--little|--stops-me|--stops-all] <title> | <details>, later [every <day|weekday|week|2weeks|month> [until <YYYY-MM-DD>]] <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>], suggestions [send|delete <number>], suggestions send <number> <other text>, suggestions later <number> <YYYY-MM-DD HH:MM>, poll [--several] [--named] <question> | <choice> | <choice>..., polls [<cursor>], vote <cursor> <number>...|none, poll-close <cursor>";
+pub const COMMANDS: &str = "sync, send <file> [| <message>], save <cursor> [<folder>], voice <seconds>, voice play <cursor>, read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], search [--active|--archive|--here] [--every] <words>, files [--images|--documents] [--here] [--every] [<words>], every-room [<words>], look <room> [<cursor>], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], out-of-office [off|[from <YYYY-MM-DD HH:MM>] until <YYYY-MM-DD HH:MM> [<message>]], working-hours [off|<mon-fri> <HH:MM> <HH:MM>], people [<words>], card [<address>], card name|title|department|manager|phone|location <text>|none, picture [<file>|none], picture save <address> [| <folder>], writing, seen, receipts [on|off], groups, report <cursor> [<why>], reports [close|delete <number>], feedback idea|problem [--little|--stops-me|--stops-all] <title> | <details>, later [every <day|weekday|week|2weeks|month> [until <YYYY-MM-DD>]] <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>], suggestions [send|delete <number>], suggestions send <number> <other text>, suggestions later <number> <YYYY-MM-DD HH:MM>, poll [--several] [--named] <question> | <choice> | <choice>..., polls [<cursor>], links <cursor>, vote <cursor> <number>...|none, poll-close <cursor>";
 
 const NO_POLLS: &str = "This server has no polls.";
+/// How long `links` waits for what the server looks up.
+const LINKS_WAIT: Duration = Duration::from_secs(15);
 const NO_LATER: &str = "This server does not send messages later.";
 const NO_REPORTS: &str = "This server does not take reports.";
 const NO_RECEIPTS: &str = "This server does not say who has read a message.";
@@ -67,6 +71,7 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
         "groups" if rest.is_empty() => groups(session, room),
         "poll" => ask(session, room, rest),
         "polls" => polls(session, room, rest),
+        "links" => links(session, room, rest),
         "vote" => vote(session, room, rest),
         "poll-close" => close_poll(session, room, rest),
         "later" => later(session, room, rest),
@@ -245,6 +250,43 @@ fn polls(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String
         }
     }
     Ok(if lines.is_empty() { "There is no such poll here.".into() } else { lines.join("\n") })
+}
+
+/// `links <cursor>`: what is behind the links in that message. It waits a while for what the server has to look up.
+fn links(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String, String> {
+    if !session.link_previews_offered() {
+        return Err("This server does not look behind links.".into());
+    }
+    let cursor = rest.parse::<u64>().map_err(|_| "Use links <cursor>, with the number of a message.")?;
+    let (_, shown) = session.sync(room).map_err(failed("Sync"))?;
+    let html = shown.iter().find_map(|entry| match entry {
+        Entry::Line(line) if line.cursor == cursor => Some(line.html.as_str()),
+        _ => None,
+    });
+    let addresses = crate::link_previews::links_in(html.ok_or("There is no such message here.")?);
+    if addresses.is_empty() {
+        return Ok("That message has no link that a server looks behind.".into());
+    }
+    let until = Instant::now() + LINKS_WAIT;
+    let rows = loop {
+        let rows = session.link_previews(&addresses).map_err(failed("The links"))?;
+        if !rows.contains(&Looked::Waiting) || Instant::now() >= until {
+            break rows;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    let mut lines = Vec::new();
+    for (address, row) in addresses.iter().zip(rows) {
+        lines.push(printable(address));
+        match row {
+            Looked::Nothing => lines.push("  nothing to show".into()),
+            Looked::Waiting => lines.push("  the server is still looking: try again".into()),
+            Looked::Found(Preview { title, text }) => {
+                lines.extend([title, text].iter().filter(|words| !words.is_empty()).map(|words| format!("  {}", printable(words))));
+            }
+        }
+    }
+    Ok(lines.join("\n"))
 }
 
 /// `vote <cursor> <number>...|none`: choose these, and none of the others.

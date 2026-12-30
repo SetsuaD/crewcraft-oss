@@ -844,6 +844,38 @@ answer, or none within a few seconds, they are told that it did not arrive and c
 says what was wrong with the service, not what the report was about. The server keeps nothing of a report. One person
 can send 10 an hour.
 
+### Which links are looked behind
+
+With a file `previews.toml` in the data folder a message shows what is behind its first link: the title of the page, what
+it says of itself, and its site. Without it no message does, and the server asks no page for anything.
+
+```toml
+[previews]
+hosts = "example.org, *.example.org, wiki.example.org:8443"   # the sites, with commas between them
+private-addresses = "yes"       # optional: also sites that are not on the public internet; "no" is the default
+ca-bundle = "previews-ca.pem"   # optional: trust only these authorities, not the public ones
+```
+
+`*.example.org` is every name that ends in `.example.org`, and not `example.org` itself. A site is meant with the port it
+is listed with, which is 443 when there is none. A server does not start with a file that does not check out. Restart it
+after a change.
+
+The server asks for the page, not the app, so a site learns that somebody wrote or read a link to it, and nothing about
+who: it gets the address of the page and no name, cookie or device. It asks once, and shows everybody the same for a day.
+A page that could not be read is left alone for ten minutes. Nothing of it is kept on disk.
+
+- Whoever signs in to this server can have it ask any page of a listed site, and reads the title and the short text that
+  come back. List an inside site only when all of them may know those, and only when asking for a page there changes
+  nothing.
+- Only `https` pages are read, and of each the first 256 KiB, within ten seconds. A page that sends the reader on is
+  followed three times at most, and only to a listed site.
+- A listed name that leads to a private address, such as one of your own network, is not asked unless `private-addresses`
+  says so.
+- A page that needs a sign-in, that says nothing of itself in its HTML, or that is not in UTF-8 has nothing to show.
+
+There is no health check for it: the sites are not part of this server, and a message is as good without a card.
+`crewcraft-server run` prints a line when the file is there.
+
 ## 5. Watch its health
 
 ```sh

@@ -48,6 +48,7 @@ use crate::audit_file::Audit;
 use crate::device_session::{AuthError, CommittedSignIn, DeviceAuth, DevicesAnswer, Renewal};
 use crate::external_signin::{ExternalSignIn, Redirect, Start};
 use crate::feedback::FeedbackDesk;
+use crate::link_previews::LinkPreviews;
 use crate::service_refusals::ServiceRefusals;
 
 /// An opaque, server-side handle to the committed session. The client token is never retained here.
@@ -74,6 +75,7 @@ pub struct StoredDeviceAuth {
     apps: Option<Arc<AppReleases>>,
     /// Where what people say about the app goes (task T506); `None` takes none.
     feedback: Option<Arc<FeedbackDesk>>,
+    links: Option<Arc<LinkPreviews>>,
     /// Where deleting someone else's message is recorded (task T477); `None` records nothing.
     audit: Option<Arc<Audit>>,
 }
@@ -106,6 +108,12 @@ impl StoredDeviceAuth {
     /// Tell this device's app about a newer version in `apps` (task T413a).
     pub fn with_apps(mut self, apps: Option<Arc<AppReleases>>) -> Self {
         self.apps = apps;
+        self
+    }
+
+    /// Look behind links with `links` (task T579).
+    pub fn with_link_previews(mut self, links: Option<Arc<LinkPreviews>>) -> Self {
+        self.links = links;
         self
     }
 
@@ -144,6 +152,7 @@ impl StoredDeviceAuth {
             refusals: None,
             apps: None,
             feedback: None,
+            links: None,
             audit: None,
         })
     }
@@ -332,6 +341,15 @@ impl DeviceAuth for StoredDeviceAuth {
 
     fn app_offer(&self, platform: &str, version: &str) -> Option<crewcraft_proto::app_update::Offer> {
         self.apps.as_ref()?.offer(platform, version)
+    }
+
+    fn looks_at_links(&self) -> bool {
+        self.links.is_some()
+    }
+
+    fn behind_links(&self, user: &str, addresses: &[String], now_ms: u64) -> Vec<crewcraft_proto::link_previews::Looked> {
+        let Some(links) = &self.links else { return vec![crewcraft_proto::link_previews::Looked::Nothing; addresses.len()] };
+        links.look(user, addresses, now_ms)
     }
 
     fn takes_feedback(&self) -> bool {

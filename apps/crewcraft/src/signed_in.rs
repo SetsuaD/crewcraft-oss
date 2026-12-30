@@ -29,6 +29,7 @@ use crewcraft_proto::handshake::Hello;
 use crewcraft_proto::later::{Act, Draft, Repeat, Waiting};
 use crewcraft_proto::library::{Change, Find, FoundDocument, Page, Place, Version, Where};
 use crewcraft_proto::library_shares::{Link, MAX_DAYS, Shared};
+use crewcraft_proto::link_previews::Looked;
 use crewcraft_proto::meeting_notes::Notes;
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::MAX_NAME;
@@ -678,6 +679,16 @@ impl SignedInSession {
             return Err(LabError::Usage);
         }
         self.chat.find(ask, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server looks behind links (task T579).
+    pub fn link_previews_offered(&self) -> bool {
+        self.chat.link_previews_offered()
+    }
+
+    /// What the server knows now of what is behind `addresses`, one row for each (task T579).
+    pub fn link_previews(&mut self, addresses: &[String]) -> Result<Vec<Looked>, LabError> {
+        self.chat.link_previews(addresses, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether rooms can have polls (task T488).
