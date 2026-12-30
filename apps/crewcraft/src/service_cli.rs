@@ -28,8 +28,10 @@ use crewcraft_enroll::InvitationLink;
 use crewcraft_enroll::place_link::PlaceLink;
 use crewcraft_proto::linked_room::LinkedRoom;
 use crewcraft_proto::service_read::ReadPage;
+use crewcraft_proto::service_rooms::OwnRoom;
 use x509_parser::prelude::{FromDer, X509Certificate};
 
+use crate::connect::Transport;
 use crate::device::{DeviceError, NewDevice, StoredDevice};
 use crate::device_store::{DeviceStore, StoreError};
 use crate::enroll_client::{EnrollmentError, ExchangeProblem};
@@ -54,9 +56,9 @@ const ERR_BAD_REQUEST: u16 = 1;
 /// for another text; the key is not 1 to 64 printable characters without a space. And a notice: nobody with that
 /// address has an account; a room cannot have that name; the service has no more rooms to make for that person. And a
 /// reply: no such message, or not one the service may read. And a read: the position is past the room's last change.
-const E_NO_SUCH_ROOM: u16 = 1;
+pub(crate) const E_NO_SUCH_ROOM: u16 = 1;
 const E_RATE_LIMITED: u16 = 2;
-const E_NOT_ALLOWED: u16 = 3;
+pub(crate) const E_NOT_ALLOWED: u16 = 3;
 const E_BAD_TEXT: u16 = 4;
 const E_NO_SUCH_MESSAGE: u16 = 5;
 const E_CONFLICT: u16 = 13;
@@ -276,6 +278,11 @@ pub fn enroll(link: &InvitationLink, store_dir: &Path, device_name: &str, timeou
 /// Open the connection of the service whose record `enroll` saved in `store_dir`. `timeout` bounds everything done
 /// over it afterwards. The server answers only while it admits the device.
 pub fn connect(store_dir: &Path, timeout: Duration) -> Result<ServiceLink<impl Read + Write + use<>>, ServiceError> {
+    open(store_dir, timeout)
+}
+
+/// As `connect`, for a caller that goes on with the connection and sets its deadline anew (`service_news`).
+pub(crate) fn open(store_dir: &Path, timeout: Duration) -> Result<ServiceLink<Transport>, ServiceError> {
     let device = load(store_dir)?;
     let identity = device.identity().map_err(ServiceError::Device)?;
     let mut transport = device.endpoint().connect(identity).map_err(ServiceError::Connect)?.transport;
@@ -361,7 +368,7 @@ pub fn keep_certificate<S: Read + Write>(store_dir: &Path, link: &mut ServiceLin
     }
 }
 
-fn unix_now() -> i64 {
+pub(crate) fn unix_now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|now| i64::try_from(now.as_secs()).ok()).unwrap_or(0)
 }
 
@@ -490,7 +497,19 @@ fn posted_keeping<S: Read + Write>(
     }
 }
 
-/// The record in `store_dir`. A folder that is not there is not made.
+/// The name in the certificate of the service whose record is in `store_dir` (`service:<name>`), and its server's address.
+pub(crate) fn who(store_dir: &Path) -> Result<(String, String), ServiceError> {
+    let device = load(store_dir)?;
+    Ok((subject_name(device.certificate()), device.endpoint().address().to_string()))
+}
+
+/// The rooms the service whose record is in `store_dir` is in, by short name, and then `keep_certificate` (task T551).
+pub fn rooms_keeping(store_dir: &Path, timeout: Duration) -> Result<(Vec<OwnRoom>, Certificate), ServiceError> {
+    let mut link = connect(store_dir, timeout)?;
+    let rooms = link.rooms().map_err(ServiceError::Link)?;
+    Ok((rooms, keep_certificate(store_dir, &mut link, unix_now())))
+}
+
 /// `service link` (task T498): a link to `room`, or to the message at the cursor `message` in it, on the server of
 /// `store_dir`. Nothing is asked of the server: whoever opens the link finds out whether the place is there for them.
 pub fn link(store_dir: &Path, room: &str, message: Option<u64>) -> Result<String, ServiceError> {
@@ -498,6 +517,7 @@ pub fn link(store_dir: &Path, room: &str, message: Option<u64>) -> Result<String
     PlaceLink::new(device.endpoint().address(), room, message).map(|link| link.to_string()).map_err(|_| ServiceError::NoPlace)
 }
 
+/// The record in `store_dir`. A folder that is not there is not made.
 fn load(store_dir: &Path) -> Result<StoredDevice, ServiceError> {
     if !store_dir.is_dir() {
         return Err(ServiceError::NoStore);

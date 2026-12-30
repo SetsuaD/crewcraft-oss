@@ -3,8 +3,8 @@
 //!
 //! Owns: the greeting, one request with its answer, a post with the frame that follows its answer (task T620f), a page of
 //! a room with its answer (task T622b), a record's room (task T494), and a certificate request with the certificate that follows its answer (task
-//! T620h), over a stream that has already authenticated both ends.
-//! Called by `service_cli`. The server decides what a service may ask (`Connection::for_service` in the server's
+//! T620h), and the service's rooms (task T551), over a stream that has already authenticated both ends.
+//! Called by `service_cli` and `service_news`. The server decides what a service may ask (`Connection::for_service` in the server's
 //! core); nothing here is a gate.
 //! Does not own: the transport and its deadline (`connect`), the device record (`device_store`).
 
@@ -17,6 +17,7 @@ use crewcraft_proto::renewal::{Renewed, decode_renewed};
 use crewcraft_proto::request::{FEATURE_RENEWAL, Request, Response, decode_response, encode_request};
 use crewcraft_proto::service_post::decode_posted;
 use crewcraft_proto::service_read::{MAX_ROW_BYTES, ReadPage, decode_page};
+use crewcraft_proto::service_rooms::{self, OwnRoom, decode_rooms_page};
 
 /// The client name a service's connection gives in its `Hello`.
 pub const CLIENT_NAME: &str = "crewcraft-service";
@@ -101,6 +102,32 @@ impl<S: Read + Write> ServiceLink<S> {
             (answered, page) if answered == id => Ok((next, page)),
             _ => Err(LinkError::Protocol),
         }
+    }
+
+    /// The rooms this service is in, by short name, page after page (task T551).
+    pub fn rooms(&mut self) -> Result<Vec<OwnRoom>, LinkError> {
+        let mut rooms: Vec<OwnRoom> = Vec::new();
+        loop {
+            let after = rooms.last().map(|room| room.room.clone()).unwrap_or_default();
+            let (id, _) = self.answered(&Request::ServiceRooms { after: after.clone() })?;
+            let page = match decode_rooms_page(&receive(&mut self.stream, service_rooms::MAX_FRAME)?).map_err(|_| LinkError::Protocol)? {
+                (answered, page) if answered == id => page,
+                _ => return Err(LinkError::Protocol),
+            };
+            // A page that does not get further would be asked for without end.
+            if page.more && page.rooms.last().is_none_or(|last| last.room <= after) {
+                return Err(LinkError::Protocol);
+            }
+            rooms.extend(page.rooms);
+            if !page.more {
+                return Ok(rooms);
+            }
+        }
+    }
+
+    /// The stream, for its deadline.
+    pub(crate) fn stream(&mut self) -> &mut S {
+        &mut self.stream
     }
 
     /// The room of `record`, a record in another system, made with `name` when there is none, and `people` put in it (task

@@ -4,7 +4,7 @@
 //!
 //! Owns: `ServiceReads`: which rooms each service may read, since when, and the messages of those rooms from then on
 //! (rebuilt from the journal on every start); the replay of its own record (`replay`, called by `DurableServer::open`);
-//! `DurableServer::{let_service_read, service_reads, service_read, service_reply}`. Calls `service_post` (the key).
+//! `DurableServer::{let_service_read, service_rooms, service_rooms_page, service_read, service_reply}`. Calls `service_post` (the key).
 //! Called by `connection`, for a service account's connection only, and by the operator's commands.
 //!
 //! Being in a room lets a service post there and nothing else. Reading is allowed apart, by an owner of the room, and
@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crewcraft_proto::service_post::valid_key;
 use crewcraft_proto::service_read::{MAX_ROW_BYTES, MAX_ROWS, ReadPage, Row};
+use crewcraft_proto::service_rooms::{MAX_ROOMS, OwnRoom, RoomsPage};
 
 use crate::durable::{AttachError, DurableError, DurableServer, Quoting};
 use crate::op::Op;
@@ -244,6 +245,19 @@ impl DurableServer {
     pub fn service_rooms(&self, address: &str) -> Vec<ServiceRoom> {
         let rooms = self.server.rooms_of(address).into_iter();
         rooms.map(|room| ServiceRoom { reads: self.service_reads.from(&self.server, &room.slug, address).is_some(), slug: room.slug }).collect()
+    }
+
+    /// The rooms the service at `address` is in whose short name comes after `after`, as many as fit a page (task T551).
+    /// Only a room it may read says where its last change is.
+    pub fn service_rooms_page(&self, address: &str, after: &str) -> Result<RoomsPage, ReadError> {
+        self.check_alive().map_err(|error| ReadError::Post(ServicePostError::Durable(error)))?;
+        let mut rest = self.server.rooms_of(address).into_iter().filter(|room| room.slug.as_str() > after);
+        let rooms = rest.by_ref().take(MAX_ROOMS).map(|room| {
+            let reads = self.service_reads.from(&self.server, &room.slug, address).is_some();
+            let head = self.server.room(&room.slug).ok().filter(|_| reads).map(RoomService::head);
+            OwnRoom { room: room.slug, name: room.name, head }
+        });
+        Ok(RoomsPage { rooms: rooms.collect(), more: rest.next().is_some() })
     }
 
     /// Where the service at `address` began to read `slug`.

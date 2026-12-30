@@ -83,6 +83,8 @@
 //!   frame (166).
 //! - tag 93 `ServiceRoom` (task T494): a service account's room for a record in another system. See `linked_room` for its
 //!   fields and the linked room frame (168).
+//! - tag 110 `ServiceRooms` (task T551): the rooms a service account is in. See `service_rooms` for its field and the rooms
+//!   page (183).
 //! - tag 94 `LookInto` (task T495), announced by `more::LOOK_INTO`: a moderator lists the server's rooms or reads one. See
 //!   `look_into` for its fields and its frame (169).
 //! - tag 95 `Feedback` (task T506), announced by `more::FEEDBACK`: what a person says about the app. See `feedback` for its
@@ -434,6 +436,8 @@ pub const TAKE_FILE: u8 = 107;
 pub const FIND_DOCUMENTS: u8 = 108;
 /// `Request::Library` with an `Ask::Share` (task T544).
 pub const SHARE_DOCUMENT: u8 = 109;
+/// `ServiceRooms` (task T551).
+pub const SERVICE_ROOMS: u8 = 110;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -814,6 +818,10 @@ pub enum Request {
         name: String,
         people: Vec<String>,
     },
+    /// The rooms this connection's service account is in, by short name, from the first after `after` on (task T551).
+    ServiceRooms {
+        after: String,
+    },
     /// Continue the archive room `archive` as an active conversation (task T352).
     Continue {
         archive: String,
@@ -1124,6 +1132,11 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             write_str(&mut out, room_name, 1, MAX_NAME)?;
             write_str(&mut out, key, 1, crate::service_post::MAX_KEY)?;
             write_str(&mut out, text, 0, MAX_BODY)?;
+        }
+        Request::ServiceRooms { after } => {
+            out.push(SERVICE_ROOMS);
+            out.extend_from_slice(&id.to_be_bytes());
+            write_str(&mut out, after, 0, MAX_NAME)?;
         }
         Request::ServiceRoom { record, name, people } => {
             out.push(SERVICE_ROOM);
@@ -1684,7 +1697,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != CALL_ACT
         && tag != SET_ABSENCE
         && tag != LIST_GROUPS
-        && !(CREATE_TEAM..=SHARE_DOCUMENT).contains(&tag)
+        && !(CREATE_TEAM..=SERVICE_ROOMS).contains(&tag)
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -1795,6 +1808,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             let people = crate::new_room::read_people(bytes, &mut pos, crate::new_room::MAX_ROOM_PEOPLE)?;
             Request::ServiceRoom { record, name, people }
         }
+        SERVICE_ROOMS => Request::ServiceRooms { after: read_string(bytes, &mut pos, 0, MAX_NAME)? },
         CONTINUE => Request::Continue { archive: read_string(bytes, &mut pos, 1, MAX_NAME)? },
         SET_ROOM_SETTING => {
             let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
@@ -2779,7 +2793,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 110, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 111, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

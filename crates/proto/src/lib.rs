@@ -51,6 +51,7 @@ pub mod sections;
 pub mod service;
 pub mod service_post;
 pub mod service_read;
+pub mod service_rooms;
 pub mod signin;
 pub mod teams;
 pub mod versions;

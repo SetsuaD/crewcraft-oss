@@ -378,6 +378,7 @@ impl Connection {
                     | Request::ServiceRead { .. }
                     | Request::ServiceReply { .. }
                     | Request::ServiceRoom { .. }
+                    | Request::ServiceRooms { .. }
             );
             let allowed =
                 if self.service { service_post || matches!(request, Request::Ping | Request::RenewCertificate { .. }) } else { !service_post };
@@ -564,6 +565,10 @@ impl Connection {
                 }
                 Some(Follow::Linked(linked)) => {
                     let frame = crewcraft_proto::linked_room::encode_linked(id, &linked).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::OwnRooms(page)) => {
+                    let frame = crewcraft_proto::service_rooms::encode_rooms_page(id, &page).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Read(page)) => {
@@ -1224,7 +1229,7 @@ fn service_post(
     Some(Ok((refusal_of(code), None)))
 }
 
-/// Answer a service account's `ServiceRead` and `ServiceReply` (task T622a), as `service_post` does.
+/// Answer a service account's `ServiceRead` and `ServiceReply` (task T622a) and `ServiceRooms` (task T551), as `service_post` does.
 fn service_reads(server: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
     use crate::dispatch::{E_ACTIVITY_POSITION, E_BAD_KEY, E_CONFLICT, E_NO_SUCH_MESSAGE, E_NO_SUCH_ROOM, E_NOT_ALLOWED, error_code};
     use crate::service_post::ServicePostError;
@@ -1232,6 +1237,9 @@ fn service_reads(server: &mut DurableServer, user: &str, request: &Request, now_
     let answered = match request {
         Request::ServiceRead { room, after } => {
             server.service_read(room, user, *after).map(|(next, page)| (Response::Ok { cursor: next }, Some(Follow::Read(page))))
+        }
+        Request::ServiceRooms { after } => {
+            server.service_rooms_page(user, after).map(|page| (Response::Ok { cursor: 0 }, Some(Follow::OwnRooms(page))))
         }
         Request::ServiceReply { room, quoted, key, text } => server
             .service_reply(room, user, *quoted, key, text, now_ms)
@@ -1873,6 +1881,8 @@ enum Follow {
     ServicePosted(bool),
     /// The linked room frame answering `ServiceRoom` (task T494).
     Linked(crewcraft_proto::linked_room::LinkedRoom),
+    /// The rooms page answering `ServiceRooms` (task T551).
+    OwnRooms(crewcraft_proto::service_rooms::RoomsPage),
     /// The read page answering `ServiceRead` (task T622a).
     Read(crewcraft_proto::service_read::ReadPage),
     /// The people frame answering `FindPeople` and the room frame answering `CreateRoom` (task T317).

@@ -407,6 +407,31 @@ was written in that time is not shown.
 for `service post`, and stands for the message quoted as well as the text. The service must be allowed to read the room,
 and the message must not be deleted; asking again for a reply that was made finds it even so.
 
+```sh
+crewcraft service rooms /var/lib/helper/crewcraft
+crewcraft service news /var/lib/helper/crewcraft /var/lib/helper/places.json follow
+```
+
+A program that answers people, such as a bot, need not know the rooms it is in. `service rooms` prints them, one JSON
+object a line: `room` (the short name), `name` (what people see), `reads` (whether the service may read it) and
+`position` (where the last change is, or `null` for a room it may not read).
+
+`service news` prints what is new in every room the service may read. A line is as `service read` prints it, with the
+message's `room` added, and without the service's own messages, so that a bot does not answer itself. The command keeps
+where it is in each room in the file you name, which it makes the first time; use one file for one running command. It
+ends when it has printed what there is. With `wait` as the last word it waits until there is something, prints it and
+ends; with `follow` it goes on until it is stopped. Something new is printed about 2 seconds after it was written.
+
+The place is kept after the lines are printed. A command that is stopped in between prints them again the next time, so
+nothing is missed: answer with `service reply` and a key made from the message's number, and no answer is made twice. Two
+more lines can come: `{"missed":true,"room":...}` when reading was ended and allowed again, so that what was written in
+between is not shown, and `{"again":true,"room":...}` when the server was restored from an older copy, after which the
+room's messages come from the start again.
+
+With `wait` and `follow` the command outlasts a restart of the server or the network: it says on standard error that it
+is not connected and tries again, at most a minute apart. A server that no longer admits the service cannot be told from
+one that is away, so watch for that line; `service check` says which it is.
+
 When the server refuses to show a room, `service read` prints `{"refused":code}`, with a code from the table below, and
 exits with an error.
 
@@ -431,8 +456,8 @@ for the program that runs it:
 Any other failure prints nothing on standard output: the message may or may not have been posted, so run the command
 again with the same key and text.
 
-A service may post, make sure a record has its room, and read a room it was allowed to read, and nothing else: every other request is refused. It cannot
-edit or delete what it posted, or attach or download a file.
+A service may post, make sure a record has its room, list the rooms it is in, and read a room it was allowed to read,
+and nothing else: every other request is refused. It cannot edit or delete what it posted, or attach or download a file.
 
 A host's certificate lasts 90 days. From day 60, every service command but `service enroll` asks the server for the next
 one when its own work is done, and saves it in the store folder in place of the old one; it says so on standard error.

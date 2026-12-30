@@ -3,8 +3,8 @@
 //! `lab chat` and `lab call` (T454) terminal clients stay for development. On iOS the same window opens through `crewcraft::ios`
 //! (task T421). `service enroll` enrolls this host as a device of a service account (task T620d), `service check`
 //! asks the server whether it still admits it (task T620e), `service post` posts a message as it (task T620f),
-//! `service notify` posts one in a person's own room (task T621), and `service read` and `service reply` follow a room
-//! and answer a message there (task T622b).
+//! `service notify` posts one in a person's own room (task T621), `service read` and `service reply` follow a room and
+//! answer a message there (task T622b), and `service rooms` and `service news` follow all of its rooms (task T551).
 
 // A release build on Windows is a GUI program: no console window opens behind it.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -151,6 +151,18 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [service, read, store, room, after] if service == "service" && read == "read" => {
             service_read(Path::new(store), text_arg(room)?, position(text_arg(after)?)?)?
         }
+        [service, rooms, store] if service == "service" && rooms == "rooms" => {
+            let (rooms, certificate) = crewcraft::service_cli::rooms_keeping(Path::new(store), SERVICE_ENROLL_TIMEOUT).map_err(io::Error::other)?;
+            print!("{}", crewcraft::service_read_json::rooms(&rooms));
+            certificate_note(certificate);
+        }
+        [service, news, store, places] if service == "service" && news == "news" => {
+            service_news(Path::new(store), Path::new(places), crewcraft::service_news::Until::Now)?
+        }
+        [service, news, store, places, until] if service == "service" && news == "news" && (until == "wait" || until == "follow") => {
+            use crewcraft::service_news::Until;
+            service_news(Path::new(store), Path::new(places), if until == "wait" { Until::Something } else { Until::Stopped })?
+        }
         [service, reply, store, room, message, key] if service == "service" && reply == "reply" => {
             let (room, message, key) = (text_arg(room)?, position(text_arg(message)?)?, text_arg(key)?);
             service_post(|text| crewcraft::service_cli::reply_keeping(Path::new(store), room, message, key, text, SERVICE_ENROLL_TIMEOUT))?
@@ -188,6 +200,12 @@ fn run(args: &[OsString]) -> io::Result<()> {
             eprintln!("    position, 0 the first time: one JSON object a line, and a last one with \"next\", the position for the");
             eprintln!("    next time, and \"more\", whether to ask again now. An owner lets a service read a room");
             eprintln!("    (crewcraft-server service-read).");
+            eprintln!("crewcraft service rooms <store-folder>");
+            eprintln!("    Print the rooms the service is in, one JSON object a line, and which of them it may read.");
+            eprintln!("crewcraft service news <store-folder> <places-file> [wait|follow]");
+            eprintln!("    Print what is new in every room the service may read, as service read does, with each message's room.");
+            eprintln!("    The file keeps where it is in each room; the first time it is made. With wait, wait until there is");
+            eprintln!("    something new, print it and end; with follow, go on printing until stopped.");
             eprintln!("crewcraft service reply <store-folder> <room> <message-number> <key>");
             eprintln!("    Post the text on standard input in a room the service may read, as an answer to that message, once for");
             eprintln!("    the key. Prints what service post prints.");
@@ -269,6 +287,17 @@ fn service_read(store: &Path, room: &str, after: u64) -> io::Result<()> {
     print!("{}", crewcraft::service_read_json::lines(&read));
     certificate_note(certificate);
     Ok(())
+}
+
+/// `service news` (task T551): what is new in all rooms, for a program. What a log should have goes to standard error.
+fn service_news(store: &Path, places: &Path, until: crewcraft::service_news::Until) -> io::Result<()> {
+    use crewcraft::service_news::{Note, follow};
+    let mut note = |note: Note| match note {
+        Note::Lost(error) => eprintln!("Not connected, trying again: {error}."),
+        Note::Back => eprintln!("Connected again."),
+        Note::Certificate(certificate) => certificate_note(certificate),
+    };
+    follow(store, places, until, SERVICE_ENROLL_TIMEOUT, &mut io::stdout(), &mut note).map_err(io::Error::other)
 }
 
 /// A position in a room, or a message's number, which is one.
