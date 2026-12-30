@@ -449,7 +449,7 @@ impl DurableServer {
                 Err(()) => return Err(DurableError::Corrupt { index }),
             };
             // And a meeting record (task T370a).
-            let op = match crate::meetings::replay(&mut server, &mut meetings, op) {
+            let op = match crate::meetings::replay(&mut server, &mut meetings, &mut calls, op) {
                 Ok(crate::meetings::Replayed::Done) => continue,
                 Ok(crate::meetings::Replayed::NotMeeting(op)) => op,
                 Err(()) => return Err(DurableError::Corrupt { index }),

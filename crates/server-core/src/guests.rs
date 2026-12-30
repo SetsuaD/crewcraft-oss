@@ -463,6 +463,7 @@ pub(crate) fn apply(server: &mut Server, meetings: &mut Meetings, calls: &mut Ca
             calls.start(&record.room, actor, true, *now_ms, cursor);
             record.calls.insert(*call);
             guests.bound.insert(*call, *meeting);
+            crate::meeting_roles::begin(meetings, calls, *meeting, *call);
             return Ok(());
         }
         GuestOp::Leave { meeting, guest, now_ms } => {

@@ -440,6 +440,7 @@ impl Connection {
             let directory_on = self.more & crewcraft_proto::more::DIRECTORY != 0;
             let pictures_on = self.more & crewcraft_proto::more::PICTURES != 0;
             let notes_on = self.more & crewcraft_proto::more::MEETING_NOTES != 0;
+            let meeting_roles_on = self.more & crewcraft_proto::more::MEETING_ROLES != 0;
             let suggestions_on = self.more & crewcraft_proto::more::SUGGESTIONS != 0;
             let later_on = self.more & crewcraft_proto::more::LATER != 0;
             let repeats_on = later_on && self.more & crewcraft_proto::more::REPEATS != 0;
@@ -508,6 +509,7 @@ impl Connection {
                 || (matches!(request, Request::ListCalls { .. }) && !call_history_on)
                 || (matches!(request, Request::Attendance { .. }) && !attendance_on)
                 || (matches!(request, Request::MeetingNotes(_)) && !notes_on)
+                || (matches!(request, Request::MeetingRoles { .. }) && !meeting_roles_on)
                 || (matches!(request, Request::WorkHours(_)) && !hours_on)
                 || (matches!(request, Request::Directory(_)) && !directory_on)
                 || (matches!(request, Request::Picture(_)) && !pictures_on)
@@ -727,6 +729,10 @@ impl Connection {
                 }
                 Some(Follow::Notes(notes)) => {
                     let frame = crewcraft_proto::meeting_notes::encode_notes(id, &notes).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::MeetingRoles(roles)) => {
+                    let frame = crewcraft_proto::call_roles::encode_meeting_roles(id, &roles).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Attendance(attendance)) => {
@@ -1805,6 +1811,7 @@ fn is_meeting(request: &Request) -> bool {
             | Request::MeetingJoin { .. }
             | Request::Attendance { .. }
             | Request::MeetingNotes(_)
+            | Request::MeetingRoles { .. }
     )
 }
 
@@ -1840,7 +1847,8 @@ fn meetings(
         Request::MeetingSave { meeting, .. }
         | Request::MeetingCancel { meeting, .. }
         | Request::MeetingJoin { meeting }
-        | Request::Attendance { meeting } => *meeting,
+        | Request::Attendance { meeting }
+        | Request::MeetingRoles { meeting, .. } => *meeting,
         Request::MeetingNotes(ask) => ask.meeting(),
         _ => 0,
     };
@@ -1876,6 +1884,10 @@ fn meetings(
         Request::MeetingNotes(NotesAsk::Save { meeting, version, text }) => {
             server.save_meeting_notes(user, *meeting, *version, text, now_ms).map(|version| (Response::Ok { cursor: version }, None))
         }
+        Request::MeetingRoles { meeting, act } => server
+            .change_meeting_roles(user, *meeting, act, now_ms)
+            .and_then(|()| server.meeting_roles(user, *meeting))
+            .map(|roles| (Response::Ok { cursor: *meeting }, Some(Follow::MeetingRoles(roles)))),
         Request::MeetingJoin { meeting } => server.join_meeting(user, *meeting, now_ms).map(|(room, call)| {
             let follow = media_device.and_then(|device| media_follow(server, &room, user, call, device, now_ms));
             (Response::Ok { cursor: call }, follow)
@@ -2143,6 +2155,8 @@ enum Follow {
     Picture(crewcraft_proto::pictures::PictureAnswer),
     /// The notes frame after `MeetingNotes` (task T558).
     Notes(crewcraft_proto::meeting_notes::Notes),
+    /// The meeting roles frame answering `MeetingRoles` (task T566).
+    MeetingRoles(crewcraft_proto::call_roles::MeetingRoles),
     /// The attendance frame answering `Attendance` (task T557).
     Attendance(crewcraft_proto::attendance::Attendance),
     Guest(GuestReply),

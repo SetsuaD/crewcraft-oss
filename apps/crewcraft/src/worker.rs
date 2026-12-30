@@ -43,6 +43,7 @@ use std::time::{Duration, Instant};
 use crewcraft_client_core::call_acts::{CallAct, CallNow};
 use crewcraft_client_core::call_history::PastCall;
 use crewcraft_client_core::call_roles;
+use crewcraft_client_core::call_roles::MeetingRoles;
 use crewcraft_client_core::devices::{EndDevice, OwnDevice};
 use crewcraft_client_core::guest::GuestReply;
 use crewcraft_client_core::presence::{Absence, Choice, Presence};
@@ -434,6 +435,15 @@ pub enum Event {
     NotesSaved {
         meeting: u64,
         answer: Result<Notes, Option<String>>,
+    },
+    /// Whether who will do what in a meeting can be chosen beforehand, before every `SignedIn` (task T566).
+    MeetingRolesOffered(bool),
+    /// The roles of meeting `meeting` after `MeetingRoles`, or why they are not changed or cannot be read; and who is in its
+    /// room, when that only asked.
+    MeetingRoles {
+        meeting: u64,
+        answer: Result<MeetingRoles, String>,
+        members: Option<Members>,
     },
     /// Whether the server tells who came to a meeting, before every `SignedIn` (task T557).
     AttendanceOffered(bool),
@@ -1209,6 +1219,15 @@ pub(crate) fn meeting_refusal(code: u16) -> &'static str {
         4 => "Check the title, start, length and agenda: the meeting must not end in the past.",
         14 => "That meeting was not found.",
         _ => "The server refused that change.",
+    }
+}
+
+/// Why the server refused something about who will do what in a meeting.
+pub(crate) fn roles_refusal(code: u16) -> &'static str {
+    match code {
+        3 => "Only whoever called this meeting and the admins of its room can change this, and only until somebody has joined.",
+        4 => "Only people in the meeting's room can present, up to 64 of them.",
+        other => meeting_refusal(other),
     }
 }
 
@@ -2108,6 +2127,7 @@ impl Run {
                 }
                 Some(Input::Command(Command::SaveNotes { meeting, version, text })) => self.save_notes(meeting, version, text),
                 Some(Input::Command(Command::CloseNotes)) => self.open_notes = None,
+                Some(Input::Command(Command::MeetingRoles { room, meeting, act })) => self.meeting_roles(&room, meeting, act),
                 Some(Input::Command(Command::Attendance { meeting })) => self.tell_attendance(meeting),
                 Some(Input::Command(Command::AttendanceFile { title, attendance, to })) => {
                     let to = to.or_else(|| downloads_path(&crewcraft_desktop_ui::attendance_file_name(&title)));
@@ -2354,6 +2374,7 @@ impl Run {
         let versions_offered = session.versions_offered();
         let call_history_offered = session.call_history_offered();
         let attendance_offered = session.attendance_offered();
+        let meeting_roles_offered = session.meeting_roles_offered();
         let notes_offered = session.notes_offered();
         let presence_offered = session.presence_offered();
         let absences_offered = session.absences_offered();
@@ -2422,6 +2443,7 @@ impl Run {
         self.emit(Event::VersionsOffered(versions_offered));
         self.emit(Event::CallHistoryOffered(call_history_offered));
         self.emit(Event::AttendanceOffered(attendance_offered));
+        self.emit(Event::MeetingRolesOffered(meeting_roles_offered));
         self.emit(Event::NotesOffered(notes_offered));
         self.emit(Event::PresenceOffered(presence_offered));
         self.emit(Event::AbsencesOffered(absences_offered));
@@ -4031,6 +4053,23 @@ impl Run {
             self.open_notes = Some(OpenNotes { meeting, known: Some(version), asked: Instant::now() });
             self.read_notes();
         }
+    }
+
+    /// Read who will do what in a meeting, or change it (T566).
+    fn meeting_roles(&mut self, room: &str, meeting: u64, act: CallAct) {
+        let asks = act == CallAct::Look;
+        let answer = self.session.as_mut().map(|session| {
+            let roles = session.meeting_roles(meeting, act)?;
+            let members = if asks && session.manages_members() { Some(session.list_members(room)?) } else { None };
+            Ok((roles, members))
+        });
+        let (answer, members) = match answer {
+            None => (Err(NOT_CONNECTED.to_owned()), None),
+            Some(Ok((roles, members))) => (Ok(roles), members),
+            Some(Err(LabError::Chat(ChatError::Rejected(code)))) => (Err(roles_refusal(code).to_owned()), None),
+            Some(Err(error)) => (Err(self.request_failed(error).to_string()), None),
+        };
+        self.emit(Event::MeetingRoles { meeting, answer, members });
     }
 
     /// Read who came to a meeting (T557).

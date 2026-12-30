@@ -377,7 +377,8 @@ Whoever leads may always do everything.
 - The app mutes the microphone and stops the camera and the screen of somebody who may not have them on any more, says
   why, and turns on nothing that nobody would get. What a person may do again is theirs to turn on.
 - The roles belong to the call and are in the journal: a presenter who comes back still is one, and after a restart the
-  call is as it was. The next call of the room begins without them. A meeting cannot have them set beforehand yet.
+  call is as it was. The next call of the room begins without them, unless it is that of a meeting for which
+  they were chosen beforehand (docs/MEETINGS.md, T566).
 - A guest of a meeting is no presenter: where only presenters may speak, a guest listens.
 - An older app does not say that its person is not heard. Its call goes on, and nothing of it is passed on.
 - What a section carries is told by its place in the offer, and the media server cannot look into the pictures. So

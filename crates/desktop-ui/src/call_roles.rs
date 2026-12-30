@@ -2,7 +2,8 @@
 //! leads the call, who chooses that here.
 //!
 //! Called by `call_acts.rs`, whose `CallNow` has the roles and whose rows these are drawn with; and by `call_bar.rs`,
-//! `call_stage.rs` and `share.rs` before they turn something on. The media server passes nothing on that a person may not
+//! `call_stage.rs` and `share.rs` before they turn something on; the choices and the words also by `meeting_roles.rs`, where
+//! they are for a meeting that has not begun (task T566). The media server passes nothing on that a person may not
 //! send. Here it is said to them, so that nobody speaks and is not heard.
 
 use crewcraft_client_core::call_acts::{CallAct, CallNow};
@@ -64,38 +65,12 @@ impl Window {
         if !self.call_roles.open || !self.chooses_presenters() {
             return;
         }
-        let mut acts = Vec::new();
-        part(ui, ("call-roles", "all"), |ui| {
-            if height > 0.0 {
-                ui.spacing_mut().interact_size.y = TOUCH_TARGET;
-            }
-            ui.horizontal_wrapped(|ui| {
-                for what in [SPEAK, SHOW, SHARE] {
-                    let mut everybody = roles.only & what == 0;
-                    if ui.checkbox(&mut everybody, format!("Everybody may {}", in_words(what))).changed() {
-                        acts.push(CallAct::OnlyPresenters(roles.only ^ what));
-                    }
-                }
-            });
-        });
+        let mut acts = everybody_may(ui, "call-roles", roles, height);
         let people = self.others_in_call();
         if roles.only != 0 && !people.is_empty() {
             let row = if height > 0.0 { TOUCH_TARGET } else { ui.spacing().interact_size.y } + ui.spacing().item_spacing.y;
             ScrollArea::vertical().id_salt("crewcraft-call-presenters").max_height(ROWS * row).show(ui, |ui| {
-                if height > 0.0 {
-                    ui.spacing_mut().interact_size.y = TOUCH_TARGET;
-                }
-                for person in people {
-                    let mut presents = roles.presenters.contains(&person);
-                    // A name of its own, so that the focus stays on it when somebody before it comes or goes.
-                    let shown = part(ui, ("call-presents", &person), |ui| ui.checkbox(&mut presents, format!("{person} presents")));
-                    if shown.gained_focus() {
-                        shown.scroll_to_me(None);
-                    }
-                    if shown.changed() {
-                        acts.push(if presents { CallAct::Present(person) } else { CallAct::StopPresenting(person) });
-                    }
-                }
+                acts.extend(who_presents(ui, "call-presents", roles, people, height));
             });
         }
         acts.into_iter().for_each(|act| self.call_act(act));
@@ -109,9 +84,57 @@ impl Window {
     }
 }
 
+/// What everybody may do: a checkbox for each part, and what was chosen with them.
+pub(crate) fn everybody_may(ui: &mut Ui, id: &str, roles: &CallRoles, height: f32) -> Vec<CallAct> {
+    let mut acts = Vec::new();
+    part(ui, (id, "all"), |ui| {
+        if height > 0.0 {
+            ui.spacing_mut().interact_size.y = TOUCH_TARGET;
+        }
+        ui.horizontal_wrapped(|ui| {
+            for what in [SPEAK, SHOW, SHARE] {
+                let mut everybody = roles.only & what == 0;
+                if ui.checkbox(&mut everybody, format!("Everybody may {}", in_words(what))).changed() {
+                    acts.push(CallAct::OnlyPresenters(roles.only ^ what));
+                }
+            }
+        });
+    });
+    acts
+}
+
+/// Who of `people` presents: a checkbox for each, and what was chosen with them.
+pub(crate) fn who_presents(ui: &mut Ui, id: &str, roles: &CallRoles, people: Vec<String>, height: f32) -> Vec<CallAct> {
+    let mut acts = Vec::new();
+    for person in people {
+        let mut presents = roles.presenters.contains(&person);
+        // A name of its own, so that the focus stays on it when somebody before it comes or goes.
+        let shown = part(ui, (id, &person), |ui| {
+            if height > 0.0 {
+                ui.spacing_mut().interact_size.y = TOUCH_TARGET;
+            }
+            ui.checkbox(&mut presents, format!("{person} presents"))
+        });
+        if shown.gained_focus() {
+            shown.scroll_to_me(None);
+        }
+        if shown.changed() {
+            acts.push(if presents { CallAct::Present(person) } else { CallAct::StopPresenting(person) });
+        }
+    }
+    acts
+}
+
 /// What everybody in the call reads about the roles, while there are any.
 pub(crate) fn roles_text(now: &CallNow, me: &str) -> Option<String> {
-    let roles = now.roles.as_ref().filter(|roles| roles.only != 0)?;
+    limits_text(now.roles.as_ref()?, me)
+}
+
+/// What only presenters may do, and who they are; `None` while everybody may do everything.
+pub(crate) fn limits_text(roles: &CallRoles, me: &str) -> Option<String> {
+    if roles.only == 0 {
+        return None;
+    }
     let (mine, others): (Vec<&str>, Vec<&str>) = roles.presenters.iter().map(String::as_str).partition(|person| *person == me);
     let mut named: Vec<String> = mine.iter().map(|_| "you".to_owned()).chain(others.into_iter().map(str::to_owned)).collect();
     let more = named.len().saturating_sub(NAMED);

@@ -43,6 +43,7 @@ pub mod licenses;
 mod look_into;
 mod markup;
 mod meeting_notes;
+mod meeting_roles;
 mod members;
 mod mentions;
 mod new_room;
@@ -410,6 +411,15 @@ pub enum Update {
     NotesSaved {
         meeting: u64,
         answer: Result<crewcraft_client_core::meeting_notes::Notes, Option<String>>,
+    },
+    /// Whether who will do what in a meeting can be chosen beforehand (T566).
+    MeetingRolesOffered(bool),
+    /// The roles of meeting `meeting` after `Command::MeetingRoles`, or why they are not changed or cannot be read. With them,
+    /// when that only asked, who is in its room.
+    MeetingRoles {
+        meeting: u64,
+        answer: Result<crewcraft_client_core::call_roles::MeetingRoles, String>,
+        members: Option<crewcraft_proto::members::Members>,
     },
     /// Whether the server tells who came to a meeting (T557).
     AttendanceOffered(bool),
@@ -924,6 +934,8 @@ impl fmt::Debug for Update {
             Self::NotesOffered(offered) => f.debug_tuple("NotesOffered").field(offered).finish(),
             Self::Notes { meeting, .. } => f.debug_struct("Notes").field("meeting", meeting).finish_non_exhaustive(),
             Self::NotesSaved { meeting, .. } => f.debug_struct("NotesSaved").field("meeting", meeting).finish_non_exhaustive(),
+            Self::MeetingRolesOffered(offered) => f.debug_tuple("MeetingRolesOffered").field(offered).finish(),
+            Self::MeetingRoles { meeting, .. } => f.debug_struct("MeetingRoles").field("meeting", meeting).finish_non_exhaustive(),
             Self::AttendanceOffered(offered) => f.debug_tuple("AttendanceOffered").field(offered).finish(),
             Self::Attendance { meeting, .. } => f.debug_struct("Attendance").field("meeting", meeting).finish_non_exhaustive(),
             Self::CallHistoryOffered(offered) => f.debug_tuple("CallHistoryOffered").field(offered).finish(),
@@ -1367,6 +1379,7 @@ pub struct Window {
     calendar: calendar::Calendar,
     attendance: attendance::Attending,
     notes: meeting_notes::Writing,
+    meeting_roles: meeting_roles::Choosing,
     /// The New room form (T317).
     new_room: new_room::NewRoom,
     members: members::MembersPane,
@@ -1944,6 +1957,8 @@ impl Window {
             Update::NotesOffered(offered) => self.notes.offered = offered,
             Update::Notes { meeting, answer } => self.notes_told(meeting, answer),
             Update::NotesSaved { meeting, answer } => self.notes_saved(meeting, answer),
+            Update::MeetingRolesOffered(offered) => self.meeting_roles.offered = offered,
+            Update::MeetingRoles { meeting, answer, members } => self.meeting_roles_told(meeting, answer, members),
             Update::AttendanceOffered(offered) => self.attendance.offered = offered,
             Update::Attendance { meeting, answer } => self.attendance_told(meeting, answer),
             Update::CallHistoryOffered(offered) => {
@@ -2261,6 +2276,7 @@ impl Window {
                 self.continued.clear();
                 self.calendar = calendar::Calendar::default();
                 self.attendance.shown = None;
+                self.meeting_roles.page = None;
                 self.notes.page = None;
                 self.new_room = new_room::NewRoom::default();
                 self.members = members::MembersPane::default();

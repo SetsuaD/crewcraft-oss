@@ -91,11 +91,14 @@ frames and gets `Other` for a meeting line. Strings as elsewhere in `request` (`
 - Request 117 `MeetingNotes` (T558): `u8 ask | u64 meeting | u64 version`, and to save `text` after it, only with
   `more::MEETING_NOTES`. Answered `Ok { cursor }` with the version of the notes, 0 when there are none. Reading them names
   the version the client has, and frame 187 follows only when they are another (`crates/proto/src/meeting_notes.rs`).
+- Request 122 `MeetingRoles` (T566): `u64 meeting | act`, only with `more::MEETING_ROLES`: an act of `CallAct` about roles, or
+  `Look`. Answered `Ok { cursor }` with the meeting, then frame 193 with the roles as they are then and whether the person
+  may change them (`crates/proto/src/call_roles.rs`). A presenter who is not in the room, or the 65th, is `E_BAD_TEXT`.
 - Push 85 `MeetingLine`: `u64 meeting | u8 change (1 scheduled, 2 edited, 3 cancelled) | u64 version | str author | str
   text`, an event that advances the cursor, like `CallLine`. A client refreshes its agenda when it sees one.
 - Errors: unknown meeting or not in its room, `E_NO_SUCH_MEETING` (14); stale version, `E_CONFLICT` (13); started or
   cancelled, or not allowed to change it, `E_NOT_ALLOWED` (3); a bad title, agenda, length or window, `E_BAD_TEXT` (4).
-- Journal: one record tag, 40, with a kind byte inside (scheduled, edited, cancelled, call linked), so meetings take one
+- Journal: one record tag, 40, with a kind byte inside (scheduled, edited, cancelled, call linked, notes saved, roles chosen), so meetings take one
   tag of the server's journal format.
 
 ## Staff-call media
@@ -327,6 +330,23 @@ at once when the person has nothing unsaved, and is announced otherwise; it neve
 Leaving the page or the calendar saves it, and the page closes when the server has it. When it could not be saved, the
 page and its words stay, also behind the closed calendar, until the person saves or discards them or signs out.
 
+## Who will present in a meeting (T566)
+
+**Built.** Presenters of, at a meeting that nobody has joined yet, opens a page of the Calendar on which speaking, showing a
+camera and sharing a screen are each left to everybody or to presenters, and on which presenters are picked from the people
+of the room. Whoever called the meeting and the admins of the room choose. Everybody else in the room reads it.
+
+The meeting's call begins with these roles (`crates/server-core/src/meeting_roles.rs`), and every later call of the same
+meeting does too. What they do in the call, and how the media server enforces them, is in docs/CALLS.md (T565).
+
+- **Whoever comes first does not lead such a call.** In other calls the person who started it does. Here that would be
+  anybody who came early, and they could let everybody speak. Whoever called the meeting and the admins of the room lead it.
+- From the first call on, the roles are changed in the call, for that call.
+- A call that was already open in the room gets them when the first person joins it through the meeting, unless somebody
+  chose roles in it before.
+- A guest is never a presenter.
+- A meeting's call is the room's, so while nobody has joined through the meeting, a call started in the room has no roles.
+
 ## From the command line (T531)
 
 The development client `crewcraft lab chat` does what the calendar and the lobby do (`apps/crewcraft/src/meeting_commands.rs`).
@@ -341,6 +361,8 @@ Starts are written and shown as `YYYY-MM-DD HH:MM` in the time zone of the compu
   is in, as for `meetings`; without it that is this week, and without a folder the file goes to Downloads.
 - `meeting attendance <number.version>` tells who came to a meeting (T557). With `file` after it, and a folder or nothing for
   Downloads, it is saved as a file for a spreadsheet.
+- `meeting roles <number.version>` shows who may do what in a meeting when it begins (T566). After it, `only presenters` with any
+  of `speak`, `show` and `share`, `everybody`, `present PERSON` or `present no more PERSON` changes that, as in a call.
 - `meeting notes <number.version>` shows the notes of a meeting (T558). With `add` and a text after it that text becomes their
   last line, and with `from` and a file the file takes their place.
 - `meeting guests <start> <minutes> <days> <name> | <title> | <agenda>` schedules a meeting with guests, whose link works that

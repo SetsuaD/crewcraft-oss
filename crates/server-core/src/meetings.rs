@@ -5,7 +5,7 @@
 //!
 //! Owns: `Meetings` (the state, rebuilt from the journal), the meeting records' replay (`replay`, called by
 //! `DurableServer::open`), and `DurableServer::schedule_meeting/edit_meeting/cancel_meeting/join_meeting`,
-//! `meetings_between`, `meeting`, `meeting_for`. `meeting_notes` keeps the notes that go with a meeting here. Calls `server::Server` (membership, system lines), `durable`
+//! `meetings_between`, `meeting`, `meeting_for`. `meeting_notes` keeps the notes that go with a meeting here, and `meeting_roles` who will do what in it. Calls `server::Server` (membership, system lines), `durable`
 //! (records) and `calls` (`DurableServer::call_start`, which joins the room's open call or starts one).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,7 +17,7 @@ use crewcraft_proto::meeting::{
 };
 use crewcraft_proto::meeting_notes::Notes;
 
-use crate::calls::{CallError, duration_text};
+use crate::calls::{CallError, Calls, duration_text};
 use crate::durable::{DurableError, DurableServer};
 use crate::op::{MeetingOp, Op};
 use crate::room::Role;
@@ -59,6 +59,8 @@ pub struct Meetings {
     pub(crate) meetings: BTreeMap<u64, Meeting>,
     /// The notes of the meetings that have some (task T558).
     pub(crate) notes: BTreeMap<u64, Notes>,
+    /// Who will do what in those for which that was chosen (task T566).
+    pub(crate) roles: BTreeMap<u64, crate::call_roles::Roles>,
 }
 
 /// A meeting's fields as a client sends them, before trimming and checks.
@@ -126,7 +128,7 @@ pub(crate) enum Replayed {
 }
 
 /// Apply a meeting record at start-up, as the request that wrote it did. `Err` means the journal does not match.
-pub(crate) fn replay(server: &mut Server, meetings: &mut Meetings, op: Op) -> Result<Replayed, ()> {
+pub(crate) fn replay(server: &mut Server, meetings: &mut Meetings, calls: &mut Calls, op: Op) -> Result<Replayed, ()> {
     let Op::Meeting(record) = op else { return Ok(Replayed::NotMeeting(op)) };
     match record {
         MeetingOp::Scheduled { slug, meeting, actor, start_ms, duration, title, agenda, .. } => {
@@ -171,10 +173,15 @@ pub(crate) fn replay(server: &mut Server, meetings: &mut Meetings, op: Op) -> Re
         MeetingOp::Call { slug, meeting, call } => {
             let record = meetings.meetings.get_mut(&meeting).filter(|record| record.room == slug && !record.cancelled).ok_or(())?;
             record.calls.insert(call);
+            crate::meeting_roles::begin(meetings, calls, meeting, call);
         }
         MeetingOp::Notes { slug, meeting, actor, now_ms, version, text } => {
             let notes = Notes { version, by: actor, at_ms: now_ms, text };
             crate::meeting_notes::keep(server, meetings, &slug, meeting, notes)?;
+        }
+        MeetingOp::Roles { slug, meeting, only, presenters, .. } => {
+            meetings.meetings.get(&meeting).filter(|record| record.room == slug).ok_or(())?;
+            meetings.roles.entry(meeting).or_default().set(only, &presenters);
         }
     }
     Ok(Replayed::Done)
@@ -310,6 +317,7 @@ impl DurableServer {
             if let Some(record) = self.meetings.meetings.get_mut(&meeting) {
                 record.calls.insert(call);
             }
+            crate::meeting_roles::begin(&self.meetings, &mut self.calls, meeting, call);
         }
         Ok((room, call))
     }
@@ -392,7 +400,7 @@ impl DurableServer {
 
     /// The meeting `actor` may change at `version`: in `slug` and visible to them; they may start calls there and are
     /// its owner or a room admin or owner; the version is current; it has no call and is not cancelled.
-    fn changeable_by(&self, slug: &str, actor: &str, meeting: u64, version: u64) -> Result<&Meeting, MeetingError> {
+    pub(crate) fn changeable_by(&self, slug: &str, actor: &str, meeting: u64, version: u64) -> Result<&Meeting, MeetingError> {
         let record = self.visible(actor, meeting).filter(|record| record.room == slug).ok_or(MeetingError::NoSuchMeeting)?;
         let room = self.server.room(slug).map_err(|_| MeetingError::NoSuchMeeting)?;
         let role = room.role(actor).ok_or(MeetingError::NoSuchMeeting)?;

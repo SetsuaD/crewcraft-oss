@@ -18,6 +18,7 @@ use crate::durable::DurableServer;
 use crate::op::Op;
 use crate::room::Role;
 
+/// The roles in a call, or those chosen for a meeting (`meeting_roles`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Roles {
     /// What only presenters may do, as bits of `crewcraft_proto::call_roles`.
@@ -31,6 +32,22 @@ impl Roles {
     /// What the journal says of a call whose roles were `self`.
     pub(crate) fn set(&mut self, only: u8, presenters: &[String]) {
         *self = Self { only, limited: self.limited || only != 0, presenters: presenters.iter().cloned().collect() };
+    }
+
+    /// These roles after `act`; the same after one that is not about roles.
+    pub(crate) fn after(&self, act: &CallAct) -> Self {
+        let mut roles = self.clone();
+        match act {
+            CallAct::OnlyPresenters(what) => roles.only = *what,
+            CallAct::Present(person) => {
+                roles.presenters.insert(person.clone());
+            }
+            CallAct::StopPresenting(person) => {
+                roles.presenters.remove(person);
+            }
+            _ => {}
+        }
+        roles
     }
 
     pub(crate) fn told(&self) -> CallRoles {
@@ -48,14 +65,16 @@ pub struct CallLimits {
 }
 
 impl DurableServer {
-    /// Who leads `call`: whoever started it, the room's admins and owners, and whoever called the meeting it is for.
+    /// Who leads `call`: the room's admins and owners, whoever called the meeting it is for, and whoever started it. The last
+    /// not when somebody chose beforehand what only presenters may do in the meeting: it would be anybody who came first.
     pub(crate) fn who_leads<'a>(&'a self, call: &'a Call) -> impl Fn(&str) -> bool + 'a {
         let room = self.server.room(&call.room).ok();
-        let hosts: Vec<&str> =
-            self.meetings.meetings.values().filter(|meeting| meeting.calls.contains(&call.id)).map(|meeting| meeting.owner.as_str()).collect();
+        let of: Vec<_> = self.meetings.meetings.values().filter(|meeting| meeting.calls.contains(&call.id)).collect();
+        let hosts: Vec<&str> = of.iter().map(|meeting| meeting.owner.as_str()).collect();
+        let chosen = of.iter().any(|meeting| self.meetings.roles.get(&meeting.id).is_some_and(|roles| roles.only != 0));
         move |person| {
             let admin = room.and_then(|room| room.role(person)).is_some_and(|role| role >= Role::Admin);
-            admin || call.started_by == person || hosts.contains(&person)
+            admin || (call.started_by == person && !chosen) || hosts.contains(&person)
         }
     }
 
@@ -63,18 +82,10 @@ impl DurableServer {
     /// not in the call, `NotAllowed` for one presenter too many.
     pub(crate) fn change_call_roles(&mut self, slug: &str, actor: &str, call: u64, act: &CallAct, now_ms: u64) -> Result<(), CallError> {
         let record = self.calls.open_in(slug, call).ok_or(CallError::NoSuchCall)?;
-        let mut roles = record.roles.clone();
-        match act {
-            CallAct::OnlyPresenters(what) => roles.only = *what,
-            CallAct::Present(person) if !record.present.contains_key(person) => return Err(CallError::NoSuchCall),
-            CallAct::Present(person) => {
-                roles.presenters.insert(person.clone());
-            }
-            CallAct::StopPresenting(person) => {
-                roles.presenters.remove(person);
-            }
-            _ => {}
+        if matches!(act, CallAct::Present(person) if !record.present.contains_key(person)) {
+            return Err(CallError::NoSuchCall);
         }
+        let roles = record.roles.after(act);
         if roles == record.roles {
             return Ok(());
         }

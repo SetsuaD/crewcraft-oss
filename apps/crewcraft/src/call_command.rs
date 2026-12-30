@@ -161,7 +161,7 @@ fn typed(worker: &Worker, now: &mut Now, room: &str, call: u64, line: &str, say:
 }
 
 /// What `line` asks to do in the call besides speaking; `None` when it is something else, and why it cannot be.
-fn act(line: &str) -> Option<Result<CallAct, String>> {
+pub(crate) fn act(line: &str) -> Option<Result<CallAct, String>> {
     let act = match line {
         "hand up" => CallAct::RaiseHand,
         "hand down" => CallAct::LowerHand,

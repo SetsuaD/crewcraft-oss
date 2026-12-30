@@ -172,6 +172,9 @@ organization plug in its own identity provider and authorization service instead
   and after it; a guest of the room reads it. A change shows within seconds to whoever has the notes open. When two people
   write at the same time, both changes are kept, and when they changed the same lines the one who saved last is told to look
   through them. Leaving the notes saves them, and words that could not be saved stay on the screen.
+- **Presenters.** Before a meeting begins, whoever called it and the admins of its room can leave speaking, showing a camera
+  and sharing a screen to presenters whom they pick, and the meeting's call begins that way. Whoever joins first does not
+  lead such a call.
 - **Restricted networks.** For networks that allow only TCP port 443, media can go through a TLS-wrapped relay that
   answers only to its own server name.
 - **Also in scope:** background blur processed without any outside service; recording and transcription, which ask

@@ -13,6 +13,7 @@ use crewcraft_proto::activity::{ActivityFilter, ActivityKind, ActivitySnapshot};
 use crewcraft_proto::attendance::Attendance;
 use crewcraft_proto::call_acts::{CallAct, CallNow};
 use crewcraft_proto::call_history::PastCall;
+use crewcraft_proto::call_roles::MeetingRoles;
 use crewcraft_proto::devices::{EndDevice, OwnDevice};
 use crewcraft_proto::directory::{DirectoryAnswer, DirectoryAsk};
 use crewcraft_proto::find::{Ask, Found};
@@ -1853,6 +1854,28 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     && answered == id
                 {
                     return Ok(now);
+                }
+            }
+        }
+    }
+
+    /// Whether who will do what in a meeting can be chosen beforehand (`more::MEETING_ROLES`, task T566).
+    pub fn meeting_roles_offered(&self) -> bool {
+        self.meetings() && self.more & crewcraft_proto::more::MEETING_ROLES != 0
+    }
+
+    /// The roles of meeting `meeting`, after `act`, one about roles, or `Look` (task T566): `MeetingRoles`, then its frame.
+    pub fn meeting_roles(&mut self, meeting: u64, act: CallAct, deadline: Instant) -> Result<MeetingRoles, ChatError> {
+        if !self.meeting_roles_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = self.accepted(Request::MeetingRoles { meeting, act }, deadline)?;
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::MeetingRoles { id: answered, roles } = event
+                    && answered == id
+                {
+                    return Ok(roles);
                 }
             }
         }

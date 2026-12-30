@@ -49,6 +49,7 @@ pub mod linked_room;
 pub mod look_into;
 pub mod media;
 pub mod meeting_notes;
+pub mod meeting_roles;
 pub mod meetings;
 pub mod members;
 pub mod mentions;

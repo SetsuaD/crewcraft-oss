@@ -114,6 +114,8 @@
 //!   person's own. See `pictures` for its fields and the frame (190).
 //! - tag 121 `Repeat` (task T563), announced by `more::REPEATS`: a message the server sends at each of several times. See
 //!   `later` for its fields, and for the frame (191) that then answers `Waiting`.
+//! - tag 122 `MeetingRoles` (task T566), announced by `more::MEETING_ROLES`: who will do what in a meeting. See `call_roles`
+//!   for its fields and the frame (193).
 //! - tags 104 `LIST_FOLDER`, 105 `LIST_DOCUMENT` and 106 `CHANGE_LIBRARY` (task T541), announced by `more::LIBRARIES`:
 //!   `Library`. See `library` for their fields and the frames that follow the first two (178, 179). 107 `TAKE_FILE` (T543)
 //!   is another `Library`, answered by an id frame (133), and so is 108 `FIND_DOCUMENTS` (T546), answered by a found frame
@@ -475,6 +477,8 @@ pub const DIRECTORY: u8 = 119;
 /// `Picture` (task T561).
 pub const PICTURE: u8 = 120;
 pub const REPEAT: u8 = 121;
+/// `MeetingRoles` (task T566).
+pub const MEETING_ROLES: u8 = 122;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -922,6 +926,11 @@ pub enum Request {
     },
     /// Read or save the notes of a meeting (task T558; `meeting_notes`).
     MeetingNotes(NotesAsk),
+    /// How meeting `meeting`'s call will begin, after doing `act`, one about roles, or `Look` (task T566; `call_roles`).
+    MeetingRoles {
+        meeting: u64,
+        act: crate::call_acts::CallAct,
+    },
     /// Read when people work, or give the person's own hours (task T559; `work_hours`).
     WorkHours(crate::work_hours::HoursAsk),
     /// Find people, read a card, or give the person's own details (task T560; `directory`).
@@ -1378,6 +1387,12 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.extend_from_slice(&id.to_be_bytes());
             crate::later::write_draft(&mut out, draft)?;
         }
+        Request::MeetingRoles { meeting, act } => {
+            out.push(MEETING_ROLES);
+            out.extend_from_slice(&id.to_be_bytes());
+            out.extend_from_slice(&meeting.to_be_bytes());
+            crate::call_acts::write_act(&mut out, act)?;
+        }
         Request::Repeat { draft, repeat } => {
             out.push(REPEAT);
             out.extend_from_slice(&id.to_be_bytes());
@@ -1827,7 +1842,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != CALL_ACT
         && tag != SET_ABSENCE
         && tag != LIST_GROUPS
-        && !(CREATE_TEAM..=REPEAT).contains(&tag)
+        && !(CREATE_TEAM..=MEETING_ROLES).contains(&tag)
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -2239,6 +2254,14 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         ATTENDANCE => Request::Attendance { meeting: read_u64(bytes, &mut pos)? },
         WORK_HOURS => Request::WorkHours(crate::work_hours::read_ask(bytes, &mut pos)?),
         DIRECTORY => Request::Directory(crate::directory::read_ask(bytes, &mut pos)?),
+        MEETING_ROLES => {
+            let meeting = read_u64(bytes, &mut pos)?;
+            let act = crate::call_acts::read_act(bytes, &mut pos)?;
+            if act != crate::call_acts::CallAct::Look && !act.is_about_roles() {
+                return Err(CodecError::BadKind(MEETING_ROLES));
+            }
+            Request::MeetingRoles { meeting, act }
+        }
         REPEAT => {
             let draft = crate::later::read_draft(bytes, &mut pos)?;
             Request::Repeat { draft, repeat: crate::later::read_repeat(bytes, &mut pos)? }
@@ -2950,7 +2973,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 122, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 123, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

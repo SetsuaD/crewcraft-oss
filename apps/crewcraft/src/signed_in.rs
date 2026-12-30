@@ -16,6 +16,7 @@ use crewcraft_client_core::room_view::{GuestLobbyState, Importance, Shown, Unloa
 use crewcraft_client_core::sections::{self, Edit, Section};
 use crewcraft_proto::call_acts::{CallAct, CallNow};
 use crewcraft_proto::call_history::PastCall;
+use crewcraft_proto::call_roles::MeetingRoles;
 use crewcraft_proto::devices::{EndDevice, OwnDevice};
 use crewcraft_proto::directory::{DirectoryAnswer, DirectoryAsk};
 use crewcraft_proto::feedback::{self, Feedback};
@@ -1208,6 +1209,16 @@ impl SignedInSession {
         }
         let request = Request::MeetingCancel { room: room.to_owned(), meeting, version };
         self.chat.meeting_request(request, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether who will do what in a meeting can be chosen beforehand (task T566).
+    pub fn meeting_roles_offered(&self) -> bool {
+        self.chat.meeting_roles_offered()
+    }
+
+    /// The roles of meeting `meeting`, after `act`, one about roles, or `Look` (task T566).
+    pub fn meeting_roles(&mut self, meeting: u64, act: CallAct) -> Result<MeetingRoles, LabError> {
+        self.chat.meeting_roles(meeting, act, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether the server keeps notes for meetings (task T558).

@@ -284,6 +284,9 @@ pub enum Command {
     SaveNotes { meeting: u64, version: u64, text: String },
     /// Stop reading them.
     CloseNotes,
+    /// Tell who will do what in meeting `meeting` of `room`, after doing `act`, one about roles; `Look` only asks, and also who
+    /// is in the room (task T566).
+    MeetingRoles { room: String, meeting: u64, act: crewcraft_client_core::call_acts::CallAct },
     /// Tell who came to meeting `meeting` (task T557).
     Attendance { meeting: u64 },
     /// Write who came to the meeting called `title` as a file for a spreadsheet (task T557): to `to`, or, with `None`, to a new

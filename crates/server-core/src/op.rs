@@ -106,7 +106,8 @@
 //!   `str actor | u64 now_ms | u64 start_ms | u16 duration | str title | str agenda`; kind 2 edited: `str actor | u64
 //!   now_ms | u64 version | u64 start_ms | u16 duration | str title | str agenda`; kind 3 cancelled: `str actor | u64
 //!   now_ms | u64 version`; kind 4 call linked: `u64 call`; kind 5 notes saved (task T558): `str actor | u64 now_ms | u64
-//!   version | str text`
+//!   version | str text`; kind 6 roles chosen (task T566): `str actor | u64 now_ms | u8 only | u32 count | count x str`, as in
+//!   tag 85
 //! - tag 24 `ImportFiles` (task T350e): `str slug | str key | u8 count | count × (str name | u64 size | u8 stored (0 or
 //!   1) | [16 file id when stored])`, the message's whole file list
 //! - tag 52 `ImportDetails` (task T350g): `str slug | str key | u64 quoted (0 for none, or as it was) | u16 count | count
@@ -134,6 +135,8 @@ pub enum MeetingOp {
     Call { slug: String, meeting: u64, call: u64 },
     /// `actor` saved the meeting's notes, which are then `text` at `version` (task T558).
     Notes { slug: String, meeting: u64, actor: String, now_ms: u64, version: u64, text: String },
+    /// `actor` chose who will do what in the meeting (task T566, `meeting_roles`).
+    Roles { slug: String, meeting: u64, actor: String, now_ms: u64, only: u8, presenters: Vec<String> },
 }
 
 /// Longest string field, in bytes.
@@ -871,11 +874,7 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             out.extend_from_slice(&call.to_be_bytes());
             encode_str(&mut out, actor)?;
             out.extend_from_slice(&now_ms.to_be_bytes());
-            out.push(*only);
-            out.extend_from_slice(&u32::try_from(presenters.len()).map_err(|_| CodecError::FieldLength)?.to_be_bytes());
-            for person in presenters {
-                encode_str(&mut out, person)?;
-            }
+            encode_roles(&mut out, *only, presenters)?;
         }
         Op::ImportRoom { key, name } => {
             out.push(IMPORT_ROOM);
@@ -1634,9 +1633,7 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             let call = decode_u64(bytes, &mut pos)?;
             let actor = decode_str(bytes, &mut pos)?;
             let now_ms = decode_u64(bytes, &mut pos)?;
-            let [only] = decode_array::<1>(bytes, &mut pos)?;
-            let count = u32::from_be_bytes(decode_array::<4>(bytes, &mut pos)?);
-            let presenters = (0..count).map(|_| decode_str(bytes, &mut pos)).collect::<Result<_, _>>()?;
+            let (only, presenters) = decode_roles(bytes, &mut pos)?;
             if pos != bytes.len() {
                 return Err(CodecError::TrailingBytes);
             }
@@ -2285,13 +2282,34 @@ fn encode_meeting(out: &mut Vec<u8>, record: &MeetingOp) -> Result<(), CodecErro
             out.extend_from_slice(&version.to_be_bytes());
             encode_str(out, text)?;
         }
+        MeetingOp::Roles { slug, meeting, actor, now_ms, only, presenters } => {
+            out.push(6);
+            encode_str(out, slug)?;
+            out.extend_from_slice(&meeting.to_be_bytes());
+            encode_str(out, actor)?;
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            encode_roles(out, *only, presenters)?;
+        }
     }
     Ok(())
 }
 
+/// `u8 only | u32 count | count x str`.
+fn encode_roles(out: &mut Vec<u8>, only: u8, presenters: &[String]) -> Result<(), CodecError> {
+    out.push(only);
+    out.extend_from_slice(&u32::try_from(presenters.len()).map_err(|_| CodecError::FieldLength)?.to_be_bytes());
+    presenters.iter().try_for_each(|person| encode_str(out, person))
+}
+
+fn decode_roles(bytes: &[u8], pos: &mut usize) -> Result<(u8, Vec<String>), CodecError> {
+    let [only] = decode_array::<1>(bytes, pos)?;
+    let count = u32::from_be_bytes(decode_array::<4>(bytes, pos)?);
+    Ok((only, (0..count).map(|_| decode_str(bytes, pos)).collect::<Result<_, _>>()?))
+}
+
 fn decode_meeting(bytes: &[u8], pos: &mut usize) -> Result<MeetingOp, CodecError> {
     let [kind] = decode_array::<1>(bytes, pos)?;
-    if !(1..=5).contains(&kind) {
+    if !(1..=6).contains(&kind) {
         return Err(CodecError::BadKind(kind));
     }
     let slug = decode_str(bytes, pos)?;
@@ -2302,6 +2320,10 @@ fn decode_meeting(bytes: &[u8], pos: &mut usize) -> Result<MeetingOp, CodecError
     }
     let actor = decode_str(bytes, pos)?;
     let now_ms = decode_u64(bytes, pos)?;
+    if kind == 6 {
+        let (only, presenters) = decode_roles(bytes, pos)?;
+        return Ok(MeetingOp::Roles { slug, meeting, actor, now_ms, only, presenters });
+    }
     let version = if kind == 1 { 1 } else { decode_u64(bytes, pos)? };
     if kind == 3 {
         return Ok(MeetingOp::Cancelled { slug, meeting, actor, now_ms, version });
