@@ -110,6 +110,8 @@ pub struct DurableServer {
     pub(crate) service_reads: crate::service_reads::ServiceReads,
     /// How long messages are kept, and what is held (task T577).
     pub(crate) keeping: crate::keeping::Keeping,
+    /// How the sound of calls was, day by day (task T580).
+    pub(crate) call_reports: crate::call_reports::CallReports,
     /// What was done to other people's messages and `take_moderated` has not returned yet (tasks T477, T479).
     pub(crate) moderated: Vec<Moderated>,
     /// What moderators read and `take_looked` has not returned yet (task T495).
@@ -320,6 +322,7 @@ impl DurableServer {
         let mut libraries = crate::library::Libraries::default();
         let mut service_reads = crate::service_reads::ServiceReads::default();
         let mut keeping = crate::keeping::Keeping::default();
+        let mut call_reports = crate::call_reports::CallReports::default();
         for (index, record) in records.iter().enumerate() {
             let op = decode_op(record).map_err(|_| DurableError::Corrupt { index })?;
             watch(&op, &server, &imports);
@@ -481,6 +484,10 @@ impl DurableServer {
                 continue;
             }
             keeping.apply(&op);
+            if let Op::CallReport { day, report } = &op {
+                call_reports.add(*day, report);
+                continue;
+            }
             if let Op::Old { slug, messages, told } = &op {
                 let stores = crate::keeping::Stores {
                     server: &mut server,
@@ -633,6 +640,7 @@ impl DurableServer {
             libraries,
             service_reads,
             keeping,
+            call_reports,
             moderated: Vec::new(),
             looked: Vec::new(),
         })
@@ -1438,7 +1446,8 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         | Op::Poll { .. }
         | Op::Keep { .. }
         | Op::Hold { .. }
-        | Op::Old { .. } => Ok(0),
+        | Op::Old { .. }
+        | Op::CallReport { .. } => Ok(0),
         // Handled by `import::replay` (task T350a).
         Op::ImportRoom { .. }
         | Op::ImportMessage { .. }

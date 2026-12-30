@@ -507,6 +507,14 @@ never in it, the row above the message box offers to leave a voice message (`cra
 the voice message above, sent like any other: the server knows nothing of it. The window decides from the call's own
 reports, so an app that was not in the call offers nothing. `crewcraft call` says that nobody else came.
 
+**How a call was, built (T580).** An app that leaves a call says once how its sound was: `CallReport`
+(`crates/proto/src/call_report.rs`), with how far the connection came, how long that took, how often it was lost, how many
+seconds it was good and poor, and whether there was a microphone and a speaker. `apps/crewcraft/src/call_report.rs` keeps
+that during the call; every 5 seconds it asks the media session what was lost each way and how long a packet took
+(`CallMedia::take_carried`). The server takes a report only from somebody who was in that call, and adds it to the counts of
+the day the call started, which `crewcraft-server call-quality` shows ([SERVER.md](SERVER.md)). Nothing about what was said
+or shown is in it, nor an address or a device. Only the voices are judged, not the pictures.
+
 ## The app (T360g)
 
 **Ringing, built (T476).** A call that someone else starts while the app is signed in rings for 30 seconds: the window

@@ -14,6 +14,7 @@
 use crewcraft_proto::directory::{Entry, Field};
 use crewcraft_proto::members::{MemberChange, MemberRole};
 use crewcraft_server_core::account_store::{AccountStore, AppendLog};
+use crewcraft_server_core::call_reports::Counts as Quality;
 use crewcraft_server_core::durable::DurableServer;
 use crewcraft_server_core::import::ARCHIVE_OWNER;
 use crewcraft_server_core::members::{Asked, MemberError};
@@ -99,12 +100,17 @@ pub enum List<'a> {
     /// `USAGE_HEAD`, a line with those numbers for each of the last `days` days up to `now_ms`, and one that starts with
     /// `all` for them together (task T522).
     Usage { days: &'a str, now_ms: u64 },
+    /// `QUALITY_HEAD`, and the same lines of what the apps said of the sound of their calls (task T580).
+    CallQuality { days: &'a str, now_ms: u64 },
     /// How long messages are kept, what is held, and how many are older at `now_ms` (`keeping_admin`, task T577).
     Kept { now_ms: u64 },
 }
 
 /// What the numbers of `List::Usage` are. It starts with what sorts before every day.
 pub const USAGE_HEAD: &str = "#day\tpeople\tmessages\tby services\tfiles\tcalls\tunanswered\tcall minutes";
+
+/// What the numbers of `List::CallQuality` are.
+pub const QUALITY_HEAD: &str = "#day\tin calls\tno media server\tno way through\tcut off\tpoor\tno microphone\tno speaker\tseconds to connect";
 
 /// The lines of `list`, in order.
 pub fn lines<L: AppendLog>(accounts: &AccountStore<L>, rooms: &DurableServer, list: List<'_>) -> Result<Vec<String>, String> {
@@ -132,14 +138,30 @@ pub fn lines<L: AppendLog>(accounts: &AccountStore<L>, rooms: &DurableServer, li
             people.iter().cloned().collect()
         }
         List::Usage { days, now_ms } => {
-            let days = days.parse().ok().filter(|days| (1..=MAX_DAYS).contains(days));
-            let days = days.ok_or_else(|| format!("say for how many days, from 1 to {MAX_DAYS}"))?;
-            let (each, all) = rooms.usage(now_ms, days);
+            let (each, all) = rooms.usage(now_ms, days_of(days)?);
             each.iter().map(|(day, counts)| usage_line(&day.to_string(), counts)).chain([USAGE_HEAD.to_owned(), usage_line("all", &all)]).collect()
+        }
+        List::CallQuality { days, now_ms } => {
+            let (each, all) = rooms.call_quality(now_ms, days_of(days)?);
+            each.iter()
+                .map(|(day, counts)| quality_line(&day.to_string(), counts))
+                .chain([QUALITY_HEAD.to_owned(), quality_line("all", &all)])
+                .collect()
         }
     };
     lines.sort_unstable();
     Ok(lines)
+}
+
+fn days_of(days: &str) -> Result<u16, String> {
+    let days = days.parse().ok().filter(|days| (1..=MAX_DAYS).contains(days));
+    days.ok_or_else(|| format!("say for how many days, from 1 to {MAX_DAYS}"))
+}
+
+fn quality_line(day: &str, counts: &Quality) -> String {
+    let Quality { reports, no_server, no_way, cut, poor, no_microphone, no_speaker, .. } = counts;
+    let wait = counts.wait_ms().map_or_else(|| "-".to_owned(), |ms| format!("{}.{}", ms / 1000, ms % 1000 / 100));
+    format!("{day}\t{reports}\t{no_server}\t{no_way}\t{cut}\t{poor}\t{no_microphone}\t{no_speaker}\t{wait}")
 }
 
 fn usage_line(day: &str, counts: &Counts) -> String {

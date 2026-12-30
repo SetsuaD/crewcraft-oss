@@ -190,7 +190,8 @@ under `tasks/`.
 - Say what does not work or what would be better with the Feedback button: it goes to the service whoever runs the server
   has named, with a picture of the window only if you want that, and you get the number it was given there.
 - Whoever runs the server sees how much it is used, day by day (`crewcraft-server usage`): people, messages, files and
-  calls, as counts only.
+  calls, as counts only. `crewcraft-server call-quality` does the same for the sound of calls: how often there was none and
+  why, and how often it was cut off or poor.
 - Moderators can list all rooms and read any conversation, except a person's own notes. The server writes each list and each
   page they read to its audit log before they see it, and the app tells everybody that moderators can do this.
 - Send a message later: the server sends it at the time you choose, also when your app is closed. Until then you can

@@ -14,6 +14,7 @@ pub mod attendance;
 pub mod bootstrap;
 pub mod call_acts;
 pub mod call_history;
+pub mod call_report;
 pub mod call_roles;
 pub mod current;
 pub mod devices;

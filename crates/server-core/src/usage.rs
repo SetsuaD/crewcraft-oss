@@ -59,14 +59,20 @@ fn day_of(ms: u64) -> Option<NaiveDate> {
     Some(DateTime::from_timestamp_millis(i64::try_from(ms).ok()?)?.date_naive())
 }
 
+/// The last `days` days up to `now_ms`, oldest first: at least one and at most `MAX_DAYS`.
+pub(crate) fn last_days(now_ms: u64, days: u16) -> impl Iterator<Item = NaiveDate> {
+    let days = days.clamp(1, MAX_DAYS);
+    let first = day_of(now_ms).and_then(|today| today.checked_sub_days(Days::new(u64::from(days) - 1)));
+    first.into_iter().flat_map(move |first| first.iter_days().take(usize::from(days)))
+}
+
 impl DurableServer {
     /// The last `days` days up to `now_ms`, oldest first, also those on which nothing happened, and all of them together.
     /// At least one day and at most `MAX_DAYS`.
     pub fn usage<'a>(&'a self, now_ms: u64, days: u16) -> (Vec<(NaiveDate, Counts)>, Counts) {
-        let days = days.clamp(1, MAX_DAYS);
-        let first = day_of(now_ms).and_then(|today| today.checked_sub_days(Days::new(u64::from(days) - 1)));
-        let Some(first) = first else { return (Vec::new(), Counts::default()) };
-        let mut each: Vec<(NaiveDate, Tally<'a>)> = first.iter_days().take(usize::from(days)).map(|day| (day, Tally::default())).collect();
+        let mut each: Vec<(NaiveDate, Tally<'a>)> = last_days(now_ms, days).map(|day| (day, Tally::default())).collect();
+        let Some((first, _)) = each.first() else { return (Vec::new(), Counts::default()) };
+        let first = *first;
         let mut all = Tally::default();
         // Runs `count` on the tally of the day of `ms` and on that of all days, if the day is one of those asked for.
         let mut on = |ms: u64, count: &dyn Fn(&mut Tally<'a>)| {

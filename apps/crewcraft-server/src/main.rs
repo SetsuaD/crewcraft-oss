@@ -159,6 +159,11 @@ crewcraft-server usage <data-directory> [<days>]
     How much the server is used, for each of the last 30 days or as many as you say, and for all of them together:
     people who wrote or called, messages, messages of services, files, calls, calls nobody else joined, and minutes of
     calls. Only counts, with tabs between them; the days are in UTC. Imported history and own notes are not counted.
+crewcraft-server call-quality <data-directory> [<days>]
+    How the sound of calls was, for each of the last 30 days or as many as you say, and for all of them together: how
+    many times somebody was in a call, how often it had no sound because the media server did not answer, or because
+    nothing came through to the app, how often the connection was lost or poor, how many had no microphone or no speaker,
+    and the average seconds until there was sound. The apps say so when they leave a call. Only counts.
 crewcraft-server room <data-directory> <owner> <name>
 crewcraft-server add-member <data-directory> <room> <owner> <member>
 crewcraft-server remove-member <data-directory> <room> <owner> <member>
@@ -311,6 +316,10 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [command, data] if command == "groups" => show_list(Path::new(data), List::Groups, "No groups.")?,
         [command, data] if command == "usage" => show_list(Path::new(data), List::Usage { days: "30", now_ms: now_ms() }, "")?,
         [command, data, days] if command == "usage" => show_list(Path::new(data), List::Usage { days: text_arg(days)?, now_ms: now_ms() }, "")?,
+        [command, data] if command == "call-quality" => show_list(Path::new(data), List::CallQuality { days: "30", now_ms: now_ms() }, "")?,
+        [command, data, days] if command == "call-quality" => {
+            show_list(Path::new(data), List::CallQuality { days: text_arg(days)?, now_ms: now_ms() }, "")?;
+        }
         [command, data, name] if command == "groups" => show_list(Path::new(data), List::Group { name: text_arg(name)? }, "Nobody is in it.")?,
         [command, data, room] if command == "room-members" => {
             show_list(Path::new(data), List::Members { room: text_arg(room)? }, "Nobody is in it.")?

@@ -182,8 +182,33 @@ A line for each day and one, `all`, for them together, with tabs in between: peo
 messages of service accounts, files, calls, calls nobody else joined, and the minutes all calls took. `people` in the
 last line counts each person once. These are only counts: the command names nobody and no room. Days are in UTC, and a call
 counts for the day it started. Deleted messages, imported history and people's own notes are left out. Nothing is recorded
-for this, so it also covers the time before you installed this version. How well a call sounded is not in it: the server
-does not know.
+for this, so it also covers the time before you installed this version.
+
+### Why calls have no sound
+
+```sh
+sudo -u crewcraft crewcraft-server call-quality /var/lib/crewcraft      # the last 30 days
+sudo -u crewcraft crewcraft-server call-quality /var/lib/crewcraft 90   # up to 366
+```
+
+When somebody leaves a call, their app tells the server how its sound was. This counts what the apps said, a line for each
+day and one, `all`, for them together, with tabs in between:
+
+| Column | How many times | Where to look |
+|---|---|---|
+| `in calls` | somebody was in a call | |
+| `no media server` | there was no sound because the media server did not answer this server | `health`; the media server and its link |
+| `no way through` | the media server answered, but nothing came through between it and the app | the firewall: its UDP port must be open from where people are, and `address` in `media.toml` must be the one they reach |
+| `cut off` | the connection was lost during the call, once or more often | the person's network, or a restart of the media server |
+| `poor` | in a tenth of the call or more, words went missing (one in 20) or came late (0.4 seconds there and back) | the person's network, or the media server's |
+| `no microphone`, `no speaker` | there was none that the app could use, during the whole call | the computer's sound settings, and whether the app may use the microphone |
+| `seconds to connect` | on average until there was sound; `-` without anybody who had any | |
+
+Days are in UTC, and a call counts for the day it started. Somebody who was in a call twice counts twice, and one line can
+count somebody in several columns. Whoever left within 5 seconds without sound counts only as having been in a call. The
+command names nobody and no call. Older apps say nothing, nor do guests in a browser or a call on a server without a
+media server. An app that closes by itself or loses its power has no chance to say anything, and one that leaves without a
+connection says it when it has one again.
 
 ### How long messages are kept, and a legal hold
 

@@ -97,6 +97,7 @@ use crate::signed_in::{
     Credentials, E_BAD_TEXT, E_CONFLICT, E_NO_SUCH_DEVICE, E_NOT_ALLOWED, FileOpError, MeetingSave, ResumeTicket, SignedInSession, valid_room,
 };
 use crate::transfers::{For, From, Outcome, OwnCopy, Transfers};
+use crewcraft_proto::call_report::CallReport;
 
 /// The most rooms one worker follows on a server that cannot say which rooms changed (task T354): each of them is
 /// asked for in every poll. On a server that can, the worker follows every room the server lists
@@ -131,6 +132,8 @@ const CALL_TURN: Duration = Duration::from_millis(500);
 /// How long until a lost session with the media server is tried again: the first time, and at most.
 const SOUND_RETRY: Duration = Duration::from_secs(1);
 const SOUND_RETRY_MAX: Duration = Duration::from_secs(15);
+/// The most reports of calls that wait for a connection; the oldest go first (task T580).
+const MAX_CALL_REPORTS: usize = 20;
 
 /// How often the worker polls, and how it backs off while the server cannot be reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1648,6 +1651,7 @@ impl Worker {
             devices: sound,
             in_call: None,
             calls_entered: 0,
+            call_reports: Vec::new(),
             sound: None,
             muted: false,
             credential: None,
@@ -1862,6 +1866,8 @@ struct Run {
     to_self: Sender<Input>,
     devices: Option<Arc<CallDesk>>,
     calls_entered: u64,
+    /// How the sound of calls was, that the server has not heard yet: whose, which call, and what (task T580).
+    call_reports: Vec<(String, u64, CallReport)>,
     sound: Option<CallSound>,
     muted: bool,
     credential: Option<Vec<u8>>,
@@ -2279,6 +2285,7 @@ impl Run {
         if let Some(problem) = self.check_app() {
             self.fail_connection(problem, true);
         }
+        self.send_call_reports();
         self.renew_certificate();
     }
 
@@ -2669,7 +2676,7 @@ impl Run {
         let resumable = self.ticket.is_some() && problem.retryable();
         // The sound goes on while only this connection is lost. With the session itself gone nobody would end it.
         if !resumable {
-            self.out_of_call();
+            self.out_of_call(false);
             self.transfers.give_up();
         }
         if was_signed_in && !resumable {
@@ -2729,7 +2736,7 @@ impl Run {
                             self.shared.set_socket(None);
                             self.members_open = None;
                             self.leave_libraries();
-                            self.out_of_call();
+                            self.out_of_call(false);
                             self.emit(Event::SessionEnded);
                             self.emit(Event::Connected);
                             return;
@@ -2841,7 +2848,7 @@ impl Run {
             session.forget_room(room);
         }
         if self.in_call.as_ref().is_some_and(|(in_room, _)| in_room == room) {
-            self.out_of_call();
+            self.out_of_call(false);
             self.emit(Event::LeftCall { room: room.to_owned(), reason: Some("You are no longer in this room, so you left the call.".to_owned()) });
         }
         // Whoever adds up unread messages (the tray does) stops counting this room's.
@@ -4675,7 +4682,7 @@ impl Run {
         let Ok(sends) = crypto.step(&keys, &boxes) else { return };
         if crypto.replaced() {
             // Out of it here only: the person is still in the call.
-            self.out_of_call();
+            self.out_of_call(false);
             return self.emit(Event::LeftCall { room, reason: Some("You are in this call on another device now.".to_owned()) });
         }
         for send in sends {
@@ -4697,8 +4704,14 @@ impl Run {
         self.order_keys();
     }
 
-    /// This app is in no call: its sound ends, and the microphone closes. Returns the room of the call it was in.
-    fn out_of_call(&mut self) -> Option<String> {
+    /// This app is in no call: its sound ends, and the microphone closes. Returns the room of the call it was in. `left`:
+    /// the person went themself.
+    fn out_of_call(&mut self, left: bool) -> Option<String> {
+        if let (Some(sound), Some((_, call))) = (&self.sound, &self.in_call) {
+            self.call_reports.push((self.me.clone(), *call, sound.how_it_was(left)));
+            let too_many = self.call_reports.len().saturating_sub(MAX_CALL_REPORTS);
+            self.call_reports.drain(..too_many);
+        }
         let room = self.in_call.take().map(|(room, _)| room);
         self.crypto = None;
         self.security_sent = None;
@@ -4710,7 +4723,25 @@ impl Run {
         self.call_now = None;
         // What the sound still reported is for no call.
         self.calls_entered += 1;
+        self.send_call_reports();
         room
+    }
+
+    /// Tell the server how the sound of the calls was that the person is out of (task T580). Without a connection they
+    /// wait for the next one; a server that does not count them, or refuses one, does not hear it again.
+    fn send_call_reports(&mut self) {
+        while let Some(session) = self.session.as_mut()
+            && let Some((of, call, report)) = self.call_reports.first()
+        {
+            if *of == self.me && session.call_reports_offered() {
+                match session.call_report(*call, *report) {
+                    Ok(()) | Err(LabError::Chat(ChatError::Rejected(_))) => {}
+                    // Whatever asks next finds out what is wrong with the connection.
+                    Err(_) => return,
+                }
+            }
+            self.call_reports.remove(0);
+        }
     }
 
     /// Leave the call this app is in, if any, whatever the server says to it.
@@ -4718,7 +4749,7 @@ impl Run {
         if let (Some((room, call)), Some(session)) = (&self.in_call, self.session.as_mut()) {
             let _ = session.call(room, *call, |room, call| crewcraft_proto::request::Request::CallLeave { room, call });
         }
-        self.out_of_call()
+        self.out_of_call(true)
     }
 
     /// Between two polls, in a call: read its room, so that a key reaches the sound soon after someone comes or goes,
@@ -4895,7 +4926,7 @@ impl Run {
 
     fn call_leave(&mut self, room: String, call: u64) {
         if self.in_call.as_ref() == Some(&(room.clone(), call)) {
-            self.out_of_call();
+            self.out_of_call(true);
         }
         // A refusal means the call already ended or this person had left it: either way they are out.
         let result =
@@ -4923,7 +4954,7 @@ impl Run {
             Ok(_) => {}
             Err(error) => match problem(error) {
                 Problem::Refused(code) => {
-                    self.out_of_call();
+                    self.out_of_call(false);
                     let reason = if code == 1 { "You are no longer in this room, so you left the call." } else { "The call ended." };
                     self.emit(Event::LeftCall { room, reason: Some(reason.to_owned()) });
                 }

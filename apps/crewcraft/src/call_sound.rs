@@ -20,12 +20,14 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crewcraft_call_media::{CallMedia, Cleaner, State};
+use crewcraft_proto::call_report::CallReport;
 use crewcraft_ui_model::{
     CallPicturesState, CallSoundState, CallStage, DeviceChoice, DeviceTrouble, ScreenChoice, ScreensOffered, SoundDevice, SoundDevices, SoundLink,
 };
 use zeroize::Zeroizing;
 
 use crate::call_pictures::{CallCamera, CallScreen, Pictures};
+use crate::call_report::Stay;
 
 /// The length of one frame.
 const FRAME: Duration = Duration::from_millis(20);
@@ -262,6 +264,8 @@ pub enum Report {
 pub struct CallSound {
     orders: Option<Sender<Order>>,
     thread: Option<JoinHandle<()>>,
+    /// How it goes, for the report at the end (task T580).
+    stay: Arc<Mutex<Stay>>,
 }
 
 impl CallSound {
@@ -271,8 +275,10 @@ impl CallSound {
         let (orders, queue) = mpsc::channel();
         let now = Instant::now();
         let devices = desk.devices();
+        let stay = Arc::new(Mutex::new(Stay::new(now)));
         let run = Run {
             media,
+            stay: stay.clone(),
             socket: None,
             pictures: Pictures::new(desk.clone()),
             told_pictures: CallPicturesState::default(),
@@ -296,7 +302,12 @@ impl CallSound {
             run.run(&queue);
             devices.in_call(false);
         })?;
-        Ok(Self { orders: Some(orders), thread: Some(thread) })
+        Ok(Self { orders: Some(orders), thread: Some(thread), stay })
+    }
+
+    /// How the sound of the call was until now, for whoever is out of it (task T580); `left`: by their own doing.
+    pub fn how_it_was(&self, left: bool) -> CallReport {
+        self.stay.lock().unwrap_or_else(PoisonError::into_inner).report(Instant::now(), left)
     }
 
     pub fn order(&self, order: Order) {
@@ -392,6 +403,7 @@ impl<T: ?Sized + Send + 'static> Device<T> {
 
 struct Run {
     media: CallMedia,
+    stay: Arc<Mutex<Stay>>,
     socket: Option<UdpSocket>,
     pictures: Pictures,
     told_pictures: CallPicturesState,
@@ -438,6 +450,7 @@ impl Run {
             self.pictures.turn(now, &mut self.media);
             let next = self.media.poll(now, &mut out);
             self.send(&mut out);
+            self.note(now);
             self.tell();
             thread::sleep(next.saturating_duration_since(Instant::now()).clamp(Duration::from_millis(1), STEP));
         }
@@ -455,6 +468,8 @@ impl Run {
             Order::Answer(answer) => {
                 if self.media.accept(&answer).is_err() {
                     self.lost();
+                } else {
+                    self.stay.lock().unwrap_or_else(PoisonError::into_inner).answered();
                 }
             }
             Order::Keys { kid, key, others } => {
@@ -576,6 +591,14 @@ impl Run {
                 self.media.hear();
             }
         }
+    }
+
+    /// Note how it goes, for the report at the end of the call.
+    fn note(&mut self, now: Instant) {
+        let mut stay = self.stay.lock().unwrap_or_else(PoisonError::into_inner);
+        stay.connection(now, self.media.state() == State::Connected, || self.media.take_carried());
+        let (microphone, speaker) = (&self.microphone, &self.speaker);
+        stay.devices((microphone.open.is_some(), microphone.trouble.as_ref()), (speaker.open.is_some(), speaker.trouble.as_ref()));
     }
 
     /// Report what changed.

@@ -124,6 +124,9 @@ pub const ADMINISTRATION: u64 = 1_099_511_627_776;
 /// What is behind the links in messages: `link_previews` (task T579). A server grants it only when its operator lists sites.
 pub const LINK_PREVIEWS: u64 = 2_199_023_255_552;
 
+/// How the sound of a call was for a person: `call_report` (task T580).
+pub const CALL_REPORTS: u64 = 4_398_046_511_104;
+
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
     | SECTIONS
@@ -165,4 +168,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | MEETING_ANSWERS
     | FREE_TIMES
     | ADMINISTRATION
-    | LINK_PREVIEWS;
+    | LINK_PREVIEWS
+    | CALL_REPORTS;

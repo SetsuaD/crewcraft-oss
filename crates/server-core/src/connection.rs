@@ -397,6 +397,7 @@ impl Connection {
                 .or_else(|| look_into(s, people, user, request))
                 .or_else(|| presence(s, &expected, absences, user, request, now))
                 .or_else(|| work_hours(s, user, request, now))
+                .or_else(|| call_report(s, user, request, now))
                 .or_else(|| directory(s, people, user, request, now))
                 .or_else(|| picture(s, people, user, request, now))
                 .or_else(|| writing(s, user, request, now))
@@ -578,6 +579,7 @@ impl Connection {
                 || (matches!(request, Request::MeetingSeries(_)) && !series_on)
                 || (matches!(request, Request::MeetingAnswers(_)) && !answers_on)
                 || (matches!(request, Request::FreeTimes(_)) && !times_on)
+                || (matches!(request, Request::CallReport { .. }) && self.more & crewcraft_proto::more::CALL_REPORTS == 0)
                 || (matches!(request, Request::WorkHours(_)) && !hours_on)
                 || (matches!(request, Request::Directory(_)) && !directory_on)
                 || (matches!(request, Request::Picture(_)) && !pictures_on)
@@ -1642,6 +1644,17 @@ fn presence(
             Err(error) => Err(DurableConnError::Storage(error)),
         },
         _ => return None,
+    })
+}
+
+/// Answer `CallReport` (task T580): `None` for any other request.
+fn call_report(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+    let Request::CallReport { call, report } = request else { return None };
+    Some(match s.call_report(user, *call, report, now_ms) {
+        Ok(Some(())) => Ok((Response::Ok { cursor: 0 }, None)),
+        Ok(None) => Ok((refusal_of(crate::dispatch::E_NO_SUCH_CALL), None)),
+        Err(DurableError::Server(error)) => Ok((refusal_of(crate::dispatch::error_code(error)), None)),
+        Err(error) => Err(DurableConnError::Storage(error)),
     })
 }
 

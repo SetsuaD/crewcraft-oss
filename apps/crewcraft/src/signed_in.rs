@@ -18,6 +18,7 @@ use crewcraft_proto::administration::AdminAct;
 use crewcraft_proto::answers::{AnswerAct, Answered};
 use crewcraft_proto::call_acts::{CallAct, CallNow};
 use crewcraft_proto::call_history::PastCall;
+use crewcraft_proto::call_report::CallReport;
 use crewcraft_proto::call_roles::MeetingRoles;
 use crewcraft_proto::devices::{EndDevice, OwnDevice};
 use crewcraft_proto::directory::{DirectoryAnswer, DirectoryAsk};
@@ -818,6 +819,16 @@ impl SignedInSession {
     /// Do `act` in call `call` of `room`; returns how the call is then (task T510).
     pub fn call_act(&mut self, room: &str, call: u64, act: CallAct) -> Result<CallNow, LabError> {
         self.chat.call_act(room, call, act, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server counts how the sound of calls was (task T580).
+    pub fn call_reports_offered(&self) -> bool {
+        self.chat.call_reports_offered()
+    }
+
+    /// Say how the sound of a call was for this person (task T580).
+    pub fn call_report(&mut self, call: u64, report: CallReport) -> Result<(), LabError> {
+        self.chat.call_report(call, report, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// The calls the person had or missed, or only the missed ones, that started before call `before` (0: the newest), newest

@@ -102,6 +102,19 @@ impl From<crewcraft_audio::Error> for Error {
     }
 }
 
+/// What the connection carried of the voices since the last [`CallMedia::take_carried`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Carried {
+    /// Frames of the others that were played.
+    pub played: u64,
+    /// Frames of theirs that were not here in time and could not be made up from the next one.
+    pub missing: u64,
+    /// What part of this person's own voice did not arrive at the media server, as it says.
+    pub sent_lost: Option<f32>,
+    /// The longest a packet took to the media server and back.
+    pub round_trip: Option<Duration>,
+}
+
 /// One session with the media server.
 struct Link {
     address: SocketAddr,
@@ -150,6 +163,9 @@ pub struct CallMedia {
     watched: Watched,
     /// When the first picture was shown: their media time counts from there.
     first_picture: Option<Instant>,
+    /// What the media server said of this person's voice since it was last taken: how often, how much was lost each time
+    /// together, and the longest round trip.
+    voice_reports: (u16, f32, Option<Duration>),
 }
 
 impl CallMedia {
@@ -165,6 +181,7 @@ impl CallMedia {
             pictures: Pictures::default(),
             watched: Watched::default(),
             first_picture: None,
+            voice_reports: (0, 0.0, None),
         })
     }
 
@@ -308,7 +325,13 @@ impl CallMedia {
                 Ok(Output::Event(Event::KeyframeRequest(request))) => {
                     self.pictures.want(Picture::ALL.into_iter().find(|picture| link.section(*picture) == request.mid));
                 }
-                Ok(Output::Event(Event::MediaEgressStats(stats))) if stats.mid != link.voice => {
+                Ok(Output::Event(Event::MediaEgressStats(stats))) if stats.mid == link.voice => {
+                    if let Some(lost) = stats.loss {
+                        let (reports, all, longest) = &mut self.voice_reports;
+                        (*reports, *all, *longest) = (reports.saturating_add(1), *all + lost, (*longest).max(stats.rtt));
+                    }
+                }
+                Ok(Output::Event(Event::MediaEgressStats(stats))) => {
                     let report: &mut Report = report.get_or_insert_default();
                     report.sent += stats.bytes;
                     // Without a loss there is no news of this one: how long its last answer took is old.
@@ -349,6 +372,13 @@ impl CallMedia {
         let time = MediaTime::new(ticks.wrapping_mul(FRAME_SAMPLES as u64), Frequency::FORTY_EIGHT_KHZ);
         link.write(link.voice, Codec::Opus, now, time, frame);
         Ok(())
+    }
+
+    /// What the connection carried of the voices since this was last asked.
+    pub fn take_carried(&mut self) -> Carried {
+        let (reports, all, round_trip) = std::mem::take(&mut self.voice_reports);
+        let (played, missing) = self.incoming.take_counts();
+        Carried { played, missing, sent_lost: (reports > 0).then(|| all / f32::from(reports)), round_trip }
     }
 
     /// Whether the next frame of this picture has to be a keyframe: nobody can use another.

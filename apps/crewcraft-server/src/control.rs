@@ -409,6 +409,7 @@ fn list_of<'a>(which: &str, of: &'a str, now_ms: u64) -> Option<List<'a>> {
         "group" => Some(List::Group { name: of }),
         "kept" => Some(List::Kept { now_ms }),
         "usage" => Some(List::Usage { days: of, now_ms }),
+        "call-quality" => Some(List::CallQuality { days: of, now_ms }),
         _ => None,
     }
 }
@@ -422,6 +423,7 @@ fn list_words(list: List<'_>) -> (&'static str, &str) {
         List::Directory => ("directory", ""),
         List::Group { name } => ("group", name),
         List::Usage { days, .. } => ("usage", days),
+        List::CallQuality { days, .. } => ("call-quality", days),
         List::Kept { .. } => ("kept", ""),
     }
 }

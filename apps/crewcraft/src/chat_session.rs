@@ -15,6 +15,7 @@ use crewcraft_proto::answers::{AnswerAct, Answered};
 use crewcraft_proto::attendance::Attendance;
 use crewcraft_proto::call_acts::{CallAct, CallNow};
 use crewcraft_proto::call_history::PastCall;
+use crewcraft_proto::call_report::CallReport;
 use crewcraft_proto::call_roles::MeetingRoles;
 use crewcraft_proto::devices::{EndDevice, OwnDevice};
 use crewcraft_proto::directory::{DirectoryAnswer, DirectoryAsk};
@@ -1929,6 +1930,19 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                 }
             }
         }
+    }
+
+    /// Whether the server counts how the sound of calls was (`more::CALL_REPORTS`, task T580).
+    pub fn call_reports_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::CALL_REPORTS != 0
+    }
+
+    /// Say how the sound of a call was for this person (task T580).
+    pub fn call_report(&mut self, call: u64, report: CallReport, deadline: Instant) -> Result<(), ChatError> {
+        if !self.call_reports_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        self.accepted(Request::CallReport { call, report }, deadline).map(|_| ())
     }
 
     /// Whether who will do what in a meeting can be chosen beforehand (`more::MEETING_ROLES`, task T566).

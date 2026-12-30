@@ -101,6 +101,8 @@
 //!   3 everything, and 0 ends the case
 //! - tag 89 `Old` (T577): `str slug | u32 told | u32 count | count x u64 cursor`: these messages were older than they are kept
 //!   and are gone; the room got a `Deleted` event for the last `told` of them
+//! - tag 90 `CallReport` (T580): `u32 day (since 1970, UTC) | report`: how the sound of a call that started that day was for
+//!   one of its people, as in `crewcraft_proto::call_report`. Not who, and not which call
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -562,6 +564,11 @@ pub enum Op {
         user: String,
         hours: Option<crewcraft_proto::work_hours::Hours>,
     },
+    /// How the sound of a call that started on this day was for one of its people (task T580, `call_reports`).
+    CallReport {
+        day: u32,
+        report: crewcraft_proto::call_report::CallReport,
+    },
     /// All the details the operator, or the person, gives of the person from now on (task T560, `directory`).
     Card {
         person: String,
@@ -755,6 +762,11 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             out.push(WORK_HOURS);
             encode_str(&mut out, user)?;
             crewcraft_proto::work_hours::write_hours(&mut out, hours.as_ref())?;
+        }
+        Op::CallReport { day, report } => {
+            out.push(CALL_REPORT);
+            out.extend_from_slice(&day.to_be_bytes());
+            crewcraft_proto::call_report::write_report(&mut out, report)?;
         }
         Op::Card { person, by_operator, details } => {
             out.push(CARD);
@@ -1369,6 +1381,14 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
                 return Err(CodecError::TrailingBytes);
             }
             Ok(Op::WorkHours { user, hours })
+        }
+        CALL_REPORT => {
+            let day = u32::from_be_bytes(decode_array(bytes, &mut pos)?);
+            let report = crewcraft_proto::call_report::read_report(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::CallReport { day, report })
         }
         CARD => {
             let person = decode_str(bytes, &mut pos)?;
@@ -2187,6 +2207,8 @@ const LOOKED_AFTER: u8 = 86;
 const KEEP: u8 = 87;
 const HOLD: u8 = 88;
 const OLD: u8 = 89;
+/// The tag of `Op::CallReport` (task T580).
+const CALL_REPORT: u8 = 90;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 
@@ -2809,7 +2831,17 @@ mod new_room_tests {
         let keep = Op::Keep { room: "hours".into(), period: Some(Period::Days(30)), now_ms: 9 };
         let hold = Op::Hold { case: "2026-7".into(), what: Some(Held::Person("ana@example.org".into())), now_ms: 9 };
         let old = Op::Old { slug: "hours".into(), messages: vec![2, 5], told: 1 };
+        let report = crewcraft_proto::call_report::CallReport {
+            reached: crewcraft_proto::call_report::Reached::Connected,
+            waited_ms: 700,
+            connected_s: 60,
+            poor_s: 5,
+            cuts: 1,
+            microphone: crewcraft_proto::call_report::Worked::Denied,
+            speaker: crewcraft_proto::call_report::Worked::Yes,
+        };
         for op in [
+            Op::CallReport { day: 20_000, report },
             keep,
             hold,
             old,
