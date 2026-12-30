@@ -42,6 +42,7 @@ mod library_page;
 pub mod licenses;
 mod look_into;
 mod markup;
+pub mod meeting_answers;
 mod meeting_notes;
 mod meeting_roles;
 pub mod meeting_series;
@@ -429,6 +430,13 @@ pub enum Update {
     },
     /// Whether meetings can repeat (T569).
     SeriesOffered(bool),
+    /// Whether the server asks people whether they come to a meeting (task T570).
+    AnswersOffered(bool),
+    /// The answer to `act`, after `Command::Answers` or with a week's `Meetings`, or why there is none.
+    Answers {
+        act: crewcraft_client_core::answers::AnswerAct,
+        answer: Result<crewcraft_client_core::answers::Answered, String>,
+    },
     /// The meetings that `act` made, changed or asked for, after `Command::Series` or with a week's `Meetings`; or whether it was
     /// refused because somebody else was first, and why.
     Series {
@@ -951,6 +959,8 @@ impl fmt::Debug for Update {
             Self::Notes { meeting, .. } => f.debug_struct("Notes").field("meeting", meeting).finish_non_exhaustive(),
             Self::NotesSaved { meeting, .. } => f.debug_struct("NotesSaved").field("meeting", meeting).finish_non_exhaustive(),
             Self::SeriesOffered(offered) => f.debug_tuple("SeriesOffered").field(offered).finish(),
+            Self::AnswersOffered(offered) => f.debug_tuple("AnswersOffered").field(offered).finish(),
+            Self::Answers { answer, .. } => f.debug_struct("Answers").field("told", &answer.is_ok()).finish_non_exhaustive(),
             Self::Series { answer, .. } => f.debug_struct("Series").field("meetings", &answer.as_ref().map(Vec::len)).finish_non_exhaustive(),
             Self::MeetingRolesOffered(offered) => f.debug_tuple("MeetingRolesOffered").field(offered).finish(),
             Self::MeetingRoles { meeting, .. } => f.debug_struct("MeetingRoles").field("meeting", meeting).finish_non_exhaustive(),
@@ -1401,6 +1411,7 @@ pub struct Window {
     attendance: attendance::Attending,
     notes: meeting_notes::Writing,
     meeting_roles: meeting_roles::Choosing,
+    answers: meeting_answers::Answers,
     /// The New room form (T317).
     new_room: new_room::NewRoom,
     members: members::MembersPane,
@@ -1985,6 +1996,8 @@ impl Window {
             Update::Notes { meeting, answer } => self.notes_told(meeting, answer),
             Update::NotesSaved { meeting, answer } => self.notes_saved(meeting, answer),
             Update::SeriesOffered(offered) => self.series_offered(offered),
+            Update::AnswersOffered(offered) => self.answers = meeting_answers::Answers { offered, ..Default::default() },
+            Update::Answers { act, answer } => self.answers_told(act, answer),
             Update::Series { act, answer } => self.series_told(act, answer),
             Update::MeetingRolesOffered(offered) => self.meeting_roles.offered = offered,
             Update::MeetingRoles { meeting, answer, members } => self.meeting_roles_told(meeting, answer, members),
@@ -2310,6 +2323,7 @@ impl Window {
                 self.calendar = calendar::Calendar::default();
                 self.attendance.shown = None;
                 self.meeting_roles.page = None;
+                self.answers.page = None;
                 self.notes.page = None;
                 self.new_room = new_room::NewRoom::default();
                 self.members = members::MembersPane::default();

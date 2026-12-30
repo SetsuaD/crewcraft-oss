@@ -41,6 +41,11 @@ impl Series {
         self.from(meeting).len().saturating_sub(1)
     }
 
+    /// The meetings after `meeting` in its series, once the server has said so.
+    pub(crate) fn those_after(&self, meeting: u64) -> Vec<u64> {
+        self.from(meeting).iter().map(|one| one.meeting).filter(|one| *one != meeting).collect()
+    }
+
     fn from(&self, meeting: u64) -> &[Occurrence] {
         let of = self.following.as_ref().filter(|(of, all)| *of == meeting && all.iter().any(|one| one.meeting == meeting));
         of.map_or(&[], |(_, all)| all)

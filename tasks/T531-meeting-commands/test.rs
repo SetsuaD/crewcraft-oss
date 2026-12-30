@@ -256,7 +256,9 @@ fn a_meeting_is_scheduled_changed_joined_and_cancelled() {
 
     let made = done(&mut alice, &room, &format!("meeting new {start} 45 Budget 2027 | north gate"));
     assert_eq!(made, format!("1.1 {start}, 45 min, {room}: Budget 2027 ({ALICE})\n  north gate"));
-    assert_eq!(done(&mut bob, &room, "meetings 1"), made);
+    // The week says too whether people come (T570).
+    let asked = "\n  You have not answered. 1 yes.";
+    assert_eq!(done(&mut bob, &room, "meetings 1"), format!("{made}{asked}"));
     assert_eq!(done(&mut bob, &room, "meetings"), "No meetings that week.");
     assert_eq!(done(&mut cy, &room, "meetings 1"), "No meetings that week.", "Cy is not in the room");
 
@@ -276,7 +278,7 @@ fn a_meeting_is_scheduled_changed_joined_and_cancelled() {
         let said = refused(&mut alice, &room, &command);
         assert!(said.starts_with(why), "{command}: {said}");
     }
-    assert_eq!(done(&mut bob, &room, "meetings 1"), changed);
+    assert_eq!(done(&mut bob, &room, "meetings 1"), format!("{changed}{asked}"));
 
     // Bob joins it, as `crewcraft lab call` with the meeting's number does.
     done(&mut alice, &room, &format!("meeting new {start} 15 Other"));

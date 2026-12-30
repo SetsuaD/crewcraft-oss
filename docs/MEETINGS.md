@@ -97,11 +97,15 @@ frames and gets `Other` for a meeting line. Strings as elsewhere in `request` (`
 - Request 123 `MeetingSeries` (T569): makes, looks for, changes or cancels meetings that repeat, only with
   `more::MEETING_SERIES`. Answered `Ok { cursor }` with how many, then frame 194 with each one's number, version, start and
   how often there is one (`crates/proto/src/series.rs`).
+- Request 124 `MeetingAnswers` (T570): says whether the person comes to one meeting or several of one room, asks how the
+  meetings of a week stand, or who comes to one, only with `more::MEETING_ANSWERS`. Answered `Ok { cursor }`, then frame 195
+  with the counts and the person's own answer for each meeting, or with everybody in the room and their answers
+  (`crates/proto/src/answers.rs`). A meeting that is cancelled or over, or in an archived room, is `E_NOT_ALLOWED`.
 - Push 85 `MeetingLine`: `u64 meeting | u8 change (1 scheduled, 2 edited, 3 cancelled) | u64 version | str author | str
   text`, an event that advances the cursor, like `CallLine`. A client refreshes its agenda when it sees one.
 - Errors: unknown meeting or not in its room, `E_NO_SUCH_MEETING` (14); stale version, `E_CONFLICT` (13); started or
   cancelled, or not allowed to change it, `E_NOT_ALLOWED` (3); a bad title, agenda, length or window, `E_BAD_TEXT` (4).
-- Journal: one record tag, 40, with a kind byte inside (scheduled, edited, cancelled, call linked, notes saved, roles chosen, and a series made, changed or cancelled), so meetings take one
+- Journal: one record tag, 40, with a kind byte inside (scheduled, edited, cancelled, call linked, notes saved, roles chosen, a series made, changed or cancelled, and answered), so meetings take one
   tag of the server's journal format.
 
 ## Staff-call media
@@ -373,6 +377,24 @@ An app without `more::MEETING_SERIES` shows them as ordinary meetings.
 **Not yet:** choosing another day or how often for a series that exists (cancel what follows and make a new one), one calendar
 file for a whole series, presenters or notes for all of them at once, and guest meetings that repeat.
 
+## Whether people come (T570)
+
+**Built.** Everybody in a meeting's room is asked, and can answer yes, maybe or no, or take the answer back, until the meeting
+is over. A row of the week says "You have not answered. 3 yes, 1 no.", and "Answers for ..." opens a page with everybody in the
+room and what they said, on which the person answers too.
+
+- An answer is for the time that the meeting had. When the meeting is moved, everybody is asked again; when only its title,
+  length or agenda changes, the answers stay. Moved back, the earlier answers hold again, unless somebody answered in between.
+- Whoever called the meeting comes, unless they say otherwise.
+- Only people who are in the room now count. Everybody in the room can read the answers. Guests who come by a link are
+  not asked.
+- For a meeting that repeats, the page offers to say the same for those after it. Several are answered together or not at all.
+- An answer posts nothing in the room and does not change the meeting's version, so it is never in the way of an edit. The
+  journal gets one record (kind 10 of the meeting record), none when nothing changes.
+
+**Not yet:** a notice to whoever called the meeting (an answer shows when somebody looks at the week or the page again),
+answering from the line in the room, and proposing another time.
+
 ## From the command line (T531)
 
 The development client `crewcraft lab chat` does what the calendar and the lobby do (`apps/crewcraft/src/meeting_commands.rs`).
@@ -390,6 +412,8 @@ Starts are written and shown as `YYYY-MM-DD HH:MM` in the time zone of the compu
 - `meeting every week until 2027-03-31 2027-01-04 08:00 30 Round | News` schedules one every week until that day, or for a year
   without `until` (T569); `day`, `weekday`, `2weeks` and `month` are the other choices. `meeting change-following` and
   `meeting cancel-following` with a number as `meetings` shows it are of that meeting and those after it.
+- `meeting answer <number.version> yes`, `maybe`, `no` or `none` says whether you come to a meeting (T570), `meeting answer-following`
+  the same for it and those after it. `meeting answers <number.version>` tells who comes, and `meetings` how it stands for each.
 - `meeting roles <number.version>` shows who may do what in a meeting when it begins (T566). After it, `only presenters` with any
   of `speak`, `show` and `share`, `everybody`, `present PERSON` or `present no more PERSON` changes that, as in a call.
 - `meeting notes <number.version>` shows the notes of a meeting (T558). With `add` and a text after it that text becomes their

@@ -442,6 +442,7 @@ impl Connection {
             let notes_on = self.more & crewcraft_proto::more::MEETING_NOTES != 0;
             let meeting_roles_on = self.more & crewcraft_proto::more::MEETING_ROLES != 0;
             let series_on = self.more & crewcraft_proto::more::MEETING_SERIES != 0;
+            let answers_on = self.more & crewcraft_proto::more::MEETING_ANSWERS != 0;
             let suggestions_on = self.more & crewcraft_proto::more::SUGGESTIONS != 0;
             let later_on = self.more & crewcraft_proto::more::LATER != 0;
             let repeats_on = later_on && self.more & crewcraft_proto::more::REPEATS != 0;
@@ -512,6 +513,7 @@ impl Connection {
                 || (matches!(request, Request::MeetingNotes(_)) && !notes_on)
                 || (matches!(request, Request::MeetingRoles { .. }) && !meeting_roles_on)
                 || (matches!(request, Request::MeetingSeries(_)) && !series_on)
+                || (matches!(request, Request::MeetingAnswers(_)) && !answers_on)
                 || (matches!(request, Request::WorkHours(_)) && !hours_on)
                 || (matches!(request, Request::Directory(_)) && !directory_on)
                 || (matches!(request, Request::Picture(_)) && !pictures_on)
@@ -735,6 +737,10 @@ impl Connection {
                 }
                 Some(Follow::Series(meetings)) => {
                     let frame = crewcraft_proto::series::encode_series(id, &meetings).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::Answers(answered)) => {
+                    let frame = crewcraft_proto::answers::encode_answers(id, &answered).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::MeetingRoles(roles)) => {
@@ -1819,6 +1825,7 @@ fn is_meeting(request: &Request) -> bool {
             | Request::MeetingNotes(_)
             | Request::MeetingRoles { .. }
             | Request::MeetingSeries(_)
+            | Request::MeetingAnswers(_)
     )
 }
 
@@ -1848,6 +1855,7 @@ fn meetings(
     guests_on: bool,
 ) -> Option<Result<Answered, DurableConnError>> {
     use crate::meetings::{Draft, MeetingError};
+    use crewcraft_proto::answers::{AnswerAct, Answered as Told};
     use crewcraft_proto::meeting::MeetingPage;
     use crewcraft_proto::meeting_notes::NotesAsk;
     use crewcraft_proto::series::SeriesAct;
@@ -1904,6 +1912,18 @@ fn meetings(
             SeriesAct::Cancel { meetings } => server.cancel_series(user, meetings, now_ms).map(|()| Vec::new()),
         }
         .map(|meetings| (Response::Ok { cursor: meetings.len() as u64 }, Some(Follow::Series(meetings)))),
+        Request::MeetingAnswers(act) => match act {
+            AnswerAct::Give { meetings, answer } => server.give_answer(user, meetings, *answer, now_ms).map(Told::Tallies),
+            AnswerAct::Between { from_ms, to_ms } => server.answers_between(user, *from_ms, *to_ms).map(Told::Tallies),
+            AnswerAct::Of { meeting } => server.answers_of(user, *meeting),
+        }
+        .map(|told| {
+            let count = match &told {
+                Told::Tallies(tallies) => tallies.len(),
+                Told::People { people, .. } => people.len(),
+            };
+            (Response::Ok { cursor: count as u64 }, Some(Follow::Answers(told)))
+        }),
         Request::MeetingJoin { meeting } => server.join_meeting(user, *meeting, now_ms).map(|(room, call)| {
             let follow = media_device.and_then(|device| media_follow(server, &room, user, call, device, now_ms));
             (Response::Ok { cursor: call }, follow)
@@ -2175,6 +2195,8 @@ enum Follow {
     MeetingRoles(crewcraft_proto::call_roles::MeetingRoles),
     /// The series frame answering `MeetingSeries` (task T569).
     Series(Vec<crewcraft_proto::series::Occurrence>),
+    /// The answers frame answering `MeetingAnswers` (task T570).
+    Answers(crewcraft_proto::answers::Answered),
     /// The attendance frame answering `Attendance` (task T557).
     Attendance(crewcraft_proto::attendance::Attendance),
     Guest(GuestReply),

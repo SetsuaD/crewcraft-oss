@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use crewcraft_client_core::notify::Settings;
 use crewcraft_client_core::room_view::{GuestLobbyState, Importance, Shown, Unloaded};
 use crewcraft_client_core::sections::{self, Edit, Section};
+use crewcraft_proto::answers::{AnswerAct, Answered};
 use crewcraft_proto::call_acts::{CallAct, CallNow};
 use crewcraft_proto::call_history::PastCall;
 use crewcraft_proto::call_roles::MeetingRoles;
@@ -1220,6 +1221,16 @@ impl SignedInSession {
     /// Do `act`: the meetings it made, changed or asked for; none after a cancel (task T569).
     pub fn meeting_series(&mut self, act: SeriesAct) -> Result<Vec<Occurrence>, LabError> {
         self.chat.meeting_series(act, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether people are asked whether they come to a meeting (task T570).
+    pub fn answers_offered(&self) -> bool {
+        self.chat.answers_offered()
+    }
+
+    /// Do `act`: say whether the person comes to meetings, or ask who does (task T570).
+    pub fn meeting_answers(&mut self, act: AnswerAct) -> Result<Answered, LabError> {
+        self.chat.meeting_answers(act, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether who will do what in a meeting can be chosen beforehand (task T566).

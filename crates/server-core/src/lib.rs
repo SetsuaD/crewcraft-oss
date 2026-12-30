@@ -11,6 +11,7 @@ pub mod account_store;
 pub mod activation;
 pub mod activity;
 pub mod admin;
+pub mod answers;
 pub mod archive_people;
 pub mod attendance;
 pub mod audit;

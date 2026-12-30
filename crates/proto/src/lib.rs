@@ -7,6 +7,7 @@
 pub const PROTOCOL_VERSION: (u16, u16) = (0, 1);
 
 pub mod activity;
+pub mod answers;
 pub mod app_update;
 pub mod attendance;
 pub mod bootstrap;

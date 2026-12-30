@@ -71,6 +71,8 @@ pub struct Meetings {
     pub(crate) roles: BTreeMap<u64, crate::call_roles::Roles>,
     /// What the meetings that repeat are part of (task T569).
     pub(crate) series: BTreeMap<u64, crate::series::Series>,
+    /// What people said about coming (task T570).
+    pub(crate) answers: BTreeMap<u64, crate::answers::Given>,
 }
 
 /// A meeting's fields as a client sends them, before trimming and checks.
@@ -200,6 +202,7 @@ pub(crate) fn replay(server: &mut Server, meetings: &mut Meetings, calls: &mut C
         MeetingOp::SeriesMade { .. } | MeetingOp::SeriesChanged { .. } | MeetingOp::SeriesCancelled { .. } => {
             crate::series::apply(server, meetings, &record)?;
         }
+        MeetingOp::Answered { slug, actor, answer, meetings: all, .. } => crate::answers::keep(meetings, &slug, &all, &actor, answer)?,
     }
     Ok(Replayed::Done)
 }

@@ -40,6 +40,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crewcraft_client_core::answers::{AnswerAct, Answered};
 use crewcraft_client_core::call_acts::{CallAct, CallNow};
 use crewcraft_client_core::call_history::PastCall;
 use crewcraft_client_core::call_roles;
@@ -441,6 +442,13 @@ pub enum Event {
     MeetingRolesOffered(bool),
     /// Whether meetings can repeat (T569).
     SeriesOffered(bool),
+    /// Whether the server asks people whether they come to a meeting (task T570).
+    AnswersOffered(bool),
+    /// How it went to say whether the person comes to meetings, or to ask who does.
+    Answers {
+        act: AnswerAct,
+        answer: Result<Answered, String>,
+    },
     /// The meetings that `act` made, changed or asked for; or whether it was refused because somebody else was first, and why.
     Series {
         act: SeriesAct,
@@ -1235,6 +1243,16 @@ pub(crate) fn roles_refusal(code: u16) -> &'static str {
     match code {
         3 => "Only whoever called this meeting and the admins of its room can change this, and only until somebody has joined.",
         4 => "Only people in the meeting's room can present, up to 64 of them.",
+        other => meeting_refusal(other),
+    }
+}
+
+pub(crate) const NO_ANSWERS: &str = "This server does not ask people whether they come to a meeting.";
+
+/// Why the server refused an answer about coming to a meeting.
+pub(crate) fn answers_refusal(code: u16) -> &'static str {
+    match code {
+        3 => "This can no longer be answered: the meeting is cancelled or over, or its room is archived.",
         other => meeting_refusal(other),
     }
 }
@@ -2148,6 +2166,7 @@ impl Run {
                 }
                 Some(Input::Command(Command::SaveNotes { meeting, version, text })) => self.save_notes(meeting, version, text),
                 Some(Input::Command(Command::CloseNotes)) => self.open_notes = None,
+                Some(Input::Command(Command::Answers { act })) => self.answers(act),
                 Some(Input::Command(Command::Series { act })) => {
                     self.series(act);
                     self.refresh_meetings();
@@ -2401,6 +2420,7 @@ impl Run {
         let attendance_offered = session.attendance_offered();
         let meeting_roles_offered = session.meeting_roles_offered();
         let series_offered = session.series_offered();
+        let answers_offered = session.answers_offered();
         let notes_offered = session.notes_offered();
         let presence_offered = session.presence_offered();
         let absences_offered = session.absences_offered();
@@ -2471,6 +2491,7 @@ impl Run {
         self.emit(Event::AttendanceOffered(attendance_offered));
         self.emit(Event::MeetingRolesOffered(meeting_roles_offered));
         self.emit(Event::SeriesOffered(series_offered));
+        self.emit(Event::AnswersOffered(answers_offered));
         self.emit(Event::NotesOffered(notes_offered));
         self.emit(Event::PresenceOffered(presence_offered));
         self.emit(Event::AbsencesOffered(absences_offered));
@@ -2935,10 +2956,13 @@ impl Run {
         };
         match session.meeting_list(from_ms, to_ms) {
             Ok(page) => {
-                let repeat = session.series_offered();
+                let (repeat, answers) = (session.series_offered(), session.answers_offered());
                 self.emit(Event::Meetings { from_ms, to_ms, now_ms, meetings: page.meetings, more: page.more });
                 if repeat {
                     self.series(SeriesAct::Between { from_ms, to_ms });
+                }
+                if answers {
+                    self.answers(AnswerAct::Between { from_ms, to_ms });
                 }
             }
             Err(error) => {
@@ -2989,6 +3013,17 @@ impl Run {
             Some(answer) => answer.map_err(|error| self.why_refused(error)),
         };
         self.emit(Event::Series { act, answer });
+    }
+
+    /// Say whether the person comes to meetings, or ask who does (T570), and tell the window how it went.
+    fn answers(&mut self, act: AnswerAct) {
+        let answer = match self.session.as_mut().map(|session| session.meeting_answers(act.clone())) {
+            None => Err(NOT_CONNECTED.to_owned()),
+            Some(Err(LabError::Chat(ChatError::Unsupported))) => Err(NO_ANSWERS.to_owned()),
+            Some(Err(LabError::Chat(ChatError::Rejected(code)))) => Err(answers_refusal(code).to_owned()),
+            Some(answer) => answer.map_err(|error| self.request_failed(error).to_string()),
+        };
+        self.emit(Event::Answers { act, answer });
     }
 
     /// Whether a change of a meeting was refused because the meeting is not as it was seen, and why.

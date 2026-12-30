@@ -10,6 +10,7 @@ use crewcraft_client_core::requests::Reply as RequestReply;
 use crewcraft_client_core::room_view::{CurrentWindow, GuestLobbyState, Importance, RoomView, Unloaded};
 use crewcraft_client_core::session::{ClientSession, Phase, SessionError};
 use crewcraft_proto::activity::{ActivityFilter, ActivityKind, ActivitySnapshot};
+use crewcraft_proto::answers::{AnswerAct, Answered};
 use crewcraft_proto::attendance::Attendance;
 use crewcraft_proto::call_acts::{CallAct, CallNow};
 use crewcraft_proto::call_history::PastCall;
@@ -1899,6 +1900,28 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     && answered == id
                 {
                     return Ok(meetings);
+                }
+            }
+        }
+    }
+
+    /// Whether people are asked whether they come to a meeting (`more::MEETING_ANSWERS`, task T570).
+    pub fn answers_offered(&self) -> bool {
+        self.meetings() && self.more & crewcraft_proto::more::MEETING_ANSWERS != 0
+    }
+
+    /// Do `act`: say whether the person comes to meetings, or ask who does (task T570). `MeetingAnswers`, then its frame.
+    pub fn meeting_answers(&mut self, act: AnswerAct, deadline: Instant) -> Result<Answered, ChatError> {
+        if !self.answers_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = self.accepted(Request::MeetingAnswers(act), deadline)?;
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Answers { id: asked, answered } = event
+                    && asked == id
+                {
+                    return Ok(answered);
                 }
             }
         }

@@ -182,6 +182,8 @@ organization plug in its own identity provider and authorization service instead
   lead such a call.
 - **Meetings that repeat.** Every day, weekday, week, two weeks or month until a last day. Each can be changed or cancelled
   alone, or together with those after it.
+- **Who comes.** Everybody in a meeting's room can answer yes, maybe or no, and sees what the others said. When the meeting is
+  moved to another time, everybody is asked again.
 - **Restricted networks.** For networks that allow only TCP port 443, media can go through a TLS-wrapped relay that
   answers only to its own server name.
 - **Also in scope:** background blur processed without any outside service; recording and transcription, which ask

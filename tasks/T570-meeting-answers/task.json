@@ -1,0 +1,22 @@
+{
+  "id": "T570-meeting-answers",
+  "title": "Answer whether you come to a meeting",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "apps/crewcraft-server/tests/t531_meeting_commands.rs"
+  ],
+  "test_path": "crates/server-core/tests/t570_answers.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t570_answers",
+  "depends_on": [
+    "T566-meeting-roles",
+    "T569-recurring-meetings"
+  ],
+  "spec": "Everybody in the room of a staff meeting can say yes, maybe or no to it, or take that back, until it is over (REQUIREMENTS 2.5, docs/MEETINGS.md). An answer is kept with the start it was given for and counts only while the meeting has that start. Whoever called the meeting comes unless they say otherwise, and only people who are in the room now count. Request 124 answers one meeting or several of one room, all or none, tells how the meetings of a week stand, or who said what about one; frame 195 answers with counts and the person's own answer, or with the people. Both only with more::MEETING_ANSWERS. An answer makes one meeting record in the journal, none when nothing changes, no line in the room and no new version of the meeting. The calendar's rows say how it stands, and a page of the calendar has the person's answer as radio buttons, the same for the meetings after it in a series, and everybody by answer. By keyboard too; the command line does it with meeting answer, answer-following and answers.",
+  "status": "done",
+  "context": [
+    "crates/proto/src/answers.rs",
+    "crates/server-core/src/answers.rs",
+    "crates/desktop-ui/src/meeting_answers.rs",
+    "crates/desktop-ui/src/calendar.rs"
+  ]
+}
