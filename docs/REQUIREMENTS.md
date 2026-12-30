@@ -72,7 +72,9 @@ organization plug in its own identity provider and authorization service instead
   channel can be shared by several teams: it then has the people of all of them, each with the highest role they have in
   one, and only the team it was made in leads it. Whoever leads both teams shares it, and whoever leads one stops it. Channel
   names are unique within a team, and a team has a cap on channels. A team can be archived and restored with all its
-  channels; one that was archived on its own before stays archived. Leaving a team leaves all its
+  channels; one that was archived on its own before stays archived. A new team can start with channels that have the names,
+  topics and rules of those of another team that the person is in, without what is in them and without its private channels.
+  Leaving a team leaves all its
   channels, correctly even when that races other changes. Channels show posts with threaded replies; chats show message
   bubbles. A post can have a title and can be an announcement, which it says in words wherever it is previewed.
 - **Personal room settings.** Each person can pin a room to the top of their list, mute it, hide it or mark it unread.

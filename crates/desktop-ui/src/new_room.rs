@@ -3,8 +3,8 @@
 //!
 //! Owns: the form's state (`NewRoom`), its drawing and its updates. Called by `lib.rs`, which draws the New room button
 //! where the room list is and passes on the worker's answers. The form asks for people as an address is typed, one
-//! request at a time, and never makes a room itself: it hands `Command::CreateRoom`, `CreateTeam` or `AddChannel` to the
-//! worker, which answers all three in the same way.
+//! request at a time, and never makes a room itself: it hands `Command::CreateRoom`, `CreateTeam`, `CreateTeamLike` or
+//! `AddChannel` to the worker, which answers them all in the same way.
 //!
 //! What was typed and picked stays until the room is made or the person cancels: opening a room or another area only
 //! puts the form away. Finding people (`PeopleSearch`) is shared with the Direct message form (`direct`) and the
@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use crewcraft_proto::new_room::{FoundPeople, MAX_ROOM_PEOPLE};
 use crewcraft_proto::teams::ChannelKind;
 use crewcraft_ui_model::Command;
-use egui::{Button, Id, Key, Response, RichText, ScrollArea, TextEdit, Ui, UiBuilder};
+use egui::{Button, ComboBox, Id, Key, Response, RichText, ScrollArea, TextEdit, Ui, UiBuilder, vec2};
 
 use crate::{Action, MAX_SEARCH_BYTES, PhonePane, Window, focus_if, live_label};
 
@@ -56,6 +56,10 @@ pub(crate) struct NewRoom {
     name: String,
     /// The channel is only for the people who are added to it (T536).
     private: bool,
+    /// A team can start with the channels of another (T556).
+    pub(crate) likes_offered: bool,
+    /// The one it starts with those of, by its short name.
+    like: Option<String>,
     pub(crate) people: PeopleSearch,
     picked: BTreeSet<String>,
     /// The room was asked for and the answer has not come.
@@ -157,6 +161,8 @@ enum Return {
     /// The button that opens the form for this.
     Open(Making),
     Name,
+    /// The list of teams whose channels a new one can start with.
+    Like,
     Find,
     Create,
 }
@@ -175,8 +181,8 @@ impl NewRoom {
 
     /// An empty form, put away, on the same connection.
     fn cleared(&mut self) -> Self {
-        let NewRoom { offered, people, cancelled, added, .. } = std::mem::take(self);
-        Self { offered, people: people.cleared(), cancelled, added, ..Self::default() }
+        let NewRoom { offered, likes_offered, people, cancelled, added, .. } = std::mem::take(self);
+        Self { offered, likes_offered, people: people.cleared(), cancelled, added, ..Self::default() }
     }
 
     /// Whether the form is open to make `what`.
@@ -372,7 +378,10 @@ impl Window {
         // What the other layout showed is behind the form now, should the window be resized or the phone turned.
         self.phone_pane = PhonePane::Chats;
         self.files_view = None;
+        let teams = &self.teams.list;
         let form = &mut self.new_room;
+        // They may have left it meanwhile.
+        form.like.take_if(|like| !teams.iter().any(|team| team.team == *like));
         if let Some(command) = form.people.ask() {
             self.actions.push(Action::Room(command));
         }
@@ -411,7 +420,41 @@ impl Window {
                     return;
                 }
                 if form.what == Making::Team {
-                    ui.weak("A team starts with one channel, General. You can add more channels, for the same people.");
+                    if form.likes_offered && !teams.is_empty() {
+                        let label = ui.label("Start with the channels of");
+                        let name = |like: &Option<String>| {
+                            let team = teams.iter().find(|team| Some(&team.team) == like.as_ref());
+                            team.map_or("No other team", |team| team.name.as_str())
+                        };
+                        // On a phone the list is as easy to touch as the rest of the form, and a long name stays inside the window.
+                        let (width, height) = (ui.available_width().min(320.0), ui.spacing().interact_size.y);
+                        let mut picked = None;
+                        let list = ComboBox::from_id_salt("team-like")
+                            .width(width)
+                            .truncate()
+                            .selected_text(name(&form.like))
+                            .show_ui(ui, |ui| {
+                                ui.set_max_width(width);
+                                for like in std::iter::once(None).chain(teams.iter().map(|team| Some(team.team.clone()))) {
+                                    let row = Button::selectable(form.like == like, name(&like)).wrap().min_size(vec2(width, height));
+                                    if ui.add(row).clicked() {
+                                        picked = Some(like);
+                                    }
+                                }
+                            })
+                            .response
+                            .labelled_by(label.id);
+                        if let Some(like) = picked {
+                            form.like = like;
+                            form.focus_to = Some(Return::Like);
+                        }
+                        focus_if(&mut form.focus_to, Return::Like, &list);
+                    }
+                    ui.weak(if form.like.is_some() {
+                        "The new team gets channels with the same names, topics and rules for who can write. It gets no messages, files or people of that team, and none of its private channels."
+                    } else {
+                        "A team starts with one channel, General. You can add more channels, for the same people."
+                    });
                 }
                 let label = ui.label("Find people by email address");
                 let find =
@@ -474,7 +517,10 @@ impl Window {
             let (name, people) = (form.name.trim().to_owned(), form.picked.iter().cloned().collect());
             self.actions.push(Action::Room(match &form.what {
                 Making::Room => Command::CreateRoom { name, people },
-                Making::Team => Command::CreateTeam { name, people },
+                Making::Team => match form.like.clone() {
+                    Some(like) => Command::CreateTeamLike { name, people, like },
+                    None => Command::CreateTeam { name, people },
+                },
                 Making::Channel { team, .. } => Command::AddChannel { team: team.clone(), name, private: form.private },
             }));
         }

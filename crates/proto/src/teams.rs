@@ -18,6 +18,8 @@
 //!   fields.
 //! - request `Team` with `TeamAsk::Rename` (`request::RENAME_TEAM`, tag 101): `str team | str name`, answered `Ok {
 //!   cursor }`: the line in General that says so, or its head when the team has that name.
+//! - request `Team` with `TeamAsk::CreateLike` (`request::CREATE_TEAM_LIKE`, tag 115), announced by `more::LIKE_TEAMS` (task
+//!   T556): the fields of a `Create`, then `str like`, the short name of a team of the person's. Answered as a `Create`.
 //! - teams frame: `u8 tag (175) | u32 id | u16 n | n × (str team | str name | u8 role | u16 k | k × (str room | u8 kind))`,
 //!   the last of the frames after a room list, with its id: the teams the person is in, strictly ordered by `team`, their
 //!   role there (`members::MemberRole`), and those of the listed rooms that are its channels, in the order to show them.
@@ -50,6 +52,13 @@ pub enum TeamAsk {
     Create {
         name: String,
         people: Vec<String>,
+    },
+    /// The same, with channels of the names, topics and rules that those of the team `like` have now, but for private ones
+    /// and those of other teams (task T556).
+    CreateLike {
+        name: String,
+        people: Vec<String>,
+        like: String,
     },
     AddChannel {
         team: String,
@@ -102,12 +111,13 @@ impl TeamAsk {
     /// Append the fields after the tag and the id.
     pub(crate) fn write(&self, out: &mut Vec<u8>) -> Result<(), CodecError> {
         match self {
-            Self::Create { name, people } => {
+            Self::Create { name, people } | Self::CreateLike { name, people, .. } => {
                 if people.len() > MAX_ROOM_PEOPLE {
                     return Err(CodecError::FieldLength);
                 }
                 write_str(out, name, 1, MAX_ROOM_NAME)?;
-                write_people(out, people)
+                write_people(out, people)?;
+                if let Self::CreateLike { like, .. } = self { write_str(out, like, 1, MAX_NAME) } else { Ok(()) }
             }
             Self::AddChannel { team, name, .. } | Self::Rename { team, name } => {
                 write_str(out, team, 1, MAX_NAME)?;
@@ -129,6 +139,11 @@ impl TeamAsk {
 
     pub(crate) fn read_create(bytes: &[u8], pos: &mut usize) -> Result<Self, CodecError> {
         Ok(Self::Create { name: read_string(bytes, pos, 1, MAX_ROOM_NAME)?, people: read_people(bytes, pos, MAX_ROOM_PEOPLE)? })
+    }
+
+    pub(crate) fn read_create_like(bytes: &[u8], pos: &mut usize) -> Result<Self, CodecError> {
+        let (name, people) = (read_string(bytes, pos, 1, MAX_ROOM_NAME)?, read_people(bytes, pos, MAX_ROOM_PEOPLE)?);
+        Ok(Self::CreateLike { name, people, like: read_string(bytes, pos, 1, MAX_NAME)? })
     }
 
     /// The team and the name of an `AddChannel` or a `Rename`.
@@ -285,6 +300,7 @@ mod tests {
     fn the_requests_and_the_frame_round_trip_and_refuse_cuts_and_extra_bytes() -> Result<(), CodecError> {
         for ask in [
             TeamAsk::Create { name: "Field crew".into(), people: vec!["bo@example.org".into()] },
+            TeamAsk::CreateLike { name: "Field crew".into(), people: vec!["bo@example.org".into()], like: "office".into() },
             TeamAsk::AddChannel { team: "field-crew".into(), name: "Site visits".into(), private: false },
             TeamAsk::AddChannel { team: "field-crew".into(), name: "Pay".into(), private: true },
             TeamAsk::Rename { team: "field-crew".into(), name: "Crew".into() },

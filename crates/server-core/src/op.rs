@@ -82,6 +82,8 @@
 //!   (0 or 1) | u8 days`; 2 ended; 3 opened for the first time; 4 saved `u16 seen | 16 source | 16 file`
 //! - tag 79 `Suggest` (T553): `u64 number | u64 now_ms | u64 quoted (0 none) | str by | str person | str room | str key |
 //!   str text | str note`: a service suggests a message to a person; `Later` or `LaterEnded` with its number decides it
+//! - tag 80 `TeamLike` (T556): the fields of a `Team`, then `u32 count | count x (str name | str topic | str posting)`: a team
+//!   made with these channels, General first
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -124,6 +126,14 @@ pub enum MeetingOp {
 /// Longest string field, in bytes.
 pub const MAX_STR: usize = 1 << 16;
 
+/// What a channel of a `TeamLike` record is given: `topic` and `posting` as `Describe` has them, empty for none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewChannel {
+    pub name: String,
+    pub topic: String,
+    pub posting: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
     /// A group room made with its first members, in one record (task T317).
@@ -138,6 +148,14 @@ pub enum Op {
         owner: String,
         name: String,
         people: Vec<String>,
+        now_ms: u64,
+    },
+    /// A team made with its first people and `channels`, General first: those another team had (task T556).
+    TeamLike {
+        owner: String,
+        name: String,
+        people: Vec<String>,
+        channels: Vec<NewChannel>,
         now_ms: u64,
     },
     /// `actor` added the channel `name` to the team whose short name is `team`.
@@ -904,14 +922,26 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             out.push(u8::try_from(files.len()).map_err(|_| CodecError::FieldLength)?);
             files.iter().for_each(|(file, source)| out.extend_from_slice(&[*file, *source].concat()));
         }
-        Op::CreateGroup { owner, name, people, now_ms } | Op::Team { owner, name, people, now_ms } => {
-            out.push(if matches!(op, Op::Team { .. }) { TEAM } else { CREATE_GROUP });
+        Op::CreateGroup { owner, name, people, now_ms }
+        | Op::Team { owner, name, people, now_ms }
+        | Op::TeamLike { owner, name, people, now_ms, .. } => {
+            out.push(match op {
+                Op::Team { .. } => TEAM,
+                Op::TeamLike { .. } => TEAM_LIKE,
+                _ => CREATE_GROUP,
+            });
             out.extend_from_slice(&now_ms.to_be_bytes());
             encode_str(&mut out, owner)?;
             encode_str(&mut out, name)?;
             out.extend_from_slice(&u32::try_from(people.len()).map_err(|_| CodecError::FieldLength)?.to_be_bytes());
             for person in people {
                 encode_str(&mut out, person)?;
+            }
+            if let Op::TeamLike { channels, .. } = op {
+                out.extend_from_slice(&u32::try_from(channels.len()).map_err(|_| CodecError::FieldLength)?.to_be_bytes());
+                for text in channels.iter().flat_map(|channel| [&channel.name, &channel.topic, &channel.posting]) {
+                    encode_str(&mut out, text)?;
+                }
             }
         }
         Op::ShareChannel { room, team, actor, on, now_ms } => {
@@ -1562,7 +1592,7 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(Op::ImportDetails { slug, key, quoted, reactions })
         }
-        CREATE_GROUP | TEAM => {
+        CREATE_GROUP | TEAM | TEAM_LIKE => {
             let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
             let owner = decode_str(bytes, &mut pos)?;
             let name = decode_str(bytes, &mut pos)?;
@@ -1572,10 +1602,21 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             for _ in 0..count {
                 people.push(decode_str(bytes, &mut pos)?);
             }
+            let mut channels = Vec::new();
+            if tag == TEAM_LIKE {
+                for _ in 0..u32::from_be_bytes(decode_array::<4>(bytes, &mut pos)?) {
+                    let (name, topic) = (decode_str(bytes, &mut pos)?, decode_str(bytes, &mut pos)?);
+                    channels.push(NewChannel { name, topic, posting: decode_str(bytes, &mut pos)? });
+                }
+            }
             if pos != bytes.len() {
                 return Err(CodecError::TrailingBytes);
             }
-            Ok(if tag == TEAM { Op::Team { owner, name, people, now_ms } } else { Op::CreateGroup { owner, name, people, now_ms } })
+            Ok(match tag {
+                TEAM => Op::Team { owner, name, people, now_ms },
+                TEAM_LIKE => Op::TeamLike { owner, name, people, channels, now_ms },
+                _ => Op::CreateGroup { owner, name, people, now_ms },
+            })
         }
         SHARE_CHANNEL => {
             let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
@@ -1876,6 +1917,8 @@ const LIBRARY_DROP: u8 = 77;
 const LIBRARY_SHARE: u8 = 78;
 /// The tag of `Op::Suggest` (task T553).
 const SUGGEST: u8 = 79;
+/// The tag of `Op::TeamLike` (task T556).
+const TEAM_LIKE: u8 = 80;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 
@@ -2331,6 +2374,13 @@ mod new_room_tests {
         let people = vec!["bo@example.org".into(), "cy@example.org".into()];
         let group = Op::CreateGroup { owner: "ana@example.org".into(), name: "Plans".into(), people, now_ms: 7 };
         let team = Op::Team { owner: "ana@example.org".into(), name: "Crew".into(), people: vec!["bo@example.org".into()], now_ms: 7 };
+        let like = Op::TeamLike {
+            owner: "ana@example.org".into(),
+            name: "Crew".into(),
+            people: vec!["bo@example.org".into()],
+            channels: vec![NewChannel { name: "General".into(), topic: "All of us".into(), posting: String::new() }],
+            now_ms: 7,
+        };
         let channel = Op::TeamChannel { team: "crew".into(), actor: "ana@example.org".into(), name: "Site".into(), now_ms: 7 };
         let private = Op::PrivateChannel { team: "crew".into(), actor: "ana@example.org".into(), name: "Pay".into(), now_ms: 7 };
         let shared = Op::ShareChannel { room: "crew-site".into(), team: "office".into(), actor: "ana@example.org".into(), on: true, now_ms: 7 };
@@ -2377,6 +2427,7 @@ mod new_room_tests {
         for op in [
             group,
             team,
+            like,
             channel,
             private,
             shared,

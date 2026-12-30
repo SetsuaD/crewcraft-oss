@@ -422,6 +422,7 @@ impl Connection {
             let teams_on = self.more & crewcraft_proto::more::TEAMS != 0;
             let posters_on = self.more & crewcraft_proto::more::POSTERS != 0;
             let shared_on = teams_on && self.more & crewcraft_proto::more::SHARED != 0;
+            let like_on = teams_on && self.more & crewcraft_proto::more::LIKE_TEAMS != 0;
             let libraries_on = self.more & crewcraft_proto::more::LIBRARIES != 0;
             let absence_on = self.more & crewcraft_proto::more::ABSENCE != 0;
             let writing_on = self.more & crewcraft_proto::more::WRITING != 0;
@@ -504,6 +505,7 @@ impl Connection {
                 || (matches!(request, Request::ListGroups { .. }) && !groups_on)
                 || (matches!(request, Request::Team(_)) && !teams_on)
                 || (matches!(request, Request::Team(crewcraft_proto::teams::TeamAsk::Share { .. })) && !shared_on)
+                || (matches!(request, Request::Team(crewcraft_proto::teams::TeamAsk::CreateLike { .. })) && !like_on)
                 || (matches!(request, Request::Library(_)) && !libraries_on)
                 || (matches!(request, Request::Writing { .. }) && !writing_on)
                 || (matches!(request, Request::Receipts { .. }) && !receipts_on)

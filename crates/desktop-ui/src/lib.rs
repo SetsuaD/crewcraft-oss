@@ -363,6 +363,8 @@ pub enum Update {
     LookIntoOffered(bool),
     /// A service of the server may read rooms it is not in, which people are told (task T554).
     ServiceLooks(bool),
+    /// Whether a new team can start with the channels of another (T556).
+    TeamsLike(bool),
     /// The page `Command::LookInto` asked for and whether there are more; or why there is none.
     Looked {
         ask: crewcraft_client_core::look_into::Ask,
@@ -843,6 +845,7 @@ impl fmt::Debug for Update {
             Self::MentionsOffered(offered) => f.debug_tuple("MentionsOffered").field(offered).finish(),
             Self::MentionsOnlyOffered(offered) => f.debug_tuple("MentionsOnlyOffered").field(offered).finish(),
             Self::ServiceLooks(looks) => f.debug_tuple("ServiceLooks").field(looks).finish(),
+            Self::TeamsLike(offered) => f.debug_tuple("TeamsLike").field(offered).finish(),
             Self::LookIntoOffered(offered) => f.debug_tuple("LookIntoOffered").field(offered).finish(),
             // What people wrote is not for a log.
             Self::Looked { ask, .. } => f.debug_struct("Looked").field("ask", ask).finish_non_exhaustive(),
@@ -1845,6 +1848,7 @@ impl Window {
             }
             Update::LookIntoOffered(offered) => self.look_into.offered = offered,
             Update::ServiceLooks(looks) => self.look_into.service_looks = looks,
+            Update::TeamsLike(offered) => self.new_room.likes_offered = offered,
             Update::Looked { ask, answer } => self.looked_into(&ask, answer),
             Update::FilePage { ask, answer } => self.paged_files(&ask, answer),
             Update::FindOffered(offered) => {

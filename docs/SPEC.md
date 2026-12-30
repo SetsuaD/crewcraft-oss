@@ -90,7 +90,8 @@ CrewCraft implements REQUIREMENTS.md sections 2.1 to 2.7 and 2.9 to 2.21 as writ
   teams the person is in and which of the listed rooms are their channels. Any other client gets each channel's name with
   its team's before it. A private channel is listed for the people in it only. A channel shared by several teams is listed
   once, under the first of them that the person is in, and a client that agreed to `more::SHARED` gets a frame before that
-  one with the teams that share it. Wire details: `crates/proto/src/teams.rs`.
+  one with the teams that share it. A client that agreed to `more::LIKE_TEAMS` can ask for a new team with the channels of
+  another of the person's teams (tag 115). Wire details: `crates/proto/src/teams.rs`.
 - **A room's library.** A client that agreed to `more::LIBRARIES` reads and changes the folders and documents of a room
   (FILES.md, "Libraries"), and makes and opens links to its documents. Wire details: `crates/proto/src/library.rs` and
   `library_shares.rs`. The app shows them to the file manager of its computer over WebDAV (FILES.md, "In the file manager").

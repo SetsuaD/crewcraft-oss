@@ -14,7 +14,7 @@ use crate::room_commands::printable;
 use crate::signed_in::SignedInSession;
 
 /// What the command list says of these.
-pub const COMMANDS: &str = "teams, team new <name>, team rename <name>, team archive, team restore, channel new <name>, channel private <name>, channel share|unshare <team>";
+pub const COMMANDS: &str = "teams, team new <name>, team copy <name>, team rename <name>, team archive, team restore, channel new <name>, channel private <name>, channel share|unshare <team>";
 
 const E_NO_SUCH_ROOM: u16 = 1;
 const E_NOT_ALLOWED: u16 = 3;
@@ -40,6 +40,13 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
     Some(match (word, what) {
         ("teams", _) => teams(session),
         ("team", "new") if !name.is_empty() => made(session.team(&TeamAsk::Create { name: name.into(), people: Vec::new() }), "The team"),
+        ("team", "copy") if !name.is_empty() && !session.makes_teams_like() => {
+            Err("This server cannot start a team with the channels of another.".into())
+        }
+        ("team", "copy") if !name.is_empty() => {
+            let ask = |like| TeamAsk::CreateLike { name: name.into(), people: Vec::new(), like };
+            team_of(session, room).and_then(|like| made(session.team(&ask(like)), "The team"))
+        }
         ("team", "rename") if !name.is_empty() => match team_of(session, room) {
             Ok(team) => match session.team(&TeamAsk::Rename { team, name: name.into() }) {
                 Ok(_) => Ok("Done.".into()),

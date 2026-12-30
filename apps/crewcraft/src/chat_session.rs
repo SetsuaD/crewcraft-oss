@@ -928,6 +928,11 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.has_teams() && self.more & crewcraft_proto::more::SHARED != 0
     }
 
+    /// Whether a new team can start with the channels of another (`more::LIKE_TEAMS`, task T556).
+    pub fn makes_teams_like(&self) -> bool {
+        self.has_teams() && self.more & crewcraft_proto::more::LIKE_TEAMS != 0
+    }
+
     /// The person's channels that are, as the last room list had them.
     pub fn shared_channels(&self) -> &[crewcraft_proto::teams::SharedChannel] {
         &self.shared
@@ -937,7 +942,12 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     /// nothing sent, without the feature.
     pub fn team(&mut self, ask: &crewcraft_proto::teams::TeamAsk, deadline: Instant) -> Result<Option<String>, ChatError> {
         use crewcraft_proto::teams::TeamAsk;
-        if !self.has_teams() || (matches!(ask, TeamAsk::Share { .. }) && !self.shares_channels()) {
+        let known = match ask {
+            TeamAsk::Share { .. } => self.shares_channels(),
+            TeamAsk::CreateLike { .. } => self.makes_teams_like(),
+            _ => self.has_teams(),
+        };
+        if !known {
             return Err(ChatError::Unsupported);
         }
         let request = Request::Team(ask.clone());

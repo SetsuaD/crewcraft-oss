@@ -100,7 +100,8 @@
 //!   `people_groups` for its field and the frame that follows its answer (173).
 //! - tags 99 `CREATE_TEAM`, 100 `ADD_CHANNEL`, 101 `RENAME_TEAM` (task T533) and 102 `ADD_PRIVATE_CHANNEL` (T536),
 //!   announced by `more::TEAMS`: `Team`. See `teams` for their fields and the frame that then follows every room list
-//!   (175). 103 `SHARE_CHANNEL` (T539), announced by `more::SHARED`, is another `Team`.
+//!   (175). 103 `SHARE_CHANNEL` (T539), announced by `more::SHARED`, is another `Team`, and so is 115 `CREATE_TEAM_LIKE`
+//!   (T556), announced by `more::LIKE_TEAMS`.
 //! - tags 104 `LIST_FOLDER`, 105 `LIST_DOCUMENT` and 106 `CHANGE_LIBRARY` (task T541), announced by `more::LIBRARIES`:
 //!   `Library`. See `library` for their fields and the frames that follow the first two (178, 179). 107 `TAKE_FILE` (T543)
 //!   is another `Library`, answered by an id frame (133), and so is 108 `FIND_DOCUMENTS` (T546), answered by a found frame
@@ -430,6 +431,8 @@ pub const RENAME_TEAM: u8 = 101;
 pub const ADD_PRIVATE_CHANNEL: u8 = 102;
 /// `Request::Team` with a `TeamAsk::Share` (task T539).
 pub const SHARE_CHANNEL: u8 = 103;
+/// `Request::Team` with a `TeamAsk::CreateLike` (task T556).
+pub const CREATE_TEAM_LIKE: u8 = 115;
 /// `Library` (task T541).
 pub const LIST_FOLDER: u8 = 104;
 pub const LIST_DOCUMENT: u8 = 105;
@@ -1377,6 +1380,7 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
         Request::Team(ask) => {
             out.push(match ask {
                 TeamAsk::Create { .. } => CREATE_TEAM,
+                TeamAsk::CreateLike { .. } => CREATE_TEAM_LIKE,
                 TeamAsk::AddChannel { private: false, .. } => ADD_CHANNEL,
                 TeamAsk::AddChannel { private: true, .. } => ADD_PRIVATE_CHANNEL,
                 TeamAsk::Rename { .. } => RENAME_TEAM,
@@ -1742,7 +1746,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != CALL_ACT
         && tag != SET_ABSENCE
         && tag != LIST_GROUPS
-        && !(CREATE_TEAM..=SUGGESTIONS).contains(&tag)
+        && !(CREATE_TEAM..=CREATE_TEAM_LIKE).contains(&tag)
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -1892,6 +1896,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         }
         LIST_GROUPS => Request::ListGroups { room: read_string(bytes, &mut pos, 1, MAX_NAME)? },
         CREATE_TEAM => Request::Team(TeamAsk::read_create(bytes, &mut pos)?),
+        CREATE_TEAM_LIKE => Request::Team(TeamAsk::read_create_like(bytes, &mut pos)?),
         SHARE_CHANNEL => Request::Team(TeamAsk::read_share(bytes, &mut pos)?),
         LIST_FOLDER => Request::Library(crate::library::read_folder(bytes, &mut pos)?),
         LIST_DOCUMENT => Request::Library(crate::library::read_versions_ask(bytes, &mut pos)?),
@@ -2846,7 +2851,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 115, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 116, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

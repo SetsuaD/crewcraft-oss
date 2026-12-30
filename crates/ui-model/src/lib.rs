@@ -228,6 +228,8 @@ pub enum Command {
     CreateRoom { name: String, people: Vec<String> },
     /// Make a team named `name` with `people`, answered as `CreateRoom` is, with its General room (task T534).
     CreateTeam { name: String, people: Vec<String> },
+    /// The same, with channels like those the team `like`, by its short name, has (T556).
+    CreateTeamLike { name: String, people: Vec<String>, like: String },
     /// Make a channel named `name` in `team`, answered as `CreateRoom` is (task T534). In a `private` one is only the person,
     /// who then adds others of the team (T536).
     AddChannel { team: String, name: String, private: bool },

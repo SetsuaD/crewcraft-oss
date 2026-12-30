@@ -314,6 +314,8 @@ pub enum Event {
     LookIntoOffered(bool),
     /// A service may read rooms it is not in, or none may (task T554).
     ServiceLooks(bool),
+    /// Whether a new team can start with the channels of another (task T556).
+    TeamsLike(bool),
     /// The page `Command::LookInto` asked for and whether there are more; or why there is none.
     Looked {
         ask: crewcraft_proto::look_into::Ask,
@@ -1063,14 +1065,19 @@ type Told = (Members, Vec<String>);
 enum New {
     Room,
     Team,
-    Channel { team: String, private: bool },
+    /// With the channels of the team of this short name (task T556).
+    TeamLike(String),
+    Channel {
+        team: String,
+        private: bool,
+    },
 }
 
 impl New {
     fn word(&self) -> &'static str {
         match self {
             Self::Room => "room",
-            Self::Team => "team",
+            Self::Team | Self::TeamLike(_) => "team",
             Self::Channel { .. } => "channel",
         }
     }
@@ -1081,6 +1088,7 @@ fn make(session: &mut SignedInSession, what: &New, name: &str, people: &[String]
     let ask = match what {
         New::Room => return session.create_room(name, people),
         New::Team => TeamAsk::Create { name: name.to_owned(), people: people.to_vec() },
+        New::TeamLike(like) => TeamAsk::CreateLike { name: name.to_owned(), people: people.to_vec(), like: like.clone() },
         New::Channel { team, private } => TeamAsk::AddChannel { team: team.clone(), name: name.to_owned(), private: *private },
     };
     session.team(&ask)?.ok_or(LabError::Chat(ChatError::UnexpectedResponse))
@@ -1935,6 +1943,7 @@ impl Run {
                 Some(Input::Command(Command::FindPeople { query })) => self.find_people(query),
                 Some(Input::Command(Command::CreateRoom { name, people })) => self.create_room(&New::Room, &name, &people),
                 Some(Input::Command(Command::CreateTeam { name, people })) => self.create_room(&New::Team, &name, &people),
+                Some(Input::Command(Command::CreateTeamLike { name, people, like })) => self.create_room(&New::TeamLike(like), &name, &people),
                 Some(Input::Command(Command::AddChannel { team, name, private })) => {
                     self.create_room(&New::Channel { team, private }, &name, &[]);
                 }
@@ -2208,6 +2217,7 @@ impl Run {
         let finds = session.finds();
         let looks_into = session.looks_into();
         let a_service_looks = session.a_service_looks();
+        let teams_like = session.makes_teams_like();
         let pages_files = session.pages_files();
         self.polls_known = None;
         self.waiting_sent.clear();
@@ -2268,6 +2278,7 @@ impl Run {
         self.emit(Event::FindOffered(finds));
         self.emit(Event::LookIntoOffered(looks_into));
         self.emit(Event::ServiceLooks(a_service_looks));
+        self.emit(Event::TeamsLike(teams_like));
         self.emit(Event::FilePagesOffered(pages_files));
         self.emit(Event::Library(News::Offered(libraries_offered)));
         self.presence_known = 0;
@@ -2972,11 +2983,15 @@ impl Run {
                         "This team has as many channels as it can, or you have made as many as one person can in a day. No channel was made."
                             .to_owned()
                     }
+                    (E_TOO_MANY_ROOMS, New::TeamLike(_)) => {
+                        "One person cannot make that many teams or channels in a day, so no team was made.".to_owned()
+                    }
                     (E_TOO_MANY_ROOMS, _) => format!("You have made as many rooms as one person can in a day, so no {word} was made."),
                     (E_CONFLICT, New::Channel { .. }) => "This team is archived. Restore it to add a channel. No channel was made.".to_owned(),
                     (E_NAME_TAKEN, _) => "This team has a channel with that name. No channel was made.".to_owned(),
                     (E_NOT_ALLOWED, New::Channel { .. }) => "Only an admin or an owner of the team can add a channel.".to_owned(),
                     (E_NO_SUCH_ROOM, New::Channel { .. }) => "You are no longer in this team.".to_owned(),
+                    (E_NO_SUCH_ROOM, New::TeamLike(_)) => "You are no longer in the team whose channels you chose. No team was made.".to_owned(),
                     _ => format!("The server did not make the {word}."),
                 },
                 Err(error) => {

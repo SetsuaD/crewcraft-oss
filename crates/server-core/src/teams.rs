@@ -20,6 +20,9 @@
 //! with the highest role they have in one, but nobody leads it who does not lead the team it was made in. That one is still
 //! the channel's team for its name, for archiving it and for adding people to it; `Teams::shared` has the others.
 //!
+//! A new team can start with channels like those another has now (task T556, `channels_like`): their names, topics and rules, and
+//! none of what is in them. They and the team are one record.
+//!
 //! A team is archived and restored in its General room, as any room is (`room_details`), and `archive_channels` does the
 //! same to every channel (task T538).
 
@@ -27,13 +30,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crewcraft_proto::members::MemberRole;
 use crewcraft_proto::new_room::MAX_ROOM_NAME;
+use crewcraft_proto::room_details::Detail;
 use crewcraft_proto::teams::{ChannelKind, MAX_SHARED_WITH, SharedChannel, Team, TeamAsk};
 
 use crate::durable::{DurableError, DurableServer};
 use crate::members::MAX_ROOM_MEMBERS;
 use crate::new_room::{MAX_ROOMS_A_DAY, NewRoomError, People, count_in_last_day};
-use crate::op::Op;
+use crate::op::{NewChannel, Op};
 use crate::room::Role;
+use crate::room_details;
 use crate::room_name::{self, NameError};
 use crate::server::{Server, ServerError};
 use crate::service;
@@ -315,6 +320,10 @@ pub enum Done {
 pub(crate) fn replay(server: &mut Server, op: Op) -> Result<Option<Op>, ()> {
     match op {
         Op::Team { owner, name, people, now_ms } => create(server, &owner, &name, &people, now_ms).map(|_| None).map_err(|_| ()),
+        Op::TeamLike { owner, name, people, channels, now_ms } => {
+            let made = create(server, &owner, &name, &people, now_ms).and_then(|general| fill(server, &general, &owner, &channels, now_ms));
+            made.map(|()| None).map_err(|_| ())
+        }
         Op::TeamChannel { team, actor, name, now_ms } => add_channel(server, &team, &actor, &name, false, now_ms).map(|_| None).map_err(|_| ()),
         Op::PrivateChannel { team, actor, name, now_ms } => add_channel(server, &team, &actor, &name, true, now_ms).map(|_| None).map_err(|_| ()),
         Op::ShareChannel { room, team, actor, on, .. } => share(server, &room, &team, &actor, on).map(|_| None).map_err(|_| ()),
@@ -337,9 +346,39 @@ fn create(server: &mut Server, owner: &str, name: &str, people: &[String], now_m
     Ok(general)
 }
 
+/// Give the team that was just made with the General room `general` the `channels` of one `TeamLike` record, of which the first
+/// is what General itself gets. One line in General says how many there are, not whose they were.
+fn fill(server: &mut Server, general: &str, actor: &str, channels: &[NewChannel], now_ms: u64) -> Result<(), ServerError> {
+    let team = server.teams.led_from(general).ok_or(ServerError::NoSuchRoom)?.clone();
+    for (number, channel) in channels.iter().enumerate() {
+        let room = if number == 0 { general.to_owned() } else { new_channel(server, &team, actor, &channel.name, false, now_ms)? };
+        for (what, text) in [(Detail::Topic, &channel.topic), (Detail::Posting, &channel.posting)] {
+            if !text.is_empty() {
+                room_details::describe(server, &room, actor, what, text)?;
+            }
+        }
+    }
+    let line = match channels.len() {
+        0 | 1 => return Ok(()),
+        2 => format!("{actor} made the team with one more channel."),
+        count => format!("{actor} made the team with {} more channels.", count - 1),
+    };
+    server.room_line(general, actor, &line).map(drop)
+}
+
 /// Add the channel one `TeamChannel` record describes, with the team's people, and return it. General says so. Or the
 /// `private` one a `PrivateChannel` record does: with only `actor` in it, and General does not say so.
 fn add_channel(server: &mut Server, team: &str, actor: &str, name: &str, private: bool, now_ms: u64) -> Result<String, ServerError> {
+    let room = new_channel(server, team, actor, name, private, now_ms)?;
+    if !private {
+        let general = server.teams.teams.get(team).ok_or(ServerError::NoSuchRoom)?.general.clone();
+        server.room_line(&general, actor, &format!("{actor} added the channel {name}."))?;
+    }
+    Ok(room)
+}
+
+/// The same, and General does not say so.
+fn new_channel(server: &mut Server, team: &str, actor: &str, name: &str, private: bool, now_ms: u64) -> Result<String, ServerError> {
     let general = server.teams.teams.get(team).ok_or(ServerError::NoSuchRoom)?.general.clone();
     let room = server.free_slug(&room_name::slug(&format!("{team} {name}")));
     server.create_room_as(&room, actor, name)?;
@@ -350,7 +389,6 @@ fn add_channel(server: &mut Server, team: &str, actor: &str, name: &str, private
     server.teams.by_room.insert(room.clone(), team.to_owned());
     if !private {
         follow(server, &general);
-        server.room_line(&general, actor, &format!("{actor} added the channel {name}."))?;
     }
     server.teams.added.entry(actor.to_owned()).or_default().push(now_ms);
     Ok(room)
@@ -406,14 +444,25 @@ impl DurableServer {
     pub fn team(&mut self, actor: &str, ask: &TeamAsk, known: &dyn People, now_ms: u64) -> Result<Done, TeamError> {
         self.check_alive().map_err(TeamError::Durable)?;
         match ask {
-            TeamAsk::Create { name, people } => self.create_team(actor, name, people, known, now_ms),
+            TeamAsk::Create { name, people } => self.create_team(actor, name, people, None, (known, now_ms)),
+            TeamAsk::CreateLike { name, people, like } => {
+                let channels = self.channels_like(actor, like, now_ms)?;
+                self.create_team(actor, name, people, Some(channels), (known, now_ms))
+            }
             TeamAsk::AddChannel { team, name, private } => self.add_channel(actor, team, name, *private, now_ms),
             TeamAsk::Rename { team, name } => self.rename_team(actor, team, name, now_ms),
             TeamAsk::Share { room, team, on } => self.share_channel(actor, room, team, *on, now_ms),
         }
     }
 
-    fn create_team(&mut self, owner: &str, name: &str, people: &[String], known: &dyn People, now_ms: u64) -> Result<Done, TeamError> {
+    fn create_team(
+        &mut self,
+        owner: &str,
+        name: &str,
+        people: &[String],
+        channels: Option<Vec<NewChannel>>,
+        (known, now_ms): (&dyn People, u64),
+    ) -> Result<Done, TeamError> {
         let name = cleaned(name)?;
         let people = crate::new_room::others(owner, people, known).map_err(|error| match error {
             NewRoomError::BadName(error) => TeamError::BadName(error),
@@ -425,8 +474,35 @@ impl DurableServer {
             return Err(TeamError::TooMany);
         }
         let general = create(&mut self.server, owner, &name, &people, now_ms).map_err(refused)?;
-        self.record(&Op::Team { owner: owner.to_owned(), name, people, now_ms }).map_err(TeamError::Durable)?;
+        let owner = owner.to_owned();
+        let record = match channels {
+            Some(channels) => {
+                fill(&mut self.server, &general, &owner, &channels, now_ms).map_err(refused)?;
+                Op::TeamLike { owner, name, people, channels, now_ms }
+            }
+            None => Op::Team { owner, name, people, now_ms },
+        };
+        self.record(&record).map_err(TeamError::Durable)?;
         Ok(Done::Made(general))
+    }
+
+    /// The channels a team like the team `like` starts with (task T556): one of the same name, topic and rule for each that
+    /// `like` has, General first. Not the private ones, nor those of other teams it is let into; and not the archived ones,
+    /// unless `like` is archived itself. `actor` is in `like` (`NoSuchTeam` otherwise), and the channels count as added by
+    /// them that day.
+    fn channels_like(&mut self, actor: &str, like: &str, now_ms: u64) -> Result<Vec<NewChannel>, TeamError> {
+        let kept = self.server.teams.teams.get(like).ok_or(TeamError::NoSuchTeam)?;
+        let general = self.server.room(&kept.general).map_err(|_| TeamError::NoSuchTeam)?;
+        general.role(actor).ok_or(TeamError::NoSuchTeam)?;
+        let away = general.is_put_away();
+        let copied = |room: &String| {
+            let from = self.server.room(room).ok().filter(|from| away || !from.is_put_away())?;
+            let posting = from.rule_for(actor).posting.text().to_owned();
+            Some(NewChannel { name: self.server.room_name(room)?.to_owned(), topic: self.server.room_topic(room).to_owned(), posting })
+        };
+        let channels: Vec<_> = std::iter::once(&kept.general).chain(kept.others.difference(&kept.private)).filter_map(copied).collect();
+        let added = count_in_last_day(&mut self.server.teams.added, actor, now_ms);
+        if added + channels.len().saturating_sub(1) > MAX_CHANNELS_A_DAY { Err(TeamError::TooMany) } else { Ok(channels) }
     }
 
     /// The General room of `team`, once `actor` may change the team.

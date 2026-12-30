@@ -1405,7 +1405,12 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         // Handled by `new_room::replay` (task T317).
         Op::CreateGroup { .. } => Ok(0),
         // Handled by `teams::replay` (task T533).
-        Op::Team { .. } | Op::TeamChannel { .. } | Op::PrivateChannel { .. } | Op::ShareChannel { .. } | Op::TeamName { .. } => Ok(0),
+        Op::Team { .. }
+        | Op::TeamLike { .. }
+        | Op::TeamChannel { .. }
+        | Op::PrivateChannel { .. }
+        | Op::ShareChannel { .. }
+        | Op::TeamName { .. } => Ok(0),
         // Handled by `direct::replay` (task T318).
         Op::Direct { .. } => Ok(0),
         // Handled by `members::replay` (task T319a).

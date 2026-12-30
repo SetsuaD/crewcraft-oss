@@ -93,7 +93,7 @@ fn line(actor: &str, what: Detail, text: &str, team: bool) -> String {
 /// handed back untouched. `Err` means the journal does not match (corrupt).
 pub(crate) fn replay(server: &mut Server, op: Op) -> Result<Option<Op>, ()> {
     match op {
-        Op::Describe { slug, actor, what, text, .. } => apply(server, &slug, &actor, what, &text).map(|_| None).map_err(|_| ()),
+        Op::Describe { slug, actor, what, text, .. } => describe(server, &slug, &actor, what, &text).map(|_| None).map_err(|_| ()),
         other => Ok(Some(other)),
     }
 }
@@ -105,7 +105,7 @@ fn is_general(server: &Server, slug: &str) -> bool {
 
 /// Make the change one `Describe` record describes, on a live request and on replay alike, and return the cursor of
 /// its line.
-fn apply(server: &mut Server, slug: &str, actor: &str, what: Detail, text: &str) -> Result<u64, ServerError> {
+pub(crate) fn describe(server: &mut Server, slug: &str, actor: &str, what: Detail, text: &str) -> Result<u64, ServerError> {
     let team = is_general(server, slug);
     let cursor = server.describe_room(slug, what, text, actor, &line(actor, what, text, team))?;
     if team && what == Detail::Archived {
@@ -188,7 +188,7 @@ impl DurableServer {
         if !self.server.take_token(actor, now_ms) {
             return Err(DescribeError::RateLimited);
         }
-        let cursor = apply(&mut self.server, slug, actor, what, &text).map_err(|error| DescribeError::Durable(DurableError::Server(error)))?;
+        let cursor = describe(&mut self.server, slug, actor, what, &text).map_err(|error| DescribeError::Durable(DurableError::Server(error)))?;
         let record = Op::Describe { slug: slug.to_owned(), actor: actor.to_owned(), what, text, now_ms };
         self.record(&record).map_err(DescribeError::Durable)?;
         Ok(cursor)
@@ -213,11 +213,11 @@ mod tests {
         let mut server = Server::new();
         let room = server.create_room("ana@example.org", "Plans")?;
         let listed = vec![room.clone()];
-        apply(&mut server, &room, "ana@example.org", Detail::Topic, "May")?;
+        describe(&mut server, &room, "ana@example.org", Detail::Topic, "May")?;
         assert_eq!(of(&server, &listed, true), [RoomDetail { room: room.clone(), name: "Plans".into(), topic: "May".into() }]);
         // As a journal from a server with other limits would replay them.
-        apply(&mut server, &room, "ana@example.org", Detail::Name, &"n".repeat(MAX_ROOM_NAME + 1))?;
-        apply(&mut server, &room, "ana@example.org", Detail::Topic, &"t".repeat(MAX_ROOM_TOPIC + 1))?;
+        describe(&mut server, &room, "ana@example.org", Detail::Name, &"n".repeat(MAX_ROOM_NAME + 1))?;
+        describe(&mut server, &room, "ana@example.org", Detail::Topic, &"t".repeat(MAX_ROOM_TOPIC + 1))?;
         let details = of(&server, &listed, true);
         assert_eq!(details, [RoomDetail { room: room.clone(), name: room, topic: String::new() }]);
         assert!(crewcraft_proto::room_details::encode_details(1, &details).is_ok());
