@@ -112,8 +112,14 @@ let post where only admins may.
   one more (`Op::LibraryDrop`). A server from before T541 does not start on a journal that has them.
 - Wire: `crates/proto/src/library.rs`. Command line: `library`, with `list`, `new`, `put`, `get`, `versions`, `again`,
   `rename`, `move`, `copy`, `delete`, `bin` and `restore`.
+- **In the app (T542).** The Library button in a room's header opens it in the conversation's place (`library_page.rs` in
+  `crates/desktop-ui`). The app asks for what is shown again every few polls, about ten seconds, and after every change of
+  its own, so what others do shows up by itself, for the first 100 entries of a folder; the rest is read when the person
+  asks for more. A file goes through the same queue as one for a message (`transfers.rs`) and is put into the library once
+  all of it is on the server. If the folder has a document of that name by then, the person is asked whether it is its next
+  version.
 
 ## Later
 
-The app's window for libraries, sharing one by link, WebDAV, storage per team and search in what documents say
+Keeping a file of a message in a library with one press, sharing one by link, WebDAV, storage per team and search in what documents say
 (REQUIREMENTS 2.14).

@@ -38,6 +38,7 @@ enum Do {
     Attach,
     Format,
     Members,
+    Library,
     Read,
     Unread,
     Set(RoomSetting, bool),
@@ -136,6 +137,7 @@ impl Do {
             Self::Attach => "Attach a file",
             Self::Format => "Show or hide the buttons that format a message",
             Self::Members => "Show or hide the members of this room",
+            Self::Library => "Open the library of this room",
             Self::Read => "Mark this room as read",
             Self::Unread => "Mark this room as unread",
             Self::Set(RoomSetting::Pinned, true) => "Pin this room to the top",
@@ -294,6 +296,9 @@ impl Window {
             if self.members.offered {
                 can.push(Do::Members);
             }
+            if self.library.offered && !self.library_shows(room) {
+                can.push(Do::Library);
+            }
             can.extend([Do::Read, Do::Unread]);
             can.extend([RoomSetting::Pinned, RoomSetting::Hidden].map(|setting| Do::Set(setting, !settings.get(setting))));
             if self.mentions_only_offered && !self.room_labels.contains_key(room) {
@@ -423,6 +428,11 @@ impl Window {
             Do::Members => {
                 if let Some(room) = shown {
                     self.toggle_members(&room);
+                }
+            }
+            Do::Library => {
+                if let Some(room) = shown {
+                    self.open_library(&room);
                 }
             }
             Do::Read => return in_room(|room| Command::Read { room }),

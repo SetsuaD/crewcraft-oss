@@ -34,6 +34,7 @@ mod go_to;
 mod guest_lobby;
 mod importance;
 pub mod later;
+mod library_page;
 pub mod licenses;
 mod look_into;
 mod markup;
@@ -158,6 +159,13 @@ pub enum Action {
         photos: bool,
         most: usize,
     },
+    /// Show the phone's own picker for photos and videos, or for any file, for what `put` says in the library of `room`
+    /// (task T542).
+    PickForLibrary {
+        room: String,
+        put: crewcraft_ui_model::library::Put,
+        photos: bool,
+    },
     /// Sign in through the organization's sign-in page in the system browser (task T611h). `email` names the person
     /// this device is enrolled for.
     SignInExternal {
@@ -204,6 +212,9 @@ impl fmt::Debug for Action {
             }
             Self::PickFiles { room, photos, most } => {
                 f.debug_struct("PickFiles").field("room", room).field("photos", photos).field("most", most).finish()
+            }
+            Self::PickForLibrary { room, put, photos } => {
+                f.debug_struct("PickForLibrary").field("room", room).field("put", put).field("photos", photos).finish()
             }
             Self::CancelSignIn => f.write_str("CancelSignIn"),
             Self::FindSoundDevices => f.write_str("FindSoundDevices"),
@@ -308,6 +319,8 @@ pub enum Update {
         room: String,
         files: usize,
     },
+    /// What came of a `Command::Library` (task T542).
+    Library(crewcraft_ui_model::library::News),
     /// What a message search found (task T320c), newest first.
     SearchResults {
         query: String,
@@ -816,6 +829,7 @@ impl fmt::Debug for Update {
             Self::Adding { room, files } => f.debug_struct("Adding").field("room", room).field("files", files).finish(),
             Self::SearchResults { query, results } => f.debug_struct("SearchResults").field("query", query).field("results", &results.len()).finish(),
             Self::Uploaded { room, file } => f.debug_struct("Uploaded").field("room", room).field("name", &file.name).finish(),
+            Self::Library(news) => f.debug_tuple("Library").field(news).finish(),
             Self::NotAdded { room } => f.debug_struct("NotAdded").field("room", room).finish(),
             Self::Transfers(transfers) => f.debug_tuple("Transfers").field(transfers).finish(),
             Self::Attachments { room, files } => f.debug_struct("Attachments").field("room", room).field("messages", &files.len()).finish(),
@@ -1164,6 +1178,8 @@ pub struct Window {
     format_bar: format_bar::FormatBar,
     /// The Forward form, and where each room's forwarded messages come from, by cursor (T440).
     forward: forward::ForwardForm,
+    /// The library in the conversation's place (T542).
+    library: library_page::LibraryPane,
     origins: HashMap<String, std::collections::BTreeMap<u64, crewcraft_client_core::room_view::Origin>>,
     /// The thread shown beside the conversation: `(room, parent)` (T340b).
     open_thread: Option<(String, u64)>,
@@ -1785,6 +1801,7 @@ impl Window {
                 self.phone_files.one_done(&room);
                 self.pending_files.entry(room).or_default().push(file);
             }
+            Update::Library(news) => self.library_told(news),
             Update::NotAdded { room } => self.phone_files.one_done(&room),
             Update::Transfers(transfers) => self.transfers = transfers,
             Update::PicksFiles => self.phone_files.offered = true,
@@ -2104,6 +2121,7 @@ impl Window {
                 self.threads.clear();
                 self.quotes = quote::Quotes::default();
                 self.forward = forward::ForwardForm::default();
+                self.library = library_page::LibraryPane::default();
                 self.origins.clear();
                 self.marks = importance::Marks::default();
                 self.reactions.clear();
@@ -2632,6 +2650,10 @@ impl Window {
             self.forward_ui(ui, &room);
             return;
         }
+        if self.library_shows(&room) {
+            self.library_ui(ui, &room, false);
+            return;
+        }
         egui::Panel::top("crewcraft-conversation-header").show(ui, |ui| {
             // Beside a call's state, or in a narrow pane, the room's name would have no place.
             let one_row = ui.available_width() >= PHONE_MAX_WIDTH * 0.75 && !self.open_calls.contains_key(&room);
@@ -2881,6 +2903,14 @@ impl Window {
                         return self.forward_ui(ui, &room);
                     }
                     self.cancel_forward();
+                }
+                if self.library_shows(&room) {
+                    if ui.input(|input| input.key_pressed(Key::Escape)) {
+                        self.library_escape();
+                    }
+                    if self.library_shows(&room) {
+                        return self.library_ui(ui, &room, true);
+                    }
                 }
                 let height = ui.available_height();
                 egui::Panel::top("crewcraft-conversation-bar").show(ui, |ui| {
@@ -3292,6 +3322,8 @@ impl Window {
             self.close_results();
         } else if selected.as_ref().is_some_and(|room| self.forwarding(room)) {
             self.cancel_forward();
+        } else if selected.as_ref().is_some_and(|room| self.library_shows(room)) {
+            self.library_escape();
         } else if selected.as_ref().is_some_and(|room| self.choosing_importance(room)) {
             self.close_importance();
         } else if selected.as_ref().is_some_and(|room| self.closing_poll(room)) {
@@ -3729,6 +3761,7 @@ impl Window {
             }
             self.section_button(ui, room);
             self.members_button(ui, room);
+            self.library_button(ui, room);
         });
         if choice {
             self.notify_choice(ui, room, settings);
@@ -4536,6 +4569,9 @@ impl Window {
             self.close_calendar();
             self.put_forms_away();
             self.put_saved_file_away();
+        }
+        if deliberate || !self.library_shows(room) {
+            self.put_library_away();
         }
         // Who is in another room is not what the person is looking at any more.
         if !self.members.shows(room) {

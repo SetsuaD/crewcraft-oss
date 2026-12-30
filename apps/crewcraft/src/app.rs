@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 use crewcraft_desktop_ui::appearance::Appearance;
 use crewcraft_desktop_ui::{AccessEnds, Action, Update, Window};
 use crewcraft_enroll::{EnrollmentCode, InvitationLink};
+use crewcraft_ui_model::library::{News, Put};
 use crewcraft_ui_model::{Command, DeviceChoice};
 use zeroize::Zeroizing;
 
@@ -670,7 +671,12 @@ impl Controller {
                 }
             }
             Action::PickFiles { room, photos, most } => {
-                let step = self.files.as_mut().and_then(|files| files.pick(room, photos, most));
+                let step = self.files.as_mut().and_then(|files| files.pick(room, None, photos, most));
+                self.take_file_steps(step)
+            }
+            Action::PickForLibrary { room, put, photos } => {
+                let most = if matches!(put, Put::New { .. }) { crewcraft_proto::push::MAX_ATTACHMENTS } else { 1 };
+                let step = self.files.as_mut().and_then(|files| files.pick(room, Some(put), photos, most));
                 self.take_file_steps(step)
             }
             // On a phone a file is saved to a place of the app's own first, then handed to the person (T429).
@@ -881,10 +887,14 @@ impl Controller {
             match step {
                 Step::Say(sentence) => updates.push(Update::Failed(sentence)),
                 Step::Kept(sentence) => updates.push(Update::Done(sentence)),
-                Step::Send { room, files } => {
-                    updates.push(Update::Adding { room: room.clone(), files: files.len() });
+                Step::Send { room, put, files } => {
+                    let (to, count) = (room.clone(), files.len());
+                    updates.push(match put {
+                        None => Update::Adding { room: to, files: count },
+                        Some(_) => Update::Library(News::Adding { room: to, files: count }),
+                    });
                     for path in files {
-                        if !self.worker.as_ref().is_some_and(|(worker, _)| worker.attach_copy(room.clone(), path.clone())) {
+                        if !self.worker.as_ref().is_some_and(|(worker, _)| worker.send_copy(room.clone(), path.clone(), put)) {
                             remove_copy(&path);
                             updates.push(Update::SignedOut);
                         }
@@ -1036,6 +1046,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::LookIntoOffered(offered) => vec![Update::LookIntoOffered(offered)],
         Event::Looked { ask, answer } => vec![Update::Looked { ask, answer }],
         Event::FilePagesOffered(offered) => vec![Update::FilePagesOffered(offered)],
+        Event::Library(news) => vec![Update::Library(news)],
         Event::FilePage { ask, answer } => vec![Update::FilePage { ask, answer }],
         Event::FindOffered(offered) => vec![Update::FindOffered(offered)],
         Event::Found { ask, answer } => vec![Update::Found { ask, answer }],

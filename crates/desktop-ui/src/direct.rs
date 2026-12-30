@@ -69,7 +69,15 @@ pub(crate) fn room_heading(ui: &mut Ui, text: RichText, share: f32) {
     });
 }
 
+/// What stands for the room with a person's own notes.
+const NOTES: &str = "Notes (only you)";
+
 impl Window {
+    /// Whether `room` has the person's own notes.
+    pub(crate) fn is_notes(&self, room: &str) -> bool {
+        self.room_labels.get(room).is_some_and(|label| label == NOTES)
+    }
+
     /// What the person reads for `room`: the other person's address in a direct message, else its name.
     pub(crate) fn label(&self, room: &str) -> String {
         self.rooms.label(room).to_owned()
@@ -183,7 +191,7 @@ impl Window {
         egui::CentralPanel::default_margins().show(ui, |ui| {
             ScrollArea::vertical().id_salt("direct").auto_shrink(false).show(ui, |ui| {
                 ui.heading("Direct message");
-                if ui.add_enabled(!form.opening, Button::new("Notes (only you)")).clicked() {
+                if ui.add_enabled(!form.opening, Button::new(NOTES)).clicked() {
                     picked = Some(String::new());
                 }
                 let label = ui.label("Find people by email address");

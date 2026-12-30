@@ -24,7 +24,7 @@ const E_NO_SUCH_FILE: u16 = 9;
 const E_OVER_QUOTA: u16 = 12;
 const E_CONFLICT: u16 = 13;
 const E_BAD_NAME: u16 = 21;
-const E_NAME_TAKEN: u16 = 32;
+pub(crate) const E_NAME_TAKEN: u16 = 32;
 const E_TOO_DEEP: u16 = 33;
 const E_LIBRARY_FULL: u16 = 34;
 
@@ -71,7 +71,7 @@ fn change(session: &mut SignedInSession, room: &str, change: Change) -> Result<S
 }
 
 /// Everything at `at`, page after page, and the folders above it.
-fn all(session: &mut SignedInSession, room: &str, at: Where) -> Result<Page, String> {
+pub(crate) fn all(session: &mut SignedInSession, room: &str, at: Where) -> Result<Page, String> {
     let mut found = Page::default();
     loop {
         let after = found.entries.last().map(Entry::place);

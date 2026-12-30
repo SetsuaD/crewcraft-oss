@@ -11,6 +11,7 @@
 pub mod composer;
 pub mod feed;
 pub mod guest;
+pub mod library;
 pub mod pictures;
 pub mod room_list;
 
@@ -153,6 +154,8 @@ pub enum Command {
     Find(crewcraft_client_core::find::Ask),
     /// One page of the files in all rooms (task T493).
     FindFiles(crewcraft_client_core::file_pages::Ask),
+    /// Show, read or change a room's library (task T542).
+    Library(library::Ask),
     /// The server's rooms, or what is written in one, for a moderator (task T495).
     LookInto(crewcraft_client_core::look_into::Ask),
     /// List the calls the person had or missed, or only the missed ones, that started before call `before` (0: the newest;

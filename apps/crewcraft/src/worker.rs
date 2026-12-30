@@ -63,6 +63,7 @@ use crewcraft_proto::reports::{Handle, Reports};
 use crewcraft_proto::room_details::Detail;
 use crewcraft_proto::teams::{ChannelKind, SharedChannel, Team, TeamAsk};
 use crewcraft_ui_model::guest::{GuestCommand, GuestMeetingChange, GuestUpdate};
+use crewcraft_ui_model::library::{self, News, NotPut, Put};
 use crewcraft_ui_model::{CallPicturesState, CallSoundState, Command, DeviceTrouble, ScreensOffered, SoundLink, Transfer};
 use rand_core::{OsRng, RngCore};
 use rustls::client::ResolvesClientCert;
@@ -77,7 +78,7 @@ use crate::server_endpoint::ServerEndpoint;
 use crate::signed_in::{
     Credentials, E_BAD_TEXT, E_CONFLICT, E_NO_SUCH_DEVICE, E_NOT_ALLOWED, FileOpError, MeetingSave, ResumeTicket, SignedInSession, valid_room,
 };
-use crate::transfers::{From, Outcome, OwnCopy, Transfers};
+use crate::transfers::{For, From, Outcome, OwnCopy, Transfers};
 
 /// The most rooms one worker follows on a server that cannot say which rooms changed (task T354): each of them is
 /// asked for in every poll. On a server that can, the worker follows every room the server lists
@@ -85,6 +86,7 @@ use crate::transfers::{From, Outcome, OwnCopy, Transfers};
 pub const MAX_FOLLOWED: usize = 64;
 /// The server is asked which rooms the person is in once in this many polls: every ten seconds (task T317).
 const LIST_EVERY: u32 = 5;
+const NOT_THERE: &str = "This server has no libraries.";
 /// How often the server is told that the person is here, and asked who else is (task T481).
 const HERE_EVERY: Duration = Duration::from_secs(20);
 /// An app nobody used for this long does not ask who is writing in its open room (task T483), and what arrives there is not
@@ -311,6 +313,8 @@ pub enum Event {
         ask: crewcraft_proto::look_into::Ask,
         answer: Result<(crewcraft_proto::look_into::Page, bool), String>,
     },
+    /// What came of a `Command::Library`; `News::Offered` before every `SignedIn` (task T542).
+    Library(News),
     /// Whether the server lists files page after page, before every `SignedIn` (task T493).
     FilePagesOffered(bool),
     /// The page `Command::FindFiles` asked for and whether there are more; or why there is none.
@@ -1182,6 +1186,8 @@ enum Input {
     AttachCopy {
         room: String,
         path: std::path::PathBuf,
+        /// Where it goes in the room's library, if it is not for a message (task T542).
+        put: Option<Put>,
     },
     /// A picture from the clipboard (task T472).
     AttachPicture {
@@ -1362,6 +1368,7 @@ impl Worker {
             left: BTreeSet::new(),
             listed: BTreeSet::new(),
             members_open: None,
+            library: crate::library_desk::Shown::default(),
             moderates: BTreeMap::new(),
             read_at: BTreeMap::new(),
             shown: BTreeMap::new(),
@@ -1494,7 +1501,12 @@ impl Worker {
     /// Upload `path`, a copy made only for this, to attach to a post in `room`, and remove the copy whatever came of it
     /// (task T429). False if the worker has stopped.
     pub fn attach_copy(&self, room: String, path: std::path::PathBuf) -> bool {
-        self.input(Input::AttachCopy { room, path })
+        self.send_copy(room, path, None)
+    }
+
+    /// As `attach_copy`, or, with `put`, for the library of `room` (task T542).
+    pub fn send_copy(&self, room: String, path: std::path::PathBuf, put: Option<Put>) -> bool {
+        self.input(Input::AttachCopy { room, path, put })
     }
 
     /// Send `feedback`, with `picture` made a file (task T506). `Event::FeedbackAnswered` answers. False if the worker has
@@ -1565,6 +1577,8 @@ struct Run {
     listed: BTreeSet<String>,
     /// The room whose Members pane is open, and who was last said to be in it (task T319b).
     members_open: Option<(String, Option<Told>)>,
+    /// The library on the window (task T542).
+    library: crate::library_desk::Shown,
     /// Whether the person may delete what others wrote, by room, as last said (task T477). A room is asked about once
     /// it is open, and again after a line in it that may be about the person's role.
     moderates: BTreeMap<String, bool>,
@@ -1802,6 +1816,7 @@ impl Run {
                 Some(Input::Command(Command::Find(ask))) => self.find(ask),
                 Some(Input::Command(Command::LookInto(ask))) => self.look_into(ask),
                 Some(Input::Command(Command::FindFiles(ask))) => self.find_files(ask),
+                Some(Input::Command(Command::Library(ask))) => self.library(ask),
                 Some(Input::Command(Command::PostPoll { room, poll })) => self.post_poll(room, poll),
                 Some(Input::Command(Command::Vote { room, cursor, choices })) => {
                     self.change_poll(|session| session.vote(&room, cursor, choices));
@@ -1845,9 +1860,9 @@ impl Run {
                     }
                 }
                 Some(Input::Command(Command::StopTransfer { transfer })) => self.stop_transfer(transfer),
-                Some(Input::Command(Command::Attach { room, path })) => self.attach(room, From::Path(path)),
-                Some(Input::AttachCopy { room, path }) => self.attach(room, From::Copy(OwnCopy(path))),
-                Some(Input::AttachPicture { room, name, picture }) => self.attach(room, From::Picture(name, picture)),
+                Some(Input::Command(Command::Attach { room, path })) => self.send_file(room, None, From::Path(path)),
+                Some(Input::AttachCopy { room, path, put }) => self.send_file(room, put, From::Copy(OwnCopy(path))),
+                Some(Input::AttachPicture { room, name, picture }) => self.send_file(room, None, From::Picture(name, picture)),
                 Some(Input::Feedback { feedback, picture }) => self.send_feedback(feedback, picture.as_deref()),
                 Some(Input::Command(Command::Reply { room, parent, text })) => self.reply(room, parent, text),
                 Some(Input::Command(Command::Quote { room, quoted, text, files })) => self.quote(room, quoted, text, files),
@@ -1922,6 +1937,7 @@ impl Run {
                 Some(Input::SignOut) => {
                     self.retry = None;
                     self.members_open = None;
+                    self.library.close();
                     self.transfers.give_up();
                     let was_signed_in = self.session.is_some();
                     self.hang_up();
@@ -2134,6 +2150,7 @@ impl Run {
         let presence_offered = session.presence_offered();
         let absences_offered = session.absences_offered();
         let writing_offered = session.writing_offered();
+        let libraries_offered = session.libraries_offered();
         let receipts_offered = session.receipts_offered();
         self.receipts_sent = None;
         let (reports_offered, later_offered) = (session.reports_offered(), session.later_offered());
@@ -2160,6 +2177,7 @@ impl Run {
             self.followed.clear();
             self.left_out_told = 0;
             self.members_open = None;
+            self.library.close();
         }
         self.me = email.to_owned();
         // The rooms this person's app had synced before the connection was lost that the whole list no longer has: they
@@ -2199,6 +2217,7 @@ impl Run {
         self.emit(Event::FindOffered(finds));
         self.emit(Event::LookIntoOffered(looks_into));
         self.emit(Event::FilePagesOffered(pages_files));
+        self.emit(Event::Library(News::Offered(libraries_offered)));
         self.presence_known = 0;
         self.next_here = Instant::now();
         self.emit(Event::Sections { offered: sections_offered, sections: self.sections.1.clone() });
@@ -2315,6 +2334,7 @@ impl Run {
         if was_signed_in && !resumable {
             // The window starts again from the sign-in: no pane is open.
             self.members_open = None;
+            self.library.close();
             self.emit(Event::Disconnected);
         }
         self.retry = problem.retryable().then(|| Retry { at: Instant::now() + self.config.first_retry, wait: self.config.first_retry });
@@ -2367,6 +2387,7 @@ impl Run {
                             self.keeper.clear();
                             self.shared.set_socket(None);
                             self.members_open = None;
+                            self.library.close();
                             self.out_of_call();
                             self.emit(Event::SessionEnded);
                             self.emit(Event::Connected);
@@ -3764,45 +3785,125 @@ impl Run {
         }
     }
 
-    /// Upload a file to attach (task T330e): `Uploaded`, or `Failed`.
-    fn attach(&mut self, room: String, from: From) {
+    /// Upload a file to attach (task T330e): `Uploaded`, or `Failed`; or, with `put`, for the library of the room (T542).
+    fn send_file(&mut self, room: String, put: Option<Put>, from: From) {
         let problem = if self.session.is_none() {
             Problem::NotSignedIn
         } else if !valid_room(&room) {
             Problem::InvalidRoom
         } else {
-            return self.transfers.upload(room, from);
+            return self.transfers.upload(room, put, from);
         };
         self.emit(Event::Failed(problem));
-        self.emit(Event::NotAdded { room });
+        self.not_sent(For { room, put, name: from.name() }, NotPut::Refused(problem.to_string()));
     }
 
     fn stop_transfer(&mut self, transfer: u64) {
-        if let Some(room) = self.transfers.stop(transfer, self.session.as_mut()) {
-            self.emit(Event::NotAdded { room });
+        if let Some(to) = self.transfers.stop(transfer, self.session.as_mut()) {
+            self.not_sent(to, NotPut::Stopped);
         }
+    }
+
+    /// Say that a file will not be sent.
+    fn not_sent(&mut self, to: For, why: NotPut) {
+        let For { room, put, name } = to;
+        self.emit(match put {
+            None => Event::NotAdded { room },
+            Some(_) => Event::Library(News::Put { room, name, answer: Err(why) }),
+        });
+    }
+
+    /// What the window asked of a library (task T542).
+    fn library(&mut self, ask: library::Ask) {
+        match ask {
+            library::Ask::Show { room, at } => {
+                self.library.show(room, at);
+                self.read_library(true);
+            }
+            library::Ask::Close => self.library.close(),
+            library::Ask::More { room, at, after } => {
+                let answer = self.ask_library(|session| session.library_page(&room, at, Some(after.clone())));
+                self.emit(Event::Library(News::Page { room, at, after: Some(after), answer }));
+            }
+            library::Ask::Versions { room, entry } => {
+                let answer = self.ask_library(|session| session.document_versions(&room, entry));
+                self.emit(Event::Library(News::Versions { room, entry, answer }));
+            }
+            library::Ask::Change { room, change } => {
+                let answer = self.ask_library(|session| session.change_library(&room, change.clone())).map(drop);
+                self.emit(Event::Library(News::Changed { room, change, answer }));
+                self.read_library(true);
+            }
+            library::Ask::Put { room, put, path } => self.send_file(room, Some(put), From::Path(path)),
+        }
+    }
+
+    /// What the server answers, or why it does not.
+    fn ask_library<T>(&mut self, ask: impl FnOnce(&mut SignedInSession) -> Result<T, LabError>) -> Result<T, String> {
+        match self.session.as_mut().map(ask) {
+            None => Err(NOT_CONNECTED.to_owned()),
+            Some(Ok(answer)) => Ok(answer),
+            Some(Err(LabError::Chat(ChatError::Unsupported))) => Err(NOT_THERE.to_owned()),
+            Some(Err(error @ LabError::Chat(ChatError::Rejected(_)))) => Err(crate::library_commands::why(&error)),
+            Some(Err(error)) => Err(self.request_failed(error).to_string()),
+        }
+    }
+
+    /// Read what the window shows of a library, and tell it when that is news, or was `asked` for.
+    fn read_library(&mut self, asked: bool) {
+        let Some((room, at)) = self.library.place().filter(|_| asked || self.session.is_some()) else { return };
+        match self.ask_library(|session| session.library_page(&room, at, None)) {
+            Ok(page) => {
+                if let Some(news) = self.library.read(page, asked) {
+                    self.emit(Event::Library(news));
+                }
+            }
+            // The folder is gone, or the person is out of the room. A lost connection is told of anyway.
+            Err(why) if asked || self.session.is_some() => {
+                self.library.close();
+                self.emit(Event::Library(News::Page { room, at, after: None, answer: Err(why) }));
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// A file for a library is on the server: put it there.
+    fn put_in_library(&mut self, to: For, put: Put, file: &crate::signed_in::Uploaded) {
+        let answer = match self.session.as_mut().map(|session| crate::library_desk::put(session, &to.room, put, file)) {
+            None => Err(NotPut::Refused(NOT_CONNECTED.to_owned())),
+            Some(Ok(answer)) => answer,
+            Some(Err(error)) => Err(NotPut::Refused(self.request_failed(error).to_string())),
+        };
+        self.emit(Event::Library(News::Put { room: to.room, name: to.name, answer }));
+        self.read_library(false);
     }
 
     /// One part of a file on its way (task T527).
     fn transfer(&mut self) {
         let Some(outcome) = self.session.as_mut().and_then(|session| self.transfers.step(session)) else { return };
         match outcome {
-            Outcome::Uploaded { room, file } => self.emit(Event::Uploaded { room, file: file.file, name: file.name, size: file.size }),
+            Outcome::Uploaded { to: to @ For { put: Some(put), .. }, file } => self.put_in_library(to, put, &file),
+            Outcome::Uploaded { to: For { room, .. }, file } => {
+                self.emit(Event::Uploaded { room, file: file.file, name: file.name, size: file.size })
+            }
             Outcome::Saved(path) => {
                 let opens = crate::saved_file::mark(&path) && crate::saved_file::opens(&path);
                 self.emit(Event::Saved { path, opens });
             }
             Outcome::Preview { file, bytes } => self.emit(Event::Preview { file, bytes }),
             Outcome::Failed { error, not_added } => {
-                match error {
-                    FileOpError::Local(kind) => self.emit(Event::Failed(Problem::LocalFile(kind))),
-                    FileOpError::Lab(LabError::Chat(ChatError::Unsupported)) => self.emit(Event::Failed(Problem::FilesNotOffered)),
-                    FileOpError::Lab(error) => {
-                        self.request_failed(error);
-                    }
+                let problem = match error {
+                    FileOpError::Local(kind) => Problem::LocalFile(kind),
+                    FileOpError::Lab(LabError::Chat(ChatError::Unsupported)) => Problem::FilesNotOffered,
+                    FileOpError::Lab(error) => problem(error),
+                };
+                if problem.ends_session() {
+                    self.fail_connection(problem, true);
+                } else {
+                    self.emit(Event::Failed(problem));
                 }
-                if let Some(room) = not_added {
-                    self.emit(Event::NotAdded { room });
+                if let Some(to) = not_added {
+                    self.not_sent(to, NotPut::Refused(problem.to_string()));
                 }
             }
         }
@@ -4485,6 +4586,7 @@ impl Run {
             self.follow_new_rooms();
             // Not every change to who is in a room writes a line there (the operator's tool, a continued archive).
             self.list_members(false);
+            self.read_library(false);
             self.refresh_sections();
             self.refresh_reports();
             self.refresh_waiting();

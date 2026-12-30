@@ -98,8 +98,8 @@ under `tasks/`.
 - A channel shows posts, each with who wrote it, its latest replies under it and a Reply button; all its replies are in
   its thread. Other rooms and direct messages stay a conversation in bubbles.
 - A library in every room: folders and documents that keep their earlier versions, and a bin from which what was deleted
-  can be restored for 30 days. Your own notes room has your own files. For now on the command line: `library list`,
-  `library put <file>`, `library get <document>` and more.
+  can be restored for 30 days. Your own notes room has your own files. In the app it is the Library button beside Members;
+  on the command line `library list`, `library put <file>`, `library get <document>` and more.
 - Every room you are in, hundreds if need be, with unread counts kept across your devices, and recovery of the
   current state after a gap in history.
 - Every message says when it was sent, in your own time zone: the time today, with the date on any other day.
