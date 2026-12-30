@@ -23,6 +23,7 @@ pub mod file_pages;
 pub mod find;
 pub mod forward;
 pub mod frame;
+pub mod free_times;
 pub mod guest;
 pub mod handshake;
 pub mod importance;

@@ -192,8 +192,8 @@ impl Window {
 }
 
 /// A part of the form that has the same place whether or not it says anything, so that what is below keeps the focus.
-pub(crate) fn choice_part(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    part(ui, ("crewcraft-meeting", "repeat"), add);
+pub(crate) fn choice_part(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
+    part(ui, ("crewcraft-meeting", name), add);
 }
 
 #[cfg(test)]

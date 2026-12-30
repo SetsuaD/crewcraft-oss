@@ -1,7 +1,8 @@
 //! The Calendar area (docs/MEETINGS.md slice T370b): the week's meetings in my rooms, a form to schedule or edit
 //! one, Cancel with a confirmation, Join, Start now, and a meeting as a file for the person's own calendar (T532). Who came
 //! to one is a page of its own (`attendance`, T557), and so are its notes (`meeting_notes`, T558)
-//! who will present in it (`meeting_roles`, T566) and who comes (`meeting_answers`, T570). What is about meetings that repeat is in `meeting_series` (T569).
+//! who will present in it (`meeting_roles`, T566) and who comes (`meeting_answers`, T570). What is about meetings that repeat is in `meeting_series` (T569),
+//! and finding a time that suits everybody in `free_times` (T571).
 //!
 //! Owns: `Calendar` (the area's state) and the `Window` methods that draw and update it. Called by: `Window` (the app
 //! bar's Calendar button, the phone's Calendar button, `Window::apply`). Calls: `crewcraft-ui-model` commands, which the
@@ -19,6 +20,7 @@ use egui::{Button, ComboBox, Key, RichText, ScrollArea, TextEdit, Ui};
 
 use crewcraft_client_core::series::About;
 
+use crate::free_times::{Finding, Found};
 use crate::meeting_series::{Choice, Series, choice_part};
 use crate::quiet::at_local;
 use crate::{Action, Clock, Update, Window, dated_time};
@@ -50,6 +52,8 @@ pub(crate) struct Calendar {
     pub(crate) focus_button: bool,
     /// The meetings that repeat (T569).
     pub(crate) series: Series,
+    /// A time that suits everybody (T571).
+    pub(crate) finding: Finding,
 }
 
 /// A control in the Calendar area that keyboard focus moves to (rule 1 of the Craft accessibility standard).
@@ -423,6 +427,7 @@ impl Window {
     }
 
     fn new_meeting_form(&mut self, guest: Option<GuestDraft>) {
+        self.calendar.finding.clear();
         self.calendar.opener = Some(if guest.is_some() { Return::ScheduleGuest } else { Return::Schedule });
         // The next full hour here; some zones are half an hour off.
         let next_hour = |now: u64| {
@@ -614,6 +619,20 @@ impl Window {
         fields.push(ui.add(TextEdit::singleline(&mut form.start).desired_width(320.0).interactive(edit)).labelled_by(label.id));
         let label = ui.label("Length in minutes");
         fields.push(ui.add(TextEdit::singleline(&mut form.minutes).desired_width(80.0).interactive(edit)).labelled_by(label.id));
+        let mut found = Found::default();
+        if let Some(clock) = self.clock.filter(|_| self.calendar.finding.offered) {
+            let room = self.rooms.named(form.room.trim());
+            let minutes = form.minutes.trim().parse().ok().filter(|minutes| (1..=MAX_DURATION).contains(minutes));
+            let start_ms = read_start(self.clock, &form.start);
+            choice_part(ui, "time", |ui| {
+                ui.add_enabled_ui(edit && !room.is_empty(), |ui| {
+                    found = self.calendar.finding.ui(ui, clock, (room, form.meeting), start_ms, minutes);
+                });
+            });
+        }
+        if let Some(start_ms) = found.start_ms {
+            form.start = start_text(self.clock, start_ms);
+        }
         let label = ui.label("Agenda");
         ui.add(TextEdit::multiline(&mut form.agenda).desired_rows(4).desired_width(f32::INFINITY).interactive(edit)).labelled_by(label.id);
         if let Some(guest) = &mut form.guest {
@@ -633,7 +652,7 @@ impl Window {
             });
         }
         let start_ms = read_start(self.clock, &form.start);
-        choice_part(ui, |ui| match (repeat, form.meeting, self.calendar.series.after(form.meeting)) {
+        choice_part(ui, "repeat", |ui| match (repeat, form.meeting, self.calendar.series.after(form.meeting)) {
             (Some(clock), 0, _) if form.guest.is_none() => form.repeat.new_ui(ui, clock, start_ms),
             (Some(_), 1.., after @ 1..) => form.repeat.change_ui(ui, after),
             _ => {}
@@ -667,6 +686,9 @@ impl Window {
                 pick = Some(Pick::Discard);
             }
         });
+        if let Some(ask) = found.ask {
+            self.ask_free_times(ask);
+        }
         pick
     }
 
@@ -686,6 +708,7 @@ impl Window {
             Pick::Edit(meeting) => {
                 self.calendar.opener = Some(Return::Edit(meeting.id));
                 self.calendar.form = Some(Form::of(&meeting, self.clock));
+                self.calendar.finding.clear();
                 self.calendar.confirm_cancel = None;
                 self.ask_following(meeting.id);
             }

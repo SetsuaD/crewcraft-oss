@@ -442,6 +442,7 @@ impl Connection {
             let notes_on = self.more & crewcraft_proto::more::MEETING_NOTES != 0;
             let meeting_roles_on = self.more & crewcraft_proto::more::MEETING_ROLES != 0;
             let series_on = self.more & crewcraft_proto::more::MEETING_SERIES != 0;
+            let times_on = self.more & crewcraft_proto::more::FREE_TIMES != 0;
             let answers_on = self.more & crewcraft_proto::more::MEETING_ANSWERS != 0;
             let suggestions_on = self.more & crewcraft_proto::more::SUGGESTIONS != 0;
             let later_on = self.more & crewcraft_proto::more::LATER != 0;
@@ -514,6 +515,7 @@ impl Connection {
                 || (matches!(request, Request::MeetingRoles { .. }) && !meeting_roles_on)
                 || (matches!(request, Request::MeetingSeries(_)) && !series_on)
                 || (matches!(request, Request::MeetingAnswers(_)) && !answers_on)
+                || (matches!(request, Request::FreeTimes(_)) && !times_on)
                 || (matches!(request, Request::WorkHours(_)) && !hours_on)
                 || (matches!(request, Request::Directory(_)) && !directory_on)
                 || (matches!(request, Request::Picture(_)) && !pictures_on)
@@ -737,6 +739,10 @@ impl Connection {
                 }
                 Some(Follow::Series(meetings)) => {
                     let frame = crewcraft_proto::series::encode_series(id, &meetings).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::FreeTimes(all)) => {
+                    let frame = crewcraft_proto::free_times::encode_free_times(id, &all).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Answers(answered)) => {
@@ -1826,6 +1832,7 @@ fn is_meeting(request: &Request) -> bool {
             | Request::MeetingRoles { .. }
             | Request::MeetingSeries(_)
             | Request::MeetingAnswers(_)
+            | Request::FreeTimes(_)
     )
 }
 
@@ -1924,6 +1931,9 @@ fn meetings(
             };
             (Response::Ok { cursor: count as u64 }, Some(Follow::Answers(told)))
         }),
+        Request::FreeTimes(ask) => {
+            server.free_times(user, ask, now_ms).map(|all| (Response::Ok { cursor: all.people.len() as u64 }, Some(Follow::FreeTimes(all))))
+        }
         Request::MeetingJoin { meeting } => server.join_meeting(user, *meeting, now_ms).map(|(room, call)| {
             let follow = media_device.and_then(|device| media_follow(server, &room, user, call, device, now_ms));
             (Response::Ok { cursor: call }, follow)
@@ -2195,6 +2205,8 @@ enum Follow {
     MeetingRoles(crewcraft_proto::call_roles::MeetingRoles),
     /// The series frame answering `MeetingSeries` (task T569).
     Series(Vec<crewcraft_proto::series::Occurrence>),
+    /// The free times frame answering `FreeTimes` (task T571).
+    FreeTimes(crewcraft_proto::free_times::Everybody),
     /// The answers frame answering `MeetingAnswers` (task T570).
     Answers(crewcraft_proto::answers::Answered),
     /// The attendance frame answering `Attendance` (task T557).

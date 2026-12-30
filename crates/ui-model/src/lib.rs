@@ -289,6 +289,8 @@ pub enum Command {
     MeetingRoles { room: String, meeting: u64, act: crewcraft_client_core::call_acts::CallAct },
     /// Make, look for, change or cancel meetings that repeat (task T569). `Between` goes with every `ListMeetings` by itself.
     Series { act: crewcraft_client_core::series::SeriesAct },
+    /// Ask when the people of a room are taken, to find a time for a meeting.
+    FreeTimes { ask: crewcraft_client_core::free_times::TimesAsk },
     /// Say whether the person comes to meetings, or ask who does.
     Answers { act: crewcraft_client_core::answers::AnswerAct },
     /// Tell who came to meeting `meeting` (task T557).

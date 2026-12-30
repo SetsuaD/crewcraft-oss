@@ -19,6 +19,7 @@ use crewcraft_proto::devices::{EndDevice, OwnDevice};
 use crewcraft_proto::directory::{DirectoryAnswer, DirectoryAsk};
 use crewcraft_proto::find::{Ask, Found};
 use crewcraft_proto::frame::{self, ReceivedFrame};
+use crewcraft_proto::free_times::{Everybody, TimesAsk};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
 use crewcraft_proto::handshake::Hello;
 use crewcraft_proto::later::{Act, Draft, Repeat, Waiting};
@@ -1900,6 +1901,28 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     && answered == id
                 {
                     return Ok(meetings);
+                }
+            }
+        }
+    }
+
+    /// Whether the server tells when the people of a room are taken (`more::FREE_TIMES`, task T571).
+    pub fn free_times_offered(&self) -> bool {
+        self.meetings() && self.more & crewcraft_proto::more::FREE_TIMES != 0
+    }
+
+    /// When the people of a room are taken (task T571). `FreeTimes`, then its frame.
+    pub fn free_times(&mut self, ask: TimesAsk, deadline: Instant) -> Result<Everybody, ChatError> {
+        if !self.free_times_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = self.accepted(Request::FreeTimes(ask), deadline)?;
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::FreeTimes { id: asked, all } = event
+                    && asked == id
+                {
+                    return Ok(all);
                 }
             }
         }

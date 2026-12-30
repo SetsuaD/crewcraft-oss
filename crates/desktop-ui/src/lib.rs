@@ -33,6 +33,7 @@ mod files_page;
 mod find;
 pub mod format_bar;
 mod forward;
+pub mod free_times;
 mod given_back;
 mod go_to;
 mod guest_lobby;
@@ -430,6 +431,13 @@ pub enum Update {
     },
     /// Whether meetings can repeat (T569).
     SeriesOffered(bool),
+    /// Whether the server tells when the people of a room are taken (task T571).
+    FreeTimesOffered(bool),
+    /// The answer to `ask`, after `Command::FreeTimes`, or why there is none.
+    FreeTimes {
+        ask: crewcraft_client_core::free_times::TimesAsk,
+        answer: Result<crewcraft_client_core::free_times::Everybody, String>,
+    },
     /// Whether the server asks people whether they come to a meeting (task T570).
     AnswersOffered(bool),
     /// The answer to `act`, after `Command::Answers` or with a week's `Meetings`, or why there is none.
@@ -959,6 +967,8 @@ impl fmt::Debug for Update {
             Self::Notes { meeting, .. } => f.debug_struct("Notes").field("meeting", meeting).finish_non_exhaustive(),
             Self::NotesSaved { meeting, .. } => f.debug_struct("NotesSaved").field("meeting", meeting).finish_non_exhaustive(),
             Self::SeriesOffered(offered) => f.debug_tuple("SeriesOffered").field(offered).finish(),
+            Self::FreeTimesOffered(offered) => f.debug_tuple("FreeTimesOffered").field(offered).finish(),
+            Self::FreeTimes { answer, .. } => f.debug_struct("FreeTimes").field("told", &answer.is_ok()).finish_non_exhaustive(),
             Self::AnswersOffered(offered) => f.debug_tuple("AnswersOffered").field(offered).finish(),
             Self::Answers { answer, .. } => f.debug_struct("Answers").field("told", &answer.is_ok()).finish_non_exhaustive(),
             Self::Series { answer, .. } => f.debug_struct("Series").field("meetings", &answer.as_ref().map(Vec::len)).finish_non_exhaustive(),
@@ -1996,6 +2006,8 @@ impl Window {
             Update::Notes { meeting, answer } => self.notes_told(meeting, answer),
             Update::NotesSaved { meeting, answer } => self.notes_saved(meeting, answer),
             Update::SeriesOffered(offered) => self.series_offered(offered),
+            Update::FreeTimesOffered(offered) => self.calendar.finding = free_times::Finding { offered, ..Default::default() },
+            Update::FreeTimes { ask, answer } => self.free_times_told(&ask, answer),
             Update::AnswersOffered(offered) => self.answers = meeting_answers::Answers { offered, ..Default::default() },
             Update::Answers { act, answer } => self.answers_told(act, answer),
             Update::Series { act, answer } => self.series_told(act, answer),

@@ -19,7 +19,7 @@ const MINUTE_MS: u64 = 60_000;
 const DAY_MINUTES: u16 = 24 * 60;
 const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 /// What the dialog offers a person who gave none: Monday to Friday, 08:00 to 17:00.
-const USUAL: Hours = Hours { days: 0b1_1111, from: 8 * 60, to: 17 * 60, offset: 0 };
+pub(crate) const USUAL: Hours = Hours { days: 0b1_1111, from: 8 * 60, to: 17 * 60, offset: 0 };
 /// The most people whose hours are said at once.
 const MOST_SAID: usize = 3;
 
@@ -56,6 +56,10 @@ impl Working {
         }
         now.people.iter().find(|(name, _)| name.eq_ignore_ascii_case(person)).map(|(_, hours)| hours)
     }
+}
+
+pub(crate) fn day_name(day: chrono::Weekday) -> &'static str {
+    DAYS[day.num_days_from_monday() as usize]
 }
 
 /// `ms` as a clock `offset` minutes ahead of UTC shows it.

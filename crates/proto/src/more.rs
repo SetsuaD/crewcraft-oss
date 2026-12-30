@@ -115,6 +115,9 @@ pub const MEETING_SERIES: u64 = 137_438_953_472;
 /// Whether people come to a meeting: `answers` (task T570).
 pub const MEETING_ANSWERS: u64 = 274_877_906_944;
 
+/// When the people of a room are taken, to find a time for a meeting: `free_times` (task T571).
+pub const FREE_TIMES: u64 = 549_755_813_888;
+
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
     | SECTIONS
@@ -153,4 +156,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | CALL_ROLES
     | MEETING_ROLES
     | MEETING_SERIES
-    | MEETING_ANSWERS;
+    | MEETING_ANSWERS
+    | FREE_TIMES;

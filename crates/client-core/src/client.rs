@@ -115,6 +115,8 @@ pub enum ClientEvent {
     MeetingRoles { id: u32, roles: crewcraft_proto::call_roles::MeetingRoles },
     /// Meetings that repeat, answering `MeetingSeries` request `id` (T569).
     Series { id: u32, meetings: Vec<crewcraft_proto::series::Occurrence> },
+    /// When the people of a room are taken, answering `FreeTimes` request `id` (T571).
+    FreeTimes { id: u32, all: crewcraft_proto::free_times::Everybody },
     /// Who comes to meetings, answering `MeetingAnswers` request `id` (T570).
     Answers { id: u32, answered: crewcraft_proto::answers::Answered },
     /// Who came to the meeting that `Attendance` request `id` asked about (T557).
@@ -417,6 +419,9 @@ impl Client {
             } else if first == crewcraft_proto::call_roles::MEETING_ROLES_TAG {
                 let (id, roles) = crewcraft_proto::call_roles::decode_meeting_roles(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::MeetingRoles { id, roles });
+            } else if first == crewcraft_proto::free_times::FREE_TIMES_TAG {
+                let (id, all) = crewcraft_proto::free_times::decode_free_times(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::FreeTimes { id, all });
             } else if first == crewcraft_proto::answers::ANSWERS_TAG {
                 let (id, answered) = crewcraft_proto::answers::decode_answers(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Answers { id, answered });

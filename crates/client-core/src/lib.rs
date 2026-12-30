@@ -14,6 +14,7 @@ pub use crewcraft_proto::directory;
 pub use crewcraft_proto::feedback;
 pub use crewcraft_proto::file_pages;
 pub use crewcraft_proto::find;
+pub use crewcraft_proto::free_times;
 pub use crewcraft_proto::later;
 pub use crewcraft_proto::library;
 pub use crewcraft_proto::library_shares;

@@ -1,0 +1,51 @@
+{
+  "id": "T571-free-times",
+  "title": "Find a time when everybody can come",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/tests/t571_free_times_app.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/meeting_commands.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/client-core/src/lib.rs",
+    "crates/desktop-ui/src/calendar.rs",
+    "crates/desktop-ui/src/free_times.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/meeting_series.rs",
+    "crates/desktop-ui/src/work_hours.rs",
+    "crates/desktop-ui/tests/t571_free_times_window.rs",
+    "crates/proto/src/free_times.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/request.rs",
+    "crates/server-core/src/answers.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/free_times.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/status.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/MEETINGS.md",
+    "docs/PARITY.md",
+    "docs/REQUIREMENTS.md"
+  ],
+  "test_path": "crates/server-core/tests/t571_free_times.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t571_free_times",
+  "depends_on": [
+    "T569-recurring-meetings",
+    "T570-meeting-answers"
+  ],
+  "spec": "Whoever may schedule meetings in a room can find a time at which its people are free (REQUIREMENTS 2.5, docs/MEETINGS.md). Request 125 asks when they are taken in at most eight days, leaving out one meeting; frame 196 tells for each, the asking person first, their working hours and the times they are taken, and whether that is certain. Yes to a meeting in any room, calling one, and being out of office are certain; maybe and no answer are not; no, a cancelled meeting and one in an archived room do not count. What takes somebody is not told, and times that follow each other are one. Both only with more::FREE_TIMES. The app works out up to six times from the day of the start on: full and half hours in the asking person's working hours, one for each morning and afternoon, first those when the fewest are busy. In the calendar's form Find a time offers them as buttons that write the start, and says how it stands at the start that is written. By keyboard too; the command line has meeting times.",
+  "status": "done",
+  "context": [
+    "crates/proto/src/free_times.rs",
+    "crates/server-core/src/free_times.rs",
+    "crates/desktop-ui/src/free_times.rs",
+    "crates/desktop-ui/src/calendar.rs"
+  ]
+}

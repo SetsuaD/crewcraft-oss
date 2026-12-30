@@ -22,6 +22,7 @@ use crewcraft_proto::devices::{EndDevice, OwnDevice};
 use crewcraft_proto::directory::{DirectoryAnswer, DirectoryAsk};
 use crewcraft_proto::feedback::{self, Feedback};
 use crewcraft_proto::find::{Ask, Found};
+use crewcraft_proto::free_times::{Everybody, TimesAsk};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
 use crewcraft_proto::handshake::Hello;
 use crewcraft_proto::later::{Act, Draft, Repeat, Waiting};
@@ -1221,6 +1222,16 @@ impl SignedInSession {
     /// Do `act`: the meetings it made, changed or asked for; none after a cancel (task T569).
     pub fn meeting_series(&mut self, act: SeriesAct) -> Result<Vec<Occurrence>, LabError> {
         self.chat.meeting_series(act, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server tells when the people of a room are taken (task T571).
+    pub fn free_times_offered(&self) -> bool {
+        self.chat.free_times_offered()
+    }
+
+    /// When the people of a room are taken, to find a time for a meeting (task T571).
+    pub fn free_times(&mut self, ask: TimesAsk) -> Result<Everybody, LabError> {
+        self.chat.free_times(ask, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether people are asked whether they come to a meeting (task T570).

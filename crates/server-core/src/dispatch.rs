@@ -273,6 +273,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::MeetingRoles { .. }
         | Request::MeetingSeries(_)
         | Request::MeetingAnswers(_)
+        | Request::FreeTimes(_)
         | Request::WorkHours(_)
         | Request::Directory(_)
         | Request::Picture(_)

@@ -101,6 +101,9 @@ frames and gets `Other` for a meeting line. Strings as elsewhere in `request` (`
   meetings of a week stand, or who comes to one, only with `more::MEETING_ANSWERS`. Answered `Ok { cursor }`, then frame 195
   with the counts and the person's own answer for each meeting, or with everybody in the room and their answers
   (`crates/proto/src/answers.rs`). A meeting that is cancelled or over, or in an archived room, is `E_NOT_ALLOWED`.
+- Request 125 `FreeTimes` (T571): when the people of a room are taken in up to eight days, only with `more::FREE_TIMES`.
+  Answered `Ok { cursor }` with how many people, then frame 196 with each one's working hours and the times they are taken
+  (`crates/proto/src/free_times.rs`). Somebody who may not schedule in the room gets `E_NOT_ALLOWED`.
 - Push 85 `MeetingLine`: `u64 meeting | u8 change (1 scheduled, 2 edited, 3 cancelled) | u64 version | str author | str
   text`, an event that advances the cursor, like `CallLine`. A client refreshes its agenda when it sees one.
 - Errors: unknown meeting or not in its room, `E_NO_SUCH_MEETING` (14); stale version, `E_CONFLICT` (13); started or
@@ -395,6 +398,25 @@ room and what they said, on which the person answers too.
 **Not yet:** a notice to whoever called the meeting (an answer shows when somebody looks at the week or the page again),
 answering from the line in the room, and proposing another time.
 
+## A time that suits everybody (T571)
+
+**Built.** **Find a time** in the form of the Calendar offers up to six times in the seven days from the start on, the best
+first, and says how it stands at the time that is written in the form: "Friday 2026-11-27 09:00: bo@example.org busy." Choosing
+an offer writes it into the form. The meeting that is being changed does not count.
+
+- Somebody is busy when they said yes to another meeting or called it, or are out of office, and perhaps busy when they said
+  maybe or have not answered. Whoever said no is free.
+- Others are told only that somebody is busy, and when: not by what, nor in which room, nor how many meetings follow each
+  other. Whoever may schedule meetings in a room can look at the people of that room, and at nobody else.
+- Times are offered at full and half hours in the working hours of whoever schedules (Monday to Friday from 8 to 17 if they
+  gave none), one in the morning and one in the afternoon of a day. First come those when the fewest are busy, then those when
+  the fewest do not work or are perhaps busy.
+- The server tells when people are taken and when they work; the app works out the times, because the server has no time
+  zones. It keeps nothing for this and journals nothing.
+- For a meeting that repeats, only the first is looked at.
+
+**Not yet:** a picture of everybody's day beside each other, leaving out people who need not come, and rooms to book.
+
 ## From the command line (T531)
 
 The development client `crewcraft lab chat` does what the calendar and the lobby do (`apps/crewcraft/src/meeting_commands.rs`).
@@ -412,6 +434,8 @@ Starts are written and shown as `YYYY-MM-DD HH:MM` in the time zone of the compu
 - `meeting every week until 2027-03-31 2027-01-04 08:00 30 Round | News` schedules one every week until that day, or for a year
   without `until` (T569); `day`, `weekday`, `2weeks` and `month` are the other choices. `meeting change-following` and
   `meeting cancel-following` with a number as `meetings` shows it are of that meeting and those after it.
+- `meeting times 30` offers times for a meeting of 30 minutes in this room (T571), and `meeting times 30 2027-01-04` those from
+  that day on.
 - `meeting answer <number.version> yes`, `maybe`, `no` or `none` says whether you come to a meeting (T570), `meeting answer-following`
   the same for it and those after it. `meeting answers <number.version>` tells who comes, and `meetings` how it stands for each.
 - `meeting roles <number.version>` shows who may do what in a meeting when it begins (T566). After it, `only presenters` with any

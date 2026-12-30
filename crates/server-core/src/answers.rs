@@ -32,7 +32,7 @@ pub(crate) fn keep(meetings: &mut Meetings, slug: &str, all: &[u64], actor: &str
 
 impl Meetings {
     /// What `person` said about `record` as it is now.
-    fn answer(&self, record: &Meeting, person: &str) -> Option<Answer> {
+    pub(crate) fn answer(&self, record: &Meeting, person: &str) -> Option<Answer> {
         let given = self.answers.get(&record.id).and_then(|given| given.get(person));
         let given = given.filter(|(_, start_ms)| *start_ms == record.start_ms).map(|(answer, _)| *answer);
         given.or_else(|| (record.owner == person).then_some(Answer::Yes))

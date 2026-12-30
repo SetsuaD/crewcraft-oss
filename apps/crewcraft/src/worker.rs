@@ -46,6 +46,7 @@ use crewcraft_client_core::call_history::PastCall;
 use crewcraft_client_core::call_roles;
 use crewcraft_client_core::call_roles::MeetingRoles;
 use crewcraft_client_core::devices::{EndDevice, OwnDevice};
+use crewcraft_client_core::free_times::{Everybody, TimesAsk};
 use crewcraft_client_core::guest::GuestReply;
 use crewcraft_client_core::presence::{Absence, Choice, Presence};
 use crewcraft_client_core::room_view::{GapNotice, GuestLobbyState, Importance, Origin, PinnedMessage, QuoteLine, ReadState, Shown, Unloaded};
@@ -442,6 +443,13 @@ pub enum Event {
     MeetingRolesOffered(bool),
     /// Whether meetings can repeat (T569).
     SeriesOffered(bool),
+    /// Whether the server tells when the people of a room are taken (task T571).
+    FreeTimesOffered(bool),
+    /// When they are, or why that is not known.
+    FreeTimes {
+        ask: TimesAsk,
+        answer: Result<Everybody, String>,
+    },
     /// Whether the server asks people whether they come to a meeting (task T570).
     AnswersOffered(bool),
     /// How it went to say whether the person comes to meetings, or to ask who does.
@@ -1243,6 +1251,16 @@ pub(crate) fn roles_refusal(code: u16) -> &'static str {
     match code {
         3 => "Only whoever called this meeting and the admins of its room can change this, and only until somebody has joined.",
         4 => "Only people in the meeting's room can present, up to 64 of them.",
+        other => meeting_refusal(other),
+    }
+}
+
+pub(crate) const NO_FREE_TIMES: &str = "This server does not tell when people are free.";
+
+/// Why the server refused to tell when the people of a room are taken.
+pub(crate) fn free_times_refusal(code: u16) -> &'static str {
+    match code {
+        3 => "You cannot schedule meetings in that room.",
         other => meeting_refusal(other),
     }
 }
@@ -2167,6 +2185,7 @@ impl Run {
                 Some(Input::Command(Command::SaveNotes { meeting, version, text })) => self.save_notes(meeting, version, text),
                 Some(Input::Command(Command::CloseNotes)) => self.open_notes = None,
                 Some(Input::Command(Command::Answers { act })) => self.answers(act),
+                Some(Input::Command(Command::FreeTimes { ask })) => self.free_times(ask),
                 Some(Input::Command(Command::Series { act })) => {
                     self.series(act);
                     self.refresh_meetings();
@@ -2421,6 +2440,7 @@ impl Run {
         let meeting_roles_offered = session.meeting_roles_offered();
         let series_offered = session.series_offered();
         let answers_offered = session.answers_offered();
+        let free_times_offered = session.free_times_offered();
         let notes_offered = session.notes_offered();
         let presence_offered = session.presence_offered();
         let absences_offered = session.absences_offered();
@@ -2492,6 +2512,7 @@ impl Run {
         self.emit(Event::MeetingRolesOffered(meeting_roles_offered));
         self.emit(Event::SeriesOffered(series_offered));
         self.emit(Event::AnswersOffered(answers_offered));
+        self.emit(Event::FreeTimesOffered(free_times_offered));
         self.emit(Event::NotesOffered(notes_offered));
         self.emit(Event::PresenceOffered(presence_offered));
         self.emit(Event::AbsencesOffered(absences_offered));
@@ -3013,6 +3034,19 @@ impl Run {
             Some(answer) => answer.map_err(|error| self.why_refused(error)),
         };
         self.emit(Event::Series { act, answer });
+    }
+
+    /// Ask when the people of a room are taken (T571), and tell the window.
+    fn free_times(&mut self, ask: TimesAsk) {
+        let answer = match self.session.as_mut().map(|session| session.free_times(ask.clone())) {
+            None => Err(NOT_CONNECTED.to_owned()),
+            Some(Err(LabError::Chat(ChatError::Unsupported))) => Err(NO_FREE_TIMES.to_owned()),
+            Some(Err(LabError::Chat(ChatError::Rejected(code)))) => Err(free_times_refusal(code).to_owned()),
+            // Such a room name is not even sent.
+            Some(Err(LabError::Chat(ChatError::Request(_)))) => Err(free_times_refusal(1).to_owned()),
+            Some(answer) => answer.map_err(|error| self.request_failed(error).to_string()),
+        };
+        self.emit(Event::FreeTimes { ask, answer });
     }
 
     /// Say whether the person comes to meetings, or ask who does (T570), and tell the window how it went.

@@ -10,6 +10,7 @@ use std::path::Path;
 
 use crewcraft_client_core::calendar::week_here;
 use crewcraft_client_core::invitation::file_name;
+use crewcraft_desktop_ui::free_times::{look_between, offers};
 use crewcraft_desktop_ui::later::{every_words, repeat};
 use crewcraft_desktop_ui::meeting_answers::{counts, words};
 use crewcraft_desktop_ui::meeting_series::moved;
@@ -17,9 +18,10 @@ use crewcraft_desktop_ui::{attendance_file_name, attendance_words, attended_name
 use crewcraft_proto::answers::{Answer, AnswerAct, Answered};
 use crewcraft_proto::call_acts::CallAct;
 use crewcraft_proto::call_roles::{EVERYTHING, in_words};
+use crewcraft_proto::free_times::TimesAsk;
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestMeetingDraft, GuestReply, GuestState};
 use crewcraft_proto::later::Every;
-use crewcraft_proto::meeting::{Audience, Meeting, MeetingPage, MeetingState};
+use crewcraft_proto::meeting::{Audience, MAX_DURATION, Meeting, MeetingPage, MeetingState};
 use crewcraft_proto::message::MAX_BODY;
 use crewcraft_proto::series::{About, Occurrence, SeriesAct};
 use crewcraft_ui_model::notes::merge;
@@ -31,14 +33,17 @@ use crate::local_clock::clock;
 use crate::meeting_file;
 use crate::room_commands::{every_until, printable};
 use crate::signed_in::{E_CONFLICT, MeetingSave, SignedInSession};
-use crate::worker::{NO_ANSWERS, answers_refusal, downloads_path, guest_refusal, meeting_refusal, notes_refusal, path_in, roles_refusal};
+use crate::worker::{
+    NO_ANSWERS, NO_FREE_TIMES, answers_refusal, downloads_path, free_times_refusal, guest_refusal, meeting_refusal, notes_refusal, path_in,
+    roles_refusal,
+};
 
 /// The commands, for the chat's help.
 pub const COMMANDS: &str = "meetings [<weeks from this one>], meeting new <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting change \
                             <number.version> <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting cancel <number.version>, meeting every <day|weekday|week|2weeks|month> \
                             [until <YYYY-MM-DD>] <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting change-following <number.version> \
                             <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting cancel-following <number.version>, meeting answers <number.version>, meeting answer <number.version> \
-                            <yes|maybe|no|none>, meeting answer-following <number.version> <yes|maybe|no|none>, meeting file <number.version> \
+                            <yes|maybe|no|none>, meeting answer-following <number.version> <yes|maybe|no|none>, meeting times <minutes> [<YYYY-MM-DD>], meeting file <number.version> \
                             [<weeks from this one> [<folder>]], meeting attendance <number.version> [file [<folder>]], meeting notes \
                             <number.version> [add <text>|from <file>], meeting roles <number.version> [only presenters [speak] [show] \
                             [share]|everybody|present <person>|present no more <person>], meeting guests \
@@ -207,6 +212,7 @@ fn meeting(session: &mut SignedInSession, room: &str, rest: &str) -> Result<Stri
         "change-following" => return change_following(session, rest),
         "cancel-following" => return cancel_following(session, rest),
         "answers" => return answers(session, rest),
+        "times" => return times(session, room, rest),
         "answer" => return answer(session, rest, false),
         "answer-following" => return answer(session, rest, true),
         "guests" => return with_guests(session, room, rest),
@@ -271,6 +277,30 @@ fn cancel_following(session: &mut SignedInSession, rest: &str) -> Result<String,
     let count = meetings.len();
     session.meeting_series(SeriesAct::Cancel { meetings }).map_err(|error| failed(error, meeting_refusal))?;
     Ok(format!("Cancelled {}.", counted(count)))
+}
+
+/// `meeting times <minutes> [<YYYY-MM-DD>]`: times for a meeting in this room in the week from today or that day on, the best
+/// first, and who cannot come.
+fn times(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String, String> {
+    const USE: &str = "Use meeting times and how many minutes it lasts, then the first day as YYYY-MM-DD, if it is not today.";
+    let (minutes, day) = word(rest);
+    let minutes = minutes.parse().ok().filter(|minutes| (1..=MAX_DURATION).contains(minutes)).ok_or(USE)?;
+    let clock = clock();
+    let start_ms = if day.trim().is_empty() { 0 } else { read_start(Some(clock), &format!("{} 00:00", day.trim())).ok_or(USE)? };
+    let (from_ms, to_ms) = look_between(clock, start_ms).ok_or(USE)?;
+    if !session.free_times_offered() {
+        return Err(NO_FREE_TIMES.into());
+    }
+    let ask = TimesAsk { room: room.to_owned(), besides: 0, from_ms, to_ms };
+    let all = session.free_times(ask).map_err(|error| failed(error, free_times_refusal))?;
+    let mut lines: Vec<_> = offers(clock, &all, (from_ms, to_ms), minutes).iter().map(|one| printable(&one.line(clock))).collect();
+    if lines.is_empty() {
+        lines.push("There is no time to offer in that week.".to_owned());
+    }
+    if all.more {
+        lines.push("The room has more people, who were not looked at.".to_owned());
+    }
+    Ok(lines.join("\n"))
 }
 
 /// `meeting answers <number>.<version>`: who comes, a line for each answer.

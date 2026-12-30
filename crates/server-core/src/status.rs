@@ -76,7 +76,7 @@ impl Statuses {
     }
 
     /// When `user` is out of office, now or later.
-    fn absence(&self, user: &str, now_ms: u64) -> Option<&Absence> {
+    pub(crate) fn absence(&self, user: &str, now_ms: u64) -> Option<&Absence> {
         self.people.get(user)?.absence.as_ref().filter(|absence| now_ms < absence.until_ms)
     }
 

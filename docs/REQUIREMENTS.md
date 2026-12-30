@@ -184,6 +184,8 @@ organization plug in its own identity provider and authorization service instead
   alone, or together with those after it.
 - **Who comes.** Everybody in a meeting's room can answer yes, maybe or no, and sees what the others said. When the meeting is
   moved to another time, everybody is asked again.
+- **A time that suits everybody.** The form offers times at which the people of the room are free and at work. It tells who is
+  busy, but not with what.
 - **Restricted networks.** For networks that allow only TCP port 443, media can go through a TLS-wrapped relay that
   answers only to its own server name.
 - **Also in scope:** background blur processed without any outside service; recording and transcription, which ask

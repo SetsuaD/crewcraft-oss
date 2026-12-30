@@ -1161,6 +1161,8 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::Notes { meeting, answer } => vec![Update::Notes { meeting, answer }],
         Event::NotesSaved { meeting, answer } => vec![Update::NotesSaved { meeting, answer }],
         Event::SeriesOffered(offered) => vec![Update::SeriesOffered(offered)],
+        Event::FreeTimesOffered(offered) => vec![Update::FreeTimesOffered(offered)],
+        Event::FreeTimes { ask, answer } => vec![Update::FreeTimes { ask, answer }],
         Event::AnswersOffered(offered) => vec![Update::AnswersOffered(offered)],
         Event::Answers { act, answer } => vec![Update::Answers { act, answer }],
         Event::Series { act, answer } => vec![Update::Series { act, answer }],
