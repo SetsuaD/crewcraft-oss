@@ -581,6 +581,8 @@ impl Window {
         let now = self.clock.map_or(0, |clock| (clock.now_ms)());
         let away = |person: &str| self.status.absence_of(person, &me, now).map(|absence| crate::away_words(self.clock, absence));
         let away: Vec<_> = self.members.list.iter().flat_map(|list| &list.people).map(|(person, _)| away(person)).collect();
+        let works = |person: &str| self.working.of(person, &me).map(|hours| crate::hours_words(self.clock, hours));
+        let works: Vec<_> = self.members.list.iter().flat_map(|list| &list.people).map(|(person, _)| works(person)).collect();
         let status = &self.status;
         let (looked_into, service_looks) = (self.look_into.offered, self.look_into.service_looks);
         let says = self.says_who_posts(room, self.members.list.as_deref().map_or(Changes::Fixed, |list| list.changes));
@@ -682,6 +684,9 @@ impl Window {
                         }
                         if let Some(Some(away)) = away.get(index) {
                             text = format!("{text}. {away}");
+                        }
+                        if let Some(Some(works)) = works.get(index) {
+                            text = format!("{text}. Works {works}");
                         }
                         ui.label(text);
                         if offered.is_empty() {

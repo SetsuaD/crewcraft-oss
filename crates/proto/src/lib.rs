@@ -58,4 +58,5 @@ pub mod signin;
 pub mod suggestions;
 pub mod teams;
 pub mod versions;
+pub mod work_hours;
 pub mod writing;

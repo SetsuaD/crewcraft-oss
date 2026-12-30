@@ -151,6 +151,8 @@ pub enum Command {
     SetStatus { choice: crewcraft_client_core::presence::Choice, text: String, minutes: u32 },
     /// The person is out of office then, or, with `None`, is not (task T513).
     SetAbsence { absence: Option<crewcraft_client_core::presence::Absence> },
+    /// Say when the person works, or, with `None`, that they do not say (task T559).
+    SetWorkHours { hours: Option<crewcraft_client_core::work_hours::Hours> },
     /// One page of a search over all messages (task T492).
     Find(crewcraft_client_core::find::Ask),
     /// One page of the files in all rooms (task T493).

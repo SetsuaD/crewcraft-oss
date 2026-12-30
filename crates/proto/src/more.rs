@@ -98,6 +98,8 @@ pub const ATTENDANCE: u64 = 536_870_912;
 
 /// The notes of a meeting, which its room writes together: `meeting_notes` (task T558).
 pub const MEETING_NOTES: u64 = 1_073_741_824;
+/// When people work: `work_hours` (task T559).
+pub const WORK_HOURS: u64 = 2_147_483_648;
 
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
@@ -129,4 +131,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | SERVICE_LOOKS
     | LIKE_TEAMS
     | ATTENDANCE
-    | MEETING_NOTES;
+    | MEETING_NOTES
+    | WORK_HOURS;

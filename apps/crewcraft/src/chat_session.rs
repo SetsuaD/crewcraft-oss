@@ -38,6 +38,7 @@ use crewcraft_proto::request::{
 use crewcraft_proto::sections::Section;
 use crewcraft_proto::signin::{self, Opening, SignIn};
 use crewcraft_proto::versions::EarlierVersion;
+use crewcraft_proto::work_hours::{AllHours, Hours, HoursAsk};
 use zeroize::Zeroizing;
 
 /// The most earlier versions of one message the app reads (task T479).
@@ -1277,6 +1278,44 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             return Err(ChatError::Unsupported);
         }
         self.request(Request::SetAbsence { absence }, 0, 0, deadline).map(|_| ())
+    }
+
+    /// Whether the server keeps when people work (`more::WORK_HOURS`, task T559).
+    pub fn work_hours_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::WORK_HOURS != 0
+    }
+
+    /// When the person and those around them work, with the cursor to ask with next (task T559); `None` when `known` is still
+    /// that.
+    pub fn work_hours(&mut self, known: u64, deadline: Instant) -> Result<Option<(u64, AllHours)>, ChatError> {
+        let (id, cursor) = self.ask_work_hours(HoursAsk::Read { known }, deadline)?;
+        if cursor == known {
+            return Ok(None);
+        }
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::WorkHours { id: answered, all } = event
+                    && answered == id
+                {
+                    return Ok(Some((cursor, all)));
+                }
+            }
+        }
+    }
+
+    /// Say when the person works, or that they do not say (task T559).
+    pub fn give_work_hours(&mut self, hours: Option<Hours>, deadline: Instant) -> Result<(), ChatError> {
+        self.ask_work_hours(HoursAsk::Give { hours }, deadline).map(|_| ())
+    }
+
+    fn ask_work_hours(&mut self, ask: HoursAsk, deadline: Instant) -> Result<(u32, u64), ChatError> {
+        if !self.work_hours_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        match self.exchange(Request::WorkHours(ask), 0, 0, deadline)? {
+            (id, Response::Ok { cursor }) => Ok((id, cursor)),
+            (_, Response::Error { code, .. }) => Err(ChatError::Rejected(code)),
+        }
     }
 
     /// Whether a service may read rooms it is not in (`more::SERVICE_LOOKS`, task T554).

@@ -21,6 +21,7 @@ use crewcraft_proto::presence::{
 use crewcraft_proto::reports::{Handle, Report};
 use crewcraft_proto::room_settings::RoomSetting;
 use crewcraft_proto::suggestions::Suggested;
+use crewcraft_proto::work_hours::Hours;
 
 use crate::chat_session::ChatError;
 use crate::lab_client::LabError;
@@ -28,7 +29,7 @@ use crate::signed_in::{FileOpError, SignedInSession};
 use crate::worker::{downloads_path, path_in};
 
 /// The commands, for the chat's help.
-pub const COMMANDS: &str = "sync, send <file> [| <message>], save <cursor> [<folder>], read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], search [--active|--archive|--here] [--every] <words>, files [--images|--documents] [--here] [--every] [<words>], every-room [<words>], look <room> [<cursor>], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], out-of-office [off|[from <YYYY-MM-DD HH:MM>] until <YYYY-MM-DD HH:MM> [<message>]], writing, seen, receipts [on|off], groups, report <cursor> [<why>], reports [close|delete <number>], feedback idea|problem [--little|--stops-me|--stops-all] <title> | <details>, later <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>], suggestions [send|delete <number>], suggestions send <number> <other text>, suggestions later <number> <YYYY-MM-DD HH:MM>, poll [--several] [--named] <question> | <choice> | <choice>..., polls [<cursor>], vote <cursor> <number>...|none, poll-close <cursor>";
+pub const COMMANDS: &str = "sync, send <file> [| <message>], save <cursor> [<folder>], read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], search [--active|--archive|--here] [--every] <words>, files [--images|--documents] [--here] [--every] [<words>], every-room [<words>], look <room> [<cursor>], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], out-of-office [off|[from <YYYY-MM-DD HH:MM>] until <YYYY-MM-DD HH:MM> [<message>]], working-hours [off|<mon-fri> <HH:MM> <HH:MM>], writing, seen, receipts [on|off], groups, report <cursor> [<why>], reports [close|delete <number>], feedback idea|problem [--little|--stops-me|--stops-all] <title> | <details>, later <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>], suggestions [send|delete <number>], suggestions send <number> <other text>, suggestions later <number> <YYYY-MM-DD HH:MM>, poll [--several] [--named] <question> | <choice> | <choice>..., polls [<cursor>], vote <cursor> <number>...|none, poll-close <cursor>";
 
 const NO_POLLS: &str = "This server has no polls.";
 const NO_LATER: &str = "This server does not send messages later.";
@@ -54,6 +55,7 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
         "versions" => versions(session, room, rest),
         "status" => status(session, rest),
         "out-of-office" => out_of_office(session, rest),
+        "working-hours" => working_hours(session, rest),
         "writing" if rest.is_empty() => writing(session, room),
         "seen" if rest.is_empty() => seen(session, room),
         "receipts" => receipts(session, rest),
@@ -590,6 +592,47 @@ fn read_absence(clock: crewcraft_desktop_ui::Clock, what: &str) -> Result<Absenc
         Some(Absence { from_ms, until_ms, text })
     };
     read().ok_or_else(|| "Use out-of-office [from <YYYY-MM-DD HH:MM>] until <YYYY-MM-DD HH:MM> [<message>], or out-of-office off.".into())
+}
+
+/// `working-hours`: when the person and those around them work; `working-hours <days> <from> <until>`: the person works then, in
+/// the time zone of this computer; `working-hours off`: they do not say when.
+fn working_hours(session: &mut SignedInSession, what: &str) -> Result<String, String> {
+    if !session.work_hours_offered() {
+        return Err("This server does not keep when people work.".into());
+    }
+    let clock = crate::local_clock::clock();
+    if !what.is_empty() {
+        let hours = if what == "off" { None } else { Some(read_hours(crewcraft_desktop_ui::offset_here(clock), what)?) };
+        session.give_work_hours(hours).map_err(failed("Setting them"))?;
+    }
+    let Some((_, all)) = session.work_hours(0).map_err(failed("Asking when people work"))? else { return Ok(String::new()) };
+    let words = |hours: &Hours| crewcraft_desktop_ui::hours_words(Some(clock), hours);
+    let own = all.own.as_ref().map_or("You do not say when you work.".to_owned(), |hours| format!("You: {}", words(hours)));
+    let others = all.people.iter().map(|(person, hours)| {
+        let now = if crewcraft_desktop_ui::works_next(hours, (clock.now_ms)()).is_none() { "" } else { ". Not working now" };
+        format!("{}: {}{now}", printable(person), words(hours))
+    });
+    Ok(std::iter::once(own).chain(others).collect::<Vec<_>>().join("\n"))
+}
+
+/// `<days> <from> <until>`, such as `mon-fri 08:00 17:00` or `mon,wed,sat-sun 22:00 6:00`.
+fn read_hours(offset: i16, what: &str) -> Result<Hours, String> {
+    const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+    let day = |name: &str| DAYS.iter().position(|day| name.eq_ignore_ascii_case(day));
+    let read = || {
+        let [days, from, to] = what.split_whitespace().collect::<Vec<_>>().try_into().ok()?;
+        let mut on = 0;
+        for part in str::split(days, ',') {
+            let (first, last) = part.split_once('-').unwrap_or((part, part));
+            let (first, last) = (day(first)?, day(last)?);
+            // `sat-mon` goes past the end of the week.
+            (0..=(last + 7 - first) % 7).for_each(|days| on |= 1 << ((first + days) % 7));
+        }
+        let hours =
+            Hours { days: on, from: crewcraft_desktop_ui::quiet::parse_time(from)?, to: crewcraft_desktop_ui::quiet::parse_time(to)?, offset };
+        hours.valid().then_some(hours)
+    };
+    read().ok_or_else(|| "Use working-hours <days> <HH:MM> <HH:MM>, such as mon-fri 08:00 17:00, or working-hours off.".into())
 }
 
 /// `calls`: the newest calls of all the person's rooms; `calls missed`: only those they missed.

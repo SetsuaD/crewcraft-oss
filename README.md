@@ -160,6 +160,8 @@ under `tasks/`.
   whatever program you use there; CrewCraft reads how long ago the last input was and nothing else about it.
 - Say when you are out of office: from when until when, and what to tell people. Whoever writes to you or mentions you
   reads it above their message box before they send.
+- Say which days and hours you work. Others see them in Members, with the time where you are when that is another than
+  theirs, and are told above their message box when they write to you outside them. It moves with you to another time zone.
 - See who is writing a message in the room you have open.
 - What arrives in the room you are reading is read at once, on all your devices.
 - See who has read your messages, in direct messages and in rooms of up to 20 people. Who turns this off shows nothing

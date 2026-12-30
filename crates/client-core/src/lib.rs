@@ -23,6 +23,7 @@ pub use crewcraft_proto::receipts;
 pub use crewcraft_proto::reports;
 pub use crewcraft_proto::suggestions;
 pub use crewcraft_proto::versions;
+pub use crewcraft_proto::work_hours;
 pub mod calendar;
 pub mod camera_notes;
 pub mod client;

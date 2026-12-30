@@ -291,9 +291,9 @@ impl Window {
         }
         let clock = self.clock;
         let had = self.status.now.as_ref().map_or(0, |now| now.own.until_ms);
-        let absences = self.absence_known();
+        let (absences, hours) = (self.absence_known(), self.work_hours_known());
         let form = &mut self.status;
-        let (mut save, mut close, mut away) = (false, false, false);
+        let (mut save, mut close, mut away, mut work) = (false, false, false, false);
         let screen = ui.ctx().content_rect().size();
         let id = Id::unique("crewcraft-status");
         let area = egui::Modal::default_area(id).anchor(Align2::CENTER_TOP, vec2(0.0, 24.0));
@@ -359,10 +359,11 @@ impl Window {
                 }
             });
             live_label(ui, "crewcraft-status-says", RichText::new(&form.says).color(ui.visuals().warn_fg_color));
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 save |= ui.add_enabled(!form.sent, Button::new("Save")).clicked();
                 close = ui.button("Cancel").clicked();
                 away = absences && ui.button("Out of office...").clicked();
+                work = hours && ui.button("Working hours...").clicked();
             });
         });
         close |= dialog.should_close() || ui.input(|input| input.key_pressed(Key::Escape));
@@ -370,6 +371,10 @@ impl Window {
             self.status.open = false;
             let opener = self.status.opener.take();
             self.open_absence(opener);
+        } else if work {
+            self.status.open = false;
+            let opener = self.status.opener.take();
+            self.open_work_hours(opener);
         } else if close {
             self.close_status();
         } else if save && !form.sent {

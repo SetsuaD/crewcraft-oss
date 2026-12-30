@@ -84,6 +84,8 @@
 //!   str text | str note`: a service suggests a message to a person; `Later` or `LaterEnded` with its number decides it
 //! - tag 80 `TeamLike` (T556): the fields of a `Team`, then `u32 count | count x (str name | str topic | str posting)`: a team
 //!   made with these channels, General first
+//! - tag 81 `WorkHours` (T559): `str user | u8 days | u16 from | u16 to | i16 offset`: when this person works (`work_hours`);
+//!   all 0: they do not say
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -481,6 +483,11 @@ pub enum Op {
         user: String,
         absence: Option<crewcraft_proto::presence::Absence>,
     },
+    /// When a person works from now on, or that they do not say (task T559).
+    WorkHours {
+        user: String,
+        hours: Option<crewcraft_proto::work_hours::Hours>,
+    },
     /// A person is in a named group, or no longer (task T520).
     PeopleGroup {
         name: String,
@@ -658,6 +665,11 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             encode_str(&mut out, user)?;
             crewcraft_proto::presence::write_choice(&mut out, *choice, text)?;
             out.extend_from_slice(&until_ms.to_be_bytes());
+        }
+        Op::WorkHours { user, hours } => {
+            out.push(WORK_HOURS);
+            encode_str(&mut out, user)?;
+            crewcraft_proto::work_hours::write_hours(&mut out, hours.as_ref())?;
         }
         Op::Absence { user, absence } => {
             out.push(ABSENCE);
@@ -1208,6 +1220,14 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
                 return Err(CodecError::TrailingBytes);
             }
             Ok(Op::Status { user, choice, text, until_ms })
+        }
+        WORK_HOURS => {
+            let user = decode_str(bytes, &mut pos)?;
+            let hours = crewcraft_proto::work_hours::read_hours(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::WorkHours { user, hours })
         }
         ABSENCE => {
             let user = decode_str(bytes, &mut pos)?;
@@ -1922,6 +1942,8 @@ const LIBRARY_SHARE: u8 = 78;
 const SUGGEST: u8 = 79;
 /// The tag of `Op::TeamLike` (task T556).
 const TEAM_LIKE: u8 = 80;
+/// The tag of `Op::WorkHours` (task T559).
+const WORK_HOURS: u8 = 81;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 
@@ -2407,6 +2429,8 @@ mod new_room_tests {
         let linked = link(Sharing::Make { entry: 3, may_save: true, days: 9 });
         let saved = link(Sharing::Save { seen: 1, source: [1; 16], file: [2; 16] });
         let (opened, ended) = (link(Sharing::Open), link(Sharing::End));
+        let hours = crewcraft_proto::work_hours::Hours { days: 3, from: 480, to: 1020, offset: -90 };
+        let works = |hours| Op::WorkHours { user: "ana@example.org".into(), hours };
         let suggested = Op::Suggest { number: 4, by: "service:helper".into(), suggest: suggestion(), now_ms: 7 };
         let named = Op::TeamName { team: "crew".into(), actor: "ana@example.org".into(), name: "Field crew".into(), now_ms: 7 };
         let direct = Op::Direct { actor: "bo@example.org".into(), person: "ana@example.org".into(), now_ms: 7 };
@@ -2463,6 +2487,8 @@ mod new_room_tests {
             service_reads,
             service_reply,
             suggested,
+            works(Some(hours)),
+            works(None),
         ] {
             let mut bytes = encode_op(&op)?;
             assert_eq!(decode_op(&bytes)?, op);

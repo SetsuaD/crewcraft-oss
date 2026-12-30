@@ -76,14 +76,25 @@ impl Window {
         if absent.is_empty() {
             return Vec::new();
         }
-        if let Some(other) = self.room_labels.get(room).filter(|label| label.contains('@')) {
-            return absent.iter().filter(|(person, _)| person.eq_ignore_ascii_case(other)).collect();
-        }
-        let named: Vec<String> = crewcraft_proto::mention::mentions(&self.draft).into_iter().map(|(_, name)| name).collect();
-        let is = |person: &str, name: &str| {
-            person.eq_ignore_ascii_case(name) || person.split('@').next().is_some_and(|local| local.eq_ignore_ascii_case(name))
+        let is_for = self.is_for(room);
+        absent.iter().filter(|(person, _)| is_for(person)).collect()
+    }
+
+    /// Whether a message in `room` is for a person: the other person of a direct message, or whom the text being written
+    /// mentions.
+    pub(crate) fn is_for(&self, room: &str) -> impl Fn(&str) -> bool {
+        let other = self.room_labels.get(room).filter(|label| label.contains('@')).cloned();
+        let named: Vec<String> = match other {
+            Some(_) => Vec::new(),
+            None => crewcraft_proto::mention::mentions(&self.draft).into_iter().map(|(_, name)| name).collect(),
         };
-        absent.iter().filter(|(person, _)| named.iter().any(|name| is(person, name))).collect()
+        move |person: &str| match &other {
+            Some(other) => person.eq_ignore_ascii_case(other),
+            None => {
+                let local = person.split('@').next().unwrap_or(person);
+                named.iter().any(|name| person.eq_ignore_ascii_case(name) || local.eq_ignore_ascii_case(name))
+            }
+        }
     }
 
     /// Whether the other person of the direct message `room` is out of office.

@@ -124,12 +124,12 @@ impl QuietTimes {
 }
 
 /// `minute` after midnight as `07:05`.
-fn time_text(minute: u16) -> String {
+pub(crate) fn time_text(minute: u16) -> String {
     format!("{:02}:{:02}", minute / 60, minute % 60)
 }
 
 /// `7:05` or `07:05` as minutes after midnight.
-fn parse_time(text: &str) -> Option<u16> {
+pub fn parse_time(text: &str) -> Option<u16> {
     let (hour, minute) = text.trim().split_once(':')?;
     let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
     if !(1..=2).contains(&hour.len()) || minute.len() != 2 || !digits(hour) || !digits(minute) {

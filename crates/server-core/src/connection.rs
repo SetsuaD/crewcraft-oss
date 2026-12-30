@@ -348,6 +348,7 @@ impl Connection {
                 .or_else(|| library(s, people, user, request, now))
                 .or_else(|| look_into(s, people, user, request))
                 .or_else(|| presence(s, &expected, absences, user, request, now))
+                .or_else(|| work_hours(s, user, request, now))
                 .or_else(|| writing(s, user, request, now))
                 .or_else(|| receipts(s, user, request, now))
                 .or_else(|| reports(s, people, user, request, now))
@@ -432,6 +433,7 @@ impl Connection {
             let file_pages_on = self.more & crewcraft_proto::more::FILE_PAGES != 0;
             let look_into_on = self.more & crewcraft_proto::more::LOOK_INTO != 0;
             let attendance_on = self.more & crewcraft_proto::more::ATTENDANCE != 0;
+            let hours_on = self.more & crewcraft_proto::more::WORK_HOURS != 0;
             let notes_on = self.more & crewcraft_proto::more::MEETING_NOTES != 0;
             let suggestions_on = self.more & crewcraft_proto::more::SUGGESTIONS != 0;
             let later_on = self.more & crewcraft_proto::more::LATER != 0;
@@ -500,6 +502,7 @@ impl Connection {
                 || (matches!(request, Request::ListCalls { .. }) && !call_history_on)
                 || (matches!(request, Request::Attendance { .. }) && !attendance_on)
                 || (matches!(request, Request::MeetingNotes(_)) && !notes_on)
+                || (matches!(request, Request::WorkHours(_)) && !hours_on)
                 || (matches!(request, Request::CallAct { .. }) && !call_acts_on)
                 || (matches!(request, Request::Find(_)) && !find_on)
                 || (matches!(request, Request::FindFiles(_)) && !file_pages_on)
@@ -697,6 +700,10 @@ impl Connection {
                 }
                 Some(Follow::Meetings(page)) => {
                     let frame = crewcraft_proto::meeting::encode_meetings(id, &page).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::WorkHours(all)) => {
+                    let frame = crewcraft_proto::work_hours::encode_work_hours(id, &all).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Notes(notes)) => {
@@ -1530,6 +1537,26 @@ fn presence(
     })
 }
 
+/// Answer `WorkHours` (task T559): `None` for any other request.
+fn work_hours(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+    use crewcraft_proto::work_hours::{HoursAsk, cursor};
+    let Request::WorkHours(ask) = request else { return None };
+    let known = match ask {
+        HoursAsk::Read { known } => *known,
+        HoursAsk::Give { hours } => {
+            return Some(match s.give_work_hours(user, *hours, now_ms) {
+                Ok(true) => Ok((Response::Ok { cursor: 0 }, None)),
+                Ok(false) => Ok((crate::dispatch::refusal(crate::dispatch::E_BAD_TEXT), None)),
+                Err(DurableError::Server(error)) => Ok((crate::dispatch::refusal(crate::dispatch::error_code(error)), None)),
+                Err(error) => Err(DurableConnError::Storage(error)),
+            });
+        }
+    };
+    let all = s.work_hours(user);
+    let answered = cursor(&all).map(|cursor| (Response::Ok { cursor }, (cursor != known).then_some(Follow::WorkHours(all))));
+    Some(answered.map_err(|error| DurableConnError::Protocol(ConnError::Request(error))))
+}
+
 /// Answer `ListCalls` (task T480): `None` for any other request.
 fn past_calls(s: &DurableServer, user: &str, request: &Request) -> Option<Result<Answered, DurableConnError>> {
     let Request::ListCalls { missed, before } = request else { return None };
@@ -2036,6 +2063,8 @@ enum Follow {
     },
     /// The meetings frame after a saved meeting or a list (task T370a).
     Meetings(crewcraft_proto::meeting::MeetingPage),
+    /// The frame after `WorkHours` (task T559).
+    WorkHours(crewcraft_proto::work_hours::AllHours),
     /// The notes frame after `MeetingNotes` (task T558).
     Notes(crewcraft_proto::meeting_notes::Notes),
     /// The attendance frame answering `Attendance` (task T557).

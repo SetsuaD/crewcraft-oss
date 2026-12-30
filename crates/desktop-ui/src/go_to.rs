@@ -74,6 +74,7 @@ enum Do {
     Poll,
     Status,
     Away,
+    WorkHours,
     OpenSaved,
     ShowSaved,
     SignOut,
@@ -177,6 +178,7 @@ impl Do {
             Self::OwnDevices => "Show your devices, to sign one out or remove it",
             Self::Status => "Set your status",
             Self::Away => "Say when you are out of office",
+            Self::WorkHours => "Set your working hours",
             Self::OpenSaved => "Open the file you saved last",
             Self::ShowSaved => "Show the file you saved last in its folder",
             Self::Poll => "Ask a poll",
@@ -335,6 +337,7 @@ impl Window {
         }
         can.extend(self.status_known().then_some(Do::Status));
         can.extend(self.absence_known().then_some(Do::Away));
+        can.extend(self.work_hours_known().then_some(Do::WorkHours));
         can.extend(self.colors_offered().then_some(Do::Colors));
         can.extend(self.own_devices.offered.then_some(Do::OwnDevices));
         can.extend(self.reports_listed().then_some(Do::Reports));
@@ -543,6 +546,10 @@ impl Window {
             Do::Away => {
                 let opener = self.go_to.before.take();
                 self.open_absence(opener);
+            }
+            Do::WorkHours => {
+                let opener = self.go_to.before.take();
+                self.open_work_hours(opener);
             }
             Do::OpenSaved | Do::ShowSaved => {
                 self.actions.push(if what == Do::OpenSaved { Action::OpenSaved } else { Action::ShowSaved });

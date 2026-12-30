@@ -210,9 +210,12 @@ fn read_shown(bytes: &[u8], pos: &mut usize) -> Result<Shown, CodecError> {
 
 /// The cursor that answers `Here` with `presence`: the same for the same, and never 0.
 pub fn cursor(presence: &Presence) -> Result<u64, CodecError> {
-    // FNV-1a. Two that are not the same and get the same number would show the old one until the next change.
-    let body = encode_presence(0, presence)?;
-    Ok(body.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)).max(1))
+    Ok(digest(&encode_presence(0, presence)?))
+}
+
+/// FNV-1a, never 0. Two frames that are not the same and get the same number would show the old one until the next change.
+pub(crate) fn digest(body: &[u8]) -> u64 {
+    body.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)).max(1)
 }
 
 /// The presence frame answering `Here` request `id`. `FieldLength` for more than `MAX_LISTED_PEOPLE` people, more than

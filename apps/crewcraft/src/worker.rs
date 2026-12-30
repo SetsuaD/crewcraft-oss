@@ -65,6 +65,7 @@ use crewcraft_proto::reports::{Handle, Reports};
 use crewcraft_proto::room_details::Detail;
 use crewcraft_proto::suggestions::Suggested;
 use crewcraft_proto::teams::{ChannelKind, SharedChannel, Team, TeamAsk};
+use crewcraft_proto::work_hours::{AllHours, Hours};
 use crewcraft_ui_model::guest::{GuestCommand, GuestMeetingChange, GuestUpdate};
 use crewcraft_ui_model::library::{self, News, NotPut, Put};
 use crewcraft_ui_model::{CallPicturesState, CallSoundState, Command, DeviceTrouble, ScreensOffered, SoundLink, Transfer};
@@ -97,6 +98,8 @@ const HERE_EVERY: Duration = Duration::from_secs(20);
 /// An app nobody used for this long does not ask who is writing in its open room (task T483), and what arrives there is not
 /// read (T484).
 const WATCHED_FOR: Duration = Duration::from_secs(60);
+/// How often the app asks when people work (task T559).
+const HOURS_EVERY: Duration = Duration::from_secs(60);
 /// How often the notes on the screen are asked for again (task T558).
 const NOTES_EVERY: Duration = Duration::from_secs(3);
 
@@ -311,6 +314,12 @@ pub enum Event {
     AbsencesOffered(bool),
     /// What `SetAbsence` said holds, or why it does not.
     AbsenceSet(Result<(), String>),
+    /// Whether the server keeps when people work, before every `SignedIn` (task T559).
+    WorkHoursOffered(bool),
+    /// When the person and those around them work. After `SignedIn`, and when it changed.
+    WorkHours(AllHours),
+    /// What `SetWorkHours` said holds, or why it does not.
+    WorkHoursSet(Result<(), String>),
     /// Whether the server says who writes a message, before every `SignedIn` (task T483).
     WritingOffered(bool),
     /// Whether the server lets moderators look into rooms, before every `SignedIn` (task T495).
@@ -1467,6 +1476,8 @@ impl Worker {
             last_used: Instant::now(),
             next_here: Instant::now(),
             presence_known: 0,
+            next_hours: Instant::now(),
+            hours_known: 0,
             writing_sent: Default::default(),
             receipts_sent: None,
             reports_sent: None,
@@ -1746,6 +1757,9 @@ struct Run {
     last_used: Instant,
     next_here: Instant,
     presence_known: u64,
+    /// When people's working hours are asked for next, and the cursor of the last answer in this session; 0: none yet.
+    next_hours: Instant,
+    hours_known: u64,
     /// The room of the last `Event::Polls` and the version of the server's answer (T488).
     polls_known: Option<(String, u64)>,
     /// The poll whose names the window shows.
@@ -1920,6 +1934,7 @@ impl Run {
                 Some(Input::Command(Command::HandleReport { handle, number })) => self.handle_report(handle, number),
                 Some(Input::Command(Command::SetReceipts { on })) => self.ask_receipts(Some(on)),
                 Some(Input::Command(Command::SetAbsence { absence })) => self.set_absence(absence),
+                Some(Input::Command(Command::SetWorkHours { hours })) => self.set_work_hours(hours),
                 Some(Input::Command(Command::SetStatus { choice, text, minutes })) => self.set_status(choice, &text, minutes),
                 Some(Input::Command(Command::Post { room, text })) => self.post(room, text),
                 Some(Input::Command(Command::Edit { room, target, text })) => self.edit(room, target, text),
@@ -2267,6 +2282,7 @@ impl Run {
         let notes_offered = session.notes_offered();
         let presence_offered = session.presence_offered();
         let absences_offered = session.absences_offered();
+        let work_hours_offered = session.work_hours_offered();
         let writing_offered = session.writing_offered();
         let libraries_offered = session.libraries_offered();
         let receipts_offered = session.receipts_offered();
@@ -2331,6 +2347,7 @@ impl Run {
         self.emit(Event::NotesOffered(notes_offered));
         self.emit(Event::PresenceOffered(presence_offered));
         self.emit(Event::AbsencesOffered(absences_offered));
+        self.emit(Event::WorkHoursOffered(work_hours_offered));
         self.emit(Event::WritingOffered(writing_offered));
         self.emit(Event::ReceiptsOffered(receipts_offered));
         self.emit(Event::ReportsOffered(reports_offered));
@@ -2344,6 +2361,8 @@ impl Run {
         self.emit(Event::FilePagesOffered(pages_files));
         self.emit(Event::Library(News::Offered(libraries_offered)));
         self.presence_known = 0;
+        self.hours_known = 0;
+        self.next_hours = Instant::now();
         self.next_here = Instant::now();
         self.emit(Event::Sections { offered: sections_offered, sections: self.sections.1.clone() });
         self.publish_directs();
@@ -3774,6 +3793,49 @@ impl Run {
         self.emit(Event::AbsenceSet(answer));
     }
 
+    /// Say when the person works, or that they do not say (T559).
+    fn set_work_hours(&mut self, hours: Option<Hours>) {
+        let answer = match self.session.as_mut().map(|session| session.give_work_hours(hours)) {
+            None => Err(NOT_CONNECTED.to_owned()),
+            Some(Ok(())) => {
+                self.next_hours = Instant::now();
+                self.ask_work_hours();
+                Ok(())
+            }
+            Some(Err(LabError::Chat(ChatError::Rejected(E_BAD_TEXT)))) => Err("The server does not take these hours.".to_owned()),
+            Some(Err(error)) => Err(self.request_failed(error).to_string()),
+        };
+        self.emit(Event::WorkHoursSet(answer));
+    }
+
+    /// Tell the window when people work, when that is due and another than before (T559).
+    fn ask_work_hours(&mut self) {
+        let first = self.hours_known == 0;
+        if Instant::now() < self.next_hours || (!first && self.last_used.elapsed() >= WATCHED_FOR) {
+            return;
+        }
+        self.next_hours = Instant::now() + HOURS_EVERY;
+        let Some(session) = self.session.as_mut().filter(|session| session.work_hours_offered()) else { return };
+        let answer = session.work_hours(self.hours_known).and_then(|answer| {
+            // The person's clock moved since they were last here, by travel or by summer time: their hours move with it.
+            let here = crewcraft_desktop_ui::offset_here(crate::local_clock::clock());
+            let own = answer.as_ref().and_then(|(_, all)| all.own).filter(|own| first && own.offset != here);
+            let Some(own) = own else { return Ok(answer) };
+            session.give_work_hours(Some(Hours { offset: here, ..own }))?;
+            session.work_hours(0)
+        });
+        match answer {
+            Ok(Some((known, all))) => {
+                self.hours_known = known;
+                self.emit(Event::WorkHours(all));
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.request_failed(error);
+            }
+        }
+    }
+
     /// Read the notes on the screen again, and say so when they are others than before (T558).
     fn read_notes(&mut self) {
         let Some(open) = self.open_notes.as_mut() else { return };
@@ -4853,6 +4915,7 @@ impl Run {
         self.next_poll = Instant::now() + self.config.poll_interval;
         self.heartbeat();
         self.say_here();
+        self.ask_work_hours();
         self.refresh_activity(force, false);
         if self.saved_requested {
             self.refresh_saved(force);

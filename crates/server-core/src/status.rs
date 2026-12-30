@@ -3,7 +3,7 @@
 //! Owns: `Statuses`, a field of `Server`; the rules for what others see (`Statuses::shown`) and for a change. `durable`
 //! journals a choice as `Op::Status`; when a person was last there is not journaled, so after a restart everyone is offline
 //! until their app says it is there, within seconds. When they are out of office (task T513) is journaled as `Op::Absence`,
-//! and does not change what they do or chose. `calls` says who is in a call. Used by `connection` through
+//! and does not change what they do or chose. When they work is kept here too (`work_hours`, task T559). `calls` says who is in a call. Used by `connection` through
 //! `DurableServer::here`, `set_status` and `set_absence`.
 //!
 //! `presence` (T108) counts any heartbeat as the person being there and knows no choice; this is what clients are told.
@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 
 use crewcraft_proto::presence::{Absence, Choice, MAX_LISTED_ABSENCES, MAX_LISTED_PEOPLE, MAX_STATUS_MINUTES, NOT_HERE, Presence, Shown, State};
+use crewcraft_proto::work_hours::Hours;
 
 use crate::durable::{DurableError, DurableServer};
 use crate::op::Op;
@@ -35,6 +36,7 @@ struct Person {
     seen: Option<(u64, u64)>,
     chosen: Chosen,
     absence: Option<Absence>,
+    hours: Option<Hours>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -57,6 +59,20 @@ impl Statuses {
 
     pub(crate) fn be_absent(&mut self, user: &str, absence: Option<Absence>) {
         self.people.entry(user.to_owned()).or_default().absence = absence;
+    }
+
+    pub(crate) fn work_at(&mut self, user: &str, hours: Option<Hours>) {
+        self.people.entry(user.to_owned()).or_default().hours = hours;
+    }
+
+    /// When `user` works, if they said so.
+    pub(crate) fn hours(&self, user: &str) -> Option<Hours> {
+        self.people.get(user)?.hours
+    }
+
+    /// When everybody works who said so.
+    pub(crate) fn all_hours(&self) -> impl Iterator<Item = (&str, Hours)> {
+        self.people.iter().filter_map(|(person, shown)| Some((person.as_str(), shown.hours?)))
     }
 
     /// When `user` is out of office, now or later.

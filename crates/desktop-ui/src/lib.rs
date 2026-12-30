@@ -71,6 +71,7 @@ pub mod text;
 mod thread;
 mod transfers;
 mod versions;
+mod work_hours;
 mod writing;
 
 pub use absence::away_words;
@@ -85,6 +86,7 @@ pub use notifications::Notification;
 pub use share::screen_problem;
 pub use status::{choice_words, shown_words, state_words};
 pub use teams::full_name;
+pub use work_hours::{hours_words, offset_here, works_next};
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -434,6 +436,12 @@ pub enum Update {
     WritingOffered(bool),
     /// Whether the server says who is out of office (T513).
     AbsencesOffered(bool),
+    /// Whether the server keeps when people work (T559).
+    WorkHoursOffered(bool),
+    /// When the person and those around them work.
+    WorkHours(crewcraft_client_core::work_hours::AllHours),
+    /// What `Command::SetWorkHours` said holds, or why it does not.
+    WorkHoursSet(Result<(), String>),
     /// What the person said about being out of office holds, or why it does not.
     AbsenceSet(Result<(), String>),
     /// Whether rooms can have polls (T488).
@@ -914,6 +922,9 @@ impl fmt::Debug for Update {
             Self::ReceiptsOffered(offered) => f.debug_tuple("ReceiptsOffered").field(offered).finish(),
             Self::Receipts { receipts, .. } => f.debug_tuple("Receipts").field(&receipts.people.len()).finish(),
             Self::AbsencesOffered(offered) => f.debug_tuple("AbsencesOffered").field(offered).finish(),
+            Self::WorkHoursOffered(offered) => f.debug_tuple("WorkHoursOffered").field(offered).finish(),
+            Self::WorkHours(all) => f.debug_tuple("WorkHours").field(&all.people.len()).finish(),
+            Self::WorkHoursSet(answer) => f.debug_tuple("WorkHoursSet").field(answer).finish(),
             Self::AbsenceSet(answer) => f.debug_tuple("AbsenceSet").field(answer).finish(),
             Self::WritingOffered(offered) => f.debug_tuple("WritingOffered").field(offered).finish(),
             Self::Writing { people, .. } => f.debug_tuple("Writing").field(&people.len()).finish(),
@@ -1167,6 +1178,7 @@ pub struct Window {
     own_devices: own_devices::OwnDevices,
     status: status::Status,
     absences: absence::Absences,
+    working: work_hours::Working,
     saved_file: Option<saved_file::Saved>,
     /// The files being sent or saved (T528).
     transfers: Vec<crewcraft_ui_model::Transfer>,
@@ -1919,6 +1931,9 @@ impl Window {
             Update::Receipts { room, receipts } => (self.receipts.room, self.receipts.read) = (room, Some(receipts)),
             Update::AbsencesOffered(offered) => self.absences.offered = offered,
             Update::AbsenceSet(answer) => self.absence_set(answer),
+            Update::WorkHoursOffered(offered) => self.working.offered(offered),
+            Update::WorkHours(all) => self.working.told(all),
+            Update::WorkHoursSet(answer) => self.work_hours_set(answer),
             Update::WritingOffered(offered) => self.writing.offered = offered,
             Update::Writing { room, people } => self.writing.told(room, people),
             Update::StatusSet(answer) => self.status_set(answer),
@@ -2145,6 +2160,7 @@ impl Window {
                 self.own_devices = own_devices::OwnDevices::default();
                 self.status = self.status.signed_out();
                 self.absences = absence::Absences::default();
+                self.working = work_hours::Working::default();
                 self.saved_file = None;
                 self.transfers.clear();
                 self.writing = writing::Writing::default();
@@ -2285,6 +2301,7 @@ impl Window {
             self.own_devices_ui(ui);
             self.status_ui(ui);
             self.absence_ui(ui);
+            self.work_hours_ui(ui);
             self.versions_ui(ui);
             self.reports_ui(ui);
             self.feedback_ui(ui);
@@ -3291,6 +3308,7 @@ impl Window {
             || self.own_devices.open
             || self.status.open
             || self.absences.open
+            || self.working.open
             || self.colors.open
             || self.about.open
             || self.versions.open
@@ -4402,6 +4420,7 @@ impl Window {
             return;
         }
         self.away_ui(ui, room);
+        self.resting_ui(ui, room);
         self.writing_ui(ui, room);
         self.waiting_ui(ui);
         // A room that continues an archive links back to it (T352).

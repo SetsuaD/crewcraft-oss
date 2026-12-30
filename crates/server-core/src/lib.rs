@@ -84,4 +84,5 @@ pub mod unread;
 pub mod upload;
 pub mod usage;
 pub mod versions;
+mod work_hours;
 pub mod writing;

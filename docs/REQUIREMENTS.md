@@ -100,6 +100,8 @@ organization plug in its own identity provider and authorization service instead
   automatic "In a call". Automatic means online while a client has been in touch recently (default 90 seconds), away
   after a period with no input (default 5 minutes), and busy while the person's call heartbeat is fresh.
 - **Status message.** Free text, optionally with an expiry time.
+- **Working hours.** The days and hours a person gives as theirs, in their own time zone. Whoever writes to them or
+  mentions them outside those hours is told before sending; nothing is held back.
 - **Typing.** A typist's client reports typing at most once every few seconds (default 3 seconds); someone counts as
   typing while their latest report is recent (about 6 seconds); sending clears it.
 - **Read receipts.** Shown only in direct messages and in groups of 20 people or fewer, and only when both the reader

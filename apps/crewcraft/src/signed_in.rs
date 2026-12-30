@@ -41,6 +41,7 @@ use crewcraft_proto::request::{
 };
 use crewcraft_proto::signin::{CODE_LEN, MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES, SignIn, TOKEN_LEN};
 use crewcraft_proto::versions::EarlierVersion;
+use crewcraft_proto::work_hours::{AllHours, Hours};
 use zeroize::Zeroizing;
 
 use crate::chat_session::{ChatError, ChatSession, Negotiation};
@@ -494,6 +495,22 @@ impl SignedInSession {
     /// Say when the person is out of office, or that they are not (task T513).
     pub fn set_absence(&mut self, absence: Option<Absence>) -> Result<(), LabError> {
         self.chat.set_absence(absence, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server keeps when people work (task T559).
+    pub fn work_hours_offered(&self) -> bool {
+        self.chat.work_hours_offered()
+    }
+
+    /// When the person and those around them work, with the cursor to ask with next; `None` when `known` is still that (task
+    /// T559).
+    pub fn work_hours(&mut self, known: u64) -> Result<Option<(u64, AllHours)>, LabError> {
+        self.chat.work_hours(known, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Say when the person works, or that they do not say (task T559).
+    pub fn give_work_hours(&mut self, hours: Option<Hours>) -> Result<(), LabError> {
+        self.chat.give_work_hours(hours, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether the server lets moderators look into rooms they are not in (task T495).
