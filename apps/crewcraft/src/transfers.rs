@@ -189,6 +189,8 @@ pub(crate) enum From {
     Copy(OwnCopy),
     /// A picture that is no file yet (task T472), and the name it gets.
     Picture(String, Arc<ColorImage>),
+    /// A file only this app has, such as a voice message (task T567), and the name it gets.
+    Bytes(String, Vec<u8>),
 }
 
 impl From {
@@ -196,7 +198,7 @@ impl From {
     pub(crate) fn name(&self) -> String {
         match self {
             Self::Path(path) | Self::Copy(OwnCopy(path)) => path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-            Self::Picture(name, _) => name.clone(),
+            Self::Picture(name, _) | Self::Bytes(name, _) => name.clone(),
         }
     }
 }
@@ -241,6 +243,7 @@ impl UploadJob {
             return upload.part(session, most);
         }
         self.under_way = Some(match &self.from {
+            From::Bytes(name, file) => Upload::begin(session, &self.to.room, name.clone(), Box::new(io::Cursor::new(file.clone())))?,
             From::Path(path) | From::Copy(OwnCopy(path)) => Upload::begin_at(session, &self.to.room, path)?,
             From::Picture(name, picture) => {
                 let file = pasted::png(picture).ok_or(FileOpError::Local(io::ErrorKind::InvalidData))?;

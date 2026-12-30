@@ -1333,6 +1333,12 @@ enum Input {
         name: String,
         picture: Arc<ColorImage>,
     },
+    /// A voice message recorded here (task T567).
+    AttachBytes {
+        room: String,
+        name: String,
+        file: Vec<u8>,
+    },
     /// What the person says about the app, and a picture of the window (task T506).
     Feedback {
         feedback: Feedback,
@@ -1685,6 +1691,12 @@ impl Worker {
     /// stopped.
     pub fn attach_picture(&self, room: String, name: String, picture: Arc<ColorImage>) -> bool {
         self.input(Input::AttachPicture { room, name, picture })
+    }
+
+    /// Upload `file`, which only this app has, to `room` as `name`, to attach to a post there (task T567). False if the worker
+    /// has stopped.
+    pub fn attach_bytes(&self, room: String, name: String, file: Vec<u8>) -> bool {
+        self.input(Input::AttachBytes { room, name, file })
     }
 
     /// End the session. Followed rooms are kept for the next sign-in. False if the worker has stopped.
@@ -2051,6 +2063,7 @@ impl Run {
                 Some(Input::Command(Command::Attach { room, path })) => self.send_file(room, None, From::Path(path)),
                 Some(Input::AttachCopy { room, path, put }) => self.send_file(room, put, From::Copy(OwnCopy(path))),
                 Some(Input::AttachPicture { room, name, picture }) => self.send_file(room, None, From::Picture(name, picture)),
+                Some(Input::AttachBytes { room, name, file }) => self.send_file(room, None, From::Bytes(name, file)),
                 Some(Input::Feedback { feedback, picture }) => self.send_feedback(feedback, picture.as_deref()),
                 Some(Input::Command(Command::Reply { room, parent, text })) => self.reply(room, parent, text),
                 Some(Input::Command(Command::Quote { room, quoted, text, files })) => self.quote(room, quoted, text, files),

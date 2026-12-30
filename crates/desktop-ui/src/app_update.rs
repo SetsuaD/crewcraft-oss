@@ -55,8 +55,10 @@ impl Window {
     }
 
     /// Whether the window shows that the app must be updated in place of the chat.
+    /// Not in the middle of a call or of a voice message.
     pub fn must_update(&self) -> bool {
-        self.screen() == Screen::Chat && self.in_call.is_none() && self.app_update.newer.as_ref().is_some_and(|newer| newer.required)
+        let busy = self.in_call.is_some() || self.recording();
+        self.screen() == Screen::Chat && !busy && self.app_update.newer.as_ref().is_some_and(|newer| newer.required)
     }
 
     /// The version to update to, while there is a newer one.

@@ -89,6 +89,8 @@ pub trait CallDevices: Send + Sync {
     }
     /// A call that uses the devices begins (before the first one opens) or is over (after the last one closed).
     fn in_call(&self, _on: bool) {}
+    /// A voice message is recorded from now on (before the microphone opens), or no longer (task T567).
+    fn recording(&self, _on: bool) {}
     /// Whether the person chooses among them in the app; otherwise the system's own controls do.
     fn chosen_here(&self) -> bool {
         true

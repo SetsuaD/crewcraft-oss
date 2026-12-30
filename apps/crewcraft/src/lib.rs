@@ -59,4 +59,5 @@ pub mod ticket_file;
 mod transfers;
 pub mod tray;
 pub mod unsent_file;
+pub mod voice_clip;
 pub mod worker;

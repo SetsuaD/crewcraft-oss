@@ -128,6 +128,9 @@ organization plug in its own identity provider and authorization service instead
 - **File browser.** Per room and across all of a person's rooms: substring search over file name, room name and
   uploader, a type filter (all, images, documents), and cursor paging in which each cursor is tied to the same person,
   room and query and access is re-checked on every page. Counts show rows loaded so far, never an implied total.
+- **Voice messages.** A person records what they say for a message, hears it before it is sent, and others play it where it
+  stands. It is a file like any other, with the same limits and access. The microphone is on only while the window shows it,
+  and what was discarded is kept nowhere.
 - **Shared bytes.** Identical content is stored once. If a database write fails after the bytes were moved into
   place, the bytes are deleted only when no file anywhere, attached or not, refers to that hash; when in doubt, the
   bytes are kept.

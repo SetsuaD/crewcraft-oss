@@ -47,6 +47,7 @@ use crate::server_endpoint::ServerEndpoint;
 use crate::signed_in::{Credentials, valid_email};
 use crate::ticket_file::TicketFile;
 use crate::unsent_file::{Pace, UnsentFile};
+use crate::voice_clip::{Step as VoiceStep, VoiceDesk};
 use crate::worker::{Browser, Event, Installed, Problem, Worker, WorkerConfig, wall_ms};
 
 /// The one saved server profile of the first beta. Several servers come later.
@@ -281,6 +282,7 @@ pub struct Controller {
     looking: Vec<Receiver<Update>>,
     /// The tone of the call that rings (T476), and whether the person was told that there is nothing to play it on.
     ringer: Option<Ringer>,
+    voice: VoiceDesk,
     no_ringer_told: Arc<AtomicBool>,
     /// The version this app was released as (T413b); `None` for a build from source, which never asks for a newer one.
     version: Option<String>,
@@ -412,7 +414,7 @@ impl Controller {
             dir,
             join: Arc::new(Mutex::new(join)),
             joining: None,
-            wake,
+            wake: wake.clone(),
             config,
             enrollment: None,
             worker: None,
@@ -428,6 +430,7 @@ impl Controller {
             call_desk,
             looking: Vec::new(),
             ringer: None,
+            voice: VoiceDesk::new(wake),
             no_ringer_told: Arc::default(),
             version: version.filter(|version| !version.is_empty()).map(str::to_owned),
             certificate: None,
@@ -545,6 +548,26 @@ impl Controller {
                 }
             })
         });
+    }
+
+    /// Do what the voice messages need: fetch one to play, attach the one recorded, and tell the window.
+    fn voice_steps(&mut self, steps: impl IntoIterator<Item = VoiceStep>) -> Vec<Update> {
+        let mut updates = Vec::new();
+        for step in steps {
+            let done = match (step, &self.worker) {
+                (VoiceStep::Tell(news), _) => {
+                    updates.push(Update::Voice(news));
+                    true
+                }
+                (VoiceStep::Fetch { file, size }, Some((worker, _))) => worker.send(Command::Preview { file, size }),
+                (VoiceStep::Attach { room, name, file }, Some((worker, _))) => worker.attach_bytes(room, name, file),
+                (_, None) => false,
+            };
+            if !done {
+                updates.push(Update::SignedOut);
+            }
+        }
+        updates
     }
 
     /// Look for devices or screens beside the window, because the system may take seconds to answer.
@@ -673,6 +696,10 @@ impl Controller {
                 Some((worker, _)) if worker.attach_picture(room, name, picture) => Vec::new(),
                 _ => vec![Update::SignedOut],
             },
+            Action::Voice(ask) => {
+                let step = self.voice.ask(&self.call_desk, ask);
+                self.voice_steps(step)
+            }
             Action::SendFeedback { mut feedback, picture } => {
                 feedback.version = self.version.clone().unwrap_or_default();
                 match &self.worker {
@@ -729,6 +756,7 @@ impl Controller {
                 // Someone who signs out leaves nothing they wrote behind on this device.
                 self.person = None;
                 self.saved = None;
+                self.voice.clear();
                 if let Some(unsent) = &self.unsent {
                     unsent.clear();
                 }
@@ -840,6 +868,13 @@ impl Controller {
                             self.certificate = Some((runs_out, renewable));
                             continue;
                         }
+                        let mut event = event;
+                        if let Event::Preview { file, bytes } = &mut event
+                            && let Some(news) = self.voice.fetched(&self.call_desk, *file, bytes)
+                        {
+                            updates.extend(news.into_iter().map(Update::Voice));
+                            continue;
+                        }
                         // The window is told which version is running, which the worker's event does not say.
                         if let Event::AppVersion(offer) = event {
                             updates.push(Update::AppVersion(newer_app(self.version.as_deref(), offer)));
@@ -894,6 +929,8 @@ impl Controller {
         if way_worked && let Some(way) = self.tries_organization.take() {
             updates.extend(self.signs_in(way));
         }
+        let spoken = self.voice.news();
+        updates.extend(self.voice_steps(spoken));
         let steps = self.files.as_mut().map(FileDesk::poll).unwrap_or_default();
         updates.extend(self.take_file_steps(steps));
         // Looked at each time, so the days count down in an app that is left open (T242d).
@@ -1475,6 +1512,7 @@ impl DesktopApp {
         if let Some(choice) = app.controller.sound_choice() {
             app.window.set_sound_choice(choice);
         }
+        app.window.offer_voice();
         app.window.set_clock(crate::local_clock::clock());
         app.window.offer_colors(appearance, choice);
         app.read_package_with(Box::new(crate::license_files::read));

@@ -76,6 +76,7 @@ pub mod text;
 mod thread;
 mod transfers;
 mod versions;
+pub mod voice;
 mod work_hours;
 mod writing;
 
@@ -159,6 +160,8 @@ pub enum Action {
         name: String,
         picture: std::sync::Arc<egui::ColorImage>,
     },
+    /// Record or play a voice message; `Update::Voice` says how it goes (T567).
+    Voice(voice::VoiceAsk),
     /// Send what the person says about the app, with this picture of the window if they want that (T506). The app adds its
     /// version and system; `Update::FeedbackAnswered` answers.
     SendFeedback {
@@ -222,6 +225,7 @@ impl fmt::Debug for Action {
             Self::AttachPicture { room, name, picture } => {
                 f.debug_struct("AttachPicture").field("room", room).field("name", name).field("size", &picture.resolution()).finish()
             }
+            Self::Voice(ask) => f.debug_tuple("Voice").field(ask).finish(),
             Self::SendFeedback { feedback, picture } => {
                 f.debug_struct("SendFeedback").field("feedback", feedback).field("picture", &picture.is_some()).finish()
             }
@@ -471,6 +475,8 @@ pub enum Update {
     },
     /// The server has profile pictures, or has none (T561).
     PicturesOffered(bool),
+    /// How a voice message that is recorded or played goes (T567).
+    Voice(voice::VoiceNews),
     /// Who has a profile picture, each with a number that is another one once they gave another.
     Pictures(Vec<(String, u64)>),
     /// The profile picture of `person`; empty when it could not be read.
@@ -969,6 +975,7 @@ impl fmt::Debug for Update {
             Self::WorkHours(all) => f.debug_tuple("WorkHours").field(&all.people.len()).finish(),
             Self::WorkHoursSet(answer) => f.debug_tuple("WorkHoursSet").field(answer).finish(),
             Self::PicturesOffered(offered) => f.debug_tuple("PicturesOffered").field(offered).finish(),
+            Self::Voice(news) => f.debug_tuple("Voice").field(news).finish(),
             Self::Pictures(people) => f.debug_tuple("Pictures").field(&people.len()).finish(),
             Self::Picture { person, bytes } => f.debug_struct("Picture").field("person", person).field("bytes", &bytes.len()).finish(),
             Self::PictureSet(answer) => f.debug_tuple("PictureSet").field(answer).finish(),
@@ -1230,6 +1237,7 @@ pub struct Window {
     working: work_hours::Working,
     directory: directory::Directory,
     faces: pictures::Faces,
+    voice: voice::Voice,
     saved_file: Option<saved_file::Saved>,
     /// The files being sent or saved (T528).
     transfers: Vec<crewcraft_ui_model::Transfer>,
@@ -1439,6 +1447,8 @@ enum Return {
     /// The Send later button by it (T487), and the Poll button (T488).
     SendLater,
     NewPoll,
+    Record,
+    StopRecording,
     /// A poll's Close poll button, and the Keep open answer of its question.
     ClosePoll(u64),
     KeepPoll(u64),
@@ -1559,6 +1569,8 @@ struct Bubbles<'a> {
     files: &'a std::collections::BTreeMap<u64, Vec<FileChip>>,
     /// Image previews by file id (T333).
     previews: &'a HashMap<[u8; 16], egui::TextureHandle>,
+    /// The voice message that plays (T567).
+    voice: voice::Heard,
     replies: &'a std::collections::BTreeMap<u64, usize>,
     /// What the room's quote replies quote (T342b), and whether a message can be quoted.
     quotes: &'a std::collections::BTreeMap<u64, quote::Block>,
@@ -1630,6 +1642,8 @@ enum MessageAction {
     CopyLink(egui::Context, u64),
     /// Save a message's file (T330e).
     Save(FileChip),
+    /// Play this voice message, or stop it (T567).
+    Play(FileChip),
     /// Load more messages of this range, from its oldest end or its newest (T353); the control, if it had focus.
     Load(Unloaded, bool, Option<egui::Id>),
     /// Open the thread of the message at this cursor (T340b), from this control, which focus returns to when it
@@ -1996,6 +2010,7 @@ impl Window {
             Update::Directory { ask, answer } => self.directory_told(ask, answer),
             Update::PicturesOffered(offered) => self.faces.offered(offered),
             Update::Pictures(people) => self.faces.listed(people),
+            Update::Voice(news) => self.voice_told(news),
             Update::Picture { person, bytes } => self.faces.told(person, &bytes),
             Update::PictureSet(answer) => self.picture_set(answer),
             Update::WritingOffered(offered) => self.writing.offered = offered,
@@ -2204,6 +2219,7 @@ impl Window {
             }
             Update::SignedOut => {
                 self.reset_guest_lobby();
+                self.voice_over();
                 self.watch.signed_out();
                 self.announcement = None;
                 self.arrival = false;
@@ -2360,6 +2376,7 @@ impl Window {
             self.command_keys(ui);
             self.conversation_drawn = false;
             ui.scope_builder(egui::UiBuilder::new().scope_id(chat), |ui| self.chat_ui(ui));
+            self.watch_recording();
             self.say_looking();
             self.quiet_ui(ui);
             self.go_to_ui(ui);
@@ -2858,6 +2875,7 @@ impl Window {
             confirming: self.confirm_delete,
             files: &files,
             previews: &previews,
+            voice: self.voice.heard,
             replies: &replies,
             quotes: &quotes,
             can_quote: self.quotes.offered,
@@ -3148,6 +3166,7 @@ impl Window {
                     confirming: self.confirm_delete,
                     files: &files,
                     previews: &previews,
+                    voice: self.voice.heard,
                     replies: &replies,
                     quotes: &quotes,
                     can_quote: self.quotes.offered,
@@ -4262,6 +4281,7 @@ impl Window {
             confirming: self.confirm_delete,
             files: &files,
             previews: &previews,
+            voice: self.voice.heard,
             replies: &replies,
             quotes: &quotes,
             can_quote: self.quotes.offered,
@@ -4456,6 +4476,7 @@ impl Window {
                 self.announce("Loading messages...".to_owned());
                 self.actions.push(Action::Room(Command::LoadOlder { room: room.to_owned(), range, oldest }));
             }
+            Some(MessageAction::Play(chip)) => self.play(&chip),
             Some(MessageAction::Save(chip)) => {
                 self.actions.push(Action::Room(Command::Save { file: chip.file, size: chip.size, name: chip.name, to: None }));
             }
@@ -4547,9 +4568,16 @@ impl Window {
         // Files to attach to this post (T330e): each with a way to take it off again.
         let pending = self.pending_files(room).to_vec();
         if !pending.is_empty() {
+            let mut play = None;
             ui.horizontal_wrapped(|ui| {
                 for chip in &pending {
                     ui.label(chip.label());
+                    if self.voice.heard.play_button(ui, chip) {
+                        play = Some(chip);
+                    }
+                    if let Some(at) = self.voice.heard.at(chip) {
+                        ui.label(at);
+                    }
                     if ui.small_button(format!("Remove {}", chip.name)).clicked()
                         && let Some(files) = self.pending_files.get_mut(room)
                     {
@@ -4557,13 +4585,19 @@ impl Window {
                     }
                 }
             });
+            if let Some(chip) = play {
+                self.play(chip);
+            }
         }
+        self.recording_ui(ui, room);
         let something = !self.draft.trim().is_empty() || !pending.is_empty();
-        let can_wait = self.sends_later() && something && self.phone_files.adding_to(room) == 0;
+        let can_wait = self.sends_later() && something && self.phone_files.adding_to(room) == 0 && !self.voice.records_for(room);
+        let mut record = false;
         if editing.is_none() && self.phone_files.offered {
             let (marks, focus_to, format_bar) = (&mut self.marks, &mut self.focus_to, &mut self.format_bar);
-            let (later, polls) = (&mut self.later, &mut self.polls);
+            let (later, polls, voice) = (&mut self.later, &mut self.polls, &self.voice);
             let asked = self.phone_files.ui(ui, room, pending.len(), |ui| {
+                record = voice.button_ui(ui, focus_to);
                 marks.button_ui(ui, room, focus_to);
                 format_bar.button_ui(ui);
                 later.button_ui(ui, can_wait, focus_to);
@@ -4572,7 +4606,10 @@ impl Window {
             self.actions.extend(asked);
         } else if editing.is_none() {
             self.phone_files.adding_ui(ui, room);
-            self.attach_ui(ui, room, pending.is_empty() && !phone, can_wait);
+            record = self.attach_ui(ui, room, pending.is_empty() && !phone, can_wait);
+        }
+        if record {
+            self.record(room);
         }
         let id = ui.make_persistent_id("crewcraft-composer");
         self.take_pasted_pictures(ui, room, id, editing.is_none());
@@ -4580,7 +4617,7 @@ impl Window {
         self.format_keys(ui, mentions::Field::Composer, id);
         self.mention_ui(ui, room, mentions::Field::Composer, id, phone);
         // Files on their way belong to the message being written, so it waits for them (T429).
-        let ready = editing.is_some() || self.phone_files.adding_to(room) == 0;
+        let ready = editing.is_some() || (self.phone_files.adding_to(room) == 0 && !self.voice.records_for(room));
         ui.horizontal(|ui| {
             // A phone has no room for the label, and no Shift key to explain (T427).
             let label = (!phone).then(|| ui.label("Message").id);
@@ -4671,8 +4708,11 @@ impl Window {
     /// Attach a file without dragging: the Attach file button opens a path entry in the composer, and Enter or Attach
     /// uploads the file through the same command a dropped file uses. Esc or Cancel closes it. Focus moves into the
     /// entry when it opens and back to the button when it closes, so the whole path works from the keyboard.
-    fn attach_ui(&mut self, ui: &mut Ui, room: &str, hint: bool, can_wait: bool) {
+    ///
+    /// Whether Record was pressed, which stands beside it.
+    fn attach_ui(&mut self, ui: &mut Ui, room: &str, hint: bool, can_wait: bool) -> bool {
         let Some(mut typed) = self.attach_path.take() else {
+            let mut record = false;
             ui.horizontal(|ui| {
                 let button = ui.button("Attach file");
                 if self.attach_focus == Some(false) {
@@ -4683,6 +4723,7 @@ impl Window {
                     self.attach_path = Some(String::new());
                     self.attach_focus = Some(true);
                 }
+                record = self.voice.button_ui(ui, &mut self.focus_to);
                 self.marks.button_ui(ui, room, &mut self.focus_to);
                 self.format_bar.button_ui(ui);
                 self.later.button_ui(ui, can_wait, &mut self.focus_to);
@@ -4691,7 +4732,7 @@ impl Window {
                     ui.add(egui::Label::new(RichText::new("Drop a file onto the window, or paste a picture, to attach it.").weak()).truncate());
                 }
             });
-            return;
+            return record;
         };
         let mut close = false;
         ui.horizontal_wrapped(|ui| {
@@ -4728,6 +4769,7 @@ impl Window {
         } else {
             self.attach_path = Some(typed);
         }
+        false
     }
 
     fn open_room(&mut self, room: &str, deliberate: bool) {
@@ -5076,8 +5118,8 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
             let scale = (PREVIEW_WIDTH.min(ui.available_width()) / size.x).min(1.0);
             ui.with_layout(layout, |ui| ui.add(egui::Image::new((texture.id(), size * scale)).alt_text(chip.name.clone())));
         }
-        // A long name stands under its button.
-        let side_by_side = text_width(ui, &format!("Save {} {}", chip.name, chip.label())) + 40.0 < ui.available_width();
+        // A long name stands under its button. What Play and the time take is counted before it plays, so nothing jumps then.
+        let side_by_side = text_width(ui, &format!("Save {} {}", chip.name, chip.label())) + 40.0 + look.voice.width(ui, chip) < ui.available_width();
         let row = if side_by_side { layout } else { Layout::top_down(if right { Align::Max } else { Align::Min }) };
         ui.with_layout(row, |ui| {
             // A file an import could not capture has no bytes to save (T350e).
@@ -5085,10 +5127,16 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
                 ui.weak(format!("{} (not archived)", chip.name));
                 return;
             }
+            if look.voice.play_button(ui, chip) {
+                action = Some(MessageAction::Play(chip.clone()));
+            }
             if ui.add(small(ui, format!("Save {}", chip.name))).clicked() {
                 action = Some(MessageAction::Save(chip.clone()));
             }
             ui.label(chip.label());
+            if let Some(at) = look.voice.at(chip) {
+                ui.label(at);
+            }
         });
     }
     // Who reacted with what, under the message (T341b): one chip per reaction, highlighted when it includes you; a

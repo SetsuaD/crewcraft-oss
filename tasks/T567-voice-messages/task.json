@@ -1,0 +1,52 @@
+{
+  "id": "T567-voice-messages",
+  "title": "Voice messages: record, hear, send and play",
+  "crate": "crewcraft",
+  "files": [
+    "Cargo.lock",
+    "README.md",
+    "apps/crewcraft-android/src/sound.rs",
+    "apps/crewcraft-server/Cargo.toml",
+    "apps/crewcraft-server/tests/t567_voice_messages_app.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/call_sound.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/phone_sound.rs",
+    "apps/crewcraft/src/room_commands.rs",
+    "apps/crewcraft/src/transfers.rs",
+    "apps/crewcraft/src/voice_clip.rs",
+    "apps/crewcraft/src/worker.rs",
+    "apps/crewcraft/tests/t567_behind.rs",
+    "crates/audio/src/clip.rs",
+    "crates/audio/src/lib.rs",
+    "crates/audio/tests/t567_clip.rs",
+    "crates/desktop-ui/src/app_update.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/pasted.rs",
+    "crates/desktop-ui/src/voice.rs",
+    "crates/desktop-ui/tests/t567_voice_window.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/CALLS.md",
+    "docs/CRAFT-LIBS.md",
+    "docs/MOBILE.md",
+    "docs/PARITY.md",
+    "docs/REQUIREMENTS.md",
+    "xtask/src/macos.rs"
+  ],
+  "test_path": "apps/crewcraft/tests/t567_voice_messages.rs",
+  "test_cmd": "cargo test -p crewcraft --test t567_voice_messages",
+  "depends_on": [
+    "T330e-files-app",
+    "T360e2-audio-crate",
+    "T452-call-devices",
+    "T455-phone-sound"
+  ],
+  "spec": "A person records a voice message for the message being written, hears it before it is sent, and everybody plays it where it stands (REQUIREMENTS 2.4). It is Opus in Ogg (RFC 7845, RFC 3533), mono, 48 kHz, 20 ms frames, about 24 kbit/s, at most 5 minutes, and says nothing about who made it. crates/audio's clip.rs writes such files and plays any with one or two channels: a file from the network never makes it panic, and is never played for longer than the sound in it. voice_clip.rs records with the microphone and plays on the speaker the person chose for calls, each on its own thread, and closes both as soon as they are not needed; nothing is written to the disk. A recording ends when the person stops it, after 5 minutes, when the microphone goes away, when the window no longer shows it, when a call is joined, on a phone when another app comes to the front, and with signing out; only discarding it and signing out forget what was said. The file is uploaded and attached as any other. The window has Record beside the message box, Stop and Discard while the microphone is on, and Play at every sound file it can play. The command line has voice <seconds> and voice play <cursor>.",
+  "status": "done",
+  "context": [
+    "crates/audio/src/clip.rs",
+    "apps/crewcraft/src/voice_clip.rs",
+    "crates/desktop-ui/src/voice.rs"
+  ]
+}

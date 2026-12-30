@@ -495,6 +495,13 @@ chooses the devices: it takes the headset that is connected, so there is no Soun
 apps and with the screen off, on Android through a service with a notification (T456). [MOBILE.md](MOBILE.md) says
 what each phone does.
 
+**Voice messages, built (T567).** Not a call, but on the same devices: `apps/crewcraft/src/voice_clip.rs` records with the
+microphone chosen for calls and plays on the speaker chosen for them, each on a thread of its own, and
+`crates/audio/src/clip.rs` codes it as Opus in Ogg (RFC 7845), mono, about 24 kbit/s, 180 KB a minute. The echo and noise
+filter of calls does not run on it. Nothing is written to the disk: what was recorded goes to the room as an upload, and what
+is played is fetched into memory, at most 8 MiB. None begins in a call, and joining one ends a recording. A file from
+somebody else is read with limits: what is damaged ends it early, and it is never played for longer than the sound in it.
+
 ## The app (T360g)
 
 **Ringing, built (T476).** A call that someone else starts while the app is signed in rings for 30 seconds: the window

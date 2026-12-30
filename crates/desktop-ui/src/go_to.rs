@@ -74,6 +74,7 @@ enum Do {
     LookInto,
     Waiting,
     Poll,
+    Record,
     Status,
     Away,
     WorkHours,
@@ -194,6 +195,7 @@ impl Do {
             Self::OpenSaved => "Open the file you saved last",
             Self::ShowSaved => "Show the file you saved last in its folder",
             Self::Poll => "Ask a poll",
+            Self::Record => "Record a voice message",
             Self::Waiting => "Show your messages waiting to be sent",
             Self::Reports => "Show the messages people reported",
             Self::LookInto => "Look into any room as a moderator",
@@ -303,6 +305,9 @@ impl Window {
             can.push(Do::RoomsOrMessage);
             if writes && self.editing.is_none() && !self.phone_files.offered {
                 can.push(Do::Attach);
+            }
+            if writes && self.editing.is_none() && self.voice.can_record() {
+                can.push(Do::Record);
             }
             if writes {
                 can.push(Do::Format);
@@ -549,6 +554,12 @@ impl Window {
                 self.open_own_devices(opener);
             }
             Do::Poll => self.new_poll(),
+            Do::Record => {
+                if let Some(room) = shown {
+                    self.record(&room);
+                }
+                return self.recording();
+            }
             Do::Waiting => {
                 let opener = self.go_to.before.take();
                 self.open_waiting(opener);

@@ -49,11 +49,16 @@ impl Window {
 
 /// `picture-2026-12-27-140705.png`, by the clock on the wall, so that it says when it was taken wherever it is saved.
 fn name(clock: Option<Clock>) -> String {
-    let Some(clock) = clock else { return "picture.png".to_owned() };
+    wall_time(clock).map_or("picture.png".to_owned(), |time| format!("picture-{time}.png"))
+}
+
+/// `2026-12-27-140705`: now, by the clock on the wall, for the name of a file.
+pub(crate) fn wall_time(clock: Option<Clock>) -> Option<String> {
+    let clock = clock?;
     let now = (clock.now_ms)();
     let here = now.saturating_add_signed(i64::from((clock.offset_seconds)(now)) * 1000);
     let minute = utc_time(here).trim_end_matches(" UTC").replace(' ', "-").replace(':', "");
-    format!("picture-{minute}{:02}.png", here / 1000 % 60)
+    Some(format!("{minute}{:02}", here / 1000 % 60))
 }
 
 /// `picture` as a PNG file of at most `most` bytes, made smaller until it is. `None` for one with no pixels.
