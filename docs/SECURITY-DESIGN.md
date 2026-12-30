@@ -234,6 +234,10 @@ over a more trusted one. It can take over anybody else, by letting them start ov
 approval and no fresh code is asked for yet (REQUIREMENTS.md section 2.12 wants one for TOTP). What there is, is the audit log:
 the entry with the administrator's name is written before anything is changed, and without it nothing is.
 
+Ending the place of somebody who left (task T573) also changes who owns a room: an administrator can name a member of it, or
+themselves when they are one. The rooms concerned are named to them, whether or not they are in them; nothing else about a room
+is told, and direct messages are only counted.
+
 The invitation is made as for the command and leaves the server once, in the answer to that request. Neither side writes it to
 a log, and the app forgets it when the page is left.
 

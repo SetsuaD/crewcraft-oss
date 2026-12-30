@@ -135,9 +135,10 @@ pub trait DeviceAuth {
         &self,
         session: &Self::Session,
         act: &crewcraft_proto::administration::AdminAct,
+        rooms: &Mutex<DurableServer>,
         now_ms: u64,
     ) -> Result<Option<Administered>, AuthError> {
-        let _ = (session, act, now_ms);
+        let _ = (session, act, rooms, now_ms);
         Ok(Some(Administered::Refused(crewcraft_server_core::dispatch::E_NOT_ALLOWED)))
     }
 
@@ -522,7 +523,7 @@ pub fn serve_with_media<S: Read + Write, A: DeviceAuth>(
         }
         // And what an administrator asks (task T572), which is in the accounts too.
         if let Some(asked) = session.take_administer() {
-            let Some(done) = auth.administer(&handle, &asked.act, now_ms()).map_err(DeviceSessionError::Auth)? else {
+            let Some(done) = auth.administer(&handle, &asked.act, rooms, now_ms()).map_err(DeviceSessionError::Auth)? else {
                 return Err(DeviceSessionError::SessionEnded);
             };
             let answer = administration::frames(asked.id, &done).map_err(|_| DeviceSessionError::InvalidAdministrationReply)?;

@@ -4,19 +4,20 @@
 //! of their own are looked after on the server, so the dialog only shows them. An invitation is shown once and kept nowhere:
 //! closing the dialog or going back to the list forgets it.
 
-use crewcraft_client_core::administration::{AdminAct, Listed, MAX_CONTAINS, Standing};
+use crewcraft_client_core::administration::{AdminAct, Farewell, Listed, MAX_CONTAINS, Standing};
 use crewcraft_client_core::devices::OwnDevice;
 use crewcraft_ui_model::Command;
 use crewcraft_ui_model::administration::{Administered, Invited};
 use egui::{Align2, Button, Id, Key, Label, RichText, ScrollArea, TextEdit, Ui, vec2};
 
+use crate::farewell::{Leaving, leaving_ui, lines_ui};
 use crate::new_room::part;
 use crate::{Action, Clock, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, author_text, focus_if, live_label, shown_time};
 
-const MAX_ADDRESS_CHARS: usize = 254;
+pub(crate) const MAX_ADDRESS_CHARS: usize = 254;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Focus {
+pub(crate) enum Focus {
     Words,
     Newcomer,
     /// This person in the list.
@@ -28,13 +29,19 @@ enum Focus {
     StartOver,
     Invite,
     Copy,
+    /// The button that asks about somebody who left, the field for a colleague, and the button that does it.
+    Leaves,
+    Successor,
+    TakeOut,
 }
 
 /// What is asked before it is done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Question {
+pub(crate) enum Question {
     Remove(u64),
     StartOver,
+    /// They left (task T573).
+    Leaves,
 }
 
 /// The person whose page is open.
@@ -44,6 +51,15 @@ struct Looking {
     devices: Option<Vec<OwnDevice>>,
     question: Option<Question>,
     invited: Option<Invited>,
+    leaving: Leaving,
+    /// What it meant that they were taken out: there is nothing more to do for them.
+    gone: Option<Farewell>,
+}
+
+impl Looking {
+    fn new(who: Listed) -> Self {
+        Self { who, devices: None, question: None, invited: None, leaving: Leaving::default(), gone: None }
+    }
 }
 
 #[derive(Default)]
@@ -75,7 +91,7 @@ impl Administration {
     /// Open the page of `who`.
     fn look_at(&mut self, who: Listed) -> Action {
         let person = who.address.clone();
-        self.looking = Some(Looking { who, devices: None, question: None, invited: None });
+        self.looking = Some(Looking::new(who));
         self.focus_to = Some(Focus::Back);
         self.ask(AdminAct::Devices { person })
     }
@@ -168,7 +184,7 @@ impl Window {
                     format!("{person} is added: others can write to them now. An invitation lets them in.")
                 };
                 let who = Listed { address: person.clone(), standing: Standing::ToCome, devices: 0, moderator: false, administrator: false };
-                form.looking = Some(Looking { who, devices: Some(Vec::new()), question: None, invited: None });
+                form.looking = Some(Looking { devices: Some(Vec::new()), ..Looking::new(who) });
                 form.is_now(Standing::ToCome, 0);
                 form.focus_to = Some(Focus::Invite);
             }
@@ -201,6 +217,21 @@ impl Window {
                 }
                 form.people.retain(|one| one.address != *person);
                 form.focus_to = Some(Focus::Invite);
+            }
+            (AdminAct::Leaves { successor, now: false, .. }, Administered::Farewell(farewell)) => {
+                form.says = "Nothing is changed yet. See what it means.".to_owned();
+                if let Some(looking) = &mut form.looking {
+                    looking.leaving.seen = Some((successor.clone(), farewell));
+                }
+                form.focus_to = Some(Focus::TakeOut);
+            }
+            (AdminAct::Leaves { person, now: true, .. }, Administered::Farewell(farewell)) => {
+                form.says = format!("{person} is taken out.");
+                if let Some(looking) = &mut form.looking {
+                    (looking.question, looking.gone) = (None, Some(farewell));
+                }
+                form.people.retain(|one| one.address != *person);
+                form.focus_to = Some(Focus::Back);
             }
             _ => form.says = "The server's answer was not understood.".to_owned(),
         }
@@ -245,7 +276,12 @@ impl Window {
             form.focus_to = about.map(|about| match about {
                 Question::Remove(number) => Focus::Remove(number),
                 Question::StartOver => Focus::StartOver,
+                Question::Leaves if asks.is_some() => Focus::Successor,
+                Question::Leaves => Focus::Leaves,
             });
+            if asks.is_some() {
+                looking.leaving = Leaving::default();
+            }
         };
         match did {
             Did::Close => self.close_administration(),
@@ -274,7 +310,8 @@ impl Window {
             }
             Did::Act(act) => {
                 form.says.clear();
-                if let Some(looking) = &mut form.looking {
+                // Somebody who left is asked about in two steps, and may have to be asked about again.
+                if let Some(looking) = form.looking.as_mut().filter(|_| !matches!(act, AdminAct::Leaves { .. })) {
                     looking.question = None;
                 }
                 let action = form.ask(act);
@@ -286,7 +323,7 @@ impl Window {
 }
 
 /// What the administrator pressed.
-enum Did {
+pub(crate) enum Did {
     List { older: bool },
     Open(Listed),
     Back,
@@ -385,10 +422,10 @@ fn people_ui(ui: &mut Ui, form: &mut Administration, height: f32) -> Option<Did>
 fn person_ui(ui: &mut Ui, form: &mut Administration, clock: Option<Clock>, height: f32) -> Option<Did> {
     let mut did = None;
     let waits = form.asked.is_some();
-    let Some(Looking { who, devices, question, invited }) = &form.looking else { return None };
+    let Some(Looking { who, devices, question, invited, leaving, gone }) = &mut form.looking else { return None };
     let person = &who.address;
     ui.add(Label::new(RichText::new(author_text(person)).heading()).wrap());
-    let mut state = about(who);
+    let mut state = if gone.is_some() { "no longer on this server".to_owned() } else { about(who) };
     if let Some(first) = state.get_mut(..1) {
         first.make_ascii_uppercase();
     }
@@ -399,6 +436,10 @@ fn person_ui(ui: &mut Ui, form: &mut Administration, clock: Option<Clock>, heigh
     let height = (height - 230.0).max(80.0);
     let list = ScrollArea::vertical().id_salt(("administration-page", person)).max_height(height).min_scrolled_height(height);
     list.auto_shrink([false, true]).show(ui, |ui| {
+        if let Some(gone) = gone {
+            lines_ui(ui, gone);
+            return;
+        }
         for device in devices.iter().flatten() {
             part(ui, ("administration-device", &device.number.to_string()), |ui| {
                 let asks = *question == Some(Question::Remove(device.number));
@@ -435,6 +476,10 @@ fn person_ui(ui: &mut Ui, form: &mut Administration, clock: Option<Clock>, heigh
                 }
             });
         });
+        ui.add_space(8.0);
+        part(ui, ("administration-leaves", person), |ui| {
+            did = leaving_ui(ui, person, leaving, (*question == Some(Question::Leaves), waits), &mut form.focus_to).or(did.take());
+        });
     });
     ui.add_space(8.0);
     ui.horizontal(|ui| {
@@ -449,7 +494,7 @@ fn person_ui(ui: &mut Ui, form: &mut Administration, clock: Option<Clock>, heigh
 }
 
 /// A button that can be given the focus. Whether it was pressed.
-fn ui_button(ui: &mut Ui, text: &str, enabled: bool, focus_to: &mut Option<Focus>, focus: Focus) -> bool {
+pub(crate) fn ui_button(ui: &mut Ui, text: &str, enabled: bool, focus_to: &mut Option<Focus>, focus: Focus) -> bool {
     let button = ui.add_enabled(enabled, Button::new(text));
     if enabled {
         focus_if(focus_to, focus, &button);

@@ -10,16 +10,23 @@
 //!
 //! Each change is written to the audit log before it is made, in the words of `person_admin` and with the administrator's name.
 //! What cannot be written there is not done.
+//!
+//! Somebody who leaves (task T573) is taken out of their rooms too, as with `person_admin::left`, which also works out what
+//! that means. The rooms are locked for that alone, after the accounts, as everywhere.
 
 use crewcraft_accounts::identity::normalize_email;
-use crewcraft_proto::administration::{AdminAct, AdminAnswer, Invitation, Listed, MAX_LISTED, Standing, encode_administration};
+use crewcraft_proto::administration::{AdminAct, AdminAnswer, Farewell, Invitation, Listed, MAX_LISTED, MAX_NAMED, Standing, encode_administration};
 use crewcraft_proto::devices::{OwnDevice, encode_devices};
 use crewcraft_proto::frame;
 use crewcraft_proto::message::CodecError;
 use crewcraft_proto::request::{Response, encode_response};
 use crewcraft_server_core::account_store::{AccountStore, AppendLog};
 use crewcraft_server_core::dispatch::{E_BAD_TEXT, E_CONFLICT, E_NO_SUCH_DEVICE, E_NO_SUCH_PERSON, E_NOT_ALLOWED, E_OTHER};
+use crewcraft_server_core::durable::DurableServer;
+use crewcraft_server_core::new_room::Accounts;
 use crewcraft_server_core::service;
+
+use std::sync::Mutex;
 
 use crate::audit_file::Audit;
 use crate::lab_admin::{self, DisplayFailed, IssuedCode, ProtectedDisplay};
@@ -43,6 +50,7 @@ pub struct Asking<'a> {
     /// Whether people sign in through their organization.
     pub organization: bool,
     pub audit: Option<&'a Audit>,
+    pub rooms: &'a Mutex<DurableServer>,
     pub now_ms: u64,
 }
 
@@ -118,7 +126,57 @@ fn carry_out<L: AppendLog>(accounts: &mut AccountStore<L>, asking: &Asking<'_>, 
             record(&["person.reset", &person])?;
             accounts.reset_person(&person).map(|devices| Administered::Done(devices as u64)).map_err(|_| E_OTHER)
         }
+        AdminAct::Leaves { person, successor, now } => {
+            let person = touch(accounts, person)?;
+            let successor = if successor.is_empty() { None } else { Some(address(successor)?) };
+            // Whom `person_admin::left` would refuse.
+            if successor.as_ref().is_some_and(|successor| *successor == person || !accounts.can_take_part(successor, true)) {
+                return Err(E_CONFLICT);
+            }
+            let mut rooms = asking.rooms.lock().map_err(|_| E_OTHER)?;
+            let has_way_in = accounts.knows(&person) || accounts.invited(&person);
+            if !has_way_in && rooms.server().rooms_of(&person).is_empty() {
+                return Err(E_NO_SUCH_PERSON);
+            }
+            let farewell = leaves(accounts, &mut rooms, &person, successor.as_deref(), true, asking.now_ms)?;
+            if *now {
+                if has_way_in {
+                    record(&["person.reset", &person])?;
+                }
+                if farewell.rooms > 0 {
+                    record(&["person.left", &person, &farewell.rooms.to_string()])?;
+                }
+                if has_way_in {
+                    accounts.reset_person(&person).map_err(|_| E_OTHER)?;
+                }
+                leaves(accounts, &mut rooms, &person, successor.as_deref(), false, asking.now_ms)?;
+            }
+            Ok(Administered::Answer(AdminAnswer::Farewell(farewell)))
+        }
     }
+}
+
+/// Take `person` out of their rooms, or with `dry_run` only work out what it means that they leave.
+fn leaves<L: AppendLog>(
+    accounts: &AccountStore<L>,
+    rooms: &mut DurableServer,
+    person: &str,
+    successor: Option<&str>,
+    dry_run: bool,
+    now_ms: u64,
+) -> Result<Farewell, u16> {
+    // As the command has it: with `authorizer`, somebody it refused owns nothing.
+    let known = Accounts { store: accounts, authorizer: true };
+    let left = rooms.leave_every_room(person, successor, &known, dry_run, now_ms).map_err(|_| E_OTHER)?;
+    let count = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
+    Ok(Farewell {
+        devices: count(accounts.devices_of(person).iter().filter(|device| !device.revoked).count()),
+        rooms: count(left.rooms),
+        conversations: count(left.conversations),
+        more: left.handed.len().max(left.kept.len()) > MAX_NAMED,
+        handed: left.handed.iter().take(MAX_NAMED).map(|(room, owner)| (rooms.called_outside(room), owner.clone())).collect(),
+        kept: left.kept.iter().take(MAX_NAMED).map(|room| rooms.called_outside(room)).collect(),
+    })
 }
 
 /// Those whose address contains `contains`, after the address `after`, services left out.

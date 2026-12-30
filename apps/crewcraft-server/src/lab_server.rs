@@ -358,9 +358,10 @@ impl<A: DeviceAuth> DeviceAuth for BeforeSignIn<A> {
         &self,
         session: &Self::Session,
         act: &crewcraft_proto::administration::AdminAct,
+        rooms: &Mutex<DurableServer>,
         now_ms: u64,
     ) -> Result<Option<crate::administration::Administered>, AuthError> {
-        self.inner.administer(session, act, now_ms)
+        self.inner.administer(session, act, rooms, now_ms)
     }
 
     // The default would renew nothing (task T242).

@@ -34,7 +34,7 @@ use crewcraft_proto::signin::SignIn;
 use crewcraft_server_core::account_store::{AccountStore, StoreError};
 use crewcraft_server_core::connection::DevicesAsk;
 use crewcraft_server_core::devices::Device;
-use crewcraft_server_core::durable::{Moderated, Moderation};
+use crewcraft_server_core::durable::{DurableServer, Moderated, Moderation};
 use crewcraft_server_core::look_into::Looked;
 use crewcraft_server_core::new_room::{Accounts, People};
 use crewcraft_server_core::service;
@@ -350,9 +350,15 @@ impl DeviceAuth for StoredDeviceAuth {
         self.store.lock().is_ok_and(|store| store.administers(&self.user, self.asks_authorizer()))
     }
 
-    fn administer(&self, session: &Self::Session, act: &AdminAct, now_ms: u64) -> Result<Option<Administered>, AuthError> {
+    fn administer(
+        &self,
+        session: &Self::Session,
+        act: &AdminAct,
+        rooms: &Mutex<DurableServer>,
+        now_ms: u64,
+    ) -> Result<Option<Administered>, AuthError> {
         let (authorizer, organization) = (self.asks_authorizer(), self.external.is_some());
-        let asking = Asking { user: &self.user, authorizer, organization, audit: self.audit.as_deref(), now_ms };
+        let asking = Asking { user: &self.user, authorizer, organization, audit: self.audit.as_deref(), rooms, now_ms };
         self.with_live_store(session, now_ms, |store| administration::administer(store, &asking, act))
     }
 

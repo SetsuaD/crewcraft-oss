@@ -1,0 +1,42 @@
+{
+  "id": "T573-somebody-left",
+  "title": "End the place of somebody who left, in the app",
+  "crate": "crewcraft-server",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/src/administration.rs",
+    "apps/crewcraft-server/src/device_session.rs",
+    "apps/crewcraft-server/src/lab_server.rs",
+    "apps/crewcraft-server/src/stored_device_auth.rs",
+    "apps/crewcraft-server/tests/t572_administration.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/people_commands.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/desktop-ui/src/administration.rs",
+    "crates/desktop-ui/src/farewell.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/tests/t573_left_window.rs",
+    "crates/proto/src/administration.rs",
+    "crates/server-core/src/look_into.rs",
+    "crates/ui-model/src/administration.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/AUTHORIZER.md",
+    "docs/PARITY.md",
+    "docs/SECURITY-DESIGN.md",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t573_somebody_left.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t573_somebody_left",
+  "depends_on": [
+    "T507-room-admin",
+    "T572-administration"
+  ],
+  "spec": "An administrator ends the place of somebody who left (REQUIREMENTS 2.12, docs/SERVER.md): none of their devices works any more, how they sign in is forgotten, an unused invitation is withdrawn, and they are out of every room whose people can change, as with person-left. Request 126 has the act Leaves with a colleague, who gets the rooms only this person owns and is a member of, and whether to do it; the administration frame answers what it means: devices, rooms and conversations as counts, the rooms with their new owner, and those that stay theirs. Asked only what it means, nothing changes. Not for oneself, another administrator or a moderator; a colleague who does not sign in is refused. Both audit entries are written first with the administrator's name, and only for what changes. In the app it is on the person's page: what it means is shown first, and it can be done only as it was shown. By keyboard too; the command line has server-person left-dry-run and server-person left.",
+  "status": "done",
+  "context": [
+    "apps/crewcraft-server/src/administration.rs",
+    "apps/crewcraft-server/src/person_admin.rs",
+    "crates/server-core/src/leaving.rs",
+    "crates/desktop-ui/src/farewell.rs"
+  ]
+}

@@ -2,7 +2,7 @@
 //!
 //! Owns: `Administered` and `Invited`. Called by: `desktop-ui`'s dialog and the app's worker and command line.
 
-use crewcraft_client_core::administration::Listed;
+use crewcraft_client_core::administration::{Farewell, Listed};
 use crewcraft_client_core::devices::OwnDevice;
 
 /// The answer to an `AdminAct`.
@@ -16,6 +16,8 @@ pub enum Administered {
     /// Somebody's devices that can still connect.
     Devices(Vec<OwnDevice>),
     Invited(Invited),
+    /// What it means that somebody leaves, or meant (task T573).
+    Farewell(Farewell),
     /// How much changed; 0 when it was so already.
     Done(u64),
 }

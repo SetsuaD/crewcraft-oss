@@ -274,15 +274,17 @@ sudo -u crewcraft crewcraft-server person-administrator /var/lib/crewcraft perso
 
 In the app it is "People of this server" (Ctrl+K, "Look after the people of this server"; on a phone under Account), and on
 the command line `server-people` and `server-person`. An administrator lists everybody with an account, added or invited, adds
-somebody, makes an invitation for them, sees a person's devices and removes a lost one, and lets somebody start over who lost
-their password or authenticator. It is what `person-add`, `invite`, `person-devices`, `person-revoke` and `person-reset` do here.
+somebody, makes an invitation for them, sees a person's devices and removes a lost one, lets somebody start over who lost
+their password or authenticator, and ends the place of somebody who left. It is what `person-add`, `invite`, `person-devices`,
+`person-revoke`, `person-reset` and `person-left` do here. For somebody who left, the app first says what it means: which rooms
+get another owner, and which stay theirs. Those rooms are named to the administrator, who need not be in them.
 
 An administrator cannot change themselves, another administrator or a moderator: do that with the commands here. The app shows
 an invitation link once and does not keep it. It names the server as you named it at `first-run`, so people must reach it by
 that name and port.
 
 Each change is in the audit log (`crewcraft-server audit`) with the administrator's name: `person.add`, `person.invite`,
-`device.revoke` and `person.reset`. The entry is written first; when it cannot be written, nothing is changed. Name as
+`device.revoke`, `person.reset` and `person.left`. The entry is written first; when it cannot be written, nothing is changed. Name as
 administrators only people you trust with every account that has no role: whoever may let somebody start over and invite them
 again could take their place, and only the audit log would show it.
 

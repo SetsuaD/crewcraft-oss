@@ -29,6 +29,7 @@ mod clock;
 mod colors;
 mod direct;
 mod directory;
+pub mod farewell;
 mod feedback;
 mod files_page;
 mod find;

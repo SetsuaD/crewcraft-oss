@@ -77,6 +77,11 @@ impl DurableServer {
         (Vec::new(), clip(&crate::teams::full_name(&self.server, slug).unwrap_or_else(|| slug.to_owned()), MAX_ROOM_NAME))
     }
 
+    /// What a room is called for somebody who looks after the server and need not be in it, a channel with its team.
+    pub fn called_outside(&self, slug: &str) -> String {
+        self.called(slug).1
+    }
+
     /// The words of the message at `cursor`, then the names of its files.
     fn said(&self, slug: &str, cursor: u64, html: &str) -> String {
         let text = html_text(html);

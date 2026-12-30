@@ -8,13 +8,17 @@
 //!   1 people: `str contains | str after`; the people whose address contains that, those after an address
 //!   2 devices, 3 add, 4 invite, 6 start over: `str person`
 //!   5 remove a device: `str person | u64 number`
-//! - answered `Ok { cursor }`: for 3, 5 and 6 how much changed. For 2 a devices frame follows (`devices`, tag 157). For 1 and 4
-//!   the administration frame follows: `u8 197 | u32 id | u8 what`, then
+//!   7 somebody leaves (task T573): `str person | str successor (empty: nobody named) | u8 do`, 0 to only say what that means
+//! - answered `Ok { cursor }`: for 3, 5 and 6 how much changed. For 2 a devices frame follows (`devices`, tag 157). For 1, 4 and
+//!   7 the administration frame follows: `u8 197 | u32 id | u8 what`, then
 //!   1 people, by address: `u8 more | u16 n | n x (str address | u8 standing | u16 devices | u8 roles)`, standing 1 to 3 as
 //!   `Standing` has them, roles 1 moderator and 2 administrator
 //!   4 an invitation: `str code | u64 expires_ms | u8 organization`
+//!   7 what it means: `u32 devices | u32 rooms | u32 conversations | u8 more | u16 n | n x (str room | str owner) | u16 k | k x str
+//!   room`, as `Farewell` has them
 
 use crate::message::CodecError;
+use crate::new_room::MAX_ROOM_NAME;
 use crate::request::{MAX_AUTHOR, read_array, read_bool, read_string, read_u32, read_u64, write_str};
 
 /// The first byte of an administration frame.
@@ -23,6 +27,8 @@ pub const ADMINISTRATION_TAG: u8 = 197;
 pub const MAX_LISTED: usize = 50;
 /// The longest part of an address to look for, in bytes.
 pub const MAX_CONTAINS: usize = 200;
+/// The most rooms a farewell names of each kind.
+pub const MAX_NAMED: usize = 100;
 /// The longest enrollment code as text, in bytes.
 pub const MAX_CODE: usize = 128;
 
@@ -44,6 +50,10 @@ pub enum AdminAct {
     RemoveDevice { person: String, device: u64 },
     /// Remove all their devices and forget how they sign in: only a new invitation lets them in again.
     StartOver { person: String },
+    /// They left: what `StartOver` does, and they are out of every room whose people can change. A room they own alone goes to
+    /// `successor`, when that is not empty and they are in it, otherwise to somebody else there. Unless `now`, nothing changes
+    /// and the answer says what would be so.
+    Leaves { person: String, successor: String, now: bool },
 }
 
 /// How far somebody is.
@@ -82,11 +92,29 @@ impl std::fmt::Debug for Invitation {
     }
 }
 
+/// What it means that somebody leaves, or meant.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Farewell {
+    /// Devices that stop working.
+    pub devices: u32,
+    /// Rooms they are taken out of.
+    pub rooms: u32,
+    /// Direct messages, their notes and archives, which stay as they are.
+    pub conversations: u32,
+    /// Rooms with another owner, by what the room is called, and that person's address.
+    pub handed: Vec<(String, String)>,
+    /// Rooms they still own, because nobody else there can become the owner.
+    pub kept: Vec<String>,
+    /// There are more of these rooms than are named.
+    pub more: bool,
+}
+
 /// What the administration frame carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdminAnswer {
     People { people: Vec<Listed>, more: bool },
     Invitation(Invitation),
+    Farewell(Farewell),
 }
 
 pub(crate) fn write_act(out: &mut Vec<u8>, act: &AdminAct) -> Result<(), CodecError> {
@@ -101,11 +129,17 @@ pub(crate) fn write_act(out: &mut Vec<u8>, act: &AdminAct) -> Result<(), CodecEr
         AdminAct::Invite { person } => (4, person),
         AdminAct::RemoveDevice { person, .. } => (5, person),
         AdminAct::StartOver { person } => (6, person),
+        AdminAct::Leaves { person, .. } => (7, person),
     };
     out.push(what);
     write_str(out, person, 1, MAX_AUTHOR)?;
-    if let AdminAct::RemoveDevice { device, .. } = act {
-        out.extend_from_slice(&device.to_be_bytes());
+    match act {
+        AdminAct::RemoveDevice { device, .. } => out.extend_from_slice(&device.to_be_bytes()),
+        AdminAct::Leaves { successor, now, .. } => {
+            write_str(out, successor, 0, MAX_AUTHOR)?;
+            out.push(u8::from(*now));
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -115,7 +149,7 @@ pub(crate) fn read_act(bytes: &[u8], pos: &mut usize) -> Result<AdminAct, CodecE
     if what == 1 {
         return Ok(AdminAct::People { contains: read_string(bytes, pos, 0, MAX_CONTAINS)?, after: read_string(bytes, pos, 0, MAX_AUTHOR)? });
     }
-    if !(2..=6).contains(&what) {
+    if !(2..=7).contains(&what) {
         return Err(CodecError::BadKind(what));
     }
     let person = read_string(bytes, pos, 1, MAX_AUTHOR)?;
@@ -124,7 +158,8 @@ pub(crate) fn read_act(bytes: &[u8], pos: &mut usize) -> Result<AdminAct, CodecE
         3 => AdminAct::Add { person },
         4 => AdminAct::Invite { person },
         5 => AdminAct::RemoveDevice { person, device: read_u64(bytes, pos)? },
-        _ => AdminAct::StartOver { person },
+        6 => AdminAct::StartOver { person },
+        _ => AdminAct::Leaves { person, successor: read_string(bytes, pos, 0, MAX_AUTHOR)?, now: read_bool(bytes, pos)? },
     })
 }
 
@@ -154,8 +189,39 @@ pub fn encode_administration(id: u32, answer: &AdminAnswer) -> Result<Vec<u8>, C
             out.extend_from_slice(&invitation.expires_ms.to_be_bytes());
             out.push(u8::from(invitation.organization));
         }
+        AdminAnswer::Farewell(farewell) => {
+            out.push(7);
+            for count in [farewell.devices, farewell.rooms, farewell.conversations] {
+                out.extend_from_slice(&count.to_be_bytes());
+            }
+            out.push(u8::from(farewell.more));
+            write_count(&mut out, farewell.handed.len())?;
+            for (room, owner) in &farewell.handed {
+                write_str(&mut out, room, 0, MAX_ROOM_NAME)?;
+                write_str(&mut out, owner, 1, MAX_AUTHOR)?;
+            }
+            write_count(&mut out, farewell.kept.len())?;
+            for room in &farewell.kept {
+                write_str(&mut out, room, 0, MAX_ROOM_NAME)?;
+            }
+        }
     }
     Ok(out)
+}
+
+fn write_count(out: &mut Vec<u8>, count: usize) -> Result<(), CodecError> {
+    let count = Some(count).filter(|count| *count <= MAX_NAMED).and_then(|count| u16::try_from(count).ok());
+    out.extend_from_slice(&count.ok_or(CodecError::FieldLength)?.to_be_bytes());
+    Ok(())
+}
+
+/// As many as the frame says follow, each read with `one`.
+fn read_named<T>(bytes: &[u8], pos: &mut usize, one: impl Fn(&mut usize) -> Result<T, CodecError>) -> Result<Vec<T>, CodecError> {
+    let count = usize::from(u16::from_be_bytes(read_array::<2>(bytes, pos)?));
+    if count > MAX_NAMED {
+        return Err(CodecError::FieldLength);
+    }
+    (0..count).map(|_| one(pos)).collect()
 }
 
 /// Decode exactly one administration frame, and the id of the request it answers.
@@ -196,6 +262,14 @@ pub fn decode_administration(bytes: &[u8]) -> Result<(u32, AdminAnswer), CodecEr
             expires_ms: read_u64(bytes, &mut pos)?,
             organization: read_bool(bytes, &mut pos)?,
         }),
+        [7] => AdminAnswer::Farewell(Farewell {
+            devices: read_u32(bytes, &mut pos)?,
+            rooms: read_u32(bytes, &mut pos)?,
+            conversations: read_u32(bytes, &mut pos)?,
+            more: read_bool(bytes, &mut pos)?,
+            handed: read_named(bytes, &mut pos, |pos| Ok((read_string(bytes, pos, 0, MAX_ROOM_NAME)?, read_string(bytes, pos, 1, MAX_AUTHOR)?)))?,
+            kept: read_named(bytes, &mut pos, |pos| read_string(bytes, pos, 0, MAX_ROOM_NAME))?,
+        }),
         [other] => return Err(CodecError::BadKind(other)),
     };
     if pos == bytes.len() { Ok((id, answer)) } else { Err(CodecError::TrailingBytes) }
@@ -217,6 +291,8 @@ mod tests {
             AdminAct::Invite { person: person() },
             AdminAct::RemoveDevice { person: person(), device: 7 },
             AdminAct::StartOver { person: person() },
+            AdminAct::Leaves { person: person(), successor: "bo@example.org".into(), now: true },
+            AdminAct::Leaves { person: person(), successor: String::new(), now: false },
         ];
         for act in acts {
             let bytes = encode_request(5, &Request::Administer(act.clone())).unwrap();
@@ -225,7 +301,7 @@ mod tests {
                 assert!(decode_request(&bytes[..cut]).is_err(), "{cut}");
             }
         }
-        for what in [0, 7] {
+        for what in [0, 8] {
             let mut bytes = encode_request(5, &Request::Administer(AdminAct::Add { person: person() })).unwrap();
             bytes[5] = what;
             assert_eq!(decode_request(&bytes), Err(CodecError::BadKind(what)));
@@ -244,7 +320,19 @@ mod tests {
         let people = vec![one(0, Standing::ToCome, false, false), one(1, Standing::Active, true, false), one(2, Standing::NoDevice, true, true)];
         let invitation = Invitation { code: "CC1-SECRET".into(), expires_ms: 9, organization: true };
         assert!(!format!("{invitation:?}").contains("SECRET"));
-        for answer in [AdminAnswer::People { people: people.clone(), more: true }, AdminAnswer::Invitation(invitation)] {
+        let farewell = Farewell {
+            devices: 2,
+            rooms: 3,
+            conversations: 4,
+            handed: vec![("Gate".into(), "bo@example.org".into())],
+            kept: vec!["Alone".into(), String::new()],
+            more: true,
+        };
+        let too_many = AdminAnswer::Farewell(Farewell { kept: vec![String::new(); MAX_NAMED + 1], ..farewell.clone() });
+        assert_eq!(encode_administration(1, &too_many), Err(CodecError::FieldLength));
+        let answers =
+            [AdminAnswer::People { people: people.clone(), more: true }, AdminAnswer::Invitation(invitation), AdminAnswer::Farewell(farewell)];
+        for answer in answers {
             let bytes = encode_administration(9, &answer).unwrap();
             assert_eq!(decode_administration(&bytes), Ok((9, answer)));
             for cut in 0..bytes.len() {

@@ -1410,7 +1410,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         if !self.administers() {
             return Err(ChatError::Unsupported);
         }
-        let follows = matches!(act, AdminAct::People { .. } | AdminAct::Devices { .. } | AdminAct::Invite { .. });
+        let follows = matches!(act, AdminAct::People { .. } | AdminAct::Devices { .. } | AdminAct::Invite { .. } | AdminAct::Leaves { .. });
         let id = match self.exchange(Request::Administer(act), 0, 0, deadline)? {
             (_, Response::Ok { cursor }) if !follows => return Ok(Administered::Done(cursor)),
             (id, Response::Ok { .. }) => id,
@@ -1423,6 +1423,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     ClientEvent::Administration { id: answered, answer } if answered == id => {
                         return match answer {
                             AdminAnswer::People { people, more } => Ok(Administered::People { people, more }),
+                            AdminAnswer::Farewell(farewell) => Ok(Administered::Farewell(farewell)),
                             AdminAnswer::Invitation(invitation) => {
                                 let link =
                                     endpoint.invitation_link(&invitation.code, invitation.organization).ok_or(ChatError::UnexpectedResponse)?;

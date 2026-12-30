@@ -3738,13 +3738,13 @@ impl Run {
 
     /// What an administrator asks about the people of the server, or changes (T572).
     fn administer(&mut self, act: AdminAct) {
-        let changes = !matches!(act, AdminAct::People { .. } | AdminAct::Devices { .. });
+        let changes = !matches!(act, AdminAct::People { .. } | AdminAct::Devices { .. } | AdminAct::Leaves { now: false, .. });
         let answer = match self.session.as_mut().map(|session| session.administer(&self.endpoint, act.clone())) {
             None => Err(NOT_CONNECTED.to_owned()),
             Some(Ok(done)) => Ok(done),
-            Some(Err(LabError::Chat(ChatError::Rejected(code)))) => Err(crate::people_commands::refusal(code).to_owned()),
+            Some(Err(LabError::Chat(ChatError::Rejected(code)))) => Err(crate::people_commands::refusal(&act, code).to_owned()),
             // Such an address is not even sent.
-            Some(Err(LabError::Chat(ChatError::Request(_)))) => Err(crate::people_commands::refusal(E_BAD_TEXT).to_owned()),
+            Some(Err(LabError::Chat(ChatError::Request(_)))) => Err(crate::people_commands::refusal(&act, E_BAD_TEXT).to_owned()),
             Some(Err(error)) => {
                 let problem = self.request_failed(error);
                 Err(if changes && problem.ends_session() {

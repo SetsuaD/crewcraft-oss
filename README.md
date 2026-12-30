@@ -174,9 +174,10 @@ under `tasks/`.
   and sees nothing.
 - Report a message to the people who moderate the server. They see what it said, and can delete it or close the report.
 - Administrators look after the people of the server in the app: they list them, add and invite somebody, remove a lost device
-  and let somebody start over who lost their password or authenticator, all of it in the audit log. In the command-line chat:
+  let somebody start over who lost their password or authenticator, and take out somebody who left, whose rooms get another
+  owner. All of it is in the audit log. In the command-line chat:
   `server-people [<part of an address>]`, `server-person <address>`, `server-person add|invite|start-over <address>`,
-  `server-person remove-device <address> <number>`.
+  `server-person remove-device <address> <number>`, `server-person left-dry-run|left <address> [<colleague>]`.
 - Say what does not work or what would be better with the Feedback button: it goes to the service whoever runs the server
   has named, with a picture of the window only if you want that, and you get the number it was given there.
 - Whoever runs the server sees how much it is used, day by day (`crewcraft-server usage`): people, messages, files and
