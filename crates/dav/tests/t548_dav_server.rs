@@ -548,7 +548,8 @@ fn what_a_program_takes_for_granted_must_be_so() {
 fn connections_that_are_left_open_are_in_nobodys_way() {
     let lab = Lab::new(PLACES);
     let mut open = Vec::new();
-    for _ in 0..200 {
+    // More than the server keeps, and less than the 256 open files a Mac allows a program.
+    for _ in 0..80 {
         let mut stream = lab.connect();
         assert_eq!(lab.send(&mut stream, "GET", "/Site/Plan.txt", &[], "").status, 200);
         open.push(stream);
@@ -624,5 +625,10 @@ fn nothing_is_left_when_it_stops() {
     lab.server = None;
     assert!(!lab.folder.exists());
     assert_eq!(waiting.read(&mut [0]).unwrap_or(0), 0);
-    assert!(TcpStream::connect(&lab.at).is_err());
+    // On a Mac a program that is started at that moment, as another test here does, holds on to the port until it ends.
+    let since = Instant::now();
+    while TcpStream::connect(&lab.at).is_ok() {
+        assert!(since.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

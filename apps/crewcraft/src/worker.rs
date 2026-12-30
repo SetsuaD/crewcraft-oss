@@ -73,7 +73,9 @@ use crate::call_sound::{CallDesk, CallSound, Order, Report};
 use crate::chat_session::{ChatError, ExternalStart};
 use crate::connect::{Connection, interrupt};
 use crate::external_flow::{BROWSER_TIMEOUT, ExternalServer, FlowError, run_unless};
+use crate::file_manager::{FileManager, Folders};
 use crate::lab_client::LabError;
+use crate::library_tree::{self, Job};
 use crate::loopback::LoopbackError;
 use crate::server_endpoint::ServerEndpoint;
 use crate::signed_in::{
@@ -1201,6 +1203,16 @@ enum Input {
         feedback: Feedback,
         picture: Option<Arc<ColorImage>>,
     },
+    /// `library::Ask::OpenFolder`, for this file manager (task T550).
+    OpenFolder {
+        room: String,
+        folder: u32,
+        manager: Arc<dyn FileManager>,
+    },
+    /// What came of it.
+    FolderOpened(io::Result<()>),
+    /// The file manager, or a program, wants something of a library.
+    Step(Job),
     SignOut,
     /// From the sound of a call (task T451), with the number of the call it was started for.
     Sound(u64, Report),
@@ -1370,6 +1382,7 @@ impl Worker {
             listed: BTreeSet::new(),
             members_open: None,
             library: crate::library_desk::Shown::default(),
+            folders: None,
             moderates: BTreeMap::new(),
             read_at: BTreeMap::new(),
             shown: BTreeMap::new(),
@@ -1510,6 +1523,12 @@ impl Worker {
         self.input(Input::AttachCopy { room, path, put })
     }
 
+    /// Show `folder` of the library of `room` in `manager`, and the libraries of all rooms with it, until the person signs out,
+    /// asks for `library::Ask::ShutFolders`, or the worker ends (task T550). False if the worker has stopped.
+    pub fn open_folder(&self, room: String, folder: u32, manager: Arc<dyn FileManager>) -> bool {
+        self.input(Input::OpenFolder { room, folder, manager })
+    }
+
     /// Send `feedback`, with `picture` made a file (task T506). `Event::FeedbackAnswered` answers. False if the worker has
     /// ended.
     pub fn send_feedback(&self, feedback: Feedback, picture: Option<Arc<ColorImage>>) -> bool {
@@ -1580,6 +1599,8 @@ struct Run {
     members_open: Option<(String, Option<Told>)>,
     /// The library on the window (task T542).
     library: crate::library_desk::Shown,
+    /// The libraries in the computer's file manager, and whether it took them (task T550).
+    folders: Option<(Folders, bool)>,
     /// Whether the person may delete what others wrote, by room, as last said (task T477). A room is asked about once
     /// it is open, and again after a line in it that may be about the person's role.
     moderates: BTreeMap<String, bool>,
@@ -1935,10 +1956,20 @@ impl Run {
                     self.save_meeting(save, true);
                 }
                 Some(Input::Command(Command::GuestLobby(action))) => self.guest_action(action),
+                Some(Input::OpenFolder { room, folder, manager }) => self.open_folder(&room, folder, manager),
+                Some(Input::FolderOpened(answer)) => self.folder_opened(answer),
+                Some(Input::Step(step)) => {
+                    // Without a session it is dropped, which tells the program that nobody can be asked.
+                    if let Some(session) = self.session.as_mut() {
+                        step(session);
+                        // Programs can ask without a pause: messages and calls go on.
+                        self.turn(moving);
+                    }
+                }
                 Some(Input::SignOut) => {
                     self.retry = None;
                     self.members_open = None;
-                    self.library.close();
+                    self.leave_libraries();
                     self.transfers.give_up();
                     let was_signed_in = self.session.is_some();
                     self.hang_up();
@@ -1951,27 +1982,31 @@ impl Run {
                         self.emit(Event::SignedOut);
                     }
                 }
-                None if self.session.is_some() && Instant::now() < self.next_poll => {
-                    // Over a slow connection both take long: they take turns.
-                    if moving && (self.call_had_turn || self.in_call.is_none() || Instant::now() < self.next_call_turn) {
-                        self.call_had_turn = false;
-                        self.transfer();
-                    } else {
-                        self.call_had_turn = true;
-                        self.call_turn();
-                    }
-                }
-                None if self.session.is_some() => {
-                    self.poll(false);
-                    if let Some(problem) = self.check_app() {
-                        self.fail_connection(problem, true);
-                    }
-                    self.renew_certificate();
-                }
+                None if self.session.is_some() => self.turn(moving),
                 None => self.probe(),
             }
         }
         self.end_session();
+    }
+
+    /// What is due of messages, calls and files on their way; `moving` when there are files.
+    fn turn(&mut self, moving: bool) {
+        if Instant::now() < self.next_poll {
+            // Over a slow connection both take long: they take turns.
+            if moving && (self.call_had_turn || self.in_call.is_none() || Instant::now() < self.next_call_turn) {
+                self.call_had_turn = false;
+                self.transfer();
+            } else {
+                self.call_had_turn = true;
+                self.call_turn();
+            }
+            return;
+        }
+        self.poll(false);
+        if let Some(problem) = self.check_app() {
+            self.fail_connection(problem, true);
+        }
+        self.renew_certificate();
     }
 
     fn emit(&mut self, event: Event) {
@@ -2178,7 +2213,7 @@ impl Run {
             self.followed.clear();
             self.left_out_told = 0;
             self.members_open = None;
-            self.library.close();
+            self.leave_libraries();
         }
         self.me = email.to_owned();
         // The rooms this person's app had synced before the connection was lost that the whole list no longer has: they
@@ -2335,7 +2370,7 @@ impl Run {
         if was_signed_in && !resumable {
             // The window starts again from the sign-in: no pane is open.
             self.members_open = None;
-            self.library.close();
+            self.leave_libraries();
             self.emit(Event::Disconnected);
         }
         self.retry = problem.retryable().then(|| Retry { at: Instant::now() + self.config.first_retry, wait: self.config.first_retry });
@@ -2388,7 +2423,7 @@ impl Run {
                             self.keeper.clear();
                             self.shared.set_socket(None);
                             self.members_open = None;
-                            self.library.close();
+                            self.leave_libraries();
                             self.out_of_call();
                             self.emit(Event::SessionEnded);
                             self.emit(Event::Connected);
@@ -3844,6 +3879,9 @@ impl Run {
                 self.emit(Event::Library(News::Found { ask, answer }));
             }
             library::Ask::Share(ask) => self.share(ask),
+            // `open_folder` comes with a file manager.
+            library::Ask::OpenFolder { .. } => self.emit(Event::Library(News::Opened(Err("This device has no file manager for it.".to_owned())))),
+            library::Ask::ShutFolders => self.shut_folders(),
             library::Ask::Put { room, put, path } => self.send_file(room, Some(put), From::Path(path)),
             library::Ask::Attach { room, file, name, size } => {
                 let answer = self.ask_library(|session| session.take_file(&room, file, &name));
@@ -3852,6 +3890,50 @@ impl Run {
                     Err(why) => Event::Library(News::NotAttached { room, name, why }),
                 });
             }
+        }
+    }
+
+    /// Show a folder in the computer's file manager (task T550). The file manager asks for what is there while it opens, so that
+    /// happens on another thread.
+    fn open_folder(&mut self, room: &str, folder: u32, manager: Arc<dyn FileManager>) {
+        let names = self.ask_library(|session| library_tree::names_of(session, room, folder));
+        let names = names.and_then(|names| names.ok_or_else(|| "It is not shown there: the room is archived, or the folder is gone.".to_owned()));
+        let opening = names.and_then(|names| {
+            let (steps, opened) = (self.to_self.clone(), self.to_self.clone());
+            let folders = match self.folders.take() {
+                Some(folders) => Ok(folders),
+                None => Folders::start(wall_ms(), manager, move |step| steps.send(Input::Step(step)).is_ok()).map(|folders| (folders, false)),
+            };
+            let opening = folders.and_then(|folders| {
+                let done = move |answer| drop(opened.send(Input::FolderOpened(answer)));
+                self.folders.insert(folders).0.open(names, done)
+            });
+            opening.map_err(|error| error.to_string())
+        });
+        if let Err(why) = opening {
+            self.emit(Event::Library(News::Opened(Err(why))));
+        }
+    }
+
+    fn folder_opened(&mut self, answer: io::Result<()>) {
+        // They were asked back meanwhile.
+        let Some((_, is_there)) = &mut self.folders else { return };
+        *is_there |= answer.is_ok();
+        if !*is_there {
+            self.folders = None;
+        }
+        self.emit(Event::Library(News::Opened(answer.map_err(|error| error.to_string()))));
+    }
+
+    /// The person has to sign in again before anything of a library is asked.
+    fn leave_libraries(&mut self) {
+        self.library.close();
+        self.shut_folders();
+    }
+
+    fn shut_folders(&mut self) {
+        if self.folders.take().is_some() {
+            self.emit(Event::Library(News::Shut));
         }
     }
 

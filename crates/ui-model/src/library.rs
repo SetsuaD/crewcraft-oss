@@ -61,6 +61,13 @@ pub enum Ask {
         name: String,
         size: u64,
     },
+    /// Show this folder in the computer's file manager, and with it the libraries of all rooms (task T550).
+    OpenFolder {
+        room: String,
+        folder: u32,
+    },
+    /// Show them there no more.
+    ShutFolders,
 }
 
 /// Why a file is not in the library.
@@ -130,6 +137,10 @@ pub enum News {
         room: String,
         files: usize,
     },
+    /// What came of `Ask::OpenFolder`; the file manager has the libraries from now on, or as before if it says why not.
+    Opened(Result<(), String>),
+    /// The file manager has them no more: they were asked back, or the person signed out.
+    Shut,
     /// What came of a file called `name`.
     Put {
         room: String,

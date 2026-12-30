@@ -26,7 +26,12 @@ fn name(part: &str) -> Option<String> {
 
 /// `path` below `top` as it stands in an address; a folder's ends with `/`.
 pub(crate) fn address(top: &str, path: &Names, folder: bool) -> String {
-    let mut out = format!("/{top}");
+    format!("/{top}{}{}", encoded(path), if folder { "/" } else { "" })
+}
+
+/// Each name after a `/`.
+pub(crate) fn encoded(path: &Names) -> String {
+    let mut out = String::new();
     for name in path {
         out.push('/');
         for byte in name.bytes() {
@@ -36,9 +41,6 @@ pub(crate) fn address(top: &str, path: &Names, folder: bool) -> String {
                 out.push_str(&format!("%{byte:02X}"));
             }
         }
-    }
-    if folder {
-        out.push('/');
     }
     out
 }

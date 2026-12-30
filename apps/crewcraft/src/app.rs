@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use crewcraft_desktop_ui::appearance::Appearance;
 use crewcraft_desktop_ui::{AccessEnds, Action, Update, Window};
 use crewcraft_enroll::{EnrollmentCode, InvitationLink};
-use crewcraft_ui_model::library::{News, Put};
+use crewcraft_ui_model::library::{self, News, Put};
 use crewcraft_ui_model::{Command, DeviceChoice};
 use zeroize::Zeroizing;
 
@@ -34,6 +34,7 @@ use crate::device::{DeviceError, StoredDevice};
 use crate::device_store::{DeviceStore, StoreError};
 use crate::enroll_client::{BrowserProblem, ERR_EXTERNAL_REFUSED, ERR_NOT_CONFIRMED, ERR_RATE_LIMITED};
 use crate::enrollment::{Enrollment, EnrollmentEvent, KeySource};
+use crate::file_manager::{FileManager, OwnFileManager};
 use crate::hardware_key::{HardwareKeys, new_alias};
 use crate::key_vault::{OpenVault, SystemVault};
 use crate::lab_client::LabError;
@@ -270,6 +271,8 @@ pub struct Controller {
     links: Browser,
     /// Opens a saved file or its folder, on a computer (task T514); phones have their own way of keeping one.
     viewer: Option<Viewer>,
+    /// Shows libraries on a computer (task T550).
+    file_manager: Option<Arc<dyn FileManager>>,
     /// The file saved last.
     saved: Option<(PathBuf, View)>,
     /// The microphone and speaker for calls (T451, T452): the system's, or a test's own.
@@ -389,6 +392,7 @@ impl Controller {
         let remembered = store.as_ref().and(dir.as_deref()).and_then(read_last_email);
         let links = phone.as_ref().map_or_else(|| Arc::new(crate::loopback::open_link) as Browser, |phone| phone.browser.clone());
         let viewer = phone.is_none().then(|| Arc::new(crate::saved_file::view) as Viewer);
+        let file_manager = phone.is_none().then(|| Arc::new(OwnFileManager) as Arc<dyn FileManager>);
         let (hardware, browser, files, sound) = match phone {
             Some(phone) => (Some(phone.keys), phone.browser, phone.files.map(FileDesk::new), phone.sound),
             None => (None, Arc::new(crate::loopback::open_browser) as Browser, None, None),
@@ -419,6 +423,7 @@ impl Controller {
             browser,
             links,
             viewer,
+            file_manager,
             saved: None,
             call_desk,
             looking: Vec::new(),
@@ -467,6 +472,11 @@ impl Controller {
     pub fn set_browser(&mut self, browser: Browser) {
         self.links = browser.clone();
         self.browser = browser;
+    }
+
+    /// Show libraries in `manager` from now on (tests).
+    pub fn set_file_manager(&mut self, manager: Arc<dyn FileManager>) {
+        self.file_manager = Some(manager);
     }
 
     /// Open saved files with `viewer` from now on (tests).
@@ -690,6 +700,12 @@ impl Controller {
                 match self.files.as_mut().map(|files| files.place(&crewcraft_client_core::invitation::file_name(&meeting.title))) {
                     Some(Ok(to)) => self.act(Action::Room(Command::MeetingFile { meeting, place, to: Some(to) })),
                     _ => vec![Update::Failed("The phone has no room to save the file.".to_owned())],
+                }
+            }
+            Action::Room(Command::Library(library::Ask::OpenFolder { room, folder })) if self.file_manager.is_some() => {
+                match (&self.worker, &self.file_manager) {
+                    (Some((worker, _)), Some(manager)) if worker.open_folder(room, folder, manager.clone()) => Vec::new(),
+                    _ => vec![Update::SignedOut],
                 }
             }
             Action::Room(command) => match &self.worker {

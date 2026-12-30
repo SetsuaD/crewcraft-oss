@@ -12,6 +12,7 @@ use std::time::Duration;
 use crate::asides::{Spooled, new_file};
 use crate::http::{Answer, Body, Head, read_head};
 use crate::paths::names;
+use crate::peer::is_ours;
 use crate::site::{Came, METHODS, Site};
 use crate::tree::Tree;
 use crate::xml::MAX_XML;
@@ -134,6 +135,9 @@ impl Shared {
     }
 
     fn serve(&self, stream: &TcpStream, waits: &AtomicBool) -> io::Result<()> {
+        if !is_ours(stream) {
+            return Ok(());
+        }
         stream.set_read_timeout(Some(QUIET))?;
         stream.set_write_timeout(Some(QUIET))?;
         stream.set_nodelay(true)?;

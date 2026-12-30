@@ -52,6 +52,8 @@ enum Focus {
     Older(usize),
     /// The button that copies this link.
     Link([u8; 16]),
+    /// The button that opens the folder in the file manager.
+    Outside,
 }
 
 /// What is open on the page.
@@ -101,6 +103,8 @@ struct Taken {
 pub(crate) struct LibraryPane {
     /// Whether the server has libraries.
     pub(crate) offered: bool,
+    /// Whether the computer's file manager has them (task T550).
+    outside: bool,
     room: Option<String>,
     at: Where,
     page: Option<Page>,
@@ -128,6 +132,7 @@ impl Default for LibraryPane {
     fn default() -> Self {
         Self {
             offered: false,
+            outside: false,
             room: None,
             at: Where::Folder(TOP),
             page: None,
@@ -155,6 +160,8 @@ struct Look {
     changes: bool,
     /// Whether files come from a phone's own pickers.
     picks: bool,
+    /// Whether the folder can be opened in a file manager.
+    outside: bool,
     /// Who is signed in, and where: a link names the server.
     email: String,
     server: String,
@@ -185,6 +192,9 @@ enum Did {
     LeaveOut,
     Wrong(&'static str),
     Say(&'static str),
+    /// Open this folder in the computer's file manager.
+    OpenOutside(u32),
+    ShutOutside,
     Link(links::MakeOrEnd),
 }
 
@@ -247,7 +257,7 @@ impl LibraryPane {
     /// An answer of the worker about the library shown.
     fn told(&mut self, news: News) {
         match news {
-            News::Offered(_) | News::Found { .. } | News::NotAttached { .. } => {}
+            News::Offered(_) | News::Found { .. } | News::NotAttached { .. } | News::Opened(_) | News::Shut => {}
             News::Share { ask, answer } => self.links_told(&ask, answer),
             News::Page { at, after, answer, .. } => {
                 if at != self.at {
@@ -370,7 +380,14 @@ impl Window {
     }
 
     fn open_library_at(&mut self, room: &str, at: Where) {
-        self.library = LibraryPane { offered: true, room: Some(room.to_owned()), at, focus_to: Some(Focus::Close), ..LibraryPane::default() };
+        self.library = LibraryPane {
+            offered: true,
+            outside: self.library.outside,
+            room: Some(room.to_owned()),
+            at,
+            focus_to: Some(Focus::Close),
+            ..LibraryPane::default()
+        };
         self.ask_library(Ask::Show { room: room.to_owned(), at });
     }
 
@@ -386,7 +403,7 @@ impl Window {
     /// Put the page away. Files on their way still arrive.
     pub(crate) fn put_library_away(&mut self) {
         if self.library.room.is_some() {
-            self.library = LibraryPane { offered: self.library.offered, ..LibraryPane::default() };
+            self.library = LibraryPane { offered: self.library.offered, outside: self.library.outside, ..LibraryPane::default() };
             self.ask_library(Ask::Close);
         }
     }
@@ -424,10 +441,16 @@ impl Window {
         let news = match news {
             News::Found { ask, answer } => return self.found_documents(&ask, answer),
             News::Share { ask: ask @ (LinkAsk::Open { .. } | LinkAsk::Save { .. }), answer } => return self.opened_link_told(&ask, answer),
+            News::Opened(answer) => return self.opened_outside(answer),
+            News::Shut => {
+                self.library.outside = false;
+                self.library.said = Some(("Your libraries are no longer in the file manager.".to_owned(), false));
+                return;
+            }
             news => news,
         };
         let of = match &news {
-            News::Found { .. } | News::Share { ask: LinkAsk::Open { .. } | LinkAsk::Save { .. }, .. } => return,
+            News::Found { .. } | News::Opened(_) | News::Shut | News::Share { ask: LinkAsk::Open { .. } | LinkAsk::Save { .. }, .. } => return,
             News::Offered(offered) => {
                 self.library.offered = *offered;
                 return;
@@ -470,6 +493,20 @@ impl Window {
         }
     }
 
+    /// What came of opening a folder in the file manager (task T550).
+    fn opened_outside(&mut self, answer: Result<(), String>) {
+        let (said, failed) = match answer {
+            Ok(()) => ("The file manager has your libraries.".to_owned(), false),
+            Err(why) => (format!("The file manager did not open it. {why}"), true),
+        };
+        self.library.outside |= !failed;
+        if self.library.room.is_some() {
+            self.library.said = Some((said, failed));
+        } else if failed {
+            self.notice = Some(said);
+        }
+    }
+
     fn go_in_library(&mut self, at: Where) {
         let pane = &mut self.library;
         let Some(room) = pane.room.clone() else { return };
@@ -486,6 +523,7 @@ impl Window {
             stacked: phone || ui.available_width() < SIDE_BY_SIDE,
             changes: self.takes_posts(room),
             picks: self.phone_files.offered,
+            outside: !self.phone_files.offered && !self.archived.contains(room),
             email: self.email.clone(),
             server: self.server.clone(),
         };
@@ -585,6 +623,14 @@ impl Window {
                 pane.focus_to = Some(Focus::Close);
             }
             Did::Say(what) => pane.said = Some((what.to_owned(), false)),
+            Did::OpenOutside(folder) => {
+                pane.said = Some(("Opening it in the file manager...".to_owned(), false));
+                self.ask_library(Ask::OpenFolder { room, folder });
+            }
+            Did::ShutOutside => {
+                pane.focus_to = Some(Focus::Outside);
+                self.ask_library(Ask::ShutFolders);
+            }
             Did::Link(what) => {
                 (pane.changing, pane.said) = (true, None);
                 self.ask_library(Ask::Share(match what {
@@ -727,26 +773,48 @@ fn folder_ui(ui: &mut Ui, pane: &mut LibraryPane, look: &Look, did: &mut Vec<Did
             }
         }
         (_, at) => {
-            ui.horizontal_wrapped(|ui| {
-                if let Where::Folder(folder) = at
-                    && look.changes
-                {
-                    let make = ui.button("New folder");
-                    focus_if(&mut pane.focus_to, Focus::NewFolder, &make);
-                    if make.clicked() {
-                        did.push(Did::Form(Form::NewFolder(String::new()), None));
+            // Its buttons keep the focus when something is said above them.
+            part(ui, ("library-folder", ""), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if let Where::Folder(folder) = at
+                        && look.changes
+                    {
+                        let make = ui.button("New folder");
+                        focus_if(&mut pane.focus_to, Focus::NewFolder, &make);
+                        if make.clicked() {
+                            did.push(Did::Form(Form::NewFolder(String::new()), None));
+                        }
+                        if look.picks && ui.button("Add photo").clicked() {
+                            did.push(Did::Pick(Put::New { folder }, true));
+                        }
+                        let add = ui.button("Add file");
+                        focus_if(&mut pane.focus_to, Focus::AddFile, &add);
+                        if add.clicked() {
+                            did.push(if look.picks { Did::Pick(Put::New { folder }, false) } else { Did::Form(Form::AddFile(String::new()), None) });
+                        }
                     }
-                    if look.picks && ui.button("Add photo").clicked() {
-                        did.push(Did::Pick(Put::New { folder }, true));
+                    if at != Where::Bin && ui.button("Bin").clicked() {
+                        did.push(Did::Go(Where::Bin));
                     }
-                    let add = ui.button("Add file");
-                    focus_if(&mut pane.focus_to, Focus::AddFile, &add);
-                    if add.clicked() {
-                        did.push(if look.picks { Did::Pick(Put::New { folder }, false) } else { Did::Form(Form::AddFile(String::new()), None) });
+                    if let Where::Folder(folder) = at
+                        && look.outside
+                    {
+                        let open = ui.button("Open in file manager");
+                        focus_if(&mut pane.focus_to, Focus::Outside, &open);
+                        if open.clicked() {
+                            did.push(Did::OpenOutside(folder));
+                        }
                     }
-                }
-                if at != Where::Bin && ui.button("Bin").clicked() {
-                    did.push(Did::Go(Where::Bin));
+                });
+                if pane.outside && at != Where::Bin {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            "The file manager has your libraries, and any program can open and save documents there, until you sign out or quit.",
+                        );
+                        if ui.button("Take them out").clicked() {
+                            did.push(Did::ShutOutside);
+                        }
+                    });
                 }
             });
             if at == Where::Bin {

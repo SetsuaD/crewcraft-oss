@@ -2,19 +2,20 @@
 //!
 //! Owns: what the folders are called, which version of a document a program has seen, and how a document is read and saved a
 //! part at a time. `crewcraft_dav` shows it at an address of this computer. It has no session of its own: each step is a `Job`
-//! for whoever has it, so that messages and calls go on between the steps. Called by: `main` (`library open`). Calls:
-//! `signed_in`, `transfers`.
+//! for whoever has it, so that messages and calls go on between the steps. Called by: `main` (`library open`),
+//! `file_manager`. Calls: `signed_in`, `transfers`.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use crewcraft_dav::Server;
 use crewcraft_dav::tree::{Contents, File, Names, Node, Refused, Tree};
-use crewcraft_proto::library::{Change, Document, Entry, TOP, Where};
+use crewcraft_proto::library::{Change, Document, Entry, Page, Place, TOP, Where};
 use crewcraft_proto::request::MAX_CHUNK;
 
 use crate::chat_session::ChatError;
@@ -49,8 +50,7 @@ pub struct Shown {
 impl Shown {
     pub fn start(now_ms: u64) -> io::Result<Self> {
         let (tree, jobs) = LibraryTree::new(now_ms);
-        let folder = std::env::temp_dir().join(format!("crewcraft-{}", crewcraft_dav::secret()?));
-        Ok(Self { jobs, server: Server::start(Box::new(tree), &folder, MAX_SIZE)? })
+        Ok(Self { jobs, server: serve_tree(tree)? })
     }
 
     /// The `http` address. Whoever has it can do here what the person can.
@@ -62,16 +62,14 @@ impl Shown {
     /// What this computer's file manager takes for the address.
     #[must_use]
     pub fn place(&self) -> String {
-        let address = self.address();
-        let bare = address.strip_prefix("http://").unwrap_or(&address);
-        if cfg!(windows) {
-            format!("\\\\{}", bare.trim_end_matches('/').replacen(':', "@", 1).replace('/', "\\"))
-        } else if cfg!(target_os = "linux") {
-            format!("dav://{bare}")
-        } else {
-            address
-        }
+        crate::file_manager::place(&self.address(), &[])
     }
+}
+
+/// Show `tree` at an address of this computer.
+pub(crate) fn serve_tree(tree: LibraryTree) -> io::Result<Server> {
+    let folder = std::env::temp_dir().join(format!("crewcraft-{}", crewcraft_dav::secret()?));
+    Server::start(Box::new(tree), &folder, MAX_SIZE)
 }
 
 /// Do the steps of `jobs` until `is_done`, or until the connection is lost.
@@ -91,8 +89,9 @@ pub fn serve(session: &mut SignedInSession, jobs: &Receiver<Job>, is_done: &mut 
     Ok(())
 }
 
+/// Gives a step to whoever has the session; false when nobody will take it.
 #[derive(Clone)]
-struct Line(Sender<Job>);
+struct Line(Arc<dyn Fn(Job) -> bool + Send + Sync>);
 
 impl Line {
     fn ask<T: Send + 'static>(&self, act: impl FnOnce(&mut SignedInSession) -> T + Send + 'static) -> Result<T, Refused> {
@@ -100,7 +99,9 @@ impl Line {
         let job: Job = Box::new(move |session| {
             let _ = answer.send(act(session));
         });
-        self.0.send(job).map_err(|_| Refused::Offline)?;
+        if !(self.0)(job) {
+            return Err(Refused::Offline);
+        }
         answers.recv().map_err(|_| Refused::Offline)
     }
 
@@ -176,6 +177,45 @@ fn listed<T>(all: Vec<(String, T)>) -> Listed<T> {
     names.into_iter().zip(all.into_iter().map(|(_, what)| what)).collect()
 }
 
+/// The rooms that are shown, by what they are called.
+fn rooms_of(session: &mut SignedInSession) -> Result<Listed<String>, LabError> {
+    let rooms = session.list_rooms()?.unwrap_or_default();
+    let name = |room: &str| match session.team_of(room) {
+        Some(team) => format!("{} - {}", team.name, label(session, room)),
+        None if session.direct_people().get(room).is_some_and(String::is_empty) => "Your files".to_owned(),
+        None => label(session, room),
+    };
+    let open = rooms.into_iter().filter(|room| !session.archived_rooms().contains(room));
+    Ok(listed(open.map(|room| (name(&room), room)).collect()))
+}
+
+/// All that is in a folder, whose entries after a place `page` reads.
+fn entries_of<E>(mut page: impl FnMut(Option<Place>) -> Result<Page, E>) -> Result<Listed<Entry>, E> {
+    let mut all: Vec<Entry> = Vec::new();
+    loop {
+        let next = page(all.last().map(Entry::place))?;
+        let is_last = !next.more || next.entries.is_empty();
+        all.extend(next.entries);
+        if is_last {
+            return Ok(listed(all.into_iter().map(|entry| (entry.name.clone(), entry)).collect()));
+        }
+    }
+}
+
+/// The names that lead to `folder` of the library of `room`; `None` when it is not shown.
+pub(crate) fn names_of(session: &mut SignedInSession, room: &str, folder: u32) -> Result<Option<Vec<String>>, LabError> {
+    let Some((name, _)) = rooms_of(session)?.into_iter().find(|(_, shown)| shown == room) else { return Ok(None) };
+    let mut names = vec![name];
+    let mut above = TOP;
+    for (step, _) in session.library_page(room, Where::Folder(folder), None)?.path {
+        let there = entries_of(|after| session.library_page(room, Where::Folder(above), after))?;
+        let Some((name, _)) = there.into_iter().find(|(_, entry)| entry.entry == step) else { return Ok(None) };
+        names.push(name);
+        above = step;
+    }
+    Ok(Some(names))
+}
+
 /// A folder of a room's library, and an entry's number in its room.
 type Folder = (String, u32);
 
@@ -202,7 +242,12 @@ impl LibraryTree {
     #[must_use]
     pub fn new(now_ms: u64) -> (Self, Receiver<Job>) {
         let (line, jobs) = mpsc::channel();
-        (Self { line: Line(line), began_ms: now_ms, rooms: None, folders: BTreeMap::new(), seen: BTreeMap::new() }, jobs)
+        (Self::sending(now_ms, move |job| line.send(job).is_ok()), jobs)
+    }
+
+    /// The libraries, with `send` for their steps: false when nobody will take one.
+    pub(crate) fn sending(now_ms: u64, send: impl Fn(Job) -> bool + Send + Sync + 'static) -> Self {
+        Self { line: Line(Arc::new(send)), began_ms: now_ms, rooms: None, folders: BTreeMap::new(), seen: BTreeMap::new() }
     }
 
     /// The rooms by what the app calls them: a channel with its team, and one's own notes as one's files.
@@ -210,19 +255,7 @@ impl LibraryTree {
         let kept = self.rooms.take().filter(|(at, _)| at.elapsed() < FRESH);
         let rooms = match kept {
             Some(kept) => kept,
-            None => {
-                let rooms = self.line.insist(|session| {
-                    let rooms = session.list_rooms()?.unwrap_or_default();
-                    let name = |room: &str| match session.team_of(room) {
-                        Some(team) => format!("{} - {}", team.name, label(session, room)),
-                        None if session.direct_people().get(room).is_some_and(String::is_empty) => "Your files".to_owned(),
-                        None => label(session, room),
-                    };
-                    let open = rooms.into_iter().filter(|room| !session.archived_rooms().contains(room));
-                    Ok(open.map(|room| (name(&room), room)).collect())
-                })?;
-                (Instant::now(), listed(rooms))
-            }
+            None => (Instant::now(), self.line.insist(rooms_of)?),
         };
         Ok(&self.rooms.insert(rooms).1)
     }
@@ -232,17 +265,10 @@ impl LibraryTree {
             return Ok(listed.clone());
         }
         self.folders.retain(|_, (at, _)| at.elapsed() < FRESH);
-        let mut all: Vec<Entry> = Vec::new();
-        loop {
-            let (room, at, after) = (folder.0.clone(), Where::Folder(folder.1), all.last().map(Entry::place));
-            let page = self.line.insist(move |session| session.library_page(&room, at, after.clone()))?;
-            let is_last = !page.more || page.entries.is_empty();
-            all.extend(page.entries);
-            if is_last {
-                break;
-            }
-        }
-        let listed = listed(all.into_iter().map(|entry| (entry.name.clone(), entry)).collect());
+        let listed = entries_of(|after| {
+            let (room, at) = (folder.0.clone(), Where::Folder(folder.1));
+            self.line.insist(move |session| session.library_page(&room, at, after.clone()))
+        })?;
         self.folders.insert(folder.clone(), (Instant::now(), listed.clone()));
         Ok(listed)
     }

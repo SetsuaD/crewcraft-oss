@@ -139,8 +139,10 @@ let post where only admins may.
   `get` and `save`. In the app (T547) a document's options have "Links", which makes, copies and ends them; a link that is
   pressed in a message, or opened from another program, opens a page with the document, "Save a copy" and, if the link
   allows it, "Save a new version" (`library_page/links.rs`). Nobody without an account can open one: that takes the guest entrance.
-- **In the file manager (T549).** `library open` shows the libraries of all rooms somebody is in, but archived ones, as
-  folders of their computer, for Explorer, Finder, a Linux file manager and any program, until Enter is pressed. They speak
+- **In the file manager (T549, T550).** "Open in file manager" in a library opens the folder that is shown there, and with it
+  come the libraries of all rooms somebody is in, but archived ones, as folders of their computer, for Explorer, Finder, a
+  Linux file manager and any program. They are there until "Take them out", signing out or the end of the app. Phones do not
+  have it. `library open` does the same on the command line until Enter is pressed, and prints the address. They speak
   WebDAV to the app itself, on 127.0.0.1 only (`crates/dav`), and it does each step over its own signed-in connection
   (`library_tree.rs` in `apps/crewcraft`); the server has no WebDAV entrance.
   - A room's folder has the name the app shows, a channel's with its team's before it, and the notes room's is "Your files".
@@ -150,8 +152,10 @@ let post where only admins may.
   - Within a room, moving keeps a document's versions. To another room its newest version goes and the rest stays in the bin of the
     room it left. A folder of more than 100 things is not copied, or moved to another room, as one.
   - What programs and systems make for themselves (`.DS_Store`, `~$Plan.docx`, `*.tmp`) and empty files stay on the computer.
-  - Windows refuses files over 47 MB on WebDAV folders until its registry setting `FileSizeLimitInBytes` allows more, and
-    needs its WebClient service (on Windows Server the "WebDAV Redirector" feature).
+  - Windows refuses files over 47 MB on WebDAV folders until its registry setting `FileSizeLimitInBytes` allows more. It
+    needs its WebClient service (on Windows Server the "WebDAV Redirector" feature), which the app has Windows start.
+  - How each system is asked is in `file_manager.rs` in `apps/crewcraft`: a connection and Explorer on Windows, a mount in the
+    person's temporary folder and the Finder on macOS, `gio` on Linux, and on KDE the program for `webdav` addresses.
 
 ## Later
 
