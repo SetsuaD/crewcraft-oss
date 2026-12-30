@@ -78,6 +78,8 @@
 //! - tag 76 `Library` (T541): `u64 now_ms | str room | str actor | change | u8 copied (0 or 1) | [16 file id]`: one change
 //!   to the room's library, as `proto::library` writes it; `copied` with the id of the file its version has
 //! - tag 77 `LibraryDrop` (T541): `str room | u32 entry`: this entry of the bin is gone for good, with what was in it
+//! - tag 78 `LibraryShare` (T544): `u64 now_ms | str room | str actor | 16 share | u8 what` and: 1 made `u32 entry | u8 may_save
+//!   (0 or 1) | u8 days`; 2 ended; 3 opened for the first time; 4 saved `u16 seen | 16 source | 16 file`
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -101,6 +103,7 @@
 
 use crewcraft_proto::message::CodecError;
 
+use crate::library::shares::Sharing;
 use crate::room::Role;
 
 /// One meeting record (task T370a), all under journal tag 40.
@@ -164,6 +167,14 @@ pub enum Op {
         now_ms: u64,
         change: crewcraft_proto::library::Change,
         file: Option<[u8; 16]>,
+    },
+    /// `actor` did this to the link `share` to a document of `room` (task T544).
+    LibraryShare {
+        room: String,
+        actor: String,
+        now_ms: u64,
+        share: [u8; 16],
+        what: Sharing,
     },
     /// What was deleted from the library long ago is gone (task T541).
     LibraryDrop {
@@ -902,6 +913,28 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             out.push(u8::from(file.is_some()));
             out.extend_from_slice(file.as_ref().map_or(&[][..], |file| file));
         }
+        Op::LibraryShare { room, actor, now_ms, share, what } => {
+            out.push(LIBRARY_SHARE);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            encode_str(&mut out, room)?;
+            encode_str(&mut out, actor)?;
+            out.extend_from_slice(share);
+            match what {
+                Sharing::Make { entry, may_save, days } => {
+                    out.push(1);
+                    out.extend_from_slice(&entry.to_be_bytes());
+                    out.extend_from_slice(&[u8::from(*may_save), *days]);
+                }
+                Sharing::End => out.push(2),
+                Sharing::Open => out.push(3),
+                Sharing::Save { seen, source, file } => {
+                    out.push(4);
+                    out.extend_from_slice(&seen.to_be_bytes());
+                    out.extend_from_slice(source);
+                    out.extend_from_slice(file);
+                }
+            }
+        }
         Op::LibraryDrop { room, entry } => {
             out.push(LIBRARY_DROP);
             encode_str(&mut out, room)?;
@@ -1553,6 +1586,32 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(Op::Library { room, actor, now_ms, change, file })
         }
+        LIBRARY_SHARE => {
+            let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            let (room, actor) = (decode_str(bytes, &mut pos)?, decode_str(bytes, &mut pos)?);
+            let share = decode_array::<16>(bytes, &mut pos)?;
+            let what = match decode_array::<1>(bytes, &mut pos)? {
+                [1] => {
+                    let entry = u32::from_be_bytes(decode_array::<4>(bytes, &mut pos)?);
+                    match decode_array::<2>(bytes, &mut pos)? {
+                        [may_save @ (0 | 1), days] => Sharing::Make { entry, may_save: may_save == 1, days },
+                        [other, _] => return Err(CodecError::BadKind(other)),
+                    }
+                }
+                [2] => Sharing::End,
+                [3] => Sharing::Open,
+                [4] => Sharing::Save {
+                    seen: u16::from_be_bytes(decode_array::<2>(bytes, &mut pos)?),
+                    source: decode_array::<16>(bytes, &mut pos)?,
+                    file: decode_array::<16>(bytes, &mut pos)?,
+                },
+                [other] => return Err(CodecError::BadKind(other)),
+            };
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::LibraryShare { room, actor, now_ms, share, what })
+        }
         LIBRARY_DROP => {
             let (room, entry) = (decode_str(bytes, &mut pos)?, u32::from_be_bytes(decode_array::<4>(bytes, &mut pos)?));
             if pos != bytes.len() {
@@ -1785,6 +1844,8 @@ const SHARE_CHANNEL: u8 = 75;
 /// The tags of `Op::Library` and `Op::LibraryDrop` (task T541).
 const LIBRARY: u8 = 76;
 const LIBRARY_DROP: u8 = 77;
+/// The tag of `Op::LibraryShare` (task T544).
+const LIBRARY_SHARE: u8 = 78;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 
@@ -2236,6 +2297,10 @@ mod new_room_tests {
         let put = library(crewcraft_proto::library::Change::NewVersion { entry: 3, seen: 1, file: [1; 16] }, Some([2; 16]));
         let deleted = library(crewcraft_proto::library::Change::Delete { entry: 3 }, None);
         let dropped = Op::LibraryDrop { room: "plans".into(), entry: 3 };
+        let link = |what| Op::LibraryShare { room: "plans".into(), actor: "ana@example.org".into(), now_ms: 7, share: [4; 16], what };
+        let linked = link(Sharing::Make { entry: 3, may_save: true, days: 9 });
+        let saved = link(Sharing::Save { seen: 1, source: [1; 16], file: [2; 16] });
+        let (opened, ended) = (link(Sharing::Open), link(Sharing::End));
         let named = Op::TeamName { team: "crew".into(), actor: "ana@example.org".into(), name: "Field crew".into(), now_ms: 7 };
         let direct = Op::Direct { actor: "bo@example.org".into(), person: "ana@example.org".into(), now_ms: 7 };
         let service_post =
@@ -2276,6 +2341,10 @@ mod new_room_tests {
             put,
             deleted,
             dropped,
+            linked,
+            saved,
+            opened,
+            ended,
             named,
             direct,
             drop_file,

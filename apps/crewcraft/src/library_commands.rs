@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use crewcraft_proto::library::{Change, Entry, Find, FoundDocument, Page, TOP, Where};
+use crewcraft_proto::library::{Change, Document, Entry, Find, FoundDocument, Page, TOP, Where};
 
 use crate::chat_session::ChatError;
 use crate::lab_client::LabError;
@@ -19,15 +19,15 @@ pub const COMMANDS: &str = "library [list <folder>], library new <folder>, libra
 
 const E_NO_SUCH_ROOM: u16 = 1;
 const E_RATE_LIMITED: u16 = 2;
-const E_NOT_ALLOWED: u16 = 3;
+pub(crate) const E_NOT_ALLOWED: u16 = 3;
 const E_NO_STORAGE: u16 = 7;
-const E_NO_SUCH_FILE: u16 = 9;
+pub(crate) const E_NO_SUCH_FILE: u16 = 9;
 const E_OVER_QUOTA: u16 = 12;
 const E_CONFLICT: u16 = 13;
 const E_BAD_NAME: u16 = 21;
 pub(crate) const E_NAME_TAKEN: u16 = 32;
 const E_TOO_DEEP: u16 = 33;
-const E_LIBRARY_FULL: u16 = 34;
+pub(crate) const E_LIBRARY_FULL: u16 = 34;
 
 /// Run `command` in `room` if it is one of these: what to say, or why it was not done. `None` for any other command.
 pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<Result<String, String>> {
@@ -72,6 +72,13 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
 
 fn change(session: &mut SignedInSession, room: &str, change: Change) -> Result<String, String> {
     session.change_library(room, change).map(|_| "Done.".into()).map_err(|error| why(&error))
+}
+
+/// The document `path` leads to, and its last version.
+pub(crate) fn document_at(session: &mut SignedInSession, room: &str, path: &str) -> Result<(Entry, Document), String> {
+    let entry = entry_at(session, room, path)?;
+    let document = entry.document.ok_or_else(|| format!("{} is a folder.", printable(&entry.name)))?;
+    Ok((entry, document))
 }
 
 /// Everything at `at`, page after page, and the folders above it.
@@ -207,15 +214,19 @@ fn put(session: &mut SignedInSession, room: &str, path: &str, folder: &str) -> R
 /// there already is never written over.
 fn get(session: &mut SignedInSession, room: &str, path: &str, rest: &str) -> Result<String, String> {
     let (folder, version) = rest.split_once('|').map_or((rest, ""), |(folder, version)| (folder.trim(), version.trim()));
-    let entry = entry_at(session, room, path)?;
-    let document = entry.document.ok_or_else(|| format!("{} is a folder.", printable(&entry.name)))?;
+    let (entry, document) = document_at(session, room, path)?;
     let (file, size) = if version.is_empty() {
         (document.file, document.size)
     } else {
         let version = version_of(session, room, entry.entry, version)?;
         (version.file, version.size)
     };
-    let to = if folder.is_empty() { downloads_path(&entry.name) } else { path_in(Path::new(folder), &entry.name) };
+    save_as(session, file, size, &entry.name, folder)
+}
+
+/// Save a file of the server as `name` in `folder` of this computer, or in Downloads.
+pub(crate) fn save_as(session: &mut SignedInSession, file: [u8; 16], size: u64, name: &str, folder: &str) -> Result<String, String> {
+    let to = if folder.is_empty() { downloads_path(name) } else { path_in(Path::new(folder), name) };
     let to = to.ok_or("There is no place for the file.")?;
     session.download_to(file, size, &to).map_err(|error| file_failed("Saving the file", error))?;
     // As the window does: the system takes care with what came from somebody else.
@@ -245,16 +256,14 @@ fn versions(session: &mut SignedInSession, room: &str, path: &str) -> Result<Str
 
 /// `library again <document> | <version>`: an earlier version becomes the newest one.
 fn again(session: &mut SignedInSession, room: &str, path: &str, version: &str) -> Result<String, String> {
-    let entry = entry_at(session, room, path)?;
-    let document = entry.document.ok_or_else(|| format!("{} is a folder.", printable(&entry.name)))?;
+    let (entry, document) = document_at(session, room, path)?;
     let version = version_of(session, room, entry.entry, version)?;
     change(session, room, Change::NewVersion { entry: entry.entry, seen: document.version, file: version.file })
 }
 
 /// `library copy <document> | [<folder>]`: its newest version, as a document of its own in that folder.
 fn copy(session: &mut SignedInSession, room: &str, path: &str, folder: &str) -> Result<String, String> {
-    let entry = entry_at(session, room, path)?;
-    let document = entry.document.ok_or_else(|| format!("{} is a folder.", printable(&entry.name)))?;
+    let (entry, document) = document_at(session, room, path)?;
     let folder = folder_at(session, room, folder)?;
     change(session, room, Change::NewDocument { folder, name: entry.name, file: document.file })
 }
@@ -288,8 +297,7 @@ fn keep(session: &mut SignedInSession, room: &str, cursor: &str, rest: &str) -> 
 /// `library send <document> [| [<words>] [| <room>]]`: its newest version in a message, in this room or another.
 fn send(session: &mut SignedInSession, room: &str, path: &str, rest: &str) -> Result<String, String> {
     let (words, to) = and_room(rest, room);
-    let entry = entry_at(session, room, path)?;
-    let document = entry.document.ok_or_else(|| format!("{} is a folder.", printable(&entry.name)))?;
+    let (entry, document) = document_at(session, room, path)?;
     let file = session.take_file(to, document.file, &entry.name).map_err(|error| why(&error))?;
     let cursor = session.post_files(to, words, vec![file]).map_err(|error| why(&error))?;
     Ok(format!("Sent to {} at {cursor}.", printable(to)))

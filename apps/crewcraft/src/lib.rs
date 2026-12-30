@@ -46,6 +46,7 @@ pub mod server_endpoint;
 pub mod service_cli;
 pub mod service_link;
 pub mod service_read_json;
+pub mod share_commands;
 pub mod signed_in;
 pub mod sound_file;
 pub mod team_commands;

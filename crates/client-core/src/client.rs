@@ -83,6 +83,10 @@ pub enum ClientEvent {
     DocVersions { id: u32, versions: Vec<crewcraft_proto::library::Version> },
     /// The documents `Library` request `id` found, and whether there are more (T546).
     Documents { id: u32, more: bool, found: Vec<crewcraft_proto::library::FoundDocument> },
+    /// The links to a document that `Library` request `id` asked for (T544).
+    DocLinks { id: u32, links: Vec<crewcraft_proto::library_shares::Link> },
+    /// The document behind the link that `Library` request `id` opened (T544).
+    SharedDoc { id: u32, shared: crewcraft_proto::library_shares::Shared },
     /// The files `FindFiles` request `id` asked for, and whether there are more (T493).
     FilePage { id: u32, more: bool, files: Vec<crewcraft_proto::file_pages::PagedFile> },
     /// What `Find` request `id` found, and whether there is more (T492).
@@ -344,6 +348,12 @@ impl Client {
             } else if first == crewcraft_proto::library::FOUND_TAG {
                 let (id, more, found) = crewcraft_proto::library::decode_found(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Documents { id, more, found });
+            } else if first == crewcraft_proto::library_shares::LINKS_TAG {
+                let (id, links) = crewcraft_proto::library_shares::decode_links(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::DocLinks { id, links });
+            } else if first == crewcraft_proto::library_shares::SHARED_TAG {
+                let (id, shared) = crewcraft_proto::library_shares::decode_shared(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::SharedDoc { id, shared });
             } else if first == crewcraft_proto::library::VERSIONS_TAG {
                 let (id, versions) = crewcraft_proto::library::decode_versions(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::DocVersions { id, versions });

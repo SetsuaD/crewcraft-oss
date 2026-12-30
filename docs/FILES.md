@@ -127,6 +127,16 @@ let post where only admins may.
   all rooms somebody is in: the one changed last first, 50 at a time, with the same words, kinds and one room. The words are
   looked for in a document's name, the folders it is in, its room's name and who made its last version; what is in a
   document is not read. "Show in library" opens its folder. Command line: `library find`.
+- **Links (T544).** Whoever may change a library can make a link to one of its documents, for people with an account on the
+  server who are not in the room: `crewcraft://share?server=…&share=…` (`crates/enroll/src/share_link.rs`). It opens the
+  newest version, or lets them save new versions too, and works for 1 to 90 days. It never gives more than who made it has:
+  it stops while they are not in the room or have no account, and saves nothing while they may not change the library. It
+  also stops while its document is in the bin, and when somebody who may change the library ends it. What stopped is
+  answered like what never was. Who opened a link, and when, is kept and shown with it to everybody in the room; making,
+  opening, saving by and ending one is in the audit log, without the link itself. A document has at most 10 links that work
+  at a time, and 250 people can open one. A version saved by a link counts for the storage of who saved it. Wire:
+  `crates/proto/src/library_shares.rs`; journal: `Op::LibraryShare`. Command line: `share`, with `make`, `links`, `end`, `open`,
+  `get` and `save`. The app has no page for them yet. Nobody without an account can open one: that takes the guest entrance.
 
 ## Later
 

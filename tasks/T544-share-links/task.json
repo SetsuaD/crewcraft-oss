@@ -1,0 +1,44 @@
+{
+  "id": "T544-share-links",
+  "title": "Links to a document, for people who are not in its room: server and command line",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/src/stored_device_auth.rs",
+    "apps/crewcraft-server/tests/t544_share_commands.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/library_commands.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/share_commands.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "crates/client-core/src/client.rs",
+    "crates/enroll/src/lib.rs",
+    "crates/enroll/src/share_link.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/library.rs",
+    "crates/proto/src/library_shares.rs",
+    "crates/proto/src/request.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/library.rs",
+    "crates/server-core/src/library/shares.rs",
+    "crates/server-core/src/op.rs",
+    "docs/FILES.md",
+    "docs/PARITY.md",
+    "docs/SPEC.md"
+  ],
+  "test_path": "crates/server-core/tests/t544_share_links.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t544_share_links",
+  "depends_on": [
+    "T541-room-libraries",
+    "T543-files-between"
+  ],
+  "spec": "A person who may change a library makes a link to one of its documents that works for 1 to 90 days and opens the newest version, or saves new ones too, for people with an account on the server who are not in the room (REQUIREMENTS 2.14, share links). It never gives more than its maker has, ends with its date, its document, its maker and when somebody ends it, and says who opened it. Making, opening, saving and ending go in the audit log. Request 109, frames 181 and 182, journal record 78; commands `share make|links|end|open|get|save`. The app's page is a task of its own; people without an account need the guest entrance.",
+  "status": "done",
+  "context": [
+    "crates/proto/src/library_shares.rs",
+    "crates/server-core/src/library.rs",
+    "docs/FILES.md"
+  ]
+}

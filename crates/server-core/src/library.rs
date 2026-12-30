@@ -3,7 +3,7 @@
 //! Owns: `Libraries`, what is in the library of each room (kept in `durable::DurableServer`), reading a folder, the bin and a
 //! document's versions, `find_documents`, `take_file`, `DurableServer::change_library` with the replay of its record (`replay`, called by
 //! `DurableServer::open`), and `empty_bins`, which the server program asks again and again (`later` in `crewcraft-server`).
-//! Called by `connection`.
+//! Called by `connection`. Links to a document for people who are not in the room are `shares`.
 //!
 //! A room's library is read by whoever is in the room and changed by whoever may start a post there. The library of the
 //! room with a person's own notes is their own files.
@@ -14,6 +14,8 @@
 //!
 //! What is deleted goes to the bin with all that is in it, and is gone `KEPT_MS` later. Only the entry itself says that it
 //! was deleted: what is in a deleted folder is not found because the folder is not.
+
+pub mod shares;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -70,6 +72,8 @@ pub(crate) struct Library {
     /// The highest number an entry had.
     last: u32,
     entries: BTreeMap<u32, Item>,
+    /// The links to its documents (task T544).
+    shares: BTreeMap<crewcraft_proto::library_shares::ShareId, shares::Share>,
 }
 
 #[derive(Debug)]
@@ -183,6 +187,7 @@ impl Library {
         let mut going = vec![entry];
         while let Some(entry) = going.pop() {
             let Some(item) = self.entries.remove(&entry) else { continue };
+            self.shares.retain(|_, share| !share.is_to(entry));
             files.extend(item.versions.iter().map(|version| version.file));
             going.extend(self.entries.iter().filter(|(_, inside)| inside.folder == entry && inside.deleted.is_none()).map(|(inside, _)| *inside));
         }
@@ -199,13 +204,13 @@ pub(crate) struct Shelves<'a> {
 }
 
 impl Shelves<'_> {
-    /// Check that `file` can be the file of a version: the person's own upload to the room that nothing carries, taken as it
-    /// is, or a new number for a copy of `source`.
+    /// Check that `file` can be the file of a version in `room`: the person's own upload that nothing carries, taken as it is, or
+    /// a new number for a copy of `source`.
     fn sound(&self, room: &str, actor: &str, source: [u8; 16], file: [u8; 16]) -> Result<StoredFile, LibraryError> {
         let stored = self.files.get(&source).ok_or(LibraryError::NoSuchFile)?;
         if source == file {
-            let own = stored.room == room && stored.uploader == actor && !self.attached.contains_key(&file);
-            return if own { Ok(stored.clone()) } else { Err(LibraryError::NoSuchFile) };
+            let own = stored.uploader == actor && !self.attached.contains_key(&file);
+            return if own { Ok(StoredFile { room: room.to_owned(), ..stored.clone() }) } else { Err(LibraryError::NoSuchFile) };
         }
         if self.files.contains_key(&file) {
             return Err(LibraryError::NoSuchFile);
@@ -229,6 +234,24 @@ impl Shelves<'_> {
             .collect()
     }
 
+    /// Save `file`, as `sound` says it is, as the next version of a document of its room whose last one is `seen`: its number,
+    /// and the bytes that a version dropped for it had. An error changes nothing.
+    fn add_version(&mut self, now_ms: u64, entry: u32, seen: u16, file: [u8; 16], stored: StoredFile) -> Result<(u16, Vec<[u8; 32]>), LibraryError> {
+        let room = stored.room.clone();
+        let last = self.libraries.get(&room).ok_or(LibraryError::NoSuchEntry)?.live(entry)?.versions.last().ok_or(LibraryError::NoSuchEntry)?.number;
+        if last != seen {
+            return Err(LibraryError::Changed);
+        }
+        let number = last.checked_add(1).ok_or(LibraryError::Full)?;
+        let made = Version { number, file, size: stored.size, by: stored.uploader.clone(), at_ms: now_ms };
+        self.keep(file, stored);
+        let versions = self.of(&room).entries.get_mut(&entry).map(|item| &mut item.versions).ok_or(LibraryError::NoSuchEntry)?;
+        versions.push(made);
+        let over = versions.len().saturating_sub(MAX_VERSIONS);
+        let gone = versions.drain(..over).map(|version| version.file).collect();
+        Ok((number, self.forget(gone)))
+    }
+
     /// Make one change: the number of the entry, and the bytes that a version dropped for it had. An error changes nothing.
     fn change(
         &mut self,
@@ -245,7 +268,6 @@ impl Shelves<'_> {
         let library = self.libraries.get(room).unwrap_or(&empty);
         let item =
             |name: &str, folder: u32, versions| Item { folder, name: name.to_owned(), by: actor.to_owned(), at_ms: now_ms, versions, deleted: None };
-        let version = |number, file, size| Version { number, file, size, by: actor.to_owned(), at_ms: now_ms };
         let no_bytes = Vec::new();
         Ok(match change {
             Change::NewFolder { folder, name } => {
@@ -260,25 +282,15 @@ impl Shelves<'_> {
                 library.takes_new(*folder, name)?;
                 let file = file.ok_or(LibraryError::NoSuchFile)?;
                 let stored = self.sound(room, actor, *source, file)?;
-                let made = item(name, *folder, vec![version(1, file, stored.size)]);
+                let made = item(name, *folder, vec![Version { number: 1, file, size: stored.size, by: actor.to_owned(), at_ms: now_ms }]);
                 self.keep(file, stored);
                 (self.of(room).add(made), no_bytes)
             }
             Change::NewVersion { entry, seen, file: source } => {
-                let last = library.live(*entry)?.versions.last().ok_or(LibraryError::NoSuchEntry)?.number;
-                if last != *seen {
-                    return Err(LibraryError::Changed);
-                }
-                let number = last.checked_add(1).ok_or(LibraryError::Full)?;
                 let file = file.ok_or(LibraryError::NoSuchFile)?;
                 let stored = self.sound(room, actor, *source, file)?;
-                let made = version(number, file, stored.size);
-                self.keep(file, stored);
-                let versions = self.of(room).entries.get_mut(entry).map(|item| &mut item.versions).ok_or(LibraryError::NoSuchEntry)?;
-                versions.push(made);
-                let over = versions.len().saturating_sub(MAX_VERSIONS);
-                let gone = versions.drain(..over).map(|version| version.file).collect();
-                (*entry, self.forget(gone))
+                let (_, gone) = self.add_version(now_ms, *entry, *seen, file, stored)?;
+                (*entry, gone)
             }
             Change::Rename { entry, name } => {
                 let folder = library.live(*entry)?.folder;
@@ -336,6 +348,7 @@ impl Shelves<'_> {
 pub(crate) fn replay(mut shelves: Shelves<'_>, op: Op) -> Result<Option<Op>, ()> {
     match op {
         Op::Library { room, actor, now_ms, change, file } => shelves.change(&room, &actor, now_ms, &change, file).map(|_| None).map_err(|_| ()),
+        Op::LibraryShare { room, actor, now_ms, share, what } => shelves.share(&room, &actor, now_ms, &share, what).map(|_| None).map_err(|_| ()),
         Op::LibraryDrop { room, entry } => shelves.drop_deleted(&room, entry).map(|_| None).ok_or(()),
         op => Ok(Some(op)),
     }

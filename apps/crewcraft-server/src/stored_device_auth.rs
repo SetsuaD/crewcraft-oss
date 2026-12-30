@@ -291,6 +291,10 @@ impl DeviceAuth for StoredDeviceAuth {
                 Moderation::Deleted => "message.delete",
                 Moderation::ReadVersions => "message.versions",
                 Moderation::ClosedReport => "report.close",
+                Moderation::MadeLink => "link.make",
+                Moderation::EndedLink => "link.end",
+                Moderation::OpenedLink => "link.open",
+                Moderation::SavedByLink => "link.save",
             };
             let _ = audit.record(&self.user, &[what, &done.room, &done.target.to_string(), "by", &done.author], now_ms);
         }

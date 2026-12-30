@@ -29,10 +29,12 @@
 //!   `text` is looked for in a document's name, the names of the folders it is in, its room's name and who made its last
 //!   version. Answered `Ok { cursor: n }` and one found frame: `u8 tag (180) | u32 id | u8 more | u8 n | n × (str room | u8 k |
 //!   k × (u32 folder | str name) | entry)`, the document changed last first: the folders it is in, and it.
+//! - request `Library` with `Ask::Share` (`request::SHARE_DOCUMENT`, tag 109, task T544): see `library_shares`.
 
 use std::cmp::Reverse;
 
 use crate::file_pages::{Kind, read_kind};
+use crate::library_shares;
 use crate::message::{CodecError, MAX_NAME};
 use crate::request::{MAX_AUTHOR, MAX_FILE_NAME, MAX_QUERY, read_array, read_bool, read_string, read_u32, read_u64, write_str};
 
@@ -100,6 +102,8 @@ pub enum Ask {
     },
     /// Documents in the libraries of all the person's rooms.
     Find(Find),
+    /// Links to one document (task T544).
+    Share(library_shares::Ask),
 }
 
 /// Which documents.
@@ -246,6 +250,7 @@ pub(crate) fn write_ask(out: &mut Vec<u8>, ask: &Ask) -> Result<(), CodecError> 
             }
             Ok(())
         }
+        Ask::Share(ask) => library_shares::write_ask(out, ask),
     }
 }
 

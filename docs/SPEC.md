@@ -92,7 +92,8 @@ CrewCraft implements REQUIREMENTS.md sections 2.1 to 2.7 and 2.9 to 2.21 as writ
   once, under the first of them that the person is in, and a client that agreed to `more::SHARED` gets a frame before that
   one with the teams that share it. Wire details: `crates/proto/src/teams.rs`.
 - **A room's library.** A client that agreed to `more::LIBRARIES` reads and changes the folders and documents of a room
-  (FILES.md, "Libraries"). Wire details: `crates/proto/src/library.rs`.
+  (FILES.md, "Libraries"), and makes and opens links to its documents. Wire details: `crates/proto/src/library.rs` and
+  `library_shares.rs`.
 - **Server-side sessions and authorization state**, never in a cookie or token alone (principles 3 and 15).
 - **Every security-relevant write is read back** after commit before the request reports success (principle 4).
 - **One documented lock order** for membership changes, with tests that observe the lock (principle 5).

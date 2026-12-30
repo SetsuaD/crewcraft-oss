@@ -324,6 +324,7 @@ impl Connection {
             match activity_answer(s, user, request, quotes)
                 .or_else(|| current_answer(s, user, id, request, agreed))
                 .or_else(|| marked(s, user, request, now))
+                .or_else(|| shared_download(s, people, user, request, now))
                 .or_else(|| upload(s, user, request, now))
                 .or_else(|| calls(s, user, request, now, media_device, guests_on))
                 .or_else(|| continuation(s, user, request, now))
@@ -339,7 +340,7 @@ impl Connection {
                 .or_else(|| groups(s, user, request))
                 .or_else(|| find(s, user, request))
                 .or_else(|| find_files(s, user, request))
-                .or_else(|| library(s, user, request, now))
+                .or_else(|| library(s, people, user, request, now))
                 .or_else(|| look_into(s, people, user, request))
                 .or_else(|| presence(s, &expected, absences, user, request, now))
                 .or_else(|| writing(s, user, request, now))
@@ -608,6 +609,14 @@ impl Connection {
                 }
                 Some(Follow::FoundDocuments { found, more }) => {
                     let frame = crewcraft_proto::library::encode_found(id, more, &found).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::DocumentLinks(links)) => {
+                    let frame = crewcraft_proto::library_shares::encode_links(id, &links).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::SharedDocument(shared)) => {
+                    let frame = crewcraft_proto::library_shares::encode_shared(id, &shared).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::DocumentVersions(versions)) => {
@@ -1484,7 +1493,7 @@ fn find_files(s: &DurableServer, user: &str, request: &Request) -> Option<Result
 }
 
 /// Answer `Library` (task T541): `None` for any other request. A storage failure is fatal.
-fn library(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+fn library(s: &mut DurableServer, people: &dyn People, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
     use crate::dispatch as code;
     use crate::library::LibraryError;
     use crewcraft_proto::library::Ask;
@@ -1503,6 +1512,7 @@ fn library(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) ->
         Ask::Take { room, file, name } => {
             s.take_file(user, room, file, name, now_ms).map(|file| (Response::Ok { cursor: 0 }, Some(Follow::Id(file))))
         }
+        Ask::Share(ask) => share(s, people, user, ask, now_ms),
     };
     let code = match answered {
         Ok(answered) => return Some(Ok(answered)),
@@ -1520,6 +1530,45 @@ fn library(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) ->
         Err(LibraryError::NoStorage) => code::E_NO_STORAGE,
     };
     Some(Ok((refusal_of(code), None)))
+}
+
+/// What becomes of a link to a document (task T544).
+fn share(
+    s: &mut DurableServer,
+    people: &dyn People,
+    user: &str,
+    ask: &crewcraft_proto::library_shares::Ask,
+    now_ms: u64,
+) -> Result<Answered, crate::library::LibraryError> {
+    use crewcraft_proto::library_shares::Ask;
+    let done = |cursor| Response::Ok { cursor };
+    match ask {
+        Ask::Make { room, entry, may_save, days } => {
+            s.make_share(user, room, *entry, *may_save, *days, now_ms).map(|share| (done(0), Some(Follow::Id(share))))
+        }
+        Ask::List { room, entry } => {
+            s.shares_of(people, user, room, *entry, now_ms).map(|links| (done(links.len() as u64), Some(Follow::DocumentLinks(links))))
+        }
+        Ask::End { room, share } => s.end_share(user, room, share, now_ms).map(|()| (done(0), None)),
+        Ask::Open { share } => s.open_share(people, user, share, now_ms).map(|shared| (done(0), Some(Follow::SharedDocument(shared)))),
+        Ask::Save { share, seen, file } => s.save_share(people, user, share, *seen, file, now_ms).map(|version| (done(u64::from(version)), None)),
+    }
+}
+
+/// Answer a `Download` of a document that somebody opened a link to (task T544): `None` for any other request.
+fn shared_download(s: &DurableServer, people: &dyn People, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+    let Request::Download { file, offset, length } = request else { return None };
+    s.download_shared(people, user, file, *offset, *length as usize, now_ms).map(downloaded)
+}
+
+fn downloaded(answer: Result<Vec<u8>, crate::durable::DownloadError>) -> Result<Answered, DurableConnError> {
+    use crate::durable::DownloadError;
+    Ok(match answer {
+        Ok(data) => (Response::Ok { cursor: data.len() as u64 }, Some(Follow::Bytes(data))),
+        Err(DownloadError::NotFound) => (refusal_of(crate::dispatch::E_NO_SUCH_FILE), None),
+        Err(DownloadError::NoStorage) => (refusal_of(crate::dispatch::E_NO_STORAGE), None),
+        Err(DownloadError::Storage) => (refusal_of(crate::dispatch::E_OTHER), None),
+    })
 }
 
 /// Answer `ListMembers` and `ChangeMember` (task T319a) over a durable server: `None` for any other request. A storage
@@ -1791,12 +1840,7 @@ fn upload(server: &mut DurableServer, user: &str, request: &Request, now_ms: u64
             return Some(Ok((Response::Ok { cursor: page.messages.len() as u64 }, Some(Follow::Saved(page)))));
         }
         Request::Download { file, offset, length } => {
-            return Some(Ok(match server.download(user, file, *offset, *length as usize) {
-                Ok(data) => (Response::Ok { cursor: data.len() as u64 }, Some(Follow::Bytes(data))),
-                Err(crate::durable::DownloadError::NotFound) => (refusal_of(crate::dispatch::E_NO_SUCH_FILE), None),
-                Err(crate::durable::DownloadError::NoStorage) => (refusal_of(crate::dispatch::E_NO_STORAGE), None),
-                Err(crate::durable::DownloadError::Storage) => (refusal_of(crate::dispatch::E_OTHER), None),
-            }));
+            return Some(downloaded(server.download(user, file, *offset, *length as usize)));
         }
         _ => return None,
     };
@@ -1871,6 +1915,9 @@ enum Follow {
     /// The page and versions frames answering `Library` (task T541).
     Shelf(crewcraft_proto::library::Page),
     DocumentVersions(Vec<crewcraft_proto::library::Version>),
+    /// The links and shared frames answering `Library` with an `Ask::Share` (task T544).
+    DocumentLinks(Vec<crewcraft_proto::library_shares::Link>),
+    SharedDocument(crewcraft_proto::library_shares::Shared),
     /// The page frame answering `FindFiles` (task T493).
     FilePage {
         files: Vec<crewcraft_proto::file_pages::PagedFile>,

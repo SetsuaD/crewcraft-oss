@@ -23,6 +23,7 @@ use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, Gues
 use crewcraft_proto::handshake::Hello;
 use crewcraft_proto::later::{Act, Draft, Waiting};
 use crewcraft_proto::library::{Change, Find, FoundDocument, Page, Place, Version, Where};
+use crewcraft_proto::library_shares::{Link, MAX_DAYS, Shared};
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::MAX_NAME;
 use crewcraft_proto::new_room::{FoundPeople, MAX_ROOM_NAME, MAX_ROOM_PEOPLE};
@@ -560,6 +561,40 @@ impl SignedInSession {
             return Err(LabError::Usage);
         }
         self.chat.find_documents(ask, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Make a link to a document of the library of `room` that works for `days` (task T544): what names it.
+    pub fn share_document(&mut self, room: &str, entry: u32, may_save: bool, days: u8) -> Result<[u8; 16], LabError> {
+        if !valid_room(room) || !(1..=MAX_DAYS).contains(&days) {
+            return Err(LabError::Usage);
+        }
+        self.chat.share_document(room, entry, may_save, days, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// The links to a document, the newest first (task T544).
+    pub fn document_links(&mut self, room: &str, entry: u32) -> Result<Vec<Link>, LabError> {
+        if !valid_room(room) {
+            return Err(LabError::Usage);
+        }
+        self.chat.document_links(room, entry, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// End a link to a document of `room` (task T544).
+    pub fn end_share(&mut self, room: &str, share: [u8; 16]) -> Result<(), LabError> {
+        if !valid_room(room) {
+            return Err(LabError::Usage);
+        }
+        self.chat.end_share(room, share, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// The document a link leads to, whose file can then be downloaded (task T544).
+    pub fn open_share(&mut self, share: [u8; 16]) -> Result<Shared, LabError> {
+        self.chat.open_share(share, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Save an upload of the person's as the next version of the document a link leads to (task T544): its number.
+    pub fn save_share(&mut self, share: [u8; 16], seen: u16, file: [u8; 16]) -> Result<u16, LabError> {
+        self.chat.save_share(share, seen, file, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// A copy of a file the person can read, called `name`, for a message of theirs in `room` (task T543).

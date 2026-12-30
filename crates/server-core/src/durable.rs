@@ -132,6 +132,12 @@ pub enum Moderation {
     ReadVersions,
     /// Closed the reports of it, and left it (task T486).
     ClosedReport,
+    /// Made, ended or opened a link to a document, or saved a version of it by one (task T544). `target` is then the
+    /// document's number in the library of the room, and `author` who made the link.
+    MadeLink,
+    EndedLink,
+    OpenedLink,
+    SavedByLink,
 }
 
 #[derive(Debug, Clone)]
@@ -1373,6 +1379,7 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         | Op::DropFile { .. }
         | Op::Library { .. }
         | Op::LibraryDrop { .. }
+        | Op::LibraryShare { .. }
         | Op::PostFiles { .. }
         | Op::Reply { .. }
         | Op::Quote { .. }

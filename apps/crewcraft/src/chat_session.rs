@@ -18,6 +18,7 @@ use crewcraft_proto::frame::{self, ReceivedFrame};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
 use crewcraft_proto::handshake::Hello;
 use crewcraft_proto::later::{Act, Draft, Waiting};
+use crewcraft_proto::library_shares;
 use crewcraft_proto::meeting::{Meeting, MeetingPage};
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::{CodecError, MAX_NAME};
@@ -1397,6 +1398,58 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                 }
             }
         }
+    }
+
+    /// Make a link to a document (task T544): what names it.
+    pub fn share_document(&mut self, room: &str, entry: u32, may_save: bool, days: u8, deadline: Instant) -> Result<[u8; 16], ChatError> {
+        if !self.libraries() {
+            return Err(ChatError::Unsupported);
+        }
+        let ask = library_shares::Ask::Make { room: room.to_owned(), entry, may_save, days };
+        self.exchange_with_id(Request::Library(crewcraft_proto::library::Ask::Share(ask)), 0, deadline)
+    }
+
+    fn ask_share(&mut self, ask: library_shares::Ask, deadline: Instant) -> Result<(u32, u64), ChatError> {
+        self.ask_library(crewcraft_proto::library::Ask::Share(ask), deadline)
+    }
+
+    /// The links to a document, the newest first (task T544).
+    pub fn document_links(&mut self, room: &str, entry: u32, deadline: Instant) -> Result<Vec<library_shares::Link>, ChatError> {
+        let (id, _) = self.ask_share(library_shares::Ask::List { room: room.to_owned(), entry }, deadline)?;
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::DocLinks { id: answered, links } = event
+                    && answered == id
+                {
+                    return Ok(links);
+                }
+            }
+        }
+    }
+
+    /// End a link to a document of `room` (task T544).
+    pub fn end_share(&mut self, room: &str, share: [u8; 16], deadline: Instant) -> Result<(), ChatError> {
+        self.ask_share(library_shares::Ask::End { room: room.to_owned(), share }, deadline).map(|_| ())
+    }
+
+    /// The document a link leads to, which can then be downloaded (task T544).
+    pub fn open_share(&mut self, share: [u8; 16], deadline: Instant) -> Result<library_shares::Shared, ChatError> {
+        let (id, _) = self.ask_share(library_shares::Ask::Open { share }, deadline)?;
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::SharedDoc { id: answered, shared } = event
+                    && answered == id
+                {
+                    return Ok(shared);
+                }
+            }
+        }
+    }
+
+    /// Save an upload of the person's as the next version of the document a link leads to (task T544): its number.
+    pub fn save_share(&mut self, share: [u8; 16], seen: u16, file: [u8; 16], deadline: Instant) -> Result<u16, ChatError> {
+        let (_, version) = self.ask_share(library_shares::Ask::Save { share, seen, file }, deadline)?;
+        u16::try_from(version).map_err(|_| ChatError::Unsupported)
     }
 
     /// A copy of a file the person can read, called `name`, for a message of theirs in `room` (task T543).
