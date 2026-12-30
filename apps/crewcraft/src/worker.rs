@@ -3835,6 +3835,13 @@ impl Run {
                 self.read_library(true);
             }
             library::Ask::Put { room, put, path } => self.send_file(room, Some(put), From::Path(path)),
+            library::Ask::Attach { room, file, name, size } => {
+                let answer = self.ask_library(|session| session.take_file(&room, file, &name));
+                self.emit(match answer {
+                    Ok(file) => Event::Uploaded { room, file, name, size },
+                    Err(why) => Event::Library(News::NotAttached { room, name, why }),
+                });
+            }
         }
     }
 

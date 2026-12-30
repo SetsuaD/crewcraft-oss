@@ -1,7 +1,7 @@
 //! A room's library: folders, and documents with their versions (task T541; wire and limits: `crewcraft_proto::library`).
 //!
 //! Owns: `Libraries`, what is in the library of each room (kept in `durable::DurableServer`), reading a folder, the bin and a
-//! document's versions, `DurableServer::change_library` with the replay of its record (`replay`, called by
+//! document's versions, `take_file`, `DurableServer::change_library` with the replay of its record (`replay`, called by
 //! `DurableServer::open`), and `empty_bins`, which the server program asks again and again (`later` in `crewcraft-server`).
 //! Called by `connection`.
 //!
@@ -21,7 +21,7 @@ use crewcraft_proto::library::{Change, Document, Entry, MAX_DEPTH, MAX_PAGE, MAX
 use crewcraft_proto::request::{MAX_AUTHOR, MAX_FILE_NAME};
 use rand_core::{OsRng, RngCore};
 
-use crate::durable::{DurableError, DurableServer, StoredFile, clip, valid_file_name};
+use crate::durable::{DurableError, DurableServer, FileError, StoredFile, clip, valid_file_name};
 use crate::op::Op;
 use crate::server::Server;
 
@@ -413,6 +413,12 @@ impl DurableServer {
         if stored.room == room && stored.uploader == user && self.is_unposted(source) {
             return Ok(*source);
         }
+        self.copy_of(user, source).map(|(file, _)| file)
+    }
+
+    /// The number of a new copy for `user` of a file they can read in a message or a library, and that file.
+    fn copy_of(&self, user: &str, source: &[u8; 16]) -> Result<([u8; 16], &StoredFile), LibraryError> {
+        let stored = self.files.get(source).filter(|_| !self.detached.contains(source)).ok_or(LibraryError::NoSuchFile)?;
         if !self.server.room(&stored.room).is_ok_and(|room| room.role(user).is_some()) || self.is_unposted(source) {
             return Err(LibraryError::NoSuchFile);
         }
@@ -421,7 +427,24 @@ impl DurableServer {
         }
         let mut file = [0u8; 16];
         OsRng.fill_bytes(&mut file);
-        Ok(file)
+        Ok((file, stored))
+    }
+
+    /// Copy a file `user` can read, as `name`, for a message of theirs in `room`, and return the copy's id (task T543). It is
+    /// as if they had uploaded it there: it counts for their storage, and is dropped when no message takes it.
+    pub fn take_file(&mut self, user: &str, room: &str, source: &[u8; 16], name: &str, now_ms: u64) -> Result<[u8; 16], LibraryError> {
+        self.check_alive().map_err(LibraryError::Durable)?;
+        let (file, stored) = self.copy_of(user, source)?;
+        let copy = StoredFile { room: room.to_owned(), uploader: user.to_owned(), name: name.to_owned(), ..stored.clone() };
+        if !self.server.take_token(user, now_ms) {
+            return Err(LibraryError::RateLimited);
+        }
+        self.record_file(file, copy).map(|()| file).map_err(|error| match error {
+            FileError::Durable(error) => LibraryError::Durable(error),
+            FileError::NotMember => LibraryError::NoSuchRoom,
+            FileError::BadName => LibraryError::BadName,
+            FileError::Empty | FileError::DuplicateId => LibraryError::NoSuchFile,
+        })
     }
 
     /// Remove these bytes, but for those a file still has.

@@ -1493,6 +1493,9 @@ fn library(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) ->
             .document_versions(user, room, *entry)
             .map(|versions| (Response::Ok { cursor: versions.len() as u64 }, Some(Follow::DocumentVersions(versions)))),
         Ask::Change { room, change } => s.change_library(user, room, change, now_ms).map(|entry| (Response::Ok { cursor: u64::from(entry) }, None)),
+        Ask::Take { room, file, name } => {
+            s.take_file(user, room, file, name, now_ms).map(|file| (Response::Ok { cursor: 0 }, Some(Follow::Id(file))))
+        }
     };
     let code = match answered {
         Ok(answered) => return Some(Ok(answered)),

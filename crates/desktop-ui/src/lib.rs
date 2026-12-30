@@ -1461,6 +1461,8 @@ struct Bubbles<'a> {
     /// Where the room's forwarded messages come from (T440), and whether a message can be forwarded.
     origins: &'a std::collections::BTreeMap<u64, crewcraft_client_core::room_view::Origin>,
     can_forward: bool,
+    /// Whether there are libraries to keep a file in (T543).
+    can_keep: bool,
     /// Whether the person may delete what others wrote here (T477).
     moderates: bool,
     /// Whether the server tells what a message said before it was edited (T479).
@@ -1534,6 +1536,8 @@ enum MessageAction {
     OpenQuoted(u64),
     /// Ask where the message at this cursor goes (T440).
     Forward(u64),
+    /// Ask in which library the file of the message at this cursor is kept (T543).
+    KeepFile(FileChip, u64),
     /// Add (`true`) or take back a reaction on the message at this cursor (T341b).
     React(u64, u8, bool),
     Pin(u64, bool),
@@ -2717,6 +2721,7 @@ impl Window {
             marks: &marks,
             origins: &origins,
             can_forward: self.forward.offered,
+            can_keep: self.library.offered,
             moderates: self.moderates.contains(&room),
             versions: self.versions.offered,
             can_link: !self.server.is_empty(),
@@ -3004,6 +3009,7 @@ impl Window {
                     marks: &marks,
                     origins: &origins,
                     can_forward: self.forward.offered,
+                    can_keep: self.library.offered,
                     moderates: self.moderates.contains(&room),
                     versions: self.versions.offered,
                     can_link: !self.server.is_empty(),
@@ -4104,6 +4110,7 @@ impl Window {
             marks: &marks,
             origins: &origins,
             can_forward: self.forward.offered,
+            can_keep: self.library.offered,
             moderates: self.moderates.contains(room),
             versions: self.versions.offered,
             can_link: !self.server.is_empty(),
@@ -4284,6 +4291,7 @@ impl Window {
             ) => self.poll_action(room, action),
             Some(MessageAction::OpenQuoted(cursor)) => self.open_quoted(room, cursor),
             Some(MessageAction::Forward(cursor)) => self.start_forward(room, cursor),
+            Some(MessageAction::KeepFile(chip, cursor)) => self.start_file(room, forward::What::Keep(chip, Some(cursor))),
             Some(MessageAction::Load(range, oldest, control)) => {
                 self.loading.insert(room.to_owned(), (range, oldest, control));
                 self.announce("Loading messages...".to_owned());
@@ -4899,7 +4907,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
     }
     // The message's files, each with Save (T330e); an image above its chip (T333), named by its file name so a screen
     // reader meets "photo.png, image" rather than an unnamed image.
-    for chip in chips {
+    for chip in &chips {
         if let Some(texture) = look.previews.get(&chip.file) {
             let size = texture.resolution_vec2();
             let scale = (PREVIEW_WIDTH.min(ui.available_width()) / size.x).min(1.0);
@@ -4967,6 +4975,11 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
                 // From an archive too: it is the room it goes to that must take messages (T440).
                 if look.can_forward && ui.button("Forward").clicked() {
                     action = Some(MessageAction::Forward(cursor));
+                }
+                for chip in chips.iter().filter(|chip| look.can_keep && chip.file != [0; 16]) {
+                    if ui.add(small(ui, format!("Keep {} in a library", chip.name)).wrap()).clicked() {
+                        action = Some(MessageAction::KeepFile(chip.clone(), cursor));
+                    }
                 }
                 // Its author may read what it said before, and whoever may delete it (T479).
                 let edited = matches!(row, FeedRow::Message { edited: true, .. });

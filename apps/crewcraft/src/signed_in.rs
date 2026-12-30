@@ -554,6 +554,14 @@ impl SignedInSession {
         self.chat.change_library(room, change, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
+    /// A copy of a file the person can read, called `name`, for a message of theirs in `room` (task T543).
+    pub fn take_file(&mut self, room: &str, file: [u8; 16], name: &str) -> Result<[u8; 16], LabError> {
+        if !valid_room(room) {
+            return Err(LabError::Usage);
+        }
+        self.chat.take_file(room, file, name, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
     /// Whether the server searches page after page (task T492).
     pub fn finds(&self) -> bool {
         self.chat.finds()

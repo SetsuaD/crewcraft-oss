@@ -46,6 +46,14 @@ pub enum Ask {
         put: Put,
         path: PathBuf,
     },
+    /// Attach a copy of a file they can read, called `name`, to the person's next message in `room` (task T543). It comes as a
+    /// sent file does, or as `News::NotAttached`.
+    Attach {
+        room: String,
+        file: [u8; 16],
+        name: String,
+        size: u64,
+    },
 }
 
 /// Why a file is not in the library.
@@ -80,6 +88,12 @@ pub enum News {
         room: String,
         change: Change,
         answer: Result<(), String>,
+    },
+    /// Why the file called `name` is not on the next message in `room` (task T543).
+    NotAttached {
+        room: String,
+        name: String,
+        why: String,
     },
     /// As many files, picked on a phone, are on their way.
     Adding {

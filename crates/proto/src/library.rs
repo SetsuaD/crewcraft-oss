@@ -1,7 +1,7 @@
 //! A room's library: folders, and documents with their versions (task T541, REQUIREMENTS 2.14). Announced by
 //! `more::LIBRARIES`.
 //!
-//! Owns: the three requests' fields, the page and versions frames and their limits. Used by the server's `library`, which also
+//! Owns: the four requests' fields, the page and versions frames and their limits. Used by the server's `library`, which also
 //! keeps a `Change` in the journal as it is on the wire, and by the client's session. What may be a name is
 //! `server-core::durable::valid_file_name`; the bytes of a document go through `UploadBegin` and `Download` like any file.
 //!
@@ -21,6 +21,9 @@
 //!   name | 16 file`; 3 new version `u32 entry | u16 seen | 16 file`; 4 rename `u32 entry | str name`; 5 move `u32 entry | u32
 //!   folder`; 6 delete `u32 entry`; 7 restore `u32 entry`. `file` is the person's own upload to the room, or a file they can
 //!   read, which is copied; `seen` is the number of the last version they know of.
+//! - request `Library` with `Ask::Take` (`request::TAKE_FILE`, tag 107, task T543): `str room | 16 file | str name`, answered `Ok
+//!   { cursor: 0 }` and an id frame (133) like `UploadFinish`: the id of a copy of a file the person can read, called `name`,
+//!   which is theirs to post in `room` as if they had uploaded it.
 
 use crate::message::{CodecError, MAX_NAME};
 use crate::request::{MAX_AUTHOR, MAX_FILE_NAME, read_array, read_bool, read_string, read_u32, read_u64, write_str};
@@ -64,9 +67,25 @@ pub enum Where {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ask {
-    Folder { room: String, at: Where, after: Option<Place> },
-    Versions { room: String, entry: u32 },
-    Change { room: String, change: Change },
+    Folder {
+        room: String,
+        at: Where,
+        after: Option<Place>,
+    },
+    Versions {
+        room: String,
+        entry: u32,
+    },
+    Change {
+        room: String,
+        change: Change,
+    },
+    /// A copy of a file the person can read, called `name`, for a message of theirs in `room`.
+    Take {
+        room: String,
+        file: [u8; 16],
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,6 +172,11 @@ pub(crate) fn write_ask(out: &mut Vec<u8>, ask: &Ask) -> Result<(), CodecError> 
             write_str(out, room, 1, MAX_NAME)?;
             write_change(out, change)
         }
+        Ask::Take { room, file, name } => {
+            write_str(out, room, 1, MAX_NAME)?;
+            out.extend_from_slice(file);
+            write_str(out, name, 1, MAX_FILE_NAME)
+        }
     }
 }
 
@@ -178,6 +202,10 @@ pub(crate) fn read_versions_ask(bytes: &[u8], pos: &mut usize) -> Result<Ask, Co
 
 pub(crate) fn read_change_ask(bytes: &[u8], pos: &mut usize) -> Result<Ask, CodecError> {
     Ok(Ask::Change { room: read_string(bytes, pos, 1, MAX_NAME)?, change: read_change(bytes, pos)? })
+}
+
+pub(crate) fn read_take(bytes: &[u8], pos: &mut usize) -> Result<Ask, CodecError> {
+    Ok(Ask::Take { room: read_string(bytes, pos, 1, MAX_NAME)?, file: read_array(bytes, pos)?, name: read_string(bytes, pos, 1, MAX_FILE_NAME)? })
 }
 
 /// A change, on the wire and in the server's journal.
@@ -374,6 +402,7 @@ mod tests {
             Ask::Folder { room: room(), at: Where::Folder(3), after: Some(place) },
             Ask::Folder { room: room(), at: Where::Bin, after: None },
             Ask::Versions { room: room(), entry: 9 },
+            Ask::Take { room: room(), file, name: "Plan.pdf".into() },
         ];
         let changes = [
             Change::NewFolder { folder: TOP, name: "Plans".into() },

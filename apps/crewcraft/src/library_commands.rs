@@ -1,4 +1,5 @@
-//! Commands of the text interface about a room's library: its folders, and its documents with their versions (task T541).
+//! Commands of the text interface about a room's library: its folders, and its documents with their versions (task T541),
+//! and the files that go between it and messages (T543).
 //!
 //! Owns: the words, finding an entry by its path, what they print, and what a refusal means. Called by `main`; calls
 //! `signed_in`. A path is written with `/` between the names, whatever the case, from the top of the library.
@@ -14,7 +15,7 @@ use crate::signed_in::SignedInSession;
 use crate::worker::{downloads_path, path_in};
 
 /// What the command list says of these.
-pub const COMMANDS: &str = "library [list <folder>], library new <folder>, library put <file> [| <folder>], library get <document> [| [<folder on this computer>] [| <version>]], library versions <document>, library again <document> | <version>, library rename <entry> | <new name>, library move <entry> | [<folder>], library copy <document> | [<folder>], library delete <entry>, library bin, library restore <number>";
+pub const COMMANDS: &str = "library [list <folder>], library new <folder>, library put <file> [| <folder>], library get <document> [| [<folder on this computer>] [| <version>]], library versions <document>, library again <document> | <version>, library rename <entry> | <new name>, library move <entry> | [<folder>], library copy <document> | [<folder>], library delete <entry>, library bin, library restore <number>, library keep <cursor> [| [<folder>] [| <room>]], library send <document> [| [<words>] [| <room>]]";
 
 const E_NO_SUCH_ROOM: u16 = 1;
 const E_RATE_LIMITED: u16 = 2;
@@ -58,6 +59,8 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
         ("delete", false) => entry_at(session, room, rest)
             .and_then(|entry| change(session, room, Change::Delete { entry: entry.entry }))
             .map(|_| "Deleted. It can be restored from the bin for 30 days.".into()),
+        ("keep", false) => keep(session, room, first, second),
+        ("send", false) => send(session, room, first, second),
         ("restore", false) => match rest.parse() {
             Ok(entry) => change(session, room, Change::Restore { entry }),
             Err(_) => Err("Use library restore <number>, with a number of library bin.".into()),
@@ -225,6 +228,42 @@ fn copy(session: &mut SignedInSession, room: &str, path: &str, folder: &str) -> 
     change(session, room, Change::NewDocument { folder, name: entry.name, file: document.file })
 }
 
+/// `<words> | <room>`: the room is this one when none is named.
+fn and_room<'a>(rest: &'a str, room: &'a str) -> (&'a str, &'a str) {
+    let (words, other) = rest.split_once('|').map_or((rest, ""), |(words, other)| (words.trim(), other.trim()));
+    (words, if other.is_empty() { room } else { other })
+}
+
+/// `library keep <cursor> [| [<folder>] [| <room>]]`: the files of a message of this room, as new documents in that folder, of
+/// this room's library or another's.
+fn keep(session: &mut SignedInSession, room: &str, cursor: &str, rest: &str) -> Result<String, String> {
+    let cursor = cursor.parse::<u64>().ok().filter(|cursor| *cursor != 0).ok_or("Use library keep <cursor> [| [<folder>] [| <room>]].")?;
+    let (folder, to) = and_room(rest, room);
+    session.sync(room).map_err(|error| why(&error))?;
+    let files = session.attachments(room).remove(&cursor).ok_or_else(|| format!("No files at {cursor}."))?;
+    let folder = folder_at(session, to, folder)?;
+    let mut lines = Vec::new();
+    for file in files {
+        let name = printable(&file.name);
+        if let Err(why) = change(session, to, Change::NewDocument { folder, name: file.name, file: file.file }) {
+            lines.push(format!("{name} is not in the library. {why}"));
+            return Err(lines.join("\n"));
+        }
+        lines.push(format!("{name} is in the library."));
+    }
+    Ok(lines.join("\n"))
+}
+
+/// `library send <document> [| [<words>] [| <room>]]`: its newest version in a message, in this room or another.
+fn send(session: &mut SignedInSession, room: &str, path: &str, rest: &str) -> Result<String, String> {
+    let (words, to) = and_room(rest, room);
+    let entry = entry_at(session, room, path)?;
+    let document = entry.document.ok_or_else(|| format!("{} is a folder.", printable(&entry.name)))?;
+    let file = session.take_file(to, document.file, &entry.name).map_err(|error| why(&error))?;
+    let cursor = session.post_files(to, words, vec![file]).map_err(|error| why(&error))?;
+    Ok(format!("Sent to {} at {cursor}.", printable(to)))
+}
+
 /// What a refusal means.
 pub fn why(error: &LabError) -> String {
     let LabError::Chat(ChatError::Rejected(code)) = error else { return format!("That failed ({error:?}).") };
@@ -233,7 +272,7 @@ pub fn why(error: &LabError) -> String {
         E_RATE_LIMITED => "That was too much at once. Try again in a moment.".into(),
         E_NOT_ALLOWED => "You can read this library, but not change it.".into(),
         E_NO_STORAGE => "This server does not keep files.".into(),
-        E_NO_SUCH_FILE => "That is not in the library any more.".into(),
+        E_NO_SUCH_FILE => "That is not there any more.".into(),
         E_OVER_QUOTA => "Your storage is full.".into(),
         E_CONFLICT => "Somebody else saved a newer version meanwhile. Look at it first.".into(),
         E_BAD_NAME => "That name cannot be used.".into(),

@@ -118,8 +118,13 @@ let post where only admins may.
   asks for more. A file goes through the same queue as one for a message (`transfers.rs`) and is put into the library once
   all of it is on the server. If the folder has a document of that name by then, the person is asked whether it is its next
   version.
+- **Between messages and libraries (T543).** A file of a message goes into a library as any copy does: `Change::NewDocument`
+  with the message's file. The other way, `Ask::Take` makes a copy of a file the person can read, under a name they give, as an
+  upload of theirs to a room, which `PostFiles` then takes; one that no message takes is dropped like any upload. The bytes
+  are stored once, and each copy counts for who made it. In the app the form that forwards a message (`forward.rs`) asks
+  for the room; on the command line these are `library keep` and `library send`.
 
 ## Later
 
-Keeping a file of a message in a library with one press, sharing one by link, WebDAV, storage per team and search in what documents say
+Sharing one by link, WebDAV, storage per team and search in what documents say
 (REQUIREMENTS 2.14).

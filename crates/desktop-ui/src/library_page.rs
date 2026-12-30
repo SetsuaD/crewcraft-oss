@@ -18,8 +18,9 @@ use crewcraft_ui_model::Command;
 use crewcraft_ui_model::library::{Ask, News, NotPut, Put};
 use egui::{Button, Key, RichText, Role, ScrollArea, TextEdit, Ui, WidgetInfo};
 
+use crate::forward::What;
 use crate::new_room::part;
-use crate::{Action, Clock, Window, attach_path, focus_if, live_label, short_size, shown_time};
+use crate::{Action, Clock, FileChip, Window, attach_path, focus_if, live_label, short_size, shown_time};
 
 /// The longest name an entry has, in characters; the server counts bytes.
 const MAX_NAME: usize = 255;
@@ -65,6 +66,23 @@ enum Form {
     Versions(Option<Result<Vec<Version>, String>>),
 }
 
+/// What was taken up.
+enum Carried {
+    /// To be moved.
+    Move(Entry),
+    /// A file a copy of which is put down, and the entry it was taken up from here.
+    Copy(FileChip, Option<u32>),
+}
+
+impl Carried {
+    fn from(&self) -> Option<Focus> {
+        match self {
+            Self::Move(entry) => Some(Focus::Entry(entry.entry)),
+            Self::Copy(_, from) => Some(from.map_or(Focus::First, Focus::Entry)),
+        }
+    }
+}
+
 /// A file whose name a document in the folder has already.
 struct Taken {
     name: String,
@@ -86,8 +104,7 @@ pub(crate) struct LibraryPane {
     /// The entry whose options are shown.
     open: Option<u32>,
     form: Form,
-    /// What was taken up, and whether a copy of it is put down.
-    carried: Option<(Entry, bool)>,
+    carried: Option<Carried>,
     /// How many files are on their way.
     adding: usize,
     taken: Vec<Taken>,
@@ -140,7 +157,9 @@ enum Did {
     Again,
     Form(Form, Option<u32>),
     Open(Option<u32>),
-    TakeUp(Entry, bool),
+    TakeUp(Carried),
+    /// Ask for the room this goes to.
+    Elsewhere(What),
     PutDown,
     Leave,
     Change(Change),
@@ -160,6 +179,17 @@ enum Did {
 impl LibraryPane {
     fn entry(&self, entry: u32) -> Option<&Entry> {
         self.page.as_ref()?.entries.iter().find(|there| there.entry == entry)
+    }
+
+    /// A file from elsewhere: the person says which folder a copy of it goes to.
+    pub(crate) fn take_file_up(&mut self, file: FileChip) {
+        self.carried = Some(Carried::Copy(file, None));
+        self.focus_to = Some(Focus::Here);
+    }
+
+    /// Keyboard focus goes back to the entry whose options are shown.
+    pub(crate) fn focus_options(&mut self) {
+        self.focus_to = self.open.map(Focus::Entry);
     }
 
     fn put_form_away(&mut self, focus: Option<Focus>) {
@@ -205,7 +235,7 @@ impl LibraryPane {
     /// An answer of the worker about the library shown.
     fn told(&mut self, news: News) {
         match news {
-            News::Offered(_) => {}
+            News::Offered(_) | News::NotAttached { .. } => {}
             News::Page { at, after, answer, .. } => {
                 if at != self.at {
                     return;
@@ -302,7 +332,7 @@ fn said(change: &Change) -> &'static str {
 
 impl Window {
     /// The name of the library of `room`: a person's own files are in the room with their notes.
-    fn library_name(&self, room: &str) -> String {
+    pub(crate) fn library_name(&self, room: &str) -> String {
         if self.is_notes(room) { "Your files".to_owned() } else { format!("Library of {}", self.label(room)) }
     }
 
@@ -353,8 +383,8 @@ impl Window {
         } else if !pane.taken.is_empty() {
             pane.taken.remove(0);
             pane.focus_to = Some(Focus::Close);
-        } else if let Some((entry, _)) = pane.carried.take() {
-            pane.focus_to = Some(Focus::Entry(entry.entry));
+        } else if let Some(carried) = pane.carried.take() {
+            pane.focus_to = carried.from();
         } else if let Some(entry) = pane.open.take() {
             pane.focus_to = Some(Focus::Entry(entry));
         } else if let Some(above) = pane.above() {
@@ -373,9 +403,15 @@ impl Window {
             News::Page { room, .. }
             | News::Versions { room, .. }
             | News::Changed { room, .. }
+            | News::NotAttached { room, .. }
             | News::Adding { room, .. }
             | News::Put { room, .. } => room,
         };
+        if let News::NotAttached { room, name, why } = &news {
+            self.phone_files.one_done(room);
+            self.notice = Some(format!("{name} is not attached. {why}"));
+            return;
+        }
         if self.library.room.as_ref() == Some(of) {
             return self.library.told(news);
         }
@@ -459,21 +495,22 @@ impl Window {
                 }
             }
             Did::Open(entry) => (pane.open, pane.form, pane.said) = (entry, Form::None, None),
-            Did::TakeUp(entry, copy) => {
-                (pane.carried, pane.open, pane.form, pane.said) = (Some((entry, copy)), None, Form::None, None);
+            Did::TakeUp(carried) => {
+                (pane.carried, pane.open, pane.form, pane.said) = (Some(carried), None, Form::None, None);
                 pane.focus_to = Some(Focus::Here);
             }
+            Did::Elsewhere(what) => self.start_file(&room, what),
             Did::PutDown => {
-                if let (Some((entry, copy)), Where::Folder(folder)) = (&pane.carried, pane.at) {
-                    let change = match (copy, entry.document) {
-                        (true, Some(document)) => Change::NewDocument { folder, name: entry.name.clone(), file: document.file },
-                        _ => Change::Move { entry: entry.entry, folder },
+                if let (Some(carried), Where::Folder(folder)) = (&pane.carried, pane.at) {
+                    let change = match carried {
+                        Carried::Copy(file, _) => Change::NewDocument { folder, name: file.name.clone(), file: file.file },
+                        Carried::Move(entry) => Change::Move { entry: entry.entry, folder },
                     };
                     self.library_did(&room, Did::Change(change));
                 }
             }
             Did::Leave => {
-                pane.focus_to = pane.carried.take().map(|(entry, _)| Focus::Entry(entry.entry));
+                pane.focus_to = pane.carried.take().and_then(|carried| carried.from());
             }
             Did::Change(change) => {
                 (pane.changing, pane.said) = (true, None);
@@ -596,13 +633,16 @@ fn above_ui(ui: &mut Ui, pane: &mut LibraryPane, look: &Look, did: &mut Vec<Did>
             });
         });
     }
-    if let Some((entry, copy)) = &pane.carried {
-        let what = if *copy { "Copying" } else { "Moving" };
+    if let Some(carried) = &pane.carried {
+        let (what, name, here) = match carried {
+            Carried::Copy(file, _) => ("Copying", &file.name, "Copy here"),
+            Carried::Move(entry) => ("Moving", &entry.name, "Move here"),
+        };
         let is_folder = matches!(pane.at, Where::Folder(_));
-        ui.label(format!("{what} {}. Open the folder it goes to.", entry.name));
+        ui.label(format!("{what} {name}. Open the folder it goes to."));
         part(ui, ("library-carried", ""), |ui| {
             ui.horizontal_wrapped(|ui| {
-                let here = ui.add_enabled(is_folder && !pane.changing, Button::new(if *copy { "Copy here" } else { "Move here" }));
+                let here = ui.add_enabled(is_folder && !pane.changing, Button::new(here));
                 focus_if(&mut pane.focus_to, Focus::Here, &here);
                 if here.clicked() {
                     did.push(Did::PutDown);
@@ -842,6 +882,13 @@ fn options_ui(ui: &mut Ui, pane: &mut LibraryPane, entry: &Entry, look: &Look, d
                     if ui.button("Versions").clicked() {
                         did.push(Did::Form(Form::Versions(None), Some(number)));
                     }
+                    let file = FileChip { file: document.file, name: entry.name.clone(), size: document.size };
+                    if ui.button("Send in a message").clicked() {
+                        did.push(Did::Elsewhere(What::Send(file.clone())));
+                    }
+                    if ui.button("Copy to another library").clicked() {
+                        did.push(Did::Elsewhere(What::Keep(file.clone(), None)));
+                    }
                     if !look.changes {
                         return;
                     }
@@ -850,11 +897,11 @@ fn options_ui(ui: &mut Ui, pane: &mut LibraryPane, entry: &Entry, look: &Look, d
                         did.push(if look.picks { Did::Pick(put, false) } else { Did::Form(Form::NewVersion(String::new()), Some(number)) });
                     }
                     if ui.button("Copy").clicked() {
-                        did.push(Did::TakeUp(entry.clone(), true));
+                        did.push(Did::TakeUp(Carried::Copy(file, Some(number))));
                     }
                 }
                 if ui.button("Move").clicked() {
-                    did.push(Did::TakeUp(entry.clone(), false));
+                    did.push(Did::TakeUp(Carried::Move(entry.clone())));
                 }
                 if ui.button("Rename").clicked() {
                     did.push(Did::Form(Form::Rename(entry.name.clone()), Some(number)));

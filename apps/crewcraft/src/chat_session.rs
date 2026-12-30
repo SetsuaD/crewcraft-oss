@@ -1381,6 +1381,15 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         u32::try_from(entry).map_err(|_| ChatError::Unsupported)
     }
 
+    /// A copy of a file the person can read, called `name`, for a message of theirs in `room` (task T543).
+    pub fn take_file(&mut self, room: &str, file: [u8; 16], name: &str, deadline: Instant) -> Result<[u8; 16], ChatError> {
+        if !self.libraries() {
+            return Err(ChatError::Unsupported);
+        }
+        let ask = crewcraft_proto::library::Ask::Take { room: room.to_owned(), file, name: name.to_owned() };
+        self.exchange_with_id(Request::Library(ask), 0, deadline)
+    }
+
     /// Whether the server searches page after page (`more::FIND`, task T492).
     pub fn finds(&self) -> bool {
         self.more & crewcraft_proto::more::FIND != 0
