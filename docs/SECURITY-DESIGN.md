@@ -342,6 +342,12 @@ A service account that people may write to (T552, `service-direct`) is one of th
 reads it: what is written there is written to the program behind it, and the room says so in its first line. The server
 lets no app put a service in any other room, and a direct message of two people never gets one.
 
+A service may suggest a message to such a person (T553). The server never sends one by itself: it becomes a message only by
+a request from the person's own signed-in session, which carries the words, so what is posted is what the person's app
+showed, also when the service took it back meanwhile. A service cannot change a suggestion, sees only its own, and reads
+nothing through one: the message it answers must be one it may read. The room is not told who wrote the words, as with
+anything a person pastes.
+
 And anyone signed in can find the address of everyone who can still use the server, whether or not they share a room: the
 search for people to put in a room lists them, 50 at a time, and making a room refuses any other address. It is a first
 part of the staff directory (REQUIREMENTS.md section 2.17), so enroll only people who may see it. Browser meeting guests

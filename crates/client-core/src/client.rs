@@ -95,6 +95,8 @@ pub enum ClientEvent {
     Polls { id: u32, answer: crewcraft_proto::polls::Answer },
     /// The person's messages that wait to be sent, which `Waiting` request `id` asked for (T487).
     Waiting { id: u32, waiting: Vec<crewcraft_proto::later::Waiting> },
+    /// The messages services suggest to the person, which `Suggestions` request `id` asked for (T553).
+    Suggestions { id: u32, suggestions: Vec<crewcraft_proto::suggestions::Suggested> },
     /// The messages people reported, which `Reports` request `id` asked for (T486).
     Reports { id: u32, reports: crewcraft_proto::reports::Reports },
     /// Who has read how far in the room that `Receipts` request `id` asked about (T485).
@@ -369,6 +371,9 @@ impl Client {
             } else if first == crewcraft_proto::later::WAITING_TAG {
                 let (id, waiting) = crewcraft_proto::later::decode_waiting(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Waiting { id, waiting });
+            } else if first == crewcraft_proto::suggestions::SUGGESTIONS_TAG {
+                let (id, suggestions) = crewcraft_proto::suggestions::decode_suggestions(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Suggestions { id, suggestions });
             } else if first == crewcraft_proto::reports::REPORTS_TAG {
                 let (id, reports) = crewcraft_proto::reports::decode_reports(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Reports { id, reports });

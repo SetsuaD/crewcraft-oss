@@ -4,10 +4,14 @@
 //! messages wait, and the dialog with all of them. The server keeps and sends them: the app says what it holds with
 //! `Update::Waiting`. A time is written and read in the person's own time zone, which needs the window's clock.
 //!
+//! With them are the messages that services suggest to the person (task T553), who sends one as it is or changed, now or
+//! later, or not at all: `Update::Suggestions`. Nothing is sent but by a button here.
+//!
 //! What was written leaves the composer only once the server has it (`Update::KeptForLater`).
 
 use chrono::{Datelike, Days, NaiveDateTime, NaiveTime, Timelike};
 use crewcraft_client_core::later::{Act, Draft, MAX_AHEAD_MS, Stopped, Waiting};
+use crewcraft_client_core::suggestions::Suggested;
 use crewcraft_ui_model::{Command, MAX_DRAFT_CHARS};
 use egui::{Align2, Button, Id, Key, Label, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};
 
@@ -74,6 +78,8 @@ struct Form {
 /// A waiting message that is being changed.
 struct Changing {
     number: u64,
+    /// A service suggested it: it can be sent at once too.
+    suggested: bool,
     when: String,
     text: String,
 }
@@ -83,6 +89,8 @@ enum Focus {
     Done,
     /// The time of the message that is being changed.
     When,
+    /// The words of the suggestion that is being changed.
+    Text,
     Change(u64),
     Delete(u64),
     /// The button that keeps the message after all.
@@ -96,8 +104,12 @@ pub(crate) struct Later {
     asked: bool,
     form: Option<Form>,
     waiting: Vec<Waiting>,
+    suggested: Vec<Suggested>,
     open: bool,
     opener: Option<Id>,
+    /// The buttons over the composer that open the dialog, while there are any, and whether one of them did.
+    buttons: Vec<Id>,
+    by_button: bool,
     changing: Option<Changing>,
     /// The message that is to be deleted, once the person says so again.
     deleting: Option<u64>,
@@ -124,6 +136,16 @@ impl Later {
         }
         if button.gained_focus() {
             button.scroll_to_me(None);
+        }
+    }
+
+    /// Close what was open about a message that is in neither list any more, and say so.
+    fn check_gone(&mut self) {
+        let there = |number: u64| self.waiting.iter().any(|one| one.number == number) || self.suggested.iter().any(|one| one.number == number);
+        let gone = self.changing.as_ref().is_some_and(|changing| !there(changing.number)) || self.deleting.is_some_and(|number| !there(number));
+        if gone {
+            self.says = "That message does not wait any more.".to_owned();
+            (self.changing, self.deleting, self.focus_to) = (None, None, Some(Focus::Done));
         }
     }
 
@@ -165,15 +187,25 @@ impl Window {
             // The button that was pressed may be gone with its message.
             (form.changing, form.deleting, form.focus_to) = (None, None, Some(Focus::Done));
         } else {
-            let there = |number: u64| form.waiting.iter().any(|one| one.number == number);
-            let gone = form.changing.as_ref().is_some_and(|changing| !there(changing.number)) || form.deleting.is_some_and(|number| !there(number));
-            if gone {
-                form.says = "That message does not wait any more.".to_owned();
-                (form.changing, form.deleting, form.focus_to) = (None, None, Some(Focus::Done));
-            }
+            form.check_gone();
         }
         if more_stopped {
             self.announce("A message of yours could not be sent at its time.".to_owned());
+        }
+    }
+
+    /// What services suggest now (task T553).
+    pub(crate) fn suggestions_told(&mut self, suggested: Vec<Suggested>) {
+        let form = &mut self.later;
+        let new = suggested.iter().rfind(|one| form.suggested.iter().all(|had| had.number != one.number));
+        let new = new.map(|one| format!("{} suggests a message for you to send.", service_name(&one.by)));
+        form.suggested = suggested;
+        // While a change is on its way its answer closes what is open.
+        if form.sent.is_none() {
+            form.check_gone();
+        }
+        if let Some(new) = new {
+            self.announce(new);
         }
     }
 
@@ -199,20 +231,33 @@ impl Window {
     /// Above the composer: that messages wait, wherever they are for. It opens the list.
     pub(crate) fn waiting_ui(&mut self, ui: &mut Ui) {
         let (all, stopped) = (self.later.waiting.len(), self.later.waiting.iter().filter(|one| one.stopped.is_some()).count());
+        let suggested = self.later.suggested.len();
+        self.later.buttons.clear();
+        if suggested > 0 {
+            self.opening_button(ui, "suggested", format!("Suggested to you: {suggested}"));
+        }
         if all == 0 {
             return;
         }
         let label =
             if stopped == 0 { format!("Waiting to be sent: {all}") } else { format!("Waiting to be sent: {all}, could not be sent: {stopped}") };
-        let button = ui.button(label);
+        self.opening_button(ui, "waiting", label);
+    }
+
+    /// `which` keeps it the same button when the other one comes or goes.
+    fn opening_button(&mut self, ui: &mut Ui, which: &str, label: String) {
+        let button = part(ui, ("waits", which), |ui| ui.button(label));
         if button.clicked() {
             self.open_waiting(Some(button.id));
+            self.later.by_button = true;
         }
+        self.later.buttons.push(button.id);
     }
 
     pub(crate) fn open_waiting(&mut self, opener: Option<Id>) {
         let form = &mut self.later;
         (form.open, form.opener, form.changing, form.deleting, form.focus_to) = (true, opener, None, None, Some(Focus::Done));
+        form.by_button = false;
         form.says.clear();
     }
 
@@ -294,7 +339,8 @@ impl Window {
             return;
         }
         let names: Vec<String> = self.later.waiting.iter().map(|one| self.label(&one.room)).collect();
-        let Later { waiting, changing, deleting, says, focus_to, .. } = &mut self.later;
+        let to: Vec<String> = self.later.suggested.iter().map(|one| self.label(&one.room)).collect();
+        let Later { waiting, suggested, changing, deleting, says, focus_to, .. } = &mut self.later;
         let mut wanted = None;
         let mut close = false;
         let screen = ui.ctx().content_rect().size();
@@ -305,12 +351,26 @@ impl Window {
             if screen.x < PHONE_MAX_WIDTH {
                 ui.spacing_mut().interact_size.y = TOUCH_TARGET;
             }
-            ui.heading("Messages waiting to be sent");
+            ui.heading(if suggested.is_empty() { "Messages waiting to be sent" } else { "Messages suggested to you, and waiting" });
             live_label(ui, "crewcraft-waiting-says", RichText::new(&*says));
             let height = (screen.y - 170.0).max(80.0);
             let list = ScrollArea::vertical().id_salt("waiting").max_height(height).min_scrolled_height(height).auto_shrink([false, true]);
             list.show(ui, |ui| {
-                if waiting.is_empty() {
+                for (one, name) in suggested.iter().zip(&to) {
+                    part(ui, ("suggested", &one.number.to_string()), |ui| {
+                        ui.add_space(6.0);
+                        let at = shown_time(Some(clock), one.made_ms);
+                        let heading = format!("{} (service) suggests, to {name}, {at}", service_name(&one.by));
+                        ui.add(Label::new(RichText::new(heading).strong()).wrap());
+                        let asked = match changing.as_mut().filter(|changing| changing.number == one.number) {
+                            Some(changing) => change_ui(ui, clock, changing, focus_to),
+                            None => suggested_ui(ui, one, name, *deleting == Some(one.number), focus_to),
+                        };
+                        wanted = asked.or(wanted.take());
+                    });
+                    ui.separator();
+                }
+                if waiting.is_empty() && suggested.is_empty() {
                     ui.label("No message waits to be sent.");
                 }
                 for (one, name) in waiting.iter().zip(&names) {
@@ -331,10 +391,15 @@ impl Window {
         let form = &mut self.later;
         match wanted {
             Some(Wanted::Change(number)) => {
+                if let Some(one) = form.suggested.iter().find(|one| one.number == number) {
+                    let when = written(clock, (clock.now_ms)() + HOUR_MS);
+                    form.changing = Some(Changing { number, suggested: true, when, text: one.text.clone() });
+                    (form.deleting, form.focus_to) = (None, Some(Focus::Text));
+                }
                 if let Some(one) = form.waiting.iter().find(|one| one.number == number) {
                     // One whose time has passed needs another.
                     let at = if one.at_ms > (clock.now_ms)() { one.at_ms } else { (clock.now_ms)() + HOUR_MS };
-                    form.changing = Some(Changing { number, when: written(clock, at), text: one.text.clone() });
+                    form.changing = Some(Changing { number, suggested: false, when: written(clock, at), text: one.text.clone() });
                     (form.deleting, form.focus_to) = (None, Some(Focus::When));
                 }
             }
@@ -361,8 +426,8 @@ impl Window {
         } else {
             form.open = false;
             let opener = form.opener.take();
-            if form.waiting.is_empty() {
-                // The button over the composer is gone with the last of them.
+            if form.by_button && opener.is_none_or(|opener| !form.buttons.contains(&opener)) {
+                // It is gone with the last message of its kind.
                 self.focus_to = Some(Return::Composer);
             } else {
                 self.give_focus_back(opener);
@@ -445,6 +510,65 @@ fn one_ui(ui: &mut Ui, clock: Clock, one: &Waiting, room: &str, asking: bool, fo
     wanted
 }
 
+/// What a person reads for the service at `address`.
+fn service_name(address: &str) -> &str {
+    address.strip_prefix("service:").unwrap_or(address)
+}
+
+/// One message that a service suggests, with what can be done with it. `asking`: whether it is to be deleted.
+fn suggested_ui(ui: &mut Ui, one: &Suggested, room: &str, asking: bool, focus_to: &mut Option<Focus>) -> Option<Wanted> {
+    let mut wanted = None;
+    let number = one.number;
+    if !one.answers.is_empty() {
+        ui.add(Label::new(RichText::new(format!("Answers {}", one.answers)).weak()).wrap());
+    }
+    // Tab reaches it, so that the list scrolls by keyboard.
+    let said = ui.add(Label::new(&one.text).wrap().sense(Sense::focusable_noninteractive()));
+    if said.gained_focus() {
+        said.scroll_to_me(None);
+    }
+    if !one.note.is_empty() {
+        ui.add(Label::new(format!("Note to you, which is not sent: {}", one.note)).wrap());
+    }
+    ui.weak("If you send it, it is your message: the room is not told that a service wrote it.");
+    if asking {
+        ui.label("Delete this suggestion? It is not sent then.");
+    }
+    ui.horizontal_wrapped(|ui| {
+        let button = |ui: &mut Ui, text: &str| {
+            let button = ui.button(text);
+            ui.ctx().accesskit_node_builder(button.id, |node| node.set_label(format!("{text}: suggestion {number} to {room}")));
+            button
+        };
+        if asking {
+            let keep = button(ui, "Keep");
+            focus_if(focus_to, Focus::Keep(number), &keep);
+            if keep.clicked() {
+                wanted = Some(Wanted::Keep(number));
+            }
+            if button(ui, "Delete").clicked() {
+                wanted = Some(Wanted::Do(Act::Remove(number), "The suggestion is deleted."));
+            }
+            return;
+        }
+        if button(ui, "Send as you").clicked() {
+            wanted = Some(Wanted::Do(Act::Change { number, at_ms: 0, text: one.text.clone() }, "The message is being sent."));
+        }
+        let change = button(ui, "Change or send later");
+        focus_if(focus_to, Focus::Change(number), &change);
+        if change.clicked() {
+            wanted = Some(Wanted::Change(number));
+        }
+        let delete = button(ui, "Delete");
+        focus_if(focus_to, Focus::Delete(number), &delete);
+        if delete.clicked() {
+            wanted = Some(Wanted::Ask(number));
+        }
+    });
+    ui.add_space(6.0);
+    wanted
+}
+
 /// The message while it is being changed.
 fn change_ui(ui: &mut Ui, clock: Clock, changing: &mut Changing, focus_to: &mut Option<Focus>) -> Option<Wanted> {
     let mut wanted = None;
@@ -452,9 +576,16 @@ fn change_ui(ui: &mut Ui, clock: Clock, changing: &mut Changing, focus_to: &mut 
     let focus = focus_to.take_if(|focus| *focus == Focus::When).is_some();
     when_ui(ui, clock, &mut changing.when, focus);
     let label = ui.label("What it says");
-    ui.add(TextEdit::multiline(&mut changing.text).char_limit(MAX_DRAFT_CHARS).desired_rows(3).desired_width(f32::INFINITY)).labelled_by(label.id);
-    ui.horizontal(|ui| {
-        if ui.button("Save the change").clicked() {
+    let words = TextEdit::multiline(&mut changing.text).char_limit(MAX_DRAFT_CHARS).desired_rows(3).desired_width(f32::INFINITY);
+    let words = ui.add(words).labelled_by(label.id);
+    focus_if(focus_to, Focus::Text, &words);
+    ui.horizontal_wrapped(|ui| {
+        if changing.suggested && ui.button("Send as you now").clicked() {
+            let text = changing.text.trim().to_owned();
+            wanted = Some(Wanted::Do(Act::Change { number: changing.number, at_ms: 0, text }, "The message is being sent."));
+        }
+        let save = if changing.suggested { "Send as you at that time" } else { "Save the change" };
+        if ui.button(save).clicked() {
             wanted = Some(match read_time(clock, &changing.when) {
                 Ok(at_ms) => {
                     let text = changing.text.trim().to_owned();

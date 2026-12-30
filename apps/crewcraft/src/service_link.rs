@@ -18,6 +18,7 @@ use crewcraft_proto::request::{FEATURE_RENEWAL, Request, Response, decode_respon
 use crewcraft_proto::service_post::decode_posted;
 use crewcraft_proto::service_read::{MAX_ROW_BYTES, ReadPage, decode_page};
 use crewcraft_proto::service_rooms::{self, OwnRoom, decode_rooms_page};
+use crewcraft_proto::suggestions::{Suggest, Told, decode_fates};
 
 /// The client name a service's connection gives in its `Hello`.
 pub const CLIENT_NAME: &str = "crewcraft-service";
@@ -98,6 +99,20 @@ impl<S: Read + Write> ServiceLink<S> {
     /// `post` does.
     pub fn reply(&mut self, room: &str, quoted: u64, key: &str, text: &str) -> Result<(u64, bool), LinkError> {
         self.posted(&Request::ServiceReply { room: room.to_owned(), quoted, key: key.to_owned(), text: text.to_owned() })
+    }
+
+    /// Suggest a message to a person, once for its key (task T553). Answers as `post` does, with the suggestion's number.
+    pub fn suggest(&mut self, suggest: Suggest) -> Result<(u64, bool), LinkError> {
+        self.posted(&Request::ServiceSuggest(suggest))
+    }
+
+    /// What became of the newest suggestions of this service, after taking `withdraw` back (task T553).
+    pub fn suggestions(&mut self, withdraw: Option<u64>) -> Result<Vec<Told>, LinkError> {
+        let (id, _) = self.answered(&Request::ServiceSuggestions { withdraw })?;
+        match decode_fates(&receive(&mut self.stream, MAX_PAGE)?).map_err(|_| LinkError::Protocol)? {
+            (answered, told) if answered == id => Ok(told),
+            _ => Err(LinkError::Protocol),
+        }
     }
 
     /// The messages of `room` that changed after the position `after`, and the position to ask after next (task T622b).

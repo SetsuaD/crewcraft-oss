@@ -20,6 +20,7 @@ use crewcraft_proto::presence::{
 };
 use crewcraft_proto::reports::{Handle, Report};
 use crewcraft_proto::room_settings::RoomSetting;
+use crewcraft_proto::suggestions::Suggested;
 
 use crate::chat_session::ChatError;
 use crate::lab_client::LabError;
@@ -27,7 +28,7 @@ use crate::signed_in::{FileOpError, SignedInSession};
 use crate::worker::{downloads_path, path_in};
 
 /// The commands, for the chat's help.
-pub const COMMANDS: &str = "sync, send <file> [| <message>], save <cursor> [<folder>], read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], search [--active|--archive|--here] [--every] <words>, files [--images|--documents] [--here] [--every] [<words>], every-room [<words>], look <room> [<cursor>], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], out-of-office [off|[from <YYYY-MM-DD HH:MM>] until <YYYY-MM-DD HH:MM> [<message>]], writing, seen, receipts [on|off], groups, report <cursor> [<why>], reports [close|delete <number>], feedback idea|problem [--little|--stops-me|--stops-all] <title> | <details>, later <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>], poll [--several] [--named] <question> | <choice> | <choice>..., polls [<cursor>], vote <cursor> <number>...|none, poll-close <cursor>";
+pub const COMMANDS: &str = "sync, send <file> [| <message>], save <cursor> [<folder>], read [<cursor>], unread [<cursor>], pin, unpin, hide, unhide, notify [all|mentions|nothing], sections, section put <name>|none|up|down|make <name>|remove <name>|raise <name>|lower <name>|rename <name> = <new name>, versions <cursor>, calls [missed], search [--active|--archive|--here] [--every] <words>, files [--images|--documents] [--here] [--every] [<words>], every-room [<words>], look <room> [<cursor>], status [automatic|available|busy|dnd|back-soon|away|offline [for <minutes>] [<message>]], out-of-office [off|[from <YYYY-MM-DD HH:MM>] until <YYYY-MM-DD HH:MM> [<message>]], writing, seen, receipts [on|off], groups, report <cursor> [<why>], reports [close|delete <number>], feedback idea|problem [--little|--stops-me|--stops-all] <title> | <details>, later <YYYY-MM-DD HH:MM> <text>, waiting [now|delete <number>], suggestions [send|delete <number>], suggestions send <number> <other text>, suggestions later <number> <YYYY-MM-DD HH:MM>, poll [--several] [--named] <question> | <choice> | <choice>..., polls [<cursor>], vote <cursor> <number>...|none, poll-close <cursor>";
 
 const NO_POLLS: &str = "This server has no polls.";
 const NO_LATER: &str = "This server does not send messages later.";
@@ -63,6 +64,7 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
         "poll-close" => close_poll(session, room, rest),
         "later" => later(session, room, rest),
         "waiting" => waiting(session, rest),
+        "suggestions" => suggestions(session, rest),
         "report" => report(session, room, rest),
         "reports" => reports(session, rest),
         "feedback" => feedback(session, rest),
@@ -308,6 +310,51 @@ fn waiting(session: &mut SignedInSession, rest: &str) -> Result<String, String> 
         format!("{} {at} {}{stopped}: {}{files}", one.number, printable(&one.room), printable(&one.text.replace('\n', " ")))
     };
     Ok(waiting.iter().map(line).collect::<Vec<_>>().join("\n"))
+}
+
+/// `suggestions [send|delete <number>]`, `suggestions send <number> <other text>` and `suggestions later <number> <time>`
+/// (task T553): the messages that services suggest to the person, who alone sends them.
+fn suggestions(session: &mut SignedInSession, rest: &str) -> Result<String, String> {
+    const USAGE: &str =
+        "Use suggestions, suggestions send <number> [<other text>], suggestions later <number> <YYYY-MM-DD HH:MM> or suggestions delete <number>.";
+    let clock = crate::local_clock::clock();
+    let suggested = session.suggestions().map_err(failed("What is suggested"))?;
+    if !rest.is_empty() {
+        let (what, rest) = rest.split_once(' ').ok_or(USAGE)?;
+        let (number, more) = rest.split_once(' ').map_or((rest, ""), |(number, more)| (number, more.trim()));
+        let number = number.parse::<u64>().map_err(|_| USAGE)?;
+        let one = suggested.iter().find(|one| one.number == number).ok_or("Nothing is suggested under that number.")?;
+        let (act, done) = match (what, more) {
+            ("send", "") => (Act::Change { number, at_ms: 0, text: one.text.clone() }, "It is being sent."),
+            ("send", other) => (Act::Change { number, at_ms: 0, text: other.to_owned() }, "It is being sent."),
+            ("later", time) if !time.is_empty() => {
+                let at_ms = crewcraft_desktop_ui::later::read_time(clock, time)?;
+                (Act::Change { number, at_ms, text: one.text.clone() }, "It waits for its time: see waiting.")
+            }
+            ("delete", "") => (Act::Remove(number), "It is not sent."),
+            _ => return Err(USAGE.into()),
+        };
+        session.waiting(Some(act)).map_err(failed("Doing that"))?;
+        return Ok(done.into());
+    }
+    if suggested.is_empty() {
+        return Ok("No service suggests a message.".into());
+    }
+    let line = |one: &Suggested| {
+        let shown = |label: &str, text: &str| {
+            if text.is_empty() { String::new() } else { format!("\n    {label}: {}", printable(&text.replace('\n', " "))) }
+        };
+        let (by, room) = (printable(&one.by), printable(&one.room));
+        let at = crewcraft_desktop_ui::shown_time(Some(clock), one.made_ms);
+        format!(
+            "{} {at} {by} to {room}: {}{}{}",
+            one.number,
+            printable(&one.text.replace('\n', " ")),
+            shown("Answers", &one.answers),
+            shown("Note", &one.note)
+        )
+    };
+    Ok(suggested.iter().map(line).collect::<Vec<_>>().join("\n"))
 }
 
 /// `report <cursor> [<why>]`: tell the moderators about the message there.

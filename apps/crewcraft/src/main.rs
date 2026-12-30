@@ -167,6 +167,18 @@ fn run(args: &[OsString]) -> io::Result<()> {
             use crewcraft::service_news::Until;
             service_news(Path::new(store), Path::new(places), if until == "wait" { Until::Something } else { Until::Stopped })?
         }
+        [service, suggest, store, person, room, key, options @ ..] if service == "service" && suggest == "suggest" => {
+            service_suggest(Path::new(store), text_arg(person)?, text_arg(room)?, text_arg(key)?, options)?
+        }
+        [service, suggestions, store, withdraw @ ..]
+            if service == "service" && suggestions == "suggestions" && (withdraw.is_empty() || withdraw.len() == 2 && withdraw[0] == "withdraw") =>
+        {
+            let withdraw = withdraw.get(1).map(|number| position(text_arg(number)?)).transpose()?;
+            let kept = crewcraft::service_cli::suggestions_keeping(Path::new(store), withdraw, SERVICE_ENROLL_TIMEOUT);
+            let (told, certificate) = kept.map_err(refused_suggestion)?;
+            print!("{}", crewcraft::service_read_json::suggestions(&told));
+            certificate_note(certificate);
+        }
         [service, reply, store, room, message, key] if service == "service" && reply == "reply" => {
             let (room, message, key) = (text_arg(room)?, position(text_arg(message)?)?, text_arg(key)?);
             service_post(|text| crewcraft::service_cli::reply_keeping(Path::new(store), room, message, key, text, SERVICE_ENROLL_TIMEOUT))?
@@ -198,6 +210,13 @@ fn run(args: &[OsString]) -> io::Result<()> {
             eprintln!("    Post the text on standard input in the direct message of the service and one person, once for the key.");
             eprintln!("    People must be allowed to write to the service (crewcraft-server service-direct). Prints what service");
             eprintln!("    post prints.");
+            eprintln!("crewcraft service suggest <store-folder> <email> <room> <key> [--answers <message>] [--note-file <file>]");
+            eprintln!("    Suggest the text on standard input to one person as a message for that room, once for the key. Only the");
+            eprintln!("    person sends it, in their own name, changed or not. The note is for them alone. The person and the service");
+            eprintln!("    must have a direct message. Prints the suggestion's number and \"suggested\" or \"found\".");
+            eprintln!("crewcraft service suggestions <store-folder> [withdraw <number>]");
+            eprintln!("    Print what became of the service's last 100 suggestions, one JSON object a line: \"waiting\", \"later\" (the");
+            eprintln!("    person sends it at a time), \"sent\" or \"dropped\". With withdraw, take back one that waits first.");
             eprintln!("crewcraft service room <store-folder> <record> <room-name> <email>...");
             eprintln!("crewcraft service link <store-folder> <room> [<message>]");
             eprintln!("    Make sure there is a room for a record in another system, such as a ticket, and that these people are in");
@@ -266,6 +285,39 @@ fn service_post(
     println!("{} {}", posted.cursor, if posted.found { "found" } else { "posted" });
     certificate_note(certificate);
     Ok(())
+}
+
+/// `service suggest` (task T553). The text comes from standard input and the note from a file, so neither is in a command line.
+fn service_suggest(store: &Path, person: &str, room: &str, key: &str, options: &[std::ffi::OsString]) -> io::Result<()> {
+    use crewcraft_proto::suggestions::{MAX_NOTE, Suggest};
+    let mut suggest = Suggest { person: person.into(), room: room.into(), quoted: None, key: key.into(), text: String::new(), note: String::new() };
+    let mut options = options.iter();
+    while let Some(option) = options.next() {
+        let value = options.next().ok_or_else(|| invalid("--answers needs a message's number, and --note-file a file"))?;
+        match option.to_str() {
+            Some("--answers") => suggest.quoted = Some(position(text_arg(value)?)?),
+            Some("--note-file") => {
+                File::open(Path::new(value))?.take(MAX_NOTE as u64 + 1).read_to_string(&mut suggest.note)?;
+                if suggest.note.len() > MAX_NOTE {
+                    return Err(invalid("the note is longer than 2048 bytes"));
+                }
+            }
+            _ => return Err(invalid("the options are --answers <message> and --note-file <file>")),
+        }
+    }
+    suggest.text = crewcraft::service_cli::read_text(&mut io::stdin().lock()).map_err(io::Error::other)?;
+    let (made, certificate) = crewcraft::service_cli::suggest_keeping(store, suggest, SERVICE_ENROLL_TIMEOUT).map_err(refused_suggestion)?;
+    println!("{} {}", made.cursor, if made.found { "found" } else { "suggested" });
+    certificate_note(certificate);
+    Ok(())
+}
+
+/// A refusal prints its code, as `service_post`.
+fn refused_suggestion(error: crewcraft::service_cli::ServiceError) -> io::Error {
+    if let crewcraft::service_cli::ServiceError::NotSuggested(code) = error {
+        println!("refused {code}");
+    }
+    io::Error::other(error)
 }
 
 /// `service room` (task T494): the room of a record, for a program. A refusal prints its code, as `service_post`.

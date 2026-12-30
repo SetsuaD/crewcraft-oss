@@ -1573,6 +1573,32 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         }
     }
 
+    /// Whether services can suggest messages to the person (`more::SUGGESTIONS`, task T553). What to do with one is
+    /// `waiting`'s, so that is needed too.
+    pub fn suggestions_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::SUGGESTIONS != 0 && self.later_offered()
+    }
+
+    /// The messages that services suggest to the person (task T553).
+    pub fn suggestions(&mut self, deadline: Instant) -> Result<Vec<crewcraft_proto::suggestions::Suggested>, ChatError> {
+        if !self.suggestions_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = match self.exchange(Request::Suggestions, 0, 0, deadline)? {
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Suggestions { id: answered, suggestions } = event
+                    && answered == id
+                {
+                    return Ok(suggestions);
+                }
+            }
+        }
+    }
+
     /// Whether messages can be reported to the server's moderators (`more::REPORTS`, task T486).
     pub fn reports_offered(&self) -> bool {
         self.more & crewcraft_proto::more::REPORTS != 0

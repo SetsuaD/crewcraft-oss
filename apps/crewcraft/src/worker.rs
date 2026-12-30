@@ -62,6 +62,7 @@ use crewcraft_proto::polls::{NewPoll, Polls};
 use crewcraft_proto::receipts::Receipts;
 use crewcraft_proto::reports::{Handle, Reports};
 use crewcraft_proto::room_details::Detail;
+use crewcraft_proto::suggestions::Suggested;
 use crewcraft_proto::teams::{ChannelKind, SharedChannel, Team, TeamAsk};
 use crewcraft_ui_model::guest::{GuestCommand, GuestMeetingChange, GuestUpdate};
 use crewcraft_ui_model::library::{self, News, NotPut, Put};
@@ -349,6 +350,8 @@ pub enum Event {
     KeptForLater(Result<(), String>),
     /// The person's messages that wait to be sent, whenever they changed and after `Waiting`.
     Waiting(Vec<Waiting>),
+    /// The messages that services suggest to the person (task T553), whenever they changed.
+    Suggestions(Vec<Suggested>),
     /// Why `Waiting` did nothing.
     WaitingFailed(String),
     /// Whether messages can be reported to the server's moderators, before every `SignedIn` (task T486).
@@ -1417,6 +1420,7 @@ impl Worker {
             receipts_sent: None,
             reports_sent: None,
             waiting_sent: Vec::new(),
+            suggestions_sent: None,
             polls_known: None,
             poll_names: None,
             looking: None,
@@ -1694,6 +1698,8 @@ struct Run {
     poll_names: Option<(String, u64)>,
     /// The last `Event::Waiting` (T487).
     waiting_sent: Vec<Waiting>,
+    /// The last `Event::Suggestions` on this connection (T553).
+    suggestions_sent: Option<Vec<Suggested>>,
     /// The last `Event::Reports` (T486).
     reports_sent: Option<Reports>,
     /// The last `Event::Receipts` (T485).
@@ -2202,6 +2208,7 @@ impl Run {
         let pages_files = session.pages_files();
         self.polls_known = None;
         self.waiting_sent.clear();
+        self.suggestions_sent = None;
         self.reports_sent = None;
         self.polls = 0;
         self.session = Some(session);
@@ -3515,17 +3522,34 @@ impl Run {
         }
     }
 
+    /// Look what services suggest to the person (T553).
+    fn refresh_suggestions(&mut self) {
+        match self.session.as_mut().map(SignedInSession::suggestions) {
+            Some(Ok(suggestions)) if self.suggestions_sent.as_ref() != Some(&suggestions) => {
+                self.suggestions_sent = Some(suggestions.clone());
+                self.emit(Event::Suggestions(suggestions));
+            }
+            Some(Err(error)) => {
+                self.request_failed(error);
+            }
+            _ => {}
+        }
+    }
+
     /// Change a message that waits, or take it back (T487).
     fn waiting(&mut self, act: Act) {
         let why = match self.session.as_mut().map(|session| session.waiting(Some(act))) {
             None => NOT_CONNECTED.to_owned(),
             Some(Ok(waiting)) => {
                 self.waiting_sent.clone_from(&waiting);
+                // First, so that a suggestion that became one of these is in one list only.
+                self.refresh_suggestions();
                 return self.emit(Event::Waiting(waiting));
             }
             Some(Err(LabError::Chat(ChatError::Rejected(E_NO_SUCH_MESSAGE)))) => {
                 // It was sent in the meantime, or taken back on another device.
                 self.refresh_waiting();
+                self.refresh_suggestions();
                 "That message does not wait any more.".to_owned()
             }
             Some(Err(error)) => self.request_failed(error).to_string(),
@@ -4703,6 +4727,7 @@ impl Run {
             self.refresh_sections();
             self.refresh_reports();
             self.refresh_waiting();
+            self.refresh_suggestions();
         }
         if self.followed.is_empty() && self.open_guest_lobby.is_none() {
             if let Some(session) = self.session.as_mut()

@@ -9,6 +9,7 @@
 
 use crewcraft_proto::service_read::Row;
 use crewcraft_proto::service_rooms::OwnRoom;
+use crewcraft_proto::suggestions::{Fate, Told};
 use serde_json::{Value, json};
 
 use crate::service_cli::RoomChanges;
@@ -64,6 +65,21 @@ pub fn rooms(rooms: &[OwnRoom]) -> String {
         format!("{}\n", json!({ "room": room.room, "name": room.name, "direct": room.direct, "reads": room.head.is_some(), "position": room.head }))
     };
     rooms.iter().map(line).collect()
+}
+
+/// The lines of `service suggestions` (task T553): one for each, with what became of it.
+pub fn suggestions(told: &[Told]) -> String {
+    let state = |fate| match fate {
+        Fate::Waiting => "waiting",
+        Fate::Later => "later",
+        Fate::Sent => "sent",
+        Fate::Dropped => "dropped",
+    };
+    let line = |one: &Told| {
+        let line = json!({ "suggestion": one.number, "person": one.person, "room": one.room, "key": one.key, "state": state(one.fate) });
+        format!("{line}\n")
+    };
+    told.iter().map(line).collect()
 }
 
 /// The one line for a refusal, with the server's code.

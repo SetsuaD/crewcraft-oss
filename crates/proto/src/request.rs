@@ -87,6 +87,8 @@
 //!   page (183).
 //! - tag 111 `ServiceDirect` (task T552): a service account's message to one person, in their direct message. See
 //!   `service_post`.
+//! - tags 112 `ServiceSuggest`, 113 `ServiceSuggestions` and 114 `Suggestions` (task T553): messages a service account
+//!   suggests to a person. See `suggestions`.
 //! - tag 94 `LookInto` (task T495), announced by `more::LOOK_INTO`: a moderator lists the server's rooms or reads one. See
 //!   `look_into` for its fields and its frame (169).
 //! - tag 95 `Feedback` (task T506), announced by `more::FEEDBACK`: what a person says about the app. See `feedback` for its
@@ -442,6 +444,10 @@ pub const SHARE_DOCUMENT: u8 = 109;
 pub const SERVICE_ROOMS: u8 = 110;
 /// `ServiceDirect` (task T552).
 pub const SERVICE_DIRECT: u8 = 111;
+/// `ServiceSuggest`, `ServiceSuggestions` and `Suggestions` (task T553).
+pub const SERVICE_SUGGEST: u8 = 112;
+pub const SERVICE_SUGGESTIONS: u8 = 113;
+pub const SUGGESTIONS: u8 = 114;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -828,6 +834,14 @@ pub enum Request {
         key: String,
         text: String,
     },
+    /// Suggest a message to a person, as this connection's service account (task T553).
+    ServiceSuggest(crate::suggestions::Suggest),
+    /// What became of what this connection's service account suggested, after taking `withdraw` back.
+    ServiceSuggestions {
+        withdraw: Option<u64>,
+    },
+    /// The messages that services suggest to this connection's person.
+    Suggestions,
     /// The rooms this connection's service account is in, by short name, from the first after `after` on (task T551).
     ServiceRooms {
         after: String,
@@ -1142,6 +1156,20 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             write_str(&mut out, room_name, 1, MAX_NAME)?;
             write_str(&mut out, key, 1, crate::service_post::MAX_KEY)?;
             write_str(&mut out, text, 0, MAX_BODY)?;
+        }
+        Request::ServiceSuggest(suggest) => {
+            out.push(SERVICE_SUGGEST);
+            out.extend_from_slice(&id.to_be_bytes());
+            crate::suggestions::write_suggest(&mut out, suggest)?;
+        }
+        Request::ServiceSuggestions { withdraw } => {
+            out.push(SERVICE_SUGGESTIONS);
+            out.extend_from_slice(&id.to_be_bytes());
+            out.extend_from_slice(&withdraw.unwrap_or(0).to_be_bytes());
+        }
+        Request::Suggestions => {
+            out.push(SUGGESTIONS);
+            out.extend_from_slice(&id.to_be_bytes());
         }
         Request::ServiceDirect { person, key, text } => {
             out.push(SERVICE_DIRECT);
@@ -1714,7 +1742,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != CALL_ACT
         && tag != SET_ABSENCE
         && tag != LIST_GROUPS
-        && !(CREATE_TEAM..=SERVICE_DIRECT).contains(&tag)
+        && !(CREATE_TEAM..=SUGGESTIONS).contains(&tag)
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -1825,6 +1853,9 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             let people = crate::new_room::read_people(bytes, &mut pos, crate::new_room::MAX_ROOM_PEOPLE)?;
             Request::ServiceRoom { record, name, people }
         }
+        SERVICE_SUGGEST => Request::ServiceSuggest(crate::suggestions::read_suggest(bytes, &mut pos)?),
+        SERVICE_SUGGESTIONS => Request::ServiceSuggestions { withdraw: Some(read_u64(bytes, &mut pos)?).filter(|number| *number != 0) },
+        SUGGESTIONS => Request::Suggestions,
         SERVICE_DIRECT => {
             let person = read_string(bytes, &mut pos, 1, MAX_AUTHOR)?;
             let key = read_string(bytes, &mut pos, 1, crate::service_post::MAX_KEY)?;
@@ -2815,7 +2846,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 112, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 115, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

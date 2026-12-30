@@ -425,6 +425,8 @@ pub enum Update {
     KeptForLater(Result<(), String>),
     /// The person's messages that wait to be sent, whenever they changed.
     Waiting(Vec<crewcraft_client_core::later::Waiting>),
+    /// The messages that services suggest to the person, whenever they changed (T553).
+    Suggestions(Vec<crewcraft_client_core::suggestions::Suggested>),
     /// Why a waiting message could not be changed.
     WaitingFailed(String),
     /// Whether the server passes on what people say about the app (T506).
@@ -866,6 +868,7 @@ impl fmt::Debug for Update {
             Self::LaterOffered(offered) => f.debug_tuple("LaterOffered").field(offered).finish(),
             Self::KeptForLater(answer) => f.debug_tuple("KeptForLater").field(answer).finish(),
             Self::Waiting(waiting) => f.debug_tuple("Waiting").field(waiting).finish(),
+            Self::Suggestions(suggestions) => f.debug_tuple("Suggestions").field(suggestions).finish(),
             Self::WaitingFailed(why) => f.debug_tuple("WaitingFailed").field(why).finish(),
             Self::FeedbackOffered(offered) => f.debug_tuple("FeedbackOffered").field(offered).finish(),
             Self::FeedbackAnswered(answer) => f.debug_tuple("FeedbackAnswered").field(answer).finish(),
@@ -1860,6 +1863,7 @@ impl Window {
             Update::LaterOffered(offered) => self.later.offered = offered,
             Update::KeptForLater(answer) => self.kept_for_later(answer),
             Update::Waiting(waiting) => self.waiting_told(waiting),
+            Update::Suggestions(suggestions) => self.suggestions_told(suggestions),
             Update::WaitingFailed(why) => self.later.failed(why),
             Update::FeedbackOffered(offered) => self.feedback.offered = offered,
             Update::FeedbackAnswered(answer) => self.feedback_answered(answer),

@@ -1077,6 +1077,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::LaterOffered(offered) => vec![Update::LaterOffered(offered)],
         Event::KeptForLater(answer) => vec![Update::KeptForLater(answer)],
         Event::Waiting(waiting) => vec![Update::Waiting(waiting)],
+        Event::Suggestions(suggestions) => vec![Update::Suggestions(suggestions)],
         Event::WaitingFailed(why) => vec![Update::WaitingFailed(why)],
         Event::FeedbackOffered(offered) => vec![Update::FeedbackOffered(offered)],
         Event::FeedbackAnswered(answer) => vec![Update::FeedbackAnswered(answer)],

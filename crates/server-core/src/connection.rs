@@ -330,6 +330,7 @@ impl Connection {
                 .or_else(|| continuation(s, user, request, now))
                 .or_else(|| service_post(s, people, user, request, now))
                 .or_else(|| service_reads(s, user, request, now))
+                .or_else(|| suggestions(s, people, user, request, now))
                 .or_else(|| service_room(s, people, user, request, now))
                 .or_else(|| new_room(s, people, user, request, now))
                 .or_else(|| teams(s, people, user, request, now))
@@ -380,6 +381,8 @@ impl Connection {
                     | Request::ServiceRoom { .. }
                     | Request::ServiceRooms { .. }
                     | Request::ServiceDirect { .. }
+                    | Request::ServiceSuggest(_)
+                    | Request::ServiceSuggestions { .. }
             );
             let allowed =
                 if self.service { service_post || matches!(request, Request::Ping | Request::RenewCertificate { .. }) } else { !service_post };
@@ -420,6 +423,7 @@ impl Connection {
             let find_on = self.more & crewcraft_proto::more::FIND != 0;
             let file_pages_on = self.more & crewcraft_proto::more::FILE_PAGES != 0;
             let look_into_on = self.more & crewcraft_proto::more::LOOK_INTO != 0;
+            let suggestions_on = self.more & crewcraft_proto::more::SUGGESTIONS != 0;
             let later_on = self.more & crewcraft_proto::more::LATER != 0;
             let reports_on = self.more & crewcraft_proto::more::REPORTS != 0;
             let call_history_on = self.more & crewcraft_proto::more::CALL_HISTORY != 0;
@@ -499,6 +503,7 @@ impl Connection {
                 || (matches!(request, Request::PostPoll { .. } | Request::Polls { .. } | Request::Vote { .. } | Request::ClosePoll { .. })
                     && !polls_on)
                 || (matches!(request, Request::Later { .. } | Request::Waiting { .. }) && !later_on)
+                || (matches!(request, Request::Suggestions) && !(suggestions_on && later_on))
                 || (matches!(request, Request::Report { .. } | Request::Reports { .. }) && !reports_on)
                 || (matches!(post, Request::Quote { .. }) && !quotes_on)
                 || (matches!(request, Request::Marked { .. }) && !marks_on)
@@ -647,6 +652,14 @@ impl Connection {
                 }
                 Some(Follow::Waiting(waiting)) => {
                     let frame = crewcraft_proto::later::encode_waiting(id, &waiting).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::Suggestions(suggestions)) => {
+                    let frame = crewcraft_proto::suggestions::encode_suggestions(id, &suggestions).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::Fates(told)) => {
+                    let frame = crewcraft_proto::suggestions::encode_fates(id, &told).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Reports(reports)) => {
@@ -1258,6 +1271,34 @@ fn service_reads(server: &mut DurableServer, user: &str, request: &Request, now_
         Err(ReadError::Post(ServicePostError::Conflict)) => E_CONFLICT,
         Err(ReadError::Post(ServicePostError::Durable(DurableError::Server(error)))) => error_code(error),
         Err(ReadError::Post(ServicePostError::Durable(error))) => return Some(Err(DurableConnError::Storage(error))),
+    };
+    Some(Ok((refusal_of(code), None)))
+}
+
+/// Answer `ServiceSuggest` and `ServiceSuggestions`, a service account's, and `Suggestions`, a person's (task T553): `None` for
+/// any other request. A storage failure is fatal.
+fn suggestions(s: &mut DurableServer, people: &dyn People, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+    use crate::dispatch::{E_BAD_KEY, E_CONFLICT, E_NO_SUCH_MESSAGE, E_NO_SUCH_PERSON, E_NOT_ALLOWED, E_TOO_MANY_WAITING, error_code};
+    use crate::suggestions::SuggestError;
+    let list = |follow| (Response::Ok { cursor: 0 }, Some(follow));
+    let answered = match request {
+        Request::Suggestions => Ok(list(Follow::Suggestions(s.suggestions(user)))),
+        Request::ServiceSuggest(suggest) => {
+            s.suggest(user, suggest, people, now_ms).map(|posted| (Response::Ok { cursor: posted.cursor }, Some(Follow::ServicePosted(posted.found))))
+        }
+        Request::ServiceSuggestions { withdraw } => s.suggested_by(user, *withdraw).map(|told| list(Follow::Fates(told))),
+        _ => return None,
+    };
+    let code = match answered {
+        Ok(answer) => return Some(Ok(answer)),
+        Err(SuggestError::BadKey) => E_BAD_KEY,
+        Err(SuggestError::Conflict) => E_CONFLICT,
+        Err(SuggestError::NotAllowed) => E_NOT_ALLOWED,
+        Err(SuggestError::NoSuchPerson) => E_NO_SUCH_PERSON,
+        Err(SuggestError::NoSuchMessage | SuggestError::NotWaiting) => E_NO_SUCH_MESSAGE,
+        Err(SuggestError::TooMany) => E_TOO_MANY_WAITING,
+        Err(SuggestError::Durable(DurableError::Server(error))) => error_code(error),
+        Err(SuggestError::Durable(error)) => return Some(Err(DurableConnError::Storage(error))),
     };
     Some(Ok((refusal_of(code), None)))
 }
@@ -1906,6 +1947,9 @@ enum Follow {
     Polls(crewcraft_proto::polls::Answer),
     /// The frame answering `Waiting` (task T487).
     Waiting(Vec<crewcraft_proto::later::Waiting>),
+    /// The frames answering `Suggestions` and `ServiceSuggestions` (task T553).
+    Suggestions(Vec<crewcraft_proto::suggestions::Suggested>),
+    Fates(Vec<crewcraft_proto::suggestions::Told>),
     /// The frame answering `Reports` (task T486).
     Reports(crewcraft_proto::reports::Reports),
     /// The frame answering `Receipts` (task T485).

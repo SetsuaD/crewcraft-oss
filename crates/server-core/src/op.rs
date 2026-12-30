@@ -80,6 +80,8 @@
 //! - tag 77 `LibraryDrop` (T541): `str room | u32 entry`: this entry of the bin is gone for good, with what was in it
 //! - tag 78 `LibraryShare` (T544): `u64 now_ms | str room | str actor | 16 share | u8 what` and: 1 made `u32 entry | u8 may_save
 //!   (0 or 1) | u8 days`; 2 ended; 3 opened for the first time; 4 saved `u16 seen | 16 source | 16 file`
+//! - tag 79 `Suggest` (T553): `u64 number | u64 now_ms | u64 quoted (0 none) | str by | str person | str room | str key |
+//!   str text | str note`: a service suggests a message to a person; `Later` or `LaterEnded` with its number decides it
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -487,6 +489,13 @@ pub enum Op {
         number: u64,
         kept: crate::later::Kept,
     },
+    /// The service at `by` suggests a message to a person, who may send it (task T553).
+    Suggest {
+        number: u64,
+        by: String,
+        suggest: crewcraft_proto::suggestions::Suggest,
+        now_ms: u64,
+    },
     /// An uploaded file that no message carries is gone (task T530).
     DropFile {
         file: [u8; 16],
@@ -682,6 +691,15 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
         Op::DropFile { file } => {
             out.push(DROP_FILE);
             out.extend_from_slice(file);
+        }
+        Op::Suggest { number, by, suggest, now_ms } => {
+            out.push(SUGGEST);
+            out.extend_from_slice(&number.to_be_bytes());
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            out.extend_from_slice(&suggest.quoted.unwrap_or(0).to_be_bytes());
+            [by, &suggest.person, &suggest.room, &suggest.key, &suggest.text, &suggest.note]
+                .into_iter()
+                .try_for_each(|field| encode_str(&mut out, field))?;
         }
         Op::LaterEnded { number } => {
             out.push(LATER_ENDED);
@@ -1586,6 +1604,16 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(Op::Library { room, actor, now_ms, change, file })
         }
+        SUGGEST => {
+            let [number, now_ms, quoted] = [decode_u64(bytes, &mut pos)?, decode_u64(bytes, &mut pos)?, decode_u64(bytes, &mut pos)?];
+            let mut field = || decode_str(bytes, &mut pos);
+            let (by, person, room, key, text, note) = (field()?, field()?, field()?, field()?, field()?, field()?);
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            let quoted = Some(quoted).filter(|quoted| *quoted != 0);
+            Ok(Op::Suggest { number, by, suggest: crewcraft_proto::suggestions::Suggest { person, room, quoted, key, text, note }, now_ms })
+        }
         LIBRARY_SHARE => {
             let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
             let (room, actor) = (decode_str(bytes, &mut pos)?, decode_str(bytes, &mut pos)?);
@@ -1846,6 +1874,8 @@ const LIBRARY: u8 = 76;
 const LIBRARY_DROP: u8 = 77;
 /// The tag of `Op::LibraryShare` (task T544).
 const LIBRARY_SHARE: u8 = 78;
+/// The tag of `Op::Suggest` (task T553).
+const SUGGEST: u8 = 79;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 
@@ -2285,6 +2315,17 @@ mod room_settings_tests {
 mod new_room_tests {
     use super::*;
 
+    fn suggestion() -> crewcraft_proto::suggestions::Suggest {
+        crewcraft_proto::suggestions::Suggest {
+            person: "ana@example.org".into(),
+            room: "plans".into(),
+            quoted: Some(3),
+            key: "k".into(),
+            text: "Yes, Friday".into(),
+            note: "They asked twice".into(),
+        }
+    }
+
     #[test]
     fn records_of_new_rooms_round_trip_and_refuse_partial_and_trailing_bytes() -> Result<(), CodecError> {
         let people = vec!["bo@example.org".into(), "cy@example.org".into()];
@@ -2301,6 +2342,7 @@ mod new_room_tests {
         let linked = link(Sharing::Make { entry: 3, may_save: true, days: 9 });
         let saved = link(Sharing::Save { seen: 1, source: [1; 16], file: [2; 16] });
         let (opened, ended) = (link(Sharing::Open), link(Sharing::End));
+        let suggested = Op::Suggest { number: 4, by: "service:helper".into(), suggest: suggestion(), now_ms: 7 };
         let named = Op::TeamName { team: "crew".into(), actor: "ana@example.org".into(), name: "Field crew".into(), now_ms: 7 };
         let direct = Op::Direct { actor: "bo@example.org".into(), person: "ana@example.org".into(), now_ms: 7 };
         let service_post =
@@ -2354,6 +2396,7 @@ mod new_room_tests {
             quote,
             service_reads,
             service_reply,
+            suggested,
         ] {
             let mut bytes = encode_op(&op)?;
             assert_eq!(decode_op(&bytes)?, op);

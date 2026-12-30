@@ -1,0 +1,53 @@
+{
+  "id": "T553-suggested-messages",
+  "title": "Messages that a service suggests and a person sends",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "apps/crewcraft-server/tests/t553_suggestion_commands.rs",
+    "apps/crewcraft-server/tests/t553_suggestions_in_app.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/room_commands.rs",
+    "apps/crewcraft/src/service_cli.rs",
+    "apps/crewcraft/src/service_link.rs",
+    "apps/crewcraft/src/service_read_json.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/client-core/src/lib.rs",
+    "crates/desktop-ui/src/later.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/tests/t553_suggestions_window.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/request.rs",
+    "crates/proto/src/suggestions.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/later.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/src/service_reads.rs",
+    "crates/server-core/src/suggestions.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/PARITY.md",
+    "docs/SECURITY-DESIGN.md",
+    "docs/SERVER.md"
+  ],
+  "test_path": "crates/server-core/tests/t553_suggestions.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t553_suggestions",
+  "depends_on": [
+    "T552-write-to-a-service",
+    "T487-send-later"
+  ],
+  "spec": "A service suggests a message to a person it has a direct message with, for a room both are in: `crewcraft service suggest <store> <email> <room> <key> [--answers <message>] [--note-file <file>]`, once for its key (request 112, room journal record 79). The person sees it in the list of messages that wait (request 114, frame 184, feature word bit 67108864, with the message it answers and the note) and sends it as it is or changed, now or later, or deletes it, through the requests of T487; it is then their message, and nothing is sent without such a request. The person must be able to write in the room, and the service must be in it and may answer only a message it may read. 40 wait for one person at most, and all of a service's end with the direct message. `crewcraft service suggestions <store> [withdraw <number>]` says what became of the last 100 (request 113, frame 185): waiting, later, sent or dropped. A room's command line has `suggestions [send|later|delete]`.",
+  "status": "done",
+  "context": [
+    "crates/server-core/src/suggestions.rs",
+    "crates/server-core/src/later.rs",
+    "crates/desktop-ui/src/later.rs",
+    "docs/SERVER.md"
+  ]
+}

@@ -311,7 +311,7 @@ impl DurableServer {
             let op = decode_op(record).map_err(|_| DurableError::Corrupt { index })?;
             // A message that waited for its time is a post from here on, and waits no more (task T487).
             let op = if let Op::SentLater { number, post } = op {
-                server.later.end(number);
+                server.later.sent(number);
                 *post
             } else {
                 op
@@ -1345,6 +1345,10 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         }
         Op::Later { number, kept } => {
             server.later.keep(number, kept);
+            Ok(0)
+        }
+        Op::Suggest { number, by, suggest, now_ms } => {
+            server.later.suggested(number, &by, suggest, now_ms);
             Ok(0)
         }
         Op::LaterEnded { number } => {

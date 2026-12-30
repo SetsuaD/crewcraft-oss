@@ -29,6 +29,7 @@ use crewcraft_enroll::place_link::PlaceLink;
 use crewcraft_proto::linked_room::LinkedRoom;
 use crewcraft_proto::service_read::ReadPage;
 use crewcraft_proto::service_rooms::OwnRoom;
+use crewcraft_proto::suggestions::{Suggest, Told};
 use x509_parser::prelude::{FromDer, X509Certificate};
 
 use crate::connect::Transport;
@@ -69,6 +70,8 @@ const E_BAD_NAME: u16 = 21;
 const E_TOO_MANY_ROOMS: u16 = 22;
 /// And a record's room: it has no space for the people named.
 const E_ROOM_FULL: u16 = 25;
+/// And a suggestion: that person has as many as can wait.
+const E_TOO_MANY_WAITING: u16 = 29;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceError {
@@ -112,6 +115,8 @@ pub enum ServiceError {
     RoomUnknown(LinkError),
     /// The server refused the post, with its code. Nothing was posted.
     NotPosted(u16),
+    /// The server refused a suggestion, or taking one back, with its code (task T553). Nothing changed.
+    NotSuggested(u16),
     /// The post's answer was lost, so it may or may not be in the room: post again with the same key and text.
     PostUnknown(LinkError),
 }
@@ -222,6 +227,25 @@ impl fmt::Display for ServiceError {
             ),
             Self::NotPosted(E_BAD_KEY) => f.write_str("nothing was posted: a key is 1 to 64 printable characters, with no space"),
             Self::NotPosted(code) => write!(f, "nothing was posted: the server refused (code {code})"),
+            Self::NotSuggested(E_NOT_ALLOWED) => f.write_str(
+                "nothing was suggested: the service and that person have no direct message. One of them writes to the other first \
+                 (crewcraft service direct), and it ends when the person takes the service out",
+            ),
+            Self::NotSuggested(E_NO_SUCH_ROOM) => f.write_str("nothing was suggested: there is no such room, or the service is not in it"),
+            Self::NotSuggested(E_NO_SUCH_PERSON) => f.write_str("nothing was suggested: that person cannot write in that room"),
+            Self::NotSuggested(E_NO_SUCH_MESSAGE) => f.write_str(
+                "nothing changed: there is no such message to answer, or not one the service may read; or no such suggestion waits any more",
+            ),
+            Self::NotSuggested(E_TOO_MANY_WAITING) => f.write_str("nothing was suggested: as many suggestions as can already wait for that person"),
+            Self::NotSuggested(E_CONFLICT) => {
+                f.write_str("nothing was suggested: that key was already used for another suggestion. A key names one; use a new key for a new one")
+            }
+            Self::NotSuggested(E_BAD_TEXT) => f.write_str("nothing was suggested: the text is empty or too long for one message"),
+            Self::NotSuggested(E_BAD_KEY) => f.write_str("nothing was suggested: a key is 1 to 64 printable characters, with no space"),
+            Self::NotSuggested(E_RATE_LIMITED) => {
+                f.write_str("nothing was suggested: the service did too much in a short time; try again in a moment")
+            }
+            Self::NotSuggested(code) => write!(f, "nothing changed: the server refused (code {code})"),
             Self::PostUnknown(error) => write!(
                 f,
                 "the server's answer was lost ({error:?}), so the message may or may not be in the room: run the same command again, with the \
@@ -441,6 +465,26 @@ pub fn reply_keeping(
     timeout: Duration,
 ) -> Result<(Posted, Certificate), ServiceError> {
     posted_keeping(store_dir, connect(store_dir, timeout)?, |link| link.reply(room, quoted, key, text))
+}
+
+/// Suggest a message to a person as the service whose record is in `store_dir`, once for its key (task T553): only the
+/// person sends it. Then `keep_certificate`, as `post_keeping`.
+pub fn suggest_keeping(store_dir: &Path, suggest: Suggest, timeout: Duration) -> Result<(Posted, Certificate), ServiceError> {
+    posted_keeping(store_dir, connect(store_dir, timeout)?, |link| link.suggest(suggest)).map_err(|error| match error {
+        ServiceError::NotPosted(code) => ServiceError::NotSuggested(code),
+        other => other,
+    })
+}
+
+/// What became of the suggestions of the service whose record is in `store_dir`, the newest first, after taking `withdraw`
+/// back (task T553). Then `keep_certificate`.
+pub fn suggestions_keeping(store_dir: &Path, withdraw: Option<u64>, timeout: Duration) -> Result<(Vec<Told>, Certificate), ServiceError> {
+    let mut link = connect(store_dir, timeout)?;
+    let told = link.suggestions(withdraw).map_err(|error| match error {
+        LinkError::Refused(code) => ServiceError::NotSuggested(code),
+        other => ServiceError::Link(other),
+    })?;
+    Ok((told, keep_certificate(store_dir, &mut link, unix_now())))
 }
 
 /// The room of `record`, a record in another system, for the service whose record is in `store_dir`: made with `name`

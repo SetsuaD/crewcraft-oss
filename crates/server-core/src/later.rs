@@ -4,24 +4,30 @@
 //! shows them to their author; the server program asks `due` again and again and calls `send_due`. A message is sent as
 //! `durable`, `quote` and `importance` send one its author writes now, under the same rules, and has the time it was sent.
 //!
+//! What a service suggests to a person (`suggestions`) has its number from the same row, and becomes such a message when the
+//! person sends it.
+//!
 //! The journal has one record for a message that waits, written again when it changes, and one that both sends it and ends
 //! the waiting, so that a server that stops in between never sends it twice.
 
 use std::collections::BTreeMap;
 
 use crewcraft_proto::later::{Act, Draft, MAX_AHEAD_MS, MAX_WAITING, Stopped, Waiting};
+use crewcraft_proto::suggestions::{Fate, Suggest};
 
 use crate::durable::{AttachError, DurableError, DurableServer, post_body};
 use crate::op::Op;
 use crate::quote::QuoteError;
 use crate::room_service::{RoomService, ServiceError};
 use crate::server::ServerError;
+use crate::suggestions::Suggestions;
 
 #[derive(Debug, Default)]
 pub(crate) struct Later {
     /// The number of the last one there was.
     last: u64,
     waiting: BTreeMap<u64, Kept>,
+    pub(crate) suggestions: Suggestions,
     /// The one whose post is being made: its record ends the waiting too.
     sending: Option<u64>,
 }
@@ -61,10 +67,29 @@ impl Later {
     pub(crate) fn keep(&mut self, number: u64, kept: Kept) {
         self.last = self.last.max(number);
         self.waiting.insert(number, kept);
+        self.suggestions.decided(number, Fate::Later);
     }
 
+    /// Keep what the service at `by` suggests as `number` (task T553).
+    pub(crate) fn suggested(&mut self, number: u64, by: &str, suggest: Suggest, now_ms: u64) {
+        self.last = self.last.max(number);
+        self.suggestions.keep(number, by, suggest, now_ms);
+    }
+
+    pub(crate) fn next(&self) -> u64 {
+        self.last + 1
+    }
+
+    /// It is not sent.
     pub(crate) fn end(&mut self, number: u64) {
         self.waiting.remove(&number);
+        self.suggestions.decided(number, Fate::Dropped);
+    }
+
+    /// It is sent.
+    pub(crate) fn sent(&mut self, number: u64) {
+        self.waiting.remove(&number);
+        self.suggestions.decided(number, Fate::Sent);
     }
 
     /// Whether a message that waits has `file`.
@@ -80,7 +105,7 @@ impl Later {
 
 impl DurableServer {
     /// Whether `user` could send `draft` now.
-    fn sendable(&self, user: &str, draft: &Draft) -> Result<(), LaterError> {
+    pub(crate) fn sendable(&self, user: &str, draft: &Draft) -> Result<(), LaterError> {
         let room = self.server().room(&draft.room).map_err(DurableError::Server)?;
         room.may_post(user)?;
         let quoting = draft.quoted.is_some();
@@ -108,7 +133,7 @@ impl DurableServer {
         if later.waiting.values().filter(|kept| kept.author == user).count() >= MAX_WAITING {
             return Err(LaterError::TooMany);
         }
-        let number = later.last + 1;
+        let number = later.next();
         self.keep(number, Kept { author: user.to_owned(), draft: draft.clone(), stopped: None }, now_ms)?;
         Ok(number)
     }
@@ -131,8 +156,14 @@ impl DurableServer {
         self.check_alive()?;
         if let Some(act) = act {
             let (Act::Remove(number) | Act::Change { number, .. }) = act;
-            let kept = self.server.later.waiting.get(number).filter(|kept| kept.author == user).cloned().ok_or(LaterError::NotWaiting)?;
+            let kept = self.server.later.waiting.get(number).filter(|kept| kept.author == user).cloned();
+            // A service's suggestion is one of theirs from here on, or gone.
+            let suggested = kept.is_none();
+            let kept = kept.or_else(|| self.suggestion(*number, user)).ok_or(LaterError::NotWaiting)?;
             if let Act::Change { at_ms, text, .. } = act {
+                if suggested && self.server.later.waiting.values().filter(|kept| kept.author == user).count() >= MAX_WAITING {
+                    return Err(LaterError::TooMany);
+                }
                 let draft = Draft { at_ms: *at_ms, text: text.clone(), ..kept.draft };
                 self.sendable(user, &draft)?;
                 self.keep(*number, Kept { draft, stopped: None, ..kept }, now_ms)?;
@@ -194,7 +225,7 @@ impl DurableServer {
         // A refused post took no number.
         self.server.later.sending = None;
         match sent {
-            Some(Ok(_)) => self.server.later.end(number),
+            Some(Ok(_)) => self.server.later.sent(number),
             Some(Err(QuoteError::Durable(error @ (DurableError::Journal(_) | DurableError::Poisoned)))) => return Err(error),
             Some(Err(_)) | None => {}
         }

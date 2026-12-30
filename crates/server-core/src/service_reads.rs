@@ -275,6 +275,11 @@ impl DurableServer {
         self.service_reads.from(&self.server, slug, address).ok_or(ReadError::NotAllowed)
     }
 
+    /// Whether the service at `address` may read the message at `cursor` of `slug` (task T553).
+    pub(crate) fn service_may_read(&self, slug: &str, address: &str, cursor: u64) -> bool {
+        self.reads_from(slug, address).is_ok_and(|from| cursor > from)
+    }
+
     /// The messages of `slug` that were posted, edited or deleted after the position `after`, for the service at
     /// `address`, each once and as it is now, in the order of their last change: as many as fit a page. With them the
     /// position to ask after next.

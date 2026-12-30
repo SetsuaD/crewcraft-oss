@@ -448,31 +448,52 @@ the key works as it does for `service post`. The person owns the room and can ta
 direct` is refused until they start a direct message with it again. After `service-direct ... off` nobody finds the service
 and it starts no new direct message; those there are go on. A service can start 200 in a day.
 
+A service can also suggest a message to a person, for a room that both are in:
+
+```sh
+echo "Yes, Friday at 8 works." | crewcraft service suggest /var/lib/helper/crewcraft ana@example.org plans friday --answers 41 --note-file why.txt
+crewcraft service suggestions /var/lib/helper/crewcraft
+```
+
+Ana sees it above her message box, with the message it answers and the note, and nothing is sent unless she sends it: as it
+is or changed, now or at a time. It is then her message, in her name, and the room is not told that a service wrote it. The
+note, up to 2048 bytes from a file, is for her alone. It takes a direct message of the two: she has the last word there, and
+with it her suggestions from that service end too. The service must be in the room, and may answer only a message it may
+read. At most 40 suggestions wait for one person.
+
+`service suggest` prints the suggestion's number and `suggested`, or `found` when the key made it before. A service cannot
+change one: `service suggestions <store> withdraw <number>` takes it back, and another key makes another. `service
+suggestions` prints the last 100, the newest first, one JSON object a line, with `state`: `waiting`, `later` (she sends it at
+a time, or it could not be sent then), `sent` or `dropped`. What she changed is not told; a service that may read the room
+reads it there. She gets no notice outside the app for a suggestion, so write to her with `service direct` too when it is
+urgent.
+
 When the server refuses to show a room, `service read` prints `{"refused":code}`, with a code from the table below, and
 exits with an error.
 
-When the server refuses a post, a notice, a room or a reply, the command also prints `refused` and a code on standard output,
+When the server refuses a post, a notice, a room, a reply or a suggestion, the command also prints `refused` and a code on standard output,
 for the program that runs it:
 
 | Code | Why |
 |---|---|
 | 1 | There is no such room, or the service is not in it. |
 | 2 | Too many posts in a short time. Try again in a moment. |
-| 3 | The room takes no posts from the service. For a notice or a record's room: the service was taken out of the room. For `service direct`: the person took it out, or people may not write to it. For `service read` and `service reply`: the service may not read the room. |
+| 3 | The room takes no posts from the service. For a notice or a record's room: the service was taken out of the room. For `service direct`: the person took it out, or people may not write to it. For `service read` and `service reply`: the service may not read the room. For `service suggest`: the two have no direct message. |
 | 4 | The text is empty or too long. |
-| 5 | For a reply: the message is deleted, or not one the service may read. |
+| 5 | For a reply or a suggestion: the message it answers is deleted, or not one the service may read. For `service suggestions ... withdraw`: it does not wait any more. |
 | 13 | The key was used for another text, or for a reply to another message. |
 | 17 | For `service read`: the position is past the room's last change. It is from another room, or the server was restored from an older copy. Read from 0 and compare. |
-| 20 | Nobody with that address, or for `service room` none of those named, has an account they can use. |
+| 20 | Nobody with that address, or for `service room` none of those named, has an account they can use. For `service suggest`: that person cannot write in that room. |
 | 21 | A room cannot have that name. |
 | 22 | The service has as many rooms for that person as it may make. For `service direct`: it started 200 in the last day. For `service room`: it made 200 in the last day. |
 | 25 | For `service room`: the room has no space for everyone named. |
 | 26 | The key, or the record's name, is not 1 to 64 printable characters. |
+| 29 | For `service suggest`: 40 wait for that person already. |
 
 Any other failure prints nothing on standard output: the message may or may not have been posted, so run the command
 again with the same key and text.
 
-A service may post, write to a person, make sure a record has its room, list the rooms it is in, and read a room it was allowed to read,
+A service may post, write to a person, suggest a message to one, make sure a record has its room, list the rooms it is in, and read a room it was allowed to read,
 and nothing else: every other request is refused. It cannot edit or delete what it posted, or attach or download a file.
 
 A host's certificate lasts 90 days. From day 60, every service command but `service enroll` asks the server for the next

@@ -661,6 +661,15 @@ impl SignedInSession {
         self.chat.send_later(draft, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
+    /// The messages that services suggest to the person (task T553): `waiting` does something with one. None from a server
+    /// without them.
+    pub fn suggestions(&mut self) -> Result<Vec<crewcraft_proto::suggestions::Suggested>, LabError> {
+        if !self.chat.suggestions_offered() {
+            return Ok(Vec::new());
+        }
+        self.chat.suggestions(Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
     /// The person's messages that wait to be sent, after doing `act` with one of them (task T487).
     pub fn waiting(&mut self, act: Option<Act>) -> Result<Vec<Waiting>, LabError> {
         self.chat.waiting(act, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
