@@ -700,7 +700,7 @@ fn files(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String
 }
 
 /// What a room is called, once the room list was read: a direct message by its person.
-fn label(session: &SignedInSession, room: &str) -> String {
+pub(crate) fn label(session: &SignedInSession, room: &str) -> String {
     let person = session.direct_people().get(room).map(String::as_str).filter(|person| !person.is_empty());
     printable(person.or_else(|| session.room_details().get(room).map(|(name, _)| name.as_str())).unwrap_or(room))
 }

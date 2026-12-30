@@ -20,7 +20,7 @@ use egui::{Button, Key, RichText, Role, ScrollArea, TextEdit, Ui, WidgetInfo};
 
 use crate::forward::What;
 use crate::new_room::part;
-use crate::{Action, Clock, FileChip, Window, attach_path, focus_if, live_label, short_size, shown_time};
+use crate::{Action, Clock, FileChip, PhonePane, Window, attach_path, focus_if, live_label, short_size, shown_time};
 
 /// The longest name an entry has, in characters; the server counts bytes.
 const MAX_NAME: usize = 255;
@@ -235,7 +235,7 @@ impl LibraryPane {
     /// An answer of the worker about the library shown.
     fn told(&mut self, news: News) {
         match news {
-            News::Offered(_) | News::NotAttached { .. } => {}
+            News::Offered(_) | News::Found { .. } | News::NotAttached { .. } => {}
             News::Page { at, after, answer, .. } => {
                 if at != self.at {
                     return;
@@ -353,8 +353,21 @@ impl Window {
     }
 
     pub(crate) fn open_library(&mut self, room: &str) {
-        self.library = LibraryPane { offered: true, room: Some(room.to_owned()), focus_to: Some(Focus::Close), ..LibraryPane::default() };
-        self.ask_library(Ask::Show { room: room.to_owned(), at: Where::Folder(TOP) });
+        self.open_library_at(room, Where::Folder(TOP));
+    }
+
+    fn open_library_at(&mut self, room: &str, at: Where) {
+        self.library = LibraryPane { offered: true, room: Some(room.to_owned()), at, focus_to: Some(Focus::Close), ..LibraryPane::default() };
+        self.ask_library(Ask::Show { room: room.to_owned(), at });
+    }
+
+    /// Open the library of `room` at the folder a document is in, with the focus on it (task T546).
+    pub(crate) fn show_in_library(&mut self, room: &str, folder: u32, entry: u32) {
+        self.close_activity();
+        self.open_room(room, true);
+        self.phone_pane = PhonePane::Conversation;
+        self.open_library_at(room, Where::Folder(folder));
+        self.library.focus_after = Some(Focus::Entry(entry));
     }
 
     /// Put the page away. Files on their way still arrive.
@@ -395,7 +408,12 @@ impl Window {
     }
 
     pub(crate) fn library_told(&mut self, news: News) {
+        let news = match news {
+            News::Found { ask, answer } => return self.found_documents(&ask, answer),
+            news => news,
+        };
         let of = match &news {
+            News::Found { .. } => return,
             News::Offered(offered) => {
                 self.library.offered = *offered;
                 return;

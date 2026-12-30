@@ -1,7 +1,7 @@
 //! A room's library: folders, and documents with their versions (task T541, REQUIREMENTS 2.14). Announced by
 //! `more::LIBRARIES`.
 //!
-//! Owns: the four requests' fields, the page and versions frames and their limits. Used by the server's `library`, which also
+//! Owns: the five requests' fields, the page, versions and found frames and their limits. Used by the server's `library`, which also
 //! keeps a `Change` in the journal as it is on the wire, and by the client's session. What may be a name is
 //! `server-core::durable::valid_file_name`; the bytes of a document go through `UploadBegin` and `Download` like any file.
 //!
@@ -24,14 +24,26 @@
 //! - request `Library` with `Ask::Take` (`request::TAKE_FILE`, tag 107, task T543): `str room | 16 file | str name`, answered `Ok
 //!   { cursor: 0 }` and an id frame (133) like `UploadFinish`: the id of a copy of a file the person can read, called `name`,
 //!   which is theirs to post in `room` as if they had uploaded it.
+//! - request `Library` with `Ask::Find` (`request::FIND_DOCUMENTS`, tag 108, task T546): `str text (0 to MAX_QUERY) | u8 kind |
+//!   str room (0 to MAX_NAME) | u8 after | [u64 at_ms | str room | u32 entry]`, as `file_pages` asks for the files of messages:
+//!   `text` is looked for in a document's name, the names of the folders it is in, its room's name and who made its last
+//!   version. Answered `Ok { cursor: n }` and one found frame: `u8 tag (180) | u32 id | u8 more | u8 n | n × (str room | u8 k |
+//!   k × (u32 folder | str name) | entry)`, the document changed last first: the folders it is in, and it.
 
+use std::cmp::Reverse;
+
+use crate::file_pages::{Kind, read_kind};
 use crate::message::{CodecError, MAX_NAME};
-use crate::request::{MAX_AUTHOR, MAX_FILE_NAME, read_array, read_bool, read_string, read_u32, read_u64, write_str};
+use crate::request::{MAX_AUTHOR, MAX_FILE_NAME, MAX_QUERY, read_array, read_bool, read_string, read_u32, read_u64, write_str};
 
 /// The first byte of a page frame.
 pub const PAGE_TAG: u8 = 178;
 /// The first byte of a versions frame.
 pub const VERSIONS_TAG: u8 = 179;
+/// The first byte of a found frame.
+pub const FOUND_TAG: u8 = 180;
+/// The most documents a found frame holds.
+pub const MAX_FOUND: usize = 50;
 /// The top of the library, as a folder.
 pub const TOP: u32 = 0;
 /// The most entries one frame holds.
@@ -86,6 +98,48 @@ pub enum Ask {
         file: [u8; 16],
         name: String,
     },
+    /// Documents in the libraries of all the person's rooms.
+    Find(Find),
+}
+
+/// Which documents.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Find {
+    pub text: String,
+    pub kind: Kind,
+    /// Only this room.
+    pub room: Option<String>,
+    /// What comes after this one; the first page otherwise.
+    pub after: Option<Spot>,
+}
+
+/// Where a document stands among those found: the one changed last first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spot {
+    pub at_ms: u64,
+    pub room: String,
+    pub entry: u32,
+}
+
+impl Spot {
+    /// What they are sorted by.
+    pub fn order(&self) -> (Reverse<u64>, &str, u32) {
+        (Reverse(self.at_ms), &self.room, self.entry)
+    }
+}
+
+/// A document of a room's library, and the folders from the top to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundDocument {
+    pub room: String,
+    pub path: Vec<(u32, String)>,
+    pub entry: Entry,
+}
+
+impl FoundDocument {
+    pub fn spot(&self) -> Spot {
+        Spot { at_ms: self.entry.at_ms, room: self.room.clone(), entry: self.entry.entry }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -177,6 +231,21 @@ pub(crate) fn write_ask(out: &mut Vec<u8>, ask: &Ask) -> Result<(), CodecError> 
             out.extend_from_slice(file);
             write_str(out, name, 1, MAX_FILE_NAME)
         }
+        Ask::Find(Find { text, kind, room, after }) => {
+            write_str(out, text, 0, MAX_QUERY)?;
+            out.push(*kind as u8);
+            match room {
+                Some(room) => write_str(out, room, 1, MAX_NAME)?,
+                None => write_str(out, "", 0, 0)?,
+            }
+            out.push(u8::from(after.is_some()));
+            if let Some(Spot { at_ms, room, entry }) = after {
+                out.extend_from_slice(&at_ms.to_be_bytes());
+                write_str(out, room, 1, MAX_NAME)?;
+                out.extend_from_slice(&entry.to_be_bytes());
+            }
+            Ok(())
+        }
     }
 }
 
@@ -206,6 +275,17 @@ pub(crate) fn read_change_ask(bytes: &[u8], pos: &mut usize) -> Result<Ask, Code
 
 pub(crate) fn read_take(bytes: &[u8], pos: &mut usize) -> Result<Ask, CodecError> {
     Ok(Ask::Take { room: read_string(bytes, pos, 1, MAX_NAME)?, file: read_array(bytes, pos)?, name: read_string(bytes, pos, 1, MAX_FILE_NAME)? })
+}
+
+pub(crate) fn read_find(bytes: &[u8], pos: &mut usize) -> Result<Ask, CodecError> {
+    let (text, kind) = (read_string(bytes, pos, 0, MAX_QUERY)?, read_kind(bytes, pos)?);
+    let room = Some(read_string(bytes, pos, 0, MAX_NAME)?).filter(|room| !room.is_empty());
+    let after = if read_bool(bytes, pos)? {
+        Some(Spot { at_ms: read_u64(bytes, pos)?, room: read_string(bytes, pos, 1, MAX_NAME)?, entry: read_u32(bytes, pos)? })
+    } else {
+        None
+    };
+    Ok(Ask::Find(Find { text, kind, room, after }))
 }
 
 /// A change, on the wire and in the server's journal.
@@ -271,31 +351,61 @@ pub fn encode_page(id: u32, page: &Page) -> Result<Vec<u8>, CodecError> {
     check_page(page)?;
     let mut out = vec![PAGE_TAG];
     out.extend_from_slice(&id.to_be_bytes());
-    out.push(u8::try_from(page.path.len()).map_err(|_| CodecError::FieldLength)?);
-    for (folder, name) in &page.path {
-        out.extend_from_slice(&folder.to_be_bytes());
-        write_str(&mut out, name, 1, MAX_FILE_NAME)?;
-    }
+    write_path(&mut out, &page.path)?;
     out.push(u8::from(page.more));
     out.push(u8::try_from(page.entries.len()).map_err(|_| CodecError::FieldLength)?);
     for entry in &page.entries {
-        out.extend_from_slice(&entry.entry.to_be_bytes());
-        write_str(&mut out, &entry.name, 1, MAX_FILE_NAME)?;
-        write_str(&mut out, &entry.by, 1, MAX_AUTHOR)?;
-        out.extend_from_slice(&entry.at_ms.to_be_bytes());
-        out.push(u8::from(entry.document.is_some()));
-        if let Some(Document { version, file, size }) = &entry.document {
-            out.extend_from_slice(&version.to_be_bytes());
-            out.extend_from_slice(file);
-            out.extend_from_slice(&size.to_be_bytes());
-        }
-        out.push(u8::from(entry.deleted.is_some()));
-        if let Some((at_ms, by)) = &entry.deleted {
-            out.extend_from_slice(&at_ms.to_be_bytes());
-            write_str(&mut out, by, 1, MAX_AUTHOR)?;
-        }
+        write_entry(&mut out, entry)?;
     }
     Ok(out)
+}
+
+fn write_path(out: &mut Vec<u8>, path: &[(u32, String)]) -> Result<(), CodecError> {
+    out.push(u8::try_from(path.len()).map_err(|_| CodecError::FieldLength)?);
+    for (folder, name) in path {
+        out.extend_from_slice(&folder.to_be_bytes());
+        write_str(out, name, 1, MAX_FILE_NAME)?;
+    }
+    Ok(())
+}
+
+fn read_path(bytes: &[u8], pos: &mut usize) -> Result<Vec<(u32, String)>, CodecError> {
+    let [deep] = read_array(bytes, pos)?;
+    (0..deep).map(|_| Ok((read_u32(bytes, pos)?, read_string(bytes, pos, 1, MAX_FILE_NAME)?))).collect()
+}
+
+fn write_entry(out: &mut Vec<u8>, entry: &Entry) -> Result<(), CodecError> {
+    out.extend_from_slice(&entry.entry.to_be_bytes());
+    write_str(out, &entry.name, 1, MAX_FILE_NAME)?;
+    write_str(out, &entry.by, 1, MAX_AUTHOR)?;
+    out.extend_from_slice(&entry.at_ms.to_be_bytes());
+    out.push(u8::from(entry.document.is_some()));
+    if let Some(Document { version, file, size }) = &entry.document {
+        out.extend_from_slice(&version.to_be_bytes());
+        out.extend_from_slice(file);
+        out.extend_from_slice(&size.to_be_bytes());
+    }
+    out.push(u8::from(entry.deleted.is_some()));
+    if let Some((at_ms, by)) = &entry.deleted {
+        out.extend_from_slice(&at_ms.to_be_bytes());
+        write_str(out, by, 1, MAX_AUTHOR)?;
+    }
+    Ok(())
+}
+
+fn read_entry(bytes: &[u8], pos: &mut usize) -> Result<Entry, CodecError> {
+    Ok(Entry {
+        entry: read_u32(bytes, pos)?,
+        name: read_string(bytes, pos, 1, MAX_FILE_NAME)?,
+        by: read_string(bytes, pos, 1, MAX_AUTHOR)?,
+        at_ms: read_u64(bytes, pos)?,
+        document: if read_bool(bytes, pos)? {
+            Some(Document { version: u16::from_be_bytes(read_array(bytes, pos)?), file: read_array(bytes, pos)?, size: read_u64(bytes, pos)? })
+        } else {
+            None
+        },
+        deleted: if read_bool(bytes, pos)? { Some((read_u64(bytes, pos)?, read_string(bytes, pos, 1, MAX_AUTHOR)?)) } else { None },
+    })
 }
 
 /// Decode exactly one page frame: its request id and the page.
@@ -306,26 +416,10 @@ pub fn decode_page(bytes: &[u8]) -> Result<(u32, Page), CodecError> {
         return Err(CodecError::BadKind(tag));
     }
     let id = read_u32(bytes, pos)?;
-    let mut page = Page::default();
-    let [deep] = read_array(bytes, pos)?;
-    for _ in 0..deep {
-        page.path.push((read_u32(bytes, pos)?, read_string(bytes, pos, 1, MAX_FILE_NAME)?));
-    }
-    page.more = read_bool(bytes, pos)?;
+    let mut page = Page { path: read_path(bytes, pos)?, more: read_bool(bytes, pos)?, entries: Vec::new() };
     let [count] = read_array(bytes, pos)?;
     for _ in 0..count {
-        page.entries.push(Entry {
-            entry: read_u32(bytes, pos)?,
-            name: read_string(bytes, pos, 1, MAX_FILE_NAME)?,
-            by: read_string(bytes, pos, 1, MAX_AUTHOR)?,
-            at_ms: read_u64(bytes, pos)?,
-            document: if read_bool(bytes, pos)? {
-                Some(Document { version: u16::from_be_bytes(read_array(bytes, pos)?), file: read_array(bytes, pos)?, size: read_u64(bytes, pos)? })
-            } else {
-                None
-            },
-            deleted: if read_bool(bytes, pos)? { Some((read_u64(bytes, pos)?, read_string(bytes, pos, 1, MAX_AUTHOR)?)) } else { None },
-        });
+        page.entries.push(read_entry(bytes, pos)?);
     }
     if *pos != bytes.len() {
         return Err(CodecError::TrailingBytes);
@@ -337,6 +431,48 @@ pub fn decode_page(bytes: &[u8]) -> Result<(u32, Page), CodecError> {
 fn check_page(page: &Page) -> Result<(), CodecError> {
     let sorted = page.entries.windows(2).all(|two| matches!(two, [one, next] if one.place().order() < next.place().order()));
     if sorted && page.path.len() <= MAX_DEPTH && page.entries.len() <= MAX_PAGE { Ok(()) } else { Err(CodecError::FieldLength) }
+}
+
+/// The found frame answering `Library` request `id`. `FieldLength` for more than `MAX_FOUND`, for documents out of order, and
+/// for a folder.
+pub fn encode_found(id: u32, more: bool, found: &[FoundDocument]) -> Result<Vec<u8>, CodecError> {
+    check_found(found)?;
+    let mut out = vec![FOUND_TAG];
+    out.extend_from_slice(&id.to_be_bytes());
+    out.push(u8::from(more));
+    out.push(u8::try_from(found.len()).map_err(|_| CodecError::FieldLength)?);
+    for FoundDocument { room, path, entry } in found {
+        write_str(&mut out, room, 1, MAX_NAME)?;
+        write_path(&mut out, path)?;
+        write_entry(&mut out, entry)?;
+    }
+    Ok(out)
+}
+
+/// Decode exactly one found frame: its request id, whether there are more, and the documents.
+pub fn decode_found(bytes: &[u8]) -> Result<(u32, bool, Vec<FoundDocument>), CodecError> {
+    let pos = &mut 0;
+    let [tag] = read_array(bytes, pos)?;
+    if tag != FOUND_TAG {
+        return Err(CodecError::BadKind(tag));
+    }
+    let (id, more) = (read_u32(bytes, pos)?, read_bool(bytes, pos)?);
+    let [count] = read_array(bytes, pos)?;
+    let mut found = Vec::new();
+    for _ in 0..count {
+        found.push(FoundDocument { room: read_string(bytes, pos, 1, MAX_NAME)?, path: read_path(bytes, pos)?, entry: read_entry(bytes, pos)? });
+    }
+    if *pos != bytes.len() {
+        return Err(CodecError::TrailingBytes);
+    }
+    check_found(&found)?;
+    Ok((id, more, found))
+}
+
+fn check_found(found: &[FoundDocument]) -> Result<(), CodecError> {
+    let sorted = found.windows(2).all(|two| matches!(two, [one, next] if one.spot().order() < next.spot().order()));
+    let documents = found.iter().all(|found| found.entry.document.is_some() && found.path.len() <= MAX_DEPTH);
+    if sorted && documents && found.len() <= MAX_FOUND { Ok(()) } else { Err(CodecError::FieldLength) }
 }
 
 /// The versions frame answering `Library` request `id`. `FieldLength` for none or more than `MAX_VERSIONS`, or when the newest
@@ -403,6 +539,13 @@ mod tests {
             Ask::Folder { room: room(), at: Where::Bin, after: None },
             Ask::Versions { room: room(), entry: 9 },
             Ask::Take { room: room(), file, name: "Plan.pdf".into() },
+            Ask::Find(Find::default()),
+            Ask::Find(Find {
+                text: "plan".into(),
+                kind: Kind::Documents,
+                room: Some(room()),
+                after: Some(Spot { at_ms: 1, room: room(), entry: 9 }),
+            }),
         ];
         let changes = [
             Change::NewFolder { folder: TOP, name: "Plans".into() },
@@ -434,6 +577,22 @@ mod tests {
             deleted: document.map(|_| (6, "bo@example.org".to_owned())),
         };
         let document = Document { version: 2, file: [3; 16], size: 12 };
+
+        let found = |at_ms, number| FoundDocument {
+            room: "r".repeat(MAX_NAME),
+            path: vec![(1, "f".repeat(MAX_FILE_NAME)); MAX_DEPTH],
+            entry: Entry { at_ms, by: "b".repeat(MAX_AUTHOR), ..entry(number, &"n".repeat(MAX_FILE_NAME), Some(document)) },
+        };
+        let largest: Vec<FoundDocument> = (0..50).map(|n| found(100 - u64::from(n / 2), n)).collect();
+        let bytes = encode_found(8, true, &largest).unwrap();
+        assert!(bytes.len() < crate::frame::MAX_FRAME);
+        assert_eq!(decode_found(&bytes), Ok((8, true, largest.clone())));
+        assert!((0..bytes.len()).step_by(97).all(|end| decode_found(&bytes[..end]).is_err()));
+        assert!(decode_found(&[bytes, vec![0]].concat()).is_err());
+        assert!(encode_found(8, true, &[largest, vec![found(1, 1)]].concat()).is_err(), "too many");
+        assert!(encode_found(8, true, &[found(1, 1), found(2, 2)]).is_err(), "out of order");
+        let folder = FoundDocument { entry: entry(1, "Plans", None), ..found(1, 1) };
+        assert!(encode_found(8, true, &[folder]).is_err(), "a folder");
         let entries = vec![entry(4, "beams", None), entry(2, "Walls", None), entry(1, "a.txt", Some(document))];
         let page = Page { path: vec![(3, "Plans".into())], entries, more: true };
         let bytes = encode_page(8, &page).unwrap();

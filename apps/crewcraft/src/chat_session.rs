@@ -1381,6 +1381,24 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         u32::try_from(entry).map_err(|_| ChatError::Unsupported)
     }
 
+    /// One page of the documents `ask` is about, the one changed last first, and whether there are more (task T546).
+    pub fn find_documents(
+        &mut self,
+        ask: crewcraft_proto::library::Find,
+        deadline: Instant,
+    ) -> Result<(Vec<crewcraft_proto::library::FoundDocument>, bool), ChatError> {
+        let (id, _) = self.ask_library(crewcraft_proto::library::Ask::Find(ask), deadline)?;
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Documents { id: answered, more, found } = event
+                    && answered == id
+                {
+                    return Ok((found, more));
+                }
+            }
+        }
+    }
+
     /// A copy of a file the person can read, called `name`, for a message of theirs in `room` (task T543).
     pub fn take_file(&mut self, room: &str, file: [u8; 16], name: &str, deadline: Instant) -> Result<[u8; 16], ChatError> {
         if !self.libraries() {

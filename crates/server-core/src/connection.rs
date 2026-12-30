@@ -606,6 +606,10 @@ impl Connection {
                     let frame = crewcraft_proto::library::encode_page(id, &page).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
+                Some(Follow::FoundDocuments { found, more }) => {
+                    let frame = crewcraft_proto::library::encode_found(id, more, &found).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
                 Some(Follow::DocumentVersions(versions)) => {
                     let frame = crewcraft_proto::library::encode_versions(id, &versions).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
@@ -1493,6 +1497,9 @@ fn library(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) ->
             .document_versions(user, room, *entry)
             .map(|versions| (Response::Ok { cursor: versions.len() as u64 }, Some(Follow::DocumentVersions(versions)))),
         Ask::Change { room, change } => s.change_library(user, room, change, now_ms).map(|entry| (Response::Ok { cursor: u64::from(entry) }, None)),
+        Ask::Find(ask) => s
+            .find_documents(user, ask)
+            .map(|(found, more)| (Response::Ok { cursor: found.len() as u64 }, Some(Follow::FoundDocuments { found, more }))),
         Ask::Take { room, file, name } => {
             s.take_file(user, room, file, name, now_ms).map(|file| (Response::Ok { cursor: 0 }, Some(Follow::Id(file))))
         }
@@ -1854,6 +1861,11 @@ enum Follow {
     /// The frame answering `LookInto` (task T495).
     Looked {
         page: crewcraft_proto::look_into::Page,
+        more: bool,
+    },
+    /// The found frame answering `Library` (task T546).
+    FoundDocuments {
+        found: Vec<crewcraft_proto::library::FoundDocument>,
         more: bool,
     },
     /// The page and versions frames answering `Library` (task T541).

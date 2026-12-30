@@ -1,7 +1,7 @@
 //! A room's library: folders, and documents with their versions (task T541; wire and limits: `crewcraft_proto::library`).
 //!
 //! Owns: `Libraries`, what is in the library of each room (kept in `durable::DurableServer`), reading a folder, the bin and a
-//! document's versions, `take_file`, `DurableServer::change_library` with the replay of its record (`replay`, called by
+//! document's versions, `find_documents`, `take_file`, `DurableServer::change_library` with the replay of its record (`replay`, called by
 //! `DurableServer::open`), and `empty_bins`, which the server program asks again and again (`later` in `crewcraft-server`).
 //! Called by `connection`.
 //!
@@ -17,11 +17,14 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crewcraft_proto::library::{Change, Document, Entry, MAX_DEPTH, MAX_PAGE, MAX_VERSIONS, Page, Place, TOP, Version, Where};
+use crewcraft_proto::library::{
+    Change, Document, Entry, Find, FoundDocument, MAX_DEPTH, MAX_FOUND, MAX_PAGE, MAX_VERSIONS, Page, Place, TOP, Version, Where,
+};
 use crewcraft_proto::request::{MAX_AUTHOR, MAX_FILE_NAME};
 use rand_core::{OsRng, RngCore};
 
 use crate::durable::{DurableError, DurableServer, FileError, StoredFile, clip, valid_file_name};
+use crate::file_pages::is_of;
 use crate::op::Op;
 use crate::server::Server;
 
@@ -372,6 +375,38 @@ impl DurableServer {
             entries: found.into_iter().map(|(place, item)| item.entry(place.entry)).collect(),
             more,
         })
+    }
+
+    /// The documents `ask` is about in the libraries of the rooms `user` is in now, the one changed last first, and whether
+    /// there are more. A room the person is not in is as one that does not exist: it has none.
+    pub fn find_documents(&self, user: &str, ask: &Find) -> Result<(Vec<FoundDocument>, bool), LibraryError> {
+        if self.file_store().is_none() {
+            return Err(LibraryError::NoStorage);
+        }
+        let text = ask.text.trim().to_lowercase();
+        let mut found = Vec::new();
+        for (room, in_named) in self.rooms_named(user, ask.room.as_deref(), &text) {
+            let Some(library) = self.libraries.get(&room) else { continue };
+            for (number, item) in library.entries.iter().filter(|(_, item)| item.deleted.is_none()) {
+                let Some(stored) = item.versions.last().and_then(|version| self.files.get(&version.file)) else { continue };
+                let has = |name: &str| name.to_lowercase().contains(&text);
+                let Some(path) = library.path(item.folder).filter(|_| is_of(ask.kind, stored, &item.name)) else { continue };
+                let name = |folder: &u32| Some((*folder, library.entries.get(folder)?.name.clone()));
+                let path: Vec<(u32, String)> = path.iter().filter_map(name).collect();
+                let entry = item.entry(*number);
+                if !(in_named || has(&item.name) || has(&entry.by) || path.iter().any(|(_, name)| has(name))) {
+                    continue;
+                }
+                let document = FoundDocument { room: room.clone(), path, entry };
+                if ask.after.as_ref().is_none_or(|after| after.order() < document.spot().order()) {
+                    found.push(document);
+                }
+            }
+        }
+        found.sort_unstable_by(|one, next| one.spot().order().cmp(&next.spot().order()));
+        let more = found.len() > MAX_FOUND;
+        found.truncate(MAX_FOUND);
+        Ok((found, more))
     }
 
     /// The versions of a document, the newest first.

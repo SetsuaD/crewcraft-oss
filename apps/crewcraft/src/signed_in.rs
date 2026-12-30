@@ -22,7 +22,7 @@ use crewcraft_proto::find::{Ask, Found};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
 use crewcraft_proto::handshake::Hello;
 use crewcraft_proto::later::{Act, Draft, Waiting};
-use crewcraft_proto::library::{Change, Page, Place, Version, Where};
+use crewcraft_proto::library::{Change, Find, FoundDocument, Page, Place, Version, Where};
 use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::MAX_NAME;
 use crewcraft_proto::new_room::{FoundPeople, MAX_ROOM_NAME, MAX_ROOM_PEOPLE};
@@ -552,6 +552,14 @@ impl SignedInSession {
             return Err(LabError::Usage);
         }
         self.chat.change_library(room, change, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// One page of the documents `ask` is about, the one changed last first, and whether there are more (task T546).
+    pub fn find_documents(&mut self, ask: Find) -> Result<(Vec<FoundDocument>, bool), LabError> {
+        if ask.room.as_deref().is_some_and(|room| !valid_room(room)) || ask.text.len() > crewcraft_proto::request::MAX_QUERY {
+            return Err(LabError::Usage);
+        }
+        self.chat.find_documents(ask, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// A copy of a file the person can read, called `name`, for a message of theirs in `room` (task T543).

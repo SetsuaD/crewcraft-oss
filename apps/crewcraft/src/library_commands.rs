@@ -6,16 +6,16 @@
 
 use std::path::Path;
 
-use crewcraft_proto::library::{Change, Entry, Page, TOP, Where};
+use crewcraft_proto::library::{Change, Entry, Find, FoundDocument, Page, TOP, Where};
 
 use crate::chat_session::ChatError;
 use crate::lab_client::LabError;
-use crate::room_commands::{file_failed, printable};
+use crate::room_commands::{file_failed, label, printable};
 use crate::signed_in::SignedInSession;
 use crate::worker::{downloads_path, path_in};
 
 /// What the command list says of these.
-pub const COMMANDS: &str = "library [list <folder>], library new <folder>, library put <file> [| <folder>], library get <document> [| [<folder on this computer>] [| <version>]], library versions <document>, library again <document> | <version>, library rename <entry> | <new name>, library move <entry> | [<folder>], library copy <document> | [<folder>], library delete <entry>, library bin, library restore <number>, library keep <cursor> [| [<folder>] [| <room>]], library send <document> [| [<words>] [| <room>]]";
+pub const COMMANDS: &str = "library [list <folder>], library new <folder>, library put <file> [| <folder>], library get <document> [| [<folder on this computer>] [| <version>]], library versions <document>, library again <document> | <version>, library rename <entry> | <new name>, library move <entry> | [<folder>], library copy <document> | [<folder>], library delete <entry>, library bin, library restore <number>, library keep <cursor> [| [<folder>] [| <room>]], library send <document> [| [<words>] [| <room>]], library find [--here] [--every] [<words>]";
 
 const E_NO_SUCH_ROOM: u16 = 1;
 const E_RATE_LIMITED: u16 = 2;
@@ -59,6 +59,7 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
         ("delete", false) => entry_at(session, room, rest)
             .and_then(|entry| change(session, room, Change::Delete { entry: entry.entry }))
             .map(|_| "Deleted. It can be restored from the bin for 30 days.".into()),
+        ("find", _) => find(session, room, rest),
         ("keep", false) => keep(session, room, first, second),
         ("send", false) => send(session, room, first, second),
         ("restore", false) => match rest.parse() {
@@ -121,17 +122,47 @@ fn folder_at(session: &mut SignedInSession, room: &str, path: &str) -> Result<u3
 fn list(session: &mut SignedInSession, room: &str, path: &str) -> Result<String, String> {
     let folder = folder_at(session, room, path)?;
     let entries = all(session, room, Where::Folder(folder))?.entries;
-    let clock = Some(crate::local_clock::clock());
-    let line = |entry: &Entry| {
-        let (name, by, when) = (printable(&entry.name), printable(&entry.by), crewcraft_desktop_ui::shown_time(clock, entry.at_ms));
-        match &entry.document {
-            None => format!("{name}/"),
-            Some(document) => {
-                format!("{name} ({}), version {}, {by}, {when}", crewcraft_desktop_ui::short_size(document.size), document.version)
-            }
-        }
-    };
     Ok(if entries.is_empty() { "Nothing is in it.".into() } else { entries.iter().map(line).collect::<Vec<_>>().join("\n") })
+}
+
+/// A folder or document, in words.
+fn line(entry: &Entry) -> String {
+    let clock = Some(crate::local_clock::clock());
+    let (name, by, when) = (printable(&entry.name), printable(&entry.by), crewcraft_desktop_ui::shown_time(clock, entry.at_ms));
+    match &entry.document {
+        None => format!("{name}/"),
+        Some(document) => format!("{name} ({}), version {}, {by}, {when}", crewcraft_desktop_ui::short_size(document.size), document.version),
+    }
+}
+
+/// `library find [<words>]`: the documents changed last in the libraries of all the person's rooms, or those whose name, folder,
+/// room or person has the words; `--here` for this room's only, and `--every` not only the last (task T546).
+fn find(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String, String> {
+    let (mut ask, mut every, mut words) = (Find::default(), false, rest);
+    while let Some((option, after)) = words.starts_with("--").then(|| words.split_once(' ').unwrap_or((words, ""))) {
+        match option {
+            "--here" => ask.room = Some(room.to_owned()),
+            "--every" => every = true,
+            _ => return Err("Use library find [--here] [--every] [<words>].".into()),
+        }
+        words = after.trim_start();
+    }
+    ask.text = words.to_owned();
+    // The room list says what the rooms are called.
+    session.list_rooms().map_err(|error| why(&error))?;
+    let mut lines = Vec::new();
+    loop {
+        let (found, more) = session.find_documents(ask.clone()).map_err(|error| why(&error))?;
+        ask.after = found.last().map(FoundDocument::spot);
+        lines.extend(found.iter().map(|found| {
+            let folders: String = found.path.iter().map(|(_, name)| format!("{}/", printable(name))).collect();
+            format!("{}: {folders}{}", label(session, &found.room), line(&found.entry))
+        }));
+        if !(more && every && ask.after.is_some()) {
+            lines.extend(more.then(|| "There are older ones.".to_owned()));
+            return Ok(if lines.is_empty() { "No documents.".into() } else { lines.join("\n") });
+        }
+    }
 }
 
 fn bin(session: &mut SignedInSession, room: &str) -> Result<String, String> {

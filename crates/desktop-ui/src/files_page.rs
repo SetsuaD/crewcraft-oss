@@ -1,12 +1,14 @@
 //! The Files area over all files of a person's rooms (task T493): page after page, by kind, in one room, or those whose
-//! name, room or sender has the words.
+//! name, room or sender has the words; or over the documents in the libraries of those rooms (task T546).
 //!
 //! Owns: the page and what it lists. Called by `lib.rs`, which opens the area (`Window::files_view`), draws the page and
 //! passes the server's answers on. With a server without it `lib.rs` shows the one list it answers `Command::ListFiles`
 //! with.
 
 use crewcraft_client_core::file_pages::{Ask, Kind, PagedFile};
+use crewcraft_client_core::library::{Find, FoundDocument, Spot, TOP};
 use crewcraft_ui_model::Command;
+use crewcraft_ui_model::library::Ask as LibraryAsk;
 use egui::{Button, Key, RichText, Role, ScrollArea, TextEdit, Ui, WidgetInfo, vec2};
 
 use crate::{Action, MAX_SEARCH_BYTES, TOUCH_TARGET, Window, author_text, live_label, short_size, shown_time};
@@ -19,6 +21,10 @@ pub(crate) struct FilesPage {
     text: String,
     ask: Ask,
     files: Vec<PagedFile>,
+    /// Documents of the libraries are listed instead: `ask` says which, but for `after`.
+    libraries: bool,
+    after: Option<Spot>,
+    documents: Vec<FoundDocument>,
     /// The first page came.
     read: bool,
     /// There are files after these.
@@ -37,39 +43,85 @@ enum Pick {
     Show(usize),
 }
 
+/// How a file is listed.
+struct Row {
+    file: [u8; 16],
+    size: u64,
+    name: String,
+    /// Where it is, whose, and since when.
+    from: String,
+}
+
+impl FilesPage {
+    fn count(&self) -> usize {
+        if self.libraries { self.documents.len() } else { self.files.len() }
+    }
+
+    /// What is asked of the libraries.
+    fn find(&self) -> Find {
+        Find { text: self.ask.text.clone(), kind: self.ask.kind, room: self.ask.room.clone(), after: self.after.clone() }
+    }
+
+    /// An answer came: the first of what was added gets the focus when the keyboard asked for it.
+    fn answered(&mut self, answer: Result<bool, String>, had: usize) {
+        let by_keyboard = self.asked.take();
+        match answer {
+            Ok(more) => {
+                self.focus = (by_keyboard == Some(true)).then_some(had);
+                (self.read, self.more, self.failed) = (true, more, None);
+            }
+            Err(why) => self.failed = Some(why),
+        }
+    }
+}
+
 impl Window {
     /// Ask for the first page of `ask`.
     pub(crate) fn find_files(&mut self, ask: Ask) {
-        let text = std::mem::take(&mut self.files_page.text);
-        self.files_page = FilesPage { offered: true, text, ask, ..FilesPage::default() };
+        let (text, libraries) = (std::mem::take(&mut self.files_page.text), self.files_page.libraries);
+        self.files_page = FilesPage { offered: true, text, ask, libraries, ..FilesPage::default() };
         self.ask_files();
     }
 
-    /// The area as it opens: all files.
+    /// The area as it opens: all files of messages.
     pub(crate) fn open_files_page(&mut self) {
+        self.files_page.libraries = false;
         self.files_page.text.clear();
         self.find_files(Ask::default());
     }
 
     fn ask_files(&mut self) {
-        self.actions.push(Action::Room(Command::FindFiles(self.files_page.ask.clone())));
+        let page = &self.files_page;
+        let ask = if page.libraries { Command::Library(LibraryAsk::Find(page.find())) } else { Command::FindFiles(page.ask.clone()) };
+        self.actions.push(Action::Room(ask));
     }
 
     /// An answer; one to an earlier question is not shown.
     pub(crate) fn paged_files(&mut self, ask: &Ask, answer: Result<(Vec<PagedFile>, bool), String>) {
         let page = &mut self.files_page;
-        if *ask != page.ask {
+        if page.libraries || *ask != page.ask {
             return;
         }
-        let by_keyboard = page.asked.take();
-        match answer {
-            Ok((files, more)) => {
-                page.focus = (by_keyboard == Some(true)).then_some(page.files.len());
-                page.files.extend(files);
-                (page.read, page.more, page.failed) = (true, more, None);
-            }
-            Err(why) => page.failed = Some(why),
+        let had = page.count();
+        let answer = answer.map(|(files, more)| {
+            page.files.extend(files);
+            more
+        });
+        page.answered(answer, had);
+    }
+
+    /// The same for documents of the libraries.
+    pub(crate) fn found_documents(&mut self, ask: &Find, answer: Result<(Vec<FoundDocument>, bool), String>) {
+        let page = &mut self.files_page;
+        if !page.libraries || *ask != page.find() {
+            return;
         }
+        let had = page.count();
+        let answer = answer.map(|(documents, more)| {
+            page.documents.extend(documents);
+            more
+        });
+        page.answered(answer, had);
     }
 
     pub(crate) fn files_page_ui(&mut self, ui: &mut Ui, phone: bool) {
@@ -84,20 +136,27 @@ impl Window {
                     ui.weak(format!("Storage: {} of {}", short_size(used), short_size(quota)));
                 }
             });
+            if self.library.offered {
+                ui.horizontal_wrapped(|ui| self.files_places(ui));
+            }
             self.files_box(ui);
             ui.horizontal_wrapped(|ui| self.files_choices(ui));
         });
         let mut pick = None;
         egui::CentralPanel::default_margins().show(ui, |ui| self.files_list(ui, phone, &mut pick));
-        let file = |index: usize| self.files_page.files.get(index).cloned();
         match pick {
             Some(Pick::Save(index)) => {
-                if let Some(PagedFile { file, size, name, .. }) = file(index) {
+                if let Some(Row { file, size, name, .. }) = self.file_row(index) {
                     self.actions.push(Action::Room(Command::Save { file, size, name, to: None }));
                 }
             }
+            Some(Pick::Show(index)) if self.files_page.libraries => {
+                if let Some(FoundDocument { room, path, entry }) = self.files_page.documents.get(index).cloned() {
+                    self.show_in_library(&room, path.last().map_or(TOP, |(folder, _)| *folder), entry.entry);
+                }
+            }
             Some(Pick::Show(index)) => {
-                if let Some(message) = file(index).map(|file| file.place.message) {
+                if let Some(message) = self.files_page.files.get(index).map(|file| file.place.message.clone()) {
                     self.open_message(&message.room, message.cursor);
                 }
             }
@@ -105,11 +164,44 @@ impl Window {
         }
     }
 
+    fn file_row(&self, index: usize) -> Option<Row> {
+        if self.files_page.libraries {
+            let FoundDocument { room, path, entry } = self.files_page.documents.get(index)?;
+            let document = entry.document?;
+            let folders: String = path.iter().map(|(_, name)| format!(" / {name}")).collect();
+            let from = format!(
+                "in {}{folders}, version {}, {}, {}",
+                self.library_name(room),
+                document.version,
+                author_text(&entry.by),
+                shown_time(self.clock, entry.at_ms)
+            );
+            return Some(Row { file: document.file, size: document.size, name: entry.name.clone(), from });
+        }
+        let PagedFile { place, file, sender, name, size } = self.files_page.files.get(index)?;
+        let message = &place.message;
+        let who = if sender.is_empty() { String::new() } else { format!("{} ", author_text(sender)) };
+        let archive = if self.archived.contains(&message.room) { " (archive)" } else { "" };
+        let when = if message.sent_ms == 0 { String::new() } else { format!(", {}", shown_time(self.clock, message.sent_ms)) };
+        Some(Row { file: *file, size: *size, name: name.clone(), from: format!("{who}in {}{archive}{when}", self.label(&message.room)) })
+    }
+
+    /// Whether files of messages or documents of libraries are listed.
+    fn files_places(&mut self, ui: &mut Ui) {
+        for (label, libraries) in [("In messages", false), ("In libraries", true)] {
+            let button = ui.add(Button::selectable(self.files_page.libraries == libraries, label).min_size(vec2(0.0, TOUCH_TARGET)));
+            if button.clicked() && self.files_page.libraries != libraries {
+                self.files_page.libraries = libraries;
+                self.find_files(Ask { after: None, ..self.files_page.ask.clone() });
+            }
+        }
+    }
+
     fn files_box(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             let label = ui.label("Search files");
             let width = (ui.available_width() - 80.0).clamp(80.0, 320.0);
-            let hint = "File, room or person";
+            let hint = if self.files_page.libraries { "File, folder, room or person" } else { "File, room or person" };
             let words = ui.add(TextEdit::singleline(&mut self.files_page.text).hint_text(hint).desired_width(width)).labelled_by(label.id);
             let enter = words.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
             let text = self.files_page.text.trim();
@@ -146,9 +238,10 @@ impl Window {
 
     fn files_list(&mut self, ui: &mut Ui, phone: bool, pick: &mut Option<Pick>) {
         let page = &self.files_page;
-        let says = match (&page.failed, page.files.len()) {
+        let says = match (&page.failed, page.count()) {
             (Some(why), _) => why.clone(),
             (None, _) if !page.read => "Loading files...".to_owned(),
+            (None, 0) if page.ask == Ask::default() && page.libraries => "No files in your libraries yet.".to_owned(),
             (None, 0) if page.ask == Ask::default() => "No files in your rooms yet.".to_owned(),
             (None, 0) => "No files match.".to_owned(),
             (None, 1) => "1 file.".to_owned(),
@@ -160,18 +253,16 @@ impl Window {
         let focus = self.files_page.focus.take();
         let mut older = None;
         ScrollArea::vertical().id_salt("crewcraft-files-page").auto_shrink(false).show(ui, |ui| {
-            for (index, file) in self.files_page.files.iter().enumerate() {
-                let message = &file.place.message;
-                let who = if file.sender.is_empty() { String::new() } else { format!("{} ", author_text(&file.sender)) };
-                let archive = if self.archived.contains(&message.room) { " (archive)" } else { "" };
-                let when = if message.sent_ms == 0 { String::new() } else { format!(", {}", shown_time(self.clock, message.sent_ms)) };
-                let name = format!("{} ({})", file.name, short_size(file.size));
-                let from = format!("{who}in {}{archive}{when}", self.label(&message.room));
-                let mut buttons = |ui: &mut Ui| {
-                    for (says, named, what) in [
-                        ("Save", format!("Save {}", file.name), Pick::Save(index)),
-                        ("Show message", format!("Show message with {}", file.name), Pick::Show(index)),
-                    ] {
+            for (index, row) in (0..self.files_page.count()).filter_map(|index| Some((index, self.file_row(index)?))) {
+                let name = format!("{} ({})", row.name, short_size(row.size));
+                let from = row.from;
+                let (show, show_named) = if self.files_page.libraries {
+                    ("Show in library", format!("Show in library {}", row.name))
+                } else {
+                    ("Show message", format!("Show message with {}", row.name))
+                };
+                let buttons = |ui: &mut Ui| {
+                    for (says, named, what) in [("Save", format!("Save {}", row.name), Pick::Save(index)), (show, show_named, Pick::Show(index))] {
                         let button = ui.button(says);
                         button.widget_info(|| WidgetInfo::labeled(Role::Button, true, &named));
                         if focus == Some(index) && matches!(what, Pick::Save(_)) {
@@ -211,7 +302,12 @@ impl Window {
         });
         if let Some(by_keyboard) = older {
             self.files_page.asked = Some(by_keyboard);
-            self.files_page.ask.after = self.files_page.files.last().map(|file| file.place.clone());
+            let page = &mut self.files_page;
+            if page.libraries {
+                page.after = page.documents.last().map(FoundDocument::spot);
+            } else {
+                page.ask.after = page.files.last().map(|file| file.place.clone());
+            }
         }
         if older.is_some() || again {
             self.files_page.failed = None;

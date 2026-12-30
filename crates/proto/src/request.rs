@@ -97,7 +97,8 @@
 //!   (175). 103 `SHARE_CHANNEL` (T539), announced by `more::SHARED`, is another `Team`.
 //! - tags 104 `LIST_FOLDER`, 105 `LIST_DOCUMENT` and 106 `CHANGE_LIBRARY` (task T541), announced by `more::LIBRARIES`:
 //!   `Library`. See `library` for their fields and the frames that follow the first two (178, 179). 107 `TAKE_FILE` (T543)
-//!   is another `Library`, answered by an id frame (133).
+//!   is another `Library`, answered by an id frame (133), and so is 108 `FIND_DOCUMENTS` (T546), answered by a found frame
+//!   (180).
 //! - tag 92 `FindFiles` (task T493), announced by `more::FILE_PAGES`: the files of all rooms page after page. See `file_pages`
 //!   for its fields and the page frame (167).
 //! - tag 57 `OpenDirect` (task T318), announced by `FEATURE_DIRECT`: find or make the direct message with one person.
@@ -429,6 +430,8 @@ pub const LIST_DOCUMENT: u8 = 105;
 pub const CHANGE_LIBRARY: u8 = 106;
 /// `Request::Library` with an `Ask::Take` (task T543).
 pub const TAKE_FILE: u8 = 107;
+/// `Request::Library` with an `Ask::Find` (task T546).
+pub const FIND_DOCUMENTS: u8 = 108;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -1328,6 +1331,7 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
                 crate::library::Ask::Versions { .. } => LIST_DOCUMENT,
                 crate::library::Ask::Change { .. } => CHANGE_LIBRARY,
                 crate::library::Ask::Take { .. } => TAKE_FILE,
+                crate::library::Ask::Find(_) => FIND_DOCUMENTS,
             });
             out.extend_from_slice(&id.to_be_bytes());
             crate::library::write_ask(&mut out, ask)?;
@@ -1677,7 +1681,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != CALL_ACT
         && tag != SET_ABSENCE
         && tag != LIST_GROUPS
-        && !(CREATE_TEAM..=TAKE_FILE).contains(&tag)
+        && !(CREATE_TEAM..=FIND_DOCUMENTS).contains(&tag)
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -1823,6 +1827,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         LIST_DOCUMENT => Request::Library(crate::library::read_versions_ask(bytes, &mut pos)?),
         CHANGE_LIBRARY => Request::Library(crate::library::read_change_ask(bytes, &mut pos)?),
         TAKE_FILE => Request::Library(crate::library::read_take(bytes, &mut pos)?),
+        FIND_DOCUMENTS => Request::Library(crate::library::read_find(bytes, &mut pos)?),
         ADD_CHANNEL | RENAME_TEAM | ADD_PRIVATE_CHANNEL => {
             let (team, name) = TeamAsk::read_names(bytes, &mut pos)?;
             Request::Team(match tag {
@@ -2770,7 +2775,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 108, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 109, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

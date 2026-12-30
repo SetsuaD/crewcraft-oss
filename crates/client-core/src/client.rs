@@ -81,6 +81,8 @@ pub enum ClientEvent {
     Shelf { id: u32, page: crewcraft_proto::library::Page },
     /// The versions of a document that `Library` request `id` asked for (T541).
     DocVersions { id: u32, versions: Vec<crewcraft_proto::library::Version> },
+    /// The documents `Library` request `id` found, and whether there are more (T546).
+    Documents { id: u32, more: bool, found: Vec<crewcraft_proto::library::FoundDocument> },
     /// The files `FindFiles` request `id` asked for, and whether there are more (T493).
     FilePage { id: u32, more: bool, files: Vec<crewcraft_proto::file_pages::PagedFile> },
     /// What `Find` request `id` found, and whether there is more (T492).
@@ -339,6 +341,9 @@ impl Client {
             } else if first == crewcraft_proto::library::PAGE_TAG {
                 let (id, page) = crewcraft_proto::library::decode_page(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Shelf { id, page });
+            } else if first == crewcraft_proto::library::FOUND_TAG {
+                let (id, more, found) = crewcraft_proto::library::decode_found(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Documents { id, more, found });
             } else if first == crewcraft_proto::library::VERSIONS_TAG {
                 let (id, versions) = crewcraft_proto::library::decode_versions(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::DocVersions { id, versions });

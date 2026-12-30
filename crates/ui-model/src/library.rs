@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use crewcraft_client_core::library::{Change, Page, Place, Version, Where};
+use crewcraft_client_core::library::{Change, Find, FoundDocument, Page, Place, Version, Where};
 
 /// Where a file goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +46,8 @@ pub enum Ask {
         put: Put,
         path: PathBuf,
     },
+    /// Documents in the libraries of all rooms (task T546).
+    Find(Find),
     /// Attach a copy of a file they can read, called `name`, to the person's next message in `room` (task T543). It comes as a
     /// sent file does, or as `News::NotAttached`.
     Attach {
@@ -88,6 +90,11 @@ pub enum News {
         room: String,
         change: Change,
         answer: Result<(), String>,
+    },
+    /// The documents `Ask::Find` asked for and whether there are more; or why there are none (task T546).
+    Found {
+        ask: Find,
+        answer: Result<(Vec<FoundDocument>, bool), String>,
     },
     /// Why the file called `name` is not on the next message in `room` (task T543).
     NotAttached {

@@ -123,6 +123,10 @@ let post where only admins may.
   upload of theirs to a room, which `PostFiles` then takes; one that no message takes is dropped like any upload. The bytes
   are stored once, and each copy counts for who made it. In the app the form that forwards a message (`forward.rs`) asks
   for the room; on the command line these are `library keep` and `library send`.
+- **Search (T546).** The Files area lists the files of messages or, with "In libraries", the documents of the libraries of
+  all rooms somebody is in: the one changed last first, 50 at a time, with the same words, kinds and one room. The words are
+  looked for in a document's name, the folders it is in, its room's name and who made its last version; what is in a
+  document is not read. "Show in library" opens its folder. Command line: `library find`.
 
 ## Later
 

@@ -3834,6 +3834,10 @@ impl Run {
                 self.emit(Event::Library(News::Changed { room, change, answer }));
                 self.read_library(true);
             }
+            library::Ask::Find(ask) => {
+                let answer = self.ask_library(|session| session.find_documents(ask.clone()));
+                self.emit(Event::Library(News::Found { ask, answer }));
+            }
             library::Ask::Put { room, put, path } => self.send_file(room, Some(put), From::Path(path)),
             library::Ask::Attach { room, file, name, size } => {
                 let answer = self.ask_library(|session| session.take_file(&room, file, &name));
