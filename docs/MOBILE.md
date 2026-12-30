@@ -174,7 +174,7 @@ Android 10 to 12, a file from the network.
 
 ### Links (T405, T500)
 
-- The manifest lets the activity open `crewcraft://enroll` (an invitation) and `crewcraft://open` links (a room or a
+- The manifest lets the activity open `crewcraft://enroll` (an invitation) `crewcraft://share` (a document of a library) and `crewcraft://open` links (a room or a
   message) (`VIEW`, `DEFAULT`, `BROWSABLE`). At start the
   app reads the launching intent's data over JNI (`jvm::launch_link`, through `AndroidApp::activity_as_ptr`; the
   `ndk-context` context is the Application, not the activity), and `crewcraft::app::opened_with_link` takes it only

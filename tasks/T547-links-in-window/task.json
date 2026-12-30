@@ -1,0 +1,43 @@
+{
+  "id": "T547-links-in-window",
+  "title": "Links to a document, in the window",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "apps/crewcraft-android/src/lib.rs",
+    "apps/crewcraft-android/tests/t500_links_again.rs",
+    "apps/crewcraft-server/tests/t547_links_app.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/library_desk.rs",
+    "apps/crewcraft/src/share_commands.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/lib.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/library_page.rs",
+    "crates/desktop-ui/src/library_page/links.rs",
+    "crates/desktop-ui/src/markup.rs",
+    "crates/desktop-ui/src/place_link.rs",
+    "crates/desktop-ui/src/versions.rs",
+    "crates/ui-model/src/library.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/FILES.md",
+    "docs/MOBILE.md",
+    "docs/PARITY.md",
+    "xtask/src/android.rs",
+    "xtask/tests/t500_android_links.rs"
+  ],
+  "test_path": "crates/desktop-ui/tests/t547_document_links.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t547_document_links",
+  "depends_on": [
+    "T544-share-links",
+    "T542-library-window"
+  ],
+  "spec": "A document's options in a library have Links (REQUIREMENTS 2.14, share links; server side T544): the links there are, with who opened them; a form for another one, which reads or also saves, for 1 to 90 days; copying and ending one. A link pressed in a message, or opened from another program, also before signing in, opens a dialog with the document: save a copy, save a new version if the link allows it, or why it does not work. By keyboard, on a wide window and a phone.",
+  "status": "done",
+  "context": [
+    "crates/desktop-ui/src/library_page.rs",
+    "crates/desktop-ui/src/place_link.rs",
+    "apps/crewcraft/src/library_desk.rs",
+    "docs/FILES.md"
+  ]
+}

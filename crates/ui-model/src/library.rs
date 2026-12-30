@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use crewcraft_client_core::library::{Change, Find, FoundDocument, Page, Place, Version, Where};
+use crewcraft_client_core::library_shares::{self, Link, ShareId, Shared};
 
 /// Where a file goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,6 +15,8 @@ pub enum Put {
     New { folder: u32 },
     /// The next version of a document; `seen` is the last one the person knows of.
     Version { entry: u32, seen: u16 },
+    /// The next version of the document a link leads to (task T547). `News::Share` says what came of it.
+    Share { share: ShareId, seen: u16 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +51,8 @@ pub enum Ask {
     },
     /// Documents in the libraries of all rooms (task T546).
     Find(Find),
+    /// Links to a document (task T547).
+    Share(library_shares::Ask),
     /// Attach a copy of a file they can read, called `name`, to the person's next message in `room` (task T543). It comes as a
     /// sent file does, or as `News::NotAttached`.
     Attach {
@@ -67,6 +72,19 @@ pub enum NotPut {
     Refused(String),
     /// The folder has a document `entry` of that name, whose last version is `seen`. The file is on the server, as `file`.
     Taken { entry: u32, seen: u16, file: [u8; 16] },
+}
+
+/// What came of an ask about links to a document (task T547).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkAnswer {
+    Made(ShareId),
+    Links(Vec<Link>),
+    Ended,
+    Shared(Box<Shared>),
+    /// The new version is on its way.
+    Sending,
+    /// Its number.
+    Saved(u16),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,6 +113,11 @@ pub enum News {
     Found {
         ask: Find,
         answer: Result<(Vec<FoundDocument>, bool), String>,
+    },
+    /// For `Ask::Share`, and for a file that was put as `Put::Share`, whose number `ask` need not have.
+    Share {
+        ask: library_shares::Ask,
+        answer: Result<LinkAnswer, String>,
     },
     /// Why the file called `name` is not on the next message in `room` (task T543).
     NotAttached {

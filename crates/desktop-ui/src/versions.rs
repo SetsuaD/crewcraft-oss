@@ -98,7 +98,7 @@ impl Window {
         });
         if let Some(address) = opened {
             // A place in CrewCraft (T498) opens behind the dialog, which goes and gives the keyboard to nobody.
-            let place = address.starts_with(crewcraft_enroll::place_link::PREFIX);
+            let place = crate::place_link::opens_here(&address);
             self.follow_link(address);
             if place {
                 self.versions = Versions { offered: self.versions.offered, ..Versions::default() };

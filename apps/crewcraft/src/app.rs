@@ -891,6 +891,10 @@ impl Controller {
                     let (to, count) = (room.clone(), files.len());
                     updates.push(match put {
                         None => Update::Adding { room: to, files: count },
+                        Some(Put::Share { share, seen }) => {
+                            let ask = crewcraft_proto::library_shares::Ask::Save { share, seen, file: [0; 16] };
+                            Update::Library(News::Share { ask, answer: Ok(crewcraft_ui_model::library::LinkAnswer::Sending) })
+                        }
                         Some(_) => Update::Library(News::Adding { room: to, files: count }),
                     });
                     for path in files {

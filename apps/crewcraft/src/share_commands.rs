@@ -64,10 +64,7 @@ fn make(session: &mut SignedInSession, server: &str, room: &str, path: &str, res
         _ => return Err("Write save to let people save new versions, or nothing.".into()),
     };
     let (entry, _) = document_at(session, room, path)?;
-    let share = session.share_document(room, entry.entry, may_save, days).map_err(|error| match code(&error) {
-        Some(E_LIBRARY_FULL) => "The document has as many links as it can have. End one first.".to_owned(),
-        _ => why(&error),
-    })?;
+    let share = session.share_document(room, entry.entry, may_save, days).map_err(|error| not_made(&error))?;
     let what = if may_save { "open it and save new versions" } else { "open it" };
     let days = if days == 1 { "1 day".to_owned() } else { format!("{days} days") };
     Ok(format!("{}\nEverybody with an account here who has this link can {what} for {days}.", link_text(server, share)?))
@@ -107,11 +104,7 @@ fn opened(session: &mut SignedInSession, server: &str, link: &str) -> Result<(Sh
     if !link.is_on(server) {
         return Err(format!("This link leads to another server, {}.", link.server()));
     }
-    let shared = session.open_share(link.share()).map_err(|error| match code(&error) {
-        Some(E_NO_SUCH_FILE) => "This link does not work, or not any more.".to_owned(),
-        Some(E_LIBRARY_FULL) => "As many people as can have opened this link. Ask for another one.".to_owned(),
-        _ => why(&error),
-    })?;
+    let shared = session.open_share(link.share()).map_err(|error| not_opened(&error))?;
     Ok((link, shared))
 }
 
@@ -138,11 +131,34 @@ fn save(session: &mut SignedInSession, server: &str, room: &str, link: &str, pat
         return Err("With this link you can open the document, but not save it.".into());
     }
     let file = session.upload(room, Path::new(path), &mut |_, _| {}).map_err(|error| file_failed("Sending the file", error))?;
-    let version = session.save_share(link.share(), shared.document.version, file.file).map_err(|error| match code(&error) {
-        Some(E_NOT_ALLOWED) => "With this link you can open the document, but not save it.".to_owned(),
-        _ => why(&error),
-    })?;
+    let version = session.save_share(link.share(), shared.document.version, file.file).map_err(|error| not_saved(&error))?;
     Ok(format!("{} has version {version}.", printable(&shared.name)))
+}
+
+/// Why a link was not made.
+pub(crate) fn not_made(error: &LabError) -> String {
+    match code(error) {
+        Some(E_LIBRARY_FULL) => "The document has as many links as it can have. End one first.".to_owned(),
+        _ => why(error),
+    }
+}
+
+/// Why a link was not opened.
+pub(crate) fn not_opened(error: &LabError) -> String {
+    match code(error) {
+        Some(E_NO_SUCH_FILE) => "This link does not work, or not any more.".to_owned(),
+        Some(E_LIBRARY_FULL) => "As many people as can have opened this link. Ask for another one.".to_owned(),
+        _ => why(error),
+    }
+}
+
+/// Why no version was saved by a link.
+pub(crate) fn not_saved(error: &LabError) -> String {
+    match code(error) {
+        Some(E_NO_SUCH_FILE) => "The link does not work any more.".to_owned(),
+        Some(E_NOT_ALLOWED) => "With this link you can open the document, but not save it.".to_owned(),
+        _ => why(error),
+    }
 }
 
 fn code(error: &LabError) -> Option<u16> {

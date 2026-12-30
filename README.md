@@ -101,8 +101,8 @@ under `tasks/`.
   can be restored for 30 days. Your own notes room has your own files. In the app it is the Library button beside Members;
   on the command line `library list`, `library put <file>`, `library get <document>` and more. A file of a message is kept
   in any library you can change, and a document is sent in a message, without saving it on your computer first. The Files
-  area searches the libraries of all your rooms as well as the files of messages. `share make <document>` makes a link that
-  lets others on the server open one document, or save new versions of it, until a day you choose.
+  area searches the libraries of all your rooms as well as the files of messages. A document's "Links" make a link that lets others
+  on the server open it, or save new versions of it, until a day you choose.
 - Every room you are in, hundreds if need be, with unread counts kept across your devices, and recovery of the
   current state after a gap in history.
 - Every message says when it was sent, in your own time zone: the time today, with the date on any other day.

@@ -54,6 +54,7 @@ use crewcraft_proto::activity::{ActivityFilter, ActivitySnapshot};
 use crewcraft_proto::feedback::{Answer, Feedback, MAX_PICTURE};
 use crewcraft_proto::find::Ask;
 use crewcraft_proto::later::{Act, Draft, MAX_WAITING, Waiting};
+use crewcraft_proto::library_shares;
 use crewcraft_proto::members::{Changes, MemberChange, MemberRole, Members};
 use crewcraft_proto::new_room::FoundPeople;
 use crewcraft_proto::people_groups::Group;
@@ -3809,6 +3810,10 @@ impl Run {
         let For { room, put, name } = to;
         self.emit(match put {
             None => Event::NotAdded { room },
+            Some(Put::Share { share, seen }) => {
+                let why = if let NotPut::Refused(why) = why { why } else { "It was stopped.".to_owned() };
+                Event::Library(News::Share { ask: library_shares::Ask::Save { share, seen, file: [0; 16] }, answer: Err(why) })
+            }
             Some(_) => Event::Library(News::Put { room, name, answer: Err(why) }),
         });
     }
@@ -3838,6 +3843,7 @@ impl Run {
                 let answer = self.ask_library(|session| session.find_documents(ask.clone()));
                 self.emit(Event::Library(News::Found { ask, answer }));
             }
+            library::Ask::Share(ask) => self.share(ask),
             library::Ask::Put { room, put, path } => self.send_file(room, Some(put), From::Path(path)),
             library::Ask::Attach { room, file, name, size } => {
                 let answer = self.ask_library(|session| session.take_file(&room, file, &name));
@@ -3878,8 +3884,17 @@ impl Run {
         }
     }
 
+    /// What the window asked about links to a document (task T547).
+    fn share(&mut self, ask: library_shares::Ask) {
+        let answer = self.ask_library(|session| crate::library_desk::share(session, &ask)).and_then(|answer| answer);
+        self.emit(Event::Library(News::Share { ask, answer }));
+    }
+
     /// A file for a library is on the server: put it there.
     fn put_in_library(&mut self, to: For, put: Put, file: &crate::signed_in::Uploaded) {
+        if let Put::Share { share, seen } = put {
+            return self.share(library_shares::Ask::Save { share, seen, file: file.file });
+        }
         let answer = match self.session.as_mut().map(|session| crate::library_desk::put(session, &to.room, put, file)) {
             None => Err(NotPut::Refused(NOT_CONNECTED.to_owned())),
             Some(Ok(answer)) => answer,

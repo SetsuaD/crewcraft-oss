@@ -15,6 +15,7 @@
 use std::ops::Range;
 
 use crewcraft_enroll::place_link::PlaceLink;
+use crewcraft_enroll::share_link::ShareLink;
 
 /// How some words of a message are formatted.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -29,7 +30,8 @@ pub struct Format {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Link {
     pub range: Range<usize>,
-    /// An `http` or `https` address, in printable ASCII without spaces or quotes, or a `crewcraft_enroll::place_link`.
+    /// An `http` or `https` address, in printable ASCII without spaces or quotes, a `crewcraft_enroll::place_link` or a
+    /// `share_link`.
     pub address: String,
 }
 
@@ -335,9 +337,10 @@ fn address_at(rest: &str) -> Option<(&str, String)> {
     address_of(written).map(|address| (written, address))
 }
 
-/// `written` as an address a link may lead to: a place in CrewCraft (T498), or a page.
+/// `written` as an address a link may lead to: a place in CrewCraft (T498), a document (T547), or a page.
 fn address_of(written: &str) -> Option<String> {
-    PlaceLink::parse(written.trim()).ok().map(|place| place.to_string()).or_else(|| web_address(written))
+    let place = PlaceLink::parse(written.trim()).ok().map(|place| place.to_string());
+    place.or_else(|| ShareLink::parse(written.trim()).ok().map(|link| link.to_string())).or_else(|| web_address(written))
 }
 
 /// An address without the marks that belong to the sentence it stands in: `(see https://example.org/a).`

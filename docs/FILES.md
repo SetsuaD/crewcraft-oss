@@ -136,7 +136,9 @@ let post where only admins may.
   opening, saving by and ending one is in the audit log, without the link itself. A document has at most 10 links that work
   at a time, and 250 people can open one. A version saved by a link counts for the storage of who saved it. Wire:
   `crates/proto/src/library_shares.rs`; journal: `Op::LibraryShare`. Command line: `share`, with `make`, `links`, `end`, `open`,
-  `get` and `save`. The app has no page for them yet. Nobody without an account can open one: that takes the guest entrance.
+  `get` and `save`. In the app (T547) a document's options have "Links", which makes, copies and ends them; a link that is
+  pressed in a message, or opened from another program, opens a page with the document, "Save a copy" and, if the link
+  allows it, "Save a new version" (`library_page/links.rs`). Nobody without an account can open one: that takes the guest entrance.
 
 ## Later
 

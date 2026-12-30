@@ -14,6 +14,7 @@
 use std::path::PathBuf;
 
 use crewcraft_client_core::library::{Change, Entry, Page, TOP, Version, Where};
+use crewcraft_client_core::library_shares::Ask as LinkAsk;
 use crewcraft_ui_model::Command;
 use crewcraft_ui_model::library::{Ask, News, NotPut, Put};
 use egui::{Button, Key, RichText, Role, ScrollArea, TextEdit, Ui, WidgetInfo};
@@ -21,6 +22,8 @@ use egui::{Button, Key, RichText, Role, ScrollArea, TextEdit, Ui, WidgetInfo};
 use crate::forward::What;
 use crate::new_room::part;
 use crate::{Action, Clock, FileChip, PhonePane, Window, attach_path, focus_if, live_label, short_size, shown_time};
+
+pub(crate) mod links;
 
 /// The longest name an entry has, in characters; the server counts bytes.
 const MAX_NAME: usize = 255;
@@ -47,6 +50,8 @@ enum Focus {
     Here,
     /// The first entry after the ones there were before more came.
     Older(usize),
+    /// The button that copies this link.
+    Link([u8; 16]),
 }
 
 /// What is open on the page.
@@ -64,6 +69,8 @@ enum Form {
     Delete,
     /// Its versions, once they are here, or why they are not.
     Versions(Option<Result<Vec<Version>, String>>),
+    /// The links to it (task T547).
+    Links(links::LinksForm),
 }
 
 /// What was taken up.
@@ -148,6 +155,9 @@ struct Look {
     changes: bool,
     /// Whether files come from a phone's own pickers.
     picks: bool,
+    /// Who is signed in, and where: a link names the server.
+    email: String,
+    server: String,
 }
 
 /// What a person did on the page.
@@ -174,6 +184,8 @@ enum Did {
     /// Leave the file whose name is taken out.
     LeaveOut,
     Wrong(&'static str),
+    Say(&'static str),
+    Link(links::MakeOrEnd),
 }
 
 impl LibraryPane {
@@ -236,6 +248,7 @@ impl LibraryPane {
     fn told(&mut self, news: News) {
         match news {
             News::Offered(_) | News::Found { .. } | News::NotAttached { .. } => {}
+            News::Share { ask, answer } => self.links_told(&ask, answer),
             News::Page { at, after, answer, .. } => {
                 if at != self.at {
                     return;
@@ -410,10 +423,11 @@ impl Window {
     pub(crate) fn library_told(&mut self, news: News) {
         let news = match news {
             News::Found { ask, answer } => return self.found_documents(&ask, answer),
+            News::Share { ask: ask @ (LinkAsk::Open { .. } | LinkAsk::Save { .. }), answer } => return self.opened_link_told(&ask, answer),
             news => news,
         };
         let of = match &news {
-            News::Found { .. } => return,
+            News::Found { .. } | News::Share { ask: LinkAsk::Open { .. } | LinkAsk::Save { .. }, .. } => return,
             News::Offered(offered) => {
                 self.library.offered = *offered;
                 return;
@@ -423,7 +437,8 @@ impl Window {
             | News::Changed { room, .. }
             | News::NotAttached { room, .. }
             | News::Adding { room, .. }
-            | News::Put { room, .. } => room,
+            | News::Put { room, .. }
+            | News::Share { ask: LinkAsk::Make { room, .. } | LinkAsk::List { room, .. } | LinkAsk::End { room, .. }, .. } => room,
         };
         if let News::NotAttached { room, name, why } = &news {
             self.phone_files.one_done(room);
@@ -431,7 +446,17 @@ impl Window {
             return;
         }
         if self.library.room.as_ref() == Some(of) {
-            return self.library.told(news);
+            let entry = self.library.open;
+            // Who opened one, and how many there are, may be news as well.
+            let again = match &news {
+                News::Share { ask: LinkAsk::Make { room, .. } | LinkAsk::End { room, .. }, .. } => entry.map(|entry| (room.clone(), entry)),
+                _ => None,
+            };
+            self.library.told(news);
+            if let Some((room, entry)) = again {
+                self.ask_library(Ask::Share(LinkAsk::List { room, entry }));
+            }
+            return;
         }
         // The page was closed meanwhile: what came of a file is still said.
         if let News::Put { room, name, answer } = news {
@@ -461,6 +486,8 @@ impl Window {
             stacked: phone || ui.available_width() < SIDE_BY_SIDE,
             changes: self.takes_posts(room),
             picks: self.phone_files.offered,
+            email: self.email.clone(),
+            server: self.server.clone(),
         };
         let pane = &mut self.library;
         let mut did = Vec::new();
@@ -504,12 +531,13 @@ impl Window {
                 pane.put_form_away(opener);
             }
             Did::Form(form, entry) => {
-                pane.focus_to = Some(if matches!(form, Form::Delete | Form::Versions(_)) { Focus::Safe } else { Focus::Field });
+                pane.focus_to = Some(if matches!(form, Form::Delete | Form::Versions(_) | Form::Links(_)) { Focus::Safe } else { Focus::Field });
                 (pane.open, pane.said) = (entry.or(pane.open), None);
-                let asks = matches!(form, Form::Versions(_)).then_some(entry).flatten();
                 pane.form = form;
-                if let Some(entry) = asks {
-                    self.ask_library(Ask::Versions { room, entry });
+                match (&pane.form, entry) {
+                    (Form::Versions(_), Some(entry)) => self.ask_library(Ask::Versions { room, entry }),
+                    (Form::Links(_), Some(entry)) => self.ask_library(Ask::Share(LinkAsk::List { room, entry })),
+                    _ => {}
                 }
             }
             Did::Open(entry) => (pane.open, pane.form, pane.said) = (entry, Form::None, None),
@@ -555,6 +583,14 @@ impl Window {
             Did::LeaveOut => {
                 pane.taken.remove(0);
                 pane.focus_to = Some(Focus::Close);
+            }
+            Did::Say(what) => pane.said = Some((what.to_owned(), false)),
+            Did::Link(what) => {
+                (pane.changing, pane.said) = (true, None);
+                self.ask_library(Ask::Share(match what {
+                    links::MakeOrEnd::Make { entry, may_save, days } => LinkAsk::Make { room, entry, may_save, days },
+                    links::MakeOrEnd::End(share) => LinkAsk::End { room, share },
+                }));
             }
             Did::Wrong(why) => {
                 pane.said = Some((why.to_owned(), true));
@@ -845,6 +881,9 @@ fn buttons_ui(ui: &mut Ui, pane: &mut LibraryPane, entry: &Entry, look: &Look, f
 
 /// What can be done with the entry whose options are shown, or the form for it.
 fn options_ui(ui: &mut Ui, pane: &mut LibraryPane, entry: &Entry, look: &Look, did: &mut Vec<Did>) {
+    if matches!(pane.form, Form::Links(_)) {
+        return links::links_ui(ui, pane, entry.entry, look, did);
+    }
     let (number, busy) = (entry.entry, pane.changing);
     match (&mut pane.form, entry.document) {
         (Form::Rename(name), _) => {
@@ -899,6 +938,9 @@ fn options_ui(ui: &mut Ui, pane: &mut LibraryPane, entry: &Entry, look: &Look, d
                 if let Some(document) = entry.document {
                     if ui.button("Versions").clicked() {
                         did.push(Did::Form(Form::Versions(None), Some(number)));
+                    }
+                    if ui.button("Links").clicked() {
+                        did.push(Did::Form(Form::Links(links::LinksForm::default()), Some(number)));
                     }
                     let file = FileChip { file: document.file, name: entry.name.clone(), size: document.size };
                     if ui.button("Send in a message").clicked() {

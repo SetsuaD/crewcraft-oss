@@ -1,14 +1,16 @@
 //! The library the window shows, on the connection worker's side (task T542).
 //!
 //! Owns: which folder is shown and what the window knows of it, and putting a file that was sent there. Called by: `worker`,
-//! which has the session. Calls: `signed_in`; `library_commands` for what a refusal means.
+//! which has the session. Calls: `signed_in`; `library_commands` and `share_commands` for what a refusal means.
 
 use crewcraft_proto::library::{Change, Page, Where};
-use crewcraft_ui_model::library::{News, NotPut, Put};
+use crewcraft_proto::library_shares::Ask;
+use crewcraft_ui_model::library::{LinkAnswer, News, NotPut, Put};
 
 use crate::chat_session::ChatError;
 use crate::lab_client::LabError;
 use crate::library_commands::{E_NAME_TAKEN, all, why};
+use crate::share_commands::{not_made, not_opened, not_saved};
 use crate::signed_in::{SignedInSession, Uploaded};
 
 /// The folder on the window, or the bin, and its first page as the window last got it.
@@ -44,6 +46,9 @@ pub(crate) fn put(session: &mut SignedInSession, room: &str, put: Put, sent: &Up
     let change = match put {
         Put::New { folder } => Change::NewDocument { folder, name: sent.name.clone(), file: sent.file },
         Put::Version { entry, seen } => Change::NewVersion { entry, seen, file: sent.file },
+        Put::Share { share: to, seen } => {
+            return Ok(share(session, &Ask::Save { share: to, seen, file: sent.file })?.map(drop).map_err(NotPut::Refused));
+        }
     };
     let error = match session.change_library(room, change) {
         Ok(_) => return Ok(Ok(())),
@@ -58,4 +63,20 @@ pub(crate) fn put(session: &mut SignedInSession, room: &str, put: Put, sent: &Up
         }
     }
     Ok(Err(NotPut::Refused(why(&error))))
+}
+
+/// Do what the window asked about links to a document (task T547). `Err` when the connection failed.
+pub(crate) fn share(session: &mut SignedInSession, ask: &Ask) -> Result<Result<LinkAnswer, String>, LabError> {
+    let (answer, why): (_, fn(&LabError) -> String) = match ask {
+        Ask::Make { room, entry, may_save, days } => (session.share_document(room, *entry, *may_save, *days).map(LinkAnswer::Made), not_made),
+        Ask::List { room, entry } => (session.document_links(room, *entry).map(LinkAnswer::Links), why),
+        Ask::End { room, share } => (session.end_share(room, *share).map(|()| LinkAnswer::Ended), why),
+        Ask::Open { share } => (session.open_share(*share).map(|shared| LinkAnswer::Shared(Box::new(shared))), not_opened),
+        Ask::Save { share, seen, file } => (session.save_share(*share, *seen, *file).map(LinkAnswer::Saved), not_saved),
+    };
+    match answer {
+        Ok(answer) => Ok(Ok(answer)),
+        Err(error @ LabError::Chat(ChatError::Rejected(_))) => Ok(Err(why(&error))),
+        Err(error) => Err(error),
+    }
 }

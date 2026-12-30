@@ -1062,7 +1062,9 @@ pub struct Window {
     access: Option<AccessEnds>,
     server: String,
     /// Where a link leads that was opened before anybody signed in (T498).
-    place: Option<crewcraft_enroll::place_link::PlaceLink>,
+    place: Option<place_link::Leads>,
+    /// The document of a link that was opened (T547).
+    opened_link: library_page::links::OpenedLink,
     email: String,
     otpauth_uri: String,
     link: Zeroizing<String>,
@@ -2126,6 +2128,7 @@ impl Window {
                 self.quotes = quote::Quotes::default();
                 self.forward = forward::ForwardForm::default();
                 self.library = library_page::LibraryPane::default();
+                self.opened_link = library_page::links::OpenedLink::default();
                 self.origins.clear();
                 self.marks = importance::Marks::default();
                 self.reactions.clear();
@@ -2226,6 +2229,7 @@ impl Window {
             self.say_looking();
             self.quiet_ui(ui);
             self.go_to_ui(ui);
+            self.opened_link_ui(ui);
             // After it: the focus these give back goes to its control in the next frame, without the dialog over that.
             self.sections_ui(ui);
             self.own_devices_ui(ui);
@@ -3245,6 +3249,7 @@ impl Window {
             || self.look_into.open
             || self.later.dialog_open()
             || self.polls.dialog_open()
+            || self.opened_link.open()
     }
 
     /// Android's back button (T411): close the innermost thing open, as Esc does; else, in the phone layout, go back to
