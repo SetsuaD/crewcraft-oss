@@ -2865,6 +2865,7 @@ impl Run {
                             .to_owned()
                     }
                     (E_TOO_MANY_ROOMS, _) => format!("You have made as many rooms as one person can in a day, so no {word} was made."),
+                    (E_CONFLICT, New::Channel { .. }) => "This team is archived. Restore it to add a channel. No channel was made.".to_owned(),
                     (E_NAME_TAKEN, _) => "This team has a channel with that name. No channel was made.".to_owned(),
                     (E_NOT_ALLOWED, New::Channel { .. }) => "Only an admin or an owner of the team can add a channel.".to_owned(),
                     (E_NO_SUCH_ROOM, New::Channel { .. }) => "You are no longer in this team.".to_owned(),
@@ -3066,7 +3067,17 @@ impl Run {
                     return self.drop_room(&room);
                 }
                 Err(LabError::Chat(ChatError::Rejected(E_FIXED_ROOM))) if session.channel_kind(&room).is_some() => {
-                    "The General channel of a team is not archived.".to_owned()
+                    "This channel is archived with its team. It is restored with the team, in the General channel.".to_owned()
+                }
+                Err(LabError::Chat(ChatError::Rejected(E_CONFLICT)))
+                    if what == Detail::Archived && session.channel_kind(&room) == Some(ChannelKind::General) =>
+                {
+                    "There is a call in a channel of this team. Archive the team when the call is over.".to_owned()
+                }
+                Err(LabError::Chat(ChatError::Rejected(E_NOT_ALLOWED)))
+                    if what == Detail::Archived && session.channel_kind(&room) == Some(ChannelKind::General) =>
+                {
+                    "Only an admin or an owner of this team can archive or restore it.".to_owned()
                 }
                 Err(LabError::Chat(ChatError::Rejected(code))) => describe_refusal(code, what).to_owned(),
                 Err(error) => {

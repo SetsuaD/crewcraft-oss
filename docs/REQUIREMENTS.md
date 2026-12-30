@@ -68,7 +68,8 @@ organization plug in its own identity provider and authorization service instead
   channel is a group room that belongs to a team. Team membership is copied into every channel's membership, and the
   channel membership stays the one check that authorizes messages. People are added to the team, not to a single
   channel, but for a private one: its people are its own, always out of the team's, and only they are told of it. Channel
-  names are unique within a team, and a team has a cap on channels. Leaving a team leaves all its
+  names are unique within a team, and a team has a cap on channels. A team can be archived and restored with all its
+  channels; one that was archived on its own before stays archived. Leaving a team leaves all its
   channels, correctly even when that races other changes. Channels show posts with threaded replies; chats show message
   bubbles. A post can have a title and can be an announcement, which it says in words wherever it is previewed.
 - **Personal room settings.** Each person can pin a room to the top of their list, mute it, hide it or mark it unread.

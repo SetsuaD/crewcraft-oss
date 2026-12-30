@@ -121,6 +121,8 @@ pub struct RoomService {
     read_only: bool,
     /// Archived by its people (task T509): it accepts no writes until they restore it.
     put_away: bool,
+    /// Its team is archived (task T538).
+    team_away: bool,
     /// Each member's own pin, mute and hide settings and their revision (task T346).
     settings: HashMap<String, (RoomSettings, u64)>,
     /// Who can write here (task T521).
@@ -144,6 +146,7 @@ impl RoomService {
             pin_body: None,
             read_only: false,
             put_away: false,
+            team_away: false,
             settings: HashMap::new(),
             posting: Posting::default(),
             groups: Default::default(),
@@ -282,7 +285,7 @@ impl RoomService {
 
     /// Whether nobody can write here: an imported archive room (task T350a), or one that its people archived (T509).
     pub fn is_read_only(&self) -> bool {
-        self.read_only || self.put_away
+        self.read_only || self.is_put_away()
     }
 
     /// Whether this is an archive room made by an import (task T350a), which can never be written in.
@@ -290,9 +293,19 @@ impl RoomService {
         self.read_only
     }
 
-    /// Whether the room's people archived it (task T509).
+    /// Whether the room's people archived it (task T509), or the team it is a channel of (task T538).
     pub fn is_put_away(&self) -> bool {
-        self.put_away
+        self.put_away || self.team_away
+    }
+
+    /// Whether it is archived with its team, and so until the team is restored.
+    pub(crate) fn is_away_with_team(&self) -> bool {
+        self.team_away
+    }
+
+    /// Archive the room with its team, or not any more. A channel that was archived on its own before stays so.
+    pub(crate) fn away_with_team(&mut self, away: bool) {
+        self.team_away = away;
     }
 
     /// Archive the room, or restore it (task T509). `room_details` decides who may.

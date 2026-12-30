@@ -87,6 +87,8 @@ under `tasks/`.
   in the team is in all of them. People are added to the team or taken out of it in General, once for every channel. The
   room list has each team with its channels under it, and New team and Add channel make them. On the command line:
   `teams`, `team new <name>`, `team rename <name>` and `channel new <name>`.
+- Whoever leads a team also archives it with every channel, and restores it, in General's Members pane or with
+  `team archive` and `team restore`. A channel that was archived on its own before stays archived.
 - Private channels, for part of a team: whoever makes one adds people of the team to it, and nobody else is told that it is
   there. Whoever leaves the team is out of it too. On the command line: `channel private <name>`.
 - A channel shows posts, each with who wrote it, its latest replies under it and a Reply button; all its replies are in

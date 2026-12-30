@@ -1272,6 +1272,7 @@ fn teams(s: &mut DurableServer, people: &dyn People, user: &str, request: &Reque
         Err(TeamError::BadName(_)) => refused(code::E_BAD_NAME),
         Err(TeamError::NameTaken) => refused(code::E_NAME_TAKEN),
         Err(TeamError::NoSuchPerson) => refused(code::E_NO_SUCH_PERSON),
+        Err(TeamError::Archived) => refused(code::E_CONFLICT),
         Err(TeamError::TooMany) => refused(code::E_TOO_MANY_ROOMS),
         Err(TeamError::RateLimited) => refused(code::E_RATE_LIMITED),
         Err(TeamError::Durable(DurableError::Server(error))) => refused(code::error_code(error)),

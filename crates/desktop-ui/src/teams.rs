@@ -81,6 +81,11 @@ impl Window {
         }
     }
 
+    /// Whether the person can add a channel to `team`: they lead it, and it is not archived (T538).
+    pub(crate) fn takes_channels(&self, team: &Team) -> bool {
+        leads(team) && !general(team).is_some_and(|room| self.put_away(room))
+    }
+
     /// The button that opens the form for a team, `height` high, when the server has teams.
     pub(crate) fn new_team_button(&mut self, ui: &mut Ui, height: f32) {
         if self.teams.offered {
@@ -90,7 +95,7 @@ impl Window {
 
     /// The button under a team's channels that opens the form for one more, for its owners and admins.
     pub(crate) fn add_channel_button(&mut self, ui: &mut Ui, height: f32, id: &str) {
-        let Some(team) = self.teams.list.iter().find(|team| team.team == id && leads(team)) else { return };
+        let Some(team) = self.teams.list.iter().find(|team| team.team == id && self.takes_channels(team)) else { return };
         let what = Making::Channel { team: team.team.clone(), name: team.name.clone() };
         // Its name says which team it is for; the heading above shows that.
         let label = format!("Add channel to {}", team.name);

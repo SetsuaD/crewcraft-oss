@@ -258,6 +258,13 @@ impl Server {
         }
     }
 
+    /// `RoomService::away_with_team` for the room (task T538), if there is one.
+    pub(crate) fn away_with_team(&mut self, slug: &str, away: bool) {
+        if let Some(room) = self.rooms.get_mut(slug) {
+            room.away_with_team(away);
+        }
+    }
+
     /// `RoomService::change_member` in the room (task T319a). `NoSuchRoom` first. No rate limit: `take_token` is the
     /// caller's to ask.
     pub(crate) fn change_member(

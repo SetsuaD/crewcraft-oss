@@ -13,7 +13,11 @@
 //!
 //! A private channel (task T536) has people of its own, who are changed there as in any room. `follow` takes out of it
 //! whoever is not in the team any more, and gives it another owner when that was its last. Only people of the team are put
-//! in it (`outside`). Nobody else is told that it is there, except that its name is taken.
+//! in it (`outside`). Nobody else is told that it is there, except that its name is taken, or that a call in it keeps the
+//! team from being archived.
+//!
+//! A team is archived and restored in its General room, as any room is (`room_details`), and `archive_channels` does the
+//! same to every channel (task T538).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -95,6 +99,14 @@ pub fn outside<'a>(server: &'a Server, slug: &str, person: &str) -> Option<&'a s
 pub(crate) fn with_followers(server: &Server, slug: &str) -> Vec<String> {
     let kept = server.teams.of(slug).filter(|kept| kept.general == slug);
     std::iter::once(slug.to_owned()).chain(kept.into_iter().flat_map(|kept| kept.others.iter().cloned())).collect()
+}
+
+/// Archive every other channel of the team whose General room is `slug` with it, or restore those that nobody archived on
+/// their own. Any other room is left as it is.
+pub(crate) fn archive_channels(server: &mut Server, slug: &str, away: bool) {
+    for room in with_followers(server, slug).into_iter().skip(1) {
+        server.away_with_team(&room, away);
+    }
 }
 
 /// Whether another channel of the team of `slug` has the name `name`, whatever the case. False for a room of no team.
@@ -192,6 +204,8 @@ pub enum TeamError {
     NameTaken,
     /// Someone named is not one of the server's people.
     NoSuchPerson,
+    /// The team is archived, and takes no channel until it is restored (task T538).
+    Archived,
     /// The asker made as many teams or channels in the last day as one person may, or the team has `MAX_CHANNELS`.
     TooMany,
     /// The asker's message bucket is empty.
@@ -277,7 +291,8 @@ fn refused(error: ServerError) -> TeamError {
 impl DurableServer {
     /// Do what `actor` asks of a team. A team is made as a group room is (`create_group`), and counts as one of the rooms
     /// `actor` made that day. For the others the checks are, in order: `actor` is in the team (`NoSuchTeam` otherwise,
-    /// exactly as for a team that does not exist); they are an admin or an owner of it; the name; and how many there are.
+    /// exactly as for a team that does not exist); they are an admin or an owner of it; the name; that a team which gets a channel is not archived; and how many
+    /// there are.
     pub fn team(&mut self, actor: &str, ask: &TeamAsk, known: &dyn People, now_ms: u64) -> Result<Done, TeamError> {
         self.check_alive().map_err(TeamError::Durable)?;
         match ask {
@@ -313,6 +328,9 @@ impl DurableServer {
     fn add_channel(&mut self, actor: &str, team: &str, name: &str, private: bool, now_ms: u64) -> Result<Done, TeamError> {
         let general = self.managed(actor, team)?;
         let name = cleaned(name)?;
+        if self.server.room(&general).is_ok_and(|room| room.is_put_away()) {
+            return Err(TeamError::Archived);
+        }
         if name.to_lowercase() == GENERAL.to_lowercase() || name_taken(&self.server, &general, &name) {
             return Err(TeamError::NameTaken);
         }

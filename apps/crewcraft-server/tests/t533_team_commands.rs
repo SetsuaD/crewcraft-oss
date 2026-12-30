@@ -289,6 +289,15 @@ fn a_team_and_its_channels_are_made_named_and_listed_from_the_command_line() {
     assert_eq!(done(&mut alice, general, "channel private Pay"), "The private channel is made. Its room is field-crew-pay.");
     assert!(done(&mut alice, "", "teams").contains("\n  field-crew-pay  Pay (private)\n"));
     assert_eq!(done(&mut bob, "", "teams"), listed);
+    // The whole team is archived and restored from any of its channels (task T538).
+    let site = "field-crew-site-visits";
+    assert_eq!(refused(&mut bob, site, "team archive"), "Only the team's owners and admins can do that.");
+    assert!(done(&mut alice, site, "team archive").contains("nobody can write"));
+    assert!(bob.post(site, "still here").is_err());
+    assert!(done(&mut bob, "", "teams").ends_with("General (archived)\n  field-crew-site-visits  Site visits (archived)"));
+    assert_eq!(refused(&mut alice, general, "channel new More"), "The team is archived. Restore it first.");
+    assert_eq!(done(&mut alice, site, "team restore"), "The team is restored.");
+    bob.post(site, "back at work").unwrap();
     let plans = alice.create_room("Plans", &[]).unwrap();
     assert_eq!(refused(&mut alice, &plans, "channel new More"), "This room is in no team.");
     assert!(run(&mut alice, general, "team").unwrap().is_err() && run(&mut alice, general, "post hello").is_none());
@@ -313,7 +322,18 @@ fn the_app_says_why_a_channel_was_not_renamed() {
         next(&sees, "refusal", |event| if let Event::RoomNotDescribed { reason, .. } = event { Some(reason) } else { None })
     };
     assert_eq!(change(&site, Detail::Name, "general"), "Another channel of this team has that name. The channel was not renamed.");
-    assert_eq!(change(&general, Detail::Archived, "yes"), "The General channel of a team is not archived.");
+    assert!(alice.send(Command::DescribeRoom { room: general.clone(), what: Detail::Archived, text: "yes".into() }));
+    // The window learns of every channel before it is told that the team is archived.
+    let away = next(&sees, "archived rooms", |event| match event {
+        Event::ArchivedRooms { rooms, .. } if !rooms.is_empty() => Some(rooms),
+        Event::RoomDescribed { .. } => Some(Default::default()),
+        _ => None,
+    });
+    assert_eq!(away, [general.clone(), site.clone()].into());
+    let with_team = "This channel is archived with its team. It is restored with the team, in the General channel.";
+    assert_eq!(change(&site, Detail::Archived, ""), with_team);
+    assert!(alice.send(Command::DescribeRoom { room: general.clone(), what: Detail::Archived, text: String::new() }));
+    next(&sees, "restored rooms", |event| matches!(event, Event::ArchivedRooms { rooms, .. } if rooms.is_empty()).then_some(()));
     drop(alice);
     running.stop();
 

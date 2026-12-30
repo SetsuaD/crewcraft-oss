@@ -41,6 +41,8 @@ pub(crate) struct RoomDetails {
     listed: BTreeMap<String, (String, String)>,
     /// By a team's General room, the team's name: that is what is changed there (T534). The channel keeps its own.
     team_names: BTreeMap<String, String>,
+    /// By every other channel, its team's General room: when that is archived, so is the channel (T538).
+    general_of: BTreeMap<String, String>,
     /// The room the fields are filled for.
     of: Option<String>,
     name: String,
@@ -140,6 +142,14 @@ impl RoomDetails {
         let names = teams.iter().filter_map(|team| Some((general(team)?.to_owned(), team.name.clone())));
         let names = names.collect();
         self.follow(|form| form.team_names = names);
+        let channels = teams.iter().filter_map(|team| Some((general(team)?, &team.channels)));
+        let others = channels.flat_map(|(general, channels)| channels.iter().map(move |(room, _)| (room.clone(), general.to_owned())));
+        self.general_of = others.filter(|(room, general)| room != general).collect();
+    }
+
+    /// Whether the channel `room` is archived with its team.
+    fn away_with_team(&self, room: &str) -> bool {
+        self.general_of.get(room).is_some_and(|general| self.archived.contains(general))
     }
 
     /// The name people gave each room, by room, for the room list.
@@ -171,18 +181,30 @@ impl RoomDetails {
         chosen
     }
 
-    /// Archive room with its question, or Restore room. Returns whether the person asked for it.
+    /// Archive room with its question, or Restore room; of the team, in its General room (T538). Returns whether the
+    /// person asked for it. A channel that is archived with its team has neither: it is restored there.
     fn archive_ui(&mut self, ui: &mut Ui, room: &str, label: &str, waiting: bool) -> bool {
         let away = self.archived.contains(room);
+        let team = self.team_names.get(room);
         let mut wanted = false;
         ui.add_space(8.0);
+        if self.away_with_team(room) {
+            self.asking = false;
+            ui.label("This channel is archived with its team. An owner or an admin of the team restores it in the General channel.");
+            return false;
+        }
         // Somebody else archived it meanwhile: there is nothing left to ask.
         if self.asking && away {
             self.asking = false;
             self.focus_archive = Some(ArchiveFocus::Button);
         }
         if self.asking {
-            let asked = format!("Archive {label}? Everyone can still read and search it, but nobody can write in it until it is restored.");
+            let asked = match team {
+                Some(team) => format!(
+                    "Archive the team {team}? Everyone can still read and search its channels, but nobody can write in any of them until the team is restored."
+                ),
+                None => format!("Archive {label}? Everyone can still read and search it, but nobody can write in it until it is restored."),
+            };
             live_label(ui, "crewcraft-room-archive-question", RichText::new(asked));
             ui.horizontal_wrapped(|ui| {
                 let cancel = ui.button("Cancel");
@@ -200,7 +222,13 @@ impl RoomDetails {
             });
             return wanted;
         }
-        let button = ui.add_enabled(!waiting, Button::new(if away { "Restore room" } else { "Archive room" }));
+        let says = match (away, team.is_some()) {
+            (false, false) => "Archive room",
+            (true, false) => "Restore room",
+            (false, true) => "Archive team",
+            (true, true) => "Restore team",
+        };
+        let button = ui.add_enabled(!waiting, Button::new(says));
         if !waiting && self.focus_archive.take_if(|to| *to == ArchiveFocus::Button).is_some() && ui.memory(|memory| memory.focused().is_none()) {
             button.request_focus();
         }
@@ -227,8 +255,8 @@ impl RoomDetails {
     }
 
     /// The two fields, for `room`, whose name and topic the person may change, and who can write in it and Archive room,
-    /// for a room (shown as `archive`) that can be archived. A team's General room is always there, and the name is the
-    /// team's. What they send goes into `commands`.
+    /// for a room (shown as `archive`) that can be archived. In a team's General room the name is the team's, and it is the
+    /// team that is archived. What they send goes into `commands`.
     pub(crate) fn fields_ui(&mut self, ui: &mut Ui, room: &str, archive: Option<&str>, commands: &mut Vec<Command>) {
         if self.of.as_deref() != Some(room) {
             self.of = Some(room.to_owned());
@@ -255,7 +283,7 @@ impl RoomDetails {
         {
             send = Some((Detail::Posting, rule.text().to_owned()));
         }
-        if let Some(label) = archive.filter(|_| self.archives && !team)
+        if let Some(label) = archive.filter(|_| self.archives)
             && self.archive_ui(ui, room, label, waiting)
         {
             send = Some((Detail::Archived, if self.archived.contains(room) { String::new() } else { ARCHIVED.to_owned() }));
@@ -274,11 +302,8 @@ impl RoomDetails {
                 live_label(ui, "crewcraft-room-details-said", RichText::new("Changing who can write..."));
             }
             (Some((_, Detail::Archived, to)), _) => {
-                live_label(
-                    ui,
-                    "crewcraft-room-details-said",
-                    RichText::new(if to.is_empty() { "Restoring the room..." } else { "Archiving the room..." }),
-                );
+                let doing = if to.is_empty() { "Restoring" } else { "Archiving" };
+                live_label(ui, "crewcraft-room-details-said", RichText::new(format!("{doing} the {}...", if team { "team" } else { "room" })));
             }
             (None, Some((said, true))) => live_label(ui, "crewcraft-room-details-said", RichText::new(said).color(warn)),
             (None, Some((said, false))) => live_label(ui, "crewcraft-room-details-said", RichText::new(said)),
@@ -404,6 +429,12 @@ impl Window {
                 Posting::Admins => "Only admins can write in this room now.",
             }
             .to_owned(),
+            Detail::Archived if has.is_empty() && form.team_names.contains_key(room) => {
+                "The team is restored. People can write in its channels again, but for those that were archived on their own.".to_owned()
+            }
+            Detail::Archived if form.team_names.contains_key(room) => {
+                "The team is archived. Nobody can write in its channels until it is restored.".to_owned()
+            }
             Detail::Archived if has.is_empty() => "The room is restored. People can write in it again.".to_owned(),
             Detail::Archived => "The room is archived. Nobody can write in it until it is restored.".to_owned(),
         };

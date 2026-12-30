@@ -252,7 +252,6 @@ fn a_channels_name_is_its_own_in_the_team_and_general_keeps_its_name() {
     let stock = made(add(&mut server, ANA, &team, "Stock"));
     assert_eq!(server.describe_room(ANA, &stock, Detail::Name, "Site visits", NOW), Err(DescribeError::NameTaken));
     assert_eq!(server.describe_room(ANA, &general, Detail::Name, "Everyone", NOW), Err(DescribeError::Fixed));
-    assert_eq!(server.describe_room(ANA, &general, Detail::Archived, ARCHIVED, NOW), Err(DescribeError::Fixed));
     server.describe_room(ANA, &general, Detail::Topic, "What everyone should know", NOW).unwrap();
     // A change of case alone is no other channel's name, and an app without teams sends the team's name along.
     server.describe_room(ANA, &stock, Detail::Name, "STOCK", NOW).unwrap();

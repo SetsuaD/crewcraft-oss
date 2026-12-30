@@ -5,6 +5,7 @@
 //! its own (task T536).
 
 use crewcraft_proto::members::MemberRole;
+use crewcraft_proto::room_details::{ARCHIVED, Detail};
 use crewcraft_proto::teams::{ChannelKind, Team, TeamAsk};
 
 use crate::chat_session::ChatError;
@@ -13,10 +14,11 @@ use crate::room_commands::printable;
 use crate::signed_in::SignedInSession;
 
 /// What the command list says of these.
-pub const COMMANDS: &str = "teams, team new <name>, team rename <name>, channel new <name>, channel private <name>";
+pub const COMMANDS: &str = "teams, team new <name>, team rename <name>, team archive, team restore, channel new <name>, channel private <name>";
 
 const E_NO_SUCH_ROOM: u16 = 1;
 const E_NOT_ALLOWED: u16 = 3;
+const E_CONFLICT: u16 = 13;
 const E_BAD_NAME: u16 = 21;
 const E_TOO_MANY_ROOMS: u16 = 22;
 const E_NAME_TAKEN: u16 = 32;
@@ -42,6 +44,7 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
             },
             Err(why) => Err(why),
         },
+        ("team", "archive" | "restore") if name.is_empty() => archive(session, room, what == "archive"),
         ("channel", "new" | "private") if !name.is_empty() => {
             let private = what == "private";
             let ask = |team| TeamAsk::AddChannel { team, name: name.into(), private };
@@ -51,13 +54,32 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
     })
 }
 
+/// `team archive` and `team restore` (task T538), from any of its channels: they are General's.
+fn archive(session: &mut SignedInSession, room: &str, away: bool) -> Result<String, String> {
+    if !session.archives_rooms() {
+        return Err("This server does not archive rooms.".into());
+    }
+    team_of(session, room)?;
+    let general = session.team_of(room).and_then(|team| team.channels.iter().find(|(_, kind)| *kind == ChannelKind::General));
+    let Some((general, _)) = general.cloned() else { return Err("The server did not say which channel is General.".into()) };
+    match session.describe_room(&general, Detail::Archived, if away { ARCHIVED } else { "" }) {
+        Ok(_) if away => Ok("The team is archived: nobody can write in its channels until it is restored.".into()),
+        Ok(_) => Ok("The team is restored.".into()),
+        Err(LabError::Chat(ChatError::Rejected(E_CONFLICT))) => {
+            Err("There is a call in a channel of the team. Archive it when the call is over.".into())
+        }
+        Err(error) => Err(why(&error)),
+    }
+}
+
 /// `teams`: each team with the person's role there, and its channels: the room to give to `--room`, and its name.
 fn teams(session: &mut SignedInSession) -> Result<String, String> {
     session.list_rooms().map_err(|error| why(&error))?;
     let name = |room: &str| printable(session.room_details().get(room).map_or(room, |(name, _)| name.as_str()));
     let lines = |team: &Team| {
         let mark = |kind: ChannelKind| if kind == ChannelKind::Private { " (private)" } else { "" };
-        let channels = team.channels.iter().map(|(room, kind)| format!("\n  {room}  {}{}", name(room), mark(*kind)));
+        let away = |room: &str| if session.archived_rooms().contains(room) { " (archived)" } else { "" };
+        let channels = team.channels.iter().map(|(room, kind)| format!("\n  {room}  {}{}{}", name(room), mark(*kind), away(room)));
         format!("{} ({}){}", printable(&team.name), role(team.role), channels.collect::<String>())
     };
     let teams: Vec<String> = session.teams().iter().map(lines).collect();
@@ -95,6 +117,7 @@ fn why(error: &LabError) -> String {
         LabError::Chat(ChatError::Rejected(E_TOO_MANY_ROOMS)) => {
             "There are as many of them as there can be, or you made as many today as one person can.".into()
         }
+        LabError::Chat(ChatError::Rejected(E_CONFLICT)) => "The team is archived. Restore it first.".into(),
         LabError::Chat(ChatError::Rejected(E_NAME_TAKEN)) => "The team has a channel with that name.".into(),
         other => format!("That failed ({other:?})."),
     }

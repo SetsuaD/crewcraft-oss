@@ -10,7 +10,6 @@ use crewcraft_ui_model::Command;
 
 use super::new_room::Making;
 use super::room_list::{Group, Listed, Show};
-use super::teams::leads;
 use super::{Action, PHONE_MAX_WIDTH, PhonePane, Return, Window, app_bar_button, format_bar, live_label, room_label};
 
 /// The most rooms the box lists; what is typed narrows them down.
@@ -276,7 +275,7 @@ impl Window {
             can.push(Do::NewRoom);
         }
         can.extend(self.teams.offered.then_some(Do::NewTeam));
-        can.extend(self.room_shown().and_then(|room| self.teams.of(room)).filter(|team| leads(team)).map(|_| Do::NewChannel));
+        can.extend(self.room_shown().and_then(|room| self.teams.of(room)).filter(|team| self.takes_channels(team)).map(|_| Do::NewChannel));
         can.extend([Do::PreviousRoom, Do::NextRoom, Do::NextUnread]);
         can.extend(Show::ALL.into_iter().filter(|show| *show != self.show_rooms).map(Do::List));
         if self.sections.offered {

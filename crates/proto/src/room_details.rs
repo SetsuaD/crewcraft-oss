@@ -13,6 +13,7 @@
 //! - with `more::ARCHIVING` (task T509), `what` 3 archives the room (`text` is `ARCHIVED`) or restores it (`text` empty),
 //!   and an archived-rooms frame follows every details frame, with the same id: `u8 tag (171) | u32 id | u16 n | n × str
 //!   room`, the listed rooms that somebody archived, strictly ordered. Imported archives are not among them.
+//!   In the General room of a team it is the team, with every channel of it (task T538).
 //!
 //! - with `more::POSTING` (task T521), `what` 4 says who can write in the room; see `posting`, which has its frame.
 //!
