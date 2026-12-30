@@ -1,9 +1,11 @@
-//! Looking after the people of the server as one of its administrators (task T572): the commands of the command-line chat, and
+//! Looking after the people and rooms of the server as one of its administrators (tasks T572 to T574): the commands of the command-line chat, and
 //! what a refusal means, which the worker says too. `main.rs` reads the line and prints the answer.
 
 use crewcraft_desktop_ui::farewell::farewell_lines;
+use crewcraft_desktop_ui::server_rooms::{changed_line, role_word, room_line};
 use crewcraft_desktop_ui::shown_time;
 use crewcraft_proto::administration::{AdminAct, Farewell, Listed, Standing};
+use crewcraft_proto::members::{MemberChange, MemberRole};
 use crewcraft_ui_model::administration::{Administered, Invited};
 
 use crate::chat_session::ChatError;
@@ -13,10 +15,21 @@ use crate::server_endpoint::ServerEndpoint;
 use crate::signed_in::SignedInSession;
 
 /// The commands, for the chat's help.
-pub const COMMANDS: &str = "server-people [<part of an address>], server-person <address>, server-person add|invite|start-over <address>, server-person remove-device <address> <number>, server-person left-dry-run|left <address> [<colleague who gets their rooms>]";
+pub const COMMANDS: &str = "server-people [<part of an address>], server-person <address>, server-person add|invite|start-over <address>, server-person remove-device <address> <number>, server-person left-dry-run|left <address> [<colleague who gets their rooms>], server-rooms [<part of a name or an address>], server-room <short name>, server-room <short name> member|admin|owner|remove <address>";
 
 /// Why the server refused `act` with `code`.
 pub(crate) fn refusal(act: &AdminAct, code: u16) -> &'static str {
+    if let AdminAct::Rooms { .. } | AdminAct::RoomPeople { .. } | AdminAct::RoomMember { .. } = act {
+        return match code {
+            1 => "There is no such room to look after. Direct messages, archives and channels for a whole team are not among them.",
+            3 => "That is not allowed. You must be an administrator. Guests get no other role, and services are looked after on the server.",
+            4 => "Such text cannot be looked for.",
+            13 => "They have another role by now. Look at the room again.",
+            20 => "They are not in the room, or have never signed in and so cannot own it.",
+            24 => "A room keeps an owner who can sign in. Make somebody else an owner first.",
+            _ => "The server could not do it. Its health check says what is wrong.",
+        };
+    }
     match code {
         13 if matches!(act, AdminAct::Leaves { .. }) => "This colleague cannot take over. It must be somebody else, who signs in here.",
         3 => {
@@ -50,7 +63,19 @@ pub fn run(session: &mut SignedInSession, endpoint: &ServerEndpoint, command: &s
             AdminAct::Leaves { person: to(person), successor: to(colleague), now: how == "left" }
         }
         ["server-person", person] if person.contains('@') => AdminAct::Devices { person: to(person) },
-        ["server-people" | "server-person", ..] => return Some(Err(format!("Use {COMMANDS}."))),
+        ["server-rooms"] => return Some(rooms(session, endpoint, "")),
+        ["server-rooms", ..] => return Some(rooms(session, endpoint, command.trim_start().trim_start_matches("server-rooms").trim())),
+        ["server-room", room] => AdminAct::RoomPeople { room: to(room) },
+        ["server-room", room, what @ ("member" | "admin" | "owner" | "remove"), person] => {
+            let change = match what {
+                "member" => MemberChange::MakeMember,
+                "admin" => MemberChange::MakeAdmin,
+                "owner" => MemberChange::MakeOwner,
+                _ => MemberChange::Remove,
+            };
+            return Some(change_role(session, endpoint, (room, person), change));
+        }
+        ["server-people" | "server-person" | "server-room", ..] => return Some(Err(format!("Use {COMMANDS}."))),
         _ => return None,
     };
     let done = session.administer(endpoint, act.clone()).map_err(|error| failed(&act, error));
@@ -77,6 +102,40 @@ fn people(session: &mut SignedInSession, endpoint: &ServerEndpoint, contains: &s
             Some(last) if more => after.clone_from(&last.address),
             _ => return Ok(if lines.is_empty() { "Nobody.".into() } else { lines.join("\n") }),
         }
+    }
+}
+
+fn rooms(session: &mut SignedInSession, endpoint: &ServerEndpoint, contains: &str) -> Result<String, String> {
+    let (mut lines, mut after) = (Vec::new(), String::new());
+    loop {
+        let act = AdminAct::Rooms { contains: contains.to_owned(), after: after.clone() };
+        let Administered::Rooms { rooms, more } = session.administer(endpoint, act.clone()).map_err(|error| failed(&act, error))? else {
+            return Err("The server's answer was not understood.".into());
+        };
+        lines.extend(rooms.iter().map(|room| format!("{} {}", printable(&room.room), printable(&room_line(room)))));
+        match rooms.last() {
+            Some(last) if more => after.clone_from(&last.room),
+            _ => return Ok(if lines.is_empty() { "No rooms.".into() } else { lines.join("\n") }),
+        }
+    }
+}
+
+/// Change somebody in a room. The role they have now is read first, as with `member`.
+fn change_role(
+    session: &mut SignedInSession,
+    endpoint: &ServerEndpoint,
+    (room, person): (&str, &str),
+    change: MemberChange,
+) -> Result<String, String> {
+    let look = AdminAct::RoomPeople { room: room.to_owned() };
+    let Administered::RoomPeople { people, .. } = session.administer(endpoint, look.clone()).map_err(|error| failed(&look, error))? else {
+        return Err("The server's answer was not understood.".into());
+    };
+    let seen = people.iter().find(|(member, _)| member == person).map_or(MemberRole::Member, |(_, role)| *role);
+    let act = AdminAct::RoomMember { room: room.to_owned(), person: person.to_owned(), change, seen };
+    match session.administer(endpoint, act.clone()).map_err(|error| failed(&act, error))? {
+        Administered::Done(0) => Ok("It was so already.".into()),
+        _ => Ok(format!("{} The room has a line that says you did it.", printable(&changed_line(person, change)))),
     }
 }
 
@@ -115,6 +174,12 @@ fn said(act: &AdminAct, done: Administered) -> String {
             format!("{begin}\n{}", farewell_said(&farewell))
         }
         (_, Administered::Farewell(farewell)) => farewell_said(&farewell),
+        (_, Administered::RoomPeople { people, more }) => {
+            let end = if more { "\nThere are more." } else { "" };
+            let lines: Vec<_> = people.iter().map(|(person, role)| format!("{}: {}", printable(person), role_word(*role))).collect();
+            format!("{}{end}", lines.join("\n"))
+        }
+        (_, Administered::Rooms { rooms, .. }) => rooms.iter().map(|room| printable(&room_line(room))).collect::<Vec<_>>().join("\n"),
         (_, Administered::People { people, .. }) => people.iter().map(line).collect::<Vec<_>>().join("\n"),
         (AdminAct::Add { .. }, Administered::Done(0)) => "They were added already.".into(),
         (AdminAct::Add { .. }, Administered::Done(_)) => "Added. Others can write to them now; an invitation lets them in.".into(),

@@ -1426,7 +1426,7 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         // Handled by `direct::replay` (task T318).
         Op::Direct { .. } => Ok(0),
         // Handled by `members::replay` (task T319a).
-        Op::Member { .. } => Ok(0),
+        Op::Member { .. } | Op::LookedAfter { .. } => Ok(0),
         // Handled by `room_details::replay` (task T319c).
         Op::Describe { .. } => Ok(0),
         // `service_post::unwrap` has made it the `Post` it replays as (task T620f).

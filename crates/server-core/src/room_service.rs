@@ -615,8 +615,9 @@ impl RoomService {
     /// Make `change` to `person` as `actor`, by the roles' rules, and append the one line that says so, whose words are
     /// `text` (task T319a). Unlike `add_member` and `remove_member` this makes no `Joined` or `Left` event: the line is
     /// the change's only event, so the room's cursor moves by one. Someone added is shown the room again if they had
-    /// hidden it. A line never counts as unread.
-    pub(crate) fn change_member(&mut self, actor: &str, person: &str, change: MemberChange, text: &str) -> Result<u64, ServiceError> {
+    /// hidden it. A line never counts as unread. The line is by `by`, who is `actor` but when an administrator of the server
+    /// makes the change (task T574).
+    pub(crate) fn change_member(&mut self, actor: &str, by: &str, person: &str, change: MemberChange, text: &str) -> Result<u64, ServiceError> {
         self.may_change_member(actor, person, change).map_err(ServiceError::Room)?;
         let done = match change {
             MemberChange::Add => self.room.add(actor, person, Role::Member),
@@ -644,7 +645,7 @@ impl RoomService {
         done.map_err(ServiceError::Room)?;
         let event = Event {
             cursor: self.log.head() + 1,
-            actor: actor.to_owned(),
+            actor: by.to_owned(),
             kind: EventKind::RoomLine,
             html: crate::render::escape_html(text),
             mentions: Vec::new(),

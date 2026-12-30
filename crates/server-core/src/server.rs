@@ -276,13 +276,13 @@ impl Server {
     pub(crate) fn change_member(
         &mut self,
         slug: &str,
-        actor: &str,
+        (actor, by): (&str, &str),
         person: &str,
         change: crewcraft_proto::members::MemberChange,
         text: &str,
     ) -> Result<u64, ServerError> {
         let service = self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?;
-        let cursor = service.change_member(actor, person, change, text).map_err(ServerError::Service)?;
+        let cursor = service.change_member(actor, by, person, change, text).map_err(ServerError::Service)?;
         crate::teams::follow(self, slug);
         Ok(cursor)
     }

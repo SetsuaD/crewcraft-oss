@@ -238,6 +238,12 @@ Ending the place of somebody who left (task T573) also changes who owns a room: 
 themselves when they are one. The rooms concerned are named to them, whether or not they are in them; nothing else about a room
 is told, and direct messages are only counted.
 
+In rooms they are not in (task T574) an administrator sees the name and who is there, changes roles and takes people out. They
+put nobody in, through any request: somebody who could would read any room with one administrator's session, by adding an
+account of their making. Making a member an owner lets that member add people, so a stolen session and a member who helps can
+do that; the member could read the room already. The room's own line and the audit log both name the administrator. Direct
+messages, notes and archives answer as rooms that do not exist.
+
 The invitation is made as for the command and leaves the server once, in the answer to that request. Neither side writes it to
 a log, and the app forgets it when the page is left.
 

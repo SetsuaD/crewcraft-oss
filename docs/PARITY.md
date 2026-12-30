@@ -51,7 +51,7 @@ REQUIREMENTS section is fully met.
 | Calendar | Calendar apps on the device (CalDAV), .ics import, export and subscriptions | 2.16 | M9 | partial (a meeting saved as an .ics file) |
 | Contacts | Organization directory, profile cards, org chart | 2.17 | M9 | partial (search, cards with chat, call and video call, the people above and below, pictures; nothing to email or schedule from a card) |
 | Contacts | Personal and team contacts, CardDAV, vCard and CSV | 2.17 | M9 | planned |
-| Admin | Users, groups, roles, bulk import and export, deactivation | 2.12 | M4 | partial (administrators add and invite people, remove devices, let somebody start over and take out who left in the app; the rest with commands on the server) |
+| Admin | Users, groups, roles, bulk import and export, deactivation | 2.12 | M4 | partial (administrators add and invite people, remove devices, let somebody start over, take out who left, and change roles in rooms in the app; the rest with commands on the server) |
 | Admin | Policies for messaging, meetings, files, guests and retention | 2.12 | M4 | planned |
 | Admin | Audit log, retention, export, signed-in devices | 2.11 | M1, M4 | partial |
 | Admin | Directory provisioning (SCIM), single sign-on (OpenID Connect) | 2.12, 7 | M4 | partial (sign-in and enrollment through an OpenID Connect provider; no SCIM) |

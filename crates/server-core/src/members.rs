@@ -53,7 +53,7 @@ pub enum MemberError {
     Durable(DurableError),
 }
 
-fn wire(role: Role) -> MemberRole {
+pub(crate) fn wire(role: Role) -> MemberRole {
     match role {
         Role::Guest => MemberRole::Guest,
         Role::Member => MemberRole::Member,
@@ -63,7 +63,7 @@ fn wire(role: Role) -> MemberRole {
 }
 
 /// The role a change gives; none for adding and removing.
-fn role_given(change: MemberChange) -> Option<Role> {
+pub(crate) fn role_given(change: MemberChange) -> Option<Role> {
     match change {
         MemberChange::Add | MemberChange::Remove | MemberChange::AllowPosts | MemberChange::StopPosts => None,
         MemberChange::MakeMember => Some(Role::Member),
@@ -137,11 +137,14 @@ pub(crate) fn was_taken_out(server: &Server, slug: &str, person: &str) -> bool {
     server.taken_out.get(slug).is_some_and(|people| people.contains(person))
 }
 
-/// Apply a `Member` record at start-up, as the change that wrote it did: `None` once applied, any other record handed
+/// Apply a `Member` or `LookedAfter` record at start-up, as the change that wrote it did: `None` once applied, any other record handed
 /// back untouched. `Err` means the journal does not match (corrupt).
 pub(crate) fn replay(server: &mut Server, op: Op) -> Result<Option<Op>, ()> {
     match op {
         Op::Member { slug, actor, person, change, .. } => apply(server, &slug, &actor, &person, change).map(|_| None).map_err(|_| ()),
+        Op::LookedAfter { slug, actor, person, change, .. } => {
+            crate::looked_after::apply(server, &slug, &actor, &person, change).map(|_| None).map_err(|_| ())
+        }
         other => Ok(Some(other)),
     }
 }
@@ -149,10 +152,16 @@ pub(crate) fn replay(server: &mut Server, op: Op) -> Result<Option<Op>, ()> {
 /// Make the change one `Member` record describes, on a live request and on replay alike, and return the cursor of its
 /// line.
 pub(crate) fn apply(server: &mut Server, slug: &str, actor: &str, person: &str, change: MemberChange) -> Result<u64, ServerError> {
-    let cursor = server.change_member(slug, actor, person, change, &line(actor, person, change))?;
+    let cursor = server.change_member(slug, (actor, actor), person, change, &line(actor, person, change))?;
+    remember(server, slug, person, change, actor == person);
+    Ok(cursor)
+}
+
+/// Remember whom somebody else took out, and forget it once they are back.
+pub(crate) fn remember(server: &mut Server, slug: &str, person: &str, change: MemberChange, own: bool) {
     match change {
         MemberChange::Add => put_back(&mut server.taken_out, slug, person),
-        MemberChange::Remove if actor != person => {
+        MemberChange::Remove if !own => {
             server.taken_out.entry(slug.to_owned()).or_default().insert(person.to_owned());
         }
         MemberChange::Remove
@@ -162,7 +171,6 @@ pub(crate) fn apply(server: &mut Server, slug: &str, actor: &str, person: &str, 
         | MemberChange::AllowPosts
         | MemberChange::StopPosts => {}
     }
-    Ok(cursor)
 }
 
 /// One change to who is in a room, as a client asks for it.

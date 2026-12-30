@@ -1,4 +1,4 @@
-//! Looking after the people of a server from the app (docs/SERVER.md, task T572), announced by `more::ADMINISTRATION` to the
+//! Looking after the people and rooms of a server from the app (docs/SERVER.md, tasks T572 to T574), announced by `more::ADMINISTRATION` to the
 //! administrators of the server and to nobody else.
 //!
 //! Owns: `AdminAct`, `Listed`, `Standing`, `Invitation`, `AdminAnswer` and their codec. Used by: `request` (the request), the
@@ -9,23 +9,31 @@
 //!   2 devices, 3 add, 4 invite, 6 start over: `str person`
 //!   5 remove a device: `str person | u64 number`
 //!   7 somebody leaves (task T573): `str person | str successor (empty: nobody named) | u8 do`, 0 to only say what that means
-//! - answered `Ok { cursor }`: for 3, 5 and 6 how much changed. For 2 a devices frame follows (`devices`, tag 157). For 1, 4 and
-//!   7 the administration frame follows: `u8 197 | u32 id | u8 what`, then
+//!   8 rooms (task T574): `str contains | str after`; the rooms whose name, or the address of somebody in them, contains that,
+//!   those after the short name `after`
+//!   9 who is in a room: `str room`
+//!   10 change somebody in a room: `str room | str person | u8 change | u8 seen`, as `members` has them; only 2 to 5
+//! - answered `Ok { cursor }`: for 3, 5, 6 and 10 how much changed. For 2 a devices frame follows (`devices`, tag 157). For the
+//!   others the administration frame follows: `u8 197 | u32 id | u8 what`, then
 //!   1 people, by address: `u8 more | u16 n | n x (str address | u8 standing | u16 devices | u8 roles)`, standing 1 to 3 as
 //!   `Standing` has them, roles 1 moderator and 2 administrator
 //!   4 an invitation: `str code | u64 expires_ms | u8 organization`
 //!   7 what it means: `u32 devices | u32 rooms | u32 conversations | u8 more | u16 n | n x (str room | str owner) | u16 k | k x str
 //!   room`, as `Farewell` has them
+//!   8 rooms, by short name: `u8 more | u16 n | n x (str short name | str name | u32 people | u8 archived | str owner)`, the
+//!   owner empty when nobody who can sign in owns it
+//!   9 who is in it, by address: `u8 more | u16 n | n x (str address | u8 role)`
 
-use crate::message::CodecError;
+use crate::members::{MAX_LISTED_MEMBERS, MemberChange, MemberRole};
+use crate::message::{CodecError, MAX_NAME};
 use crate::new_room::MAX_ROOM_NAME;
 use crate::request::{MAX_AUTHOR, read_array, read_bool, read_string, read_u32, read_u64, write_str};
 
 /// The first byte of an administration frame.
 pub const ADMINISTRATION_TAG: u8 = 197;
-/// The most people one frame lists.
+/// The most people, or rooms, one frame lists.
 pub const MAX_LISTED: usize = 50;
-/// The longest part of an address to look for, in bytes.
+/// The longest part of an address or a name to look for, in bytes.
 pub const MAX_CONTAINS: usize = 200;
 /// The most rooms a farewell names of each kind.
 pub const MAX_NAMED: usize = 100;
@@ -54,6 +62,13 @@ pub enum AdminAct {
     /// `successor`, when that is not empty and they are in it, otherwise to somebody else there. Unless `now`, nothing changes
     /// and the answer says what would be so.
     Leaves { person: String, successor: String, now: bool },
+    /// The rooms whose name, or the address of somebody in them, contains some text, those after the room `after`. Direct
+    /// messages, people's own notes and imported archives are not among them.
+    Rooms { contains: String, after: String },
+    /// Who is in a room of that list.
+    RoomPeople { room: String },
+    /// Take `person` out of a room, or give them another role there, when they still have the role `seen`.
+    RoomMember { room: String, person: String, change: MemberChange, seen: MemberRole },
 }
 
 /// How far somebody is.
@@ -109,12 +124,27 @@ pub struct Farewell {
     pub more: bool,
 }
 
+/// A room of the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedRoom {
+    /// Its short name, which stays the same.
+    pub room: String,
+    /// What it is called, a channel with its team.
+    pub name: String,
+    pub people: u32,
+    pub archived: bool,
+    /// The first owner who can sign in; empty when there is none.
+    pub owner: String,
+}
+
 /// What the administration frame carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdminAnswer {
     People { people: Vec<Listed>, more: bool },
     Invitation(Invitation),
     Farewell(Farewell),
+    Rooms { rooms: Vec<ListedRoom>, more: bool },
+    RoomPeople { people: Vec<(String, MemberRole)>, more: bool },
 }
 
 pub(crate) fn write_act(out: &mut Vec<u8>, act: &AdminAct) -> Result<(), CodecError> {
@@ -130,6 +160,25 @@ pub(crate) fn write_act(out: &mut Vec<u8>, act: &AdminAct) -> Result<(), CodecEr
         AdminAct::RemoveDevice { person, .. } => (5, person),
         AdminAct::StartOver { person } => (6, person),
         AdminAct::Leaves { person, .. } => (7, person),
+        AdminAct::Rooms { contains, after } => {
+            out.push(8);
+            write_str(out, contains, 0, MAX_CONTAINS)?;
+            return write_str(out, after, 0, MAX_NAME);
+        }
+        AdminAct::RoomPeople { room } => {
+            out.push(9);
+            return write_str(out, room, 1, MAX_NAME);
+        }
+        AdminAct::RoomMember { room, person, change, seen } => {
+            if !changes_somebody(*change) {
+                return Err(CodecError::BadKind(change.code()));
+            }
+            out.push(10);
+            write_str(out, room, 1, MAX_NAME)?;
+            write_str(out, person, 1, MAX_AUTHOR)?;
+            out.extend_from_slice(&[change.code(), seen.code()]);
+            return Ok(());
+        }
     };
     out.push(what);
     write_str(out, person, 1, MAX_AUTHOR)?;
@@ -144,13 +193,32 @@ pub(crate) fn write_act(out: &mut Vec<u8>, act: &AdminAct) -> Result<(), CodecEr
     Ok(())
 }
 
+/// Whether an administrator can make this change: to somebody who is in the room, nothing that puts anybody in it.
+fn changes_somebody(change: MemberChange) -> bool {
+    matches!(change, MemberChange::Remove | MemberChange::MakeMember | MemberChange::MakeAdmin | MemberChange::MakeOwner)
+}
+
+fn read_role(bytes: &[u8], pos: &mut usize) -> Result<MemberRole, CodecError> {
+    let [code] = read_array::<1>(bytes, pos)?;
+    MemberRole::from_code(code).ok_or(CodecError::BadKind(code))
+}
+
 pub(crate) fn read_act(bytes: &[u8], pos: &mut usize) -> Result<AdminAct, CodecError> {
     let [what] = read_array::<1>(bytes, pos)?;
     if what == 1 {
         return Ok(AdminAct::People { contains: read_string(bytes, pos, 0, MAX_CONTAINS)?, after: read_string(bytes, pos, 0, MAX_AUTHOR)? });
     }
-    if !(2..=7).contains(&what) {
-        return Err(CodecError::BadKind(what));
+    match what {
+        2..=7 => {}
+        8 => return Ok(AdminAct::Rooms { contains: read_string(bytes, pos, 0, MAX_CONTAINS)?, after: read_string(bytes, pos, 0, MAX_NAME)? }),
+        9 => return Ok(AdminAct::RoomPeople { room: read_string(bytes, pos, 1, MAX_NAME)? }),
+        10 => {
+            let (room, person) = (read_string(bytes, pos, 1, MAX_NAME)?, read_string(bytes, pos, 1, MAX_AUTHOR)?);
+            let [code] = read_array::<1>(bytes, pos)?;
+            let change = MemberChange::from_code(code).filter(|change| changes_somebody(*change)).ok_or(CodecError::BadKind(code))?;
+            return Ok(AdminAct::RoomMember { room, person, change, seen: read_role(bytes, pos)? });
+        }
+        _ => return Err(CodecError::BadKind(what)),
     }
     let person = read_string(bytes, pos, 1, MAX_AUTHOR)?;
     Ok(match what {
@@ -195,30 +263,49 @@ pub fn encode_administration(id: u32, answer: &AdminAnswer) -> Result<Vec<u8>, C
                 out.extend_from_slice(&count.to_be_bytes());
             }
             out.push(u8::from(farewell.more));
-            write_count(&mut out, farewell.handed.len())?;
+            write_count(&mut out, farewell.handed.len(), MAX_NAMED)?;
             for (room, owner) in &farewell.handed {
                 write_str(&mut out, room, 0, MAX_ROOM_NAME)?;
                 write_str(&mut out, owner, 1, MAX_AUTHOR)?;
             }
-            write_count(&mut out, farewell.kept.len())?;
+            write_count(&mut out, farewell.kept.len(), MAX_NAMED)?;
             for room in &farewell.kept {
                 write_str(&mut out, room, 0, MAX_ROOM_NAME)?;
+            }
+        }
+        AdminAnswer::Rooms { rooms, more } => {
+            out.extend_from_slice(&[8, u8::from(*more)]);
+            write_count(&mut out, rooms.len(), MAX_LISTED)?;
+            for one in rooms {
+                write_str(&mut out, &one.room, 1, MAX_NAME)?;
+                write_str(&mut out, &one.name, 0, MAX_ROOM_NAME)?;
+                out.extend_from_slice(&one.people.to_be_bytes());
+                out.push(u8::from(one.archived));
+                write_str(&mut out, &one.owner, 0, MAX_AUTHOR)?;
+            }
+        }
+        AdminAnswer::RoomPeople { people, more } => {
+            out.extend_from_slice(&[9, u8::from(*more)]);
+            write_count(&mut out, people.len(), MAX_LISTED_MEMBERS)?;
+            for (person, role) in people {
+                write_str(&mut out, person, 1, MAX_AUTHOR)?;
+                out.push(role.code());
             }
         }
     }
     Ok(out)
 }
 
-fn write_count(out: &mut Vec<u8>, count: usize) -> Result<(), CodecError> {
-    let count = Some(count).filter(|count| *count <= MAX_NAMED).and_then(|count| u16::try_from(count).ok());
+fn write_count(out: &mut Vec<u8>, count: usize, most: usize) -> Result<(), CodecError> {
+    let count = Some(count).filter(|count| *count <= most).and_then(|count| u16::try_from(count).ok());
     out.extend_from_slice(&count.ok_or(CodecError::FieldLength)?.to_be_bytes());
     Ok(())
 }
 
-/// As many as the frame says follow, each read with `one`.
-fn read_named<T>(bytes: &[u8], pos: &mut usize, one: impl Fn(&mut usize) -> Result<T, CodecError>) -> Result<Vec<T>, CodecError> {
+/// As many as the frame says follow, at most `most`, each read with `one`.
+fn read_named<T>(bytes: &[u8], pos: &mut usize, most: usize, one: impl Fn(&mut usize) -> Result<T, CodecError>) -> Result<Vec<T>, CodecError> {
     let count = usize::from(u16::from_be_bytes(read_array::<2>(bytes, pos)?));
-    if count > MAX_NAMED {
+    if count > most {
         return Err(CodecError::FieldLength);
     }
     (0..count).map(|_| one(pos)).collect()
@@ -267,9 +354,29 @@ pub fn decode_administration(bytes: &[u8]) -> Result<(u32, AdminAnswer), CodecEr
             rooms: read_u32(bytes, &mut pos)?,
             conversations: read_u32(bytes, &mut pos)?,
             more: read_bool(bytes, &mut pos)?,
-            handed: read_named(bytes, &mut pos, |pos| Ok((read_string(bytes, pos, 0, MAX_ROOM_NAME)?, read_string(bytes, pos, 1, MAX_AUTHOR)?)))?,
-            kept: read_named(bytes, &mut pos, |pos| read_string(bytes, pos, 0, MAX_ROOM_NAME))?,
+            handed: read_named(bytes, &mut pos, MAX_NAMED, |pos| {
+                Ok((read_string(bytes, pos, 0, MAX_ROOM_NAME)?, read_string(bytes, pos, 1, MAX_AUTHOR)?))
+            })?,
+            kept: read_named(bytes, &mut pos, MAX_NAMED, |pos| read_string(bytes, pos, 0, MAX_ROOM_NAME))?,
         }),
+        [8] => {
+            let more = read_bool(bytes, &mut pos)?;
+            let one = |pos: &mut usize| {
+                Ok(ListedRoom {
+                    room: read_string(bytes, pos, 1, MAX_NAME)?,
+                    name: read_string(bytes, pos, 0, MAX_ROOM_NAME)?,
+                    people: read_u32(bytes, pos)?,
+                    archived: read_bool(bytes, pos)?,
+                    owner: read_string(bytes, pos, 0, MAX_AUTHOR)?,
+                })
+            };
+            AdminAnswer::Rooms { rooms: read_named(bytes, &mut pos, MAX_LISTED, one)?, more }
+        }
+        [9] => {
+            let more = read_bool(bytes, &mut pos)?;
+            let one = |pos: &mut usize| Ok((read_string(bytes, pos, 1, MAX_AUTHOR)?, read_role(bytes, pos)?));
+            AdminAnswer::RoomPeople { people: read_named(bytes, &mut pos, MAX_LISTED_MEMBERS, one)?, more }
+        }
         [other] => return Err(CodecError::BadKind(other)),
     };
     if pos == bytes.len() { Ok((id, answer)) } else { Err(CodecError::TrailingBytes) }
@@ -293,6 +400,9 @@ mod tests {
             AdminAct::StartOver { person: person() },
             AdminAct::Leaves { person: person(), successor: "bo@example.org".into(), now: true },
             AdminAct::Leaves { person: person(), successor: String::new(), now: false },
+            AdminAct::Rooms { contains: "gate".into(), after: "gate-2".into() },
+            AdminAct::RoomPeople { room: "gate".into() },
+            AdminAct::RoomMember { room: "gate".into(), person: person(), change: MemberChange::MakeOwner, seen: MemberRole::Member },
         ];
         for act in acts {
             let bytes = encode_request(5, &Request::Administer(act.clone())).unwrap();
@@ -301,10 +411,19 @@ mod tests {
                 assert!(decode_request(&bytes[..cut]).is_err(), "{cut}");
             }
         }
-        for what in [0, 8] {
+        for what in [0, 11] {
             let mut bytes = encode_request(5, &Request::Administer(AdminAct::Add { person: person() })).unwrap();
             bytes[5] = what;
             assert_eq!(decode_request(&bytes), Err(CodecError::BadKind(what)));
+        }
+        // Nobody is put in a room this way.
+        let act = |change| Request::Administer(AdminAct::RoomMember { room: "gate".into(), person: person(), change, seen: MemberRole::Guest });
+        let mut bytes = encode_request(5, &act(MemberChange::Remove)).unwrap();
+        let at = bytes.len() - 2;
+        for change in [MemberChange::Add, MemberChange::AllowPosts] {
+            assert_eq!(encode_request(5, &act(change)), Err(CodecError::BadKind(change.code())));
+            bytes[at] = change.code();
+            assert_eq!(decode_request(&bytes), Err(CodecError::BadKind(change.code())));
         }
     }
 
@@ -330,8 +449,17 @@ mod tests {
         };
         let too_many = AdminAnswer::Farewell(Farewell { kept: vec![String::new(); MAX_NAMED + 1], ..farewell.clone() });
         assert_eq!(encode_administration(1, &too_many), Err(CodecError::FieldLength));
-        let answers =
-            [AdminAnswer::People { people: people.clone(), more: true }, AdminAnswer::Invitation(invitation), AdminAnswer::Farewell(farewell)];
+        let room = |owner: &str| ListedRoom { room: "gate".into(), name: "Site: Gate".into(), people: 4, archived: true, owner: owner.into() };
+        let too_many = AdminAnswer::Rooms { rooms: vec![room(""); MAX_LISTED + 1], more: false };
+        assert_eq!(encode_administration(1, &too_many), Err(CodecError::FieldLength));
+        let members = vec![("ana@example.org".to_owned(), MemberRole::Owner), ("bo@example.org".to_owned(), MemberRole::Guest)];
+        let answers = [
+            AdminAnswer::People { people: people.clone(), more: true },
+            AdminAnswer::Invitation(invitation),
+            AdminAnswer::Farewell(farewell),
+            AdminAnswer::Rooms { rooms: vec![room(""), room("ana@example.org")], more: true },
+            AdminAnswer::RoomPeople { people: members, more: false },
+        ];
         for answer in answers {
             let bytes = encode_administration(9, &answer).unwrap();
             assert_eq!(decode_administration(&bytes), Ok((9, answer)));

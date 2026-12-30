@@ -128,7 +128,7 @@ fn role_in(list: &Members, person: &str) -> Option<MemberRole> {
     list.people.iter().find(|(address, _)| address == person).map(|(_, role)| *role)
 }
 
-fn role_word(role: MemberRole) -> &'static str {
+pub(crate) fn role_word(role: MemberRole) -> &'static str {
     match role {
         MemberRole::Guest => "guest",
         MemberRole::Member => "member",
@@ -137,7 +137,7 @@ fn role_word(role: MemberRole) -> &'static str {
     }
 }
 
-fn role_given(change: MemberChange) -> Option<MemberRole> {
+pub(crate) fn role_given(change: MemberChange) -> Option<MemberRole> {
     match change {
         MemberChange::MakeMember => Some(MemberRole::Member),
         MemberChange::MakeAdmin => Some(MemberRole::Admin),
@@ -235,7 +235,7 @@ fn choice_text(person: &str, change: MemberChange, own: bool) -> &'static str {
 
 /// Whether the pane asks before it sends the change: what takes someone out, and what the person cannot undo
 /// themselves.
-fn asks_first(change: MemberChange, own: bool) -> bool {
+pub(crate) fn asks_first(change: MemberChange, own: bool) -> bool {
     own || matches!(change, MemberChange::Remove | MemberChange::MakeOwner)
 }
 
@@ -269,7 +269,7 @@ fn doing(person: &str, change: MemberChange, own: bool) -> String {
 }
 
 /// What it says once the change is made.
-fn done(person: &str, change: MemberChange, own: bool) -> String {
+pub(crate) fn done(person: &str, change: MemberChange, own: bool) -> String {
     let role = match change {
         MemberChange::Add => return format!("Added {person}."),
         MemberChange::Remove => return format!("Removed {person}."),

@@ -49,6 +49,7 @@ pub mod leaving;
 pub mod library;
 pub mod linked_room;
 pub mod look_into;
+pub mod looked_after;
 pub mod media;
 pub mod meeting_notes;
 pub mod meeting_roles;

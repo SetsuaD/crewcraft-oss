@@ -1405,14 +1405,14 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.more & crewcraft_proto::more::ADMINISTRATION != 0
     }
 
-    /// Look after the people of the server (task T572). `endpoint` is what an invitation is made for.
+    /// Look after the people and rooms of the server (tasks T572 to T574). `endpoint` is what an invitation is made for.
     pub fn administer(&mut self, endpoint: &ServerEndpoint, act: AdminAct, deadline: Instant) -> Result<Administered, ChatError> {
         if !self.administers() {
             return Err(ChatError::Unsupported);
         }
-        let follows = matches!(act, AdminAct::People { .. } | AdminAct::Devices { .. } | AdminAct::Invite { .. } | AdminAct::Leaves { .. });
+        let changes = matches!(act, AdminAct::Add { .. } | AdminAct::RemoveDevice { .. } | AdminAct::StartOver { .. } | AdminAct::RoomMember { .. });
         let id = match self.exchange(Request::Administer(act), 0, 0, deadline)? {
-            (_, Response::Ok { cursor }) if !follows => return Ok(Administered::Done(cursor)),
+            (_, Response::Ok { cursor }) if changes => return Ok(Administered::Done(cursor)),
             (id, Response::Ok { .. }) => id,
             (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
         };
@@ -1424,6 +1424,8 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                         return match answer {
                             AdminAnswer::People { people, more } => Ok(Administered::People { people, more }),
                             AdminAnswer::Farewell(farewell) => Ok(Administered::Farewell(farewell)),
+                            AdminAnswer::Rooms { rooms, more } => Ok(Administered::Rooms { rooms, more }),
+                            AdminAnswer::RoomPeople { people, more } => Ok(Administered::RoomPeople { people, more }),
                             AdminAnswer::Invitation(invitation) => {
                                 let link =
                                     endpoint.invitation_link(&invitation.code, invitation.organization).ok_or(ChatError::UnexpectedResponse)?;

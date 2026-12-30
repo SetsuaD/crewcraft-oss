@@ -1,4 +1,4 @@
-//! What an administrator of the server does from the app about its people (task T572).
+//! What an administrator of the server does from the app about its people (task T572) and rooms (task T574).
 //!
 //! Owns: `administer`, who may do it to whom, and the frames that answer it. Called by: `stored_device_auth`, with the account
 //! store held after the session was checked, and `device_session`. Does not own: the rules of accounts (`account_store`), or
@@ -12,17 +12,24 @@
 //! What cannot be written there is not done.
 //!
 //! Somebody who leaves (task T573) is taken out of their rooms too, as with `person_admin::left`, which also works out what
-//! that means. The rooms are locked for that alone, after the accounts, as everywhere.
+//! that means. The rooms are locked for that and for what is asked about rooms, after the accounts, as everywhere.
+//!
+//! Of a room they see what it is called and who is in it, and nothing that is written there. They can give somebody in it
+//! another role or take them out, and put nobody in (`looked_after`). Looking is written to the audit log too.
 
 use crewcraft_accounts::identity::normalize_email;
 use crewcraft_proto::administration::{AdminAct, AdminAnswer, Farewell, Invitation, Listed, MAX_LISTED, MAX_NAMED, Standing, encode_administration};
 use crewcraft_proto::devices::{OwnDevice, encode_devices};
 use crewcraft_proto::frame;
+use crewcraft_proto::members::MemberChange;
 use crewcraft_proto::message::CodecError;
 use crewcraft_proto::request::{Response, encode_response};
 use crewcraft_server_core::account_store::{AccountStore, AppendLog};
-use crewcraft_server_core::dispatch::{E_BAD_TEXT, E_CONFLICT, E_NO_SUCH_DEVICE, E_NO_SUCH_PERSON, E_NOT_ALLOWED, E_OTHER};
+use crewcraft_server_core::dispatch::{
+    E_BAD_TEXT, E_CONFLICT, E_LAST_OWNER, E_NO_SUCH_DEVICE, E_NO_SUCH_PERSON, E_NO_SUCH_ROOM, E_NOT_ALLOWED, E_OTHER,
+};
 use crewcraft_server_core::durable::DurableServer;
+use crewcraft_server_core::members::{Asked, MemberError};
 use crewcraft_server_core::new_room::Accounts;
 use crewcraft_server_core::service;
 
@@ -153,6 +160,53 @@ fn carry_out<L: AppendLog>(accounts: &mut AccountStore<L>, asking: &Asking<'_>, 
             }
             Ok(Administered::Answer(AdminAnswer::Farewell(farewell)))
         }
+        AdminAct::Rooms { contains, after } => {
+            if contains.chars().any(char::is_control) {
+                return Err(E_BAD_TEXT);
+            }
+            let words = contains.trim();
+            // Once for each list, and not for each page of it.
+            if after.is_empty() {
+                if words.is_empty() { record(&["room.list"])? } else { record(&["room.list", words])? }
+            }
+            let rooms = asking.rooms.lock().map_err(|_| E_OTHER)?;
+            let (rooms, more) = rooms.shared_rooms(words, after, &Accounts { store: accounts, authorizer: true }, MAX_LISTED);
+            Ok(Administered::Answer(AdminAnswer::Rooms { rooms, more }))
+        }
+        AdminAct::RoomPeople { room } => {
+            let (people, more) = asking.rooms.lock().map_err(|_| E_OTHER)?.people_of(room).map_err(refused)?;
+            record(&["room.people", room])?;
+            Ok(Administered::Answer(AdminAnswer::RoomPeople { people, more }))
+        }
+        AdminAct::RoomMember { room, person, change, seen } => {
+            let asked = Asked { room, person, change: *change, seen: *seen };
+            // As somebody leaves: with `authorizer`, somebody it refused owns nothing.
+            let known = Accounts { store: accounts, authorizer: true };
+            let mut rooms = asking.rooms.lock().map_err(|_| E_OTHER)?;
+            if !rooms.look_after(asking.user, &asked, &known, true, asking.now_ms).map_err(refused)? {
+                return Ok(Administered::Done(0));
+            }
+            match change {
+                MemberChange::MakeMember => record(&["room.role", room, "member", person])?,
+                MemberChange::MakeAdmin => record(&["room.role", room, "admin", person])?,
+                MemberChange::MakeOwner => record(&["room.role", room, "owner", person])?,
+                _ => record(&["room.remove", room, person])?,
+            }
+            rooms.look_after(asking.user, &asked, &known, false, asking.now_ms).map_err(refused)?;
+            Ok(Administered::Done(1))
+        }
+    }
+}
+
+/// The code that says why nothing was changed in a room.
+fn refused(error: MemberError) -> u16 {
+    match error {
+        MemberError::NoSuchRoom | MemberError::Fixed => E_NO_SUCH_ROOM,
+        MemberError::NotAllowed => E_NOT_ALLOWED,
+        MemberError::NoSuchPerson => E_NO_SUCH_PERSON,
+        MemberError::Changed => E_CONFLICT,
+        MemberError::LastOwner => E_LAST_OWNER,
+        MemberError::Full | MemberError::RateLimited | MemberError::Durable(_) => E_OTHER,
     }
 }
 
@@ -208,7 +262,12 @@ fn people<L: AppendLog>(accounts: &AccountStore<L>, asking: &Asking<'_>, contain
 pub fn frames(id: u32, done: &Administered) -> Result<Vec<u8>, CodecError> {
     let (response, follows) = match done {
         Administered::Answer(answer) => {
-            let count = if let AdminAnswer::People { people, .. } = answer { people.len() } else { 1 };
+            let count = match answer {
+                AdminAnswer::People { people, .. } => people.len(),
+                AdminAnswer::Rooms { rooms, .. } => rooms.len(),
+                AdminAnswer::RoomPeople { people, .. } => people.len(),
+                AdminAnswer::Invitation(_) | AdminAnswer::Farewell(_) => 1,
+            };
             (Response::Ok { cursor: count as u64 }, Some(encode_administration(id, answer)?))
         }
         Administered::Devices(devices) => (Response::Ok { cursor: devices.len() as u64 }, Some(encode_devices(id, devices)?)),

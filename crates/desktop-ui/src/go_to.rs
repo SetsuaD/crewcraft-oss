@@ -72,6 +72,7 @@ enum Do {
     OwnDevices,
     Reports,
     Administration,
+    ServerRooms,
     LookInto,
     Waiting,
     Poll,
@@ -200,6 +201,7 @@ impl Do {
             Self::Waiting => "Show your messages waiting to be sent",
             Self::Reports => "Show the messages people reported",
             Self::Administration => "Look after the people of this server",
+            Self::ServerRooms => "Look after the rooms of this server",
             Self::LookInto => "Look into any room as a moderator",
             Self::SignOut => "Sign out",
         }
@@ -365,7 +367,9 @@ impl Window {
         can.extend(self.colors_offered().then_some(Do::Colors));
         can.extend(self.own_devices.offered.then_some(Do::OwnDevices));
         can.extend(self.reports_listed().then_some(Do::Reports));
-        can.extend(self.administration.offered.then_some(Do::Administration));
+        if self.administration.offered {
+            can.extend([Do::Administration, Do::ServerRooms]);
+        }
         can.extend(self.looks_into().then_some(Do::LookInto));
         can.extend(self.sends_later().then_some(Do::Waiting));
         can.extend((self.polls.offered && self.rooms.selected().is_some_and(|room| self.takes_posts(room))).then_some(Do::Poll));
@@ -570,6 +574,10 @@ impl Window {
             Do::Administration => {
                 let opener = self.go_to.before.take();
                 self.open_administration(opener);
+            }
+            Do::ServerRooms => {
+                let opener = self.go_to.before.take();
+                self.open_server_rooms(opener);
             }
             Do::LookInto => {
                 let opener = self.go_to.before.take();

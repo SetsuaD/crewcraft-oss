@@ -279,19 +279,29 @@ their password or authenticator, and ends the place of somebody who left. It is 
 `person-revoke`, `person-reset` and `person-left` do here. For somebody who left, the app first says what it means: which rooms
 get another owner, and which stay theirs. Those rooms are named to the administrator, who need not be in them.
 
+"Rooms of this server" (Ctrl+K, "Look after the rooms of this server"), or `server-rooms` and `server-room` on the command
+line, lists the rooms by name or by who is in them, and shows who is in one. An administrator makes somebody there a member,
+an admin or an owner, or takes them out, for example when a room's only owner has left. They need not be in the room, and see
+nothing that is written there. They cannot put anybody in a room, themselves neither: its owners do that in the app, and
+`add-member` does it here. Direct messages, people's own notes and imported archives are not listed. A channel with its team's
+people is looked after in the team's General channel. The room keeps an owner who can sign in, and gets a line that names the
+administrator.
+
 An administrator cannot change themselves, another administrator or a moderator: do that with the commands here. The app shows
 an invitation link once and does not keep it. It names the server as you named it at `first-run`, so people must reach it by
 that name and port.
 
 Each change is in the audit log (`crewcraft-server audit`) with the administrator's name: `person.add`, `person.invite`,
-`device.revoke`, `person.reset` and `person.left`. The entry is written first; when it cannot be written, nothing is changed. Name as
+`device.revoke`, `person.reset`, `person.left`, `room.role <room> <role> <person>` and `room.remove <room> <person>`. Looking
+at rooms is there too: `room.list <words>` and `room.people <room>`. The entry is written first; when it cannot be written,
+nothing is changed or shown. Name as
 administrators only people you trust with every account that has no role: whoever may let somebody start over and invite them
 again could take their place, and only the audit log would show it.
 
 Someone who starts over is no administrator afterwards, and nobody is one at first, also not the person named with `--admin` at
 `first-run`. For people whose access an external authorizer decides, its capability `administer` decides this too, and this
 command does not ([AUTHORIZER.md](AUTHORIZER.md)). A server from before this command cannot open data in which someone was made
-an administrator.
+an administrator, nor one from before "Rooms of this server" data in which an administrator changed a room.
 
 ### Service accounts
 

@@ -72,6 +72,7 @@ mod room_list;
 mod saved_file;
 mod section_drag;
 mod sections;
+pub mod server_rooms;
 mod share;
 mod share_channel;
 mod sound;
@@ -1290,6 +1291,7 @@ pub struct Window {
     reports: reports::Reports,
     feedback: feedback::Feedback,
     administration: administration::Administration,
+    server_rooms: server_rooms::ServerRooms,
     look_into: look_into::LookInto,
     later: later::Later,
     polls: polls::Polls,
@@ -2006,9 +2008,10 @@ impl Window {
             }
             Update::LookIntoOffered(offered) => self.look_into.offered = offered,
             Update::AdministrationOffered(offered) => {
-                // Somebody who is no administrator any more sees nobody's devices.
+                // Somebody who is no administrator any more sees nobody's devices, and no rooms.
                 if self.administration.offered && !offered {
                     self.administration = administration::Administration::default();
+                    self.server_rooms = server_rooms::ServerRooms::default();
                 }
                 self.administration.offered = offered;
             }
@@ -2312,6 +2315,7 @@ impl Window {
                 self.reports = reports::Reports::default();
                 self.feedback = feedback::Feedback::default();
                 self.administration = administration::Administration::default();
+                self.server_rooms = server_rooms::ServerRooms::default();
                 self.look_into = look_into::LookInto::default();
                 self.later = later::Later::default();
                 self.polls = polls::Polls::default();
@@ -2457,6 +2461,7 @@ impl Window {
             self.reports_ui(ui);
             self.feedback_ui(ui);
             self.administration_ui(ui);
+            self.server_rooms_ui(ui);
             self.look_into_ui(ui);
             self.later_ui(ui);
             self.polls_ui(ui);
@@ -3330,6 +3335,7 @@ impl Window {
                     self.colors_button(ui, true);
                     self.own_devices_button(ui, true);
                     self.administration_button(ui);
+                    self.server_rooms_button(ui);
                     self.feedback_button(ui, true);
                     self.about_button(ui, true);
                     if ui.add_sized([ui.available_width(), TOUCH_TARGET], egui::Button::new("Sign out")).clicked() {
@@ -3479,6 +3485,7 @@ impl Window {
             || self.reports.dialog_open()
             || self.feedback.open
             || self.administration.open
+            || self.server_rooms.open
             || self.look_into.open
             || self.later.dialog_open()
             || self.polls.dialog_open()

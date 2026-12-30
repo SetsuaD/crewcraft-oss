@@ -140,6 +140,9 @@ impl Window {
 
     /// The server's answer. One that nobody waits for any more is not shown.
     pub(crate) fn administered(&mut self, act: &AdminAct, answer: Result<Administered, String>) {
+        if matches!(act, AdminAct::Rooms { .. } | AdminAct::RoomPeople { .. } | AdminAct::RoomMember { .. }) {
+            return self.rooms_administered(act, answer);
+        }
         let form = &mut self.administration;
         if !form.open || form.asked.as_ref() != Some(act) {
             return;

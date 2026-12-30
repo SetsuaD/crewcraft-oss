@@ -1,9 +1,10 @@
-//! What an administrator learns about the server's people (task T572), as the worker tells it to the window.
+//! What an administrator learns about the server's people and rooms (tasks T572 to T574), as the worker tells it to the window.
 //!
 //! Owns: `Administered` and `Invited`. Called by: `desktop-ui`'s dialog and the app's worker and command line.
 
-use crewcraft_client_core::administration::{Farewell, Listed};
+use crewcraft_client_core::administration::{Farewell, Listed, ListedRoom};
 use crewcraft_client_core::devices::OwnDevice;
+use crewcraft_client_core::members::MemberRole;
 
 /// The answer to an `AdminAct`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +19,16 @@ pub enum Administered {
     Invited(Invited),
     /// What it means that somebody leaves, or meant (task T573).
     Farewell(Farewell),
+    /// Rooms by their short names, and whether there are more.
+    Rooms {
+        rooms: Vec<ListedRoom>,
+        more: bool,
+    },
+    /// Who is in a room, by address, and whether there are more.
+    RoomPeople {
+        people: Vec<(String, MemberRole)>,
+        more: bool,
+    },
     /// How much changed; 0 when it was so already.
     Done(u64),
 }

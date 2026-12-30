@@ -94,6 +94,7 @@
 //!   after `at_ms`. A `SentLater` of it makes the first of them its next time
 //! - tag 85 `CallRoles` (T565): `str slug | u64 call | str actor | u64 now_ms | u8 only | u32 count | count x str`: what only
 //!   presenters may do in the call from now on (bits of `crewcraft_proto::call_roles`), and who presents
+//! - tag 86 `LookedAfter` (T574): as tag 45 `Member`, made by an administrator of the server, who need not be in the room
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -249,6 +250,15 @@ pub enum Op {
     },
     /// `actor` made one `change` to `person` in the room `slug`, which got the line that says so (task T319a).
     Member {
+        slug: String,
+        actor: String,
+        person: String,
+        change: crewcraft_proto::members::MemberChange,
+        now_ms: u64,
+    },
+    /// The administrator `actor` of the server, who need not be in the room, took `person` out of `slug` or gave them another
+    /// role there (task T574).
+    LookedAfter {
         slug: String,
         actor: String,
         person: String,
@@ -1095,8 +1105,8 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             encode_str(&mut out, actor)?;
             encode_str(&mut out, person)?;
         }
-        Op::Member { slug, actor, person, change, now_ms } => {
-            out.push(MEMBER);
+        Op::Member { slug, actor, person, change, now_ms } | Op::LookedAfter { slug, actor, person, change, now_ms } => {
+            out.push(if matches!(op, Op::Member { .. }) { MEMBER } else { LOOKED_AFTER });
             out.extend_from_slice(&now_ms.to_be_bytes());
             encode_str(&mut out, slug)?;
             encode_str(&mut out, actor)?;
@@ -1851,7 +1861,7 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(Op::Direct { actor, person, now_ms })
         }
-        MEMBER => {
+        MEMBER | LOOKED_AFTER => {
             let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
             let slug = decode_str(bytes, &mut pos)?;
             let actor = decode_str(bytes, &mut pos)?;
@@ -1861,7 +1871,10 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             if pos != bytes.len() {
                 return Err(CodecError::TrailingBytes);
             }
-            Ok(Op::Member { slug, actor, person, change, now_ms })
+            Ok(match tag {
+                MEMBER => Op::Member { slug, actor, person, change, now_ms },
+                _ => Op::LookedAfter { slug, actor, person, change, now_ms },
+            })
         }
         DESCRIBE => {
             let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
@@ -2070,6 +2083,8 @@ const PICTURE: u8 = 83;
 const REPEATING: u8 = 84;
 /// The tag of `Op::CallRoles` (task T565).
 const CALL_ROLES: u8 = 85;
+/// The tag of `Op::LookedAfter` (task T574).
+const LOOKED_AFTER: u8 = 86;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 

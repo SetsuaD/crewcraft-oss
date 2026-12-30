@@ -3738,7 +3738,14 @@ impl Run {
 
     /// What an administrator asks about the people of the server, or changes (T572).
     fn administer(&mut self, act: AdminAct) {
-        let changes = !matches!(act, AdminAct::People { .. } | AdminAct::Devices { .. } | AdminAct::Leaves { now: false, .. });
+        let changes = !matches!(
+            act,
+            AdminAct::People { .. }
+                | AdminAct::Devices { .. }
+                | AdminAct::Leaves { now: false, .. }
+                | AdminAct::Rooms { .. }
+                | AdminAct::RoomPeople { .. }
+        );
         let answer = match self.session.as_mut().map(|session| session.administer(&self.endpoint, act.clone())) {
             None => Err(NOT_CONNECTED.to_owned()),
             Some(Ok(done)) => Ok(done),
