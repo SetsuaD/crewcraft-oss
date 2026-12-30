@@ -1,7 +1,7 @@
 //! The Calendar area (docs/MEETINGS.md slice T370b): the week's meetings in my rooms, a form to schedule or edit
 //! one, Cancel with a confirmation, Join, Start now, and a meeting as a file for the person's own calendar (T532). Who came
 //! to one is a page of its own (`attendance`, T557), and so are its notes (`meeting_notes`, T558)
-//! and who will present in it (`meeting_roles`, T566).
+//! and who will present in it (`meeting_roles`, T566). What is about meetings that repeat is in `meeting_series` (T569).
 //!
 //! Owns: `Calendar` (the area's state) and the `Window` methods that draw and update it. Called by: `Window` (the app
 //! bar's Calendar button, the phone's Calendar button, `Window::apply`). Calls: `crewcraft-ui-model` commands, which the
@@ -17,6 +17,9 @@ use crewcraft_ui_model::Command;
 use crewcraft_ui_model::guest::{GuestCommand, GuestMeetingDraft};
 use egui::{Button, ComboBox, Key, RichText, ScrollArea, TextEdit, Ui};
 
+use crewcraft_client_core::series::About;
+
+use crate::meeting_series::{Choice, Series, choice_part};
 use crate::quiet::at_local;
 use crate::{Action, Clock, Update, Window, dated_time};
 
@@ -45,6 +48,8 @@ pub(crate) struct Calendar {
     opener: Option<Return>,
     /// Give keyboard focus to the Calendar button that opens this area: it was closed from inside.
     pub(crate) focus_button: bool,
+    /// The meetings that repeat (T569).
+    pub(crate) series: Series,
 }
 
 /// A control in the Calendar area that keyboard focus moves to (rule 1 of the Craft accessibility standard).
@@ -90,6 +95,7 @@ struct Form {
     minutes: String,
     agenda: String,
     guest: Option<GuestDraft>,
+    repeat: Choice,
     /// The server said someone saved the meeting first: Save waits for Reload.
     conflict: bool,
     /// Reload was asked for: the next week the worker sends refills the form.
@@ -118,6 +124,7 @@ impl Form {
             minutes: meeting.duration.to_string(),
             agenda: meeting.agenda.clone(),
             guest: None,
+            repeat: Choice::default(),
             conflict: false,
             reloading: false,
             saving: false,
@@ -147,6 +154,8 @@ enum Pick {
     Edit(Meeting),
     AskCancel(u64),
     Cancel(String, u64, u64),
+    /// Cancel the meeting, seen at this version, and those after it in its series.
+    CancelAll(u64, u64),
     Keep,
     Save,
     StartNow,
@@ -243,9 +252,13 @@ impl Window {
                 if (from_ms..to_ms).contains(&now_ms) {
                     self.open_wanted_lobby(&meetings, now_ms);
                 }
+                let mut reloaded = None;
                 if let Some(form) = self.calendar.form.as_mut().filter(|form| form.reloading) {
                     match meetings.iter().find(|meeting| meeting.id == form.meeting) {
-                        Some(meeting) if meeting.state == MeetingState::Scheduled => *form = Form::of(meeting, clock),
+                        Some(meeting) if meeting.state == MeetingState::Scheduled => {
+                            *form = Form::of(meeting, clock);
+                            reloaded = Some(meeting.id);
+                        }
                         Some(_) => {
                             self.calendar.form = None;
                             self.notice = Some("That meeting has started or was cancelled, so it can no longer be changed.".to_owned());
@@ -255,6 +268,9 @@ impl Window {
                             self.notice = Some("That meeting is not in this week any more.".to_owned());
                         }
                     }
+                }
+                if let Some(meeting) = reloaded {
+                    self.ask_following(meeting);
                 }
                 let cancellable = |id: u64| meetings.iter().any(|meeting| meeting.id == id && meeting.state == MeetingState::Scheduled);
                 if self.calendar.confirm_cancel.is_some_and(|id| !cancellable(id)) {
@@ -273,22 +289,25 @@ impl Window {
                     *known = meeting;
                 }
             }
-            Update::MeetingRefused { meeting, conflict, reason } => {
-                match self.calendar.form.as_mut().filter(|form| form.saving && form.meeting == meeting) {
-                    Some(form) => {
-                        form.saving = false;
-                        if conflict {
-                            form.conflict = true;
-                        } else {
-                            form.error = Some(reason.clone());
-                        }
-                    }
-                    None => self.calendar.confirm_cancel = None,
-                }
-                self.notice = Some(reason);
-            }
+            Update::MeetingRefused { meeting, conflict, reason } => self.calendar_refused(Some(meeting), conflict, reason),
             _ => {}
         }
+    }
+
+    /// A change was not made: of `meeting`, or of several at once.
+    pub(crate) fn calendar_refused(&mut self, meeting: Option<u64>, conflict: bool, reason: String) {
+        match self.calendar.form.as_mut().filter(|form| form.saving && meeting.is_none_or(|meeting| meeting == form.meeting)) {
+            Some(form) => {
+                form.saving = false;
+                if conflict {
+                    form.conflict = true;
+                } else {
+                    form.error = Some(reason.clone());
+                }
+            }
+            None => self.calendar.confirm_cancel = None,
+        }
+        self.notice = Some(reason);
     }
 
     /// The Calendar area: its header, then the form when one is open, else the week's agenda.
@@ -411,6 +430,7 @@ impl Window {
             minutes: DEFAULT_MINUTES.to_string(),
             agenda: String::new(),
             guest,
+            repeat: Choice::default(),
             conflict: false,
             reloading: false,
             saving: false,
@@ -442,7 +462,13 @@ impl Window {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new(&title).strong());
-                ui.label(format!("{}, {} min, in {}", dated_time(self.clock, meeting.start_ms), meeting.duration, self.rooms.label(&meeting.room)));
+                let every = self.calendar.series.words(meeting.id);
+                ui.label(format!(
+                    "{}, {} min{every}, in {}",
+                    dated_time(self.clock, meeting.start_ms),
+                    meeting.duration,
+                    self.rooms.label(&meeting.room)
+                ));
                 match meeting.state {
                     MeetingState::InProgress => {
                         ui.label("In progress");
@@ -466,6 +492,11 @@ impl Window {
                         focus_if(&mut self.calendar.focus_to, Return::Keep(meeting.id), &keep);
                         if keep.clicked() {
                             pick = Some(Pick::Keep);
+                        }
+                        // Last, because it comes only once the server has said how many there are.
+                        let after = self.calendar.series.after(meeting.id);
+                        if after > 0 && ui.button(format!("Cancel it and the {after} after it")).clicked() {
+                            pick = Some(Pick::CancelAll(meeting.id, meeting.version));
                         }
                     });
                     return;
@@ -529,6 +560,7 @@ impl Window {
     }
 
     fn meeting_form_ui(&mut self, ui: &mut Ui) -> Option<Pick> {
+        let repeat = self.clock.filter(|_| self.meetings_repeat());
         let form = self.calendar.form.as_mut()?;
         let mut pick = None;
         ui.heading(if form.guest.is_some() {
@@ -576,6 +608,12 @@ impl Window {
                     .labelled_by(label.id);
             });
         }
+        let start_ms = read_start(self.clock, &form.start);
+        choice_part(ui, |ui| match (repeat, form.meeting, self.calendar.series.after(form.meeting)) {
+            (Some(clock), 0, _) if form.guest.is_none() => form.repeat.new_ui(ui, clock, start_ms),
+            (Some(_), 1.., after @ 1..) => form.repeat.change_ui(ui, after),
+            _ => {}
+        });
         let enter = fields.iter().any(|field| field.lost_focus()) && ui.input(|input| input.key_pressed(Key::Enter));
         if form.conflict {
             ui.colored_label(
@@ -597,7 +635,8 @@ impl Window {
             if ui.add_enabled(ready, egui::Button::new("Save")).clicked() {
                 pick = Some(Pick::Save);
             }
-            if form.meeting == 0 && form.guest.is_none() && ui.add_enabled(ready, egui::Button::new("Start now")).clicked() {
+            if form.meeting == 0 && form.guest.is_none() && ui.add_enabled(ready && !form.repeat.repeats(), egui::Button::new("Start now")).clicked()
+            {
                 pick = Some(Pick::StartNow);
             }
             if ui.button("Discard changes").clicked() {
@@ -623,10 +662,12 @@ impl Window {
                 self.calendar.opener = Some(Return::Edit(meeting.id));
                 self.calendar.form = Some(Form::of(&meeting, self.clock));
                 self.calendar.confirm_cancel = None;
+                self.ask_following(meeting.id);
             }
             Pick::AskCancel(meeting) => {
                 self.calendar.confirm_cancel = Some(meeting);
                 self.calendar.focus_to = Some(Return::Keep(meeting));
+                self.ask_following(meeting);
             }
             Pick::Keep => {
                 if let Some(meeting) = self.calendar.confirm_cancel.take() {
@@ -636,6 +677,11 @@ impl Window {
             Pick::Cancel(room, meeting, version) => {
                 self.calendar.confirm_cancel = None;
                 self.actions.push(Action::Room(Command::CancelMeeting { room, meeting, version }));
+            }
+            Pick::CancelAll(meeting, version) => {
+                self.calendar.confirm_cancel = None;
+                self.calendar.focus_to = Some(Return::Schedule);
+                self.actions.push(Action::Room(self.calendar.series.cancel(meeting, version)));
             }
             Pick::Discard => {
                 if self.calendar.clear_guest_form() {
@@ -684,14 +730,26 @@ impl Window {
                             self.actions.push(Action::Room(Command::GuestLobby(GuestCommand::Create(draft))));
                             return;
                         }
-                        form.error = None;
-                        form.saving = true;
-                        let command = if start_now {
-                            Command::StartMeetingNow { room, title, duration, agenda }
-                        } else {
-                            Command::SaveMeeting { room, meeting: form.meeting, version: form.version, start_ms, duration, title, agenda }
+                        let (meeting, version) = (form.meeting, form.version);
+                        let repeat = std::mem::take(&mut form.repeat);
+                        let about = About { duration, title, agenda };
+                        let series = self.series_wanted(&repeat, (meeting, version), &room, start_ms, &about).filter(|_| !start_now);
+                        let About { duration, title, agenda } = about;
+                        let command = match series {
+                            Some(command) => command,
+                            None if start_now => Ok(Command::StartMeetingNow { room, title, duration, agenda }),
+                            None => Ok(Command::SaveMeeting { room, meeting, version, start_ms, duration, title, agenda }),
                         };
-                        self.actions.push(Action::Room(command));
+                        let Some(form) = self.calendar.form.as_mut() else { return };
+                        form.repeat = repeat;
+                        match command {
+                            Err(error) => form.error = Some(error),
+                            Ok(command) => {
+                                form.error = None;
+                                form.saving = true;
+                                self.actions.push(Action::Room(command));
+                            }
+                        }
                     }
                 }
             }
@@ -709,6 +767,13 @@ impl Calendar {
     pub(crate) fn this_week(&mut self) {
         self.weeks = 0;
         self.confirm_cancel = None;
+    }
+
+    /// What the form asked for is done.
+    pub(crate) fn saved(&mut self) {
+        if self.form.as_ref().is_some_and(|form| form.saving) {
+            self.close_form();
+        }
     }
 
     /// Close the form; focus goes back to the control that opened it, if the area is still showing.

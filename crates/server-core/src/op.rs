@@ -107,7 +107,11 @@
 //!   now_ms | u64 version | u64 start_ms | u16 duration | str title | str agenda`; kind 3 cancelled: `str actor | u64
 //!   now_ms | u64 version`; kind 4 call linked: `u64 call`; kind 5 notes saved (task T558): `str actor | u64 now_ms | u64
 //!   version | str text`; kind 6 roles chosen (task T566): `str actor | u64 now_ms | u8 only | u32 count | count x str`, as in
-//!   tag 85
+//!   tag 85; kind 7 a series made (task T569), `meeting` the first of it: `str actor | u64 now_ms | u8 every | u16 duration |
+//!   str title | str agenda | u32 count | count x u64 start_ms`; kind 8 several of a series changed, `meeting` the first of
+//!   them: `str actor | u64 now_ms | u16 duration | str title | str agenda | u32 count | count x (u64 meeting | u64
+//!   start_ms)`; kind 9 several of a series cancelled: `str actor | u64 now_ms | u32 count | count x u64 meeting`. Each
+//!   that 8 and 9 name is one version further
 //! - tag 24 `ImportFiles` (task T350e): `str slug | str key | u8 count | count × (str name | u64 size | u8 stored (0 or
 //!   1) | [16 file id when stored])`, the message's whole file list
 //! - tag 52 `ImportDetails` (task T350g): `str slug | str key | u64 quoted (0 for none, or as it was) | u16 count | count
@@ -117,7 +121,9 @@
 //!   u32 count | count × str person | u64 now_ms`, the archive continued by `actor` and who it makes sure are members;
 //!   `direct` with one person puts them in the group room of the people outside the pair
 
+use crewcraft_proto::later::Every;
 use crewcraft_proto::message::CodecError;
+use crewcraft_proto::series::About;
 
 use crate::library::shares::Sharing;
 use crate::room::Role;
@@ -137,6 +143,13 @@ pub enum MeetingOp {
     Notes { slug: String, meeting: u64, actor: String, now_ms: u64, version: u64, text: String },
     /// `actor` chose who will do what in the meeting (task T566, `meeting_roles`).
     Roles { slug: String, meeting: u64, actor: String, now_ms: u64, only: u8, presenters: Vec<String> },
+    /// Meetings that repeat were scheduled together, one at each of `starts`; `meeting` is the first, the others count on
+    /// from it (task T569, `series`).
+    SeriesMade { slug: String, meeting: u64, actor: String, now_ms: u64, every: Every, about: About, starts: Vec<u64> },
+    /// Several meetings of a series, each with its new start, are `about` this from now on. `meeting` is the first of them.
+    SeriesChanged { slug: String, meeting: u64, actor: String, now_ms: u64, about: About, meetings: Vec<(u64, u64)> },
+    /// Several meetings of a series are cancelled. `meeting` is the first of them.
+    SeriesCancelled { slug: String, meeting: u64, actor: String, now_ms: u64, meetings: Vec<u64> },
 }
 
 /// Longest string field, in bytes.
@@ -2290,8 +2303,56 @@ fn encode_meeting(out: &mut Vec<u8>, record: &MeetingOp) -> Result<(), CodecErro
             out.extend_from_slice(&now_ms.to_be_bytes());
             encode_roles(out, *only, presenters)?;
         }
+        MeetingOp::SeriesMade { slug, meeting, actor, now_ms, every, about, starts } => {
+            encode_series_head(out, 7, (slug, *meeting, actor, *now_ms))?;
+            out.push(every.code());
+            encode_about(out, about)?;
+            encode_numbers(out, starts.iter().map(|start_ms| [*start_ms]))?;
+        }
+        MeetingOp::SeriesChanged { slug, meeting, actor, now_ms, about, meetings } => {
+            encode_series_head(out, 8, (slug, *meeting, actor, *now_ms))?;
+            encode_about(out, about)?;
+            encode_numbers(out, meetings.iter().map(|(meeting, start_ms)| [*meeting, *start_ms]))?;
+        }
+        MeetingOp::SeriesCancelled { slug, meeting, actor, now_ms, meetings } => {
+            encode_series_head(out, 9, (slug, *meeting, actor, *now_ms))?;
+            encode_numbers(out, meetings.iter().map(|meeting| [*meeting]))?;
+        }
     }
     Ok(())
+}
+
+fn encode_series_head(out: &mut Vec<u8>, kind: u8, (slug, meeting, actor, now_ms): (&str, u64, &str, u64)) -> Result<(), CodecError> {
+    out.push(kind);
+    encode_str(out, slug)?;
+    out.extend_from_slice(&meeting.to_be_bytes());
+    encode_str(out, actor)?;
+    out.extend_from_slice(&now_ms.to_be_bytes());
+    Ok(())
+}
+
+/// `u16 duration | str title | str agenda`.
+fn encode_about(out: &mut Vec<u8>, about: &About) -> Result<(), CodecError> {
+    out.extend_from_slice(&about.duration.to_be_bytes());
+    encode_str(out, &about.title)?;
+    encode_str(out, &about.agenda)
+}
+
+fn decode_about(bytes: &[u8], pos: &mut usize) -> Result<About, CodecError> {
+    let duration = u16::from_be_bytes(decode_array::<2>(bytes, pos)?);
+    Ok(About { duration, title: decode_str(bytes, pos)?, agenda: decode_str(bytes, pos)? })
+}
+
+/// `u32 count | count x N numbers`.
+fn encode_numbers<const N: usize>(out: &mut Vec<u8>, all: impl ExactSizeIterator<Item = [u64; N]>) -> Result<(), CodecError> {
+    out.extend_from_slice(&u32::try_from(all.len()).map_err(|_| CodecError::FieldLength)?.to_be_bytes());
+    all.flatten().for_each(|number| out.extend_from_slice(&number.to_be_bytes()));
+    Ok(())
+}
+
+fn decode_numbers<T>(bytes: &[u8], pos: &mut usize, one: impl Fn(&[u8], &mut usize) -> Result<T, CodecError>) -> Result<Vec<T>, CodecError> {
+    let count = u32::from_be_bytes(decode_array::<4>(bytes, pos)?);
+    (0..count).map(|_| one(bytes, pos)).collect()
 }
 
 /// `u8 only | u32 count | count x str`.
@@ -2309,7 +2370,7 @@ fn decode_roles(bytes: &[u8], pos: &mut usize) -> Result<(u8, Vec<String>), Code
 
 fn decode_meeting(bytes: &[u8], pos: &mut usize) -> Result<MeetingOp, CodecError> {
     let [kind] = decode_array::<1>(bytes, pos)?;
-    if !(1..=6).contains(&kind) {
+    if !(1..=9).contains(&kind) {
         return Err(CodecError::BadKind(kind));
     }
     let slug = decode_str(bytes, pos)?;
@@ -2323,6 +2384,20 @@ fn decode_meeting(bytes: &[u8], pos: &mut usize) -> Result<MeetingOp, CodecError
     if kind == 6 {
         let (only, presenters) = decode_roles(bytes, pos)?;
         return Ok(MeetingOp::Roles { slug, meeting, actor, now_ms, only, presenters });
+    }
+    match kind {
+        7 => {
+            let [every] = decode_array::<1>(bytes, pos)?;
+            let (every, about) = (Every::from_code(every)?, decode_about(bytes, pos)?);
+            return Ok(MeetingOp::SeriesMade { slug, meeting, actor, now_ms, every, about, starts: decode_numbers(bytes, pos, decode_u64)? });
+        }
+        8 => {
+            let about = decode_about(bytes, pos)?;
+            let meetings = decode_numbers(bytes, pos, |bytes, pos| Ok((decode_u64(bytes, pos)?, decode_u64(bytes, pos)?)))?;
+            return Ok(MeetingOp::SeriesChanged { slug, meeting, actor, now_ms, about, meetings });
+        }
+        9 => return Ok(MeetingOp::SeriesCancelled { slug, meeting, actor, now_ms, meetings: decode_numbers(bytes, pos, decode_u64)? }),
+        _ => {}
     }
     let version = if kind == 1 { 1 } else { decode_u64(bytes, pos)? };
     if kind == 3 {

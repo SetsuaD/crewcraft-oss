@@ -42,6 +42,7 @@ use crewcraft_proto::request::{
     FEATURE_PINS_SAVED, FEATURE_REACTIONS, FEATURE_READ_STATE, FEATURE_SEARCH, FEATURE_THREADS, MAX_CHUNK, Request, SavedMessage, SearchHit,
     WindowFrom,
 };
+use crewcraft_proto::series::{Occurrence, SeriesAct};
 use crewcraft_proto::signin::{CODE_LEN, MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES, SignIn, TOKEN_LEN};
 use crewcraft_proto::versions::EarlierVersion;
 use crewcraft_proto::work_hours::{AllHours, Hours};
@@ -1209,6 +1210,16 @@ impl SignedInSession {
         }
         let request = Request::MeetingCancel { room: room.to_owned(), meeting, version };
         self.chat.meeting_request(request, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether meetings can repeat (task T569).
+    pub fn series_offered(&self) -> bool {
+        self.chat.series_offered()
+    }
+
+    /// Do `act`: the meetings it made, changed or asked for; none after a cancel (task T569).
+    pub fn meeting_series(&mut self, act: SeriesAct) -> Result<Vec<Occurrence>, LabError> {
+        self.chat.meeting_series(act, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether who will do what in a meeting can be chosen beforehand (task T566).

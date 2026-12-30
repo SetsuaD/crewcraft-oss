@@ -5,10 +5,12 @@
 //!
 //! Owns: `Meetings` (the state, rebuilt from the journal), the meeting records' replay (`replay`, called by
 //! `DurableServer::open`), and `DurableServer::schedule_meeting/edit_meeting/cancel_meeting/join_meeting`,
-//! `meetings_between`, `meeting`, `meeting_for`. `meeting_notes` keeps the notes that go with a meeting here, and `meeting_roles` who will do what in it. Calls `server::Server` (membership, system lines), `durable`
+//! `meetings_between`, `meeting`, `meeting_for`. `meeting_notes` keeps the notes that go with a meeting here, `meeting_roles` who will do what in it, and
+//! `series` which repeat. Calls `server::Server` (membership, system lines), `durable`
 //! (records) and `calls` (`DurableServer::call_start`, which joins the room's open call or starts one).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use chrono::{DateTime, Datelike, Timelike};
 use crewcraft_proto::meeting::{
@@ -33,12 +35,13 @@ pub struct Meeting {
     pub owner: String,
     /// Always `Staff` in this slice; no request changes it.
     pub audience: Audience,
-    pub title: String,
+    /// Kept once for the meetings of a series (task T569), as the agenda is.
+    pub title: Arc<str>,
     /// UTC, Unix milliseconds.
     pub start_ms: u64,
     /// Minutes.
     pub duration: u16,
-    pub agenda: String,
+    pub agenda: Arc<str>,
     /// 1 when made; every saved edit or cancel adds one.
     pub version: u64,
     pub cancelled: bool,
@@ -49,6 +52,11 @@ pub struct Meeting {
 impl Meeting {
     pub(crate) fn end_ms(&self) -> u64 {
         self.start_ms.saturating_add(u64::from(self.duration) * MINUTE_MS)
+    }
+
+    /// Whether it can still be changed: not cancelled, and nobody has joined it.
+    pub(crate) fn open(&self) -> bool {
+        !self.cancelled && self.calls.is_empty()
     }
 }
 
@@ -61,6 +69,8 @@ pub struct Meetings {
     pub(crate) notes: BTreeMap<u64, Notes>,
     /// Who will do what in those for which that was chosen (task T566).
     pub(crate) roles: BTreeMap<u64, crate::call_roles::Roles>,
+    /// What the meetings that repeat are part of (task T569).
+    pub(crate) series: BTreeMap<u64, crate::series::Series>,
 }
 
 /// A meeting's fields as a client sends them, before trimming and checks.
@@ -107,12 +117,16 @@ fn when(start_ms: u64) -> Option<String> {
     Some(format!("{:04}-{:02}-{:02} {:02}:{:02} UTC", at.year(), at.month(), at.day(), at.hour(), at.minute()))
 }
 
+/// `Plan, 2026-12-01 14:00 UTC, 30 min`, with which a system line ends that says when a meeting is: the app then shows the
+/// time where the person is.
+pub(crate) fn schedule_words(meeting: &Meeting) -> String {
+    let start = when(meeting.start_ms).unwrap_or_default();
+    format!("{}, {start}, {}", meeting.title, duration_text(u64::from(meeting.duration) * MINUTE_MS))
+}
+
 /// The system line for `change` to `meeting`, built from the record alone.
 pub(crate) fn line(meeting: &Meeting, change: MeetingChange) -> String {
-    let schedule = || {
-        let start = when(meeting.start_ms).unwrap_or_default();
-        format!("{}, {start}, {}", meeting.title, duration_text(u64::from(meeting.duration) * MINUTE_MS))
-    };
+    let schedule = || schedule_words(meeting);
     match change {
         MeetingChange::Scheduled => format!("scheduled a meeting: {}", schedule()),
         MeetingChange::Edited => format!("edited the meeting: {}", schedule()),
@@ -140,10 +154,10 @@ pub(crate) fn replay(server: &mut Server, meetings: &mut Meetings, calls: &mut C
                 room: slug,
                 owner: actor,
                 audience: Audience::Staff,
-                title,
+                title: title.into(),
                 start_ms,
                 duration,
-                agenda,
+                agenda: agenda.into(),
                 version: 1,
                 cancelled: false,
                 calls: BTreeSet::new(),
@@ -155,10 +169,10 @@ pub(crate) fn replay(server: &mut Server, meetings: &mut Meetings, calls: &mut C
         }
         MeetingOp::Edited { slug, meeting, actor, version, start_ms, duration, title, agenda, .. } => {
             let record = changeable(meetings, &slug, meeting, version)?;
-            record.title = title;
+            record.title = title.into();
             record.start_ms = start_ms;
             record.duration = duration;
-            record.agenda = agenda;
+            record.agenda = agenda.into();
             record.version = version;
             let text = line(record, MeetingChange::Edited);
             server.meeting_line(&slug, &actor, meeting, MeetingChange::Edited, version, &text).map_err(|_| ())?;
@@ -183,17 +197,16 @@ pub(crate) fn replay(server: &mut Server, meetings: &mut Meetings, calls: &mut C
             meetings.meetings.get(&meeting).filter(|record| record.room == slug).ok_or(())?;
             meetings.roles.entry(meeting).or_default().set(only, &presenters);
         }
+        MeetingOp::SeriesMade { .. } | MeetingOp::SeriesChanged { .. } | MeetingOp::SeriesCancelled { .. } => {
+            crate::series::apply(server, meetings, &record)?;
+        }
     }
     Ok(Replayed::Done)
 }
 
 /// The meeting a replayed edit or cancel at `version` applies to: in `slug`, one version behind, not frozen.
 fn changeable<'a>(meetings: &'a mut Meetings, slug: &str, meeting: u64, version: u64) -> Result<&'a mut Meeting, ()> {
-    meetings
-        .meetings
-        .get_mut(&meeting)
-        .filter(|record| record.room == slug && record.version + 1 == version && !record.cancelled && record.calls.is_empty())
-        .ok_or(())
+    meetings.meetings.get_mut(&meeting).filter(|record| record.room == slug && record.version + 1 == version && record.open()).ok_or(())
 }
 
 impl DurableServer {
@@ -201,21 +214,17 @@ impl DurableServer {
     /// agenda within their limits, ending after `now_ms`. Returns the meeting's id; it is at version 1.
     pub fn schedule_meeting(&mut self, slug: &str, actor: &str, draft: &Draft<'_>, now_ms: u64) -> Result<u64, MeetingError> {
         self.check_alive().map_err(MeetingError::Durable)?;
-        let room = self.server.room(slug).map_err(|_| MeetingError::NoSuchRoom)?;
-        let role = room.role(actor).ok_or(MeetingError::NoSuchRoom)?;
-        if room.is_read_only() || role == Role::Guest {
-            return Err(MeetingError::NotAllowed);
-        }
+        self.may_schedule(slug, actor)?;
         let (title, agenda) = checked(draft)?;
         let made = Meeting {
             id: self.meetings.next + 1,
             room: slug.to_owned(),
             owner: actor.to_owned(),
             audience: Audience::Staff,
-            title,
+            title: title.into(),
             start_ms: draft.start_ms,
             duration: draft.duration,
-            agenda,
+            agenda: agenda.into(),
             version: 1,
             cancelled: false,
             calls: BTreeSet::new(),
@@ -231,14 +240,21 @@ impl DurableServer {
             now_ms,
             start_ms: made.start_ms,
             duration: made.duration,
-            title: made.title.clone(),
-            agenda: made.agenda.clone(),
+            title: made.title.to_string(),
+            agenda: made.agenda.to_string(),
         }))
         .map_err(MeetingError::Durable)?;
         let id = made.id;
         self.meetings.next = id;
         self.meetings.meetings.insert(id, made);
         Ok(id)
+    }
+
+    /// Whether `actor` may schedule meetings in `slug`: a member who may start a call, in a room that is not an archive.
+    pub(crate) fn may_schedule(&self, slug: &str, actor: &str) -> Result<(), MeetingError> {
+        let room = self.server.room(slug).map_err(|_| MeetingError::NoSuchRoom)?;
+        let role = room.role(actor).ok_or(MeetingError::NoSuchRoom)?;
+        if room.is_read_only() || role == Role::Guest { Err(MeetingError::NotAllowed) } else { Ok(()) }
     }
 
     /// Edit or reschedule meeting `meeting` of `slug`, last seen at `version` (task T370a). Only its owner or a room
@@ -248,10 +264,17 @@ impl DurableServer {
         self.check_alive().map_err(MeetingError::Durable)?;
         let current = self.changeable_by(slug, actor, meeting, version)?.clone();
         let (title, agenda) = checked(draft)?;
-        if title == current.title && agenda == current.agenda && draft.start_ms == current.start_ms && draft.duration == current.duration {
+        if *title == *current.title && *agenda == *current.agenda && draft.start_ms == current.start_ms && draft.duration == current.duration {
             return Ok(version);
         }
-        let edited = Meeting { title, agenda, start_ms: draft.start_ms, duration: draft.duration, version: version + 1, ..current };
+        let edited = Meeting {
+            title: title.into(),
+            agenda: agenda.into(),
+            start_ms: draft.start_ms,
+            duration: draft.duration,
+            version: version + 1,
+            ..current
+        };
         if edited.end_ms() <= now_ms {
             return Err(MeetingError::BadField);
         }
@@ -264,8 +287,8 @@ impl DurableServer {
             version: edited.version,
             start_ms: edited.start_ms,
             duration: edited.duration,
-            title: edited.title.clone(),
-            agenda: edited.agenda.clone(),
+            title: edited.title.to_string(),
+            agenda: edited.agenda.to_string(),
         }))
         .map_err(MeetingError::Durable)?;
         let new_version = edited.version;
@@ -385,8 +408,8 @@ impl DurableServer {
             audience: record.audience,
             start_ms: record.start_ms,
             duration: record.duration,
-            title: record.title.clone(),
-            agenda: record.agenda.clone(),
+            title: record.title.to_string(),
+            agenda: record.agenda.to_string(),
             state,
         }
     }
@@ -411,7 +434,7 @@ impl DurableServer {
         if record.version != version {
             return Err(MeetingError::Conflict);
         }
-        if record.cancelled || !record.calls.is_empty() {
+        if !record.open() {
             return Err(MeetingError::NotAllowed);
         }
         Ok(record)

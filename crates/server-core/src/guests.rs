@@ -324,10 +324,10 @@ pub(crate) fn apply(server: &mut Server, meetings: &mut Meetings, calls: &mut Ca
                 room: draft.room.clone(),
                 owner: owner.clone(),
                 audience: Audience::Guests,
-                title,
+                title: title.into(),
                 start_ms: draft.start_ms,
                 duration: draft.duration,
-                agenda,
+                agenda: agenda.into(),
                 version: 1,
                 cancelled: false,
                 calls: BTreeSet::new(),
@@ -799,7 +799,7 @@ impl<C: Fn() -> u64> GuestEntrance for GuestAccess<'_, C> {
         let id = self.meeting(code, now)?;
         let meeting = self.server.meeting(id).ok_or(GuestError::LinkClosed)?;
         let link = self.server.guests.live(id, now)?;
-        Ok(GuestPreview { title: meeting.title.clone(), host_name: link.host_name.clone() })
+        Ok(GuestPreview { title: meeting.title.to_string(), host_name: link.host_name.clone() })
     }
 
     fn knock(&mut self, peer: IpAddr, code: &str, display: &str) -> Result<GuestKnock, GuestError> {

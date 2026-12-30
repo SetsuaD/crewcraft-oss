@@ -99,7 +99,7 @@ pub fn repeat(clock: Clock, first_ms: u64, every: Every, last_day: &str) -> Resu
         .take_while(|at_ms| *at_ms <= latest)
         .collect();
     if times.is_empty() {
-        return Err("It is not sent again by that last day. Choose a later one.".to_owned());
+        return Err("There is no second time by that last day. Choose a later one.".to_owned());
     }
     Ok(Repeat { every, times })
 }

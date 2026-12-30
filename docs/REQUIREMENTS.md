@@ -180,6 +180,8 @@ organization plug in its own identity provider and authorization service instead
 - **Presenters.** Before a meeting begins, whoever called it and the admins of its room can leave speaking, showing a camera
   and sharing a screen to presenters whom they pick, and the meeting's call begins that way. Whoever joins first does not
   lead such a call.
+- **Meetings that repeat.** Every day, weekday, week, two weeks or month until a last day. Each can be changed or cancelled
+  alone, or together with those after it.
 - **Restricted networks.** For networks that allow only TCP port 443, media can go through a TLS-wrapped relay that
   answers only to its own server name.
 - **Also in scope:** background blur processed without any outside service; recording and transcription, which ask

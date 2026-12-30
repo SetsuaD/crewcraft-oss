@@ -274,6 +274,25 @@ fn close_poll(session: &mut SignedInSession, room: &str, rest: &str) -> Result<S
     polls(session, room, rest)
 }
 
+/// `<day|weekday|week|2weeks|month> [until <YYYY-MM-DD>] <rest>`: how often, the last day, which is in a year if it is not said,
+/// and the rest.
+pub(crate) fn every_until(rest: &str) -> Option<(Every, String, &str)> {
+    let (every, rest) = rest.split_once(' ')?;
+    let every = match every {
+        "day" => Every::Day,
+        "weekday" => Every::Weekday,
+        "week" => Every::Week,
+        "2weeks" => Every::TwoWeeks,
+        "month" => Every::Month,
+        _ => return None,
+    };
+    let Some(rest) = rest.strip_prefix("until ") else {
+        return Some((every, crewcraft_desktop_ui::later::latest_day(crate::local_clock::clock()), rest));
+    };
+    let (day, rest) = rest.split_once(' ')?;
+    Some((every, day.to_owned(), rest))
+}
+
 /// `later [every <day|weekday|week|2weeks|month> [until <YYYY-MM-DD>]] <YYYY-MM-DD HH:MM> <text>`: the server sends the text at
 /// that time, in the time zone of this computer, and again until that day (task T563), or for a year.
 fn later(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String, String> {
@@ -281,22 +300,7 @@ fn later(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String
     let clock = crate::local_clock::clock();
     let (every, rest) = match rest.strip_prefix("every ") {
         None => (None, rest),
-        Some(rest) => {
-            let (every, rest) = rest.split_once(' ').ok_or(USE)?;
-            let every = match every {
-                "day" => Every::Day,
-                "weekday" => Every::Weekday,
-                "week" => Every::Week,
-                "2weeks" => Every::TwoWeeks,
-                "month" => Every::Month,
-                _ => return Err(USE.into()),
-            };
-            let (last_day, rest) = match rest.strip_prefix("until ") {
-                Some(rest) => rest.split_once(' ').map(|(day, rest)| (day.to_owned(), rest)).ok_or(USE)?,
-                None => (crewcraft_desktop_ui::later::latest_day(clock), rest),
-            };
-            (Some((every, last_day)), rest)
-        }
+        Some(rest) => every_until(rest).map(|(every, last_day, rest)| (Some((every, last_day)), rest)).ok_or(USE)?,
     };
     // The date, the time, and everything after them.
     let split = rest.match_indices(' ').nth(1).map_or((rest, ""), |(at, _)| rest.split_at(at));

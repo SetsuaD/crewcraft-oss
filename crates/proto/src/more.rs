@@ -110,6 +110,8 @@ pub const REPEATS: u64 = 17_179_869_184;
 pub const CALL_ROLES: u64 = 34_359_738_368;
 /// Those of a meeting, chosen before it begins: `call_roles` (task T566).
 pub const MEETING_ROLES: u64 = 68_719_476_736;
+/// Meetings that repeat: `series` (task T569).
+pub const MEETING_SERIES: u64 = 137_438_953_472;
 
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
@@ -147,4 +149,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | PICTURES
     | REPEATS
     | CALL_ROLES
-    | MEETING_ROLES;
+    | MEETING_ROLES
+    | MEETING_SERIES;

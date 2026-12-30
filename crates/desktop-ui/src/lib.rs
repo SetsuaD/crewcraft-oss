@@ -44,6 +44,7 @@ mod look_into;
 mod markup;
 mod meeting_notes;
 mod meeting_roles;
+pub mod meeting_series;
 mod members;
 mod mentions;
 mod new_room;
@@ -425,6 +426,14 @@ pub enum Update {
         meeting: u64,
         answer: Result<crewcraft_client_core::call_roles::MeetingRoles, String>,
         members: Option<crewcraft_proto::members::Members>,
+    },
+    /// Whether meetings can repeat (T569).
+    SeriesOffered(bool),
+    /// The meetings that `act` made, changed or asked for, after `Command::Series` or with a week's `Meetings`; or whether it was
+    /// refused because somebody else was first, and why.
+    Series {
+        act: crewcraft_client_core::series::SeriesAct,
+        answer: Result<Vec<crewcraft_client_core::series::Occurrence>, (bool, String)>,
     },
     /// Whether the server tells who came to a meeting (T557).
     AttendanceOffered(bool),
@@ -941,6 +950,8 @@ impl fmt::Debug for Update {
             Self::NotesOffered(offered) => f.debug_tuple("NotesOffered").field(offered).finish(),
             Self::Notes { meeting, .. } => f.debug_struct("Notes").field("meeting", meeting).finish_non_exhaustive(),
             Self::NotesSaved { meeting, .. } => f.debug_struct("NotesSaved").field("meeting", meeting).finish_non_exhaustive(),
+            Self::SeriesOffered(offered) => f.debug_tuple("SeriesOffered").field(offered).finish(),
+            Self::Series { answer, .. } => f.debug_struct("Series").field("meetings", &answer.as_ref().map(Vec::len)).finish_non_exhaustive(),
             Self::MeetingRolesOffered(offered) => f.debug_tuple("MeetingRolesOffered").field(offered).finish(),
             Self::MeetingRoles { meeting, .. } => f.debug_struct("MeetingRoles").field("meeting", meeting).finish_non_exhaustive(),
             Self::AttendanceOffered(offered) => f.debug_tuple("AttendanceOffered").field(offered).finish(),
@@ -1973,6 +1984,8 @@ impl Window {
             Update::NotesOffered(offered) => self.notes.offered = offered,
             Update::Notes { meeting, answer } => self.notes_told(meeting, answer),
             Update::NotesSaved { meeting, answer } => self.notes_saved(meeting, answer),
+            Update::SeriesOffered(offered) => self.series_offered(offered),
+            Update::Series { act, answer } => self.series_told(act, answer),
             Update::MeetingRolesOffered(offered) => self.meeting_roles.offered = offered,
             Update::MeetingRoles { meeting, answer, members } => self.meeting_roles_told(meeting, answer, members),
             Update::AttendanceOffered(offered) => self.attendance.offered = offered,

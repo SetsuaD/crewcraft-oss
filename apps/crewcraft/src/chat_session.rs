@@ -39,6 +39,7 @@ use crewcraft_proto::request::{
     Response, SavedMessage, SavedPage, SearchHit, WindowFrom,
 };
 use crewcraft_proto::sections::Section;
+use crewcraft_proto::series::{Occurrence, SeriesAct};
 use crewcraft_proto::signin::{self, Opening, SignIn};
 use crewcraft_proto::versions::EarlierVersion;
 use crewcraft_proto::work_hours::{AllHours, Hours, HoursAsk};
@@ -1876,6 +1877,28 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     && answered == id
                 {
                     return Ok(roles);
+                }
+            }
+        }
+    }
+
+    /// Whether meetings can repeat (`more::MEETING_SERIES`, task T569).
+    pub fn series_offered(&self) -> bool {
+        self.meetings() && self.more & crewcraft_proto::more::MEETING_SERIES != 0
+    }
+
+    /// Do `act`: the meetings it made, changed or asked for (task T569). `MeetingSeries`, then its frame.
+    pub fn meeting_series(&mut self, act: SeriesAct, deadline: Instant) -> Result<Vec<Occurrence>, ChatError> {
+        if !self.series_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = self.accepted(Request::MeetingSeries(act), deadline)?;
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Series { id: answered, meetings } = event
+                    && answered == id
+                {
+                    return Ok(meetings);
                 }
             }
         }

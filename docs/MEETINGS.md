@@ -94,11 +94,14 @@ frames and gets `Other` for a meeting line. Strings as elsewhere in `request` (`
 - Request 122 `MeetingRoles` (T566): `u64 meeting | act`, only with `more::MEETING_ROLES`: an act of `CallAct` about roles, or
   `Look`. Answered `Ok { cursor }` with the meeting, then frame 193 with the roles as they are then and whether the person
   may change them (`crates/proto/src/call_roles.rs`). A presenter who is not in the room, or the 65th, is `E_BAD_TEXT`.
+- Request 123 `MeetingSeries` (T569): makes, looks for, changes or cancels meetings that repeat, only with
+  `more::MEETING_SERIES`. Answered `Ok { cursor }` with how many, then frame 194 with each one's number, version, start and
+  how often there is one (`crates/proto/src/series.rs`).
 - Push 85 `MeetingLine`: `u64 meeting | u8 change (1 scheduled, 2 edited, 3 cancelled) | u64 version | str author | str
   text`, an event that advances the cursor, like `CallLine`. A client refreshes its agenda when it sees one.
 - Errors: unknown meeting or not in its room, `E_NO_SUCH_MEETING` (14); stale version, `E_CONFLICT` (13); started or
   cancelled, or not allowed to change it, `E_NOT_ALLOWED` (3); a bad title, agenda, length or window, `E_BAD_TEXT` (4).
-- Journal: one record tag, 40, with a kind byte inside (scheduled, edited, cancelled, call linked, notes saved, roles chosen), so meetings take one
+- Journal: one record tag, 40, with a kind byte inside (scheduled, edited, cancelled, call linked, notes saved, roles chosen, and a series made, changed or cancelled), so meetings take one
   tag of the server's journal format.
 
 ## Staff-call media
@@ -347,6 +350,29 @@ meeting does too. What they do in the call, and how the media server enforces th
 - A guest is never a presenter.
 - A meeting's call is the room's, so while nobody has joined through the meeting, a call started in the room has no roles.
 
+## Meetings that repeat (T569)
+
+**Built.** A new meeting can be every day, weekday, week, two weeks or month until a last day, a year from now at most. The
+form of the Calendar says how many meetings that makes and when the last one is. A row of the week says "every week".
+
+Each of them is a meeting like any other, with its own number, version, call, notes and presenters, and can be changed,
+cancelled or joined alone. What makes them a series is that the server remembers which were made together and how often. So
+there is no rule to work out later, and no exceptions to it: a meeting that was moved is simply at another time.
+
+- The app works out the times, in the time zone of whoever schedules, because the server has none. "Every Monday at 8" stays
+  at 8 there when the clocks change. In a short month, a meeting on the 31st is on the last day.
+- Edit and Cancel ask whether only this meeting is meant or also those after it in the series. Those that somebody has joined,
+  or that are cancelled, are left out. All that are changed get the same title, length and agenda, and move by as much as
+  the one in the form.
+- Several are changed or cancelled together or not at all: if one was changed meanwhile, that is a conflict as for one meeting.
+- The room gets one line for all of them, and the journal one record (kinds 7, 8 and 9 of the meeting record).
+- A series has 2 to 367 meetings. People who may schedule one meeting may schedule a series.
+
+An app without `more::MEETING_SERIES` shows them as ordinary meetings.
+
+**Not yet:** choosing another day or how often for a series that exists (cancel what follows and make a new one), one calendar
+file for a whole series, presenters or notes for all of them at once, and guest meetings that repeat.
+
 ## From the command line (T531)
 
 The development client `crewcraft lab chat` does what the calendar and the lobby do (`apps/crewcraft/src/meeting_commands.rs`).
@@ -361,6 +387,9 @@ Starts are written and shown as `YYYY-MM-DD HH:MM` in the time zone of the compu
   is in, as for `meetings`; without it that is this week, and without a folder the file goes to Downloads.
 - `meeting attendance <number.version>` tells who came to a meeting (T557). With `file` after it, and a folder or nothing for
   Downloads, it is saved as a file for a spreadsheet.
+- `meeting every week until 2027-03-31 2027-01-04 08:00 30 Round | News` schedules one every week until that day, or for a year
+  without `until` (T569); `day`, `weekday`, `2weeks` and `month` are the other choices. `meeting change-following` and
+  `meeting cancel-following` with a number as `meetings` shows it are of that meeting and those after it.
 - `meeting roles <number.version>` shows who may do what in a meeting when it begins (T566). After it, `only presenters` with any
   of `speak`, `show` and `share`, `everybody`, `present PERSON` or `present no more PERSON` changes that, as in a call.
 - `meeting notes <number.version>` shows the notes of a meeting (T558). With `add` and a text after it that text becomes their

@@ -1,6 +1,6 @@
 //! The commands of the command-line chat about meetings (task T531): the week's meetings in all the person's rooms,
 //! schedule, change and cancel one, save one as a calendar file (T532), tell who came to one (T557), read and write its notes
-//! (T558), choose who will present in one (T566), and the lobby of a meeting with guests. `main.rs` reads the line and prints the answer; here each
+//! (T558), choose who will present in one (T566), schedule, change and cancel those that repeat (T569), and the lobby of a meeting with guests. `main.rs` reads the line and prints the answer; here each
 //! runs on a signed-in session, so a test can drive it. Joining a meeting is `crewcraft lab call` (`call_command`).
 //!
 //! A meeting is named as `meetings` shows it, `<number>.<version>`: a change of a meeting that somebody changed since is
@@ -10,12 +10,16 @@ use std::path::Path;
 
 use crewcraft_client_core::calendar::week_here;
 use crewcraft_client_core::invitation::file_name;
+use crewcraft_desktop_ui::later::{every_words, repeat};
+use crewcraft_desktop_ui::meeting_series::moved;
 use crewcraft_desktop_ui::{attendance_file_name, attendance_words, attended_name, attended_words, dated_time, read_start};
 use crewcraft_proto::call_acts::CallAct;
 use crewcraft_proto::call_roles::{EVERYTHING, in_words};
 use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestMeetingDraft, GuestReply, GuestState};
+use crewcraft_proto::later::Every;
 use crewcraft_proto::meeting::{Audience, Meeting, MeetingPage, MeetingState};
 use crewcraft_proto::message::MAX_BODY;
+use crewcraft_proto::series::{About, Occurrence, SeriesAct};
 use crewcraft_ui_model::notes::merge;
 
 use crate::call_command;
@@ -23,13 +27,15 @@ use crate::chat_session::ChatError;
 use crate::lab_client::LabError;
 use crate::local_clock::clock;
 use crate::meeting_file;
-use crate::room_commands::printable;
+use crate::room_commands::{every_until, printable};
 use crate::signed_in::{E_CONFLICT, MeetingSave, SignedInSession};
 use crate::worker::{downloads_path, guest_refusal, meeting_refusal, notes_refusal, path_in, roles_refusal};
 
 /// The commands, for the chat's help.
 pub const COMMANDS: &str = "meetings [<weeks from this one>], meeting new <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting change \
-                            <number.version> <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting cancel <number.version>, meeting file <number.version> \
+                            <number.version> <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting cancel <number.version>, meeting every <day|weekday|week|2weeks|month> \
+                            [until <YYYY-MM-DD>] <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting change-following <number.version> \
+                            <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting cancel-following <number.version>, meeting file <number.version> \
                             [<weeks from this one> [<folder>]], meeting attendance <number.version> [file [<folder>]], meeting notes \
                             <number.version> [add <text>|from <file>], meeting roles <number.version> [only presenters [speak] [show] \
                             [share]|everybody|present <person>|present no more <person>], meeting guests \
@@ -42,6 +48,7 @@ const SAVES: usize = 5;
 const NO_ATTENDANCE: &str = "This server does not tell who came to a meeting.";
 const NO_NOTES: &str = "This server does not keep notes for meetings.";
 const NO_ROLES: &str = "This server does not let anybody choose beforehand who may do what in a meeting.";
+const NO_SERIES: &str = "Meetings cannot repeat on this server.";
 const NO_GUESTS: &str = "This server does not offer meetings with guests.";
 
 /// Run `command` for `room` if it is one of these: what to say, or why it was not done. `None` for any other command.
@@ -92,7 +99,19 @@ fn failed(error: LabError, refusal: fn(u16) -> &'static str) -> String {
 /// `meetings [<weeks>]`: the meetings of a week, Monday to Sunday, in all rooms.
 fn list(session: &mut SignedInSession, _room: &str, rest: &str) -> Result<String, String> {
     let page = week(session, rest)?;
-    let mut lines: Vec<_> = page.meetings.iter().map(shown).collect();
+    let repeated = match (page.meetings.first(), page.meetings.last()) {
+        // Those of the page, which are in order of their start.
+        (Some(first), Some(last)) if session.series_offered() => {
+            let act = SeriesAct::Between { from_ms: first.start_ms, to_ms: last.start_ms + 1 };
+            session.meeting_series(act).map_err(|error| failed(error, meeting_refusal))?
+        }
+        _ => Vec::new(),
+    };
+    let line = |meeting: &Meeting| {
+        let every = repeated.iter().find(|one| one.meeting == meeting.id);
+        shown(meeting, every.map(|one| one.every))
+    };
+    let mut lines: Vec<_> = page.meetings.iter().map(line).collect();
     if lines.is_empty() {
         lines.push("No meetings that week.".to_owned());
     }
@@ -111,8 +130,9 @@ fn week(session: &mut SignedInSession, weeks: &str) -> Result<MeetingPage, Strin
     session.meeting_list(from_ms, to_ms).map_err(|error| failed(error, meeting_refusal))
 }
 
-/// `12.1 2026-12-30 14:00, 30 min, plans: Budget (ana@example.org, with guests)`, and the agenda below it.
-fn shown(meeting: &Meeting) -> String {
+/// `12.1 2026-12-30 14:00, 30 min, every week, plans: Budget (ana@example.org, with guests)`, and the agenda below it.
+fn shown(meeting: &Meeting, every: Option<Every>) -> String {
+    let every = every.map(|every| format!(", {}", every_words(every).to_lowercase())).unwrap_or_default();
     let guests = if meeting.audience == Audience::Guests { ", with guests" } else { "" };
     let state = match meeting.state {
         MeetingState::Scheduled => "",
@@ -122,7 +142,7 @@ fn shown(meeting: &Meeting) -> String {
     };
     let Meeting { id, version, duration, .. } = meeting;
     let (start, room, title) = (dated_time(Some(clock()), meeting.start_ms), printable(&meeting.room), printable(&meeting.title));
-    let mut text = format!("{id}.{version} {start}, {duration} min, {room}: {title} ({}{guests}{state})", printable(&meeting.owner));
+    let mut text = format!("{id}.{version} {start}, {duration} min{every}, {room}: {title} ({}{guests}{state})", printable(&meeting.owner));
     for line in meeting.agenda.lines() {
         text = format!("{text}\n  {}", printable(line));
     }
@@ -170,6 +190,9 @@ fn meeting(session: &mut SignedInSession, room: &str, rest: &str) -> Result<Stri
             session.meeting_cancel(room, id, version).map_err(|error| failed(error, meeting_refusal))?;
             return Ok("The meeting is cancelled.".into());
         }
+        "every" => return repeated(session, room, rest),
+        "change-following" => return change_following(session, rest),
+        "cancel-following" => return cancel_following(session, rest),
         "guests" => return with_guests(session, room, rest),
         "attendance" => return attendance(session, rest),
         "notes" => return notes(session, rest),
@@ -180,7 +203,62 @@ fn meeting(session: &mut SignedInSession, room: &str, rest: &str) -> Result<Stri
     let (title, agenda) = about(rest);
     let save = MeetingSave { room: room.to_owned(), meeting: id, version, start_ms, duration, title, agenda };
     let saved = session.meeting_save(save).map_err(|error| failed(error, meeting_refusal))?;
-    Ok(shown(&saved))
+    Ok(shown(&saved, None))
+}
+
+/// `meeting every <how often> [until <day>] <start> <minutes> <title> [| <agenda>]`: a meeting at each of these times.
+fn repeated(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String, String> {
+    let (every, last_day, rest) =
+        every_until(rest).ok_or("Say how often: day, weekday, week, 2weeks or month. Then until and a day, if you want.")?;
+    let (start_ms, duration, rest) = when(rest)?;
+    let (title, agenda) = about(rest);
+    if !session.series_offered() {
+        return Err(NO_SERIES.into());
+    }
+    let times = repeat(clock(), start_ms, every, &last_day)?.times;
+    let starts = std::iter::once(start_ms).chain(times).collect();
+    let act = SeriesAct::Make { room: room.to_owned(), every, about: About { duration, title, agenda }, starts };
+    let made = session.meeting_series(act).map_err(|error| failed(error, meeting_refusal))?;
+    let ends = [made.first(), made.last()].map(|one| one.map_or_else(String::new, |one| dated_time(Some(clock()), one.start_ms)));
+    let first = made.first().map(|one| format!("{}.{}", one.meeting, one.version)).unwrap_or_default();
+    Ok(format!("Scheduled {} meetings, the first {} as {first}, the last {}.", made.len(), ends[0], ends[1]))
+}
+
+/// The meetings of the series of `meeting`, from it on.
+fn following(session: &mut SignedInSession, meeting: u64) -> Result<Vec<Occurrence>, String> {
+    if !session.series_offered() {
+        return Err(NO_SERIES.into());
+    }
+    let all = session.meeting_series(SeriesAct::From { meeting }).map_err(|error| failed(error, meeting_refusal))?;
+    let found = all.iter().any(|one| one.meeting == meeting);
+    if found { Ok(all) } else { Err("That meeting does not repeat, or it can no longer be changed.".into()) }
+}
+
+/// `meeting change-following <number>.<version> <start> <minutes> <title> [| <agenda>]`: a meeting and those after it in its
+/// series. The others move by as much as it does.
+fn change_following(session: &mut SignedInSession, rest: &str) -> Result<String, String> {
+    let (name, rest) = word(rest);
+    let named = named(name)?;
+    let (start_ms, duration, rest) = when(rest)?;
+    let (title, agenda) = about(rest);
+    let meetings = moved(clock(), &following(session, named.0)?, named, start_ms).ok_or("The meetings after it cannot be moved to that time.")?;
+    let act = SeriesAct::Change { about: About { duration, title, agenda }, meetings };
+    let changed = session.meeting_series(act).map_err(|error| failed(error, meeting_refusal))?;
+    Ok(format!("Changed {}.", counted(changed.len())))
+}
+
+/// `meeting cancel-following <number>.<version>`: a meeting and those after it in its series.
+fn cancel_following(session: &mut SignedInSession, rest: &str) -> Result<String, String> {
+    let (id, version) = named(rest.trim())?;
+    let seen = |one: Occurrence| (one.meeting, if one.meeting == id { version } else { one.version });
+    let meetings: Vec<_> = following(session, id)?.into_iter().map(seen).collect();
+    let count = meetings.len();
+    session.meeting_series(SeriesAct::Cancel { meetings }).map_err(|error| failed(error, meeting_refusal))?;
+    Ok(format!("Cancelled {}.", counted(count)))
+}
+
+fn counted(meetings: usize) -> String {
+    if meetings == 1 { "1 meeting".to_owned() } else { format!("{meetings} meetings") }
 }
 
 /// `meeting attendance <number>.<version> [file [<folder>]]`: who came to a meeting and when, on the screen or as a file for a

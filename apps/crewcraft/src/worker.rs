@@ -49,6 +49,7 @@ use crewcraft_client_core::guest::GuestReply;
 use crewcraft_client_core::presence::{Absence, Choice, Presence};
 use crewcraft_client_core::room_view::{GapNotice, GuestLobbyState, Importance, Origin, PinnedMessage, QuoteLine, ReadState, Shown, Unloaded};
 use crewcraft_client_core::sections::Section;
+use crewcraft_client_core::series::{Occurrence, SeriesAct};
 use crewcraft_client_core::timeline::Line;
 use crewcraft_client_core::versions::EarlierVersion;
 use crewcraft_desktop_ui::pasted::ColorImage;
@@ -438,6 +439,13 @@ pub enum Event {
     },
     /// Whether who will do what in a meeting can be chosen beforehand, before every `SignedIn` (task T566).
     MeetingRolesOffered(bool),
+    /// Whether meetings can repeat (T569).
+    SeriesOffered(bool),
+    /// The meetings that `act` made, changed or asked for; or whether it was refused because somebody else was first, and why.
+    Series {
+        act: SeriesAct,
+        answer: Result<Vec<Occurrence>, (bool, String)>,
+    },
     /// The roles of meeting `meeting` after `MeetingRoles`, or why they are not changed or cannot be read; and who is in its
     /// room, when that only asked.
     MeetingRoles {
@@ -2140,6 +2148,10 @@ impl Run {
                 }
                 Some(Input::Command(Command::SaveNotes { meeting, version, text })) => self.save_notes(meeting, version, text),
                 Some(Input::Command(Command::CloseNotes)) => self.open_notes = None,
+                Some(Input::Command(Command::Series { act })) => {
+                    self.series(act);
+                    self.refresh_meetings();
+                }
                 Some(Input::Command(Command::MeetingRoles { room, meeting, act })) => self.meeting_roles(&room, meeting, act),
                 Some(Input::Command(Command::Attendance { meeting })) => self.tell_attendance(meeting),
                 Some(Input::Command(Command::AttendanceFile { title, attendance, to })) => {
@@ -2388,6 +2400,7 @@ impl Run {
         let call_history_offered = session.call_history_offered();
         let attendance_offered = session.attendance_offered();
         let meeting_roles_offered = session.meeting_roles_offered();
+        let series_offered = session.series_offered();
         let notes_offered = session.notes_offered();
         let presence_offered = session.presence_offered();
         let absences_offered = session.absences_offered();
@@ -2457,6 +2470,7 @@ impl Run {
         self.emit(Event::CallHistoryOffered(call_history_offered));
         self.emit(Event::AttendanceOffered(attendance_offered));
         self.emit(Event::MeetingRolesOffered(meeting_roles_offered));
+        self.emit(Event::SeriesOffered(series_offered));
         self.emit(Event::NotesOffered(notes_offered));
         self.emit(Event::PresenceOffered(presence_offered));
         self.emit(Event::AbsencesOffered(absences_offered));
@@ -2920,7 +2934,13 @@ impl Run {
             return self.emit(Event::Failed(Problem::InvalidRequest));
         };
         match session.meeting_list(from_ms, to_ms) {
-            Ok(page) => self.emit(Event::Meetings { from_ms, to_ms, now_ms, meetings: page.meetings, more: page.more }),
+            Ok(page) => {
+                let repeat = session.series_offered();
+                self.emit(Event::Meetings { from_ms, to_ms, now_ms, meetings: page.meetings, more: page.more });
+                if repeat {
+                    self.series(SeriesAct::Between { from_ms, to_ms });
+                }
+            }
             Err(error) => {
                 self.request_failed(error);
             }
@@ -2961,13 +2981,28 @@ impl Run {
         self.refresh_meetings();
     }
 
+    /// Do something about meetings that repeat (T569), and tell the window how it went.
+    fn series(&mut self, act: SeriesAct) {
+        let answer = match self.session.as_mut().map(|session| session.meeting_series(act.clone())) {
+            None => Err((false, NOT_CONNECTED.to_owned())),
+            Some(Err(LabError::Chat(ChatError::Unsupported))) => Err((false, "Meetings cannot repeat on this server.".to_owned())),
+            Some(answer) => answer.map_err(|error| self.why_refused(error)),
+        };
+        self.emit(Event::Series { act, answer });
+    }
+
+    /// Whether a change of a meeting was refused because the meeting is not as it was seen, and why.
+    fn why_refused(&mut self, error: LabError) -> (bool, String) {
+        match error {
+            LabError::Chat(ChatError::Rejected(code)) => (code == E_CONFLICT, meeting_refusal(code).to_owned()),
+            error => (false, self.request_failed(error).to_string()),
+        }
+    }
+
     /// Report a refused meeting change (task T370b). A stale version is a conflict: the window keeps the person's
     /// edits and asks them to reload; nothing is sent again.
     fn meeting_refused(&mut self, meeting: u64, error: LabError) {
-        let (conflict, reason) = match error {
-            LabError::Chat(ChatError::Rejected(code)) => (code == E_CONFLICT, meeting_refusal(code).to_owned()),
-            error => (false, self.request_failed(error).to_string()),
-        };
+        let (conflict, reason) = self.why_refused(error);
         self.emit(Event::MeetingRefused { meeting, conflict, reason });
     }
 

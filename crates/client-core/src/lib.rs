@@ -24,6 +24,7 @@ pub use crewcraft_proto::polls;
 pub use crewcraft_proto::presence;
 pub use crewcraft_proto::receipts;
 pub use crewcraft_proto::reports;
+pub use crewcraft_proto::series;
 pub use crewcraft_proto::suggestions;
 pub use crewcraft_proto::versions;
 pub use crewcraft_proto::work_hours;
