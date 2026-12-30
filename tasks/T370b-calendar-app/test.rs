@@ -171,6 +171,7 @@ fn cancel_asks_first_and_the_cancelled_meeting_is_marked() {
     h.get_by_label("Yes, cancel the meeting").click();
     h.run();
     assert_eq!(h.state_mut().take_actions(), vec![Action::Room(Command::CancelMeeting { room: ROOM.into(), meeting: 7, version: 1 })]);
+    assert!(h.get_by_label("Schedule a meeting").is_focused(), "its own button went away");
     h.state_mut().apply(week(vec![listed(7, 2, "Weekly review", MeetingState::Cancelled)]));
     h.run();
     h.get_by_label("Weekly review (cancelled)");

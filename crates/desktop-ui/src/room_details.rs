@@ -73,6 +73,8 @@ pub(crate) struct RoomDetails {
 enum ArchiveFocus {
     /// The question's safe answer.
     Cancel,
+    /// The button again, even if the question still has the focus: Back on a phone leaves it there, unlike Esc.
+    Again,
     /// Archive room or Restore room, once it can be pressed, unless the person has moved on.
     Button,
 }
@@ -239,6 +241,9 @@ impl RoomDetails {
             (true, true) => "Restore team",
         };
         let button = ui.add_enabled(!waiting, Button::new(says));
+        if self.focus_archive.take_if(|to| *to == ArchiveFocus::Again).is_some() {
+            button.request_focus();
+        }
         if !waiting && self.focus_archive.take_if(|to| *to == ArchiveFocus::Button).is_some() && ui.memory(|memory| memory.focused().is_none()) {
             button.request_focus();
         }
@@ -259,7 +264,7 @@ impl RoomDetails {
     pub(crate) fn unask(&mut self, room: Option<&str>) -> bool {
         let asked = std::mem::take(&mut self.asking) && self.of.as_deref() == room;
         if asked {
-            self.focus_archive = Some(ArchiveFocus::Button);
+            self.focus_archive = Some(ArchiveFocus::Again);
         }
         asked
     }

@@ -724,6 +724,7 @@ impl Window {
             }
             Pick::Cancel(room, meeting, version) => {
                 self.calendar.confirm_cancel = None;
+                self.calendar.focus_to = Some(Return::Schedule);
                 self.actions.push(Action::Room(Command::CancelMeeting { room, meeting, version }));
             }
             Pick::CancelAll(meeting, version) => {

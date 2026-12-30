@@ -4473,6 +4473,16 @@ impl Window {
         }
     }
 
+    /// Where focus goes when the message at `cursor` is deleted in the conversation: to the message before it, else the
+    /// one after it, and with no other message to the box to write in. In a thread it goes to the thread's box.
+    fn beside(&self, room: &str, cursor: u64) -> Return {
+        let present = self.message_cursors(room);
+        // Replies are read in their thread.
+        let in_feed = |at: &&u64| self.parent_of(room, **at).is_none_or(|parent| !present.contains(&parent));
+        let before = present.range(..cursor).rev().find(in_feed);
+        before.or_else(|| present.range(cursor + 1..).find(in_feed)).map_or(Return::Composer, |at| Return::Message(*at))
+    }
+
     /// Apply what the person did to a message (T316).
     fn message_action(&mut self, room: &str, action: Option<MessageAction>) {
         match action {
@@ -4498,6 +4508,7 @@ impl Window {
             }
             Some(MessageAction::Delete(cursor)) => {
                 self.actions.push(Action::Room(Command::Delete { room: room.to_owned(), target: cursor }));
+                self.focus_to = Some(self.beside(room, cursor));
                 self.selected_message = None;
                 self.confirm_delete = false;
             }
@@ -5041,6 +5052,18 @@ fn author_text(author: &str) -> Cow<'_, str> {
 /// offer personal bookmarks, room pins and the message's allowed editing/reply actions. The control `focus_to` names takes
 /// keyboard focus when it is drawn (T407).
 fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Option<Return>) -> Option<MessageAction> {
+    let FeedRow::Message { cursor, .. } = row else { return own_bubble_ui(ui, row, look, focus_to) };
+    // Ids of its own, so that focus stays on a message when others above it come or go. It can be drawn in the conversation
+    // and in its thread at once.
+    let own = egui::Id::unique(("crewcraft-message", *cursor, look.thread));
+    let action = ui.scope_builder(egui::UiBuilder::new().scope_id(own), |ui| own_bubble_ui(ui, row, look, focus_to)).inner;
+    // The space under a message is in it already.
+    ui.add_space(-ui.spacing().item_spacing.y);
+    action
+}
+
+/// `bubble_ui` in a scope of the message's own.
+fn own_bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Option<Return>) -> Option<MessageAction> {
     let (me, colors, selected, confirming, files) = (look.me, look.colors, look.selected, look.confirming, look.files);
     let mine = side(row, me) == Side::Mine;
     // A channel has nobody's messages on the right.

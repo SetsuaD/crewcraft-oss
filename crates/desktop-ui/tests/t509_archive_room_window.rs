@@ -156,6 +156,15 @@ fn esc_takes_the_question_away_before_it_closes_the_pane() {
 }
 
 #[test]
+fn back_on_a_phone_takes_the_question_away_and_the_focus_to_its_button() {
+    let mut h = pane(PHONE, true, &[], MemberRole::Owner, Changes::Any);
+    activate(&mut h, "Archive room");
+    h.key_press(Key::BrowserBack);
+    settle(&mut h);
+    assert!(!shown(&h, QUESTION) && focused(&h, "Archive room"));
+}
+
+#[test]
 fn a_refusal_is_told_and_the_room_stays_as_it_was() {
     let mut h = pane(DESKTOP, true, &[], MemberRole::Owner, Changes::Any);
     activate(&mut h, "Archive room");
