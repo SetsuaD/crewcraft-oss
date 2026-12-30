@@ -266,8 +266,14 @@ fn a_device_resumes_its_session_without_a_new_code_for_twelve_hours() {
     poll_until(&mut bob_app, "Alice's message after the restart", |update| shows_text(update, &room, "after the restart"));
 
     // 2. The app is closed and opened two hours later (well past the 30-minute idle limit): it resumes at once.
+    // The server stops in between, and so has nothing left to do for the old connection: a last request of it handled two
+    // hours later would end the session, as idle for too long.
     drop(alice_app);
-    clock.fetch_add(2 * HOUR_MS, Ordering::SeqCst);
+    drop(running);
+    let test_time = clock.swap(wall_ms(), Ordering::SeqCst);
+    let state = LabInstallation::open(&server_dir, pin, clock.load(Ordering::SeqCst)).unwrap();
+    running = start(state, &address.to_string(), &clock, Vec::new());
+    clock.store(test_time + 2 * HOUR_MS, Ordering::SeqCst);
     let (mut alice_app, updates) = Controller::start_with_vault(Some(alice_dir.clone()), alice_vault.opener(), join_for(&alice), no_wake(), quick());
     assert_eq!(updates, vec![Update::Enrolled { server: address.to_string() }, Update::LastEmail(ALICE.to_owned())]);
     let seen = poll_until(&mut alice_app, "the session resumed at start", |update| matches!(update, Update::SignedIn { .. }));
