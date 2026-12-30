@@ -1147,7 +1147,12 @@ fn guest_waiting_increased(previous: Option<GuestLobbyState>, latest: GuestLobby
 
 /// What the person reads for a direct message with `person`; an empty one is their own notes (task T318).
 fn direct_label(person: &str) -> String {
-    if person.is_empty() { "Notes (only you)".to_owned() } else { person.to_owned() }
+    match crewcraft_proto::service::name_of(person) {
+        // The program that answers there is no person, and the list says so (task T552).
+        Some(name) => format!("{name} (service)"),
+        None if person.is_empty() => "Notes (only you)".to_owned(),
+        None => person.to_owned(),
+    }
 }
 
 /// The time now, Unix milliseconds (0 if the clock is before 1970).

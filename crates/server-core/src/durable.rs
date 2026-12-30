@@ -393,7 +393,7 @@ impl DurableServer {
                 Err(()) => return Err(DurableError::Corrupt { index }),
             };
             // And a direct message (task T318).
-            let op = match crate::direct::replay(&mut server, op) {
+            let op = match crate::direct::replay(&mut server, &mut service_reads, op) {
                 Ok(None) => continue,
                 Ok(Some(op)) => op,
                 Err(()) => return Err(DurableError::Corrupt { index }),

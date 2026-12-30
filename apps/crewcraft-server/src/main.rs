@@ -145,6 +145,9 @@ crewcraft-server service-leave <data-directory> <service-name> <room> <owner>
 crewcraft-server service-read <data-directory> <service-name> <room> <owner> on|off
     Let a service that is in a room read what is written there from now on, or end that, in the name of one of the
     room's owners. The room gets a line that says so. Without it a service can only post.
+crewcraft-server service-direct <data-directory> <service-name> on|off
+    Let people write to a service directly, as to a person, or no longer. They find it when they start a direct
+    message, and it reads what they write there.
 crewcraft-server service-rooms <data-directory> <service-name>
     List the rooms a service is in: short name, reads or posts (only posts), one of the owners, and the room's name.
 crewcraft-server service-notice-room <data-directory> <service-name> <person> <room-name> [--pin]
@@ -262,6 +265,9 @@ fn run(args: &[OsString]) -> io::Result<()> {
                 _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "say on or off")),
             };
             service_read(Path::new(data), text_arg(name)?, text_arg(room)?, &lab_email(owner)?, on)?
+        }
+        [command, data, name, on] if command == "service-direct" && (on == "on" || on == "off") => {
+            service_direct(Path::new(data), text_arg(name)?, on == "on")?
         }
         [command, data, name, person, room_name, pin @ ..] if command == "service-notice-room" && (pin.is_empty() || pin == ["--pin"]) => {
             service_notice_room(Path::new(data), text_arg(name)?, &lab_email(person)?, text_arg(room_name)?, !pin.is_empty())?
@@ -771,6 +777,21 @@ fn service_read(data: &Path, name: &str, room: &str, owner: &str, on: bool) -> i
         (true, false) => println!("Service {name} may read {room} already."),
         (false, true) => println!("Service {name} may no longer read {room}. The room was told."),
         (false, false) => println!("Service {name} was not reading {room}."),
+    }
+    Ok(())
+}
+
+/// `service-direct` (task T552): people may write to the service, or no longer.
+fn service_direct(data: &Path, name: &str, on: bool) -> io::Result<()> {
+    let changed = ask_or_open!(data, running => running.service_direct(name, on)?, {
+        let (mut installation, _) = open_offline(data)?;
+        service_admin::direct(&mut installation.accounts, now_in(&Audit::open(data)), name, on).map_err(io::Error::other)?
+    });
+    match (on, changed) {
+        (true, true) => println!("People may write to the service {name} now. It reads what they write to it."),
+        (true, false) => println!("People may write to the service {name} already."),
+        (false, true) => println!("People find the service {name} no longer. Those who wrote to it still have their direct message with it."),
+        (false, false) => println!("People may not write to the service {name}."),
     }
     Ok(())
 }

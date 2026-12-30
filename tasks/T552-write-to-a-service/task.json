@@ -1,0 +1,49 @@
+{
+  "id": "T552-write-to-a-service",
+  "title": "People write to a service directly, as to a person",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "apps/crewcraft-server/src/control.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/service_admin.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/service_cli.rs",
+    "apps/crewcraft/src/service_link.rs",
+    "apps/crewcraft/src/service_news.rs",
+    "apps/crewcraft/src/service_read_json.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/desktop-ui/src/direct.rs",
+    "crates/desktop-ui/src/new_room.rs",
+    "crates/desktop-ui/tests/t318_direct_window.rs",
+    "crates/proto/src/request.rs",
+    "crates/proto/src/service_post.rs",
+    "crates/proto/src/service_rooms.rs",
+    "crates/server-core/src/account_op.rs",
+    "crates/server-core/src/account_store.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/direct.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/new_room.rs",
+    "crates/server-core/src/service_notice.rs",
+    "crates/server-core/src/service_reads.rs",
+    "crates/server-core/tests/t622a_service_reads.rs",
+    "docs/PARITY.md",
+    "docs/SECURITY-DESIGN.md",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t552_service_direct.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t552_service_direct",
+  "depends_on": [
+    "T318-direct-rooms",
+    "T551-service-news"
+  ],
+  "spec": "An operator lets people write to a service account with `crewcraft-server service-direct <data> <service> on|off`, off at first (account journal record 22, audited). People then find it in the Direct message form, named `helper (service)`; the New room and Members forms never offer it, and the server refuses it there. In a direct message with a service the person is the owner and the service a member that reads from the start; the room says so. `crewcraft service direct <store> <email> <key>` posts the text on standard input there, once for its key, making the room if there is none (request 111). It is refused when the person took the service out, or, for a new room, when people may not write to the service. `service rooms` and `service news` say of each room whether it is direct (frame 183).",
+  "status": "done",
+  "context": [
+    "crates/server-core/src/direct.rs",
+    "crates/server-core/src/new_room.rs",
+    "crates/server-core/src/service_notice.rs",
+    "docs/SERVER.md"
+  ]
+}

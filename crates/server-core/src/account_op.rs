@@ -48,6 +48,7 @@
 //! - tag 20 `Moderator` (task T486): `str email | u8 on (0 or 1)`: whether the person is a moderator of the server.
 //! - tag 21 `PersonExpected` (task T497): `str email`. The person has no account yet; others can write to them and put them
 //!   in rooms. Their first enrollment, or a `PersonReset`, ends it.
+//! - tag 22 `ServiceDirect` (task T552): `str name | u8 on (0 or 1)`: whether people may write to the service directly.
 //!
 //! A raw session token is never in a record: only its SHA-256.
 //!
@@ -181,6 +182,11 @@ pub enum AccountOp {
     ServiceRemoved {
         name: String,
     },
+    /// People may write to the service directly, or no longer (task T552).
+    ServiceDirect {
+        name: String,
+        on: bool,
+    },
     /// The person starts over: only a new invitation lets them in again (task T468).
     Moderator {
         email: String,
@@ -260,6 +266,7 @@ impl fmt::Debug for AccountOp {
             AccountOp::ServiceCreated { name, .. } => write!(f, "ServiceCreated {{ name: {name:?}, .. }}"),
             AccountOp::ServiceEnrolled { device_id, .. } => write!(f, "ServiceEnrolled {{ device_id: {device_id}, .. }}"),
             AccountOp::ServiceRemoved { name } => write!(f, "ServiceRemoved {{ name: {name:?} }}"),
+            AccountOp::ServiceDirect { name, on } => write!(f, "ServiceDirect {{ name: {name:?}, on: {on} }}"),
             AccountOp::Moderator { email, on } => write!(f, "Moderator {{ email: {email:?}, on: {on} }}"),
             AccountOp::PersonExpected { email } => write!(f, "PersonExpected {{ email: {email:?} }}"),
             AccountOp::PersonReset { email } => write!(f, "PersonReset {{ email: {email:?} }}"),
@@ -380,6 +387,11 @@ pub fn encode_account_op(op: &AccountOp) -> Result<Vec<u8>, CodecError> {
         AccountOp::ServiceRemoved { name } => {
             out.push(18);
             put_str(&mut out, name)?;
+        }
+        AccountOp::ServiceDirect { name, on } => {
+            out.push(22);
+            put_str(&mut out, name)?;
+            out.push(u8::from(*on));
         }
         AccountOp::Moderator { email, on } => {
             out.push(20);
@@ -586,14 +598,14 @@ pub fn decode_account_op(bytes: &[u8]) -> Result<AccountOp, CodecError> {
         },
         18 => AccountOp::ServiceRemoved { name: r.str()? },
         19 => AccountOp::PersonReset { email: r.str()? },
-        20 => {
-            let email = r.str()?;
+        20 | 22 => {
+            let who = r.str()?;
             let on = match r.u8()? {
                 0 => false,
                 1 => true,
                 other => return Err(CodecError::BadKind(other)),
             };
-            AccountOp::Moderator { email, on }
+            if tag == 20 { AccountOp::Moderator { email: who, on } } else { AccountOp::ServiceDirect { name: who, on } }
         }
         21 => AccountOp::PersonExpected { email: r.str()? },
         8 => AccountOp::SessionCreated { token_sha256: r.array()?, email: r.str()?, device_id: r.u64()?, created_ms: r.u64()? },

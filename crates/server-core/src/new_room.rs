@@ -16,6 +16,7 @@ use crate::op::Op;
 use crate::room::Role;
 use crate::room_name::{self, NameError};
 use crate::server::{Server, ServerError};
+use crate::service;
 
 /// The most group rooms one person makes in a day. Nobody is asked before they are put in a room, so this bounds how
 /// far one account can fill the others' room lists.
@@ -37,6 +38,11 @@ pub trait People {
     /// All of those.
     fn expected(&self) -> Vec<&str> {
         Vec::new()
+    }
+    /// Whether this is the address of a service people may write to directly (task T552). It is not one of the people:
+    /// nobody can put it in a room, though a search finds it.
+    fn takes_messages(&self, _address: &str) -> bool {
+        false
     }
     /// Whether the person with exactly this address is a moderator of the server (task T486).
     fn moderates(&self, _email: &str) -> bool {
@@ -75,13 +81,16 @@ impl<L: AppendLog> People for Accounts<'_, L> {
 
     fn find(&self, query: &str, asking: &str) -> FoundPeople {
         let query = query.trim().to_lowercase();
-        let everyone: BTreeSet<&str> = self.store.emails().chain(self.store.expected()).collect();
-        let mut matching = everyone.into_iter().filter(|email| *email != asking && email.contains(&query) && self.includes(email));
+        let services: Vec<String> = self.store.services().into_iter().map(|(name, _)| service::address(&name)).collect();
+        let everyone = self.store.emails().chain(self.store.expected()).chain(services.iter().map(String::as_str));
+        let everyone: BTreeSet<&str> = everyone.collect();
+        let is_one = |address: &str| self.includes(address) || self.takes_messages(address);
+        let mut matching = everyone.into_iter().filter(|email| *email != asking && email.contains(&query) && is_one(email));
         let mut people: Vec<String> = matching.by_ref().take(MAX_PEOPLE).map(str::to_owned).collect();
         let more = matching.next().is_some();
         // Someone's whole address finds them, however many longer ones contain it. Not among the first, it comes after
         // them, so the order holds.
-        if more && query != asking && self.includes(&query) && !people.contains(&query) {
+        if more && query != asking && is_one(&query) && !people.contains(&query) {
             people.pop();
             people.push(query);
         }
@@ -94,6 +103,10 @@ impl<L: AppendLog> People for Accounts<'_, L> {
 
     fn expected(&self) -> Vec<&str> {
         self.store.expected().collect()
+    }
+
+    fn takes_messages(&self, address: &str) -> bool {
+        self.store.takes_messages(address)
     }
 
     fn moderates(&self, email: &str) -> bool {

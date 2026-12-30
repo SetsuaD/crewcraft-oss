@@ -39,10 +39,12 @@ fn message(row: &Row) -> Value {
     })
 }
 
-/// The line for a changed message of `room`: as in `lines`, and its room.
-pub fn news(room: &str, row: &Row) -> String {
+/// The line for a changed message of `room`: as in `lines`, its room, and whether that is a direct message with
+/// the service.
+pub fn news(room: &OwnRoom, row: &Row) -> String {
     let mut line = message(row);
-    line["room"] = json!(room);
+    line["room"] = json!(room.room);
+    line["direct"] = json!(room.direct);
     format!("{line}\n")
 }
 
@@ -58,7 +60,9 @@ pub fn again(room: &str) -> String {
 
 /// The lines of `service rooms`: one for each room.
 pub fn rooms(rooms: &[OwnRoom]) -> String {
-    let line = |room: &OwnRoom| format!("{}\n", json!({ "room": room.room, "name": room.name, "reads": room.head.is_some(), "position": room.head }));
+    let line = |room: &OwnRoom| {
+        format!("{}\n", json!({ "room": room.room, "name": room.name, "direct": room.direct, "reads": room.head.is_some(), "position": room.head }))
+    };
     rooms.iter().map(line).collect()
 }
 

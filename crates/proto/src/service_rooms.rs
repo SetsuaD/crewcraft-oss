@@ -7,7 +7,7 @@
 //! - request `ServiceRooms` (`request::SERVICE_ROOMS`, tag 110): `str after (0 to MAX_NAME)`: the rooms the service is
 //!   in whose short name comes after `after`, by short name. Answered `Ok { cursor: 0 }` and then one rooms page:
 //!   `u8 tag (183) | u32 id | u8 more | u16 n (at most MAX_ROOMS) | n × (str room (1 to MAX_NAME) | str name (1 to
-//!   MAX_ROOM_NAME) | u64 head)`.
+//!   MAX_ROOM_NAME) | u8 direct | u64 head)`. `direct` (T552): it is the service's direct message with one person.
 //!
 //! `head` is the position of the room's last change when the service may read the room, and 0 when it may not: that
 //! something happened there is not the service's to know. A room that may be read always has one, the line that says so.
@@ -21,7 +21,7 @@ pub const ROOMS_PAGE_TAG: u8 = 183;
 /// The most rooms in one page.
 pub const MAX_ROOMS: usize = 500;
 /// The longest rooms page.
-pub const MAX_FRAME: usize = 8 + MAX_ROOMS * (2 + MAX_NAME + 2 + MAX_ROOM_NAME + 8);
+pub const MAX_FRAME: usize = 8 + MAX_ROOMS * (2 + MAX_NAME + 2 + MAX_ROOM_NAME + 1 + 8);
 
 /// One room a service is in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +30,8 @@ pub struct OwnRoom {
     pub room: String,
     /// The name people see.
     pub name: String,
+    /// It is the service's direct message with one person: what they write there is written to the service.
+    pub direct: bool,
     /// The position of its last change, when the service may read it.
     pub head: Option<u64>,
 }
@@ -52,6 +54,7 @@ pub fn encode_rooms_page(id: u32, page: &RoomsPage) -> Result<Vec<u8>, CodecErro
     for room in &page.rooms {
         write_str(&mut out, &room.room, 1, MAX_NAME)?;
         write_str(&mut out, &room.name, 1, MAX_ROOM_NAME)?;
+        out.push(u8::from(room.direct));
         out.extend_from_slice(&room.head.unwrap_or(0).to_be_bytes());
     }
     Ok(out)
@@ -75,7 +78,8 @@ pub fn decode_rooms_page(bytes: &[u8]) -> Result<(u32, RoomsPage), CodecError> {
     for _ in 0..count {
         let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
         let name = read_string(bytes, &mut pos, 1, MAX_ROOM_NAME)?;
-        rooms.push(OwnRoom { room, name, head: Some(read_u64(bytes, &mut pos)?).filter(|head| *head != 0) });
+        let direct = read_bool(bytes, &mut pos)?;
+        rooms.push(OwnRoom { room, name, direct, head: Some(read_u64(bytes, &mut pos)?).filter(|head| *head != 0) });
     }
     if pos != bytes.len() {
         return Err(CodecError::TrailingBytes);
@@ -98,7 +102,12 @@ mod tests {
             bytes.push(0);
             assert_eq!(decode_request(&bytes), Err(CodecError::TrailingBytes));
         }
-        let room = |n: usize| OwnRoom { room: format!("{n:0>MAX_NAME$}"), name: "N".repeat(MAX_ROOM_NAME), head: (n % 2 == 1).then_some(n as u64) };
+        let room = |n: usize| OwnRoom {
+            room: format!("{n:0>MAX_NAME$}"),
+            name: "N".repeat(MAX_ROOM_NAME),
+            direct: n == 1,
+            head: (n % 2 == 1).then_some(n as u64),
+        };
         for (count, more) in [(0, false), (3, false), (MAX_ROOMS, true)] {
             let page = RoomsPage { rooms: (0..count).map(room).collect(), more };
             let mut frame = encode_rooms_page(7, &page)?;

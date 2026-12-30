@@ -205,6 +205,7 @@ impl fmt::Display for ServiceError {
             Self::NotPosted(E_RATE_LIMITED) => f.write_str("nothing was posted: the service posted too much in a short time; try again in a moment"),
             Self::NotPosted(E_NOT_ALLOWED) => f.write_str(
                 "nothing was posted: the room takes no posts from this service. For a notice: the person took the service out of that room. \
+                 For a direct message: so did they, or people may not write to this service (crewcraft-server service-direct). \
                  For a reply: the service may not read the room",
             ),
             Self::NotPosted(E_NO_SUCH_PERSON) => {
@@ -421,6 +422,12 @@ pub fn notify_keeping(
     timeout: Duration,
 ) -> Result<(Posted, Certificate), ServiceError> {
     posted_keeping(store_dir, connect(store_dir, timeout)?, |link| link.notify(person, room_name, key, text))
+}
+
+/// Post `text` in the direct message of the service whose record is in `store_dir` and `person`, once for `key` (task
+/// T552). Then `keep_certificate`, as `post_keeping`.
+pub fn direct_keeping(store_dir: &Path, person: &str, key: &str, text: &str, timeout: Duration) -> Result<(Posted, Certificate), ServiceError> {
+    posted_keeping(store_dir, connect(store_dir, timeout)?, |link| link.direct(person, key, text))
 }
 
 /// Post `text` in `room` as the service whose record is in `store_dir`, quoting the message at `quoted`, once for `key`

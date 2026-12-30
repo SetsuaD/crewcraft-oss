@@ -89,6 +89,11 @@ impl<S: Read + Write> ServiceLink<S> {
         self.posted(&Request::ServiceNotify { person, room_name, key: key.to_owned(), text: text.to_owned() })
     }
 
+    /// Post `text` in the direct message of this service and `person`, once for `key` (task T552). Answers as `post` does.
+    pub fn direct(&mut self, person: &str, key: &str, text: &str) -> Result<(u64, bool), LinkError> {
+        self.posted(&Request::ServiceDirect { person: person.to_owned(), key: key.to_owned(), text: text.to_owned() })
+    }
+
     /// Post `text` in `room` as this service, quoting the message at `quoted`, once for `key` (task T622b). Answers as
     /// `post` does.
     pub fn reply(&mut self, room: &str, quoted: u64, key: &str, text: &str) -> Result<(u64, bool), LinkError> {

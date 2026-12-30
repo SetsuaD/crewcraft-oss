@@ -45,6 +45,7 @@
 //! - `[VERSION, "service-read", name, room, owner, "on" or "off"]` is answered `["ok", "changed"]` or `["ok", "already so"]`,
 //!   and `[VERSION, "service-rooms", name]` `["rooms", lines]`, one line per room as `service_admin::rooms_of` writes them,
 //!   at most `DEVICE_LINES_BYTES` of them (task T622b);
+//! - `[VERSION, "service-direct", name, "on" or "off"]` is answered as `person-moderator` is (task T552).
 //! - `[VERSION, "service-notice-room", name, person, room name, "pin" or "leave"]` is answered `["ok", sentence]`, what the
 //!   command prints (task T519).
 //!
@@ -233,6 +234,9 @@ fn answer(
                 service_admin::reading(accounts, rooms, record, name, room, &canonical(owner)?, *on == "on")
             };
             both(accounts, rooms, change).map(|changed| vec!["ok".to_owned(), if changed { "changed" } else { "already so" }.to_owned()])
+        }
+        [VERSION, "service-direct", name, on @ ("on" | "off")] => {
+            accounts_change(accounts, |accounts| service_admin::direct(accounts, record, name, *on == "on")).map(changed_reply)
         }
         [VERSION, "service-notice-room", name, person, room_name, pin @ ("pin" | "leave")] => {
             let change = |accounts: &mut AccountStore, rooms: &mut DurableServer| {
@@ -642,6 +646,11 @@ impl ControlClient {
     pub fn service_leave(mut self, name: &str, room: &str, owner: &str) -> io::Result<()> {
         write_message(&mut self.0, &[VERSION, "service-leave", name, room, owner])?;
         finished(read_message(&mut self.0)?)
+    }
+
+    /// Let people write to the service `name` directly, or no longer (task T552); `false` when it was so already.
+    pub fn service_direct(self, name: &str, on: bool) -> io::Result<bool> {
+        self.changed(&[VERSION, "service-direct", name, if on { "on" } else { "off" }])
     }
 
     /// Let the service `name` read `room`, or end that, in the name of its owner `owner`; `false` when it was so already

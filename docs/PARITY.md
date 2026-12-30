@@ -52,7 +52,7 @@ REQUIREMENTS section is fully met.
 | Admin | Policies for messaging, meetings, files, guests and retention | 2.12 | M4 | planned |
 | Admin | Audit log, retention, export, signed-in devices | 2.11 | M1, M4 | partial |
 | Admin | Directory provisioning (SCIM), single sign-on (OpenID Connect) | 2.12, 7 | M4 | partial (sign-in and enrollment through an OpenID Connect provider; no SCIM) |
-| Apps | Bots, slash commands, message actions, tabs, webhooks | 2.18 | M11 | partial (service accounts post, answer and follow the rooms they may read, from the command line) |
+| Apps | Bots, slash commands, message actions, tabs, webhooks | 2.18 | M11 | partial (service accounts post, answer and follow the rooms they may read, from the command line; people write to one directly where the operator allows it) |
 | Apps | Approve, install and manage apps per organization and team | 2.18 | M11 | planned |
 | Look | Themes (light, dark, high contrast), density, organization accent and logo | 2.19 | M3, M11 | partial (theme files with contrast checks, organization theme and name, each person's choice in the app) |
 | Clients | Desktop (Windows, macOS, Linux), web, Android, iOS with notifications | 2.9, 2.10 | M3 to M6 | partial (the desktop app on all three systems; early Android and iOS builds; no web client) |

@@ -153,6 +153,8 @@ pub struct ServiceAccount {
     pub created_ms: u64,
     /// Removed for good: its devices are revoked, its invitations withdrawn, and its name stays taken.
     pub removed: bool,
+    /// People may write to it directly (task T552).
+    pub direct: bool,
 }
 
 /// One device of a service: the invitation (by its bootstrap key) and the device.
@@ -454,7 +456,7 @@ impl<L: AppendLog> AccountStore<L> {
                 }
                 if self.services.contains_key(name) { Err(StoreError::ServiceExists) } else { Ok(()) }
             }
-            AccountOp::ServiceRemoved { name } => self.live_service(name),
+            AccountOp::ServiceRemoved { name } | AccountOp::ServiceDirect { name, .. } => self.live_service(name),
             AccountOp::Moderator { email, .. } => {
                 canonical(email)?;
                 if self.people.contains_key(email) { Ok(()) } else { Err(StoreError::NoSuchPerson) }
@@ -612,7 +614,7 @@ impl<L: AppendLog> AccountStore<L> {
                 Ok(())
             }
             AccountOp::ServiceCreated { name, now_ms } => {
-                self.services.insert(name.clone(), ServiceAccount { created_ms: *now_ms, removed: false });
+                self.services.insert(name.clone(), ServiceAccount { created_ms: *now_ms, removed: false, direct: false });
                 Ok(())
             }
             AccountOp::ServiceRemoved { name } => {
@@ -620,6 +622,10 @@ impl<L: AppendLog> AccountStore<L> {
                 let address = service::address(name);
                 self.devices.revoke_all(&address);
                 self.invites.revoke_for(&address);
+                Ok(())
+            }
+            AccountOp::ServiceDirect { name, on } => {
+                self.services.get_mut(name).ok_or(StoreError::NoSuchService)?.direct = *on;
                 Ok(())
             }
             AccountOp::Moderator { email, on } => {
@@ -964,6 +970,22 @@ impl<L: AppendLog> AccountStore<L> {
     /// record. `NoSuchService` when there is none or it is already removed.
     pub fn remove_service(&mut self, name: &str) -> Result<(), StoreError> {
         self.commit(AccountOp::ServiceRemoved { name: name.to_string() })
+    }
+
+    /// Let people write to the service `name` directly, or no longer (task T552). `Ok(false)` when it was so already.
+    pub fn set_service_direct(&mut self, name: &str, on: bool) -> Result<bool, StoreError> {
+        self.live_service(name)?;
+        let changes = self.services.get(name).is_some_and(|account| account.direct != on);
+        if changes {
+            self.commit(AccountOp::ServiceDirect { name: name.to_string(), on })?;
+        }
+        Ok(changes)
+    }
+
+    /// Whether `address` is a service people may write to directly (task T552).
+    pub fn takes_messages(&self, address: &str) -> bool {
+        let account = service::name_of(address).and_then(|name| self.services.get(name));
+        !self.poisoned && account.is_some_and(|account| account.direct && !account.removed)
     }
 
     /// The service account `name`, removed or not.

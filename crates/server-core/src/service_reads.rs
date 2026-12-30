@@ -183,6 +183,12 @@ fn apply(server: &mut Server, reads: &mut ServiceReads, slug: &str, owner: &str,
     Ok(())
 }
 
+/// Let the service at `address` read the direct message `slug`, just made, as its person `owner` (task T552). It has no
+/// record of its own: the direct message's says it, so there never is one the service cannot read.
+pub(crate) fn begin(server: &mut Server, reads: &mut ServiceReads, slug: &str, owner: &str, address: &str) -> Result<(), ServerError> {
+    apply(server, reads, slug, owner, address, true)
+}
+
 /// Why a service was not let in to read, or its reading not ended. Nothing changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LetReadError {
@@ -255,7 +261,7 @@ impl DurableServer {
         let rooms = rest.by_ref().take(MAX_ROOMS).map(|room| {
             let reads = self.service_reads.from(&self.server, &room.slug, address).is_some();
             let head = self.server.room(&room.slug).ok().filter(|_| reads).map(RoomService::head);
-            OwnRoom { room: room.slug, name: room.name, head }
+            OwnRoom { direct: crate::direct::is_direct(&self.server, &room.slug), room: room.slug, name: room.name, head }
         });
         Ok(RoomsPage { rooms: rooms.collect(), more: rest.next().is_some() })
     }

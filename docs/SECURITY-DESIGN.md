@@ -338,6 +338,10 @@ A direct message (T318) is left out of that: that two people talk at all is priv
 which no name a person types can produce, so making a group cannot run into one. A direct message made before T318, by
 continuing an archive, keeps the plain name it got then (`ana-and-bo`) and can still be run into.
 
+A service account that people may write to (T552, `service-direct`) is one of the two in a direct message like a person, and
+reads it: what is written there is written to the program behind it, and the room says so in its first line. The server
+lets no app put a service in any other room, and a direct message of two people never gets one.
+
 And anyone signed in can find the address of everyone who can still use the server, whether or not they share a room: the
 search for people to put in a room lists them, 50 at a time, and making a room refuses any other address. It is a first
 part of the staff directory (REQUIREMENTS.md section 2.17), so enroll only people who may see it. Browser meeting guests

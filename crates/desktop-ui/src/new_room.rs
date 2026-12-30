@@ -278,8 +278,13 @@ impl Window {
     }
 
     pub(crate) fn found_people(&mut self, query: String, found: Option<FoundPeople>) {
-        self.new_room.people.answered(&query, found.clone());
-        self.members.people.answered(&query, found.clone());
+        // A service can be written to, and nobody can put it in a room (T552).
+        let mut people = found.clone();
+        if let Some(found) = people.as_mut() {
+            found.people.retain(|address| crewcraft_proto::service::name_of(address).is_none());
+        }
+        self.new_room.people.answered(&query, people.clone());
+        self.members.people.answered(&query, people);
         self.direct.people.answered(&query, found);
     }
 

@@ -309,6 +309,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::ServiceReply { .. }
         | Request::ServiceRoom { .. }
         | Request::ServiceRooms { .. }
+        | Request::ServiceDirect { .. }
         | Request::Quote { .. }
         | Request::Forward { .. }
         | Request::Marked { .. }

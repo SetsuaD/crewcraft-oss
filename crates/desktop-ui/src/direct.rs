@@ -5,6 +5,8 @@
 //! draws the Direct message button under New room and passes on the worker's answers. The form finds people as New room
 //! does (`new_room::PeopleSearch`) and hands `Command::OpenDirect` to the worker.
 //!
+//! A service that people may write to (T552) is found and written to like a person, and its button says it is one.
+//!
 //! A direct message's short name is made up by the server, so everywhere a room is named the window shows its label: the
 //! other person's address. The short name stays the key: in commands, in focus and in what is kept for a room.
 
@@ -15,7 +17,7 @@ use crewcraft_ui_model::Command;
 use egui::{Button, Key, Label, RichText, ScrollArea, TextEdit, Ui};
 
 use crate::new_room::{PeopleSearch, part};
-use crate::{Action, MAX_SEARCH_BYTES, PhonePane, Window, focus_if, live_label};
+use crate::{Action, MAX_SEARCH_BYTES, PhonePane, Window, author_text, focus_if, live_label};
 
 /// The Direct message form.
 #[derive(Default)]
@@ -205,7 +207,7 @@ impl Window {
                 live_label(ui, "crewcraft-direct-people-found", RichText::new(form.people.describe()));
                 for person in form.people.found() {
                     part(ui, ("direct", &person), |ui| {
-                        if ui.add_enabled(!form.opening, Button::new(&person)).clicked() {
+                        if ui.add_enabled(!form.opening, Button::new(author_text(&person))).clicked() {
                             picked = Some(person.clone());
                         }
                     });

@@ -244,7 +244,7 @@ fn read(link: &mut ServiceLink<Transport>, timeout: Duration, room: &OwnRoom, pl
             text.push_str(&service_read_json::missed(&room.room));
         }
         for row in page.rows.iter().filter(|row| row.author != places.service) {
-            text.push_str(&service_read_json::news(&room.room, row));
+            text.push_str(&service_read_json::news(room, row));
         }
         if !text.is_empty() {
             out.write_all(text.as_bytes()).and_then(|()| out.flush()).map_err(|error| NewsError::NotPrinted(error.kind()))?;

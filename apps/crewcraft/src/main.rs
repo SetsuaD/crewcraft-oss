@@ -141,6 +141,10 @@ fn run(args: &[OsString]) -> io::Result<()> {
             let (person, room_name, key) = (text_arg(person)?, text_arg(room_name)?, text_arg(key)?);
             service_post(|text| crewcraft::service_cli::notify_keeping(Path::new(store), person, room_name, key, text, SERVICE_ENROLL_TIMEOUT))?
         }
+        [service, direct, store, person, key] if service == "service" && direct == "direct" => {
+            let (person, key) = (text_arg(person)?, text_arg(key)?);
+            service_post(|text| crewcraft::service_cli::direct_keeping(Path::new(store), person, key, text, SERVICE_ENROLL_TIMEOUT))?
+        }
         [service, link, store, room, message @ ..] if service == "service" && link == "link" && message.len() <= 1 => {
             let message = message.first().map(|number| position(text_arg(number)?)).transpose()?;
             println!("{}", crewcraft::service_cli::link(Path::new(store), text_arg(room)?, message).map_err(io::Error::other)?);
@@ -190,6 +194,10 @@ fn run(args: &[OsString]) -> io::Result<()> {
             eprintln!("crewcraft service notify <store-folder> <email> <room-name> <key>");
             eprintln!("    Post the text on standard input for one person, in a room of their own with that name, once for the");
             eprintln!("    key. The server makes the room the first time. Prints what service post prints.");
+            eprintln!("crewcraft service direct <store-folder> <email> <key>");
+            eprintln!("    Post the text on standard input in the direct message of the service and one person, once for the key.");
+            eprintln!("    People must be allowed to write to the service (crewcraft-server service-direct). Prints what service");
+            eprintln!("    post prints.");
             eprintln!("crewcraft service room <store-folder> <record> <room-name> <email>...");
             eprintln!("crewcraft service link <store-folder> <room> [<message>]");
             eprintln!("    Make sure there is a room for a record in another system, such as a ticket, and that these people are in");
@@ -241,7 +249,8 @@ fn service_enroll(invitation: &Path, store: &Path, device_name: &str) -> io::Res
     Ok(())
 }
 
-/// `service post` (task T620f), `service notify` (task T621) and `service reply` (task T622b), which `send` tells apart. The text comes from standard
+/// `service post` (task T620f), `service notify` (task T621), `service direct` (task T552) and `service reply` (task T622b), which `send`
+/// tells apart. The text comes from standard
 /// input, so it can be long and is in no command line. The line ends at its end are not part of the message. A refusal
 /// prints its code too, for a program that runs the command and must tell one from another.
 fn service_post(

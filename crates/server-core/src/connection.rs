@@ -379,6 +379,7 @@ impl Connection {
                     | Request::ServiceReply { .. }
                     | Request::ServiceRoom { .. }
                     | Request::ServiceRooms { .. }
+                    | Request::ServiceDirect { .. }
             );
             let allowed =
                 if self.service { service_post || matches!(request, Request::Ping | Request::RenewCertificate { .. }) } else { !service_post };
@@ -1196,8 +1197,8 @@ fn continuation(server: &mut DurableServer, user: &str, request: &Request, now_m
     })
 }
 
-/// Answer a service account's `ServicePost` (task T620f) and `ServiceNotify` (task T621) over a durable server: `None`
-/// for any other request. The connection has already checked that it is a service's. A storage failure is fatal.
+/// Answer a service account's `ServicePost` (task T620f), `ServiceNotify` (task T621) and `ServiceDirect` (task T552) over
+/// a durable server: `None` for any other request. The connection has already checked that it is a service's. A storage failure is fatal.
 fn service_post(
     server: &mut DurableServer,
     people: &dyn People,
@@ -1213,6 +1214,7 @@ fn service_post(
         Request::ServiceNotify { person, room_name, key, text } => {
             server.service_notify(user, Notice { person, room_name, key, text }, people, now_ms)
         }
+        Request::ServiceDirect { person, key, text } => server.service_direct(user, person, key, text, people, now_ms),
         _ => return None,
     };
     let code = match posted {

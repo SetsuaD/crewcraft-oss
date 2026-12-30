@@ -11,6 +11,10 @@
 //!   name (1 to MAX_NAME) | str key (1 to MAX_KEY) | str text (0 to MAX_BODY)`: the same, in the person's own room of
 //!   that name, which the server makes if there is none. Answered as `ServicePost` is.
 //!
+//! - request `ServiceDirect` (`request::SERVICE_DIRECT`, tag 111, task T552): `str person (1 to MAX_AUTHOR) | str key (1 to
+//!   MAX_KEY) | str text (0 to MAX_BODY)`: the same, in the direct message of the service and the person. Answered as
+//!   `ServicePost` is.
+//!
 //! The key is the caller's own name for the message: `valid_key`. A key that was used with another text is refused
 //! (the server's `E_CONFLICT`), so a retry is safe and a key can never stand for two messages.
 
@@ -86,6 +90,20 @@ mod tests {
         bytes.push(0);
         assert_eq!(decode_request(&bytes), Err(CodecError::TrailingBytes));
         for request in [notice("", "r", "k"), notice("p", "", "k"), notice("p", "r", "")] {
+            assert_eq!(encode_request(1, &request), Err(CodecError::FieldLength));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_direct_message_comes_back_as_it_was_sent_and_names_someone_and_a_key() -> Result<(), CodecError> {
+        let direct =
+            |person: &str, key: &str, text: &str| Request::ServiceDirect { person: person.to_owned(), key: key.to_owned(), text: text.to_owned() };
+        let request = direct(&"p".repeat(MAX_AUTHOR), &"k".repeat(MAX_KEY), &"t".repeat(MAX_BODY));
+        let bytes = encode_request(9, &request)?;
+        assert_eq!(decode_request(&bytes)?, (9, request));
+        assert!((0..bytes.len()).all(|end| decode_request(&bytes[..end]).is_err()));
+        for request in [direct("", "k", "t"), direct("p", "", "t")] {
             assert_eq!(encode_request(1, &request), Err(CodecError::FieldLength));
         }
         Ok(())

@@ -9,12 +9,18 @@
 //! A room is a pair's direct message while its members are exactly the two. With anyone else in it, it is an ordinary
 //! room, and the pair's next one is new.
 //!
+//! A service account can be one of the two (T552), when its operator lets people write to it: `People::takes_messages`.
+//! Then the person owns the room and may take the service out of it, and the service reads there from the start, because
+//! what is written there is written to it. The room gets the line that says so. A service writes first with
+//! `DurableServer::service_direct`.
+//!
 //! The room's short name has a `.`, which `room_name::slug` never makes. So no group can ask for the same name, get a
 //! number after it, and learn from that that the two talk to each other.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crewcraft_proto::direct::Direct;
+use crewcraft_proto::service_post::valid_key;
 use sha2::{Digest, Sha256};
 
 use crate::durable::{DurableError, DurableServer};
@@ -22,7 +28,12 @@ use crate::new_room::{NewRoomError, People, count_in_last_day};
 use crate::op::Op;
 use crate::room::Role;
 use crate::room_name;
+use crate::room_service::RoomService;
 use crate::server::{Server, ServerError};
+use crate::service;
+use crate::service_notice::NoticeError;
+use crate::service_post::{Posted, ServicePostError, text_print};
+use crate::service_reads::{self, ServiceReads};
 
 /// The most direct messages one person starts in a day. The other person only sees one once something is in it, so this
 /// bounds how many rooms one account can make, and is far above what anyone needs.
@@ -131,16 +142,16 @@ pub(crate) fn among(server: &Server, user: &str, mut rooms: Vec<String>) -> Vec<
 
 /// Apply a `Direct` record at start-up, as the change that wrote it did: `None` once applied, any other record handed
 /// back untouched. `Err` means the journal does not match (corrupt).
-pub(crate) fn replay(server: &mut Server, op: Op) -> Result<Option<Op>, ()> {
+pub(crate) fn replay(server: &mut Server, reads: &mut ServiceReads, op: Op) -> Result<Option<Op>, ()> {
     match op {
-        Op::Direct { actor, person, now_ms } => apply(server, &actor, &person, now_ms).map(|_| None).map_err(|_| ()),
+        Op::Direct { actor, person, now_ms } => apply(server, reads, &actor, &person, now_ms).map(|_| None).map_err(|_| ()),
         other => Ok(Some(other)),
     }
 }
 
 /// Open the direct message one `Direct` record describes, on a live request and on replay alike: the one the two have,
 /// or a new one.
-fn apply(server: &mut Server, actor: &str, person: &str, now_ms: u64) -> Result<String, ServerError> {
+fn apply(server: &mut Server, reads: &mut ServiceReads, actor: &str, person: &str, now_ms: u64) -> Result<String, ServerError> {
     let pair = pair(actor, person);
     if let Some(room) = current(server, &pair).map(|kept| kept.room.clone()) {
         if let Some(kept) = server.directs.by_pair.get_mut(&pair) {
@@ -150,10 +161,16 @@ fn apply(server: &mut Server, actor: &str, person: &str, now_ms: u64) -> Result<
     }
     let (first, second) = &pair;
     let slug = (0u32..).map(|n| slug(first, second, n)).find(|slug| server.room(slug).is_err()).ok_or(ServerError::NoSuchRoom)?;
-    server.create_room_as(&slug, first, &name(first, second))?;
+    let service = [first, second].into_iter().find(|address| service::name_of(address).is_some());
+    let owner = if service == Some(first) { second } else { first };
+    server.create_room_as(&slug, owner, &name(first, second))?;
     if first != second {
-        server.add_member(&slug, first, second, Role::Owner)?;
+        let (other, role) = if owner == first { (second, service.map_or(Role::Owner, |_| Role::Member)) } else { (first, Role::Member) };
+        server.add_member(&slug, owner, other, role)?;
         server.directs.made.entry(actor.to_owned()).or_default().push(now_ms);
+    }
+    if let Some(service) = service {
+        service_reads::begin(server, reads, &slug, owner, service)?;
     }
     let empty_head = server.room(&slug)?.head();
     server.directs.keep(first, second, &slug, actor, empty_head);
@@ -170,7 +187,7 @@ pub(crate) fn name(first: &str, second: &str) -> String {
 }
 
 fn local(email: &str) -> &str {
-    email.split('@').next().unwrap_or(email)
+    service::name_of(email).or_else(|| email.split('@').next()).unwrap_or(email)
 }
 
 /// The `n`th short name to try for the pair's room, such as `ana.bo.1f3c5b7d9e0a2c4e`: readable where an older app
@@ -195,7 +212,7 @@ impl DurableServer {
                 return Ok(room);
             }
         } else if person != actor {
-            if !known.includes(person) {
+            if !known.includes(person) && !known.takes_messages(person) {
                 return Err(NewRoomError::NoSuchPerson);
             }
             if count_in_last_day(&mut self.server.directs.made, actor, now_ms) >= MAX_DIRECTS_A_DAY {
@@ -207,9 +224,60 @@ impl DurableServer {
 
     /// Open the direct message of `actor` and `person`, making it if they have none, and record it.
     pub(crate) fn make_direct(&mut self, actor: &str, person: &str, now_ms: u64) -> Result<String, DurableError> {
-        let room = apply(&mut self.server, actor, person, now_ms).map_err(DurableError::Server)?;
+        let room = apply(&mut self.server, &mut self.service_reads, actor, person, now_ms).map_err(DurableError::Server)?;
         self.record(&Op::Direct { actor: actor.to_owned(), person: person.to_owned(), now_ms })?;
         Ok(room)
+    }
+
+    /// Post `text` in the direct message of the service account `service` and `person`, once for `key` (T552). It is made
+    /// if they have none, when people may write to the service.
+    ///
+    /// Checked in this order: the key's form; the key in the last room the two had, so that asking again finds the first
+    /// message; the person. If they took the service out, that is their answer until they open a direct message with it
+    /// again. No room is made for a message that would be refused.
+    pub fn service_direct(
+        &mut self,
+        service: &str,
+        person: &str,
+        key: &str,
+        text: &str,
+        known: &dyn People,
+        now_ms: u64,
+    ) -> Result<Posted, NoticeError> {
+        let durable = |error| NoticeError::Post(ServicePostError::Durable(error));
+        self.check_alive().map_err(durable)?;
+        if !valid_key(key) {
+            return Err(NoticeError::Post(ServicePostError::BadKey));
+        }
+        let last = self.server.directs.last_made(service, person).map(str::to_owned);
+        if let Some(answer) = last.as_ref().and_then(|room| self.service_posts.answer(room, service, key, &text_print(text))) {
+            return answer.map_err(NoticeError::Post);
+        }
+        if !known.includes(person) {
+            return Err(NoticeError::NoSuchPerson);
+        }
+        let is_in = |user: &str| last.as_ref().and_then(|room| self.server.room(room).ok()).is_some_and(|room| room.role(user).is_some());
+        if is_in(person) && !is_in(service) {
+            return Err(NoticeError::TakenOut);
+        }
+        let room = match room_of(&self.server, service, person) {
+            Some(room) => room,
+            None => {
+                if !known.takes_messages(service) {
+                    return Err(NoticeError::TakenOut);
+                }
+                let refused = |error| durable(DurableError::Server(error));
+                RoomService::check_text(text).map_err(|error| refused(ServerError::Service(error)))?;
+                if !self.server.may_post_now(service, now_ms) {
+                    return Err(refused(ServerError::RateLimited));
+                }
+                if count_in_last_day(&mut self.server.directs.made, service, now_ms) >= MAX_DIRECTS_A_DAY {
+                    return Err(NoticeError::TooManyRooms);
+                }
+                self.make_direct(service, person, now_ms).map_err(durable)?
+            }
+        };
+        self.service_post(&room, service, key, text, now_ms).map_err(NoticeError::Post)
     }
 }
 

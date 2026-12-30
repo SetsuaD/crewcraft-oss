@@ -253,6 +253,7 @@ sudo -u crewcraft crewcraft-server service-join /var/lib/crewcraft billing invoi
 sudo -u crewcraft crewcraft-server service-leave /var/lib/crewcraft billing invoices owner@example.org
 sudo -u crewcraft crewcraft-server service-read /var/lib/crewcraft billing invoices owner@example.org on      # or off
 sudo -u crewcraft crewcraft-server service-rooms /var/lib/crewcraft billing
+sudo -u crewcraft crewcraft-server service-direct /var/lib/crewcraft helper on      # or off
 ```
 
 `service` makes the account and an invitation for its first device; `service-code` makes an invitation for one more.
@@ -262,7 +263,7 @@ service can never be mistaken for the old one. These commands, too, work while t
 
 `service-join` puts a service in a room as a member and `service-leave` takes it out, in the name of one of the room's
 owners, as `add-member` does. Nobody can add a service from an app, and `add-member` takes only people; a service is
-otherwise only in the rooms made for it by `service notify` and `service room` (below). A direct message is refused, because a third member would make it an ordinary room.
+otherwise only in the rooms made for it by `service notify` and `service room` (below), and in its direct messages. A direct message is refused, because a third member would make it an ordinary room.
 `service-remove` also takes the service out of every room it is in, and says how many that was; each room shows that
 the service left. If it stops with a room left over (it says which), run it again: it finishes the rooms of a service
 that is already removed.
@@ -413,11 +414,12 @@ crewcraft service news /var/lib/helper/crewcraft /var/lib/helper/places.json fol
 ```
 
 A program that answers people, such as a bot, need not know the rooms it is in. `service rooms` prints them, one JSON
-object a line: `room` (the short name), `name` (what people see), `reads` (whether the service may read it) and
-`position` (where the last change is, or `null` for a room it may not read).
+object a line: `room` (the short name), `name` (what people see), `direct` (whether it is a direct message with the
+service), `reads` (whether the service may read it) and `position` (where the last change is, or `null` for a room it may
+not read).
 
 `service news` prints what is new in every room the service may read. A line is as `service read` prints it, with the
-message's `room` added, and without the service's own messages, so that a bot does not answer itself. The command keeps
+message's `room` and `direct` added, and without the service's own messages, so that a bot does not answer itself. The command keeps
 where it is in each room in the file you name, which it makes the first time; use one file for one running command. It
 ends when it has printed what there is. With `wait` as the last word it waits until there is something, prints it and
 ends; with `follow` it goes on until it is stopped. Something new is printed about 2 seconds after it was written.
@@ -432,6 +434,20 @@ With `wait` and `follow` the command outlasts a restart of the server or the net
 is not connected and tries again, at most a minute apart. A server that no longer admits the service cannot be told from
 one that is away, so watch for that line; `service check` says which it is.
 
+```sh
+echo "You have not logged Friday yet." | crewcraft service direct /var/lib/helper/crewcraft ana@example.org friday-ana
+```
+
+People can write to a service as they write to a person, once you say so with `service-direct ... on`. They find it by its
+name when they start a direct message, where the app shows it as "helper (service)", and what they write there reaches the
+service through `service news`, with `direct` true. The service reads that room from its start without `service-read`, and
+the room says so. A service still cannot be put in anyone's group from an app.
+
+`service direct` posts the text on standard input in the direct message with one person, and makes it if there is none;
+the key works as it does for `service post`. The person owns the room and can take the service out, after which `service
+direct` is refused until they start a direct message with it again. After `service-direct ... off` nobody finds the service
+and it starts no new direct message; those there are go on. A service can start 200 in a day.
+
 When the server refuses to show a room, `service read` prints `{"refused":code}`, with a code from the table below, and
 exits with an error.
 
@@ -442,21 +458,21 @@ for the program that runs it:
 |---|---|
 | 1 | There is no such room, or the service is not in it. |
 | 2 | Too many posts in a short time. Try again in a moment. |
-| 3 | The room takes no posts from the service. For a notice or a record's room: the service was taken out of the room. For `service read` and `service reply`: the service may not read the room. |
+| 3 | The room takes no posts from the service. For a notice or a record's room: the service was taken out of the room. For `service direct`: the person took it out, or people may not write to it. For `service read` and `service reply`: the service may not read the room. |
 | 4 | The text is empty or too long. |
 | 5 | For a reply: the message is deleted, or not one the service may read. |
 | 13 | The key was used for another text, or for a reply to another message. |
 | 17 | For `service read`: the position is past the room's last change. It is from another room, or the server was restored from an older copy. Read from 0 and compare. |
 | 20 | Nobody with that address, or for `service room` none of those named, has an account they can use. |
 | 21 | A room cannot have that name. |
-| 22 | The service has as many rooms for that person as it may make. For `service room`: it made 200 in the last day. |
+| 22 | The service has as many rooms for that person as it may make. For `service direct`: it started 200 in the last day. For `service room`: it made 200 in the last day. |
 | 25 | For `service room`: the room has no space for everyone named. |
 | 26 | The key, or the record's name, is not 1 to 64 printable characters. |
 
 Any other failure prints nothing on standard output: the message may or may not have been posted, so run the command
 again with the same key and text.
 
-A service may post, make sure a record has its room, list the rooms it is in, and read a room it was allowed to read,
+A service may post, write to a person, make sure a record has its room, list the rooms it is in, and read a room it was allowed to read,
 and nothing else: every other request is refused. It cannot edit or delete what it posted, or attach or download a file.
 
 A host's certificate lasts 90 days. From day 60, every service command but `service enroll` asks the server for the next
@@ -468,8 +484,8 @@ run out is enrolled again with `service-code`. A service has no sign-in, so its 
 when a host is lost or retired, revoke its device with `service-revoke` at once.
 
 What you do to a service is written to the server's audit log, whether a server is running or not: making it, showing an
-invitation for it, revoking a device, putting it in a room or taking it out, letting it read a room or ending that, and
-removing it. A device that a service enrolls is recorded too, as done by the service. Read the log, and check that
+invitation for it, revoking a device, putting it in a room or taking it out, letting it read a room or ending that, letting
+people write to it or ending that, and removing it. A device that a service enrolls is recorded too, as done by the service. Read the log, and check that
 nobody changed it, with:
 
 ```sh
@@ -600,7 +616,7 @@ look at a screen, so this is where to see that one keeps asking for something it
 | `past_end` | A read after a position the room has not reached. |
 | `no_such_person` | A notice for someone who has no account they can use here. |
 | `bad_name`, `too_many_rooms` | A notice in a room with a name no room can have, or in a ninth room for one person. |
-| `not_allowed` | Something a service may not do at all, which is anything but posting and reading; a read or a reply in a room it may not read; or a notice in a room its person took the service out of. |
+| `not_allowed` | Something a service may not do at all, which is anything but posting and reading; a read or a reply in a room it may not read; a notice in a room its person took the service out of; or a direct message to someone who did so, or from a service people may not write to. |
 | `no_storage` | A post the server could not write to disk. The `rooms` or `disk` check usually fails with it. |
 
 A reason shown as `code_` and a number is one this list does not name yet. The counts are informational: they fail
