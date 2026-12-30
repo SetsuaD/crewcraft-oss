@@ -93,6 +93,9 @@ pub const SERVICE_LOOKS: u64 = 134_217_728;
 /// A new team can start with the channels of another: `teams::TeamAsk::CreateLike` (task T556).
 pub const LIKE_TEAMS: u64 = 268_435_456;
 
+/// Who came to a meeting, and when: `attendance` (task T557).
+pub const ATTENDANCE: u64 = 536_870_912;
+
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
     | SECTIONS
@@ -121,4 +124,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | LIBRARIES
     | SUGGESTIONS
     | SERVICE_LOOKS
-    | LIKE_TEAMS;
+    | LIKE_TEAMS
+    | ATTENDANCE;

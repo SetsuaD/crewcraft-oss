@@ -86,6 +86,8 @@ frames and gets `Other` for a meeting line. Strings as elsewhere in `request` (`
 - Follow frame 143, meetings: `u8 tag | u32 id | u8 more | u16 n | n × (u64 meeting | str room | u64 version | str
   owner | u8 audience (0 staff, 1 guests) | u64 start_ms | u16 duration | str title | str agenda | u8 state)`, state 0 scheduled,
   1 in progress (its call is open), 2 held (it had calls, none open), 3 cancelled.
+- Request 116 `Attendance` (T557): `u64 meeting`, only with `more::ATTENDANCE`. Answered `Ok { cursor }` with the number of
+  people, then frame 186 (`crates/proto/src/attendance.rs`).
 - Push 85 `MeetingLine`: `u64 meeting | u8 change (1 scheduled, 2 edited, 3 cancelled) | u64 version | str author | str
   text`, an event that advances the cursor, like `CallLine`. A client refreshes its agenda when it sees one.
 - Errors: unknown meeting or not in its room, `E_NO_SUCH_MEETING` (14); stale version, `E_CONFLICT` (13); started or
@@ -288,6 +290,23 @@ kind that somebody sent in a room are still not opened by the app; only one it w
 
 Reading calendar files, subscriptions and CalDAV are not built.
 
+## Who came to a meeting (T557)
+
+**Built.** Who came to, at a meeting that is in progress or was held, opens a page of the Calendar with everybody who came:
+when they came, when they left and how long they were there. It counts all calls of the meeting together, and the time
+somebody was out in between is not in how long they were there. A guest is there from when they were let in, at the
+earliest when the first person of the room joined, until they left, were removed or the meeting's last call ended. Everybody
+in the meeting's room can read it: the room's history names the same people.
+
+`crates/server-core/src/attendance.rs` works it out from the records of calls and lobbies that the server kept before, so
+it also covers meetings that were held before the server was updated. Heartbeats are not in those records. When a server
+stops during a call and somebody does not come back to it, their last stay therefore counts from when they joined to
+that same moment.
+
+Save as a file for a spreadsheet writes the list as comma-separated values with a row for each person: name, whether they are a
+guest, came, left, and whole minutes. Guests choose their own names. One that begins as a formula does gets an apostrophe before it, which
+makes it plain text.
+
 ## From the command line (T531)
 
 The development client `crewcraft lab chat` does what the calendar and the lobby do (`apps/crewcraft/src/meeting_commands.rs`).
@@ -300,6 +319,8 @@ Starts are written and shown as `YYYY-MM-DD HH:MM` in the time zone of the compu
   cancels. The version is the one the person saw: a change of a meeting that somebody changed since is refused.
 - `meeting file <number.version> <weeks> <folder>` saves a meeting as a calendar file (T532). `<weeks>` says which week it
   is in, as for `meetings`; without it that is this week, and without a folder the file goes to Downloads.
+- `meeting attendance <number.version>` tells who came to a meeting (T557). With `file` after it, and a folder or nothing for
+  Downloads, it is saved as a file for a spreadsheet.
 - `meeting guests <start> <minutes> <days> <name> | <title> | <agenda>` schedules a meeting with guests, whose link works that
   many days, and prints its code. The code is not shown again.
 - `lobby <meeting>` shows the guests by number. After it, `admit`, `decline` or `remove` and a number decide about one,

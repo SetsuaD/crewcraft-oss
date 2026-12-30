@@ -267,6 +267,11 @@ pub enum Command {
     /// Write a meeting as a calendar file, for a calendar of the person's own (task T532): to `to`, or, with `None`, to a new file
     /// in their Downloads folder. `place` is the room as they know it.
     MeetingFile { meeting: crewcraft_client_core::meeting::Meeting, place: String, to: Option<std::path::PathBuf> },
+    /// Tell who came to meeting `meeting` (task T557).
+    Attendance { meeting: u64 },
+    /// Write who came to the meeting called `title` as a file for a spreadsheet (task T557): to `to`, or, with `None`, to a new
+    /// file in the person's Downloads folder.
+    AttendanceFile { title: String, attendance: crewcraft_client_core::attendance::Attendance, to: Option<std::path::PathBuf> },
     /// Manage a guest meeting through the signed-in staff session (T370d).
     GuestLobby(guest::GuestCommand),
     /// Save file `file` (`size` bytes, named `name`) to `to`, or, with `None`, to a new file in the person's

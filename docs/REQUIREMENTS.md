@@ -163,6 +163,9 @@ organization plug in its own identity provider and authorization service instead
   that has started or has any call history can no longer change), cancelled, and joined by meeting id. Saving an edit
   that changes nothing records no extra history. Unsaved edits survive a failed save, and a conflict requires an
   explicit reload.
+- **Who came.** During and after a meeting, everybody in its room can see who came, when they came and left and for how
+  long they were there, over all calls of the meeting, with the guests who were let in marked as guests. The list can be
+  saved as a file for a spreadsheet, in which a name that a guest chose is never a formula.
 - **Restricted networks.** For networks that allow only TCP port 443, media can go through a TLS-wrapped relay that
   answers only to its own server name.
 - **Also in scope:** background blur processed without any outside service; recording and transcription, which ask

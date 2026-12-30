@@ -16,6 +16,7 @@ mod absence;
 mod access;
 mod app_update;
 pub mod appearance;
+mod attendance;
 mod calendar;
 mod call_acts;
 mod call_bar;
@@ -74,6 +75,7 @@ mod writing;
 pub use absence::away_words;
 pub use access::AccessEnds;
 pub use app_update::NewerApp;
+pub use attendance::{attendance_csv, attendance_file_name, attendance_words, attended_name, attended_words};
 pub use calendar::{parse_start, read_start};
 pub use call_bar::{camera_problem, no_room_problem, problems as call_problems};
 pub use calls_page::{call_when, call_words};
@@ -381,6 +383,13 @@ pub enum Update {
     Found {
         ask: crewcraft_client_core::find::Ask,
         answer: Result<(Vec<crewcraft_client_core::find::Found>, bool), String>,
+    },
+    /// Whether the server tells who came to a meeting (T557).
+    AttendanceOffered(bool),
+    /// Who came to meeting `meeting`, or why that cannot be read. After `Command::Attendance`.
+    Attendance {
+        meeting: u64,
+        answer: Result<crewcraft_client_core::attendance::Attendance, String>,
     },
     /// Whether the server lists the calls the person had or missed (T480). Without it there is no Calls page.
     CallHistoryOffered(bool),
@@ -859,6 +868,8 @@ impl fmt::Debug for Update {
                 let found = answer.as_ref().map(|(found, more)| (found.len(), more));
                 f.debug_struct("Found").field("ask", ask).field("found", &found).finish()
             }
+            Self::AttendanceOffered(offered) => f.debug_tuple("AttendanceOffered").field(offered).finish(),
+            Self::Attendance { meeting, .. } => f.debug_struct("Attendance").field("meeting", meeting).finish_non_exhaustive(),
             Self::CallHistoryOffered(offered) => f.debug_tuple("CallHistoryOffered").field(offered).finish(),
             Self::PastCalls { missed, before, .. } => {
                 f.debug_struct("PastCalls").field("missed", missed).field("before", before).finish_non_exhaustive()
@@ -1283,6 +1294,7 @@ pub struct Window {
     continued: HashMap<String, std::collections::BTreeMap<u64, (String, String)>>,
     /// The Calendar area (T370b).
     calendar: calendar::Calendar,
+    attendance: attendance::Attending,
     /// The New room form (T317).
     new_room: new_room::NewRoom,
     members: members::MembersPane,
@@ -1856,6 +1868,8 @@ impl Window {
                 self.find.open &= offered;
             }
             Update::Found { ask, answer } => self.found(&ask, answer),
+            Update::AttendanceOffered(offered) => self.attendance.offered = offered,
+            Update::Attendance { meeting, answer } => self.attendance_told(meeting, answer),
             Update::CallHistoryOffered(offered) => {
                 self.calls_page.offered = offered;
                 self.calls_page.open &= offered;
@@ -2157,6 +2171,7 @@ impl Window {
                 self.call_lines.clear();
                 self.continued.clear();
                 self.calendar = calendar::Calendar::default();
+                self.attendance.shown = None;
                 self.new_room = new_room::NewRoom::default();
                 self.members = members::MembersPane::default();
                 self.mentions = mentions::Picker::default();

@@ -431,6 +431,7 @@ impl Connection {
             let find_on = self.more & crewcraft_proto::more::FIND != 0;
             let file_pages_on = self.more & crewcraft_proto::more::FILE_PAGES != 0;
             let look_into_on = self.more & crewcraft_proto::more::LOOK_INTO != 0;
+            let attendance_on = self.more & crewcraft_proto::more::ATTENDANCE != 0;
             let suggestions_on = self.more & crewcraft_proto::more::SUGGESTIONS != 0;
             let later_on = self.more & crewcraft_proto::more::LATER != 0;
             let reports_on = self.more & crewcraft_proto::more::REPORTS != 0;
@@ -496,6 +497,7 @@ impl Connection {
                 || (matches!(request, Request::DescribeRoom { what: crewcraft_proto::room_details::Detail::Posting, .. }) && !posting_on)
                 || (matches!(request, Request::ListVersions { .. }) && !versions_on)
                 || (matches!(request, Request::ListCalls { .. }) && !call_history_on)
+                || (matches!(request, Request::Attendance { .. }) && !attendance_on)
                 || (matches!(request, Request::CallAct { .. }) && !call_acts_on)
                 || (matches!(request, Request::Find(_)) && !find_on)
                 || (matches!(request, Request::FindFiles(_)) && !file_pages_on)
@@ -693,6 +695,10 @@ impl Connection {
                 }
                 Some(Follow::Meetings(page)) => {
                     let frame = crewcraft_proto::meeting::encode_meetings(id, &page).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::Attendance(attendance)) => {
+                    let frame = crewcraft_proto::attendance::encode_attendance(id, &attendance).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Guest(reply)) => {
@@ -1686,7 +1692,14 @@ fn describe(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -
 
 /// Whether `request` is one of the meeting requests, which need `FEATURE_MEETINGS` (task T370a).
 fn is_meeting(request: &Request) -> bool {
-    matches!(request, Request::MeetingSave { .. } | Request::MeetingCancel { .. } | Request::MeetingList { .. } | Request::MeetingJoin { .. })
+    matches!(
+        request,
+        Request::MeetingSave { .. }
+            | Request::MeetingCancel { .. }
+            | Request::MeetingList { .. }
+            | Request::MeetingJoin { .. }
+            | Request::Attendance { .. }
+    )
 }
 
 fn guest_meetings_enabled(features: u32) -> bool {
@@ -1717,7 +1730,10 @@ fn meetings(
     use crate::meetings::{Draft, MeetingError};
     use crewcraft_proto::meeting::MeetingPage;
     let existing = match request {
-        Request::MeetingSave { meeting, .. } | Request::MeetingCancel { meeting, .. } | Request::MeetingJoin { meeting } => *meeting,
+        Request::MeetingSave { meeting, .. }
+        | Request::MeetingCancel { meeting, .. }
+        | Request::MeetingJoin { meeting }
+        | Request::Attendance { meeting } => *meeting,
         _ => 0,
     };
     if !guests_on && existing != 0 && server.guest_meeting_for(user, existing) {
@@ -1742,6 +1758,9 @@ fn meetings(
         Request::MeetingList { from_ms, to_ms } => server
             .meetings_between_with_guests(user, *from_ms, *to_ms, guests_on)
             .map(|page| (Response::Ok { cursor: page.meetings.len() as u64 }, Some(Follow::Meetings(page)))),
+        Request::Attendance { meeting } => server
+            .attendance(user, *meeting, now_ms)
+            .map(|attendance| (Response::Ok { cursor: attendance.people.len() as u64 }, Some(Follow::Attendance(attendance)))),
         Request::MeetingJoin { meeting } => server.join_meeting(user, *meeting, now_ms).map(|(room, call)| {
             let follow = media_device.and_then(|device| media_follow(server, &room, user, call, device, now_ms));
             (Response::Ok { cursor: call }, follow)
@@ -2001,6 +2020,8 @@ enum Follow {
     },
     /// The meetings frame after a saved meeting or a list (task T370a).
     Meetings(crewcraft_proto::meeting::MeetingPage),
+    /// The attendance frame answering `Attendance` (task T557).
+    Attendance(crewcraft_proto::attendance::Attendance),
     Guest(GuestReply),
     /// An offer for the media server: the caller relays it and answers (task T360b6).
     Relay {

@@ -12,6 +12,7 @@ pub mod activation;
 pub mod activity;
 pub mod admin;
 pub mod archive_people;
+pub mod attendance;
 pub mod audit;
 pub mod call_acts;
 pub mod calls;

@@ -102,6 +102,8 @@
 //!   announced by `more::TEAMS`: `Team`. See `teams` for their fields and the frame that then follows every room list
 //!   (175). 103 `SHARE_CHANNEL` (T539), announced by `more::SHARED`, is another `Team`, and so is 115 `CREATE_TEAM_LIKE`
 //!   (T556), announced by `more::LIKE_TEAMS`.
+//! - tag 116 `Attendance` (task T557), announced by `more::ATTENDANCE`: who came to a meeting. See `attendance` for its
+//!   field and the frame (186).
 //! - tags 104 `LIST_FOLDER`, 105 `LIST_DOCUMENT` and 106 `CHANGE_LIBRARY` (task T541), announced by `more::LIBRARIES`:
 //!   `Library`. See `library` for their fields and the frames that follow the first two (178, 179). 107 `TAKE_FILE` (T543)
 //!   is another `Library`, answered by an id frame (133), and so is 108 `FIND_DOCUMENTS` (T546), answered by a found frame
@@ -451,6 +453,8 @@ pub const SERVICE_DIRECT: u8 = 111;
 pub const SERVICE_SUGGEST: u8 = 112;
 pub const SERVICE_SUGGESTIONS: u8 = 113;
 pub const SUGGESTIONS: u8 = 114;
+/// `Attendance` (task T557).
+pub const ATTENDANCE: u8 = 116;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -885,6 +889,10 @@ pub enum Request {
     },
     /// Join meeting `meeting`'s call: its room's open call, or a new one (task T370a).
     MeetingJoin {
+        meeting: u64,
+    },
+    /// Who came to meeting `meeting`, and when (task T557; `attendance`).
+    Attendance {
         meeting: u64,
     },
     /// Explicitly create a guest meeting or update its lobby setting (T370c).
@@ -1610,6 +1618,11 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.extend_from_slice(&from_ms.to_be_bytes());
             out.extend_from_slice(&to_ms.to_be_bytes());
         }
+        Request::Attendance { meeting } => {
+            out.push(ATTENDANCE);
+            out.extend_from_slice(&id.to_be_bytes());
+            out.extend_from_slice(&meeting.to_be_bytes());
+        }
         Request::MeetingJoin { meeting } => {
             out.push(MEETING_JOIN);
             out.extend_from_slice(&id.to_be_bytes());
@@ -1746,7 +1759,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != CALL_ACT
         && tag != SET_ABSENCE
         && tag != LIST_GROUPS
-        && !(CREATE_TEAM..=CREATE_TEAM_LIKE).contains(&tag)
+        && !(CREATE_TEAM..=ATTENDANCE).contains(&tag)
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -2155,6 +2168,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             let to_ms = read_u64(bytes, &mut pos)?;
             Request::MeetingList { from_ms, to_ms }
         }
+        ATTENDANCE => Request::Attendance { meeting: read_u64(bytes, &mut pos)? },
         MEETING_JOIN => Request::MeetingJoin { meeting: read_u64(bytes, &mut pos)? },
         GUEST_MEETING_SAVE => {
             let [kind] = read_array(bytes, &mut pos)?;
@@ -2851,7 +2865,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 116, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 117, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

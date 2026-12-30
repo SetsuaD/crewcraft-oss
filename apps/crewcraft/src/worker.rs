@@ -384,6 +384,13 @@ pub enum Event {
     },
     /// The status of `SetStatus` holds, or why it was not set.
     StatusSet(Result<(), String>),
+    /// Whether the server tells who came to a meeting, before every `SignedIn` (task T557).
+    AttendanceOffered(bool),
+    /// Who came to meeting `meeting`, or why that cannot be read. After `Attendance`.
+    Attendance {
+        meeting: u64,
+        answer: Result<crewcraft_proto::attendance::Attendance, String>,
+    },
     /// Whether the server lists the calls the person had or missed, before every `SignedIn` (task T480).
     CallHistoryOffered(bool),
     /// The calls that started before call `before` (0: the newest), newest first, and whether there are older ones; or why they
@@ -1968,6 +1975,14 @@ impl Run {
                         Err(error) => Event::Failed(Problem::LocalFile(error.kind())),
                     });
                 }
+                Some(Input::Command(Command::Attendance { meeting })) => self.tell_attendance(meeting),
+                Some(Input::Command(Command::AttendanceFile { title, attendance, to })) => {
+                    let to = to.or_else(|| downloads_path(&crewcraft_desktop_ui::attendance_file_name(&title)));
+                    self.emit(match crate::meeting_file::write_attendance(&attendance, to) {
+                        Ok(path) => Event::Saved { opens: crate::saved_file::opens(&path), path },
+                        Err(error) => Event::Failed(Problem::LocalFile(error.kind())),
+                    });
+                }
                 Some(Input::Command(Command::JoinMeeting { room, meeting })) => {
                     let result = self.session.as_mut().map(|session| session.meeting_join(meeting));
                     self.entered_call(room, result);
@@ -2205,6 +2220,7 @@ impl Run {
         let own_devices_offered = session.own_devices_offered();
         let versions_offered = session.versions_offered();
         let call_history_offered = session.call_history_offered();
+        let attendance_offered = session.attendance_offered();
         let presence_offered = session.presence_offered();
         let absences_offered = session.absences_offered();
         let writing_offered = session.writing_offered();
@@ -2267,6 +2283,7 @@ impl Run {
         self.emit(Event::OwnDevicesOffered(own_devices_offered));
         self.emit(Event::VersionsOffered(versions_offered));
         self.emit(Event::CallHistoryOffered(call_history_offered));
+        self.emit(Event::AttendanceOffered(attendance_offered));
         self.emit(Event::PresenceOffered(presence_offered));
         self.emit(Event::AbsencesOffered(absences_offered));
         self.emit(Event::WritingOffered(writing_offered));
@@ -3710,6 +3727,17 @@ impl Run {
             Some(Err(error)) => Err(self.request_failed(error).to_string()),
         };
         self.emit(Event::AbsenceSet(answer));
+    }
+
+    /// Read who came to a meeting (T557).
+    fn tell_attendance(&mut self, meeting: u64) {
+        let answer = match self.session.as_mut().map(|session| session.attendance(meeting)) {
+            None => Err(NOT_CONNECTED.to_owned()),
+            Some(Ok(read)) => Ok(read),
+            Some(Err(LabError::Chat(ChatError::Rejected(code)))) => Err(meeting_refusal(code).to_owned()),
+            Some(Err(error)) => Err(self.request_failed(error).to_string()),
+        };
+        self.emit(Event::Attendance { meeting, answer });
     }
 
     /// Read the calls the person had or missed (T480).

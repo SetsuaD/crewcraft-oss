@@ -1,0 +1,52 @@
+{
+  "id": "T557-attendance",
+  "title": "Who came to a meeting",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/tests/t557_attendance_app.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/meeting_commands.rs",
+    "apps/crewcraft/src/meeting_file.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/client-core/src/lib.rs",
+    "crates/desktop-ui/src/attendance.rs",
+    "crates/desktop-ui/src/calendar.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/tests/t557_attendance_window.rs",
+    "crates/proto/src/attendance.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/request.rs",
+    "crates/server-core/src/attendance.rs",
+    "crates/server-core/src/calls.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/guests.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/MEETINGS.md",
+    "docs/PARITY.md",
+    "docs/REQUIREMENTS.md"
+  ],
+  "test_path": "crates/server-core/tests/t557_attendance.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t557_attendance",
+  "depends_on": [
+    "T360a1-call-records",
+    "T370a-meetings-server",
+    "T370b-calendar-app",
+    "T370c-guest-meetings",
+    "T531-meeting-commands",
+    "T532-meeting-file"
+  ],
+  "spec": "During and after a meeting everybody in its room can see who came (REQUIREMENTS 2.5): when each person came and left and how long they were there, over all calls of the meeting and without the time they were out in between. A guest counts from when they were let in, at the earliest from when the first person of the room joined, until they left, were removed or the last call ended; guests who were never let in, or were gone before it began, are not listed. It comes from the records of calls and lobbies the server already keeps, so it covers meetings from before and is the same after a restart. Somebody who is not in the room is told that there is no such meeting. The calendar has a page for it at a meeting that goes on or was held, by keyboard and on a phone, and 'meeting attendance <number.version>' tells it on the command line. Both save it as a file for a spreadsheet, in which a name that a guest chose is never a formula. The request goes only to a server that says it can (more::ATTENDANCE).",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/MEETINGS.md"
+  ]
+}

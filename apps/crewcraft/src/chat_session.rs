@@ -10,6 +10,7 @@ use crewcraft_client_core::requests::Reply as RequestReply;
 use crewcraft_client_core::room_view::{CurrentWindow, GuestLobbyState, Importance, RoomView, Unloaded};
 use crewcraft_client_core::session::{ClientSession, Phase, SessionError};
 use crewcraft_proto::activity::{ActivityFilter, ActivityKind, ActivitySnapshot};
+use crewcraft_proto::attendance::Attendance;
 use crewcraft_proto::call_acts::{CallAct, CallNow};
 use crewcraft_proto::call_history::PastCall;
 use crewcraft_proto::devices::{EndDevice, OwnDevice};
@@ -1722,6 +1723,31 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     && answered == id
                 {
                     return Ok(now);
+                }
+            }
+        }
+    }
+
+    /// Whether the server tells who came to a meeting (`more::ATTENDANCE`, task T557).
+    pub fn attendance_offered(&self) -> bool {
+        self.meetings() && self.more & crewcraft_proto::more::ATTENDANCE != 0
+    }
+
+    /// Who came to meeting `meeting`, and when (task T557): `Attendance`, then the attendance frame.
+    pub fn attendance(&mut self, meeting: u64, deadline: Instant) -> Result<Attendance, ChatError> {
+        if !self.attendance_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = match self.exchange(Request::Attendance { meeting }, 0, 0, deadline)? {
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Attendance { id: answered, attendance } = event
+                    && answered == id
+                {
+                    return Ok(attendance);
                 }
             }
         }

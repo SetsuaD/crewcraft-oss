@@ -268,6 +268,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::MeetingCancel { .. }
         | Request::MeetingList { .. }
         | Request::MeetingJoin { .. }
+        | Request::Attendance { .. }
         | Request::GuestMeetingSave { .. }
         | Request::GuestLinkClose { .. }
         | Request::GuestLobbyList { .. }

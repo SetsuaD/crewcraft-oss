@@ -4,8 +4,8 @@
 //!
 //! Owns: `Calls` (the state, rebuilt from the journal), the call journal records' replay (`replay`, called by
 //! `DurableServer::open`), and `DurableServer::call_start/join/heartbeat/leave`, `sweep_calls`, `drop_from_calls`,
-//! `open_call`, `missed_calls`, `past_calls`. Calls `server::Server` (membership, history lines), `durable` (records) and `media`
-//! (every leave and end is a `MediaEvent` for the media server, task T360b2).
+//! `open_call`, `missed_calls`, `past_calls`. `attendance` reads each call's `stays`. Calls `server::Server` (membership,
+//! history lines), `durable` (records) and `media` (every leave and end is a `MediaEvent` for the media server, task T360b2).
 //!
 //! Heartbeats are not journaled (one every 20 seconds per person would fill the journal); after a restart each person
 //! still in an open call counts from their last journaled join, so a call nobody returns to is closed then.
@@ -35,6 +35,8 @@ pub struct Call {
     pub ended_ms: Option<u64>,
     /// Everyone who was ever in it.
     pub joined: BTreeSet<String>,
+    /// Who was in it when, in the order they came; somebody who came back has several (task T557).
+    pub stays: Vec<Stay>,
     /// Who is in it now, with their last heartbeat.
     pub present: BTreeMap<String, u64>,
     /// The call key each present person published (task T360d2). Not journaled: after a restart clients publish again.
@@ -43,6 +45,15 @@ pub struct Call {
     pub sealed: BTreeMap<(String, String, u64), Vec<u8>>,
     /// Raised hands and what else people do in it (task T510). Not journaled either.
     pub acts: crate::call_acts::Acts,
+}
+
+/// One time that a person was in a call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stay {
+    pub person: String,
+    pub from_ms: u64,
+    /// `None` while they are in it.
+    pub until_ms: Option<u64>,
 }
 
 /// The most key ids a sender keeps sealed for one recipient: older ones are dropped as new ones arrive (rotation).
@@ -115,6 +126,7 @@ impl Calls {
             start_cursor,
             ended_ms: None,
             joined: BTreeSet::from([actor.to_owned()]),
+            stays: vec![Stay { person: actor.to_owned(), from_ms: now_ms, until_ms: None }],
             present: BTreeMap::from([(actor.to_owned(), now_ms)]),
             keys: BTreeMap::new(),
             sealed: BTreeMap::new(),
@@ -165,9 +177,19 @@ fn end_line(call: &Call, ended_ms: u64) -> String {
     format!("call ended after {}: {}", duration_text(ended_ms.saturating_sub(call.started_ms)), people.join(", "))
 }
 
-/// Take `person` out of `call`, with their key and every sealed key to or from them (task T360d2).
-fn forget(call: &mut Call, person: &str) {
+/// `person` is in `call` from `now_ms`.
+fn enter(call: &mut Call, person: String, now_ms: u64) {
+    call.joined.insert(person.clone());
+    call.stays.push(Stay { person: person.clone(), from_ms: now_ms, until_ms: None });
+    call.present.insert(person, now_ms);
+}
+
+/// Take `person` out of `call` at `at_ms`, with their key and every sealed key to or from them (task T360d2).
+fn forget(call: &mut Call, person: &str, at_ms: u64) {
     call.present.remove(person);
+    if let Some(stay) = call.stays.iter_mut().rev().find(|stay| stay.person == person) {
+        stay.until_ms.get_or_insert(at_ms);
+    }
     call.keys.remove(person);
     call.acts.forget(person);
     call.sealed.retain(|(to, from, _), _| to != person && from != person);
@@ -190,14 +212,11 @@ pub(crate) fn replay(server: &mut Server, calls: &mut Calls, op: Op) -> Result<R
             Ok(Replayed::Done)
         }
         Op::CallJoin { slug, call, actor, now_ms } => {
-            let record = calls.open_in_mut(&slug, call).ok_or(())?;
-            record.joined.insert(actor.clone());
-            record.present.insert(actor, now_ms);
+            enter(calls.open_in_mut(&slug, call).ok_or(())?, actor, now_ms);
             Ok(Replayed::Done)
         }
-        Op::CallLeave { slug, call, actor, .. } => {
-            let record = calls.open_in_mut(&slug, call).ok_or(())?;
-            forget(record, &actor);
+        Op::CallLeave { slug, call, actor, now_ms } => {
+            forget(calls.open_in_mut(&slug, call).ok_or(())?, &actor, now_ms);
             Ok(Replayed::Done)
         }
         Op::CallEnd { slug, call, ended_ms } => {
@@ -256,8 +275,7 @@ impl DurableServer {
         }
         self.record(&Op::CallJoin { slug: slug.to_owned(), call, actor: actor.to_owned(), now_ms }).map_err(CallError::Durable)?;
         if let Some(record) = self.calls.open_in_mut(slug, call) {
-            record.joined.insert(actor.to_owned());
-            record.present.insert(actor.to_owned(), now_ms);
+            enter(record, actor.to_owned(), now_ms);
         }
         Ok(())
     }
@@ -287,7 +305,7 @@ impl DurableServer {
     fn leave_at(&mut self, slug: &str, actor: &str, call: u64, at_ms: u64) -> Result<(), DurableError> {
         self.record(&Op::CallLeave { slug: slug.to_owned(), call, actor: actor.to_owned(), now_ms: at_ms })?;
         let Some(record) = self.calls.open_in_mut(slug, call) else { return Ok(()) };
-        forget(record, actor);
+        forget(record, actor, at_ms);
         let ended = record.present.is_empty().then(|| record.clone());
         // Out of the call means out of its media at once (task T360b2).
         self.media.push(MediaEvent::DropPerson { call, person: actor.to_owned() });

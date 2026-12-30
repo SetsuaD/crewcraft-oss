@@ -126,6 +126,9 @@ struct Visitor {
     digest: [u8; 32],
     state: GuestState,
     revision: u64,
+    /// When they were let in, and when they had left, were removed or the link was closed (task T557).
+    came_ms: Option<u64>,
+    left_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -230,6 +233,20 @@ fn staff(server: &Server, meetings: &Meetings, user: &str, id: u64, manage: bool
         return Err(GuestError::NotAllowed);
     }
     Ok(())
+}
+
+impl Visitor {
+    /// Go to `state`, at `now_ms`.
+    fn enter(&mut self, state: GuestState, now_ms: u64) -> Result<(), GuestError> {
+        self.revision = self.revision.checked_add(1).ok_or(GuestError::NotAllowed)?;
+        self.state = state;
+        match state {
+            GuestState::Admitted => self.came_ms = Some(now_ms),
+            GuestState::Removed => self.left_ms = Some(now_ms),
+            GuestState::Waiting | GuestState::Declined => {}
+        }
+        Ok(())
+    }
 }
 
 impl Guests {
@@ -358,7 +375,8 @@ pub(crate) fn apply(server: &mut Server, meetings: &mut Meetings, calls: &mut Ca
             let display = name(display)?;
             let link = guests.links.get_mut(meeting).ok_or(GuestError::NoSuchGuest)?;
             let state = if link.lobby { GuestState::Waiting } else { GuestState::Admitted };
-            link.visitors.insert(*guest, Visitor { name: display.clone(), digest: *digest, state, revision: 1 });
+            let came_ms = (state == GuestState::Admitted).then_some(*now_ms);
+            link.visitors.insert(*guest, Visitor { name: display.clone(), digest: *digest, state, revision: 1, came_ms, left_ms: None });
             link.revision = link.revision.checked_add(1).ok_or(GuestError::NotAllowed)?;
             guests.next = *guest;
             let text = if state == GuestState::Admitted {
@@ -382,8 +400,7 @@ pub(crate) fn apply(server: &mut Server, meetings: &mut Meetings, calls: &mut Ca
                 (GuestState::Admitted, GuestDecision::Remove) => (GuestState::Removed, "removed"),
                 _ => return Err(GuestError::NotAllowed),
             };
-            visitor.state = state;
-            visitor.revision = visitor.revision.checked_add(1).ok_or(GuestError::NotAllowed)?;
+            visitor.enter(state, *now_ms)?;
             link.revision = link.revision.checked_add(1).ok_or(GuestError::NotAllowed)?;
             (*meeting, actor.as_str(), format!("{action} {} (guest)", visitor.name))
         }
@@ -418,8 +435,7 @@ pub(crate) fn apply(server: &mut Server, meetings: &mut Meetings, calls: &mut Ca
                     state => state,
                 };
                 if state != visitor.state {
-                    visitor.state = state;
-                    visitor.revision = visitor.revision.checked_add(1).ok_or(GuestError::NotAllowed)?;
+                    visitor.enter(state, *now_ms)?;
                 }
             }
             (
@@ -453,12 +469,12 @@ pub(crate) fn apply(server: &mut Server, meetings: &mut Meetings, calls: &mut Ca
             guests.live(*meeting, *now_ms)?;
             let link = guests.links.get_mut(meeting).ok_or(GuestError::NoSuchGuest)?;
             let visitor = link.visitors.get_mut(guest).ok_or(GuestError::NoSuchGuest)?;
-            visitor.state = match visitor.state {
+            let state = match visitor.state {
                 GuestState::Waiting => GuestState::Declined,
                 GuestState::Admitted => GuestState::Removed,
                 GuestState::Declined | GuestState::Removed => return Err(GuestError::NotAllowed),
             };
-            visitor.revision = visitor.revision.checked_add(1).ok_or(GuestError::NotAllowed)?;
+            visitor.enter(state, *now_ms)?;
             link.revision = link.revision.checked_add(1).ok_or(GuestError::NotAllowed)?;
             (*meeting, "guest", format!("{} (guest) left the meeting", visitor.name))
         }
@@ -703,6 +719,12 @@ impl DurableServer {
         staff(&self.server, &self.meetings, actor, meeting, false).map_err(|_| MeetingError::NotAllowed)?;
         self.record_guest(&GuestOp::Bind { meeting, call, actor: actor.to_owned(), now_ms }).map_err(MeetingError::Durable)?;
         Ok((room, call))
+    }
+
+    /// The guests who were let into `meeting`, with when that was and when they were gone (task T557).
+    pub(crate) fn guest_stays(&self, meeting: u64) -> impl Iterator<Item = (&str, u64, Option<u64>)> {
+        let visitors = self.guests.links.get(&meeting).into_iter().flat_map(|link| link.visitors.values());
+        visitors.filter_map(|visitor| Some((visitor.name.as_str(), visitor.came_ms?, visitor.left_ms)))
     }
 
     fn admitted_guests(&self, meeting: u64) -> Vec<u64> {

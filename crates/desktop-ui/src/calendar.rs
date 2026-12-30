@@ -1,5 +1,6 @@
 //! The Calendar area (docs/MEETINGS.md slice T370b): the week's meetings in my rooms, a form to schedule or edit
-//! one, Cancel with a confirmation, Join, Start now, and a meeting as a file for the person's own calendar (T532).
+//! one, Cancel with a confirmation, Join, Start now, and a meeting as a file for the person's own calendar (T532). Who came
+//! to one is a page of its own (`attendance`, T557).
 //!
 //! Owns: `Calendar` (the area's state) and the `Window` methods that draw and update it. Called by: `Window` (the app
 //! bar's Calendar button, the phone's Calendar button, `Window::apply`). Calls: `crewcraft-ui-model` commands, which the
@@ -53,6 +54,7 @@ enum Return {
     Edit(u64),
     Cancel(u64),
     Keep(u64),
+    Attendance(u64),
 }
 
 /// Focus `response` if it is the control `focus_to` names, once.
@@ -136,6 +138,7 @@ enum Pick {
     Join(String, u64),
     Lobby(String, u64, String),
     File(Meeting),
+    Attendance(Meeting),
     Edit(Meeting),
     AskCancel(u64),
     Cancel(String, u64, u64),
@@ -219,6 +222,7 @@ impl Window {
         if self.calendar.clear_guest_form() {
             self.actions.push(Action::Room(Command::GuestLobby(GuestCommand::ClosePanel)));
         }
+        self.close_attendance();
         self.calendar.focus_lobby = None;
         self.calendar.focus_to = None;
         self.calendar.open = false;
@@ -282,12 +286,14 @@ impl Window {
 
     /// The Calendar area: its header, then the form when one is open, else the week's agenda.
     pub(crate) fn calendar_ui(&mut self, ui: &mut Ui) {
-        // Esc closes the innermost thing open: a lobby confirmation or the lobby, the form, the Cancel confirmation, and
-        // last the area itself. Focus goes back to the control that opened what closed. An open drop-down list takes
-        // its own Esc.
+        // Esc closes the innermost thing open: a lobby confirmation or the lobby, who came to a meeting, the form, the
+        // Cancel confirmation, and last the area itself. Focus goes back to the control that opened what closed. An open
+        // drop-down list takes its own Esc.
         if ui.input(|input| input.key_pressed(Key::Escape)) && !egui::Popup::is_any_open(ui.ctx()) {
             if self.guest_lobby.panel.is_some() {
                 self.guest_lobby_escape();
+            } else if let Some(meeting) = self.close_attendance() {
+                self.calendar.focus_to = Some(Return::Attendance(meeting));
             } else if self.calendar.form.is_some() {
                 self.calendar_pick(Pick::Discard);
             } else if self.calendar.confirm_cancel.is_some() {
@@ -302,7 +308,7 @@ impl Window {
         egui::Panel::top("crewcraft-calendar-header").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.heading("Calendar");
-                if self.guest_lobby.panel.is_none() {
+                if self.guest_lobby.panel.is_none() && self.attendance.shown.is_none() {
                     if ui.button("Previous week").clicked() {
                         weeks = Some(self.calendar.weeks - 1);
                     }
@@ -345,6 +351,12 @@ impl Window {
             ScrollArea::vertical().id_salt("calendar").auto_shrink(false).show(ui, |ui| {
                 if self.guest_lobby.panel.is_some() {
                     self.guest_lobby_ui(ui);
+                    return;
+                }
+                if self.attendance.shown.is_some() {
+                    if let Some(meeting) = self.attendance_ui(ui) {
+                        self.calendar.focus_to = Some(Return::Attendance(meeting));
+                    }
                     return;
                 }
                 let pick = if self.calendar.form.is_some() { self.meeting_form_ui(ui) } else { self.agenda_ui(ui) };
@@ -453,6 +465,13 @@ impl Window {
                     {
                         pick = Some(Pick::File(meeting.clone()));
                     }
+                    if self.attendance.offered && matches!(meeting.state, MeetingState::InProgress | MeetingState::Held) {
+                        let came = ui.button(format!("Who came to {}", meeting.title));
+                        focus_if(&mut self.calendar.focus_to, Return::Attendance(meeting.id), &came);
+                        if came.clicked() {
+                            pick = Some(Pick::Attendance(meeting.clone()));
+                        }
+                    }
                     if meeting.state == MeetingState::Scheduled {
                         let edit = ui.button(format!("Edit {}", meeting.title));
                         focus_if(&mut self.calendar.focus_to, Return::Edit(meeting.id), &edit);
@@ -559,6 +578,7 @@ impl Window {
                 let place = self.label(&meeting.room);
                 self.actions.push(Action::Room(Command::MeetingFile { meeting, place, to: None }));
             }
+            Pick::Attendance(meeting) => self.open_attendance(meeting),
             Pick::Edit(meeting) => {
                 self.calendar.opener = Some(Return::Edit(meeting.id));
                 self.calendar.form = Some(Form::of(&meeting, self.clock));

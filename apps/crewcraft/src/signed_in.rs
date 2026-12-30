@@ -1152,6 +1152,16 @@ impl SignedInSession {
         self.chat.meeting_request(request, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
+    /// Whether the server tells who came to a meeting (task T557).
+    pub fn attendance_offered(&self) -> bool {
+        self.chat.attendance_offered()
+    }
+
+    /// Who came to meeting `meeting`, and when (task T557).
+    pub fn attendance(&mut self, meeting: u64) -> Result<crewcraft_proto::attendance::Attendance, LabError> {
+        self.chat.attendance(meeting, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
     /// Join meeting `meeting`'s call (task T370b); returns the call's id.
     pub fn meeting_join(&mut self, meeting: u64) -> Result<u64, LabError> {
         if meeting == 0 {

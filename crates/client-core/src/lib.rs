@@ -4,6 +4,7 @@
 //! (through generated bindings). Calls: `crewcraft-proto`. Filled in from milestone M2 (ROADMAP.md).
 
 pub use crewcraft_proto::PROTOCOL_VERSION;
+pub use crewcraft_proto::attendance;
 pub use crewcraft_proto::call_acts;
 pub use crewcraft_proto::call_history;
 pub use crewcraft_proto::devices;

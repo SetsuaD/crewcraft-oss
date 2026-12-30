@@ -702,6 +702,12 @@ impl Controller {
                     _ => vec![Update::Failed("The phone has no room to save the file.".to_owned())],
                 }
             }
+            Action::Room(Command::AttendanceFile { title, attendance, to: None }) if self.files.is_some() => {
+                match self.files.as_mut().map(|files| files.place(&crewcraft_desktop_ui::attendance_file_name(&title))) {
+                    Some(Ok(to)) => self.act(Action::Room(Command::AttendanceFile { title, attendance, to: Some(to) })),
+                    _ => vec![Update::Failed("The phone has no room to save the file.".to_owned())],
+                }
+            }
             Action::Room(Command::Library(library::Ask::OpenFolder { room, folder })) if self.file_manager.is_some() => {
                 match (&self.worker, &self.file_manager) {
                     (Some((worker, _)), Some(manager)) if worker.open_folder(room, folder, manager.clone()) => Vec::new(),
@@ -1094,6 +1100,8 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::WritingOffered(offered) => vec![Update::WritingOffered(offered)],
         Event::Writing { room, people } => vec![Update::Writing { room, people }],
         Event::StatusSet(answer) => vec![Update::StatusSet(answer)],
+        Event::AttendanceOffered(offered) => vec![Update::AttendanceOffered(offered)],
+        Event::Attendance { meeting, answer } => vec![Update::Attendance { meeting, answer }],
         Event::CallHistoryOffered(offered) => vec![Update::CallHistoryOffered(offered)],
         Event::PastCalls { missed, before, answer } => vec![Update::PastCalls { missed, before, answer }],
         Event::OwnDevicesOffered(offered) => vec![Update::OwnDevicesOffered(offered)],
