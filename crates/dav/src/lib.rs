@@ -12,7 +12,7 @@
 //! address, only this person's programs are served (`peer.rs`).
 
 mod asides;
-mod http;
+pub mod http;
 mod locks;
 mod paths;
 mod peer;

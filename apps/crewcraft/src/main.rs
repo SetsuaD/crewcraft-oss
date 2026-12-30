@@ -167,6 +167,10 @@ fn run(args: &[OsString]) -> io::Result<()> {
             use crewcraft::service_news::Until;
             service_news(Path::new(store), Path::new(places), if until == "wait" { Until::Something } else { Until::Stopped })?
         }
+        [service, webhook, store, rest @ ..] if service == "service" && webhook == "webhook" => {
+            let rest = rest.iter().map(|word| text_arg(word)).collect::<io::Result<Vec<&str>>>()?;
+            service_webhook(Path::new(store), &rest)?
+        }
         [service, suggest, store, person, room, key, options @ ..] if service == "service" && suggest == "suggest" => {
             service_suggest(Path::new(store), text_arg(person)?, text_arg(room)?, text_arg(key)?, options)?
         }
@@ -246,6 +250,14 @@ fn run(args: &[OsString]) -> io::Result<()> {
             eprintln!("crewcraft service reply <store-folder> <room> <message-number> <key>");
             eprintln!("    Post the text on standard input in a room the service may read, as an answer to that message, once for");
             eprintln!("    the key. Prints what service post prints.");
+            eprintln!("crewcraft service webhook <store-folder> add <name> <room> [--text <place>]...");
+            eprintln!("crewcraft service webhook <store-folder> list|remove <name>");
+            eprintln!("    Make an address that posts what a program sends to it in that room, and print the end of it, which is shown");
+            eprintln!("    only then. The program sends plain text, or JSON with the text in \"text\" or at the places given, such as");
+            eprintln!("    --text /alert/title. Whoever has the address can post, and do nothing else.");
+            eprintln!("crewcraft service webhook <store-folder> listen <address:port> [--behind-proxy]");
+            eprintln!("    Answer those addresses until stopped, such as http://127.0.0.1:8190/<the end>. Only this computer's own");
+            eprintln!("    addresses are taken, but for --behind-proxy: then a proxy with a certificate must stand in front.");
             eprintln!("crewcraft lab chat <loopback-address> <root.der> <root-sha256> <email> <room>");
             eprintln!("crewcraft lab call <loopback-address> <root.der> <root-sha256> <email> <room> [<meeting>]");
             eprintln!("    Start the call of a room or join the one there is, or join a meeting by its number, with this computer's");
@@ -392,6 +404,47 @@ fn service_news(store: &Path, places: &Path, until: crewcraft::service_news::Unt
         Note::Certificate(certificate) => certificate_note(certificate),
     };
     follow(store, places, until, SERVICE_ENROLL_TIMEOUT, &mut io::stdout(), &mut note).map_err(io::Error::other)
+}
+
+/// `service webhook` (task T564). What a log should have goes to standard error, a line for each message.
+fn service_webhook(store: &Path, rest: &[&str]) -> io::Result<()> {
+    use crewcraft::service_webhook::{Note, add, list, listen, remove, serve};
+    match rest {
+        ["add", name, room, options @ ..] => {
+            let (options, left) = options.as_chunks::<2>();
+            if !left.is_empty() || options.iter().any(|[option, _]| *option != "--text") {
+                return Err(invalid("service webhook <store-folder> add <name> <room> [--text <place>]..."));
+            }
+            let places: Vec<String> = options.iter().map(|[_, place]| (*place).to_owned()).collect();
+            println!("/{}", add(store, name, room, &places).map_err(io::Error::other)?);
+            eprintln!("This end of the address is shown only now. Whoever has it can post in {room}.");
+        }
+        ["remove", name] => {
+            remove(store, name).map_err(io::Error::other)?;
+            println!("{name} is removed. Its address does nothing any more.");
+        }
+        ["list"] => {
+            for webhook in list(store).map_err(io::Error::other)? {
+                println!("{} {} {}", webhook.name, webhook.room, webhook.places.join(" "));
+            }
+        }
+        ["listen", address, proxy @ ..] if proxy.is_empty() || proxy == ["--behind-proxy"] => {
+            let address = address.parse().map_err(|_| invalid("the address is a number and a port, such as 127.0.0.1:8190"))?;
+            list(store).map_err(io::Error::other)?;
+            let listener = listen(address, !proxy.is_empty()).map_err(io::Error::other)?;
+            println!("Listening for webhooks on http://{}/", listener.local_addr()?);
+            serve(&listener, store, SERVICE_ENROLL_TIMEOUT, |note| match note {
+                Note::Used(name, Ok(posted)) => eprintln!("{name}: message {}{}", posted.cursor, if posted.found { ", which was there" } else { "" }),
+                Note::Used(name, Err(why)) => eprintln!("{name}: {why}"),
+                Note::Unread(error) => eprintln!("A request was closed: {error}."),
+                Note::Admitted => eprintln!("The server answers this service."),
+                Note::NotAdmitted(error) => eprintln!("What is sent now is not posted: {error}."),
+                Note::Certificate(certificate) => certificate_note(certificate),
+            });
+        }
+        _ => return Err(invalid("service webhook <store-folder> add|list|remove|listen")),
+    }
+    Ok(())
 }
 
 /// A position in a room, or a message's number, which is one.

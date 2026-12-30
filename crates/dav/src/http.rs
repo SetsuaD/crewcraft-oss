@@ -1,5 +1,5 @@
 //! Reading a request and writing its answer, as HTTP/1.1 has them. Strict: what is not plainly one request is refused, and
-//! everything has a limit.
+//! everything has a limit. Used by this crate's server, and by the app's listener for webhooks (task T564).
 
 use std::io::{self, BufRead, Read, Write};
 
@@ -10,26 +10,28 @@ pub const MAX_HEAD: usize = 16 * 1024;
 /// The most bytes of a line that says how long a chunk is.
 const MAX_CHUNK_LINE: usize = 256;
 
-pub(crate) struct Head {
-    pub(crate) method: String,
-    pub(crate) target: String,
+/// What a request says before its body.
+pub struct Head {
+    pub method: String,
+    pub target: String,
     headers: Vec<(String, String)>,
     /// Whether the connection is used again afterwards.
-    pub(crate) keeps: bool,
+    pub keeps: bool,
 }
 
 /// A request that cannot be read: the status to refuse it with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Bad(pub(crate) u16);
+pub struct Bad(pub u16);
 
 impl Head {
     /// The one header called `name`; `None` when there is none, or more than one.
-    pub(crate) fn header(&self, name: &str) -> Option<&str> {
+    pub fn header(&self, name: &str) -> Option<&str> {
         let mut all = self.headers.iter().filter(|(key, _)| key.eq_ignore_ascii_case(name));
         all.next().filter(|_| all.next().is_none()).map(|(_, value)| value.as_str())
     }
 
-    pub(crate) fn has(&self, start: &str) -> bool {
+    /// Whether there is a header whose name starts with `start`.
+    pub fn has(&self, start: &str) -> bool {
         self.headers.iter().any(|(key, _)| key.get(..start.len()).is_some_and(|key| key.eq_ignore_ascii_case(start)))
     }
 }
@@ -49,7 +51,7 @@ fn line(from: &mut impl BufRead, left: &mut usize) -> io::Result<Result<Option<S
 }
 
 /// The head of the next request. `None` when no other one comes.
-pub(crate) fn read_head(from: &mut impl BufRead) -> io::Result<Result<Option<Head>, Bad>> {
+pub fn read_head(from: &mut impl BufRead) -> io::Result<Result<Option<Head>, Bad>> {
     let mut left = MAX_HEAD;
     let first = match line(from, &mut left)? {
         Ok(Some(first)) => first,
@@ -96,13 +98,14 @@ enum Left {
 }
 
 /// The body of a request, which ends where it ends.
-pub(crate) struct Body<'a, R> {
+pub struct Body<'a, R> {
     from: &'a mut R,
     left: Left,
 }
 
 impl<'a, R: BufRead> Body<'a, R> {
-    pub(crate) fn of(head: &Head, from: &'a mut R) -> Result<Self, Bad> {
+    /// The body that follows `head`; refused when its length is not plainly said.
+    pub fn of(head: &Head, from: &'a mut R) -> Result<Self, Bad> {
         let left = match (head.header("Transfer-Encoding"), head.header("Content-Length")) {
             (None, None) if head.has("Transfer-Encoding") || head.has("Content-Length") => return Err(Bad(400)),
             (None, None) => Left::Nothing,
@@ -116,12 +119,12 @@ impl<'a, R: BufRead> Body<'a, R> {
     }
 
     /// Whether nothing more comes.
-    pub(crate) fn is_over(&self) -> bool {
+    pub fn is_over(&self) -> bool {
         matches!(self.left, Left::Nothing | Left::Bytes(0))
     }
 
     /// How long it says it is.
-    pub(crate) fn length(&self) -> Option<u64> {
+    pub fn length(&self) -> Option<u64> {
         match self.left {
             Left::Bytes(length) => Some(length),
             Left::Nothing => Some(0),
@@ -181,15 +184,22 @@ pub(crate) enum Says {
     File(Box<dyn Contents>, u64),
 }
 
-pub(crate) struct Answer {
+/// What is answered to a request.
+pub struct Answer {
     pub(crate) status: u16,
     pub(crate) headers: Vec<(&'static str, String)>,
     pub(crate) says: Says,
 }
 
 impl Answer {
-    pub(crate) fn only(status: u16) -> Self {
+    /// Nothing but this status.
+    pub fn only(status: u16) -> Self {
         Self { status, headers: Vec::new(), says: Says::Nothing }
+    }
+
+    /// `text`, which is JSON.
+    pub fn json(status: u16, text: String) -> Self {
+        Self { status, headers: vec![("Content-Type", "application/json".to_owned())], says: Says::Text(text) }
     }
 
     pub(crate) fn xml(status: u16, text: String) -> Self {
@@ -197,13 +207,14 @@ impl Answer {
         Self { status, headers, says: Says::Text(text) }
     }
 
-    pub(crate) fn with(mut self, header: &'static str, value: String) -> Self {
+    /// With one more header.
+    pub fn with(mut self, header: &'static str, value: String) -> Self {
         self.headers.push((header, value));
         self
     }
 
     /// Write it; `whole` is false when only its head was asked for.
-    pub(crate) fn write(self, to: &mut impl Write, keeps: bool, whole: bool) -> io::Result<()> {
+    pub fn write(self, to: &mut impl Write, keeps: bool, whole: bool) -> io::Result<()> {
         let length = match &self.says {
             Says::Nothing => 0,
             Says::Text(text) => text.len() as u64,
@@ -254,6 +265,7 @@ pub(crate) fn words(status: u16) -> &'static str {
         423 => "Locked",
         500 => "Internal Server Error",
         502 => "Bad Gateway",
+        429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
         501 => "Not Implemented",
         503 => "Service Unavailable",

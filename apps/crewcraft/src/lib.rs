@@ -50,6 +50,7 @@ pub mod service_cli;
 pub mod service_link;
 pub mod service_news;
 pub mod service_read_json;
+pub mod service_webhook;
 pub mod share_commands;
 pub mod signed_in;
 pub mod sound_file;

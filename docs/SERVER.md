@@ -580,6 +580,57 @@ says why when it starts; a data folder path longer than about 100 characters is 
 is running. `first-run` warns when the folder's path is too long for the socket (the limit is 103 bytes for the whole
 socket path on macOS, 107 on Linux); choose a shorter folder, such as `/var/lib/crewcraft`, before the server goes live.
 
+#### Webhooks
+
+A program that can only send an HTTP request, such as a monitor, a build or a form, posts in a room with a webhook. The chat
+server has no part in it and stays dark: the requests are answered beside a service account, wherever that is enrolled, and
+posted as that service. Give a source that should have a name of its own in the room a service of its own.
+
+```sh
+crewcraft service webhook /var/lib/helper/crewcraft add monitor alerts --text /alert/title --text /alert/message
+crewcraft service webhook /var/lib/helper/crewcraft listen 127.0.0.1:8190
+```
+
+`add` prints the end of the address, 32 random letters and digits, once: the store folder keeps only its hash. The sender's
+address is then `http://127.0.0.1:8190/<the end>`. Whoever has it can post in that room and do nothing else. `list` prints
+each webhook's name, room and places; `remove <name>` ends one, also while `listen` runs. The service must be in the room.
+
+A request is a `POST` with
+
+- plain text (`Content-Type: text/plain`): all of it is the message; or
+- JSON (`Content-Type: application/json`): the message is the text or number at each place given with `--text`, one on a
+  line. A place is a JSON pointer, such as `/alert/title`, or `/items/0/name` for the first of several. Without `--text` it is
+  `/text`.
+
+For example `curl -H 'Content-Type: text/plain' --data-binary 'Disk almost full' http://127.0.0.1:8190/<the end>`.
+
+The answer is JSON:
+
+| Status | What it says | Send it again? |
+|---|---|---|
+| 200 | `{"message":number,"found":false}`: posted. `found` is true when it was there already, by its key | no |
+| 400, 405, 413, 415 | `{"error":...}`: no text, not JSON, too long, not a `POST`, or sent as a form | no, not as it is |
+| 403 | The room takes no messages from the service: it is not in the room, or the room is archived | no |
+| 409 | The `Idempotency-Key` was used for another text | no |
+| 429 | Too many messages in a short time | yes, in a moment |
+| 503 | The chat server did not answer | yes |
+
+A sender that may send the same thing twice gives it an `Idempotency-Key` header of its own choosing: the message is there
+once, however often it is sent. Without one, a request that got 503 may have been posted, and sending it again may post it
+twice. Nothing is kept for later: what is not sent again after a 503 is lost.
+
+A request with a wrong address gets no answer: the connection closes. So does one that a web page sends. `listen` writes one
+line for each message to standard error, with the webhook's name and what became of it, never the text or the address. It
+asks the chat server at its start and once a day whether it still answers the service, says so, and renews the host's
+certificate when that is due. Run it as a systemd service, as section 3 does
+with the server.
+
+What is sent to `listen` is not encrypted, so it takes only an address of its own computer. For senders on other computers, put
+a reverse proxy that has a TLS certificate in front of it, on the same computer, and better still one that asks each sender for
+a certificate of its own. When the proxy runs on another computer or in another container, `--behind-proxy` lets `listen` take
+any address; then nothing but the proxy may be able to reach that port. Proxies often write the addresses that were asked for
+to their log: switch that off for this one, or keep the log as you would keep a password.
+
 ### Which version of the app people need
 
 A file `apps.toml` in the data folder tells the apps that sign in which version they should have. It has one section

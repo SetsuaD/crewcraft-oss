@@ -59,11 +59,11 @@ const ERR_BAD_REQUEST: u16 = 1;
 /// address has an account; a room cannot have that name; the service has no more rooms to make for that person. And a
 /// reply: no such message, or not one the service may read. And a read: the position is past the room's last change.
 pub(crate) const E_NO_SUCH_ROOM: u16 = 1;
-const E_RATE_LIMITED: u16 = 2;
+pub(crate) const E_RATE_LIMITED: u16 = 2;
 pub(crate) const E_NOT_ALLOWED: u16 = 3;
-const E_BAD_TEXT: u16 = 4;
+pub(crate) const E_BAD_TEXT: u16 = 4;
 const E_NO_SUCH_MESSAGE: u16 = 5;
-const E_CONFLICT: u16 = 13;
+pub(crate) const E_CONFLICT: u16 = 13;
 const E_PAST_END: u16 = 17;
 const E_BAD_KEY: u16 = 26;
 const E_NO_SUCH_PERSON: u16 = 20;
