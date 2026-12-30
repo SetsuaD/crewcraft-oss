@@ -217,6 +217,17 @@ People give these themselves too, but cannot change what you gave. A phone numbe
 Everybody with an account can read every card. Someone who can no longer use the server is in no list. The audit log says
 which detail of whom you changed, not what it says. A server from before this command cannot open data with a card.
 
+People can also give a picture of themselves, which everybody with an account sees. You can take one away that should not be
+there; the person can give another:
+
+```sh
+sudo -u crewcraft crewcraft-server person-picture /var/lib/crewcraft person@example.org off
+```
+
+Pictures are kept with the files and are in every backup. They need file storage to be on, do not count for anybody's
+storage, and are at most 64 KB each. The app makes them from the middle of an image and leaves out what a photo says about
+itself, such as where it was taken. A server from before this command cannot open data with a picture.
+
 After an [import](IMPORT.md) people find the conversations they were in. A new colleague can be put in all of them:
 
 ```sh

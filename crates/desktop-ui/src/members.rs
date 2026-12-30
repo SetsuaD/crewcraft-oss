@@ -26,6 +26,7 @@ use crewcraft_ui_model::Command;
 use egui::{Button, Id, Key, Response, RichText, ScrollArea, TextEdit, Ui};
 
 use crate::new_room::{PeopleSearch, part};
+use crate::pictures::IN_LIST;
 use crate::teams::general;
 use crate::{Action, MAX_SEARCH_BYTES, Window, live_label};
 
@@ -585,6 +586,7 @@ impl Window {
         let works: Vec<_> = self.members.list.iter().flat_map(|list| &list.people).map(|(person, _)| works(person)).collect();
         let status = &self.status;
         let cards = self.directory.offered;
+        let faces = self.faces.clone();
         let mut card = None;
         let (looked_into, service_looks) = (self.look_into.offered, self.look_into.service_looks);
         let says = self.says_who_posts(room, self.members.list.as_deref().map_or(Changes::Fixed, |list| list.changes));
@@ -679,6 +681,7 @@ impl Window {
                 part(ui, ("members-row", address), |ui| {
                     let mut focused = false;
                     ui.horizontal_wrapped(|ui| {
+                        faces.draw(ui, address, address, IN_LIST);
                         let mut text = row_text(address, *role, own, posts);
                         if let Some(shown) = &shown {
                             status.mark(ui, shown.state, ui.text_style_height(&egui::TextStyle::Body));

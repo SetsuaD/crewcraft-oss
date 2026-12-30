@@ -18,6 +18,7 @@ pub use crewcraft_proto::library_shares;
 pub use crewcraft_proto::look_into;
 pub use crewcraft_proto::meeting;
 pub use crewcraft_proto::meeting_notes;
+pub use crewcraft_proto::pictures;
 pub use crewcraft_proto::polls;
 pub use crewcraft_proto::presence;
 pub use crewcraft_proto::receipts;

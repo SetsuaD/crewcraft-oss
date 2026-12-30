@@ -107,6 +107,8 @@ pub enum ClientEvent {
     WorkHours { id: u32, all: crewcraft_proto::work_hours::AllHours },
     /// People found or a card, answering `Directory` request `id` (T560).
     Directory { id: u32, answer: crewcraft_proto::directory::DirectoryAnswer },
+    /// Who has a picture or one of them, answering `Picture` request `id` (T561).
+    Picture { id: u32, answer: crewcraft_proto::pictures::PictureAnswer },
     /// The notes of the meeting that `MeetingNotes` request `id` asked about (T558).
     Notes { id: u32, notes: crewcraft_proto::meeting_notes::Notes },
     /// Who came to the meeting that `Attendance` request `id` asked about (T557).
@@ -400,6 +402,9 @@ impl Client {
             } else if first == crewcraft_proto::directory::DIRECTORY_TAG {
                 let (id, answer) = crewcraft_proto::directory::decode_directory(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Directory { id, answer });
+            } else if first == crewcraft_proto::pictures::PICTURE_TAG {
+                let (id, answer) = crewcraft_proto::pictures::decode_picture(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Picture { id, answer });
             } else if first == crewcraft_proto::meeting_notes::NOTES_TAG {
                 let (id, notes) = crewcraft_proto::meeting_notes::decode_notes(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Notes { id, notes });

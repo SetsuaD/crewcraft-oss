@@ -27,7 +27,8 @@
 //!   `groups`, `group`, `directory` or `usage`, and `of` a person, a room, a group, a number of days or empty (tasks T507, T520, T522);
 //! - `[VERSION, "group", "add" or "remove", group, person]` is answered `["ok", "changed"]` or `["ok", "already so"]` (task
 //!   T520);
-//! - `[VERSION, "person-detail", person, field, text]` is answered the same way (task T560);
+//! - `[VERSION, "person-detail", person, field, text]` is answered the same way (task T560), and so is
+//!   `[VERSION, "person-picture", person, "off"]` (task T561);
 //! - `[VERSION, "add-member", room, owner, member]` is answered `["ok"]`;
 //! - `[VERSION, "health"]` is answered `["health", report, refusals, not-shown]`: the server's checks as JSON
 //!   (`health::Report`), and service accounts' refused requests as JSON with the number of services that did not fit
@@ -310,6 +311,10 @@ fn answer(
             let change = |accounts: &mut AccountStore, rooms: &mut DurableServer| {
                 directory_admin::change(accounts, rooms, record, &canonical(person)?, field, text)
             };
+            both(accounts, rooms, change).map(changed_reply)
+        }
+        [VERSION, "person-picture", person, "off"] => {
+            let change = |_: &mut AccountStore, rooms: &mut DurableServer| directory_admin::drop_picture(rooms, record, &canonical(person)?);
             both(accounts, rooms, change).map(changed_reply)
         }
         [VERSION, "person-left", email, successor, how @ ("do" | "try")] => {
@@ -599,6 +604,11 @@ impl ControlClient {
     /// Give `text` for the `field` of `person` in the directory; `false` when it was so already (task T560).
     pub fn person_detail(self, person: &str, field: &str, text: &str) -> io::Result<bool> {
         self.changed(&[VERSION, "person-detail", person, field, text])
+    }
+
+    /// Take the profile picture of `person` away; `false` when they have none (task T561).
+    pub fn drop_picture(self, person: &str) -> io::Result<bool> {
+        self.changed(&[VERSION, "person-picture", person, "off"])
     }
 
     /// Name the person `email` before their first sign-in (task T497); `false` when they were named already.

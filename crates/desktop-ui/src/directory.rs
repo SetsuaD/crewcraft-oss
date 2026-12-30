@@ -3,7 +3,8 @@
 //!
 //! Owns: the dialog's state and drawing, the buttons that open it, and writing to or calling someone from their card. Called by
 //! `lib.rs`, `members` (the Card button of a person) and `go_to`. Calls: `Command::Directory`, and `Command::OpenDirect`,
-//! whose answer `direct.rs` gives to the dialog while that waits for it.
+//! whose answer `direct.rs` gives to the dialog while that waits for it. The pictures, and the controls for the person's own,
+//! are `pictures`.
 //!
 //! Cards open from one another, so the dialog keeps the way it went: Back and Esc go one card back, then to the list.
 
@@ -12,6 +13,7 @@ use crewcraft_ui_model::Command;
 use egui::{Align2, Button, Id, Key, Label, RichText, ScrollArea, TextEdit, Ui, vec2};
 
 use crate::new_room::part;
+use crate::pictures::{Faces, IN_LIST, ON_CARD, OwnPicture};
 use crate::{Action, MAX_SEARCH_BYTES, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, app_bar_button, author_text, focus_if, live_label};
 
 /// A control of the dialog that keyboard focus moves to.
@@ -57,8 +59,9 @@ pub(crate) struct Directory {
     saving: bool,
     /// Their direct message was asked for, and what comes after it.
     opening: Option<Then>,
-    says: String,
+    pub(crate) says: String,
     focus: Option<Focus>,
+    pub(crate) picture: OwnPicture,
 }
 
 impl Directory {
@@ -66,7 +69,7 @@ impl Directory {
     pub(crate) fn offered(&mut self, offered: bool) {
         self.offered = offered;
         self.open &= offered;
-        (self.found, self.asked, self.saving) = (None, None, false);
+        (self.found, self.asked, self.saving, self.picture) = (None, None, false, OwnPicture::default());
     }
 
     /// What is typed is in what was asked last, or nothing is known of it yet.
@@ -127,12 +130,16 @@ enum Pressed {
 }
 
 /// The button of a person: their name and address, and under it what they do.
-fn person_button(ui: &mut Ui, entry: &Entry, focus: &mut Option<Focus>) -> Option<Pressed> {
+fn person_button(ui: &mut Ui, entry: &Entry, faces: &Faces, focus: &mut Option<Focus>) -> Option<Pressed> {
     part(ui, ("directory-person", &entry.address), |ui| {
         let work = work_words(&entry.details);
         let line = if work.is_empty() { "" } else { "\n" };
-        let button = Button::new(format!("{}{line}{work}", person_words(entry))).wrap().min_size(vec2(ui.available_width(), TOUCH_TARGET));
-        let button = ui.add(button);
+        let words = format!("{}{line}{work}", person_words(entry));
+        let row = ui.horizontal(|ui| {
+            faces.draw(ui, &entry.address, entry.called(), IN_LIST);
+            ui.add(Button::new(words).wrap().min_size(vec2(ui.available_width(), TOUCH_TARGET)))
+        });
+        let button = row.inner;
         if focus.take_if(|to| *to == Focus::Person(entry.address.clone())).is_some() {
             button.request_focus();
         }
@@ -176,6 +183,8 @@ impl Window {
     fn show_card(&mut self, person: String) {
         let dialog = &mut self.directory;
         (dialog.card, dialog.focus) = (None, Some(Focus::First));
+        dialog.picture.put_away();
+        dialog.picture.focus = None;
         dialog.says.clear();
         dialog.way.push(person.clone());
         self.ask_directory(DirectoryAsk::Card { address: person });
@@ -248,6 +257,9 @@ impl Window {
     fn directory_back(&mut self) {
         let dialog = &mut self.directory;
         dialog.says.clear();
+        if dialog.picture.put_away() {
+            return;
+        }
         if dialog.form.take().is_some() {
             (dialog.saving, dialog.focus) = (false, Some(Focus::Edit));
             return;
@@ -333,7 +345,7 @@ impl Window {
     }
 
     fn people_list_ui(&mut self, ui: &mut Ui, height: f32) -> Option<Pressed> {
-        let dialog = &mut self.directory;
+        let (dialog, faces) = (&mut self.directory, &self.faces);
         let mut pressed = None;
         ui.heading("People");
         let label = ui.label("Find by name, address, job title, department or location");
@@ -349,7 +361,7 @@ impl Window {
         ScrollArea::vertical().id_salt("directory-people").max_height(height).min_scrolled_height(height).auto_shrink([false, true]).show(ui, |ui| {
             let Some((_, Ok((people, _)))) = &dialog.found else { return };
             for entry in people {
-                pressed = person_button(ui, entry, &mut dialog.focus).or(pressed.take());
+                pressed = person_button(ui, entry, faces, &mut dialog.focus).or(pressed.take());
             }
         });
         // They are not in the list any more.
@@ -381,12 +393,17 @@ impl Window {
         let works = self.working.of(&person, &self.email).map(|hours| format!("Works {}", crate::hours_words(self.clock, hours)));
         let directs = self.direct.offered();
         let card = self.directory.shown().cloned();
-        let dialog = &mut self.directory;
+        let phone = self.phone_files.offered;
+        let (dialog, faces, actions) = (&mut self.directory, &self.faces, &mut self.actions);
         let title = match &card {
             Some(Ok(card)) => card.person.called().to_owned(),
             _ => author_text(&person).into_owned(),
         };
-        live_label(ui, "crewcraft-directory-card", RichText::new(title).heading());
+        ui.horizontal(|ui| {
+            faces.draw(ui, &person, &title, ON_CARD);
+            // Its own column, where a long name goes on in the next line.
+            ui.vertical(|ui| live_label(ui, "crewcraft-directory-card", RichText::new(&title).heading()));
+        });
         ScrollArea::vertical().id_salt(("directory-card", &person)).max_height(height).auto_shrink([false, true]).show(ui, |ui| {
             let line = |ui: &mut Ui, text: String| ui.add(Label::new(text).wrap());
             let card = match &card {
@@ -438,17 +455,20 @@ impl Window {
                 }
             };
             part(ui, ("directory-does", &person), |ui| ui.horizontal_wrapped(does));
+            if own {
+                part(ui, ("directory-picture", ""), |ui| Self::own_picture_ui(ui, dialog, actions, (faces, &person), phone));
+            }
             if let Some(manager) = &card.manager {
                 ui.add_space(8.0);
                 ui.strong("Reports to");
-                pressed = person_button(ui, manager, &mut dialog.focus).or(pressed.take());
+                pressed = person_button(ui, manager, faces, &mut dialog.focus).or(pressed.take());
             }
             if !card.reports.is_empty() {
                 ui.add_space(8.0);
                 let count = if card.more { format!("the first {}", card.reports.len()) } else { card.reports.len().to_string() };
                 ui.strong(format!("People who report to {} ({count})", if own { "you" } else { "them" }));
                 for entry in &card.reports {
-                    pressed = person_button(ui, entry, &mut dialog.focus).or(pressed.take());
+                    pressed = person_button(ui, entry, faces, &mut dialog.focus).or(pressed.take());
                 }
             }
         });

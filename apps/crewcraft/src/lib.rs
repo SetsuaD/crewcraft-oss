@@ -36,6 +36,7 @@ pub mod meeting_file;
 mod notices;
 pub mod phone_files;
 pub mod phone_sound;
+mod pictures;
 pub mod quiet_file;
 pub mod renewal;
 pub mod ringer;

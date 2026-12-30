@@ -948,9 +948,9 @@ impl DurableServer {
         self.files.get(file)
     }
 
-    /// The SHA-256 of every recorded file's bytes: what `FileStore::sweep` must keep.
+    /// The SHA-256 of every recorded file's and picture's bytes: what `FileStore::sweep` must keep.
     pub fn referenced_hashes(&self) -> HashSet<[u8; 32]> {
-        self.files.values().map(|file| file.sha256).collect()
+        self.files.values().map(|file| &file.sha256).chain(self.server.pictures.hashes()).copied().collect()
     }
 
     /// `search`, with each hit's author and the start of its current plain text (task T320b): what a hits frame
@@ -1329,6 +1329,10 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         }
         Op::Card { person, by_operator, details } => {
             server.cards.keep(&person, by_operator, details);
+            Ok(0)
+        }
+        Op::Picture { person, sha256 } => {
+            server.pictures.keep(&person, sha256);
             Ok(0)
         }
         Op::Absence { user, absence } => {

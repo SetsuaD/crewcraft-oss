@@ -46,7 +46,7 @@ REQUIREMENTS section is fully met.
 | Calendar | Personal and team calendars, day, week and month views, time zones | 2.16 | M9 | partial (work-week agenda in 2.5) |
 | Calendar | Invitations with RSVP, recurring meetings, scheduling assistant, room booking | 2.16 | M9 | planned |
 | Calendar | Calendar apps on the device (CalDAV), .ics import, export and subscriptions | 2.16 | M9 | partial (a meeting saved as an .ics file) |
-| Contacts | Organization directory, profile cards, org chart | 2.17 | M9 | partial (search, cards with chat, call and video call, the people above and below; no pictures, and nothing to email or schedule from a card) |
+| Contacts | Organization directory, profile cards, org chart | 2.17 | M9 | partial (search, cards with chat, call and video call, the people above and below, pictures; nothing to email or schedule from a card) |
 | Contacts | Personal and team contacts, CardDAV, vCard and CSV | 2.17 | M9 | planned |
 | Admin | Users, groups, roles, bulk import and export, deactivation | 2.12 | M4 | partial |
 | Admin | Policies for messaging, meetings, files, guests and retention | 2.12 | M4 | planned |

@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use crewcraft_ui_model::FeedRow;
 use egui::{Button, Id, Ui, UiBuilder};
 
+use super::pictures::SMALL;
 use super::{Bubbles, MessageAction, Return, TOUCH_TARGET, author_name_ui, author_text, author_ui, bubble_ui, focus_if, shown_time, small};
 
 /// How many replies stand under a post; the others are read in its thread.
@@ -42,6 +43,7 @@ pub(crate) fn head_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>) {
         // Nothing here is tapped, so a long address needs no finger's height between its lines.
         ui.spacing_mut().interact_size.y = 0.0;
         ui.horizontal_wrapped(|ui| {
+            look.faces.draw(ui, author, author, SMALL);
             author_name_ui(ui, author);
             if let Some(sent) = sent {
                 ui.weak(shown_time(look.clock, *sent));
@@ -61,7 +63,7 @@ pub(crate) fn row_ui(
     focus_to: &mut Option<Return>,
 ) -> (f32, Option<MessageAction>) {
     if !look.posts {
-        author_ui(ui, row, look.me);
+        author_ui(ui, row, look);
         return (ui.cursor().top(), bubble_ui(ui, row, look, focus_to));
     }
     if !orphan {

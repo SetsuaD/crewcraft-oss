@@ -30,6 +30,7 @@ use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::MAX_NAME;
 use crewcraft_proto::new_room::{FoundPeople, MAX_ROOM_NAME, MAX_ROOM_PEOPLE};
 use crewcraft_proto::people_groups::Group;
+use crewcraft_proto::pictures::{PictureAnswer, PictureAsk};
 use crewcraft_proto::polls::{Answer, NewPoll};
 use crewcraft_proto::presence::{Absence, Choice, Presence};
 use crewcraft_proto::push::AttachedFile;
@@ -512,6 +513,16 @@ impl SignedInSession {
     /// Say when the person works, or that they do not say (task T559).
     pub fn give_work_hours(&mut self, hours: Option<Hours>) -> Result<(), LabError> {
         self.chat.give_work_hours(hours, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server has profile pictures (task T561).
+    pub fn pictures_offered(&self) -> bool {
+        self.chat.pictures_offered()
+    }
+
+    /// List who has a profile picture, read one, or give the person's own (task T561). See `ChatSession::picture`.
+    pub fn picture(&mut self, ask: PictureAsk) -> Result<(u64, Option<PictureAnswer>), LabError> {
+        self.chat.picture(ask, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether the server has a directory of its people (task T560).

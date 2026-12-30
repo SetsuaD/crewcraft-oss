@@ -110,6 +110,8 @@
 //!   See `work_hours` for its fields and the frame (188).
 //! - tag 119 `Directory` (task T560), announced by `more::DIRECTORY`: find people by their details, read a person's card, or give
 //!   the person's own details. See `directory` for its fields and the frame (189).
+//! - tag 120 `Picture` (task T561), announced by `more::PICTURES`: list who has a profile picture, read one, or give the
+//!   person's own. See `pictures` for its fields and the frame (190).
 //! - tags 104 `LIST_FOLDER`, 105 `LIST_DOCUMENT` and 106 `CHANGE_LIBRARY` (task T541), announced by `more::LIBRARIES`:
 //!   `Library`. See `library` for their fields and the frames that follow the first two (178, 179). 107 `TAKE_FILE` (T543)
 //!   is another `Library`, answered by an id frame (133), and so is 108 `FIND_DOCUMENTS` (T546), answered by a found frame
@@ -468,6 +470,8 @@ pub const MEETING_NOTES: u8 = 117;
 pub const WORK_HOURS: u8 = 118;
 /// `Directory` (task T560).
 pub const DIRECTORY: u8 = 119;
+/// `Picture` (task T561).
+pub const PICTURE: u8 = 120;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -914,6 +918,8 @@ pub enum Request {
     WorkHours(crate::work_hours::HoursAsk),
     /// Find people, read a card, or give the person's own details (task T560; `directory`).
     Directory(crate::directory::DirectoryAsk),
+    /// List who has a profile picture, read one, or give the person's own (task T561; `pictures`).
+    Picture(crate::pictures::PictureAsk),
     /// Explicitly create a guest meeting or update its lobby setting (T370c).
     GuestMeetingSave {
         change: GuestMeetingChange,
@@ -1652,6 +1658,11 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.extend_from_slice(&id.to_be_bytes());
             crate::directory::write_ask(&mut out, ask)?;
         }
+        Request::Picture(ask) => {
+            out.push(PICTURE);
+            out.extend_from_slice(&id.to_be_bytes());
+            crate::pictures::write_ask(&mut out, ask)?;
+        }
         Request::MeetingNotes(ask) => {
             let (kind, version) = match ask {
                 NotesAsk::Read { known, .. } => (1, known),
@@ -1802,7 +1813,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != CALL_ACT
         && tag != SET_ABSENCE
         && tag != LIST_GROUPS
-        && !(CREATE_TEAM..=DIRECTORY).contains(&tag)
+        && !(CREATE_TEAM..=PICTURE).contains(&tag)
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -2214,6 +2225,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         ATTENDANCE => Request::Attendance { meeting: read_u64(bytes, &mut pos)? },
         WORK_HOURS => Request::WorkHours(crate::work_hours::read_ask(bytes, &mut pos)?),
         DIRECTORY => Request::Directory(crate::directory::read_ask(bytes, &mut pos)?),
+        PICTURE => Request::Picture(crate::pictures::read_ask(bytes, &mut pos)?),
         MEETING_NOTES => {
             let [kind] = read_array(bytes, &mut pos)?;
             let meeting = read_u64(bytes, &mut pos)?;
@@ -2920,7 +2932,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 120, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 121, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

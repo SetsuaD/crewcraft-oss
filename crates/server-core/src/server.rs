@@ -61,6 +61,8 @@ pub struct Server {
     pub(crate) statuses: crate::status::Statuses,
     /// What is known of each person (task T560, `directory`).
     pub(crate) cards: crate::directory::Cards,
+    /// Whose profile picture is which (task T561, `pictures`).
+    pub(crate) pictures: crate::pictures::Pictures,
     /// Who writes a message now, and where (task T483, `writing`).
     pub(crate) writers: crate::writing::Writers,
     /// Who shows nobody what they read (task T485, `receipts`).
@@ -98,6 +100,7 @@ impl Server {
             sections: HashMap::new(),
             statuses: Default::default(),
             cards: Default::default(),
+            pictures: Default::default(),
             writers: Default::default(),
             receipts_off: Default::default(),
             reports: Default::default(),

@@ -121,6 +121,8 @@ crewcraft-server groups <data-directory> [<group>]
 crewcraft-server person-detail <data-directory> <email> name|title|department|manager <text>
     What the directory says of a person: their name, job title, department, or the email address of their manager. They
     cannot change what you give. With an empty text in quotes you give nothing, and what they gave themself shows again.
+crewcraft-server person-picture <data-directory> <email> off
+    Take away the profile picture of a person that should not be there. They can give another.
 crewcraft-server directory <data-directory>
     List everybody with their details: address, name, title, department, manager, phone and location, with tabs between
     them. Phone and location are only the person's own to give.
@@ -250,6 +252,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [command, data, person, field, text] if command == "person-detail" => {
             person_detail(Path::new(data), &lab_email(person)?, text_arg(field)?, text_arg(text)?)?
         }
+        [command, data, person, off] if command == "person-picture" && off == "off" => person_picture_off(Path::new(data), &lab_email(person)?)?,
         [command, data] if command == "directory" => show_list(Path::new(data), List::Directory, "Nobody has an account.")?,
         [command, data] if command == "groups" => show_list(Path::new(data), List::Groups, "No groups.")?,
         [command, data] if command == "usage" => show_list(Path::new(data), List::Usage { days: "30", now_ms: now_ms() }, "")?,
@@ -1160,6 +1163,16 @@ fn change_group(data: &Path, name: &str, person: &str, on: bool) -> io::Result<(
         (false, false) => "was not in",
     };
     println!("{person} {now} the group {name}.");
+    Ok(())
+}
+
+/// `person-picture` (task T561).
+fn person_picture_off(data: &Path, person: &str) -> io::Result<()> {
+    let dropped = ask_or_open!(data, running => running.drop_picture(person)?, {
+        let (mut installation, _) = open_offline(data)?;
+        directory_admin::drop_picture(&mut installation.rooms, now_in(&Audit::open(data)), person).map_err(io::Error::other)?
+    });
+    println!("{person} {} profile picture.", if dropped { "no longer has a" } else { "had no" });
     Ok(())
 }
 

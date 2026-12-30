@@ -350,6 +350,7 @@ impl Connection {
                 .or_else(|| presence(s, &expected, absences, user, request, now))
                 .or_else(|| work_hours(s, user, request, now))
                 .or_else(|| directory(s, people, user, request, now))
+                .or_else(|| picture(s, people, user, request, now))
                 .or_else(|| writing(s, user, request, now))
                 .or_else(|| receipts(s, user, request, now))
                 .or_else(|| reports(s, people, user, request, now))
@@ -436,6 +437,7 @@ impl Connection {
             let attendance_on = self.more & crewcraft_proto::more::ATTENDANCE != 0;
             let hours_on = self.more & crewcraft_proto::more::WORK_HOURS != 0;
             let directory_on = self.more & crewcraft_proto::more::DIRECTORY != 0;
+            let pictures_on = self.more & crewcraft_proto::more::PICTURES != 0;
             let notes_on = self.more & crewcraft_proto::more::MEETING_NOTES != 0;
             let suggestions_on = self.more & crewcraft_proto::more::SUGGESTIONS != 0;
             let later_on = self.more & crewcraft_proto::more::LATER != 0;
@@ -506,6 +508,7 @@ impl Connection {
                 || (matches!(request, Request::MeetingNotes(_)) && !notes_on)
                 || (matches!(request, Request::WorkHours(_)) && !hours_on)
                 || (matches!(request, Request::Directory(_)) && !directory_on)
+                || (matches!(request, Request::Picture(_)) && !pictures_on)
                 || (matches!(request, Request::CallAct { .. }) && !call_acts_on)
                 || (matches!(request, Request::Find(_)) && !find_on)
                 || (matches!(request, Request::FindFiles(_)) && !file_pages_on)
@@ -711,6 +714,10 @@ impl Connection {
                 }
                 Some(Follow::Directory(answer)) => {
                     let frame = crewcraft_proto::directory::encode_directory(id, &answer).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::Picture(answer)) => {
+                    let frame = crewcraft_proto::pictures::encode_picture(id, &answer).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Notes(notes)) => {
@@ -1564,6 +1571,33 @@ fn work_hours(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64)
     Some(answered.map_err(|error| DurableConnError::Protocol(ConnError::Request(error))))
 }
 
+/// Answer `Picture` (task T561): `None` for any other request.
+fn picture(s: &mut DurableServer, people: &dyn People, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+    use crate::pictures::PictureError;
+    use crewcraft_proto::pictures::{PictureAnswer, PictureAsk, cursor};
+    let Request::Picture(ask) = request else { return None };
+    let done = Response::Ok { cursor: 0 };
+    Some(match ask {
+        PictureAsk::List { known } => {
+            let people = s.pictures(people);
+            let answered =
+                cursor(&people).map(|cursor| (Response::Ok { cursor }, (cursor != *known).then_some(Follow::Picture(PictureAnswer::List(people)))));
+            answered.map_err(|error| DurableConnError::Protocol(ConnError::Request(error)))
+        }
+        PictureAsk::Of { person } => Ok(match s.picture(person, people) {
+            Some(bytes) => (done, Some(Follow::Picture(PictureAnswer::Bytes(bytes)))),
+            None => (refusal_of(crate::dispatch::E_NO_SUCH_FILE), None),
+        }),
+        PictureAsk::Give { bytes } => match s.give_picture(user, bytes, now_ms) {
+            Ok(()) => Ok((done, None)),
+            Err(PictureError::BadPicture) => Ok((refusal_of(crate::dispatch::E_BAD_FILE), None)),
+            Err(PictureError::NoStorage | PictureError::Storage) => Ok((refusal_of(crate::dispatch::E_NO_STORAGE), None)),
+            Err(PictureError::Durable(DurableError::Server(error))) => Ok((refusal_of(crate::dispatch::error_code(error)), None)),
+            Err(PictureError::Durable(error)) => Err(DurableConnError::Storage(error)),
+        },
+    })
+}
+
 /// Answer `Directory` (task T560): `None` for any other request.
 fn directory(s: &mut DurableServer, people: &dyn People, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
     use crate::directory::CardError;
@@ -2099,6 +2133,8 @@ enum Follow {
     WorkHours(crewcraft_proto::work_hours::AllHours),
     /// The frame after `Directory` (task T560).
     Directory(crewcraft_proto::directory::DirectoryAnswer),
+    /// The frame after `Picture` (task T561).
+    Picture(crewcraft_proto::pictures::PictureAnswer),
     /// The notes frame after `MeetingNotes` (task T558).
     Notes(crewcraft_proto::meeting_notes::Notes),
     /// The attendance frame answering `Attendance` (task T557).

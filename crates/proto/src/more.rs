@@ -102,6 +102,8 @@ pub const MEETING_NOTES: u64 = 1_073_741_824;
 pub const WORK_HOURS: u64 = 2_147_483_648;
 /// The people of the server with their details, and who reports to whom: `directory` (task T560).
 pub const DIRECTORY: u64 = 4_294_967_296;
+/// The pictures people give of themselves: `pictures` (task T561).
+pub const PICTURES: u64 = 8_589_934_592;
 
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
@@ -135,4 +137,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | ATTENDANCE
     | MEETING_NOTES
     | WORK_HOURS
-    | DIRECTORY;
+    | DIRECTORY
+    | PICTURES;

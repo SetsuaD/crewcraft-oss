@@ -53,20 +53,18 @@ impl DurableServer {
             }
             self.record(&Op::DropFile { file })?;
             self.unposted.since.remove(&file);
-            if let Some(gone) = self.files.remove(&file)
-                && !self.files.values().any(|other| other.sha256 == gone.sha256)
-                && let Some(store) = self.file_store()
-            {
-                store.remove(&gone.sha256);
+            if let Some(gone) = self.files.remove(&file) {
+                self.remove_bytes(&[gone.sha256]);
             }
             dropped += 1;
         }
         Ok(dropped)
     }
 
-    /// The SHA-256 of the bytes messages need: `referenced_hashes` without those only unposted files have. A backup made
+    /// The SHA-256 of the bytes messages and pictures need: `referenced_hashes` without those only unposted files have. A backup made
     /// while the server removes such a file is whole without its bytes.
     pub fn needed_hashes(&self) -> HashSet<[u8; 32]> {
-        self.files.iter().filter(|(file, _)| !self.is_unposted(file)).map(|(_, record)| record.sha256).collect()
+        let needed = self.files.iter().filter(|(file, _)| !self.is_unposted(file)).map(|(_, record)| &record.sha256);
+        needed.chain(self.server().pictures.hashes()).copied().collect()
     }
 }

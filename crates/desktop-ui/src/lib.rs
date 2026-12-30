@@ -48,6 +48,7 @@ mod notifications;
 mod own_devices;
 pub mod pasted;
 mod phone_files;
+mod pictures;
 mod place_link;
 pub mod polls;
 mod posts;
@@ -85,6 +86,7 @@ pub use calls_page::{call_when, call_words};
 pub use clock::{Clock, dated_time, shown_time};
 pub use directory::{person_words, work_words};
 pub use notifications::Notification;
+pub use pictures::picture_file;
 pub use share::screen_problem;
 pub use status::{choice_words, shown_words, state_words};
 pub use teams::full_name;
@@ -173,6 +175,8 @@ pub enum Action {
         put: crewcraft_ui_model::library::Put,
         photos: bool,
     },
+    /// Show the phone's own picker for photos, for one that becomes the person's profile picture (task T561).
+    PickPicture,
     /// Sign in through the organization's sign-in page in the system browser (task T611h). `email` names the person
     /// this device is enrolled for.
     SignInExternal {
@@ -226,6 +230,7 @@ impl fmt::Debug for Action {
             Self::CancelSignIn => f.write_str("CancelSignIn"),
             Self::FindSoundDevices => f.write_str("FindSoundDevices"),
             Self::FindScreens => f.write_str("FindScreens"),
+            Self::PickPicture => f.write_str("PickPicture"),
             Self::UseSoundDevices(choice) => f.debug_tuple("UseSoundDevices").field(choice).finish(),
             Self::GetApp { link } => f.debug_struct("GetApp").field("link", link).finish(),
             Self::OpenLink { .. } => f.write_str("OpenLink { .. }"),
@@ -451,6 +456,17 @@ pub enum Update {
         ask: crewcraft_client_core::directory::DirectoryAsk,
         answer: Result<Option<crewcraft_client_core::directory::DirectoryAnswer>, String>,
     },
+    /// The server has profile pictures, or has none (T561).
+    PicturesOffered(bool),
+    /// Who has a profile picture, each with a number that is another one once they gave another.
+    Pictures(Vec<(String, u64)>),
+    /// The profile picture of `person`; empty when it could not be read.
+    Picture {
+        person: String,
+        bytes: Vec<u8>,
+    },
+    /// The person's own profile picture is kept, or taken away; or why not.
+    PictureSet(Result<(), String>),
     /// What the person said about being out of office holds, or why it does not.
     AbsenceSet(Result<(), String>),
     /// Whether rooms can have polls (T488).
@@ -934,6 +950,10 @@ impl fmt::Debug for Update {
             Self::WorkHoursOffered(offered) => f.debug_tuple("WorkHoursOffered").field(offered).finish(),
             Self::WorkHours(all) => f.debug_tuple("WorkHours").field(&all.people.len()).finish(),
             Self::WorkHoursSet(answer) => f.debug_tuple("WorkHoursSet").field(answer).finish(),
+            Self::PicturesOffered(offered) => f.debug_tuple("PicturesOffered").field(offered).finish(),
+            Self::Pictures(people) => f.debug_tuple("Pictures").field(&people.len()).finish(),
+            Self::Picture { person, bytes } => f.debug_struct("Picture").field("person", person).field("bytes", &bytes.len()).finish(),
+            Self::PictureSet(answer) => f.debug_tuple("PictureSet").field(answer).finish(),
             Self::DirectoryOffered(offered) => f.debug_tuple("DirectoryOffered").field(offered).finish(),
             Self::Directory { answer, .. } => f.debug_struct("Directory").field("done", &answer.is_ok()).finish(),
             Self::AbsenceSet(answer) => f.debug_tuple("AbsenceSet").field(answer).finish(),
@@ -1191,6 +1211,7 @@ pub struct Window {
     absences: absence::Absences,
     working: work_hours::Working,
     directory: directory::Directory,
+    faces: pictures::Faces,
     saved_file: Option<saved_file::Saved>,
     /// The files being sent or saved (T528).
     transfers: Vec<crewcraft_ui_model::Transfer>,
@@ -1508,6 +1529,7 @@ fn focus_if<C: PartialEq>(focus_to: &mut Option<C>, control: C, response: &egui:
 #[derive(Clone, Copy)]
 struct Bubbles<'a> {
     me: &'a str,
+    faces: &'a pictures::Faces,
     /// The names of the groups the reader is in (T520).
     groups: &'a std::collections::BTreeSet<String>,
     colors: Option<appearance::BubbleColors>,
@@ -1948,6 +1970,10 @@ impl Window {
             Update::WorkHoursSet(answer) => self.work_hours_set(answer),
             Update::DirectoryOffered(offered) => self.directory.offered(offered),
             Update::Directory { ask, answer } => self.directory_told(ask, answer),
+            Update::PicturesOffered(offered) => self.faces.offered(offered),
+            Update::Pictures(people) => self.faces.listed(people),
+            Update::Picture { person, bytes } => self.faces.told(person, &bytes),
+            Update::PictureSet(answer) => self.picture_set(answer),
             Update::WritingOffered(offered) => self.writing.offered = offered,
             Update::Writing { room, people } => self.writing.told(room, people),
             Update::StatusSet(answer) => self.status_set(answer),
@@ -2176,6 +2202,7 @@ impl Window {
                 self.absences = absence::Absences::default();
                 self.working = work_hours::Working::default();
                 self.directory = directory::Directory::default();
+                self.faces = pictures::Faces::default();
                 self.saved_file = None;
                 self.transfers.clear();
                 self.writing = writing::Writing::default();
@@ -2332,6 +2359,7 @@ impl Window {
             if !self.conversation_drawn {
                 self.after_load = None;
             }
+            self.ask_for_pictures();
             return;
         }
         egui::CentralPanel::default_margins().show(ui, |ui| {
@@ -2794,8 +2822,10 @@ impl Window {
         let present = self.message_cursors(&room);
         let call_lines = self.system_lines(&room);
         let groups = self.mentions.mine.clone();
+        let faces = self.faces.clone();
         let look = Bubbles {
             me: &me,
+            faces: &faces,
             groups: &groups,
             colors: self.bubbles,
             selected: self.chosen(false),
@@ -3082,8 +3112,10 @@ impl Window {
                 let present = self.message_cursors(&room);
                 let call_lines = self.system_lines(&room);
                 let groups = self.mentions.mine.clone();
+                let faces = self.faces.clone();
                 let look = Bubbles {
                     me: &me,
+                    faces: &faces,
                     groups: &groups,
                     colors: self.bubbles,
                     selected: self.chosen(false),
@@ -3954,6 +3986,7 @@ impl Window {
                         ui.push_id((&message.room, message.cursor), |ui| {
                             let room = format!("in {}", self.rooms.label(&message.room));
                             row_or_lines(ui, &format!("{} {room} Edited", message.author), |ui| {
+                                self.faces.draw(ui, &message.author, &message.author, pictures::SMALL);
                                 author_name_ui(ui, &message.author);
                                 ui.weak(room);
                                 if message.edited {
@@ -4193,8 +4226,10 @@ impl Window {
         let read_only = self.archived.contains(room);
         let (starts, answers) = (self.takes_posts(room), self.takes_replies(room));
         let groups = self.mentions.mine.clone();
+        let faces = self.faces.clone();
         let look = Bubbles {
             me: &me,
+            faces: &faces,
             groups: &groups,
             colors: self.bubbles,
             selected: self.chosen(true),
@@ -4240,7 +4275,7 @@ impl Window {
                 if look.posts {
                     posts::head_ui(ui, row, &look);
                 } else {
-                    author_ui(ui, row, &me);
+                    author_ui(ui, row, &look);
                 }
                 action = bubble_ui(ui, row, &look, focus_to).or(action.take());
             }
@@ -4828,11 +4863,14 @@ fn orphan_thread_ui(ui: &mut Ui, parent: Option<u64>, previous: &mut Option<u64>
 }
 
 /// Who wrote the messages that follow, above the first of them; one's own have only the space.
-fn author_ui(ui: &mut Ui, row: &FeedRow, me: &str) {
+fn author_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>) {
     if let FeedRow::Message { author, first_of_group: true, .. } = row {
         ui.add_space(6.0);
-        if side(row, me) != Side::Mine {
-            ui.horizontal(|ui| author_name_ui(ui, author));
+        if side(row, look.me) != Side::Mine {
+            ui.horizontal(|ui| {
+                look.faces.draw(ui, author, author, pictures::SMALL);
+                author_name_ui(ui, author);
+            });
         }
     }
 }
@@ -5245,9 +5283,23 @@ pub fn previewable(chip: &FileChip) -> bool {
 }
 
 /// Decode an image for a preview (T333), within limits (8192 pixels a side, 256 MiB while decoding), scaled down to
-/// `PREVIEW_WIDTH` pixels wide, and turned the way the camera noted (T430): a phone stores a photo as its sensor saw it
-/// and writes down which way is up. `None` for anything that is not such an image.
+/// `PREVIEW_WIDTH` pixels wide, and turned the way the camera noted (T430). `None` for anything that is not such an image.
 pub fn decode_preview(bytes: &[u8]) -> Option<egui::ColorImage> {
+    use image::metadata::Orientation;
+    let (decoded, turn) = decode_image(bytes)?;
+    // Scaled down first, so only the small picture is turned. A quarter turn makes its height the width.
+    let on_its_side = matches!(turn, Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH);
+    let (across, most) =
+        if on_its_side { (decoded.height(), (u32::MAX, PREVIEW_WIDTH as u32)) } else { (decoded.width(), (PREVIEW_WIDTH as u32, u32::MAX)) };
+    let mut small = if across > PREVIEW_WIDTH as u32 { decoded.thumbnail(most.0, most.1) } else { decoded };
+    small.apply_orientation(turn);
+    let rgba = small.to_rgba8();
+    Some(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
+}
+
+/// An image within the limits of `decode_preview`, as it is stored, and how it is to be turned: a phone stores a photo as its
+/// sensor saw it and writes down which way is up.
+fn decode_image(bytes: &[u8]) -> Option<(image::DynamicImage, image::metadata::Orientation)> {
     use image::ImageDecoder as _;
     use image::metadata::Orientation;
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
@@ -5260,15 +5312,7 @@ pub fn decode_preview(bytes: &[u8]) -> Option<egui::ColorImage> {
     let turn = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     limits.reserve(decoder.total_bytes()).ok()?;
     decoder.set_limits(limits).ok()?;
-    let decoded = image::DynamicImage::from_decoder(decoder).ok()?;
-    // Scaled down first, so only the small picture is turned. A quarter turn makes its height the width.
-    let on_its_side = matches!(turn, Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH);
-    let (across, most) =
-        if on_its_side { (decoded.height(), (u32::MAX, PREVIEW_WIDTH as u32)) } else { (decoded.width(), (PREVIEW_WIDTH as u32, u32::MAX)) };
-    let mut small = if across > PREVIEW_WIDTH as u32 { decoded.thumbnail(most.0, most.1) } else { decoded };
-    small.apply_orientation(turn);
-    let rgba = small.to_rgba8();
-    Some(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
+    Some((image::DynamicImage::from_decoder(decoder).ok()?, turn))
 }
 
 /// A time as `2024-03-05 14:07 UTC` (T350d2), for a window without a clock.

@@ -27,6 +27,7 @@ use crewcraft_proto::members::{MemberChange, MemberRole, Members};
 use crewcraft_proto::message::{CodecError, MAX_NAME};
 use crewcraft_proto::new_room::FoundPeople;
 use crewcraft_proto::people_groups::Group;
+use crewcraft_proto::pictures::{PictureAnswer, PictureAsk};
 use crewcraft_proto::polls::{Answer, NewPoll};
 use crewcraft_proto::presence::{Absence, Choice, MAX_STATUS_MINUTES, Presence, valid_text};
 use crewcraft_proto::receipts::Receipts;
@@ -1316,6 +1317,40 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         match self.exchange(Request::WorkHours(ask), 0, 0, deadline)? {
             (id, Response::Ok { cursor }) => Ok((id, cursor)),
             (_, Response::Error { code, .. }) => Err(ChatError::Rejected(code)),
+        }
+    }
+
+    /// Whether the server has profile pictures (`more::PICTURES`, task T561).
+    pub fn pictures_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::PICTURES != 0
+    }
+
+    /// List who has a profile picture, read one, or give the person's own (task T561): the cursor of a list, and the answer;
+    /// `None` when it is the list the person knows, or their own is kept.
+    pub fn picture(&mut self, ask: PictureAsk, deadline: Instant) -> Result<(u64, Option<PictureAnswer>), ChatError> {
+        if !self.pictures_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let (known, gives) = match &ask {
+            PictureAsk::List { known } => (*known, false),
+            PictureAsk::Of { .. } => (0, false),
+            PictureAsk::Give { .. } => (0, true),
+        };
+        let (id, cursor) = match self.exchange(Request::Picture(ask), 0, 0, deadline)? {
+            (id, Response::Ok { cursor }) => (id, cursor),
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        if gives || (known != 0 && cursor == known) {
+            return Ok((cursor, None));
+        }
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Picture { id: answered, answer } = event
+                    && answered == id
+                {
+                    return Ok((cursor, Some(answer)));
+                }
+            }
         }
     }
 

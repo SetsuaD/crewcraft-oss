@@ -87,7 +87,9 @@
 //! - tag 81 `WorkHours` (T559): `str user | u8 days | u16 from | u16 to | i16 offset`: when this person works (`work_hours`);
 //!   all 0: they do not say
 //! - tag 82 `Card` (T560): `str person | u8 by_operator (0 or 1) | details`: what the operator, or the person, gives of their
-//!   details from now on, as `crewcraft_proto::directory::write_details` writes them
+//!   details from now on, as `crewcraft_proto::directory::write_details` writes them;
+//! - tag 83 `Picture` (T561): `str person | u8 has (0 or 1) | with 1: 32 bytes`: the SHA-256 of the person's profile picture from
+//!   now on, or that they have none
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -496,6 +498,11 @@ pub enum Op {
         by_operator: bool,
         details: crewcraft_proto::directory::Details,
     },
+    /// The person's profile picture from now on, by its SHA-256 (task T561, `pictures`).
+    Picture {
+        person: String,
+        sha256: Option<[u8; 32]>,
+    },
     /// A person is in a named group, or no longer (task T520).
     PeopleGroup {
         name: String,
@@ -684,6 +691,12 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             encode_str(&mut out, person)?;
             out.push(u8::from(*by_operator));
             crewcraft_proto::directory::write_details(&mut out, details)?;
+        }
+        Op::Picture { person, sha256 } => {
+            out.push(PICTURE);
+            encode_str(&mut out, person)?;
+            out.push(u8::from(sha256.is_some()));
+            out.extend_from_slice(sha256.as_ref().map(<[u8; 32]>::as_slice).unwrap_or_default());
         }
         Op::Absence { user, absence } => {
             out.push(ABSENCE);
@@ -1257,6 +1270,18 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
                 return Err(CodecError::TrailingBytes);
             }
             Ok(Op::Card { person, by_operator, details })
+        }
+        PICTURE => {
+            let person = decode_str(bytes, &mut pos)?;
+            let sha256 = match bytes.get(pos..) {
+                None | Some([]) => return Err(CodecError::Truncated),
+                Some([0]) => None,
+                Some([1, rest @ ..]) if rest.len() < 32 => return Err(CodecError::Truncated),
+                Some([1, rest @ ..]) => Some(rest.try_into().map_err(|_| CodecError::TrailingBytes)?),
+                Some([0, ..]) => return Err(CodecError::TrailingBytes),
+                Some([other, ..]) => return Err(CodecError::BadKind(*other)),
+            };
+            Ok(Op::Picture { person, sha256 })
         }
         ABSENCE => {
             let user = decode_str(bytes, &mut pos)?;
@@ -1975,6 +2000,8 @@ const TEAM_LIKE: u8 = 80;
 const WORK_HOURS: u8 = 81;
 /// The tag of `Op::Card` (task T560).
 const CARD: u8 = 82;
+/// The tag of `Op::Picture` (task T561).
+const PICTURE: u8 = 83;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 
@@ -2525,6 +2552,8 @@ mod new_room_tests {
             works(None),
             card(true),
             card(false),
+            Op::Picture { person: "ana@example.org".into(), sha256: Some([7; 32]) },
+            Op::Picture { person: "ana@example.org".into(), sha256: None },
         ] {
             let mut bytes = encode_op(&op)?;
             assert_eq!(decode_op(&bytes)?, op);

@@ -155,6 +155,10 @@ pub enum Command {
     SetWorkHours { hours: Option<crewcraft_client_core::work_hours::Hours> },
     /// Find people, read a person's card, or give the person's own details (task T560).
     Directory(crewcraft_client_core::directory::DirectoryAsk),
+    /// Read the profile picture of `person` (task T561).
+    ShowPicture { person: String },
+    /// Make this image file the person's own profile picture, or take it away (task T561).
+    SetPicture { path: Option<std::path::PathBuf> },
     /// One page of a search over all messages (task T492).
     Find(crewcraft_client_core::find::Ask),
     /// One page of the files in all rooms (task T493).

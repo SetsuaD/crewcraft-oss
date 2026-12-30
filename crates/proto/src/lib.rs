@@ -38,6 +38,7 @@ pub mod message;
 pub mod more;
 pub mod new_room;
 pub mod people_groups;
+pub mod pictures;
 pub mod polls;
 pub mod posting;
 pub mod presence;

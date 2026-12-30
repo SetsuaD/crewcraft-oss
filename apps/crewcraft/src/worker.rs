@@ -60,6 +60,7 @@ use crewcraft_proto::meeting_notes::Notes;
 use crewcraft_proto::members::{Changes, MemberChange, MemberRole, Members};
 use crewcraft_proto::new_room::FoundPeople;
 use crewcraft_proto::people_groups::Group;
+use crewcraft_proto::pictures::{PictureAnswer, PictureAsk};
 use crewcraft_proto::polls::{NewPoll, Polls};
 use crewcraft_proto::receipts::Receipts;
 use crewcraft_proto::reports::{Handle, Reports};
@@ -81,6 +82,7 @@ use crate::file_manager::{FileManager, Folders};
 use crate::lab_client::LabError;
 use crate::library_tree::{self, Job};
 use crate::loopback::LoopbackError;
+use crate::pictures::picture_at;
 use crate::server_endpoint::ServerEndpoint;
 use crate::signed_in::{
     Credentials, E_BAD_TEXT, E_CONFLICT, E_NO_SUCH_DEVICE, E_NOT_ALLOWED, FileOpError, MeetingSave, ResumeTicket, SignedInSession, valid_room,
@@ -101,6 +103,8 @@ const HERE_EVERY: Duration = Duration::from_secs(20);
 const WATCHED_FOR: Duration = Duration::from_secs(60);
 /// How often the app asks when people work (task T559).
 const HOURS_EVERY: Duration = Duration::from_secs(60);
+/// How often the worker asks who has which profile picture (task T561).
+const PICTURES_EVERY: Duration = Duration::from_secs(60);
 /// How often the notes on the screen are asked for again (task T558).
 const NOTES_EVERY: Duration = Duration::from_secs(3);
 
@@ -328,6 +332,17 @@ pub enum Event {
         ask: DirectoryAsk,
         answer: Result<Option<DirectoryAnswer>, String>,
     },
+    /// Whether the server has profile pictures, before every `SignedIn` (task T561).
+    PicturesOffered(bool),
+    /// Who has a profile picture, each with a mark that changes with it, when that is another list than before.
+    Pictures(Vec<(String, u64)>),
+    /// The answer to `Command::ShowPicture`; empty when it could not be read.
+    Picture {
+        person: String,
+        bytes: Vec<u8>,
+    },
+    /// What `Command::SetPicture` said holds, or why it does not.
+    PictureSet(Result<(), String>),
     /// Whether the server says who writes a message, before every `SignedIn` (task T483).
     WritingOffered(bool),
     /// Whether the server lets moderators look into rooms, before every `SignedIn` (task T495).
@@ -1278,6 +1293,8 @@ enum Input {
         /// Where it goes in the room's library, if it is not for a message (task T542).
         put: Option<Put>,
     },
+    /// `Command::SetPicture` for a copy made only for it, removed afterwards (task T561).
+    PictureCopy(std::path::PathBuf),
     /// A picture from the clipboard (task T472).
     AttachPicture {
         room: String,
@@ -1496,6 +1513,8 @@ impl Worker {
             presence_known: 0,
             next_hours: Instant::now(),
             hours_known: 0,
+            next_pictures: Instant::now(),
+            pictures_known: 0,
             writing_sent: Default::default(),
             receipts_sent: None,
             reports_sent: None,
@@ -1611,6 +1630,11 @@ impl Worker {
     /// As `attach_copy`, or, with `put`, for the library of `room` (task T542).
     pub fn send_copy(&self, room: String, path: std::path::PathBuf, put: Option<Put>) -> bool {
         self.input(Input::AttachCopy { room, path, put })
+    }
+
+    /// Make the copy at `path` the person's profile picture, and remove it (task T561). False if the worker has stopped.
+    pub fn picture_copy(&self, path: std::path::PathBuf) -> bool {
+        self.input(Input::PictureCopy(path))
     }
 
     /// Show `folder` of the library of `room` in `manager`, and the libraries of all rooms with it, until the person signs out,
@@ -1778,6 +1802,9 @@ struct Run {
     /// When people's working hours are asked for next, and the cursor of the last answer in this session; 0: none yet.
     next_hours: Instant,
     hours_known: u64,
+    /// When to ask who has a profile picture again, and the cursor of the list the window has.
+    next_pictures: Instant,
+    pictures_known: u64,
     /// The room of the last `Event::Polls` and the version of the server's answer (T488).
     polls_known: Option<(String, u64)>,
     /// The poll whose names the window shows.
@@ -1954,6 +1981,13 @@ impl Run {
                 Some(Input::Command(Command::SetAbsence { absence })) => self.set_absence(absence),
                 Some(Input::Command(Command::SetWorkHours { hours })) => self.set_work_hours(hours),
                 Some(Input::Command(Command::Directory(ask))) => self.directory(ask),
+                Some(Input::Command(Command::ShowPicture { person })) => self.show_picture(person),
+                Some(Input::Command(Command::SetPicture { path })) => self.set_picture(path.map_or(Ok(Vec::new()), |path| picture_at(&path))),
+                Some(Input::PictureCopy(path)) => {
+                    // The copy goes here, before the window hears what came of it.
+                    let picture = picture_at(&OwnCopy(path).0);
+                    self.set_picture(picture);
+                }
                 Some(Input::Command(Command::SetStatus { choice, text, minutes })) => self.set_status(choice, &text, minutes),
                 Some(Input::Command(Command::Post { room, text })) => self.post(room, text),
                 Some(Input::Command(Command::Edit { room, target, text })) => self.edit(room, target, text),
@@ -2303,6 +2337,7 @@ impl Run {
         let absences_offered = session.absences_offered();
         let work_hours_offered = session.work_hours_offered();
         let directory_offered = session.directory_offered();
+        let pictures_offered = session.pictures_offered();
         let writing_offered = session.writing_offered();
         let libraries_offered = session.libraries_offered();
         let receipts_offered = session.receipts_offered();
@@ -2369,6 +2404,7 @@ impl Run {
         self.emit(Event::AbsencesOffered(absences_offered));
         self.emit(Event::WorkHoursOffered(work_hours_offered));
         self.emit(Event::DirectoryOffered(directory_offered));
+        self.emit(Event::PicturesOffered(pictures_offered));
         self.emit(Event::WritingOffered(writing_offered));
         self.emit(Event::ReceiptsOffered(receipts_offered));
         self.emit(Event::ReportsOffered(reports_offered));
@@ -2383,6 +2419,8 @@ impl Run {
         self.emit(Event::Library(News::Offered(libraries_offered)));
         self.presence_known = 0;
         self.hours_known = 0;
+        self.pictures_known = 0;
+        self.next_pictures = Instant::now();
         self.next_hours = Instant::now();
         self.next_here = Instant::now();
         self.emit(Event::Sections { offered: sections_offered, sections: self.sections.1.clone() });
@@ -3825,6 +3863,57 @@ impl Run {
         self.emit(Event::Directory { ask, answer });
     }
 
+    /// Make `picture` the person's profile picture; empty: they have none (T561).
+    fn set_picture(&mut self, picture: Result<Vec<u8>, String>) {
+        let answer = picture.and_then(|bytes| {
+            let Some(session) = self.session.as_mut() else { return Err(NOT_CONNECTED.to_owned()) };
+            session.picture(PictureAsk::Give { bytes }).map(|_| ()).map_err(|error| self.no_picture(error))
+        });
+        if answer.is_ok() {
+            self.next_pictures = Instant::now();
+            self.ask_pictures();
+        }
+        self.emit(Event::PictureSet(answer));
+    }
+
+    fn no_picture(&mut self, error: LabError) -> String {
+        crate::pictures::why(error).unwrap_or_else(|error| self.request_failed(error).to_string())
+    }
+
+    /// Read the profile picture of `person` (T561).
+    fn show_picture(&mut self, person: String) {
+        let bytes = match self.session.as_mut().map(|session| session.picture(PictureAsk::Of { person: person.clone() })) {
+            Some(Ok((_, Some(PictureAnswer::Bytes(bytes))))) => bytes,
+            // Their letters stay.
+            Some(Err(error)) => {
+                self.no_picture(error);
+                Vec::new()
+            }
+            _ => Vec::new(),
+        };
+        self.emit(Event::Picture { person, bytes });
+    }
+
+    /// Tell the window who has a profile picture, when that is due and another list than before (T561).
+    fn ask_pictures(&mut self) {
+        let first = self.pictures_known == 0;
+        if Instant::now() < self.next_pictures || (!first && self.last_used.elapsed() >= WATCHED_FOR) {
+            return;
+        }
+        self.next_pictures = Instant::now() + PICTURES_EVERY;
+        let Some(session) = self.session.as_mut().filter(|session| session.pictures_offered()) else { return };
+        match session.picture(PictureAsk::List { known: self.pictures_known }) {
+            Ok((known, Some(PictureAnswer::List(people)))) => {
+                self.pictures_known = known;
+                self.emit(Event::Pictures(people));
+            }
+            Ok(_) => {}
+            Err(error) => {
+                self.request_failed(error);
+            }
+        }
+    }
+
     /// Say when the person works, or that they do not say (T559).
     fn set_work_hours(&mut self, hours: Option<Hours>) {
         let answer = match self.session.as_mut().map(|session| session.give_work_hours(hours)) {
@@ -4948,6 +5037,7 @@ impl Run {
         self.heartbeat();
         self.say_here();
         self.ask_work_hours();
+        self.ask_pictures();
         self.refresh_activity(force, false);
         if self.saved_requested {
             self.refresh_saved(force);

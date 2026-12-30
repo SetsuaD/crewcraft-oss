@@ -495,10 +495,11 @@ impl DurableServer {
         })
     }
 
-    /// Remove these bytes, but for those a file still has.
-    fn remove_bytes(&self, gone: &[[u8; 32]]) {
+    /// Remove these bytes, but for those a file or a person's picture still has.
+    pub(crate) fn remove_bytes(&self, gone: &[[u8; 32]]) {
         for sha256 in gone {
             if !self.files.values().any(|file| file.sha256 == *sha256)
+                && !self.server().pictures.hashes().any(|picture| picture == sha256)
                 && let Some(store) = self.file_store()
             {
                 store.remove(sha256);
