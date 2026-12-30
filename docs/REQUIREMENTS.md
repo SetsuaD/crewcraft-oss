@@ -70,7 +70,7 @@ organization plug in its own identity provider and authorization service instead
   channel, but for a private one: its people are its own, always out of the team's, and only they are told of it. Channel
   names are unique within a team, and a team has a cap on channels. Leaving a team leaves all its
   channels, correctly even when that races other changes. Channels show posts with threaded replies; chats show message
-  bubbles.
+  bubbles. A post can have a title and can be an announcement, which it says in words wherever it is previewed.
 - **Personal room settings.** Each person can pin a room to the top of their list, mute it, hide it or mark it unread.
   A hidden room is still a real membership: search still finds it, and a new message in it does not unhide it.
 - **Mark as unread.** From a chosen message, the person's read position moves to just before that message. Without a

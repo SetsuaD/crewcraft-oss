@@ -99,6 +99,8 @@ under `tasks/`.
   Copy link on a message or a room gives a link that opens it in the app of anyone who is in that room, also from an
   email or a web page on Windows, Linux, Android and iPhone; so does an invitation link. On a computer CrewCraft runs
   once: starting it again shows the window that is open.
+  A line that starts with `# ` is a title, and one that starts with `#! ` is the headline of an announcement, on a band
+  across the message.
   The Format button writes the marks for you, around the words you select; so do Ctrl+B, Ctrl+I and Ctrl+E.
 - Send, edit and delete your own messages (an admin or an owner of a room can delete what others wrote in it, and the
   server's audit log says so); a line says where a message was deleted; what a message said before it was edited, for its

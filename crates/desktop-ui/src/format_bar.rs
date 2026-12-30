@@ -11,7 +11,7 @@ use egui::text::{CCursor, CCursorRange};
 use egui::text_edit::TextEditState;
 use egui::{Button, Context, Id, Key, KeyboardShortcut, Modifiers, ScrollArea, Ui};
 
-use crate::markup::{FENCE, is_fence, list_mark};
+use crate::markup::{ANNOUNCEMENT, FENCE, Kind, TITLE, is_fence, list_mark, title_mark};
 use crate::mentions::Field;
 use crate::{Window, go_to};
 
@@ -23,6 +23,8 @@ pub enum How {
     Struck,
     Code,
     Link,
+    Title,
+    Announcement,
     Bullets,
     Numbers,
     Quote,
@@ -30,8 +32,19 @@ pub enum How {
 }
 
 impl How {
-    pub const ALL: [Self; 9] =
-        [Self::Bold, Self::Italic, Self::Struck, Self::Code, Self::Link, Self::Bullets, Self::Numbers, Self::Quote, Self::CodeBlock];
+    pub const ALL: [Self; 11] = [
+        Self::Bold,
+        Self::Italic,
+        Self::Struck,
+        Self::Code,
+        Self::Link,
+        Self::Title,
+        Self::Announcement,
+        Self::Bullets,
+        Self::Numbers,
+        Self::Quote,
+        Self::CodeBlock,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -40,6 +53,8 @@ impl How {
             Self::Struck => "Strikethrough",
             Self::Code => "Code",
             Self::Link => "Link",
+            Self::Title => "Title",
+            Self::Announcement => "Announcement",
             Self::Bullets => "Bulleted list",
             Self::Numbers => "Numbered list",
             Self::Quote => "Quote",
@@ -72,7 +87,7 @@ pub fn change(text: &mut String, selected: Range<usize>, how: How) -> Range<usiz
         How::Struck => words(text, selected, "~~"),
         How::Code => words(text, selected, "`"),
         How::Link => link(text, selected),
-        How::Bullets | How::Numbers | How::Quote => lines(text, selected, how),
+        How::Title | How::Announcement | How::Bullets | How::Numbers | How::Quote => lines(text, selected, how),
         How::CodeBlock => code_block(text, selected),
     }
 }
@@ -104,7 +119,7 @@ fn parts(text: &str, selected: &Range<usize>) -> Vec<Range<usize>> {
 
 /// The bytes before the words of a line.
 fn line_mark(line: &str) -> usize {
-    if line.starts_with("> ") { 2 } else { list_mark(line).map_or(0, |mark| mark.end) }
+    if line.starts_with("> ") { 2 } else { title_mark(line).map(|(_, end)| end).or_else(|| list_mark(line).map(|mark| mark.end)).unwrap_or(0) }
 }
 
 /// Whether `mark` at the byte `at` can begin or end something: `_` in a name and `*` between numbers do not.
@@ -314,6 +329,8 @@ fn lines(text: &mut String, selected: Range<usize>, how: How) -> Range<usize> {
     let counts = |line: &str| only || how == How::Quote || !line.trim().is_empty();
     let has = |line: &str| match how {
         How::Quote => line.starts_with('>'),
+        How::Title => title_mark(line).is_some_and(|(kind, _)| kind == Kind::Title),
+        How::Announcement => title_mark(line).is_some_and(|(kind, _)| kind == Kind::Announcement),
         _ => list_mark(line).is_some_and(|mark| line[mark].starts_with(['-', '*']) == (how == How::Bullets)),
     };
     let take_off = was.iter().filter(|line| counts(line)).all(|line| has(line));
@@ -324,6 +341,16 @@ fn lines(text: &mut String, selected: Range<usize>, how: How) -> Range<usize> {
             if !counts(line) {
                 return (*line).to_owned();
             }
+            if matches!(how, How::Title | How::Announcement) {
+                // A title is nothing else: not an item, a quote or the other kind.
+                let mark = match how {
+                    _ if take_off => "",
+                    How::Announcement => ANNOUNCEMENT,
+                    _ => TITLE,
+                };
+                return format!("{mark}{}", &line[line_mark(line)..]);
+            }
+            let line = &title_mark(line).map_or(*line, |(_, end)| &line[end..]);
             if how == How::Quote {
                 let words = line.strip_prefix('>').map(|words| words.strip_prefix(' ').unwrap_or(words));
                 return if take_off { words.unwrap_or(line).to_owned() } else { words.map_or_else(|| format!("> {line}"), |_| (*line).to_owned()) };

@@ -1,0 +1,27 @@
+{
+  "id": "T537-post-titles",
+  "title": "Posts have titles, and announcements stand out",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "crates/desktop-ui/src/format_bar.rs",
+    "crates/desktop-ui/src/markup.rs",
+    "crates/desktop-ui/src/rich_text.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/PARITY.md",
+    "docs/REQUIREMENTS.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t537_post_titles.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t537_post_titles",
+  "depends_on": [
+    "T474-lists-quotes-code",
+    "T475-format-buttons",
+    "T535-posts-with-replies"
+  ],
+  "spec": "A line of a message that starts with '# ' is a title, drawn larger and bold. One that starts with '#! ' is the headline of an announcement: it stands on a band across the message, under the word 'Announcement', which previews, notifications and quotes have as 'Announcement: ' before the headline. The mark has to begin the line and be followed by words, and means nothing in a quote or in code. The Format buttons Title and Announcement put the mark on the lines that are selected, or the one with the cursor, and take it off again; a line is a title of one kind, an item of a list or a quote, not two of them. The band is seen on every bubble, one's own too. That a message was edited stands after the title, not in it. A screen reader has each title as a heading, while the message stays one text. The marks are part of the text: the server and the wire do not change, the command line shows and sends them as typed, and so does an app that does not know them.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/ACCESSIBILITY.md"
+  ]
+}

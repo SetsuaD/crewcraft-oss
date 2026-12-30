@@ -1,6 +1,7 @@
 //! Reads what someone typed into words and how they are drawn: bold, italic, struck and code words, links, lists, quotes
-//! and blocks of code (tasks T473, T474). `text::formatted` gives it what a message's HTML was made from; `rich_text`
-//! draws the result. Whatever is not one of these marks, or is never closed, stays as it was typed. Calls nothing.
+//! and blocks of code (tasks T473, T474), and titles (T537). `text::formatted` gives it what a message's HTML was made
+//! from; `rich_text` draws the result. Whatever is not one of these marks, or is never closed, stays as it was typed.
+//! Calls nothing.
 //!
 //! - `**bold**`, `*italic*`, `_italic_`, `~~struck~~`: the marks stand next to the words, on one line; `_` only around
 //!   whole words, so that `a_file_name` stays one.
@@ -9,6 +10,7 @@
 //!   message of CrewCraft (T498).
 //! - A line that starts with `- `, `* `, `1. ` or `1) ` is an item of a list, further in with two spaces for each
 //!   step; lines that start with `> ` are a quote; lines between two lines of three backticks are a block of code.
+//! - A line that starts with `# ` is a title, and one that starts with `#! ` the headline of an announcement.
 
 use std::ops::Range;
 
@@ -39,13 +41,16 @@ pub enum Kind {
     Code,
     /// An item of a list, this many steps in.
     Item(usize),
+    Title,
+    /// The headline of an announcement.
+    Announcement,
 }
 
 /// Lines of a message that are drawn as one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
     pub kind: Kind,
-    /// What stands before the words: a bullet, a number, the `>` of a quote.
+    /// What stands before the words: a bullet, a number, the `>` of a quote, that it is an announcement.
     pub mark: Range<usize>,
     pub range: Range<usize>,
 }
@@ -69,7 +74,7 @@ impl Formatted {
     /// Add a remark of the app's own at the end.
     pub(crate) fn remark(&mut self, remark: &str) {
         match self.blocks.last_mut() {
-            Some(last) if !matches!(last.kind, Kind::Code | Kind::Quote) => {
+            Some(last) if !matches!(last.kind, Kind::Code | Kind::Quote | Kind::Title | Kind::Announcement) => {
                 self.text.push_str("  ");
                 self.text.push_str(remark);
                 last.range.end = self.text.len();
@@ -129,7 +134,7 @@ pub fn read(typed: &str) -> Formatted {
             Some((Kind::Quote, "> ".to_owned(), quote.join("\n")))
         } else {
             at += 1;
-            item(line).map(|(steps, mark, words)| (Kind::Item(steps), mark, words.to_owned()))
+            title(line).or_else(|| item(line).map(|(steps, mark, words)| (Kind::Item(steps), mark, words.to_owned())))
         };
         if let Some((kind, mark, words)) = block {
             lines_as_typed(&mut out, &lines[plain..from]);
@@ -151,6 +156,8 @@ fn lines_as_typed(out: &mut Formatted, lines: &[&str]) {
 }
 
 pub(crate) const FENCE: &str = "```";
+pub(crate) const TITLE: &str = "# ";
+pub(crate) const ANNOUNCEMENT: &str = "#! ";
 
 /// Whether a block of code starts after this line: three backticks, and at most the name of a language.
 pub(crate) fn is_fence(line: &str) -> bool {
@@ -159,6 +166,22 @@ pub(crate) fn is_fence(line: &str) -> bool {
 
 fn quoted(line: &str) -> Option<&str> {
     if line.trim_end() == ">" { Some("") } else { line.strip_prefix("> ") }
+}
+
+/// A line that is a title. An announcement says so in words, which previews and a screen reader have too.
+fn title(line: &str) -> Option<(Kind, String, String)> {
+    let (kind, mark) = title_mark(line)?;
+    let words = line[mark..].trim();
+    let says = if kind == Kind::Announcement { "Announcement: " } else { "" };
+    (!words.is_empty()).then(|| (kind, says.to_owned(), words.to_owned()))
+}
+
+/// What kind of title `line` is marked as, and how many bytes the mark takes.
+pub(crate) fn title_mark(line: &str) -> Option<(Kind, usize)> {
+    [(Kind::Title, TITLE), (Kind::Announcement, ANNOUNCEMENT)]
+        .into_iter()
+        .find(|(_, mark)| line.starts_with(mark))
+        .map(|(kind, mark)| (kind, mark.len()))
 }
 
 /// The steps in, the mark and the words of a line that is an item of a list.
