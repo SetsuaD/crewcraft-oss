@@ -222,6 +222,8 @@ pub enum ReadError {
 pub struct ServiceRoom {
     pub slug: String,
     pub reads: bool,
+    /// It may post there, and not only suggest messages (task T555).
+    pub posts: bool,
 }
 
 impl DurableServer {
@@ -247,10 +249,16 @@ impl DurableServer {
         Ok(true)
     }
 
-    /// The rooms the service at `address` is in, by short name, and which of them it may read.
+    /// The rooms the service at `address` is in, by short name, and in which of them it may read and post.
     pub fn service_rooms(&self, address: &str) -> Vec<ServiceRoom> {
         let rooms = self.server.rooms_of(address).into_iter();
-        rooms.map(|room| ServiceRoom { reads: self.service_reads.from(&self.server, &room.slug, address).is_some(), slug: room.slug }).collect()
+        rooms
+            .map(|room| ServiceRoom {
+                reads: self.service_reads.from(&self.server, &room.slug, address).is_some(),
+                posts: self.server.room(&room.slug).is_ok_and(|room| room.is_poster(address)),
+                slug: room.slug,
+            })
+            .collect()
     }
 
     /// The rooms the service at `address` is in whose short name comes after `after`, as many as fit a page (task T551).

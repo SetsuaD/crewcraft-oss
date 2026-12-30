@@ -410,11 +410,13 @@ person's own app is told which of their rooms are archived.
 Who can write in a room (T521). A room's admins and owners say it, in the same journal record and with a line in the
 room: everyone, only admins with replies by everyone, or only admins. The server holds a member to it when they post,
 quote, forward, attach, ask a poll, pin, or have a message sent later, which is checked again at its time; replies follow
-the second and third rule. Admins and owners are free of it, and so is a service, which is in a room only to post there.
+the second and third rule. Admins and owners are free of it, and so is a service, which is in a room to post there.
 Changing or deleting what one wrote before, reactions, votes, calls and meetings are not posts and stay as they were. An
 admin or an owner can let a single member post all the same (T540), with a line in the room; a guest cannot be let. That
 ends when the member leaves the room or is taken out, when their role changes, and when everyone is let write, so a later
-rule starts without exceptions. In a channel of a team it is said for that channel alone. A conversation that is or was a direct message takes no such rule. An app from before this feature is not told the rule and
+rule starts without exceptions. A service is let only suggest messages in the same way (T555), in any room but a
+conversation of the people in it: then every post and reply of it is refused, whatever its role, until an admin lets it post
+again. That does not end when it leaves the room or its role changes, and it can be said before it is in the room. In a channel of a team it is said for that channel alone. A conversation that is or was a direct message takes no such rule. An app from before this feature is not told the rule and
 its posts are refused.
 
 Teams and channels (T533). A team is a set of rooms, and its people are the people of one of them, General. There is no

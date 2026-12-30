@@ -43,7 +43,7 @@
 //! - `[VERSION, "service-join", name, room, owner]` and `[VERSION, "service-leave", name, room, owner]` are answered
 //!   `["ok"]` (task T620e);
 //! - `[VERSION, "service-read", name, room, owner, "on" or "off"]` is answered `["ok", "changed"]` or `["ok", "already so"]`,
-//!   and `[VERSION, "service-rooms", name]` `["rooms", lines]`, one line per room as `service_admin::rooms_of` writes them,
+//!   as is `[VERSION, "service-post", name, room, owner, "on" or "off"]` (task T555), and `[VERSION, "service-rooms", name]` `["rooms", lines]`, one line per room as `service_admin::rooms_of` writes them,
 //!   at most `DEVICE_LINES_BYTES` of them (task T622b);
 //! - `[VERSION, "service-direct", name, "on" or "off"]` and `[VERSION, "service-look", name, "on" or "off"]` are answered as
 //!   `person-moderator` is (tasks T552 and T554).
@@ -233,6 +233,12 @@ fn answer(
         [VERSION, "service-read", name, room, owner, on @ ("on" | "off")] => {
             let change = |accounts: &mut AccountStore, rooms: &mut DurableServer| {
                 service_admin::reading(accounts, rooms, record, name, room, &canonical(owner)?, *on == "on")
+            };
+            both(accounts, rooms, change).map(|changed| vec!["ok".to_owned(), if changed { "changed" } else { "already so" }.to_owned()])
+        }
+        [VERSION, "service-post", name, room, owner, on @ ("on" | "off")] => {
+            let change = |accounts: &mut AccountStore, rooms: &mut DurableServer| {
+                service_admin::posting(accounts, rooms, record, name, room, &canonical(owner)?, *on == "on")
             };
             both(accounts, rooms, change).map(|changed| vec!["ok".to_owned(), if changed { "changed" } else { "already so" }.to_owned()])
         }
@@ -666,6 +672,18 @@ impl ControlClient {
     /// (task T622b).
     pub fn service_read(mut self, name: &str, room: &str, owner: &str, on: bool) -> io::Result<bool> {
         write_message(&mut self.0, &[VERSION, "service-read", name, room, owner, if on { "on" } else { "off" }])?;
+        let reply = read_message(&mut self.0)?;
+        match reply.as_slice() {
+            [ok, done] if ok == "ok" && done == "changed" => Ok(true),
+            [ok, done] if ok == "ok" && done == "already so" => Ok(false),
+            other => Err(refused(other)),
+        }
+    }
+
+    /// Let the service `name` post in `room`, or only suggest messages there, as its `owner` (task T555). Returns whether
+    /// anything changed.
+    pub fn service_post(mut self, name: &str, room: &str, owner: &str, on: bool) -> io::Result<bool> {
+        write_message(&mut self.0, &[VERSION, "service-post", name, room, owner, if on { "on" } else { "off" }])?;
         let reply = read_message(&mut self.0)?;
         match reply.as_slice() {
             [ok, done] if ok == "ok" && done == "changed" => Ok(true),

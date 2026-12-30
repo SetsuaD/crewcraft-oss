@@ -1,0 +1,37 @@
+{
+  "id": "T555-suggest-only",
+  "title": "A room lets a service only suggest messages",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "apps/crewcraft-server/src/control.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/service_admin.rs",
+    "apps/crewcraft-server/tests/t555_service_post.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/service_cli.rs",
+    "crates/desktop-ui/src/members.rs",
+    "crates/desktop-ui/tests/t555_suggest_only_window.rs",
+    "crates/proto/src/posting.rs",
+    "crates/server-core/src/members.rs",
+    "crates/server-core/src/room_service.rs",
+    "crates/server-core/src/service_reads.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/PARITY.md",
+    "docs/SECURITY-DESIGN.md",
+    "docs/SERVER.md"
+  ],
+  "test_path": "crates/server-core/tests/t555_suggest_only.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t555_suggest_only",
+  "depends_on": [
+    "T540-single-posters",
+    "T553-suggested-messages"
+  ],
+  "spec": "An admin or an owner of a room lets a service only suggest messages there (`members::MemberChange::StopPosts` of a service) or post again (`AllowPosts`), in any room but a conversation of its people. Then every post and reply of the service there is refused as not allowed, whatever its role; suggestions (T553) go on. It holds when the service leaves and comes back, when its role or the room's rule changes, and after a restart, and the room gets one line for each change. The posters frame lists the services that may post. The operator says it with `crewcraft-server service-post <data> <service> <room> <owner> on|off`, also before the service is in the room. In the app it is a choice under Change in the Members pane.",
+  "status": "done",
+  "context": [
+    "crates/server-core/src/members.rs",
+    "crates/server-core/src/room_service.rs",
+    "crates/desktop-ui/src/members.rs",
+    "docs/SERVER.md"
+  ]
+}

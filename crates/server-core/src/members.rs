@@ -100,6 +100,15 @@ pub(crate) fn own_changes(server: &Server, slug: &str) -> Changes {
 
 /// The words of the line for `change`, made by `actor` to `person`.
 fn line(actor: &str, person: &str, change: MemberChange) -> String {
+    if let Some(name) = crewcraft_proto::service::name_of(person) {
+        match change {
+            MemberChange::AllowPosts => return format!("{actor} let the service {name} post in this room."),
+            MemberChange::StopPosts => {
+                return format!("{actor} let the service {name} only suggest messages in this room, which somebody here sends or not.");
+            }
+            _ => {}
+        }
+    }
     let role = match change {
         MemberChange::Add => return format!("{actor} added {person}."),
         MemberChange::Remove if actor == person => return format!("{person} left."),
@@ -189,16 +198,18 @@ impl DurableServer {
         Ok(Members { mine, changes: changes_of(&self.server, slug), more, people })
     }
 
-    /// Whom of the people `members_of` lists the room `slug` lets post though only admins may (task T540), in their order.
+    /// Whom of the people `members_of` lists the room `slug` lets post though only admins may (task T540), and its services
+    /// that may post and not only suggest messages (task T555), in their order.
     pub(crate) fn posters_of(&self, slug: &str, listed: &Members) -> Vec<String> {
         let Ok(room) = self.server.room(slug) else { return Vec::new() };
-        listed.people.iter().map(|(person, _)| person).filter(|person| room.posters().contains(*person)).cloned().collect()
+        listed.people.iter().map(|(person, _)| person).filter(|person| room.is_poster(person)).cloned().collect()
     }
 
     /// Let `person` post in the room `slug` though only admins may, or no longer (task T540): `change_member`, for a change
     /// that is about what the person may do here and not about who is in the room, so that it is made in a channel of a
     /// whole team too. Checks, in order: `actor` is in the room; it is a room with a rule of its own to except someone
-    /// from; `actor` is an admin or an owner; `person` is in it, and no guest; and `actor`'s message bucket.
+    /// from, but for a service, which may only suggest messages after it (task T555); `actor` is an admin or an owner;
+    /// `person` is in it, and no guest; and `actor`'s message bucket.
     fn change_poster(&mut self, actor: &str, asked: &Asked<'_>, now_ms: u64) -> Result<u64, MemberError> {
         let Asked { room: slug, person, change, .. } = *asked;
         let room = self.server.room(slug).map_err(|_| MemberError::NoSuchRoom)?;
@@ -210,9 +221,12 @@ impl DurableServer {
             return Err(MemberError::NotAllowed);
         }
         let rule = room.rule_for(person);
+        let service = crewcraft_proto::service::name_of(person).is_some();
         match room.role(person) {
             None => return Err(MemberError::NoSuchPerson),
             Some(Role::Guest) => return Err(MemberError::NotAllowed),
+            Some(_) if service && room.is_poster(person) == (change == MemberChange::AllowPosts) => return Ok(room.head()),
+            Some(_) if service => {}
             // An admin posts anyway.
             Some(Role::Admin | Role::Owner) => return Ok(room.head()),
             Some(Role::Member) if rule.free == (change == MemberChange::AllowPosts) => return Ok(room.head()),
@@ -223,6 +237,27 @@ impl DurableServer {
             return Err(MemberError::RateLimited);
         }
         self.change_and_record(slug, actor, person, change, now_ms).map_err(MemberError::Durable)
+    }
+
+    /// Let the service at `address` post in the room `slug` (`on`), or only suggest messages there, as `owner` (task T555).
+    /// Returns whether anything changed: it did not when it was so already. It can be said before the service is in the room,
+    /// so that it never posts there. The room gets one line that says it. Checks, in order: the room, which is no
+    /// conversation of its people; and `owner` is one of its owners.
+    pub fn let_service_post(&mut self, slug: &str, owner: &str, address: &str, on: bool, now_ms: u64) -> Result<bool, MemberError> {
+        self.check_alive().map_err(MemberError::Durable)?;
+        let room = self.server.room(slug).map_err(|_| MemberError::NoSuchRoom)?;
+        if own_changes(&self.server, slug) != Changes::Any {
+            return Err(MemberError::Fixed);
+        }
+        if room.role(owner) != Some(Role::Owner) || crewcraft_proto::service::name_of(address).is_none() {
+            return Err(MemberError::NotAllowed);
+        }
+        if room.is_poster(address) == on {
+            return Ok(false);
+        }
+        let change = if on { MemberChange::AllowPosts } else { MemberChange::StopPosts };
+        self.change_and_record(slug, owner, address, change, now_ms).map_err(MemberError::Durable)?;
+        Ok(true)
     }
 
     /// Make one `change` to `person` in the room `slug` as `actor`, and return the cursor of the line it wrote there,

@@ -153,12 +153,13 @@ fn only_owner(list: &Members) -> bool {
 /// What the person may do to someone with `role` (`own`: to themselves, other than leaving), by the server's rules: an
 /// owner gives any role and removes anyone, and steps down once someone else is an owner; an admin only acts on those
 /// below an admin. Both let a member post where only admins may, or no longer: `posts` says whether the person is let,
-/// and is none where nobody needs to be (T540).
-fn choices(list: &Members, role: MemberRole, own: bool, posts: Option<bool>) -> Vec<MemberChange> {
+/// and is none where nobody needs to be (T540). A service with any role is let post,
+/// or only suggest messages (T555).
+fn choices(list: &Members, (person, role): (&str, MemberRole), own: bool, posts: Option<bool>) -> Vec<MemberChange> {
     let roles = list.changes == Changes::Any;
     let removes = list.changes != Changes::Fixed;
     let mut offered = Vec::new();
-    if let Some(let_post) = posts.filter(|_| list.mine >= MemberRole::Admin && role == MemberRole::Member) {
+    if let Some(let_post) = posts.filter(|_| list.mine >= MemberRole::Admin && (role == MemberRole::Member || is_service(person))) {
         offered.push(if let_post { MemberChange::StopPosts } else { MemberChange::AllowPosts });
     }
     match (list.mine, own) {
@@ -188,20 +189,35 @@ fn choices(list: &Members, role: MemberRole, own: bool, posts: Option<bool>) -> 
     offered
 }
 
+fn is_service(address: &str) -> bool {
+    crewcraft_proto::service::name_of(address).is_some()
+}
+
 /// Whether the person has a Change button in `list`.
 fn offers(list: &Members, person: &str, me: &str, posts: Option<bool>) -> bool {
-    role_in(list, person).is_some_and(|role| !choices(list, role, person == me, posts).is_empty())
+    role_in(list, person).is_some_and(|role| !choices(list, (person, role), person == me, posts).is_empty())
 }
 
-/// Whether `person` is let post though only admins may; none in a room without such a rule (`ruled`), or when the server
-/// does not say.
-fn let_post(posters: Option<&Vec<String>>, ruled: bool, person: &str) -> Option<bool> {
-    posters.filter(|_| ruled).map(|posters| posters.iter().any(|poster| poster == person))
+/// Of whom a room says whether they may post.
+#[derive(Clone, Copy)]
+struct Says {
+    /// Of its members: only admins may.
+    members: bool,
+    /// Of its services (T555): it is no conversation of the people in it, such as a direct message with one.
+    services: bool,
 }
 
-/// What a change is called on its button.
-fn choice_text(change: MemberChange, own: bool) -> &'static str {
+/// Whether `person` is let post though only admins may, or for a service whether it posts and does not only suggest
+/// messages; none in a room that does not say it, or when the server does not.
+fn let_post(posters: Option<&Vec<String>>, says: Says, person: &str) -> Option<bool> {
+    posters.filter(|_| if is_service(person) { says.services } else { says.members }).map(|posters| posters.iter().any(|poster| poster == person))
+}
+
+/// What a change to `person` is called on its button.
+fn choice_text(person: &str, change: MemberChange, own: bool) -> &'static str {
     match (change, own) {
+        (MemberChange::AllowPosts, _) if is_service(person) => "Let it post",
+        (MemberChange::StopPosts, _) if is_service(person) => "Let it only suggest messages",
         (MemberChange::Add, _) => "Add",
         (MemberChange::Remove, true) => "Leave room",
         (MemberChange::Remove, false) => "Remove from room",
@@ -228,8 +244,8 @@ fn question(room: &str, person: &str, change: MemberChange, own: bool) -> (Strin
         (MemberChange::Remove, true) => (format!("Leave {room}? You will no longer see its messages."), "Stay", "Leave room"),
         (MemberChange::Remove, false) => (format!("Remove {person} from {room}?"), "Keep", "Remove"),
         (MemberChange::MakeOwner, false) => (format!("Make {person} an owner? They will be able to remove you."), "Cancel", "Make owner"),
-        (_, true) => ("Stop being an owner? Only an owner can make you one again.".to_owned(), "Cancel", choice_text(change, true)),
-        (_, false) => (format!("{} for {person}?", choice_text(change, false)), "Cancel", choice_text(change, false)),
+        (_, true) => ("Stop being an owner? Only an owner can make you one again.".to_owned(), "Cancel", choice_text(person, change, true)),
+        (_, false) => (format!("{} for {person}?", choice_text(person, change, false)), "Cancel", choice_text(person, change, false)),
     }
 }
 
@@ -257,6 +273,7 @@ fn done(person: &str, change: MemberChange, own: bool) -> String {
         MemberChange::Add => return format!("Added {person}."),
         MemberChange::Remove => return format!("Removed {person}."),
         MemberChange::AllowPosts => return format!("{person} is allowed to post now."),
+        MemberChange::StopPosts if is_service(person) => return format!("{person} only suggests messages here now."),
         MemberChange::StopPosts => return format!("{person} is no longer allowed to post."),
         MemberChange::MakeMember => "a member",
         MemberChange::MakeAdmin => "an admin",
@@ -265,9 +282,14 @@ fn done(person: &str, change: MemberChange, own: bool) -> String {
     if own { format!("You are now {role}.") } else { format!("{person} is now {role}.") }
 }
 
-fn row_text(address: &str, role: MemberRole, own: bool, posts: bool) -> String {
+/// `posts` as `let_post` says it.
+fn row_text(address: &str, role: MemberRole, own: bool, posts: Option<bool>) -> String {
     let role = role_word(role);
-    let posts = if posts { ", allowed to post" } else { "" };
+    let posts = match posts {
+        Some(false) if is_service(address) => ", only suggests messages",
+        Some(true) if !is_service(address) => ", allowed to post",
+        _ => "",
+    };
     if own { format!("{address} (you), {role}{posts}") } else { format!("{address}, {role}{posts}") }
 }
 
@@ -378,11 +400,11 @@ impl Window {
         }
         let show = self.members_show();
         let adds = self.adds_to(&members);
-        let ruled = self.details.ruled(room);
+        let says = self.says_who_posts(room, members.changes);
         let me = &self.email;
         let pane = &mut self.members;
         let posters = pane.posters.as_ref();
-        let offers = |members: &Members, person: &str| offers(members, person, me, let_post(posters, ruled, person));
+        let offers = |members: &Members, person: &str| offers(members, person, me, let_post(posters, says, person));
         let before = pane.list.take();
         let stale = |person: &str| before.as_deref().is_none_or(|old| old.mine != members.mine || role_in(old, person) != role_in(&members, person));
         let mut closed = None;
@@ -419,11 +441,15 @@ impl Window {
         pane.failed = None;
     }
 
+    fn says_who_posts(&self, room: &str, changes: Changes) -> Says {
+        Says { members: self.details.ruled(room), services: changes == Changes::Any || self.teams.kind(room).is_some() }
+    }
+
     /// What the person may do now to `person`, one of those listed.
     fn offered_to(&self, person: &str) -> Vec<MemberChange> {
         let Some((list, room)) = self.members.list.as_deref().zip(self.members.room.as_deref()) else { return Vec::new() };
-        let posts = let_post(self.members.posters.as_ref(), self.details.ruled(room), person);
-        role_in(list, person).map_or_else(Vec::new, |role| choices(list, role, person == self.email, posts))
+        let posts = let_post(self.members.posters.as_ref(), self.says_who_posts(room, list.changes), person);
+        role_in(list, person).map_or_else(Vec::new, |role| choices(list, (person, role), person == self.email, posts))
     }
 
     /// Make a `change` to what rows of the open pane offer (T540). Choices that are not the same any more are put away, so that
@@ -557,7 +583,7 @@ impl Window {
         let away: Vec<_> = self.members.list.iter().flat_map(|list| &list.people).map(|(person, _)| away(person)).collect();
         let status = &self.status;
         let (looked_into, service_looks) = (self.look_into.offered, self.look_into.service_looks);
-        let ruled = self.details.ruled(room);
+        let says = self.says_who_posts(room, self.members.list.as_deref().map_or(Changes::Fixed, |list| list.changes));
         let details = &mut self.details;
         let (teams, sharing) = (&self.teams.list, &mut self.sharing);
         let pane = &mut self.members;
@@ -644,12 +670,12 @@ impl Window {
             for (index, (address, role)) in list.people.iter().enumerate() {
                 let shown = shown.get(index).cloned().flatten();
                 let own = *address == me;
-                let posts = let_post(pane.posters.as_ref(), ruled, address);
-                let offered = choices(&list, *role, own, posts);
+                let posts = let_post(pane.posters.as_ref(), says, address);
+                let offered = choices(&list, (address, *role), own, posts);
                 part(ui, ("members-row", address), |ui| {
                     let mut focused = false;
                     ui.horizontal_wrapped(|ui| {
-                        let mut text = row_text(address, *role, own, posts == Some(true));
+                        let mut text = row_text(address, *role, own, posts);
                         if let Some(shown) = &shown {
                             status.mark(ui, shown.state, ui.text_style_height(&egui::TextStyle::Body));
                             text = format!("{text}. {}", crate::shown_words(shown));
@@ -691,7 +717,7 @@ impl Window {
                     } else if pane.choosing.as_ref() == Some(address) {
                         ui.horizontal_wrapped(|ui| {
                             for (index, change) in offered.iter().enumerate() {
-                                let text = choice_text(*change, own);
+                                let text = choice_text(address, *change, own);
                                 let button = ui.add_enabled(!busy, Button::new(text));
                                 if !own {
                                     ui.ctx().accesskit_node_builder(button.id, |node| node.set_label(format!("{text}: {address}")));

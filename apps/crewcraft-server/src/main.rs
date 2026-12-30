@@ -145,6 +145,9 @@ crewcraft-server service-leave <data-directory> <service-name> <room> <owner>
 crewcraft-server service-read <data-directory> <service-name> <room> <owner> on|off
     Let a service that is in a room read what is written there from now on, or end that, in the name of one of the
     room's owners. The room gets a line that says so. Without it a service can only post.
+crewcraft-server service-post <data-directory> <service-name> <room> <owner> on|off
+    Off: the service may no longer post in the room, only suggest messages that somebody there sends. Said before
+    service-join it never posts there. The room gets a line that says so.
 crewcraft-server service-direct <data-directory> <service-name> on|off
     Let people write to a service directly, as to a person, or no longer. They find it when they start a direct
     message, and it reads what they write there.
@@ -152,7 +155,7 @@ crewcraft-server service-look <data-directory> <service-name> on|off
     Let a service read every room of the server without being in it, or no longer. It never sees a direct message or
     somebody's own notes. The app tells people that a service can do this, and the audit log has each page it reads.
 crewcraft-server service-rooms <data-directory> <service-name>
-    List the rooms a service is in: short name, reads or posts (only posts), one of the owners, and the room's name.
+    List the rooms a service is in: short name, what it may do, one of the owners, and the room's name.
 crewcraft-server service-notice-room <data-directory> <service-name> <person> <room-name> [--pin]
     Make the room in which a service posts its notices for a person (service notify) before the first one. With --pin it
     goes to the top of their list, unless they changed a setting of that room themselves. Safe to run again.
@@ -261,13 +264,9 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [command, data, name, room, owner] if command == "service-join" => {
             service_room(Path::new(data), text_arg(name)?, text_arg(room)?, &lab_email(owner)?, true)?
         }
-        [command, data, name, room, owner, on] if command == "service-read" => {
-            let on = match text_arg(on)? {
-                "on" => true,
-                "off" => false,
-                _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "say on or off")),
-            };
-            service_read(Path::new(data), text_arg(name)?, text_arg(room)?, &lab_email(owner)?, on)?
+        [command, data, name, room, owner, on] if (command == "service-read" || command == "service-post") && (on == "on" || on == "off") => {
+            let change = if command == "service-read" { service_read } else { service_post };
+            change(Path::new(data), text_arg(name)?, text_arg(room)?, &lab_email(owner)?, on == "on")?
         }
         [command, data, name, on] if command == "service-direct" && (on == "on" || on == "off") => {
             service_direct(Path::new(data), text_arg(name)?, on == "on")?
@@ -783,6 +782,22 @@ fn service_read(data: &Path, name: &str, room: &str, owner: &str, on: bool) -> i
         (true, false) => println!("Service {name} may read {room} already."),
         (false, true) => println!("Service {name} may no longer read {room}. The room was told."),
         (false, false) => println!("Service {name} was not reading {room}."),
+    }
+    Ok(())
+}
+
+/// `service-post` (task T555): the service may post in the room, or only suggest messages there.
+fn service_post(data: &Path, name: &str, room: &str, owner: &str, on: bool) -> io::Result<()> {
+    let changed = ask_or_open!(data, running => running.service_post(name, room, owner, on)?, {
+        let (mut installation, _) = open_offline(data)?;
+        let (accounts, rooms) = (&installation.accounts, &mut installation.rooms);
+        service_admin::posting(accounts, rooms, now_in(&Audit::open(data)), name, room, owner, on).map_err(io::Error::other)?
+    });
+    match (on, changed) {
+        (true, true) => println!("Service {name} may post in {room} when it is in it. The room was told."),
+        (true, false) => println!("Service {name} may post in {room} already, when it is in it."),
+        (false, true) => println!("Service {name} may only suggest messages in {room}, not post. The room was told."),
+        (false, false) => println!("Service {name} may only suggest messages in {room} already."),
     }
     Ok(())
 }

@@ -217,7 +217,8 @@ impl fmt::Display for ServiceError {
             ),
             Self::NotPosted(E_RATE_LIMITED) => f.write_str("nothing was posted: the service posted too much in a short time; try again in a moment"),
             Self::NotPosted(E_NOT_ALLOWED) => f.write_str(
-                "nothing was posted: the room takes no posts from this service. For a notice: the person took the service out of that room. \
+                "nothing was posted: the room takes no posts from this service, or lets it only suggest messages (crewcraft-server service-post). \
+                 For a notice: the person took the service out of that room. \
                  For a direct message: so did they, or people may not write to this service (crewcraft-server service-direct). \
                  For a reply: the service may not read the room",
             ),

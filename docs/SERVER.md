@@ -252,6 +252,7 @@ sudo -u crewcraft crewcraft-server service-remove /var/lib/crewcraft billing
 sudo -u crewcraft crewcraft-server service-join /var/lib/crewcraft billing invoices owner@example.org
 sudo -u crewcraft crewcraft-server service-leave /var/lib/crewcraft billing invoices owner@example.org
 sudo -u crewcraft crewcraft-server service-read /var/lib/crewcraft billing invoices owner@example.org on      # or off
+sudo -u crewcraft crewcraft-server service-post /var/lib/crewcraft helper plans owner@example.org off      # or on
 sudo -u crewcraft crewcraft-server service-rooms /var/lib/crewcraft billing
 sudo -u crewcraft crewcraft-server service-direct /var/lib/crewcraft helper on      # or off
 sudo -u crewcraft crewcraft-server service-look /var/lib/crewcraft helper on      # or off
@@ -272,8 +273,16 @@ that is already removed.
 A service that is in a room can post there and cannot read it. `service-read` with `on` lets it read what is written
 there from now on, in the name of one of the room's owners, and `off` ends that. The room gets a line that says so, and
 the service never sees what was written before that line. A service that leaves the room and is put back has to be
-allowed again. `service-rooms` lists the rooms a service is in, one a line: the room's short name, `reads` or `posts`
-(it may only post), one of its owners, and the name people see. It is also how to find the room that `service notify`
+allowed again.
+
+`service-post` with `off` ends that a service posts in a room: it may only suggest messages there (`service suggest`, below),
+which a person sends or not. `on` lets it post again. Say `off` before `service-join`, and it never posts there. An admin or an
+owner of the room says the same in the app: Members, Change beside the service, "Let it only suggest messages". The room gets
+a line either way. It holds whatever role the service has, and for a service that leaves the room and is put back. It
+cannot be said of a direct message: whoever does not want the service there takes it out.
+
+`service-rooms` lists the rooms a service is in, one a line: the room's short name, what it may do (`posts`; `reads`, and it
+posts; `suggests`; or `reads, suggests`), one of its owners, and the name people see. It is also how to find the room that `service notify`
 (below) made for a person, whose short name appears nowhere else.
 
 On the host the service runs on, the `crewcraft` program enrolls with the invitation file and keeps the device's key
@@ -496,7 +505,7 @@ for the program that runs it:
 |---|---|
 | 1 | There is no such room, or the service is not in it. For `service look`: there is no such room, or it is a direct message. |
 | 2 | Too many posts in a short time. Try again in a moment. |
-| 3 | The room takes no posts from the service. For a notice or a record's room: the service was taken out of the room. For `service direct`: the person took it out, or people may not write to it. For `service read` and `service reply`: the service may not read the room. For `service look`: the service may not read rooms it is not in. For `service suggest`: the two have no direct message. |
+| 3 | The room takes no posts from the service: it is archived, or the service may only suggest messages there (`service-post`). For a notice or a record's room: the service was taken out of the room. For `service direct`: the person took it out, or people may not write to it. For `service read` and `service reply`: the service may not read the room. For `service look`: the service may not read rooms it is not in. For `service suggest`: the two have no direct message. |
 | 4 | The text is empty or too long. |
 | 5 | For a reply or a suggestion: the message it answers is deleted, or not one the service may read. For `service suggestions ... withdraw`: it does not wait any more. |
 | 13 | The key was used for another text, or for a reply to another message. |

@@ -12,7 +12,8 @@
 //!   after the archived-rooms frame, or the details frame where that is not sent, with the same id: the listed rooms that
 //!   have a rule, strictly ordered. `free` says that the rule does not hold for the person who asks.
 //! - posters frame: `u8 tag (176) | u32 id | u16 n | n × str address`, before the members frame that answers a
-//!   `ListMembers`, with the same id: the members let post, strictly ordered, at most `MAX_LISTED_MEMBERS`.
+//!   `ListMembers`, with the same id: the members let post, and the services that may post and not only suggest
+//!   messages (task T555), strictly ordered, at most `MAX_LISTED_MEMBERS`.
 
 use crate::members::MAX_LISTED_MEMBERS;
 use crate::message::{CodecError, MAX_NAME};

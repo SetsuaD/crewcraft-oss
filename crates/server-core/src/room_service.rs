@@ -129,6 +129,9 @@ pub struct RoomService {
     posting: Posting,
     /// The members an admin lets post whatever `posting` says (task T540). Nobody while everyone can write.
     posters: BTreeSet<String>,
+    /// The services an admin lets only suggest messages here and not post (task T555). It holds for one that is taken out
+    /// and put back in.
+    only_suggest: BTreeSet<String>,
     /// The named groups of the server (task T520).
     groups: std::sync::Arc<Groups>,
 }
@@ -152,6 +155,7 @@ impl RoomService {
             settings: HashMap::new(),
             posting: Posting::default(),
             posters: BTreeSet::new(),
+            only_suggest: BTreeSet::new(),
             groups: Default::default(),
         }
     }
@@ -219,10 +223,11 @@ impl RoomService {
     }
 
     /// Who can write here, for `person` (task T521). The rule does not hold for admins and owners, nor for whom they let
-    /// post (task T540), nor for a service, which is in a room only to post there.
+    /// post (task T540), nor for a service, unless it may only suggest messages (task T555).
     pub(crate) fn rule_for(&self, person: &str) -> Rule {
         let leads = self.room.role(person).is_some_and(|role| role >= Role::Admin);
-        let free = leads || self.posters.contains(person) || crewcraft_proto::service::name_of(person).is_some();
+        let service = crewcraft_proto::service::name_of(person).is_some() && !self.only_suggest.contains(person);
+        let free = leads || self.posters.contains(person) || service;
         Rule { posting: self.posting, free }
     }
 
@@ -235,9 +240,9 @@ impl RoomService {
         }
     }
 
-    /// The members let post though only admins may (task T540).
-    pub(crate) fn posters(&self) -> &BTreeSet<String> {
-        &self.posters
+    /// Whether `person` is let post though only admins may (task T540), or is a service that may post (task T555).
+    pub(crate) fn is_poster(&self, person: &str) -> bool {
+        if crewcraft_proto::service::name_of(person).is_some() { !self.only_suggest.contains(person) } else { self.posters.contains(person) }
     }
 
     /// Whether `author` can take part here now: vote in a poll, and write what the room's rule lets them.
@@ -245,7 +250,7 @@ impl RoomService {
         if self.room.role(author).is_none() {
             return Err(ServiceError::Room(RoomError::NotMember));
         }
-        if !self.room.can_post(author) || self.is_read_only() {
+        if !self.room.can_post(author) || self.is_read_only() || self.only_suggest.contains(author) {
             return Err(ServiceError::NotAllowed);
         }
         Ok(())
@@ -595,7 +600,10 @@ impl RoomService {
             MemberChange::MakeMember => self.room.may_set_role(actor, person, Role::Member),
             MemberChange::MakeAdmin => self.room.may_set_role(actor, person, Role::Admin),
             MemberChange::MakeOwner => self.room.may_set_role(actor, person, Role::Owner),
-            // Who may, and in which rooms, is `members`'s to say. Only a member needs it, and a guest never posts.
+            // Who may, and in which rooms, is `members`'s to say. Of a service it can be said whatever its role, and before it is
+            // in the room.
+            MemberChange::AllowPosts | MemberChange::StopPosts if crewcraft_proto::service::name_of(person).is_some() => Ok(()),
+            // Only a member needs it, and a guest never posts.
             MemberChange::AllowPosts | MemberChange::StopPosts => match self.room.role(person) {
                 Some(Role::Member) => Ok(()),
                 Some(_) => Err(RoomError::Forbidden),
@@ -616,6 +624,14 @@ impl RoomService {
             MemberChange::MakeMember => self.room.set_role(actor, person, Role::Member),
             MemberChange::MakeAdmin => self.room.set_role(actor, person, Role::Admin),
             MemberChange::MakeOwner => self.room.set_role(actor, person, Role::Owner),
+            MemberChange::AllowPosts if crewcraft_proto::service::name_of(person).is_some() => {
+                self.only_suggest.remove(person);
+                Ok(())
+            }
+            MemberChange::StopPosts if crewcraft_proto::service::name_of(person).is_some() => {
+                self.only_suggest.insert(person.to_owned());
+                Ok(())
+            }
             MemberChange::AllowPosts => {
                 self.posters.insert(person.to_owned());
                 Ok(())

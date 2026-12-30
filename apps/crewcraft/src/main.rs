@@ -685,7 +685,12 @@ fn chat_loop(device: &LabDevice<'_>, server: &str, email: &str, room: &str) -> i
                 match active.list_members(room) {
                     Ok(members) => {
                         for (person, role) in &members.people {
-                            let posts = if active.posters().contains(person) { " (allowed to post)" } else { "" };
+                            let service = crewcraft_proto::service::name_of(person).is_some();
+                            let posts = match active.posters().contains(person) {
+                                true if !service => " (allowed to post)",
+                                false if service && active.allows_posters() => " (only suggests messages)",
+                                _ => "",
+                            };
                             println!("{} {}{posts}", role_word(*role), printable(person));
                         }
                         let more = if members.more { ", and more" } else { "" };
