@@ -534,14 +534,15 @@ impl DurableServer {
     }
 
     /// Take out for good what was deleted `KEPT_MS` ago, and return how many entries that were. Asked with
-    /// `drop_unposted`, and like it the record goes first and the bytes after it.
+    /// `drop_unposted`, and like it the record goes first and the bytes after it. A library that is held (task T577) keeps its.
     pub fn empty_bins(&mut self, now_ms: u64) -> Result<usize, DurableError> {
         self.check_alive()?;
         let old = |item: &Item| item.deleted.as_ref().is_some_and(|(at_ms, _)| now_ms.saturating_sub(*at_ms) >= KEPT_MS);
+        let kept: HashSet<&String> = self.libraries.iter().filter(|(room, library)| self.holds_bin(room, library)).map(|(room, _)| room).collect();
         let found = |(room, library): (&String, &Library)| {
             library.entries.iter().filter(|(_, item)| old(item)).map(|(entry, _)| (room.clone(), *entry)).collect::<Vec<_>>()
         };
-        let found: Vec<(String, u32)> = self.libraries.iter().flat_map(found).collect();
+        let found: Vec<(String, u32)> = self.libraries.iter().filter(|(room, _)| !kept.contains(room)).flat_map(found).collect();
         for (room, entry) in &found {
             self.record(&Op::LibraryDrop { room: room.clone(), entry: *entry })?;
             let gone = self.shelves().drop_deleted(room, *entry).unwrap_or_default();

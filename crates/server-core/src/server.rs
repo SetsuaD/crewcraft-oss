@@ -473,6 +473,11 @@ impl Server {
         self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?.delete_reported(moderator, target).map_err(ServerError::Service)
     }
 
+    /// `RoomService::take_out` in the room (task T577).
+    pub(crate) fn take_out(&mut self, slug: &str, targets: &[u64], told: usize) -> Result<u64, ServerError> {
+        Ok(self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?.take_out(targets, told))
+    }
+
     /// Change the room's pin, with the same membership and rate limit as an edit (task T343).
     pub fn pin(&mut self, slug: &str, actor: &str, target: u64, on: bool, now_ms: u64) -> Result<u64, ServerError> {
         self.require_member(slug, actor)?;

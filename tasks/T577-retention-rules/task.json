@@ -1,0 +1,47 @@
+{
+  "id": "T577-retention-rules",
+  "title": "How long messages are kept, and a legal hold",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/src/control.rs",
+    "apps/crewcraft-server/src/export.rs",
+    "apps/crewcraft-server/src/keeping_admin.rs",
+    "apps/crewcraft-server/src/lab_runtime.rs",
+    "apps/crewcraft-server/src/later.rs",
+    "apps/crewcraft-server/src/lib.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/src/room_admin.rs",
+    "apps/crewcraft-server/tests/t577_retention.rs",
+    "crates/server-core/src/cursor_log.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/import.rs",
+    "crates/server-core/src/keeping.rs",
+    "crates/server-core/src/lib.rs",
+    "crates/server-core/src/library.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/src/reports.rs",
+    "crates/server-core/src/room_search.rs",
+    "crates/server-core/src/room_service.rs",
+    "crates/server-core/src/server.rs",
+    "crates/server-core/src/service_reads.rs",
+    "docs/PARITY.md",
+    "docs/SERVER.md"
+  ],
+  "test_path": "crates/server-core/tests/t577_keeping.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t577_keeping",
+  "depends_on": [
+    "T134-retention",
+    "T350b-import-command",
+    "T486-report-message",
+    "T541-room-libraries",
+    "T576-export"
+  ],
+  "spec": "`crewcraft-server retention <data> [<days>|forever|server [--room <room>]]` says how long messages are kept, for the server and for one room, and shows it; `hold <data> <case> --person <email>|--room <room>|--everything` and `hold-end <data> <case>` say what a legal case holds (REQUIREMENTS 2.6, 2.12, docs/SERVER.md). A room's own period goes before the server's. A running server looks every hour and removes at most 1000 messages at once, never within a day of the last change of the rules, and only after the audit log has how many. A removed message is gone from the room, its earlier versions, reactions, poll, search, activity, forwards and files; bytes that something else has stay; apps and services that knew it hear that it was deleted; an import does not bring it back. Pinned messages, reported ones, those of unknown time, notes to oneself and everything a case holds stay: what a held person wrote and all of their direct messages, a held room, or everything; bins of held libraries are not emptied. What went is named in the journal, so that a restart gives the same. The words stay in the journal file and in backups; docs/SERVER.md says so.",
+  "status": "done",
+  "context": [
+    "crates/server-core/src/keeping.rs",
+    "apps/crewcraft-server/src/keeping_admin.rs",
+    "crates/server-core/src/retention.rs"
+  ]
+}

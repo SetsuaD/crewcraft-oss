@@ -458,24 +458,52 @@ impl RoomService {
 
     /// Clear the target and every held revision in place, forget its reactions, and append `Deleted { target }`.
     fn redact(&mut self, actor: &str, target: u64) -> u64 {
+        self.clear(&[target]);
+        self.append_deleted(actor, target)
+    }
+
+    /// The server takes out the messages at `targets`, which are older than they are kept, and appends `Deleted` for the last
+    /// `told` of them (task T577). Returns the position the first of these events has, or would have.
+    pub(crate) fn take_out(&mut self, targets: &[u64], told: usize) -> u64 {
+        self.clear(targets);
+        let first = self.log.head() + 1;
+        for target in targets.iter().skip(targets.len().saturating_sub(told)) {
+            self.append_deleted(crate::import::ARCHIVE_OWNER, *target);
+        }
+        first
+    }
+
+    /// The position of the oldest event the log still has.
+    pub(crate) fn oldest_held(&self) -> u64 {
+        self.log.oldest().unwrap_or_default()
+    }
+
+    /// Clear `targets` and all their held revisions in place, and forget their reactions.
+    fn clear(&mut self, targets: &[u64]) {
+        let targets: HashSet<u64> = targets.iter().copied().collect();
         for (cursor, event) in self.log.events_mut() {
-            let redact = match event.kind {
-                EventKind::Posted => cursor == target,
-                EventKind::Edited { target: edited } => edited == target,
-                _ => false,
+            let of = match event.kind {
+                EventKind::Posted => cursor,
+                EventKind::Edited { target } => target,
+                _ => continue,
             };
-            if redact {
+            if targets.contains(&of) {
                 event.html.clear();
                 event.mentions.clear();
             }
         }
-        self.deleted.insert(target);
-        self.sent.remove(&target);
-        self.reactions.remove(&target);
-        if self.pinned == Some(target) {
-            self.pinned = None;
-            self.pin_body = None;
+        for target in targets {
+            self.deleted.insert(target);
+            self.sent.remove(&target);
+            self.reactions.remove(&target);
+            if self.pinned == Some(target) {
+                self.pinned = None;
+                self.pin_body = None;
+            }
         }
+    }
+
+    fn append_deleted(&mut self, actor: &str, target: u64) -> u64 {
         let new_event = Event {
             cursor: self.log.head() + 1,
             actor: actor.to_string(),
@@ -1011,5 +1039,19 @@ mod pins_saved_tests {
         assert!(html.contains("current text"));
         room.delete_validated("owner", old, "owner").unwrap();
         assert_eq!(room.pinned(), None);
+    }
+
+    #[test]
+    fn many_messages_that_go_push_out_none_that_is_new() {
+        let mut room = RoomService::new("owner", 6);
+        let old: Vec<u64> = (0..8).map(|n| room.post("owner", &format!("old {n}")).unwrap()).collect();
+        let new = [room.post("owner", "new").unwrap(), room.post("owner", "newer").unwrap()];
+        let told = old.iter().filter(|cursor| **cursor >= room.oldest_held()).count();
+        assert!((1..old.len()).contains(&told));
+        let first = room.take_out(&old, told);
+        assert_eq!(first, new[1] + 1);
+        assert_eq!(room.head(), new[1] + told as u64);
+        assert!(new.iter().all(|cursor| room.find_posted(*cursor).is_some()));
+        assert!(old.iter().all(|cursor| room.is_deleted(*cursor)));
     }
 }

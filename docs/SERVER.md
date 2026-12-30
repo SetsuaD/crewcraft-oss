@@ -185,6 +185,49 @@ counts for the day it started. Deleted messages, imported history and people's o
 for this, so it also covers the time before you installed this version. How well a call sounded is not in it: the server
 does not know.
 
+### How long messages are kept, and a legal hold
+
+Messages are kept forever unless you say for how many days:
+
+```sh
+sudo -u crewcraft crewcraft-server retention /var/lib/crewcraft 365                        # the whole server
+sudo -u crewcraft crewcraft-server retention /var/lib/crewcraft forever --room site-north  # one room, also a direct message
+sudo -u crewcraft crewcraft-server retention /var/lib/crewcraft server --room site-north   # the room follows the server again
+sudo -u crewcraft crewcraft-server retention /var/lib/crewcraft                            # what holds now
+```
+
+A room's own period goes before the server's, whether it is longer or shorter. The last command also says how many messages
+are older than they are kept. They go **for good**, but not within a day of your last change, so look at that number and put a
+slip right in time. A running server looks every hour. The apps do not show people how long a room keeps its messages, so
+tell them.
+
+What goes: the message with its earlier versions, its reactions and its poll, what search and people's activity have of it,
+and its files, unless another message or a document has the same file. Imported messages go by when they were written, and
+importing the same history again does not bring them back.
+
+What stays, however old: a pinned message; a reported one until a moderator has seen to it; one whose time the server does not
+know; people's own notes; documents in libraries; meetings and the list of calls; and what a legal case needs:
+
+```sh
+sudo -u crewcraft crewcraft-server hold /var/lib/crewcraft case-2026-7 --person person@example.org
+sudo -u crewcraft crewcraft-server hold /var/lib/crewcraft case-2026-7 --room site-north
+sudo -u crewcraft crewcraft-server hold-end /var/lib/crewcraft case-2026-7
+```
+
+A hold on a person keeps what they wrote anywhere, and all of their direct messages, whoever wrote them; `--everything` stops
+all removing. The bin of a library is not emptied while its room is held, or somebody who is held saved a document in that
+library. Several cases can hold the same; it goes only when no case holds it any more, and a day after `hold-end`.
+
+What a hold does not do: it does not stop people from deleting or changing their own messages in the app. The words then stay
+in `rooms.journal`, but no command shows them, and the export does not have them. When a case begins, make an export and a
+backup too.
+
+**Not gone yet:** removed and deleted messages are not shown to anybody any more, but their words are still in `rooms.journal`
+on the server's disk, and in every backup made before. Do not rely on this where the law asks that nothing is left.
+
+Every change is in the audit log (`retention.set`, `hold.begin`, `hold.end`), and so is how many messages go
+(`retention.remove`, by `server`), before they do. When it cannot be written, nothing goes.
+
 ### Export what somebody wrote, or a room
 
 For a legal request, or for somebody who asks for what they wrote:

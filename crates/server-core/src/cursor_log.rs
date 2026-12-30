@@ -61,6 +61,11 @@ impl<T: Clone> EventLog<T> {
         Since::Events(events)
     }
 
+    /// The cursor of the oldest event still held.
+    pub fn oldest(&self) -> Option<u64> {
+        self.events.front().map(|(cursor, _)| *cursor)
+    }
+
     /// Events held now.
     pub fn len(&self) -> usize {
         self.events.len()

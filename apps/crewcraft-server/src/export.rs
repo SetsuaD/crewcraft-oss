@@ -367,7 +367,7 @@ fn safe_name(name: &str) -> String {
 }
 
 /// `2026-01-31T12:00:00.250Z`.
-fn time(ms: u64) -> Option<String> {
+pub(crate) fn time(ms: u64) -> Option<String> {
     let time = DateTime::from_timestamp_millis(i64::try_from(ms).ok()?)?.naive_utc();
     Some(format!("{}T{}Z", time.date(), time.time()))
 }

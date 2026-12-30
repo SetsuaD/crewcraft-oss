@@ -6,7 +6,7 @@
 //!
 //! What a moderator does with a report goes in the audit log, through `DurableServer::take_moderated`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crewcraft_proto::new_room::MAX_ROOM_NAME;
 use crewcraft_proto::reports::{Handle, MAX_LISTED_REPORTS, MAX_REASON, MAX_REPORTED, Report, Reports};
@@ -49,6 +49,11 @@ impl Open {
     /// Every report of the message is done with.
     pub(crate) fn close(&mut self, slug: &str, target: u64) {
         self.reports.retain(|_, report| report.slug != slug || report.target != target);
+    }
+
+    /// The messages of `slug` that somebody reported and no moderator has seen to.
+    pub(crate) fn reported_in(&self, slug: &str) -> BTreeSet<u64> {
+        self.reports.values().filter(|report| report.slug == slug).map(|report| report.target).collect()
     }
 }
 

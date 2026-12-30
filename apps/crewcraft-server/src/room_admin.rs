@@ -99,6 +99,8 @@ pub enum List<'a> {
     /// `USAGE_HEAD`, a line with those numbers for each of the last `days` days up to `now_ms`, and one that starts with
     /// `all` for them together (task T522).
     Usage { days: &'a str, now_ms: u64 },
+    /// How long messages are kept, what is held, and how many are older at `now_ms` (`keeping_admin`, task T577).
+    Kept { now_ms: u64 },
 }
 
 /// What the numbers of `List::Usage` are. It starts with what sorts before every day.
@@ -123,6 +125,7 @@ pub fn lines<L: AppendLog>(accounts: &AccountStore<L>, rooms: &DurableServer, li
             let line = |entry: &Entry| Field::ALL.iter().fold(entry.address.clone(), |line, field| format!("{line}\t{}", entry.details.get(*field)));
             rooms.directory(&Accounts { store: accounts, authorizer: true }).iter().map(line).collect()
         }
+        List::Kept { now_ms } => crate::keeping_admin::lines(rooms, now_ms),
         List::Groups => rooms.server().groups().iter().map(|(name, people)| format!("{name}\t{}", people.len())).collect(),
         List::Group { name } => {
             let people = rooms.server().groups().get(&name.to_lowercase()).ok_or_else(|| format!("there is no group {name}"))?;

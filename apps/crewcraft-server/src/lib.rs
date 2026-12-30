@@ -20,6 +20,7 @@ pub mod identity_config;
 pub mod import_bundle;
 pub mod import_teams;
 pub mod issuer_custody;
+pub mod keeping_admin;
 pub mod lab_admin;
 pub mod lab_bootstrap;
 pub mod lab_installation;

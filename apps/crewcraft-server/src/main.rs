@@ -39,6 +39,7 @@ use crewcraft_server::guest_lab;
 #[cfg(unix)]
 use crewcraft_server::health::{self, Report};
 use crewcraft_server::identity_config;
+use crewcraft_server::keeping_admin;
 use crewcraft_server::lab_admin::{self, DisplayFailed, IssuedCode, ProtectedDisplay};
 use crewcraft_server::lab_installation::LabInstallation;
 use crewcraft_server::lab_runtime::LabRuntime;
@@ -132,6 +133,16 @@ crewcraft-server group-remove <data-directory> <group> <person>
     A group is there from its first person to its last, and gives nobody access to anything.
 crewcraft-server groups <data-directory> [<group>]
     List the groups and how many people each has, or the people in one.
+crewcraft-server retention <data-directory> [<days>|forever [--room <room>]]
+crewcraft-server retention <data-directory> server --room <room>
+    How long messages are kept: forever, unless you say after how many days they go, for the whole server or for one
+    room. A room's own period goes before the server's; \"server\" takes it away again. Older messages and their files
+    then go for good, from a day after the change on. Without a period it shows the periods, what is held, and how many
+    messages would go now.
+crewcraft-server hold <data-directory> <case> --person <email>|--room <room>|--everything
+crewcraft-server hold-end <data-directory> <case>
+    Keep what a legal case needs, however old it is: what a person wrote and their direct messages, a room, or everything.
+    Run it once for each thing the case needs; hold-end lets go of all of them.
 crewcraft-server person-detail <data-directory> <email> name|title|department|manager <text>
     What the directory says of a person: their name, job title, department, or the email address of their manager. They
     cannot change what you give. With an empty text in quotes you give nothing, and what they gave themself shows again.
@@ -244,6 +255,19 @@ fn run(args: &[OsString]) -> io::Result<()> {
                 export_data(Path::new(data), Path::new(new), Asked::Room(text_arg(which)?), days)?;
             }
         }
+        [command, data] if command == "retention" => show_list(Path::new(data), List::Kept { now_ms: now_ms() }, "")?,
+        [command, data, period] if command == "retention" => retention(Path::new(data), None, text_arg(period)?)?,
+        [command, data, period, flag, room] if command == "retention" && flag == "--room" => {
+            retention(Path::new(data), Some(text_arg(room)?), text_arg(period)?)?
+        }
+        [command, data, case, all] if command == "hold" && all == "--everything" => hold(Path::new(data), text_arg(case)?, ("everything", ""))?,
+        [command, data, case, kind, which] if command == "hold" && kind == "--person" => {
+            hold(Path::new(data), text_arg(case)?, ("person", &lab_email(which)?))?
+        }
+        [command, data, case, kind, which] if command == "hold" && kind == "--room" => {
+            hold(Path::new(data), text_arg(case)?, ("room", text_arg(which)?))?
+        }
+        [command, data, case] if command == "hold-end" => hold_end(Path::new(data), text_arg(case)?)?,
         [command, data] if command == "health" => check_health(Path::new(data))?,
         [command, data, email] if command == "invite" => invite(Path::new(data), text_arg(email)?, None)?,
         [command, data, email, flag, path] if command == "invite" && flag == "--invitation-file" => {
@@ -1243,6 +1267,49 @@ fn change_group(data: &Path, name: &str, person: &str, on: bool) -> io::Result<(
         (false, false) => "was not in",
     };
     println!("{person} {now} the group {name}.");
+    Ok(())
+}
+
+/// `retention` with a period (task T577).
+fn retention(data: &Path, room: Option<&str>, period: &str) -> io::Result<()> {
+    let changed = ask_or_open!(data, running => running.retention(room, period)?, {
+        let (mut installation, _) = open_offline(data)?;
+        keeping_admin::keep(&mut installation.rooms, now_in(&Audit::open(data)), room, period).map_err(io::Error::other)?
+    });
+    let of = room.map_or_else(|| "The server".to_owned(), |room| format!("The room {room}"));
+    let kept = match period {
+        "forever" => "keeps its messages forever".to_owned(),
+        keeping_admin::AS_SERVER => "keeps its messages as long as the server does".to_owned(),
+        days => format!("keeps its messages for {days} days"),
+    };
+    println!("{of} {kept}{}.", if changed { "" } else { ", as before" });
+    if changed && period != "forever" {
+        println!("Older ones go for good, from a day from now on. To see how many that is: crewcraft-server retention {}", data.display());
+    }
+    Ok(())
+}
+
+/// `hold` (task T577).
+fn hold(data: &Path, case: &str, what: (&str, &str)) -> io::Result<()> {
+    let changed = ask_or_open!(data, running => running.hold(case, what)?, {
+        let (mut installation, _) = open_offline(data)?;
+        let (accounts, rooms) = (&installation.accounts, &mut installation.rooms);
+        keeping_admin::hold(accounts, rooms, now_in(&Audit::open(data)), case, what).map_err(io::Error::other)?
+    });
+    println!("{} held for {case}.", if changed { "It is" } else { "It was already" });
+    Ok(())
+}
+
+/// `hold-end` (task T577).
+fn hold_end(data: &Path, case: &str) -> io::Result<()> {
+    let ended = ask_or_open!(data, running => running.hold_end(case)?, {
+        let (mut installation, _) = open_offline(data)?;
+        keeping_admin::end(&mut installation.rooms, now_in(&Audit::open(data)), case).map_err(io::Error::other)?
+    });
+    if !ended {
+        return Err(io::Error::new(io::ErrorKind::NotFound, format!("nothing is held for {case}")));
+    }
+    println!("Nothing is held for {case} any more. What is older than it is kept goes, from a day from now on.");
     Ok(())
 }
 

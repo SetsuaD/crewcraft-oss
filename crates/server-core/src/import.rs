@@ -212,6 +212,14 @@ impl Imports {
         self.by_cursor.insert((imported.slug.clone(), imported.cursor), key.clone());
         self.messages.insert(key, imported);
     }
+
+    /// The message at `place` is taken out of the server (task T577): a later import does not bring it back. Returns its files.
+    pub(crate) fn take_out(&mut self, place: &(String, u64)) -> Vec<[u8; 16]> {
+        let Some(imported) = self.by_cursor.get(place).and_then(|key| self.messages.get_mut(key)) else { return Vec::new() };
+        imported.deleted = true;
+        imported.text = String::new();
+        std::mem::take(&mut imported.files).into_iter().filter_map(|file| file.id).collect()
+    }
 }
 
 /// The result of `replay`: an import record applied (search indexes the message at `cursor` of `slug` when it is not

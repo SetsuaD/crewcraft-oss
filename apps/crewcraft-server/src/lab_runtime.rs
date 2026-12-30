@@ -259,7 +259,8 @@ impl LabRuntime {
                 let authorizer = external.as_ref().is_some_and(|external| external.authorizer().is_some());
                 let (accounts, rooms, now_ms, finished) = (&accounts, &rooms, &now_ms, &finished);
                 let stopped = move || shutdown.load(Ordering::Acquire) || finished.load(Ordering::Acquire);
-                let run = move || crate::later::run(&stopped, accounts, rooms, authorizer, &**now_ms);
+                let audit = audit.clone();
+                let run = move || crate::later::run(&stopped, accounts, rooms, authorizer, &audit, &**now_ms);
                 match thread::Builder::new().name("later".into()).spawn_scoped(scope, run) {
                     Ok(thread) => thread,
                     Err(error) => {

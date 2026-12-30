@@ -239,6 +239,7 @@ under `tasks/`.
 - Invite people, create rooms and add members while the server runs, from an owner-only control socket.
 - Export everything one person wrote, or a whole room, for a legal request: pages to read, the same for programs, the files,
   and checksums that show later that nothing was left out or changed.
+- Remove messages for good after as many days as you say, for the whole server or a room, and hold what a legal case needs.
 - Release signatures and signed release manifests for updates.
 - Themes: the window takes its look from a contrast-checked theme file.
 - Screen readers: named controls and previews, and announcements of new messages elsewhere, calls and connection

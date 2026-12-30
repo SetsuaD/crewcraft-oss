@@ -57,6 +57,12 @@ impl History {
         self.changes.insert(row.changed, row.message);
         self.rows.insert(row.message, row);
     }
+
+    fn forget(&mut self, message: u64) {
+        if let Some(before) = self.rows.remove(&message) {
+            self.changes.remove(&before.changed);
+        }
+    }
 }
 
 /// Whether reading that began at `from` still holds: the service is in the room and has been since before.
@@ -65,6 +71,19 @@ fn holds(room: &RoomService, address: &str, from: u64) -> bool {
 }
 
 impl ServiceReads {
+    /// The message at `target` of `slug` is taken out of the server (task T577). A service reads that it is deleted when the
+    /// room got an event for it, at `changed`; an older one is not there any more for a service that asks.
+    pub(crate) fn take_out(&mut self, slug: &str, target: u64, changed: Option<u64>) {
+        let Some(history) = self.rooms.get_mut(slug) else { return };
+        match (history.rows.get(&target), changed) {
+            (Some(row), Some(changed)) => {
+                let row = Row { changed, deleted: true, files: false, text: String::new(), ..row.clone() };
+                history.put(row);
+            }
+            _ => history.forget(target),
+        }
+    }
+
     /// Where `address`'s reading of `slug` began, while it may read there.
     fn from(&self, server: &Server, slug: &str, address: &str) -> Option<u64> {
         let from = *self.allowed.get(slug)?.get(address)?;

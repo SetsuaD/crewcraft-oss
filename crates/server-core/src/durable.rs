@@ -108,6 +108,8 @@ pub struct DurableServer {
     pub(crate) libraries: crate::library::Libraries,
     /// Which rooms each service account may read, and what was written there since (task T622a).
     pub(crate) service_reads: crate::service_reads::ServiceReads,
+    /// How long messages are kept, and what is held (task T577).
+    pub(crate) keeping: crate::keeping::Keeping,
     /// What was done to other people's messages and `take_moderated` has not returned yet (tasks T477, T479).
     pub(crate) moderated: Vec<Moderated>,
     /// What moderators read and `take_looked` has not returned yet (task T495).
@@ -307,6 +309,7 @@ impl DurableServer {
         let mut linked_rooms = crate::linked_room::LinkedRooms::default();
         let mut libraries = crate::library::Libraries::default();
         let mut service_reads = crate::service_reads::ServiceReads::default();
+        let mut keeping = crate::keeping::Keeping::default();
         for (index, record) in records.iter().enumerate() {
             let op = decode_op(record).map_err(|_| DurableError::Corrupt { index })?;
             // A message that waited for its time is a post from here on, and waits no more (task T487).
@@ -466,6 +469,23 @@ impl DurableServer {
                 files.insert(file, StoredFile { room: slug, uploader, sha256, size, name, image });
                 continue;
             }
+            keeping.apply(&op);
+            if let Op::Old { slug, messages, told } = &op {
+                let stores = crate::keeping::Stores {
+                    server: &mut server,
+                    search: &mut search,
+                    messages: &mut previews,
+                    files: &mut files,
+                    attached: &mut attached,
+                    attachments: &mut attachments,
+                    imports: &mut imports,
+                    forwards: &mut forwards,
+                    reads: &mut service_reads,
+                };
+                // Bytes a crash left are swept when the file store is opened.
+                crate::keeping::take_out(stores, slug, messages, *told as usize).map_err(|()| DurableError::Corrupt { index })?;
+                continue;
+            }
             if let Op::DropFile { file } = op {
                 if attached.contains_key(&file) || files.remove(&file).is_none() {
                     return Err(DurableError::Corrupt { index });
@@ -600,6 +620,7 @@ impl DurableServer {
             linked_rooms,
             libraries,
             service_reads,
+            keeping,
             moderated: Vec::new(),
             looked: Vec::new(),
         })
@@ -1402,7 +1423,10 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         | Op::Forward { .. }
         | Op::Marked { .. }
         | Op::SentLater { .. }
-        | Op::Poll { .. } => Ok(0),
+        | Op::Poll { .. }
+        | Op::Keep { .. }
+        | Op::Hold { .. }
+        | Op::Old { .. } => Ok(0),
         // Handled by `import::replay` (task T350a).
         Op::ImportRoom { .. }
         | Op::ImportMessage { .. }

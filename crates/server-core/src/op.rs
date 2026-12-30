@@ -95,6 +95,12 @@
 //! - tag 85 `CallRoles` (T565): `str slug | u64 call | str actor | u64 now_ms | u8 only | u32 count | count x str`: what only
 //!   presenters may do in the call from now on (bits of `crewcraft_proto::call_roles`), and who presents
 //! - tag 86 `LookedAfter` (T574): as tag 45 `Member`, made by an administrator of the server, who need not be in the room
+//! - tag 87 `Keep` (T577): `u64 now_ms | str slug (empty: the server) | u32 days`: how long messages are kept there from now
+//!   on; 0 is forever, and `u32::MAX` that the room has no period of its own
+//! - tag 88 `Hold` (T577): `u64 now_ms | str case | u8 what | str which`: 1 holds the person `which` for the case, 2 the room,
+//!   3 everything, and 0 ends the case
+//! - tag 89 `Old` (T577): `str slug | u32 told | u32 count | count x u64 cursor`: these messages were older than they are kept
+//!   and are gone; the room got a `Deleted` event for the last `told` of them
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -128,6 +134,7 @@ use crewcraft_proto::later::Every;
 use crewcraft_proto::message::CodecError;
 use crewcraft_proto::series::About;
 
+use crate::keeping::{Held, Period};
 use crate::library::shares::Sharing;
 use crate::room::Role;
 
@@ -264,6 +271,26 @@ pub enum Op {
         person: String,
         change: crewcraft_proto::members::MemberChange,
         now_ms: u64,
+    },
+    /// How long messages are kept in `room`, or without one wherever no room has a period of its own; without a `period` the room
+    /// has none any more (task T577).
+    Keep {
+        room: String,
+        period: Option<Period>,
+        now_ms: u64,
+    },
+    /// The case `case` holds `what`, or ends (task T577).
+    Hold {
+        case: String,
+        what: Option<Held>,
+        now_ms: u64,
+    },
+    /// The messages at `messages` were older than they are kept, and are gone. The room got a `Deleted` event for the last `told`
+    /// of them (task T577).
+    Old {
+        slug: String,
+        messages: Vec<u64>,
+        told: u32,
     },
     /// `actor` gave the room `slug` the name or the topic `text`, and the room got the line that says so (task T319c).
     Describe {
@@ -1113,6 +1140,37 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             encode_str(&mut out, person)?;
             out.push(change.code());
         }
+        Op::Keep { room, period, now_ms } => {
+            out.push(KEEP);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            encode_str(&mut out, room)?;
+            let days = match period {
+                Some(Period::Forever) => 0,
+                Some(Period::Days(days)) => *days,
+                None => u32::MAX,
+            };
+            out.extend_from_slice(&days.to_be_bytes());
+        }
+        Op::Hold { case, what, now_ms } => {
+            out.push(HOLD);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            encode_str(&mut out, case)?;
+            let (code, which) = match what {
+                None => (0, ""),
+                Some(Held::Person(person)) => (1, person.as_str()),
+                Some(Held::Room(room)) => (2, room.as_str()),
+                Some(Held::Everything) => (3, ""),
+            };
+            out.push(code);
+            encode_str(&mut out, which)?;
+        }
+        Op::Old { slug, messages, told } => {
+            out.push(OLD);
+            encode_str(&mut out, slug)?;
+            out.extend_from_slice(&told.to_be_bytes());
+            out.extend_from_slice(&u32::try_from(messages.len()).map_err(|_| CodecError::FieldLength)?.to_be_bytes());
+            messages.iter().for_each(|cursor| out.extend_from_slice(&cursor.to_be_bytes()));
+        }
         Op::Describe { slug, actor, what, text, now_ms } => {
             out.push(DESCRIBE);
             out.extend_from_slice(&now_ms.to_be_bytes());
@@ -1876,6 +1934,46 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
                 _ => Op::LookedAfter { slug, actor, person, change, now_ms },
             })
         }
+        KEEP => {
+            let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            let room = decode_str(bytes, &mut pos)?;
+            let period = match u32::from_be_bytes(decode_array::<4>(bytes, &mut pos)?) {
+                0 => Some(Period::Forever),
+                u32::MAX => None,
+                days => Some(Period::Days(days)),
+            };
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Keep { room, period, now_ms })
+        }
+        HOLD => {
+            let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            let case = decode_str(bytes, &mut pos)?;
+            let [code] = decode_array::<1>(bytes, &mut pos)?;
+            let which = decode_str(bytes, &mut pos)?;
+            let what = match code {
+                0 => None,
+                1 => Some(Held::Person(which)),
+                2 => Some(Held::Room(which)),
+                3 => Some(Held::Everything),
+                _ => return Err(CodecError::BadKind(code)),
+            };
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Hold { case, what, now_ms })
+        }
+        OLD => {
+            let slug = decode_str(bytes, &mut pos)?;
+            let told = u32::from_be_bytes(decode_array::<4>(bytes, &mut pos)?);
+            let count = u32::from_be_bytes(decode_array::<4>(bytes, &mut pos)?);
+            let messages: Vec<u64> = (0..count).map(|_| decode_u64(bytes, &mut pos)).collect::<Result<_, _>>()?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Old { slug, messages, told })
+        }
         DESCRIBE => {
             let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
             let slug = decode_str(bytes, &mut pos)?;
@@ -2085,6 +2183,10 @@ const REPEATING: u8 = 84;
 const CALL_ROLES: u8 = 85;
 /// The tag of `Op::LookedAfter` (task T574).
 const LOOKED_AFTER: u8 = 86;
+/// The tags of `Op::Keep`, `Op::Hold` and `Op::Old` (task T577).
+const KEEP: u8 = 87;
+const HOLD: u8 = 88;
+const OLD: u8 = 89;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 
@@ -2704,7 +2806,13 @@ mod new_room_tests {
             now_ms: 9,
         };
         let drop_file = Op::DropFile { file: [7; 16] };
+        let keep = Op::Keep { room: "hours".into(), period: Some(Period::Days(30)), now_ms: 9 };
+        let hold = Op::Hold { case: "2026-7".into(), what: Some(Held::Person("ana@example.org".into())), now_ms: 9 };
+        let old = Op::Old { slug: "hours".into(), messages: vec![2, 5], told: 1 };
         for op in [
+            keep,
+            hold,
+            old,
             group,
             team,
             like,

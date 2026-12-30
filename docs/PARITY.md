@@ -52,8 +52,8 @@ REQUIREMENTS section is fully met.
 | Contacts | Organization directory, profile cards, org chart | 2.17 | M9 | partial (search, cards with chat, call and video call, the people above and below, pictures; nothing to email or schedule from a card) |
 | Contacts | Personal and team contacts, CardDAV, vCard and CSV | 2.17 | M9 | planned |
 | Admin | Users, groups, roles, bulk import and export, deactivation | 2.12 | M4 | partial (administrators add and invite people, remove devices, let somebody start over, take out who left, and change roles in rooms in the app; the rest with commands on the server) |
-| Admin | Policies for messaging, meetings, files, guests and retention | 2.12 | M4 | planned |
-| Admin | Audit log, retention, export, signed-in devices | 2.11 | M1, M4 | partial (a command on the server exports what somebody wrote or a whole room; no retention yet, and no export in the app) |
+| Admin | Policies for messaging, meetings, files, guests and retention | 2.12 | M4 | partial (how long messages are kept, for the server and for a room, with a command on the server) |
+| Admin | Audit log, retention, export, signed-in devices | 2.11 | M1, M4 | partial (a command on the server exports what somebody wrote or a whole room, removes messages after a period and holds what a legal case needs; the words of removed messages are still in the journal on disk; none of it in the app) |
 | Admin | Directory provisioning (SCIM), single sign-on (OpenID Connect) | 2.12, 7 | M4 | partial (sign-in and enrollment through an OpenID Connect provider; no SCIM) |
 | Apps | Bots, slash commands, message actions, tabs, webhooks | 2.18 | M11 | partial (service accounts post, answer and follow the rooms they may read, from the command line; people write to one directly where the operator allows it; it suggests messages that a person sends; the operator can let one read every room; a room can let one only suggest; a webhook posts what a program sends in a room) |
 | Apps | Approve, install and manage apps per organization and team | 2.18 | M11 | planned |

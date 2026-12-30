@@ -24,9 +24,11 @@
 //! - `[VERSION, "remove-member", room, owner, member]` is answered `["ok", "changed"]` or `["ok", "already so"]`, and `[VERSION,
 //!   "list", which, of, after]` `["list", lines, "more" or "all"]`, the lines of a `room_admin::List` after the one that starts
 //!   with `after`, at most `DEVICE_LINES_BYTES` of them: `which` is `people`, `rooms`, `rooms-direct`, `room-members`,
-//!   `groups`, `group`, `directory` or `usage`, and `of` a person, a room, a group, a number of days or empty (tasks T507, T520, T522);
+//!   `groups`, `group`, `directory`, `usage` or `kept`, and `of` a person, a room, a group, a number of days or empty (tasks T507, T520, T522);
 //! - `[VERSION, "group", "add" or "remove", group, person]` is answered `["ok", "changed"]` or `["ok", "already so"]` (task
 //!   T520);
+//! - `[VERSION, "retention", room or empty, days, "forever" or "server"]`, `[VERSION, "hold", case, "person", "room" or
+//!   "everything", which]` and `[VERSION, "hold-end", case]` are answered the same way (task T577);
 //! - `[VERSION, "person-detail", person, field, text]` is answered the same way (task T560), and so is
 //!   `[VERSION, "person-picture", person, "off"]` (task T561);
 //! - `[VERSION, "add-member", room, owner, member]` is answered `["ok"]`;
@@ -82,6 +84,7 @@ use crate::directory_admin;
 use crate::export;
 use crate::group_admin;
 use crate::health::{HealthProbe, Report};
+use crate::keeping_admin;
 use crate::lab_admin::{self, AdminError, DisplayFailed, InviteReceipt, IssuedCode, ProtectedDisplay};
 use crate::person_admin::{self, Farewell};
 use crate::room_admin::{self, List};
@@ -314,6 +317,18 @@ fn answer(
             };
             both(accounts, rooms, change).map(|changed| vec!["ok".to_owned(), if changed { "changed" } else { "already so" }.to_owned()])
         }
+        [VERSION, "retention", room, period] => {
+            let room = Some(*room).filter(|room| !room.is_empty());
+            rooms_change(rooms, |rooms| keeping_admin::keep(rooms, record, room, period)).map(changed_reply)
+        }
+        [VERSION, "hold", case, kind, which] => {
+            let change = |accounts: &mut AccountStore, rooms: &mut DurableServer| {
+                let which = if *kind == "person" { canonical(which)? } else { (*which).to_owned() };
+                keeping_admin::hold(accounts, rooms, record, case, (kind, &which))
+            };
+            both(accounts, rooms, change).map(changed_reply)
+        }
+        [VERSION, "hold-end", case] => rooms_change(rooms, |rooms| keeping_admin::end(rooms, record, case)).map(changed_reply),
         [VERSION, "person-detail", person, field, text] => {
             let change = |accounts: &mut AccountStore, rooms: &mut DurableServer| {
                 directory_admin::change(accounts, rooms, record, &canonical(person)?, field, text)
@@ -379,6 +394,7 @@ fn list_of<'a>(which: &str, of: &'a str, now_ms: u64) -> Option<List<'a>> {
         "groups" => Some(List::Groups),
         "directory" => Some(List::Directory),
         "group" => Some(List::Group { name: of }),
+        "kept" => Some(List::Kept { now_ms }),
         "usage" => Some(List::Usage { days: of, now_ms }),
         _ => None,
     }
@@ -393,6 +409,7 @@ fn list_words(list: List<'_>) -> (&'static str, &str) {
         List::Directory => ("directory", ""),
         List::Group { name } => ("group", name),
         List::Usage { days, .. } => ("usage", days),
+        List::Kept { .. } => ("kept", ""),
     }
 }
 
@@ -635,6 +652,21 @@ impl ControlClient {
     /// Put `person` in the group `name`, or take them out; `false` when it was so already (task T520).
     pub fn group(self, name: &str, person: &str, on: bool) -> io::Result<bool> {
         self.changed(&[VERSION, "group", if on { "add" } else { "remove" }, name, person])
+    }
+
+    /// Keep messages for `period` in `room`, or without one on the server (task T577); `false` when it was so already.
+    pub fn retention(self, room: Option<&str>, period: &str) -> io::Result<bool> {
+        self.changed(&[VERSION, "retention", room.unwrap_or_default(), period])
+    }
+
+    /// Hold the person, the room or everything for a case (`keeping_admin::hold`); `false` when it was so already.
+    pub fn hold(self, case: &str, (kind, which): (&str, &str)) -> io::Result<bool> {
+        self.changed(&[VERSION, "hold", case, kind, which])
+    }
+
+    /// End a case; `false` when there is none of that name.
+    pub fn hold_end(self, case: &str) -> io::Result<bool> {
+        self.changed(&[VERSION, "hold-end", case])
     }
 
     /// Give `text` for the `field` of `person` in the directory; `false` when it was so already (task T560).
