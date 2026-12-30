@@ -1,154 +1,335 @@
-//! T447: the server keeps each person's own sections of their room list. They survive a restart, only the change made from
-//! the newest is taken, rooms the person is not in are left out, and only a client that knows of sections is served them.
+//! T447 end to end: a person's sections of the room list are the same on their devices, and a change made on one that does
+//! not know yet of the other's is made to what there is by then. Real parts: the network server and the whole desktop-app
+//! stack for each device; sign-in goes through the test's provider and browser.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use std::collections::VecDeque;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crewcraft_proto::frame::{Decoder, encode};
-use crewcraft_proto::more;
-use crewcraft_proto::request::{FEATURE_MORE, Request, Response, decode_response, encode_request};
-use crewcraft_proto::sections::{Section, decode_sections};
-use crewcraft_server_core::connection::Connection;
-use crewcraft_server_core::dispatch::{E_CONFLICT, E_NOT_ALLOWED, E_RATE_LIMITED};
-use crewcraft_server_core::durable::DurableServer;
-use crewcraft_server_core::room::Role;
-use crewcraft_server_core::server::POST_BURST;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use crewcraft::app::{Controller, Join, Wake};
+use crewcraft::key_vault::MemoryVault;
+use crewcraft::loopback::parse_query;
+use crewcraft::server_endpoint::ServerEndpoint;
+use crewcraft::worker::{Browser, WorkerConfig};
+use crewcraft_bootstrap::{Environment, ExternalEnrollment};
+use crewcraft_client_core::sections::{Edit, Section};
+use crewcraft_desktop_ui::{Action, Update};
+use crewcraft_enroll::EnrollmentCode;
+use crewcraft_enroll::server_trust::RootFingerprint;
+use crewcraft_oidc::{Key, parse_jwks};
+use crewcraft_proto::handshake::ServerSide;
+use crewcraft_proto::request::{FEATURE_LIST_ROOMS, FEATURE_MORE};
+use crewcraft_server::external_signin::{ExternalSignIn, Provider};
+use crewcraft_server::lab_bootstrap::bootstrap_handler_with;
+use crewcraft_server::lab_installation::LabInstallation;
+use crewcraft_server::lab_runtime::LabRuntime;
+use crewcraft_server::lab_server::{LabOptions, Timeouts};
+use crewcraft_server::server_name::ServerName;
+use crewcraft_server_core::account_store::AccountStore;
+use crewcraft_server_core::invites::Invite;
+use crewcraft_ui_model::Command;
+use ring::rand::SystemRandom;
+use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+use serde_json::json;
+use zeroize::Zeroizing;
 
-const T0: u64 = 1_800_000_000_000;
-const ANA: &str = "ana@example.org";
-const BO: &str = "bo@example.org";
+const WAIT: Duration = Duration::from_secs(10);
+const SERVER_NAME: &str = "chat.example.org";
+const ISSUER: &str = "https://id.example.org/application/o/chat/";
+const CLIENT: &str = "chat-client";
+const ALICE: &str = "alice@example.org";
+const CODE: &str = "provider-code";
 
-struct Fixture {
-    path: PathBuf,
-    server: DurableServer,
-    /// Ana and Bo are in the first two rooms, Ana alone in the third.
-    rooms: [String; 3],
+fn wall_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64
 }
 
-impl Drop for Fixture {
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        static MADE: AtomicU64 = AtomicU64::new(0);
+        let made = MADE.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("crewcraft-t447-e2e-{}-{}-{made}", std::process::id(), wall_ms()));
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
-fn fixture(name: &str) -> Fixture {
-    let path = std::env::temp_dir().join(format!("crewcraft-t447-{name}-{}.journal", std::process::id()));
-    let _ = std::fs::remove_file(&path);
-    let mut server = DurableServer::open(&path).unwrap();
-    let rooms = ["Plans", "Site", "Board"].map(|name| server.create_room(ANA, name).unwrap());
-    for room in &rooms[..2] {
-        server.add_member(room, ANA, BO, Role::Member).unwrap();
-    }
-    Fixture { path, server, rooms }
+struct TestEnvironment {
+    clock: Arc<AtomicU64>,
+    secrets: VecDeque<[u8; 20]>,
 }
 
-fn section(name: &str, rooms: &[&String]) -> Section {
-    Section { name: name.into(), rooms: rooms.iter().map(|room| (*room).clone()).collect() }
-}
-
-impl Fixture {
-    /// The answer to `request`, and the frames after it.
-    fn ask(&mut self, connection: &mut Connection, request: &Request, now: u64) -> (Response, Vec<Vec<u8>>) {
-        let bytes = encode(&encode_request(1, request).unwrap()).unwrap();
-        let answer = connection.receive_durable(&mut self.server, &bytes, now).unwrap();
-        let mut decoder = Decoder::new();
-        decoder.push(&answer);
-        let mut frames = std::iter::from_fn(|| decoder.next_frame().unwrap());
-        let (_, response) = decode_response(&frames.next().unwrap()).unwrap();
-        (response, frames.collect())
+impl Environment for TestEnvironment {
+    fn now_ms(&self) -> u64 {
+        self.clock.load(Ordering::SeqCst)
     }
 
-    /// The new revision, or the code of the refusal.
-    fn set(&mut self, connection: &mut Connection, base: u64, sections: &[Section]) -> Result<u64, u16> {
-        match self.ask(connection, &Request::SetSections { base, sections: sections.to_vec() }, T0).0 {
-            Response::Ok { cursor } => Ok(cursor),
-            Response::Error { code, .. } => Err(code),
+    fn totp_secret(&mut self) -> Option<[u8; 20]> {
+        self.secrets.pop_front()
+    }
+}
+
+/// What the test's browser saw in the last authorization URL, and who the provider says signed in.
+#[derive(Default)]
+struct Seen {
+    nonce: String,
+    challenge: String,
+    /// The `sub` and `email` the next ID token carries.
+    person: (String, String),
+    exchanges: usize,
+}
+
+/// A provider whose ID tokens are signed here, for the nonce and PKCE challenge the browser last saw.
+struct FakeProvider {
+    pair: EcdsaKeyPair,
+    rng: SystemRandom,
+    seen: Arc<Mutex<Seen>>,
+}
+
+impl Provider for FakeProvider {
+    fn issuer(&self) -> &str {
+        ISSUER
+    }
+    fn client_id(&self) -> &str {
+        CLIENT
+    }
+    fn authorization_endpoint(&self) -> Result<String, String> {
+        Ok("https://id.example.org/authorize/".into())
+    }
+    fn keys(&self, _: bool) -> Result<Vec<Key>, String> {
+        let point = self.pair.public_key().as_ref();
+        let doc = json!({"keys": [{"kty": "EC", "crv": "P-256", "kid": "k1", "x": URL_SAFE_NO_PAD.encode(&point[1..33]), "y": URL_SAFE_NO_PAD.encode(&point[33..65])}]});
+        Ok(parse_jwks(doc.to_string().as_bytes()).unwrap())
+    }
+    fn exchange(&self, code: &str, verifier: &str, redirect_uri: &str) -> Result<String, String> {
+        let mut seen = self.seen.lock().unwrap();
+        seen.exchanges += 1;
+        // The provider's own PKCE check: the verifier must hash to the challenge the browser carried.
+        let hashed = URL_SAFE_NO_PAD.encode(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()));
+        if code != CODE || hashed != seen.challenge || !redirect_uri.starts_with("http://127.0.0.1:") {
+            return Err("invalid_grant".into());
+        }
+        let now = wall_ms() / 1000;
+        let claims = json!({
+            "iss": ISSUER, "aud": CLIENT, "sub": seen.person.0, "email": seen.person.1, "exp": now + 600, "iat": now,
+            "amr": ["pwd", "mfa"], "nonce": seen.nonce,
+        });
+        let header = URL_SAFE_NO_PAD.encode(json!({"alg": "ES256", "kid": "k1"}).to_string());
+        let signed = format!("{header}.{}", URL_SAFE_NO_PAD.encode(claims.to_string()));
+        let signature = self.pair.sign(&self.rng, signed.as_bytes()).unwrap();
+        Ok(format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature.as_ref())))
+    }
+}
+
+/// The browser: note the nonce and challenge, then send the provider's redirect with `CODE` to the app's loopback.
+fn browser(seen: &Arc<Mutex<Seen>>) -> Browser {
+    let seen = seen.clone();
+    Arc::new(move |url: &str| {
+        let (endpoint, query) = url.split_once('?').unwrap();
+        assert_eq!(endpoint, "https://id.example.org/authorize/");
+        let params = parse_query(query);
+        let get = |k: &str| params.iter().find(|(name, _)| name == k).unwrap().1.clone();
+        {
+            let mut seen = seen.lock().unwrap();
+            seen.nonce = get("nonce");
+            seen.challenge = get("code_challenge");
+        }
+        let redirect = get("redirect_uri");
+        let (authority, path) = redirect.trim_start_matches("http://").split_once('/').unwrap();
+        let (authority, target) = (authority.to_owned(), format!("/{path}?code={CODE}&state={}", get("state")));
+        thread::spawn(move || {
+            let mut stream = TcpStream::connect(&authority).unwrap();
+            stream.write_all(format!("GET {target} HTTP/1.1\r\nHost: {authority}\r\n\r\n").as_bytes()).unwrap();
+            let mut answer = String::new();
+            let _ = stream.read_to_string(&mut answer);
+        });
+        Ok(())
+    })
+}
+
+struct Running {
+    address: SocketAddr,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<io::Result<()>>>,
+    /// The running server's accounts, to issue an invitation the way its operator does.
+    accounts: Arc<Mutex<AccountStore>>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
         }
     }
+}
 
-    /// The person's sections, unless `known` is their revision.
-    fn list(&mut self, connection: &mut Connection, known: u64) -> Option<(u64, Vec<Section>)> {
-        let (answer, frames) = self.ask(connection, &Request::ListSections { known }, T0);
-        let Response::Ok { cursor } = answer else { panic!("{answer:?}") };
-        let read = frames.first().map(|frame| decode_sections(frame).unwrap());
-        assert_eq!(read.as_ref().map_or(known, |(_, revision, _)| *revision), cursor);
-        read.map(|(_, revision, sections)| (revision, sections))
+/// Serve `state` with sign-in and enrollment through `external`.
+fn start(state: LabInstallation, features: u32, clock: &Arc<AtomicU64>, secrets: Vec<[u8; 20]>, external: Arc<ExternalSignIn>) -> Running {
+    let options = LabOptions {
+        address: "127.0.0.1:0".parse().unwrap(),
+        capacity: NonZeroUsize::new(8).unwrap(),
+        timeouts: Timeouts { handshake: WAIT, sign_in: WAIT, signed_in_frame: WAIT, bootstrap: WAIT },
+        protocol: ServerSide { min_version: 1, max_version: 1, features, name: "sections test server".into() },
+    };
+    let server_clock = clock.clone();
+    let name = ServerName::parse(SERVER_NAME).unwrap();
+    let server =
+        LabRuntime::bind_network(state, options, &name, move || server_clock.load(Ordering::SeqCst)).unwrap().with_external(external.clone());
+    let address = server.local_addr().unwrap();
+    let environment = TestEnvironment { clock: clock.clone(), secrets: VecDeque::from(secrets) };
+    let stop = Arc::new(AtomicBool::new(false));
+    let shutdown = stop.clone();
+    let enrollment: Arc<dyn ExternalEnrollment> = external;
+    let (send, accounts) = mpsc::channel();
+    let thread = thread::spawn(move || {
+        server.serve(&shutdown, move |accounts, issuer| {
+            send.send(accounts.clone()).unwrap();
+            Ok(bootstrap_handler_with(accounts, issuer, environment, Some(enrollment)))
+        })
+    });
+    Running { address, stop, thread: Some(thread), accounts: accounts.recv_timeout(WAIT).unwrap() }
+}
+
+fn config(poll_interval: Duration) -> WorkerConfig {
+    WorkerConfig { poll_interval, first_retry: Duration::from_millis(50), max_retry: Duration::from_millis(400) }
+}
+
+fn no_wake() -> Wake {
+    Arc::new(|| {})
+}
+
+fn poll_until(controller: &mut Controller, what: &str, want: impl Fn(&Update) -> bool) -> Vec<Update> {
+    let deadline = Instant::now() + WAIT;
+    let mut seen = Vec::new();
+    while Instant::now() < deadline {
+        let updates = controller.poll();
+        let found = updates.iter().any(&want);
+        seen.extend(updates);
+        if found {
+            return seen;
+        }
+        thread::sleep(Duration::from_millis(10));
     }
+    panic!("timed out waiting for {what}; saw {seen:?}");
 }
 
-/// A connection that asked for the second set of features.
-fn newer(fixture: &mut Fixture, user: &str) -> Connection {
-    let mut connection = Connection::with_features(user, FEATURE_MORE);
-    let (answer, _) = fixture.ask(&mut connection, &Request::MoreFeatures { features: more::ALL }, T0);
-    assert_eq!(answer, Response::Ok { cursor: more::ALL & !more::FEEDBACK & !more::SERVICE_LOOKS });
-    connection
+fn code(device: u8) -> EnrollmentCode {
+    EnrollmentCode::from_bytes([device; 20])
+}
+
+fn invitation(device: u8) -> Invite {
+    Invite { email: ALICE.into(), bootstrap_pub: code(device).bootstrap_public_key(), expires_ms: wall_ms() + 600_000 }
+}
+
+/// Alice with the room `General`, and two devices signed in to a server that offers `features`.
+struct Office {
+    desk: Controller,
+    /// It asks the server for nothing of its own accord while the test runs.
+    phone: Controller,
+    room: String,
+    /// What each was told of the sections before `SignedIn`.
+    told: Vec<Option<bool>>,
+    _running: Running,
+    _scratch: Scratch,
+}
+
+fn office(features: u32) -> Office {
+    let scratch = Scratch::new();
+    let setup_time = wall_ms();
+    let mut state = LabInstallation::initialize(&scratch.0.join("server"), setup_time).unwrap();
+    let root_der = state.issuer.root_certificate().to_vec();
+    let room = state.rooms.create_room(ALICE, "General").unwrap();
+    let seen = Arc::new(Mutex::new(Seen { person: ("sub-alice".into(), ALICE.into()), ..Seen::default() }));
+    let rng = SystemRandom::new();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+    let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+    let provider = Arc::new(FakeProvider { pair, rng, seen: seen.clone() });
+    let clock = Arc::new(AtomicU64::new(setup_time));
+    let running = start(state, features, &clock, vec![[51; 20], [52; 20]], Arc::new(ExternalSignIn::new(provider, None, true)));
+    let mut told = Vec::new();
+    let mut device = |number: u8, poll: Duration| {
+        running.accounts.lock().unwrap().issue_invite(invitation(number), wall_ms()).unwrap();
+        let (address, root_der) = (running.address.to_string(), root_der.clone());
+        let join: Join = Box::new(move |_link: &str| {
+            let endpoint =
+                ServerEndpoint::new(&address, SERVER_NAME, RootFingerprint::from_der(&root_der), &root_der).map_err(|error| format!("{error:?}"))?;
+            Ok((endpoint, code(number)))
+        });
+        let folder = scratch.0.join(format!("device-{number}"));
+        let (mut app, _) = Controller::start_with_vault(Some(folder), MemoryVault::new().opener(), join, no_wake(), config(poll));
+        app.set_browser(browser(&seen));
+        app.act(Action::EnrollExternal { link: Zeroizing::new("crewcraft://enroll (resolved by the test's join)".to_owned()) });
+        poll_until(&mut app, "the enrollment", |update| matches!(update, Update::Enrolled { .. }));
+        app.act(Action::SignInExternal { email: ALICE.into() });
+        let updates = poll_until(&mut app, "sign-in", |update| matches!(update, Update::SignedIn { .. }));
+        told.push(updates.iter().find_map(|update| match update {
+            Update::Sections { offered, .. } => Some(*offered),
+            _ => None,
+        }));
+        app
+    };
+    let desk = device(1, Duration::from_millis(50));
+    let phone = device(2, Duration::from_secs(3600));
+    Office { desk, phone, room, told, _running: running, _scratch: scratch }
+}
+
+fn change(app: &mut Controller, edit: Edit) {
+    assert!(app.act(Action::Room(Command::EditSections { edit })).is_empty());
+}
+
+fn section(name: &str, rooms: &[&str]) -> Section {
+    Section { name: name.into(), rooms: rooms.iter().map(|room| (*room).into()).collect() }
+}
+
+/// Wait until `app` is told that these are the sections.
+#[track_caller]
+fn shows(app: &mut Controller, wanted: &[Section]) {
+    poll_until(app, "the sections", |update| matches!(update, Update::Sections { offered: true, sections } if sections == wanted));
 }
 
 #[test]
-fn a_persons_sections_are_their_own_and_survive_a_restart() {
-    let mut fixture = fixture("own");
-    let [plans, site, _] = fixture.rooms.clone();
-    let (mut ana, mut bo) = (newer(&mut fixture, ANA), newer(&mut fixture, BO));
-    assert_eq!(fixture.list(&mut bo, 0), None);
-    let sections = [section("Clients", &[&site, &plans]), section("Later", &[])];
-    let revision = fixture.set(&mut bo, 0, &sections).unwrap();
-    assert!(revision > 0);
-    assert_eq!(fixture.list(&mut bo, 0), Some((revision, sections.to_vec())));
-    assert_eq!(fixture.list(&mut bo, revision), None, "he has them");
-    assert_eq!(fixture.list(&mut ana, 0), None, "they are his own");
-    fixture.server = DurableServer::open(&fixture.path).unwrap();
-    assert_eq!(fixture.list(&mut bo, 0), Some((revision, sections.to_vec())), "after a restart");
+fn what_one_device_changes_the_other_shows_and_neither_loses_the_others_change() {
+    let Office { mut desk, mut phone, room, told, _running, _scratch } = office(FEATURE_LIST_ROOMS | FEATURE_MORE);
+    assert_eq!(told, [Some(true), Some(true)]);
+    change(&mut desk, Edit::Make { name: "Clients".into(), room: Some(room.clone()) });
+    shows(&mut desk, &[section("Clients", &[&room])]);
+    // The phone knows of none yet.
+    change(&mut phone, Edit::Make { name: "Later".into(), room: None });
+    let both = [section("Clients", &[&room]), section("Later", &[])];
+    shows(&mut phone, &both);
+    shows(&mut desk, &both);
+
+    // It still lists a section that is gone, and is told so with what there is.
+    change(&mut desk, Edit::Remove { name: "Later".into() });
+    shows(&mut desk, &both[..1]);
+    change(&mut phone, Edit::Put { room, section: Some("Later".into()) });
+    let updates = poll_until(&mut phone, "the refusal", |update| matches!(update, Update::Failed(why) if why.contains("not there any more")));
+    assert!(updates.iter().any(|update| matches!(update, Update::Sections { sections, .. } if *sections == both[..1])), "{updates:?}");
 }
 
 #[test]
-fn only_a_change_to_the_newest_is_taken_and_nothing_is_written_for_none() {
-    let mut fixture = fixture("newest");
-    let (mut desk, mut phone) = (newer(&mut fixture, BO), newer(&mut fixture, BO));
-    let first = fixture.set(&mut desk, 0, &[section("Clients", &[])]).unwrap();
-    assert_eq!(fixture.set(&mut phone, 0, &[section("Later", &[])]), Err(E_CONFLICT));
-    assert_eq!(fixture.list(&mut phone, 0), Some((first, vec![section("Clients", &[])])), "what the other device made is there");
-    let size = fixture.server.journal_size();
-    assert_eq!(fixture.set(&mut phone, first, &[section("Clients", &[])]), Ok(first));
-    assert_eq!(fixture.server.journal_size(), size);
-    assert!(fixture.set(&mut phone, first, &[]).unwrap() > first);
-    // A device that has the old ones learns that there are none now.
-    assert!(matches!(fixture.list(&mut desk, first), Some((_, sections)) if sections.is_empty()));
-}
-
-#[test]
-fn rooms_the_person_is_not_in_are_left_out_like_rooms_there_are_not() {
-    let mut fixture = fixture("rooms");
-    let [plans, site, board] = fixture.rooms.clone();
-    let mut bo = newer(&mut fixture, BO);
-    let revision = fixture.set(&mut bo, 0, &[section("Clients", &[&board, &plans, &"no-such-room".into(), &site])]).unwrap();
-    assert_eq!(fixture.list(&mut bo, 0).unwrap().1, [section("Clients", &[&plans, &site])]);
-    // A room he leaves comes back to its place should he, until he changes his sections.
-    fixture.server.remove_member(&plans, ANA, BO).unwrap();
-    assert_eq!(fixture.list(&mut bo, 0).unwrap().1, [section("Clients", &[&plans, &site])]);
-    fixture.set(&mut bo, revision, &[section("Clients", &[&site, &plans])]).unwrap();
-    assert_eq!(fixture.list(&mut bo, 0).unwrap().1, [section("Clients", &[&site])]);
-}
-
-#[test]
-fn changes_come_out_of_the_persons_bucket() {
-    let mut fixture = fixture("bucket");
-    let mut bo = newer(&mut fixture, BO);
-    let mut revision = 0;
-    for change in 0..POST_BURST {
-        revision = fixture.set(&mut bo, revision, &[section(&change.to_string(), &[])]).unwrap();
-    }
-    assert_eq!(fixture.set(&mut bo, revision, &[]), Err(E_RATE_LIMITED));
-    assert_eq!(fixture.list(&mut bo, revision), None, "nothing changed");
-    let later = Request::SetSections { base: revision, sections: Vec::new() };
-    assert!(matches!(fixture.ask(&mut bo, &later, T0 + 60_000).0, Response::Ok { .. }));
-}
-
-#[test]
-fn a_client_that_did_not_ask_for_sections_is_refused() {
-    let mut fixture = fixture("older");
-    let mut older = Connection::with_features(BO, FEATURE_MORE);
-    fixture.ask(&mut older, &Request::MoreFeatures { features: more::MENTIONS_ONLY }, T0);
-    assert_eq!(fixture.set(&mut older, 0, &[section("Clients", &[])]), Err(E_NOT_ALLOWED));
-    let (answer, frames) = fixture.ask(&mut older, &Request::ListSections { known: 0 }, T0);
-    assert!(matches!(answer, Response::Error { code: E_NOT_ALLOWED, .. }) && frames.is_empty());
+fn a_server_that_keeps_none_offers_none() {
+    let mut office = office(FEATURE_LIST_ROOMS);
+    assert_eq!(office.told, [Some(false), Some(false)]);
+    change(&mut office.desk, Edit::Make { name: "Clients".into(), room: Some(office.room.clone()) });
+    poll_until(&mut office.desk, "the refusal", |update| matches!(update, Update::Failed(why) if why.contains("does not keep sections")));
 }
