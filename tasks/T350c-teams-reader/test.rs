@@ -178,3 +178,51 @@ fn unknown_senders_are_left_out_and_fail_the_command() {
     // The output directory must be new.
     assert!(!run(&clean.join("export"), &clean.join("bundle")).status.success());
 }
+
+#[test]
+fn a_post_keeps_its_title() {
+    let dir = scratch("title");
+    let message = |id: &str, subject: Value, content: &str, deleted: Value| {
+        json!({"id": id, "messageType": "message", "createdDateTime": "2024-03-07T09:00:00Z", "deletedDateTime": deleted, "from": from("u-ana"),
+               "subject": subject, "body": {"contentType": "html", "content": content}})
+    };
+    let export = export(&dir, false);
+    write(
+        &export.join("conversations").join("team-launch.json"),
+        &json!({
+            "team": {"id": "team-1", "displayName": "Launch"},
+            "channel": {"id": "19:general-channel", "displayName": "General"},
+            "members": [{"userId": "u-ana"}],
+            "pages": [{"value": [
+                message("3001", json!(" Office\n closed "), "<p>All day.</p>", Value::Null),
+                message("3002", json!("Only a title"), "", Value::Null),
+                message("3003", json!("  "), "<p>none</p>", Value::Null),
+                message("3004", Value::Null, "<p>none either</p>", Value::Null),
+                message("3005", json!("Taken back"), "", json!("2024-03-08T09:00:00Z")),
+            ]}]
+        }),
+    );
+    let out = dir.join("bundle");
+    read_teams(&export, &out).unwrap();
+    let bundle = read_bundle(&out).unwrap();
+    let text = |key: &str| bundle.messages.iter().find(|message| message.key == key).unwrap().text.clone();
+    assert_eq!(text("3001"), "# Office closed\nAll day.");
+    assert_eq!(text("3002"), "# Only a title");
+    assert_eq!((text("3003").as_str(), text("3004").as_str()), ("none", "none either"));
+    assert!(!text("3005").contains("Taken back"), "a deleted post keeps nothing");
+}
+
+/// A message's folder in `files/` that is a link would copy files from outside the export into the bundle.
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_does_not_lead_outside_the_export() {
+    let dir = scratch("linked");
+    let export = export(&dir, false);
+    let private = dir.join("private");
+    fs::rename(export.join("files").join("1001"), &private).unwrap();
+    std::os::unix::fs::symlink(&private, export.join("files").join("1001")).unwrap();
+    let out = dir.join("bundle");
+    let error = read_teams(&export, &out).unwrap_err().to_string();
+    assert!(error.contains("files/1001/plan.pdf: a folder on its path is a link"), "{error}");
+    assert!(!out.join("files").join("1001").exists());
+}

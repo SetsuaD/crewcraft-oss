@@ -110,7 +110,7 @@ It maps:
 - `from.user.id` through `users.json` to `author`; senders it cannot map are reported, their messages left out, and the
   command exits non-zero after writing the bundle;
 - `body` to `text`, turning HTML into plain text (paragraphs, line breaks and list items kept; everything else
-  dropped);
+  dropped), after `subject`, the title of a channel's post, as a title line (`# `);
 - `attachments` to `files`, marked captured only when the export folder holds the bytes;
 - system and event messages (`messageType` other than `message`) are left out and counted in the report.
 
