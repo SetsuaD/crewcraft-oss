@@ -1291,6 +1291,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "crewcraft-dav"
+version = "0.0.0"
+dependencies = [
+ "chrono",
+ "getrandom 0.3.4",
+]
+
+[[package]]
 name = "crewcraft-desktop-ui"
 version = "0.0.0"
 dependencies = [

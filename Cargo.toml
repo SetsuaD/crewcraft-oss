@@ -23,6 +23,7 @@ crewcraft-theme = { path = "crates/theme" }
 crewcraft-authz = { path = "crates/authz" }
 crewcraft-oidc = { path = "crates/oidc" }
 crewcraft-https = { path = "crates/https" }
+crewcraft-dav = { path = "crates/dav" }
 crewcraft-update = { path = "crates/update" }
 crewcraft-tls = { path = "crates/tls" }
 crewcraft-pki = { path = "crates/pki" }

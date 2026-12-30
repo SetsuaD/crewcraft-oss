@@ -1,0 +1,15 @@
+[package]
+name = "crewcraft-dav"
+description = "A WebDAV server for programs on this computer only, over any tree of folders and files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono.workspace = true
+getrandom = "0.3"
+
+[lints]
+workspace = true
