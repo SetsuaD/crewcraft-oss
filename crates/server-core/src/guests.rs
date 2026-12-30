@@ -575,9 +575,14 @@ impl DurableServer {
         Ok(())
     }
 
-    /// `close_guest_links_of` for `room` and the channels that have its people (task T533): `owner` leaves them all.
+    /// `close_guest_links_of` for `room` and the channels `owner` leaves with it (task T533). In a channel of another team
+    /// (task T539) `actor` closes nobody's links, so there `owner` does.
     pub(crate) fn close_guest_links_with(&mut self, room: &str, owner: &str, actor: &str, now_ms: u64) -> Result<(), DurableError> {
-        crate::teams::with_followers(&self.server, room).iter().try_for_each(|room| self.close_guest_links_of(room, owner, actor, now_ms))
+        for room in crate::teams::left_with(&self.server, room, owner) {
+            let leads = self.server.room(&room).is_ok_and(|room| room.role(actor) >= Some(crate::room::Role::Admin));
+            self.close_guest_links_of(&room, owner, if leads { actor } else { owner }, now_ms)?;
+        }
+        Ok(())
     }
 
     pub fn guest_lobby(&mut self, user: &str, meeting: u64, now_ms: u64) -> Result<GuestLobby, GuestError> {

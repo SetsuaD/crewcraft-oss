@@ -516,7 +516,7 @@ impl Window {
     pub(crate) fn members_escape(&mut self) {
         let me = &self.email;
         let pane = &mut self.members;
-        if self.details.unask(pane.room.as_deref()) {
+        if self.details.unask(pane.room.as_deref()) || self.sharing.unask(pane.room.as_deref()) {
             return;
         }
         if let Some((person, change)) = pane.asking.take() {
@@ -559,6 +559,7 @@ impl Window {
         let looked_into = self.look_into.offered;
         let ruled = self.details.ruled(room);
         let details = &mut self.details;
+        let (teams, sharing) = (&self.teams.list, &mut self.sharing);
         let pane = &mut self.members;
         let busy = pane.changing.is_some();
         let warn = ui.visuals().warn_fg_color;
@@ -591,7 +592,10 @@ impl Window {
             } else if let Some(team) = team.as_ref().filter(|_| kind == Some(ChannelKind::Private)) {
                 ui.label(format!("This channel is private: only the people here see it. Whoever is added must be in {} already.", team.name));
             } else if let Some(team) = &team {
-                ui.label(format!("Everyone in {} is in this channel. People are added and removed for the whole team.", team.name));
+                ui.label(match sharing.names(room) {
+                    Some(names) => format!("This channel is shared: everyone in {names} is in it. People are added and removed for a whole team."),
+                    None => format!("Everyone in {} is in this channel. People are added and removed for the whole team.", team.name),
+                });
                 open_team = ui.button(format!("Show the members of {}", team.name)).clicked();
             }
             // An admin or an owner gives the room another name or topic here (T319c): a direct message, someone's
@@ -599,6 +603,11 @@ impl Window {
             if details.offered && list.mine >= MemberRole::Admin && (list.changes != Changes::Fixed || kind.is_some()) {
                 let archives = list.changes == Changes::Any || kind.is_some();
                 part(ui, ("members-details", ""), |ui| details.fields_ui(ui, room, archives.then_some(&*label), &mut commands));
+            }
+            if kind == Some(ChannelKind::Whole) {
+                part(ui, ("members-share", ""), |ui| {
+                    sharing.share_ui(ui, (room, &label), list.mine >= MemberRole::Admin, archive, teams, &mut commands)
+                });
             }
             if adds {
                 ui.add_space(8.0);

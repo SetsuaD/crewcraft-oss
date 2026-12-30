@@ -36,6 +36,8 @@ pub enum ClientEvent {
     RoomDetails { id: u32, rooms: Vec<crewcraft_proto::room_details::RoomDetail> },
     /// The listed rooms where not everyone can write, after the details that answer `ListRooms` request `id` (task T521).
     Posting { id: u32, rooms: Vec<(String, crewcraft_proto::posting::Rule)> },
+    /// The listed rooms that are channels of several teams, before `Teams` of the same request (task T539).
+    SharedChannels { id: u32, channels: Vec<crewcraft_proto::teams::SharedChannel> },
     /// The person's teams and which of the listed rooms are their channels, the last of what answers `ListRooms` request
     /// `id` (task T533).
     Teams { id: u32, teams: Vec<crewcraft_proto::teams::Team> },
@@ -279,6 +281,9 @@ impl Client {
             } else if first == crewcraft_proto::posting::POSTING_TAG {
                 let (id, rooms) = crewcraft_proto::posting::decode_posting(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Posting { id, rooms });
+            } else if first == crewcraft_proto::teams::SHARED_TAG {
+                let (id, channels) = crewcraft_proto::teams::decode_shared(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::SharedChannels { id, channels });
             } else if first == crewcraft_proto::teams::TEAMS_TAG {
                 let (id, teams) = crewcraft_proto::teams::decode_teams(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Teams { id, teams });

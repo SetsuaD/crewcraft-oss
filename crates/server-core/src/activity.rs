@@ -120,6 +120,13 @@ impl Activity {
                     person.items.retain(|item| view.server.room(&item.room).is_ok_and(|room| room.role(user).is_some()));
                 }
             }
+            // Nor does anyone keep those of a channel that is no longer shared with their team (task T539).
+            Op::ShareChannel { room: slug, on: false, .. } => {
+                let Ok(room) = view.server.room(slug) else { return };
+                for (user, person) in &mut self.people {
+                    person.items.retain(|item| &item.room != slug || room.role(user).is_some());
+                }
+            }
             Op::Delete { slug, target, .. } | Op::DeleteReported { slug, target, .. } => {
                 if let Ok(room) = view.server.room(slug) {
                     for (member, _) in room.members() {
@@ -383,6 +390,7 @@ pub(crate) fn observed_op(op: &Op) -> Option<Op> {
         | Op::Edit { .. }
         | Op::React { .. }
         | Op::RemoveMember { .. }
+        | Op::ShareChannel { .. }
         | Op::Delete { .. }
         | Op::DeleteReported { .. }
         | Op::CallEnd { .. }

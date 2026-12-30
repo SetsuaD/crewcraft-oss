@@ -411,6 +411,13 @@ A team's owners and admins add channels, and name the team and its channels; to 
 does not exist. One person makes 200 channels a day at most, and a team has 100. As with a room, the short name of a new
 team or channel tells who makes it whether that name was taken.
 
+A channel shared by several teams (T539) has the people of all of them, made equal to the teams' General rooms in the same
+way: whoever leaves one team is out of the channel unless another of their teams is in it. Sharing gives everyone in the
+other team all that was ever written there, so it takes somebody who leads both teams, and the app asks first. Whoever leads
+either team can stop it alone, so nobody's people are kept in a channel against the will of who leads them. A leader of
+another team is a member in it, with no say over its messages, name or people. An app of whoever is in the channel is told
+the names of the teams that share it.
+
 ## 8. Standalone accounts, and a shared 2FA for mail clients (proposal)
 
 CrewCraft owns its accounts. It needs no outside identity system to run; the OIDC and authorizer plug-ins (SPEC.md

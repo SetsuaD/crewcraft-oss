@@ -88,7 +88,9 @@ CrewCraft implements REQUIREMENTS.md sections 2.1 to 2.7 and 2.9 to 2.21 as writ
   and the client then keeps the rooms it already follows. Wire details: `crates/proto/src/request.rs`.
 - **A person's teams.** A client that agreed to `more::TEAMS` gets one more frame, the last that answers `ListRooms`: the
   teams the person is in and which of the listed rooms are their channels. Any other client gets each channel's name with
-  its team's before it. A private channel is listed for the people in it only. Wire details: `crates/proto/src/teams.rs`.
+  its team's before it. A private channel is listed for the people in it only. A channel shared by several teams is listed
+  once, under the first of them that the person is in, and a client that agreed to `more::SHARED` gets a frame before that
+  one with the teams that share it. Wire details: `crates/proto/src/teams.rs`.
 - **Server-side sessions and authorization state**, never in a cookie or token alone (principles 3 and 15).
 - **Every security-relevant write is read back** after commit before the request reports success (principle 4).
 - **One documented lock order** for membership changes, with tests that observe the lock (principle 5).

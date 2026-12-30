@@ -101,6 +101,8 @@ impl Window {
                 row.label = self.details.name(&row.name).unwrap_or(&row.name).to_owned();
                 if self.teams.kind(&row.name) == Some(ChannelKind::Private) {
                     row.label.push_str(" (private)");
+                } else if self.sharing.is_shared(&row.name) {
+                    row.label.push_str(" (shared)");
                 }
             }
             let folded = everything && self.teams.folded.contains(&team.team);

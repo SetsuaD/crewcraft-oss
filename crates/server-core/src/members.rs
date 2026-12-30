@@ -258,7 +258,7 @@ impl DurableServer {
                 if !known.includes(person) || crate::teams::outside(&self.server, slug, person).is_some() {
                     return Err(MemberError::NoSuchPerson);
                 }
-                if room.members().len() >= MAX_ROOM_MEMBERS {
+                if room.members().len() >= MAX_ROOM_MEMBERS || crate::teams::full_with(&self.server, slug, person) {
                     return Err(MemberError::Full);
                 }
             }

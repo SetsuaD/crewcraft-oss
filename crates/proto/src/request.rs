@@ -94,7 +94,7 @@
 //!   `people_groups` for its field and the frame that follows its answer (173).
 //! - tags 99 `CREATE_TEAM`, 100 `ADD_CHANNEL`, 101 `RENAME_TEAM` (task T533) and 102 `ADD_PRIVATE_CHANNEL` (T536),
 //!   announced by `more::TEAMS`: `Team`. See `teams` for their fields and the frame that then follows every room list
-//!   (175).
+//!   (175). 103 `SHARE_CHANNEL` (T539), announced by `more::SHARED`, is another `Team`.
 //! - tag 92 `FindFiles` (task T493), announced by `more::FILE_PAGES`: the files of all rooms page after page. See `file_pages`
 //!   for its fields and the page frame (167).
 //! - tag 57 `OpenDirect` (task T318), announced by `FEATURE_DIRECT`: find or make the direct message with one person.
@@ -418,6 +418,8 @@ pub const ADD_CHANNEL: u8 = 100;
 pub const RENAME_TEAM: u8 = 101;
 /// `Request::Team` with a private `TeamAsk::AddChannel` (task T536).
 pub const ADD_PRIVATE_CHANNEL: u8 = 102;
+/// `Request::Team` with a `TeamAsk::Share` (task T539).
+pub const SHARE_CHANNEL: u8 = 103;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -1304,6 +1306,7 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
                 TeamAsk::AddChannel { private: false, .. } => ADD_CHANNEL,
                 TeamAsk::AddChannel { private: true, .. } => ADD_PRIVATE_CHANNEL,
                 TeamAsk::Rename { .. } => RENAME_TEAM,
+                TeamAsk::Share { .. } => SHARE_CHANNEL,
             });
             out.extend_from_slice(&id.to_be_bytes());
             ask.write(&mut out)?;
@@ -1653,7 +1656,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != CALL_ACT
         && tag != SET_ABSENCE
         && tag != LIST_GROUPS
-        && !(CREATE_TEAM..=ADD_PRIVATE_CHANNEL).contains(&tag)
+        && !(CREATE_TEAM..=SHARE_CHANNEL).contains(&tag)
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -1794,6 +1797,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         }
         LIST_GROUPS => Request::ListGroups { room: read_string(bytes, &mut pos, 1, MAX_NAME)? },
         CREATE_TEAM => Request::Team(TeamAsk::read_create(bytes, &mut pos)?),
+        SHARE_CHANNEL => Request::Team(TeamAsk::read_share(bytes, &mut pos)?),
         ADD_CHANNEL | RENAME_TEAM | ADD_PRIVATE_CHANNEL => {
             let (team, name) = TeamAsk::read_names(bytes, &mut pos)?;
             Request::Team(match tag {
@@ -2741,7 +2745,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 103, 128, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 104, 128, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

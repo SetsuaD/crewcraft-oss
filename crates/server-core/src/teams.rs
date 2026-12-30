@@ -16,6 +16,10 @@
 //! in it (`outside`). Nobody else is told that it is there, except that its name is taken, or that a call in it keeps the
 //! team from being archived.
 //!
+//! A channel with the people of its whole team can be shared with other teams (task T539): everyone in any of them is in it,
+//! with the highest role they have in one, but nobody leads it who does not lead the team it was made in. That one is still
+//! the channel's team for its name, for archiving it and for adding people to it; `Teams::shared` has the others.
+//!
 //! A team is archived and restored in its General room, as any room is (`room_details`), and `archive_channels` does the
 //! same to every channel (task T538).
 
@@ -23,9 +27,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crewcraft_proto::members::MemberRole;
 use crewcraft_proto::new_room::MAX_ROOM_NAME;
-use crewcraft_proto::teams::{ChannelKind, Team, TeamAsk};
+use crewcraft_proto::teams::{ChannelKind, MAX_SHARED_WITH, SharedChannel, Team, TeamAsk};
 
 use crate::durable::{DurableError, DurableServer};
+use crate::members::MAX_ROOM_MEMBERS;
 use crate::new_room::{MAX_ROOMS_A_DAY, NewRoomError, People, count_in_last_day};
 use crate::op::Op;
 use crate::room::Role;
@@ -33,7 +38,7 @@ use crate::room_name::{self, NameError};
 use crate::server::{Server, ServerError};
 use crate::service;
 
-/// The most channels a team has, General and archived ones among them.
+/// The most channels a team has, General, archived ones and those shared with it among them.
 pub const MAX_CHANNELS: usize = 100;
 /// The most channels one person adds in a day, in all teams. Every one appears in the room list of everyone in the team.
 pub const MAX_CHANNELS_A_DAY: usize = 200;
@@ -45,8 +50,10 @@ pub const GENERAL: &str = "General";
 pub(crate) struct Teams {
     /// By short name.
     teams: BTreeMap<String, Kept>,
-    /// The team of each channel.
+    /// The team of each channel: the one it was made in.
     by_room: HashMap<String, String>,
+    /// The other teams of each shared channel (task T539).
+    shared: BTreeMap<String, BTreeSet<String>>,
     /// When each person added their channels of the last day.
     added: HashMap<String, Vec<u64>>,
 }
@@ -75,6 +82,24 @@ impl Teams {
     fn of(&self, room: &str) -> Option<&Kept> {
         self.teams.get(self.by_room.get(room)?)
     }
+
+    /// The short names of the teams whose people are in the channel `room`, the one it was made in first. Of a private
+    /// channel, the team they are some of.
+    fn teams_of<'a>(&'a self, room: &str) -> impl Iterator<Item = &'a String> + use<'a> {
+        self.by_room.get(room).into_iter().chain(self.shared.get(room).into_iter().flatten())
+    }
+
+    /// Every channel of `team`, those shared with it last.
+    fn channels<'a>(&'a self, team: &'a str) -> impl Iterator<Item = &'a String> {
+        let own = self.teams.get(team).into_iter().flat_map(|kept| std::iter::once(&kept.general).chain(&kept.others));
+        own.chain(self.shared.iter().filter(move |(_, teams)| teams.contains(team)).map(|(room, _)| room))
+    }
+
+    /// The short name of the team whose General room `slug` is.
+    fn led_from(&self, slug: &str) -> Option<&String> {
+        let team = self.by_room.get(slug)?;
+        self.teams.get(team).filter(|kept| kept.general == slug).map(|_| team)
+    }
 }
 
 /// Which channel of a team the room `slug` is; `None` for a room of no team.
@@ -95,7 +120,28 @@ pub fn outside<'a>(server: &'a Server, slug: &str, person: &str) -> Option<&'a s
     (!in_team && service::name_of(person).is_none()).then_some(general)
 }
 
-/// `slug`, and when it is the General room of a team, the channels that whoever leaves it leaves too.
+/// `slug`, and when it is the General room of a team, the channels `person` leaves with it: not those another of their teams
+/// is in (task T539).
+pub(crate) fn left_with(server: &Server, slug: &str, person: &str) -> Vec<String> {
+    let teams = &server.teams;
+    let stays = |room: &str| {
+        let others = teams.teams_of(room).filter_map(|team| teams.teams.get(team)).filter(|kept| kept.general != slug);
+        others.into_iter().any(|kept| server.room(&kept.general).is_ok_and(|room| room.role(person).is_some()))
+    };
+    let channels = teams.led_from(slug).into_iter().flat_map(|team| teams.channels(team)).filter(|room| *room != slug && !stays(room));
+    std::iter::once(slug.to_owned()).chain(channels.cloned()).collect()
+}
+
+/// Whether `slug` is the General room of a team that shares a channel which has no place for `person`, who would be in it
+/// with the team.
+pub(crate) fn full_with(server: &Server, slug: &str, person: &str) -> bool {
+    let teams = &server.teams;
+    let channels = teams.led_from(slug).into_iter().flat_map(|team| teams.channels(team));
+    let full = |room: &String| server.room(room).is_ok_and(|room| room.role(person).is_none() && room.members().len() >= MAX_ROOM_MEMBERS);
+    channels.filter(|room| teams.shared.contains_key(*room)).any(full)
+}
+
+/// `slug`, and when it is the General room of a team, the channels that are archived with it.
 pub(crate) fn with_followers(server: &Server, slug: &str) -> Vec<String> {
     let kept = server.teams.of(slug).filter(|kept| kept.general == slug);
     std::iter::once(slug.to_owned()).chain(kept.into_iter().flat_map(|kept| kept.others.iter().cloned())).collect()
@@ -109,11 +155,15 @@ pub(crate) fn archive_channels(server: &mut Server, slug: &str, away: bool) {
     }
 }
 
-/// Whether another channel of the team of `slug` has the name `name`, whatever the case. False for a room of no team.
+/// Whether another channel of a team of `slug` has the name `name`, whatever the case. False for a room of no team.
 pub(crate) fn name_taken(server: &Server, slug: &str, name: &str) -> bool {
-    let Some(kept) = server.teams.of(slug) else { return false };
-    let has = |room: &String| room != slug && server.room_name(room).is_some_and(|has| has.to_lowercase() == name.to_lowercase());
-    has(&kept.general) || kept.others.iter().any(has)
+    server.teams.teams_of(slug).any(|team| has_channel(server, team, name, slug))
+}
+
+/// Whether `team` has a channel other than `but` with the name `name`, whatever the case.
+fn has_channel(server: &Server, team: &str, name: &str, but: &str) -> bool {
+    let has = |room: &String| room != but && server.room_name(room).is_some_and(|has| has.to_lowercase() == name.to_lowercase());
+    server.teams.channels(team).any(has)
 }
 
 /// What comes before a channel's name where the team is not shown beside it.
@@ -135,15 +185,36 @@ pub(crate) fn own_name<'a>(server: &Server, slug: &str, text: &'a str) -> &'a st
     server.teams.of(slug).and_then(|kept| text.strip_prefix(&prefix(kept))).unwrap_or(text)
 }
 
+/// The people of `team`, with their roles in it.
+fn people_of(server: &Server, team: &str) -> BTreeMap<String, Role> {
+    let general = server.teams.teams.get(team).and_then(|kept| server.room(&kept.general).ok());
+    let members = general.map(|room| room.members()).unwrap_or_default();
+    members.into_iter().filter(|(person, _)| service::name_of(person).is_none()).collect()
+}
+
+/// The people the channel `room` has when these are its teams, the one it was made in first. Whoever is in more than one has
+/// the highest of their roles, and that of a leader of another team is a member's.
+fn people_among<'a>(server: &Server, mut teams: impl Iterator<Item = &'a String>) -> BTreeMap<String, Role> {
+    let mut people = teams.next().map(|team| people_of(server, team)).unwrap_or_default();
+    for (person, role) in teams.flat_map(|team| people_of(server, team)) {
+        let role = role.min(Role::Member);
+        people.entry(person).and_modify(|has| *has = role.max(*has)).or_insert(role);
+    }
+    people
+}
+
 /// Give the channels of the team whose General room is `slug` the people that room has now, with their roles. Any other
-/// room is left as it is. A private channel keeps its own people and roles, without those who are not in that room.
+/// room is left as it is. A private channel keeps its own people and roles, without those who are not in that room, and a
+/// shared one has the people of its other teams too.
 pub(crate) fn follow(server: &mut Server, slug: &str) {
-    let team = server.teams.of(slug).filter(|kept| kept.general == slug);
-    let Some((others, private)) = team.map(|kept| (kept.others.clone(), kept.private.clone())) else { return };
-    let Ok(general) = server.room(slug) else { return };
-    let people: BTreeMap<String, Role> = general.members().into_iter().filter(|(person, _)| service::name_of(person).is_none()).collect();
-    for room in others {
-        if private.contains(&room) {
+    let Some(team) = server.teams.led_from(slug) else { return };
+    let channels: Vec<String> = server.teams.channels(team).filter(|room| *room != slug).cloned().collect();
+    let people = people_of(server, team);
+    for room in channels {
+        if server.teams.shared.contains_key(&room) {
+            let people = people_among(server, server.teams.teams_of(&room));
+            server.copy_people(&room, &people);
+        } else if kind_of(server, &room) == Some(ChannelKind::Private) {
             let (own, next) = staying(server, &room, &people);
             server.copy_people(&room, &own);
             if let Some(next) = next {
@@ -170,8 +241,12 @@ fn staying(server: &Server, room: &str, team: &BTreeMap<String, Role>) -> (BTree
 pub(crate) fn of(server: &Server, user: &str, listed: &[String]) -> Vec<Team> {
     let mut teams: BTreeMap<&str, Team> = BTreeMap::new();
     for room in listed {
-        let Some((short, kept)) = server.teams.by_room.get(room).and_then(|team| server.teams.teams.get_key_value(team)) else { continue };
-        let Some(role) = server.room(&kept.general).ok().and_then(|general| general.role(user)) else { continue };
+        // A shared channel is listed once, under the first of its teams that the person is in.
+        let mut mine = server.teams.teams_of(room).filter_map(|team| {
+            let (short, kept) = server.teams.teams.get_key_value(team)?;
+            Some((short, kept, server.room(&kept.general).ok()?.role(user)?))
+        });
+        let Some((short, kept, role)) = mine.next() else { continue };
         let team = || Team { team: short.clone(), name: kept.name.clone(), role: wire(role), channels: Vec::new() };
         teams.entry(short).or_insert_with(team).channels.push((room.clone(), kept.kind(room)));
     }
@@ -181,6 +256,13 @@ pub(crate) fn of(server: &Server, user: &str, listed: &[String]) -> Vec<Team> {
         });
     }
     teams.into_values().collect()
+}
+
+/// Those of the `listed` rooms that are channels of several teams (task T539), in their order.
+pub(crate) fn shared(server: &Server, listed: &[String]) -> Vec<SharedChannel> {
+    let name = |team: &String| Some((team.clone(), server.teams.teams.get(team)?.name.clone()));
+    let shared = listed.iter().filter(|room| server.teams.shared.contains_key(*room));
+    shared.map(|room| SharedChannel { room: room.clone(), teams: server.teams.teams_of(room).filter_map(name).collect() }).collect()
 }
 
 fn wire(role: Role) -> MemberRole {
@@ -204,9 +286,14 @@ pub enum TeamError {
     NameTaken,
     /// Someone named is not one of the server's people.
     NoSuchPerson,
-    /// The team is archived, and takes no channel until it is restored (task T538).
+    /// The team is archived, and takes no channel until it is restored (task T538). Or the channel to share is.
     Archived,
-    /// The asker made as many teams or channels in the last day as one person may, or the team has `MAX_CHANNELS`.
+    /// The room is not a channel with the people of a whole team, and only such a one is shared (task T539).
+    Fixed,
+    /// More people than a room has place for are in the channel's teams (task T539).
+    Full,
+    /// The asker made as many teams or channels in the last day as one person may, or the team has `MAX_CHANNELS`, or the
+    /// channel is shared with `MAX_SHARED_WITH`.
     TooMany,
     /// The asker's message bucket is empty.
     RateLimited,
@@ -230,6 +317,7 @@ pub(crate) fn replay(server: &mut Server, op: Op) -> Result<Option<Op>, ()> {
         Op::Team { owner, name, people, now_ms } => create(server, &owner, &name, &people, now_ms).map(|_| None).map_err(|_| ()),
         Op::TeamChannel { team, actor, name, now_ms } => add_channel(server, &team, &actor, &name, false, now_ms).map(|_| None).map_err(|_| ()),
         Op::PrivateChannel { team, actor, name, now_ms } => add_channel(server, &team, &actor, &name, true, now_ms).map(|_| None).map_err(|_| ()),
+        Op::ShareChannel { room, team, actor, on, .. } => share(server, &room, &team, &actor, on).map(|_| None).map_err(|_| ()),
         Op::TeamName { team, actor, name, .. } => rename(server, &team, &actor, &name).map(|_| None).map_err(|_| ()),
         other => Ok(Some(other)),
     }
@@ -268,6 +356,28 @@ fn add_channel(server: &mut Server, team: &str, actor: &str, name: &str, private
     Ok(room)
 }
 
+/// Let everyone in `team` into the channel `room`, or no longer, as one `ShareChannel` record says, and return the cursor of the
+/// line in the channel that says so. General of `team` has one too.
+fn share(server: &mut Server, room: &str, team: &str, actor: &str, on: bool) -> Result<u64, ServerError> {
+    let kept = server.teams.teams.get(team).ok_or(ServerError::NoSuchRoom)?;
+    let (general, name) = (kept.general.clone(), kept.name.clone());
+    let channel = full_name(server, room).ok_or(ServerError::NoSuchRoom)?;
+    let with = server.teams.shared.entry(room.to_owned()).or_default();
+    if on {
+        with.insert(team.to_owned());
+    } else {
+        with.remove(team);
+    }
+    if with.is_empty() {
+        server.teams.shared.remove(room);
+    }
+    let people = people_among(server, server.teams.teams_of(room));
+    server.copy_people(room, &people);
+    let shared = if on { "shared" } else { "stopped sharing" };
+    server.room_line(&general, actor, &format!("{actor} {shared} the channel {channel} with this team."))?;
+    server.room_line(room, actor, &format!("{actor} {shared} this channel with the team {name}."))
+}
+
 /// Give the team the name one `TeamName` record has, and return the cursor of the line in General that says so.
 fn rename(server: &mut Server, team: &str, actor: &str, name: &str) -> Result<u64, ServerError> {
     let kept = server.teams.teams.get_mut(team).ok_or(ServerError::NoSuchRoom)?;
@@ -292,13 +402,14 @@ impl DurableServer {
     /// Do what `actor` asks of a team. A team is made as a group room is (`create_group`), and counts as one of the rooms
     /// `actor` made that day. For the others the checks are, in order: `actor` is in the team (`NoSuchTeam` otherwise,
     /// exactly as for a team that does not exist); they are an admin or an owner of it; the name; that a team which gets a channel is not archived; and how many
-    /// there are.
+    /// there are. Sharing a channel has its own: `share_channel`.
     pub fn team(&mut self, actor: &str, ask: &TeamAsk, known: &dyn People, now_ms: u64) -> Result<Done, TeamError> {
         self.check_alive().map_err(TeamError::Durable)?;
         match ask {
             TeamAsk::Create { name, people } => self.create_team(actor, name, people, known, now_ms),
             TeamAsk::AddChannel { team, name, private } => self.add_channel(actor, team, name, *private, now_ms),
             TeamAsk::Rename { team, name } => self.rename_team(actor, team, name, now_ms),
+            TeamAsk::Share { room, team, on } => self.share_channel(actor, room, team, *on, now_ms),
         }
     }
 
@@ -334,7 +445,7 @@ impl DurableServer {
         if name.to_lowercase() == GENERAL.to_lowercase() || name_taken(&self.server, &general, &name) {
             return Err(TeamError::NameTaken);
         }
-        let full = with_followers(&self.server, &general).len() >= MAX_CHANNELS;
+        let full = self.server.teams.channels(team).count() >= MAX_CHANNELS;
         if full || count_in_last_day(&mut self.server.teams.added, actor, now_ms) >= MAX_CHANNELS_A_DAY {
             return Err(TeamError::TooMany);
         }
@@ -343,6 +454,67 @@ impl DurableServer {
         let record = if private { Op::PrivateChannel { team, actor, name, now_ms } } else { Op::TeamChannel { team, actor, name, now_ms } };
         self.record(&record).map_err(TeamError::Durable)?;
         Ok(Done::Made(room))
+    }
+
+    /// Let everyone in `team` into the channel `room` of another team, or no longer (task T539). Checks, in order: `actor` is in
+    /// the channel; it has the people of a whole team; `actor` leads both teams, or, to stop, one of them; neither the channel nor
+    /// `team` is archived; the numbers; the channel's name is free in `team`; everyone has a place; and `actor`'s message bucket.
+    /// Whoever is in it no longer is out of its call at once, and the guest links of the meetings they made there close.
+    fn share_channel(&mut self, actor: &str, room: &str, team: &str, on: bool, now_ms: u64) -> Result<Done, TeamError> {
+        let teams = &self.server.teams;
+        let channel = self.server.room(room).map_err(|_| TeamError::NoSuchTeam)?;
+        let leads_here = channel.role(actor).ok_or(TeamError::NoSuchTeam)? >= Role::Admin;
+        if kind_of(&self.server, room) != Some(ChannelKind::Whole) {
+            return Err(TeamError::Fixed);
+        }
+        let is = teams.teams_of(room).any(|has| has == team);
+        let leads_there = self.managed(actor, team);
+        let mut left = Vec::new();
+        if on {
+            let general = leads_there?;
+            if !leads_here {
+                return Err(TeamError::NotAllowed);
+            }
+            if is {
+                return Ok(Done::At(channel.head()));
+            }
+            if channel.is_put_away() || self.server.room(&general).is_ok_and(|room| room.is_put_away()) {
+                return Err(TeamError::Archived);
+            }
+            if teams.teams_of(room).count() > MAX_SHARED_WITH || teams.channels(team).count() >= MAX_CHANNELS {
+                return Err(TeamError::TooMany);
+            }
+            if has_channel(&self.server, team, self.server.room_name(room).unwrap_or_default(), room) {
+                return Err(TeamError::NameTaken);
+            }
+            let new = people_of(&self.server, team).into_keys().filter(|person| channel.role(person).is_none()).count();
+            if channel.members().len() + new > MAX_ROOM_MEMBERS {
+                return Err(TeamError::Full);
+            }
+        } else {
+            if !leads_here && leads_there.is_err() {
+                return Err(TeamError::NotAllowed);
+            }
+            // The team it was made in keeps it.
+            if !is || teams.by_room.get(room).is_some_and(|home| home == team) {
+                return Ok(Done::At(channel.head()));
+            }
+            let stay = people_among(&self.server, teams.teams_of(room).filter(|has| *has != team));
+            left.extend(people_of(&self.server, team).into_keys().filter(|person| !stay.contains_key(person)));
+        }
+        if !self.server.take_token(actor, now_ms) {
+            return Err(TeamError::RateLimited);
+        }
+        for person in &left {
+            self.close_guest_links_of(room, person, person, now_ms).map_err(TeamError::Durable)?;
+        }
+        let cursor = share(&mut self.server, room, team, actor, on).map_err(refused)?;
+        let record = Op::ShareChannel { room: room.to_owned(), team: team.to_owned(), actor: actor.to_owned(), on, now_ms };
+        self.record(&record).map_err(TeamError::Durable)?;
+        if !left.is_empty() {
+            self.sweep_calls(0).map_err(TeamError::Durable)?;
+        }
+        Ok(Done::At(cursor))
     }
 
     fn rename_team(&mut self, actor: &str, team: &str, name: &str, now_ms: u64) -> Result<Done, TeamError> {

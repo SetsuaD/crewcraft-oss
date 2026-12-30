@@ -60,6 +60,7 @@ mod saved_file;
 mod section_drag;
 mod sections;
 mod share;
+mod share_channel;
 mod sound;
 mod status;
 mod teams;
@@ -453,6 +454,25 @@ pub enum Update {
     Teams {
         offered: bool,
         teams: Vec<crewcraft_proto::teams::Team>,
+    },
+    /// The person's channels that several teams share, and whether the server does that (T539). Before `Teams`.
+    SharedChannels {
+        offered: bool,
+        channels: Vec<crewcraft_proto::teams::SharedChannel>,
+    },
+    /// The channel `room` is shared with `team` now, or, without `on`, no longer, as the person asked; `SharedChannels` came
+    /// first with it (T539).
+    ChannelShared {
+        room: String,
+        team: String,
+        on: bool,
+    },
+    /// That was not done, or the app cannot tell; `reason` says which and why (T539).
+    ChannelNotShared {
+        room: String,
+        team: String,
+        on: bool,
+        reason: String,
     },
     /// The groups a message in `room` can mention, and with them all the person is in (task T520).
     Groups {
@@ -896,6 +916,15 @@ impl fmt::Debug for Update {
             Self::RoomDetails { offered, details } => f.debug_struct("RoomDetails").field("offered", offered).field("rooms", &details.len()).finish(),
             Self::Posting { offered, rules } => f.debug_struct("Posting").field("offered", offered).field("rules", &rules.len()).finish(),
             Self::ArchivedRooms { offered, rooms } => f.debug_struct("ArchivedRooms").field("offered", offered).field("rooms", &rooms.len()).finish(),
+            Self::SharedChannels { offered, channels } => {
+                f.debug_struct("SharedChannels").field("offered", offered).field("channels", &channels.len()).finish()
+            }
+            Self::ChannelShared { room, team, on } => {
+                f.debug_struct("ChannelShared").field("room", room).field("team", team).field("on", on).finish()
+            }
+            Self::ChannelNotShared { room, team, on, reason } => {
+                f.debug_struct("ChannelNotShared").field("room", room).field("team", team).field("on", on).field("reason", reason).finish()
+            }
             Self::RoomDescribed { room, what } => f.debug_struct("RoomDescribed").field("room", room).field("what", what).finish(),
             Self::RoomNotDescribed { room, what, reason } => {
                 f.debug_struct("RoomNotDescribed").field("room", room).field("what", what).field("reason", reason).finish()
@@ -1078,6 +1107,7 @@ pub struct Window {
     sections: sections::Sections,
     /// The teams the person is in (T534).
     teams: teams::Teams,
+    sharing: share_channel::Sharing,
     drag: section_drag::Drag,
     /// The person's own devices (T469).
     own_devices: own_devices::OwnDevices,
@@ -1945,6 +1975,9 @@ impl Window {
             }
             Update::Directs { offered, labels } => self.directs(offered, labels),
             Update::Teams { offered, teams } => self.teams_listed(offered, teams),
+            Update::SharedChannels { offered, channels } => self.sharing.listed(offered, channels),
+            Update::ChannelShared { room, team, on } => self.channel_shared(&room, &team, on),
+            Update::ChannelNotShared { room, team, on, reason } => self.channel_not_shared(&room, &team, on, reason),
             Update::RoomDetails { offered, details } => self.room_details(offered, details),
             Update::ArchivedRooms { offered, rooms } => self.archived_rooms(offered, rooms),
             Update::Posting { offered, rules } => self.posting(offered, rules),
@@ -2037,6 +2070,7 @@ impl Window {
                 self.show_rooms = Show::All;
                 self.sections = sections::Sections::default();
                 self.teams = teams::Teams::default();
+                self.sharing = share_channel::Sharing::default();
                 self.own_devices = own_devices::OwnDevices::default();
                 self.status = self.status.signed_out();
                 self.absences = absence::Absences::default();

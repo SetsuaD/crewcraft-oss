@@ -1206,10 +1206,25 @@ impl SignedInSession {
         self.teams().iter().find(|team| team.channels.iter().any(|(channel, _)| channel == room))
     }
 
-    /// Make a team or a channel, or rename a team: the room that was made, if one was (task T533).
+    /// Whether a channel can be shared by several teams (task T539).
+    pub fn shares_channels(&self) -> bool {
+        self.chat.shares_channels()
+    }
+
+    /// The person's channels that are, as the last room list had them (task T539).
+    pub fn shared_channels(&self) -> &[crewcraft_proto::teams::SharedChannel] {
+        self.chat.shared_channels()
+    }
+
+    /// Make a team or a channel, rename a team, or share a channel (task T539): the room that was made, if one was (task
+    /// T533).
     pub fn team(&mut self, ask: &crewcraft_proto::teams::TeamAsk) -> Result<Option<String>, LabError> {
         use crewcraft_proto::teams::TeamAsk;
-        let (TeamAsk::Create { name, .. } | TeamAsk::AddChannel { name, .. } | TeamAsk::Rename { name, .. }) = ask;
+        let name = match ask {
+            TeamAsk::Create { name, .. } | TeamAsk::AddChannel { name, .. } | TeamAsk::Rename { name, .. } => name,
+            TeamAsk::Share { room, team, .. } if valid_room(room) => team,
+            TeamAsk::Share { .. } => return Err(LabError::Usage),
+        };
         let people = if let TeamAsk::Create { people, .. } = ask { people.len() } else { 0 };
         if name.is_empty() || name.len() > MAX_ROOM_NAME || people > MAX_ROOM_PEOPLE {
             return Err(LabError::Usage);

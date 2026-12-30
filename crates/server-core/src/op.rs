@@ -73,6 +73,8 @@
 //!   this short name
 //! - tag 73 `TeamName` (T533): the same fields: `actor` gave the team this name
 //! - tag 74 `PrivateChannel` (T536): the same fields: `actor` added a private channel to the team, with only them in it
+//! - tag 75 `ShareChannel` (T539): `u64 now_ms | str room | str team | str actor | u8 on (0 or 1)`: `actor` let everyone in
+//!   the team into this channel of another, or no longer
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -142,6 +144,14 @@ pub enum Op {
         team: String,
         actor: String,
         name: String,
+        now_ms: u64,
+    },
+    /// `actor` let everyone in `team` into the channel `room` of another team, or no longer (task T539).
+    ShareChannel {
+        room: String,
+        team: String,
+        actor: String,
+        on: bool,
         now_ms: u64,
     },
     /// `actor` gave the team the name `name`.
@@ -859,6 +869,14 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
                 encode_str(&mut out, person)?;
             }
         }
+        Op::ShareChannel { room, team, actor, on, now_ms } => {
+            out.push(SHARE_CHANNEL);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            for text in [room, team, actor] {
+                encode_str(&mut out, text)?;
+            }
+            out.push(u8::from(*on));
+        }
         Op::TeamChannel { team, actor, name, now_ms }
         | Op::PrivateChannel { team, actor, name, now_ms }
         | Op::TeamName { team, actor, name, now_ms } => {
@@ -1478,6 +1496,19 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(if tag == TEAM { Op::Team { owner, name, people, now_ms } } else { Op::CreateGroup { owner, name, people, now_ms } })
         }
+        SHARE_CHANNEL => {
+            let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
+            let (room, team, actor) = (decode_str(bytes, &mut pos)?, decode_str(bytes, &mut pos)?, decode_str(bytes, &mut pos)?);
+            let on = match decode_array::<1>(bytes, &mut pos)? {
+                [0] => false,
+                [1] => true,
+                [other] => return Err(CodecError::BadKind(other)),
+            };
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::ShareChannel { room, team, actor, on, now_ms })
+        }
         TEAM_CHANNEL | TEAM_NAME | PRIVATE_CHANNEL => {
             let now_ms = u64::from_be_bytes(decode_array::<8>(bytes, &mut pos)?);
             let (team, actor, name) = (decode_str(bytes, &mut pos)?, decode_str(bytes, &mut pos)?, decode_str(bytes, &mut pos)?);
@@ -1698,6 +1729,8 @@ const TEAM_CHANNEL: u8 = 72;
 const TEAM_NAME: u8 = 73;
 /// The tag of `Op::PrivateChannel` (task T536).
 const PRIVATE_CHANNEL: u8 = 74;
+/// The tag of `Op::ShareChannel` (task T539).
+const SHARE_CHANNEL: u8 = 75;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 
@@ -2144,6 +2177,7 @@ mod new_room_tests {
         let team = Op::Team { owner: "ana@example.org".into(), name: "Crew".into(), people: vec!["bo@example.org".into()], now_ms: 7 };
         let channel = Op::TeamChannel { team: "crew".into(), actor: "ana@example.org".into(), name: "Site".into(), now_ms: 7 };
         let private = Op::PrivateChannel { team: "crew".into(), actor: "ana@example.org".into(), name: "Pay".into(), now_ms: 7 };
+        let shared = Op::ShareChannel { room: "crew-site".into(), team: "office".into(), actor: "ana@example.org".into(), on: true, now_ms: 7 };
         let named = Op::TeamName { team: "crew".into(), actor: "ana@example.org".into(), name: "Field crew".into(), now_ms: 7 };
         let direct = Op::Direct { actor: "bo@example.org".into(), person: "ana@example.org".into(), now_ms: 7 };
         let service_post =
@@ -2175,9 +2209,22 @@ mod new_room_tests {
             now_ms: 9,
         };
         let drop_file = Op::DropFile { file: [7; 16] };
-        for op in
-            [group, team, channel, private, named, direct, drop_file, service_post, notice_room, linked_room, quote, service_reads, service_reply]
-        {
+        for op in [
+            group,
+            team,
+            channel,
+            private,
+            shared,
+            named,
+            direct,
+            drop_file,
+            service_post,
+            notice_room,
+            linked_room,
+            quote,
+            service_reads,
+            service_reply,
+        ] {
             let mut bytes = encode_op(&op)?;
             assert_eq!(decode_op(&bytes)?, op);
             assert!((0..bytes.len()).all(|end| decode_op(&bytes[..end]).is_err()));

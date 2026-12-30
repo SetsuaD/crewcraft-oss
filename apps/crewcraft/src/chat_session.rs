@@ -112,6 +112,8 @@ pub struct ChatSession<S, D> {
     posters: Vec<String>,
     /// The person's teams (task T533).
     teams: Vec<crewcraft_proto::teams::Team>,
+    /// Which of their channels are shared by several teams (task T539).
+    shared: Vec<crewcraft_proto::teams::SharedChannel>,
     /// The second set of features both sides know (task T443; `crewcraft_proto::more`).
     more: u64,
 }
@@ -182,6 +184,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             posting: std::collections::BTreeMap::new(),
             posters: Vec::new(),
             teams: Vec::new(),
+            shared: Vec::new(),
             more: 0,
         };
         chat.token = chat.authenticate(opening, deadline)?;
@@ -234,7 +237,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     /// another length is `UnexpectedResponse` and closes the session. Where direct messages were agreed on, which of them
     /// are such rooms follows, and `direct_people` has it (task T318). Where room details were agreed on, each room's
     /// name and topic follow, and `room_details` has them (task T319c); `archived_rooms` (task T509) and
-    /// `posting` (task T521) and `teams` (task T533) likewise.
+    /// `posting` (task T521) and `teams` (task T533), with `shared_channels` (task T539), likewise.
     pub fn list_rooms(&mut self, now_ms: u64, deadline: Instant) -> Result<Vec<String>, ChatError> {
         if !self.lists_rooms() {
             return Err(ChatError::Unsupported);
@@ -249,6 +252,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         let mut archived = (!self.archives_rooms()).then(Vec::new);
         let mut posting = (!self.sets_posting()).then(Vec::new);
         let mut teams = (!self.has_teams()).then(Vec::new);
+        let mut shared = (!self.shares_channels()).then(Vec::new);
         loop {
             for event in self.receive(now_ms, 0, deadline)? {
                 match event {
@@ -264,11 +268,14 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     ClientEvent::ArchivedRooms { id: answered, rooms } if answered == id => archived = Some(rooms),
                     ClientEvent::Posting { id: answered, rooms } if answered == id => posting = Some(rooms),
                     ClientEvent::Teams { id: answered, teams: listed } if answered == id => teams = Some(listed),
+                    ClientEvent::SharedChannels { id: answered, channels } if answered == id => shared = Some(channels),
                     _ => {}
                 }
             }
-            if listed.is_some() && among.is_some() && details.is_some() && archived.is_some() && posting.is_some() && teams.is_some() {
+            let teams_known = teams.is_some() && shared.is_some();
+            if listed.is_some() && among.is_some() && details.is_some() && archived.is_some() && posting.is_some() && teams_known {
                 self.teams = teams.unwrap_or_default();
+                self.shared = shared.unwrap_or_default();
                 self.posting = posting.unwrap_or_default().into_iter().collect();
                 self.archived_rooms = archived.unwrap_or_default().into_iter().collect();
                 self.direct_people = among.unwrap_or_default().into_iter().map(|direct| (direct.room, direct.person)).collect();
@@ -882,6 +889,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.posting.remove(room);
         self.teams.iter_mut().for_each(|team| team.channels.retain(|(channel, _)| channel != room));
         self.teams.retain(|team| !team.channels.is_empty());
+        self.shared.retain(|channel| channel.room != room);
     }
 
     /// Whether a room can be archived and restored (`more::ARCHIVING`, task T509).
@@ -914,14 +922,25 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         &self.teams
     }
 
-    /// Make a team or a channel, or rename a team (task T533): the room that was made, if one was. `Unsupported`, with
+    /// Whether a channel can be shared by several teams (`more::SHARED`, task T539).
+    pub fn shares_channels(&self) -> bool {
+        self.has_teams() && self.more & crewcraft_proto::more::SHARED != 0
+    }
+
+    /// The person's channels that are, as the last room list had them.
+    pub fn shared_channels(&self) -> &[crewcraft_proto::teams::SharedChannel] {
+        &self.shared
+    }
+
+    /// Make a team or a channel, rename a team, or share a channel (task T533): the room that was made, if one was. `Unsupported`, with
     /// nothing sent, without the feature.
     pub fn team(&mut self, ask: &crewcraft_proto::teams::TeamAsk, deadline: Instant) -> Result<Option<String>, ChatError> {
-        if !self.has_teams() {
+        use crewcraft_proto::teams::TeamAsk;
+        if !self.has_teams() || (matches!(ask, TeamAsk::Share { .. }) && !self.shares_channels()) {
             return Err(ChatError::Unsupported);
         }
         let request = Request::Team(ask.clone());
-        if matches!(ask, crewcraft_proto::teams::TeamAsk::Rename { .. }) {
+        if matches!(ask, TeamAsk::Rename { .. } | TeamAsk::Share { .. }) {
             return self.request(request, 0, 0, deadline).map(|_| None);
         }
         self.room_made(request, deadline).map(Some)

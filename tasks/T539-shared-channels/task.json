@@ -1,0 +1,52 @@
+{
+  "id": "T539-shared-channels",
+  "title": "A channel shared by several teams",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/tests/t539_shared_app.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/team_commands.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/members.rs",
+    "crates/desktop-ui/src/room_list.rs",
+    "crates/desktop-ui/src/share_channel.rs",
+    "crates/desktop-ui/tests/t539_shared_window.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/request.rs",
+    "crates/proto/src/teams.rs",
+    "crates/server-core/src/activity.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/guests.rs",
+    "crates/server-core/src/members.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/src/teams.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/PARITY.md",
+    "docs/REQUIREMENTS.md",
+    "docs/SECURITY-DESIGN.md",
+    "docs/SERVER.md",
+    "docs/SPEC.md"
+  ],
+  "test_path": "crates/server-core/tests/t539_shared_channels.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t539_shared_channels",
+  "depends_on": [
+    "T533-teams",
+    "T534-teams-app",
+    "T536-private-channels",
+    "T538-archive-team"
+  ],
+  "spec": "A channel with the people of its whole team can be shared with other teams, five at most. Everyone in any of them is in it, with the highest role they have in one of them, and nobody leads it who does not lead the team it was made in: that one keeps it for its name, for archiving and for the roles. People come and go with their team: whoever leaves one stays while another of their teams is in the channel, and else is out of it, its call, the guest links they made there and its activity. Whoever leads both teams shares it; whoever leads one of the two stops it. Not General, no private channel, not while the channel or the other team is archived, not when the other team has a channel of that name, and not when the people have no place. The channel and the other team's General room say each change in a line. It is the same after a restart. With `more::SHARED`, request 103 shares or stops, and a frame (177) before the teams frame says which channels are shared by which teams; a channel is listed once, under the first of its teams the person is in. The Members pane has 'Share with <team>' and 'Stop sharing with <team>', each asked first, and says whose people are in the channel; the room list says '(shared)'. On the command line: `channel share <team>`, `channel unshare <team>`, and `teams` says '(shared)'. By keyboard and by screen reader, on a wide window and a phone.",
+  "status": "done",
+  "context": [
+    "crates/proto/src/teams.rs",
+    "crates/server-core/src/teams.rs",
+    "crates/desktop-ui/src/room_details.rs"
+  ]
+}

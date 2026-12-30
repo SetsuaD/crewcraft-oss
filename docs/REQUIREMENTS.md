@@ -68,7 +68,9 @@ organization plug in its own identity provider and authorization service instead
 - **Teams and channels.** A team has members and owners and always has a "General" channel, which cannot be renamed. A
   channel is a group room that belongs to a team. Team membership is copied into every channel's membership, and the
   channel membership stays the one check that authorizes messages. People are added to the team, not to a single
-  channel, but for a private one: its people are its own, always out of the team's, and only they are told of it. Channel
+  channel, but for a private one: its people are its own, always out of the team's, and only they are told of it. A
+  channel can be shared by several teams: it then has the people of all of them, each with the highest role they have in
+  one, and only the team it was made in leads it. Whoever leads both teams shares it, and whoever leads one stops it. Channel
   names are unique within a team, and a team has a cap on channels. A team can be archived and restored with all its
   channels; one that was archived on its own before stays archived. Leaving a team leaves all its
   channels, correctly even when that races other changes. Channels show posts with threaded replies; chats show message

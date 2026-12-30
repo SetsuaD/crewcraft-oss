@@ -407,6 +407,7 @@ impl Connection {
             let groups_on = self.more & crewcraft_proto::more::GROUPS != 0;
             let teams_on = self.more & crewcraft_proto::more::TEAMS != 0;
             let posters_on = self.more & crewcraft_proto::more::POSTERS != 0;
+            let shared_on = teams_on && self.more & crewcraft_proto::more::SHARED != 0;
             let absence_on = self.more & crewcraft_proto::more::ABSENCE != 0;
             let writing_on = self.more & crewcraft_proto::more::WRITING != 0;
             let receipts_on = self.more & crewcraft_proto::more::RECEIPTS != 0;
@@ -486,6 +487,7 @@ impl Connection {
                 || (matches!(request, Request::SetAbsence { .. }) && !absence_on)
                 || (matches!(request, Request::ListGroups { .. }) && !groups_on)
                 || (matches!(request, Request::Team(_)) && !teams_on)
+                || (matches!(request, Request::Team(crewcraft_proto::teams::TeamAsk::Share { .. })) && !shared_on)
                 || (matches!(request, Request::Writing { .. }) && !writing_on)
                 || (matches!(request, Request::Receipts { .. }) && !receipts_on)
                 || (matches!(request, Request::PostPoll { .. } | Request::Polls { .. } | Request::Vote { .. } | Request::ClosePoll { .. })
@@ -769,6 +771,7 @@ impl Connection {
                 out.extend_from_slice(&encode(&rooms).map_err(ConnError::Frame)?);
                 let details = details_on.then(|| crate::room_details::of(server.server(), &listed, teams_on));
                 let teams = teams_on.then(|| crate::teams::of(server.server(), &self.user, &listed));
+                let shared = shared_on.then(|| crate::teams::shared(server.server(), &listed));
                 let archived = (details_on && archiving_on).then(|| crate::room_details::archived(server.server(), &listed));
                 let posting = (details_on && posting_on).then(|| crate::room_details::posting(server.server(), &listed, &self.user));
                 if directs {
@@ -786,6 +789,10 @@ impl Connection {
                 }
                 if let Some(posting) = posting {
                     let frame = crewcraft_proto::posting::encode_posting(id, &posting).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                if let Some(shared) = shared {
+                    let frame = crewcraft_proto::teams::encode_shared(id, &shared).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 if let Some(teams) = teams {
@@ -1286,6 +1293,8 @@ fn teams(s: &mut DurableServer, people: &dyn People, user: &str, request: &Reque
         Err(TeamError::NoSuchPerson) => refused(code::E_NO_SUCH_PERSON),
         Err(TeamError::Archived) => refused(code::E_CONFLICT),
         Err(TeamError::TooMany) => refused(code::E_TOO_MANY_ROOMS),
+        Err(TeamError::Fixed) => refused(code::E_FIXED_ROOM),
+        Err(TeamError::Full) => refused(code::E_ROOM_FULL),
         Err(TeamError::RateLimited) => refused(code::E_RATE_LIMITED),
         Err(TeamError::Durable(DurableError::Server(error))) => refused(code::error_code(error)),
         Err(TeamError::Durable(error)) => Err(DurableConnError::Storage(error)),

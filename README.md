@@ -92,6 +92,9 @@ under `tasks/`.
   `team archive` and `team restore`. A channel that was archived on its own before stays archived.
 - Private channels, for part of a team: whoever makes one adds people of the team to it, and nobody else is told that it is
   there. Whoever leaves the team is out of it too. On the command line: `channel private <name>`.
+- Channels shared by several teams, for work they do together: everyone in any of the teams is in the channel, and people
+  come and go with their team. Whoever leads both teams shares it, with Share with in its Members pane or `channel share
+  <team>`, and whoever leads one of them stops it, with `channel unshare <team>`.
 - A channel shows posts, each with who wrote it, its latest replies under it and a Reply button; all its replies are in
   its thread. Other rooms and direct messages stay a conversation in bubbles.
 - Every room you are in, hundreds if need be, with unread counts kept across your devices, and recovery of the

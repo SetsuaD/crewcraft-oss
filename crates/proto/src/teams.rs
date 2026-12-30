@@ -1,6 +1,8 @@
-//! Teams and their channels (task T533, REQUIREMENTS 2.2 "Teams and channels"). Announced by `more::TEAMS`.
+//! Teams and their channels (task T533, REQUIREMENTS 2.2 "Teams and channels"). Announced by `more::TEAMS`, and what is said
+//! of channels shared by several teams by `more::SHARED` (task T539).
 //!
-//! Owns: the three requests' fields, the teams frame and its limits. Used by the server's `teams` and `connection`, and by
+//! Owns: the requests' fields, the teams frame, the shared channels frame and their limits. Used by the server's `teams`
+//! and `connection`, and by
 //! the client's session.
 //!
 //! A channel is a room, and everything a room can do goes by the requests for rooms. The people of a team are the people
@@ -20,16 +22,26 @@
 //!   the last of the frames after a room list, with its id: the teams the person is in, strictly ordered by `team`, their
 //!   role there (`members::MemberRole`), and those of the listed rooms that are its channels, in the order to show them.
 //!   `kind` is 0 for General, 1 for a channel of the whole team and 2 for a private one, which only its people are told of.
+//! - request `Team` with `TeamAsk::Share` (`request::SHARE_CHANNEL`, tag 103): `str room | str team | u8 on (0 or 1)`,
+//!   answered `Ok { cursor }`: the line in the channel that says so, or its head when that is how it is.
+//! - shared channels frame: `u8 tag (177) | u32 id | u16 n | n × (str room | u8 k | k × (str team | str name))`, before the
+//!   teams frame, with its id: those of the listed rooms that are channels of more than one team, and which, by short name
+//!   and name, the one the channel was made in first. In the teams frame such a channel is under one team: that first one
+//!   for whoever is in it, else another they are in.
 
 use std::collections::BTreeSet;
 
 use crate::members::MemberRole;
 use crate::message::{CodecError, MAX_NAME};
 use crate::new_room::{MAX_ROOM_NAME, MAX_ROOM_PEOPLE, read_people, write_people};
-use crate::request::{MAX_ROOMS, read_array, read_string, read_u32, write_str};
+use crate::request::{MAX_ROOMS, read_array, read_bool, read_string, read_u32, write_str};
 
 /// The first byte of a teams frame.
 pub const TEAMS_TAG: u8 = 175;
+/// The first byte of a shared channels frame.
+pub const SHARED_TAG: u8 = 177;
+/// The most teams a channel is shared with, besides its own: as many as fit the frame when every room is such a channel.
+pub const MAX_SHARED_WITH: usize = 5;
 
 /// What a person asks of teams.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +60,12 @@ pub enum TeamAsk {
     Rename {
         team: String,
         name: String,
+    },
+    /// Let everyone in `team` into the channel `room` of another team, or no longer (task T539).
+    Share {
+        room: String,
+        team: String,
+        on: bool,
     },
 }
 
@@ -72,6 +90,14 @@ pub struct Team {
     pub channels: Vec<(String, ChannelKind)>,
 }
 
+/// A channel of several teams.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedChannel {
+    pub room: String,
+    /// The short name and the name of each, the team the channel was made in first.
+    pub teams: Vec<(String, String)>,
+}
+
 impl TeamAsk {
     /// Append the fields after the tag and the id.
     pub(crate) fn write(&self, out: &mut Vec<u8>) -> Result<(), CodecError> {
@@ -87,7 +113,18 @@ impl TeamAsk {
                 write_str(out, team, 1, MAX_NAME)?;
                 write_str(out, name, 1, MAX_ROOM_NAME)
             }
+            Self::Share { room, team, on } => {
+                write_str(out, room, 1, MAX_NAME)?;
+                write_str(out, team, 1, MAX_NAME)?;
+                out.push(u8::from(*on));
+                Ok(())
+            }
         }
+    }
+
+    pub(crate) fn read_share(bytes: &[u8], pos: &mut usize) -> Result<Self, CodecError> {
+        let (room, team) = (read_string(bytes, pos, 1, MAX_NAME)?, read_string(bytes, pos, 1, MAX_NAME)?);
+        Ok(Self::Share { room, team, on: read_bool(bytes, pos)? })
     }
 
     pub(crate) fn read_create(bytes: &[u8], pos: &mut usize) -> Result<Self, CodecError> {
@@ -173,6 +210,67 @@ fn check(teams: &[Team]) -> Result<(), CodecError> {
     if ordered && once { Ok(()) } else { Err(CodecError::BadKind(TEAMS_TAG)) }
 }
 
+/// Encode the shared channels frame with the id of the `ListRooms` it follows. `FieldLength` for more than `MAX_ROOMS`
+/// channels, or a name outside its length; `BadKind(SHARED_TAG)` for a channel listed twice, or one that is not in two teams
+/// or is in more than `MAX_SHARED_WITH` others, or in one twice.
+pub fn encode_shared(id: u32, channels: &[SharedChannel]) -> Result<Vec<u8>, CodecError> {
+    check_shared(channels)?;
+    let mut out = vec![SHARED_TAG];
+    out.extend_from_slice(&id.to_be_bytes());
+    out.extend_from_slice(&u16::try_from(channels.len()).map_err(|_| CodecError::FieldLength)?.to_be_bytes());
+    for channel in channels {
+        write_str(&mut out, &channel.room, 1, MAX_NAME)?;
+        out.push(u8::try_from(channel.teams.len()).map_err(|_| CodecError::FieldLength)?);
+        for (team, name) in &channel.teams {
+            write_str(&mut out, team, 1, MAX_NAME)?;
+            write_str(&mut out, name, 1, MAX_ROOM_NAME)?;
+        }
+    }
+    Ok(out)
+}
+
+/// Decode exactly one shared channels frame: its request id and the channels.
+pub fn decode_shared(bytes: &[u8]) -> Result<(u32, Vec<SharedChannel>), CodecError> {
+    let mut pos = 0;
+    let [tag] = read_array(bytes, &mut pos)?;
+    if tag != SHARED_TAG {
+        return Err(CodecError::BadKind(tag));
+    }
+    let id = read_u32(bytes, &mut pos)?;
+    let count = usize::from(u16::from_be_bytes(read_array(bytes, &mut pos)?));
+    if count > MAX_ROOMS {
+        return Err(CodecError::FieldLength);
+    }
+    let mut channels = Vec::new();
+    for _ in 0..count {
+        let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
+        let [among] = read_array(bytes, &mut pos)?;
+        let mut teams = Vec::new();
+        for _ in 0..among {
+            teams.push((read_string(bytes, &mut pos, 1, MAX_NAME)?, read_string(bytes, &mut pos, 1, MAX_ROOM_NAME)?));
+        }
+        channels.push(SharedChannel { room, teams });
+    }
+    if pos != bytes.len() {
+        return Err(CodecError::TrailingBytes);
+    }
+    check_shared(&channels)?;
+    Ok((id, channels))
+}
+
+fn check_shared(channels: &[SharedChannel]) -> Result<(), CodecError> {
+    if channels.len() > MAX_ROOMS {
+        return Err(CodecError::FieldLength);
+    }
+    let mut rooms = BTreeSet::new();
+    let sound = |channel: &SharedChannel| {
+        let teams: BTreeSet<_> = channel.teams.iter().map(|(team, _)| team).collect();
+        teams.len() == channel.teams.len() && (2..=1 + MAX_SHARED_WITH).contains(&teams.len())
+    };
+    let sound = channels.iter().all(|channel| rooms.insert(&channel.room) && sound(channel));
+    if sound { Ok(()) } else { Err(CodecError::BadKind(SHARED_TAG)) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,6 +288,8 @@ mod tests {
             TeamAsk::AddChannel { team: "field-crew".into(), name: "Site visits".into(), private: false },
             TeamAsk::AddChannel { team: "field-crew".into(), name: "Pay".into(), private: true },
             TeamAsk::Rename { team: "field-crew".into(), name: "Crew".into() },
+            TeamAsk::Share { room: "field-crew-site".into(), team: "office".into(), on: true },
+            TeamAsk::Share { room: "field-crew-site".into(), team: "office".into(), on: false },
         ] {
             let request = Request::Team(ask);
             let bytes = encode_request(3, &request)?;
@@ -214,6 +314,31 @@ mod tests {
         let many: Vec<_> = (0..=MAX_ROOMS).map(|at| team(&format!("t{at:04}"), &[])).collect();
         assert!(encode_teams(1, &many[1..]).is_ok());
         assert_eq!(encode_teams(1, &many), Err(CodecError::FieldLength));
+    }
+
+    #[test]
+    fn the_shared_channels_round_trip_and_only_sound_ones_and_the_most_there_can_be_fit() -> Result<(), CodecError> {
+        let shared = |room: &str, teams: &[&str]| SharedChannel {
+            room: room.to_owned(),
+            teams: teams.iter().map(|team| ((*team).to_owned(), format!("Team {team}"))).collect(),
+        };
+        let channels = vec![shared("a-site", &["b", "a"]), shared("b-plans", &["b", "a", "c"])];
+        let bytes = encode_shared(4, &channels)?;
+        assert_eq!(decode_shared(&bytes)?, (4, channels));
+        assert!((0..bytes.len()).all(|end| decode_shared(&bytes[..end]).is_err()));
+        assert_eq!(decode_shared(&[bytes, vec![0]].concat()), Err(CodecError::TrailingBytes));
+        let six = ["a", "b", "c", "d", "e", "f"];
+        for bad in [shared("x", &["a"]), shared("x", &["a", "b", "a"]), shared("x", &[&six[..], &["g"]].concat())] {
+            assert_eq!(encode_shared(1, &[bad]), Err(CodecError::BadKind(SHARED_TAG)));
+        }
+        assert_eq!(encode_shared(1, &[shared("x", &six), shared("x", &six)]), Err(CodecError::BadKind(SHARED_TAG)));
+        let long = |at: usize| SharedChannel {
+            room: format!("{at:0>MAX_NAME$}"),
+            teams: six.iter().map(|team| (format!("{team:x>MAX_NAME$}"), "n".repeat(MAX_ROOM_NAME))).collect(),
+        };
+        let most: Vec<_> = (0..MAX_ROOMS).map(long).collect();
+        assert!(encode_shared(1, &most)?.len() <= crate::frame::MAX_FRAME);
+        Ok(())
     }
 
     #[test]

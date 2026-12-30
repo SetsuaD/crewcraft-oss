@@ -61,7 +61,7 @@ use crewcraft_proto::polls::{NewPoll, Polls};
 use crewcraft_proto::receipts::Receipts;
 use crewcraft_proto::reports::{Handle, Reports};
 use crewcraft_proto::room_details::Detail;
-use crewcraft_proto::teams::{ChannelKind, Team, TeamAsk};
+use crewcraft_proto::teams::{ChannelKind, SharedChannel, Team, TeamAsk};
 use crewcraft_ui_model::guest::{GuestCommand, GuestMeetingChange, GuestUpdate};
 use crewcraft_ui_model::{CallPicturesState, CallSoundState, Command, DeviceTrouble, ScreensOffered, SoundLink, Transfer};
 use rand_core::{OsRng, RngCore};
@@ -518,6 +518,26 @@ pub enum Event {
     Teams {
         offered: bool,
         teams: Vec<Team>,
+    },
+    /// Whether a channel can be shared by several teams, and the person's channels that are. Before `Teams` with them, and
+    /// whenever it changes (task T539).
+    SharedChannels {
+        offered: bool,
+        channels: Vec<SharedChannel>,
+    },
+    /// The channel `room` is shared with `team` now, or, without `on`, no longer, as the person asked (task T539).
+    /// `SharedChannels` has it already.
+    ChannelShared {
+        room: String,
+        team: String,
+        on: bool,
+    },
+    /// That was not done, or the app cannot tell; `reason` says which and why (task T539).
+    ChannelNotShared {
+        room: String,
+        team: String,
+        on: bool,
+        reason: String,
     },
     /// Whether the server names rooms and takes a new name or topic for one, and each followed room's name and topic
     /// (empty: none), by room. Before every `SignedIn`, and whenever it changes (task T319c).
@@ -1379,6 +1399,7 @@ impl Worker {
             directs_sent: None,
             details_sent: None,
             teams_sent: None,
+            shared_sent: None,
             archived_sent: None,
             posting_sent: None,
             saved_sent: None,
@@ -1651,6 +1672,8 @@ struct Run {
     details_sent: Option<BTreeMap<String, (String, String)>>,
     /// What the last `Teams` said, on this connection (task T534).
     teams_sent: Option<(bool, Vec<Team>)>,
+    /// The shared channels as last said (task T539).
+    shared_sent: Option<(bool, Vec<SharedChannel>)>,
     /// What the last `ArchivedRooms` said, on this connection (task T509).
     archived_sent: Option<BTreeSet<String>>,
     /// What the last `Posting` said, on this connection (task T521).
@@ -1869,6 +1892,7 @@ impl Run {
                 Some(Input::Command(Command::ShowMembers { room })) => self.show_members(room),
                 Some(Input::Command(Command::ListMentionable { room })) => self.list_mentionable(room),
                 Some(Input::Command(Command::ChangeMember { room, person, change, seen })) => self.change_member(room, person, change, seen),
+                Some(Input::Command(Command::ShareChannel { room, team, on })) => self.share_channel(room, team, on),
                 Some(Input::Command(Command::DescribeRoom { room, what, text })) => self.describe_room(room, what, &text),
                 Some(Input::Command(Command::ListMeetings { weeks })) => {
                     self.calendar_weeks = Some(weeks);
@@ -2038,6 +2062,7 @@ impl Run {
         self.directs_sent = None;
         self.details_sent = None;
         self.teams_sent = None;
+        self.shared_sent = None;
         self.archived_sent = None;
         self.posting_sent = None;
         self.read_states_sent.clear();
@@ -3038,6 +3063,11 @@ impl Run {
             .map(|(room, said)| (room.clone(), said.clone()))
             .collect();
         let teams = (session.teams_offered(), session.teams().to_vec());
+        let shared = (session.shares_channels(), session.shared_channels().to_vec());
+        if self.shared_sent.as_ref() != Some(&shared) {
+            self.shared_sent = Some(shared.clone());
+            self.emit(Event::SharedChannels { offered: shared.0, channels: shared.1 });
+        }
         if self.teams_sent.as_ref() != Some(&teams) {
             self.teams_sent = Some(teams.clone());
             self.emit(Event::Teams { offered: teams.0, teams: teams.1 });
@@ -3106,6 +3136,33 @@ impl Run {
             },
         };
         self.emit(Event::RoomNotDescribed { room, what, reason });
+    }
+
+    /// Let everyone in `team` into the channel `room`, or no longer (task T539). The window always gets one answer; a change
+    /// that may or may not have been made is never sent again.
+    fn share_channel(&mut self, room: String, team: String, on: bool) {
+        let reason = match self.session.as_mut() {
+            None => "The app is not connected to the server right now, so nothing was changed. Try again once it is.".to_owned(),
+            Some(session) if !session.shares_channels() => "This server does not share channels between teams.".to_owned(),
+            Some(session) => match session.team(&TeamAsk::Share { room: room.clone(), team: team.clone(), on }) {
+                Ok(_) => {
+                    // The window shows what the server has, so the list is read before it is told.
+                    self.follow_new_rooms();
+                    self.emit(Event::ChannelShared { room, team, on });
+                    return;
+                }
+                Err(LabError::Chat(ChatError::Rejected(code))) => crate::team_commands::share_refusal(code, on).to_owned(),
+                Err(error) => {
+                    let problem = self.request_failed(error);
+                    if problem.ends_session() {
+                        "The connection was lost before the server answered. The change may have been made.".to_owned()
+                    } else {
+                        problem.to_string()
+                    }
+                }
+            },
+        };
+        self.emit(Event::ChannelNotShared { room, team, on, reason });
     }
 
     /// Open the direct message with `person`, or, when it is empty, the person's own notes (task T318). It is followed; the

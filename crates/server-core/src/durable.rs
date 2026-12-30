@@ -391,7 +391,14 @@ impl DurableServer {
             };
             // And a team, its channels and its name (task T533).
             let op = match crate::teams::replay(&mut server, op) {
-                Ok(None) => continue,
+                Ok(None) => {
+                    activity.replayed(
+                        activity_op.as_ref(),
+                        ActivityView { server: &server, messages: &previews, parents: &parents, calls: &calls, guests: &guests },
+                        was_reacting,
+                    );
+                    continue;
+                }
                 Ok(Some(op)) => op,
                 Err(()) => return Err(DurableError::Corrupt { index }),
             };
@@ -1374,7 +1381,7 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         // Handled by `new_room::replay` (task T317).
         Op::CreateGroup { .. } => Ok(0),
         // Handled by `teams::replay` (task T533).
-        Op::Team { .. } | Op::TeamChannel { .. } | Op::PrivateChannel { .. } | Op::TeamName { .. } => Ok(0),
+        Op::Team { .. } | Op::TeamChannel { .. } | Op::PrivateChannel { .. } | Op::ShareChannel { .. } | Op::TeamName { .. } => Ok(0),
         // Handled by `direct::replay` (task T318).
         Op::Direct { .. } => Ok(0),
         // Handled by `members::replay` (task T319a).
