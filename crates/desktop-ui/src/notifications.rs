@@ -349,12 +349,11 @@ impl Window {
     }
 
     /// Tell the urgent messages again whose time has come (T441).
-    fn ring_again(&mut self, ui: &Ui) {
+    fn ring_again(&mut self, context: &egui::Context, now: f64) {
         if self.held_back().is_some() {
             self.watch.ringing.values_mut().for_each(|ringing| (ringing.held, ringing.next) = (true, None));
             return;
         }
-        let now = ui.input(|input| input.time);
         let mut due = Vec::new();
         for (room, ringing) in &mut self.watch.ringing {
             let next = *ringing.next.get_or_insert(if std::mem::take(&mut ringing.held) { now } else { now + URGENT_EVERY });
@@ -363,7 +362,7 @@ impl Window {
                 ringing.next = Some(now + URGENT_EVERY);
                 due.push((room.clone(), ringing.line.clone(), ringing.left == 0));
             }
-            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((next - now).max(1.0)));
+            context.request_repaint_after(std::time::Duration::from_secs_f64((next - now).max(1.0)));
         }
         for (room, line, last) in due {
             self.tell_urgent(&room, &line);
@@ -397,7 +396,8 @@ impl Window {
     /// Each frame: whether the window has the keyboard. While it has, the room whose conversation is drawn is in
     /// front of the person, and a notification that is up for it goes.
     pub(crate) fn watch_focus(&mut self, ui: &Ui) {
-        self.watch.focused = ui.input(|input| input.focused);
+        let (focused, now) = ui.input(|input| (input.focused, input.time));
+        self.watch.focused = focused;
         if let Some(room) = self.rooms.selected().filter(|room| self.in_front(room)).map(str::to_owned) {
             self.watch.take_down(&room);
         }
@@ -407,12 +407,33 @@ impl Window {
         if let Some(room) = self.lobby_in_front() {
             self.no_guest(&room);
         }
-        self.ring_again(ui);
+        self.ask_attention(ui.ctx(), now);
+    }
+
+    /// The window is not to be seen now (minimized, or behind another one), so the person looks at nothing in it. The
+    /// next drawn frame says otherwise.
+    pub fn out_of_sight(&mut self) {
+        self.watch.focused = false;
+    }
+
+    /// In place of `ui` while the window is out of sight, since it is not drawn then: what is due all the same. `now` is
+    /// the time by egui's clock, which stands still meanwhile.
+    pub fn undrawn(&mut self, context: &egui::Context, now: f64) {
+        if self.screen() == Screen::Chat && !self.must_update() {
+            self.rings_end(context, now);
+            self.ask_attention(context, now);
+            self.say_looking();
+        }
+    }
+
+    /// Tell again what is told more than once, and ask for the person's attention with what is new.
+    fn ask_attention(&mut self, context: &egui::Context, now: f64) {
+        self.ring_again(context, now);
         // The taskbar or dock (T349). News that came while the window has the keyboard asks for nothing.
         let quiet = self.held_back();
         if let Some(left) = quiet {
             // What it changes when it ends: an urgent message is told, and the button says so.
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(left));
+            context.request_repaint_after(std::time::Duration::from_millis(left));
         }
         let wanted = self.watch.wanted.take().filter(|_| quiet.is_none());
         if !cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux")) {
@@ -430,7 +451,7 @@ impl Window {
             })
         };
         if let Some(ask) = ask {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(ask));
+            context.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(ask));
         }
     }
 
