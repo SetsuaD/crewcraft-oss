@@ -13,7 +13,7 @@ use crewcraft_ui_model::Command;
 use egui::{Align2, Button, Id, Key, RichText, TextEdit, Ui, vec2};
 
 use crate::quiet::{parse_time, time_text};
-use crate::{Action, Clock, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, live_label, shown_time};
+use crate::{Action, Clock, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, live_label, scrolled, shown_time};
 
 const MINUTE_MS: u64 = 60_000;
 const DAY_MINUTES: u16 = 24 * 60;
@@ -202,6 +202,7 @@ impl Window {
             if screen.x < PHONE_MAX_WIDTH {
                 ui.spacing_mut().interact_size.y = TOUCH_TARGET;
             }
+            scrolled(ui, |ui| {
             ui.heading("Your working hours");
             ui.label("Everybody you share a room with sees them. Whoever writes to you or mentions you outside them is told before they send. You still get everything.");
             ui.add_space(8.0);
@@ -231,6 +232,7 @@ impl Window {
                 save |= ui.add_enabled(form.sent.is_none(), Button::new("Save")).clicked();
                 end = had && ui.add_enabled(form.sent.is_none(), Button::new("Show none")).clicked();
                 close = ui.button("Cancel").clicked();
+            });
             });
         });
         close |= dialog.should_close() || ui.input(|input| input.key_pressed(Key::Escape));

@@ -84,6 +84,21 @@ fn the_keyboard_raises_the_bottom_inset_to_its_top_edge() {
 }
 
 #[test]
+fn the_insets_keep_their_size_on_the_screen_while_everything_is_drawn_larger() {
+    // T575: at 200 % a point of the window is two of the phone's.
+    let mut app = PhoneApp::with_reader(Empty, false, no_keyboard);
+    let ctx = egui::Context::default();
+    for (percent, zoom) in [(100, 1.0), (200, 2.0)] {
+        ctx.set_zoom_factor(zoom);
+        frame(&ctx, phone_input(), |_| {});
+        let mut input = phone_input();
+        app.raw_input_hook(&ctx, &mut input);
+        let insets = input.safe_area_insets.unwrap().0;
+        assert_eq!((insets.top * zoom, insets.bottom * zoom), (SAFE_TOP, SAFE_BOTTOM), "{percent} %");
+    }
+}
+
+#[test]
 fn nonsense_from_the_system_never_becomes_a_negative_or_endless_inset() {
     let odd = Screen {
         height: HEIGHT,

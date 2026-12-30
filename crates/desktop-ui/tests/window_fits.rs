@@ -4,7 +4,7 @@
 
 use crewcraft_client_core::room_view::{OpenCall, QuoteLine, Quoted, Shown};
 use crewcraft_client_core::timeline::Line;
-use crewcraft_desktop_ui::appearance::Appearance;
+use crewcraft_desktop_ui::appearance::{Appearance, Choice};
 use crewcraft_desktop_ui::quiet::QuietTimes;
 use crewcraft_desktop_ui::{Clock, FileChip, PHONE_MAX_WIDTH, SearchResult, TITLE_BAR_SERVER_WIDTH, Update, Window, fonts};
 use crewcraft_proto::activity::{ActivityFilter, ActivityItem, ActivityKind, ActivitySnapshot};
@@ -316,13 +316,25 @@ fn assert_conversation_sides(h: &Harness<'_, Window>, what: &str) {
 
 #[test]
 fn what_a_short_window_scrolls_away_comes_into_view_with_the_keyboard() {
-    let mut h = chat(NARROWEST, 260.0, 0);
+    // Lower than this the window has the phone's layout, without these tabs (T575).
+    let mut h = chat(NARROWEST, 430.0, 0);
+    h.state_mut().apply(Update::FeedbackOffered(true));
+    h.state_mut().apply(Update::DirectoryOffered(true));
+    h.state_mut().offer_about("CrewCraft".into(), Box::new(|_| None));
+    h.state_mut().offer_colors(Appearance::default(), Choice::default());
+    h.run_steps(4);
     let seen = |h: &Harness<'_, Window>, name: &str| h.ctx.content_rect().contains_rect(h.get_by_label(name).rect());
-    assert!(!seen(&h, "Quiet"));
+    let last = "Go to";
+    assert!(!seen(&h, last));
     h.get_by_label("Saved").focus();
     h.run_steps(4);
     assert!(seen(&h, "Saved"));
-    h.key_press(Key::Tab);
-    h.run_steps(4);
-    assert!(h.get_by_label("Quiet").is_focused() && seen(&h, "Quiet"));
+    for _ in 0..12 {
+        if h.get_by_label(last).is_focused() {
+            break;
+        }
+        h.key_press(Key::Tab);
+        h.run_steps(4);
+    }
+    assert!(h.get_by_label(last).is_focused() && seen(&h, last));
 }

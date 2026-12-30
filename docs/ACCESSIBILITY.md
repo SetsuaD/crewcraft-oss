@@ -64,6 +64,7 @@ standard egui widgets that should work this way, with no test that proves it. "N
 | Share a screen | A button in the call bar; the dialog is a list of choices named by the title of the screen or window, and starts on the first (tested: `t460_share`). That sharing began or ended is announced, and the call bar says it all the while | From the call bar or the Ctrl+K box; Tab and Space choose, Enter on "Share" shares, Esc closes and gives focus back (tested). Choosing alone shares nothing. The dialog of the operating system is its own | Not verified | As above |
 | Quiet hours | A dialog; whether it is quiet now, and until when, is a live region; the two times are labelled boxes, and a time that cannot be read is said in words | The dialog keeps Tab inside it, Esc closes it and the focus goes back to the button that opened it (tested: `t444_quiet_hours_window`) | Not verified | As above |
 | Light, dark or automatic colors, and the theme | Radio buttons, each with its state; every theme on offer has passed the contrast check below (tested: `t314_themes`) | A button in the title bar (on a phone in Account) or a command opens the dialog with the focus on what is set; Tab and Space choose, and it shows at once; Esc closes it and the focus goes back to the button (tested: `t470_colors`) | Not verified | As above |
+| The size of text and buttons | A line that says the size, as a live region, and three buttons (Smaller, Larger, Usual size); with the keys the new size is announced, also that it goes no further (tested: `t575_text_size`) | Ctrl+Plus, Ctrl+Minus and Ctrl+0 anywhere, also before signing in and with a dialog open (tested), and in the call window (not tested); the same as commands with Ctrl+K, and as buttons under Display, where the focus stays on the button (tested) | At 200 % on a phone and in a window of 1280 by 760 the newest message and Send are in sight, and Tab brings every last button of the long dialogs into view: status, out of office, working hours, quiet hours, poll, feedback, sound and Display (tested). Pictures of the conversation, eleven dialogs and pages, at 130, 150 and 200 % of a phone, were looked at | Buttons and text of the theme |
 | Narrow the room list | Four buttons, each named in full ("Unread only") and with its state; how many rooms are shown, or that none is, is a live region (tested) | Tab reaches each, Space or Enter chooses; focus that would go to a room that is not listed goes to the button that is chosen (tested: `t446_room_filters_window`) | Not verified | As above |
 | Your own sections of the room list | A heading is a button with its name, how many of its rooms are unread while they are folded away, and whether it is expanded (tested). In the dialog each button is named with its section ("Up: Clients"), and what a change did, or why it was not made, is a live region (tested) | A button in the room's options or a command opens the dialog; everything in it is a button, a radio button or a text box, no dragging. With a mouse the list's rooms and headings can be dragged too (T515): a line shows where, words beside the pointer say what letting go does, and the change is announced once it is made (tested: `t515_drag_window`). The dialog does the same one place at a time. A section keeps the focus as it moves; after a new name focus is on it, after a removal in the box for a new one; Esc takes back a question or a name first, then closes the dialog, with focus back where it was (tested: `t447_sections_window`) | Not verified | As above |
 | The version and the licenses | A list of buttons, each named by the software and its license; a box narrows it, and how many are shown is a live region; a license is plain text | A button in the title bar (on a phone in Account, and under the forms before signing in) or a command opens the dialog with the focus on Done; Enter on a name shows its text with the focus on the way back; Esc goes back to that name first, then closes the dialog, and the focus goes back to the button that opened it (tested: `t471_about`) | Not verified | As above |
@@ -122,7 +123,7 @@ standard egui widgets that should work this way, with no test that proves it. "N
   for text and 3:1 for controls and the focus ring, on each background it is drawn on (`crates/theme/src/lib.rs`, the
   contrast rule table; REQUIREMENTS 2.19). A theme that fails is refused and the default applies (`t314_themes`).
 - **Themes.** Light, dark, follow the system's light or dark choice, and a built-in high-contrast theme
-  (`crewcraft-high-contrast`), chosen in the app under Colors (T470).
+  (`crewcraft-high-contrast`), chosen in the app under Display (T470).
 - **Announcements.** Changes away from focus go to the status line, a polite AccessKit live region: new messages in
   another room, a call someone starts, the connection lost and back, errors and hints, and arriving in the chat after
   signing in. That last line goes once focus lands on a control.
@@ -164,8 +165,8 @@ Each gap names the standard's rule it falls under. The "Known failures" items of
    their file name, read back from the tree in `a11y_image_names`. The name is the file name only: CrewCraft has no
    way yet for the sender to write a description of the picture.
 4. **System settings are not followed** (rule 6). The app follows the system's light or dark choice, but not its high
-   contrast mode, text size or reduced motion setting. High contrast is a theme the person chooses. Text sizes come
-   from the theme, and the app sets no zoom.
+   contrast mode, text size or reduced motion setting. High contrast is a theme the person chooses, and so is the size of
+   text and buttons, from 80 to 200 % (T575). Someone whose phone or computer is set to large text chooses it here again.
 5. **Mostly closed: keyboard shortcuts** (rule 1). F1 lists them, and the arrows scroll the list where the window is
    short; what has no shortcut is found by name with Ctrl+K. F6 goes between the open room in the list and the message
    box (`t445_go_to_window`). It does not reach the thread or the Members pane yet, and the shortcuts cannot be changed.
@@ -210,5 +211,5 @@ Each gap names the standard's rule it falls under. The "Known failures" items of
    focus return for the chat's panes and confirmations, and announcing a new screen (T407). Still to do: F6 (gap 5),
    Esc in the phone layout and the rest of gaps 6 and 7, and checking the screen announcements with a real screen
    reader (gaps 10 and 11).
-5. Follow the system's high contrast and text size settings (gap 4).
+5. Follow the system's high contrast and text size settings (gap 4); the size can be chosen in the app (T575).
 6. A first manual pass with NVDA on Windows and Orca on Linux over the core tasks, recorded in this file (gap 10).

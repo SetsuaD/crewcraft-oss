@@ -8,12 +8,16 @@ use crewcraft_client_core::room_view::RoomSetting;
 use crewcraft_proto::activity::ActivityFilter;
 use crewcraft_ui_model::Command;
 
+use super::colors::Sizing;
 use super::new_room::Making;
 use super::room_list::{Group, Listed, Show};
-use super::{Action, PHONE_MAX_WIDTH, PhonePane, Return, Window, app_bar_button, format_bar, live_label, room_label};
+use super::{Action, PhonePane, Return, Window, app_bar_button, format_bar, live_label, phone_layout, room_label};
 
 /// The most rooms the box lists; what is typed narrows them down.
 const MOST_ROOMS: usize = 8;
+
+/// Below this width the list of the keys has what a key does under it, not beside it.
+const TWO_COLUMNS: f32 = 440.0;
 
 /// Something the window can do by a key or by its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +71,7 @@ enum Do {
     EndPause,
     Quiet,
     Colors,
+    Size(Sizing),
     About,
     Feedback,
     OwnDevices,
@@ -91,7 +96,7 @@ const COMMAND_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
 const ALT_SHIFT: Modifiers = Modifiers::ALT.plus(Modifiers::SHIFT);
 
 /// The keys, in the order the list shows them.
-const KEYS: [(Modifiers, Key, Do); 21] = [
+const KEYS: [(Modifiers, Key, Do); 24] = [
     (Modifiers::COMMAND, Key::K, Do::Find),
     (Modifiers::NONE, Key::F1, Do::Keys),
     (Modifiers::COMMAND, Key::Num1, Do::Activity),
@@ -113,6 +118,10 @@ const KEYS: [(Modifiers, Key, Do); 21] = [
     (COMMAND_SHIFT, Key::D, Do::Camera),
     (COMMAND_SHIFT, Key::H, Do::Hand),
     (COMMAND_SHIFT, Key::O, Do::CallWindow),
+    // `size_keys` takes these, with others that come to the same.
+    (Modifiers::COMMAND, Key::Plus, Do::Size(Sizing::Larger)),
+    (Modifiers::COMMAND, Key::Minus, Do::Size(Sizing::Smaller)),
+    (Modifiers::COMMAND, Key::Num0, Do::Size(Sizing::Usual)),
 ];
 
 /// Those that count in the call's own window too.
@@ -185,7 +194,10 @@ impl Do {
             Self::Pause => "Pause notifications for 1 hour",
             Self::EndPause => "End the pause of notifications",
             Self::Quiet => "Change the quiet hours",
-            Self::Colors => "Choose light or dark colors, or a theme",
+            Self::Colors => "Choose light or dark colors, a theme, or the text size",
+            Self::Size(Sizing::Larger) => "Make text and buttons larger",
+            Self::Size(Sizing::Smaller) => "Make text and buttons smaller",
+            Self::Size(Sizing::Usual) => "Give text and buttons their usual size",
             Self::Feedback => "Send feedback about CrewCraft",
             Self::About => "Show the version and the open-source licenses",
             Self::OwnDevices => "Show your devices, to sign one out or remove it",
@@ -364,7 +376,10 @@ impl Window {
         if self.directory.offered {
             can.extend([Do::People, Do::OwnCard]);
         }
-        can.extend(self.colors_offered().then_some(Do::Colors));
+        if self.colors_offered() {
+            can.push(Do::Colors);
+            can.extend([Sizing::Larger, Sizing::Smaller, Sizing::Usual].map(Do::Size));
+        }
         can.extend(self.own_devices.offered.then_some(Do::OwnDevices));
         can.extend(self.reports_listed().then_some(Do::Reports));
         if self.administration.offered {
@@ -384,7 +399,7 @@ impl Window {
     }
 
     /// Do it, as its button does. True when it says where the focus goes.
-    fn run(&mut self, what: Do) -> bool {
+    fn run(&mut self, ctx: &Context, what: Do) -> bool {
         let wide = !self.go_to.narrow;
         let shown = self.room_shown().map(str::to_owned);
         let mut in_room = |command: fn(String) -> Command| {
@@ -544,6 +559,10 @@ impl Window {
                 let opener = self.go_to.before.take();
                 self.open_sections(opener);
             }
+            Do::Size(sizing) => {
+                self.change_size(ctx, sizing);
+                return false;
+            }
             Do::Colors => {
                 let opener = self.go_to.before.take();
                 self.open_colors(opener);
@@ -646,7 +665,7 @@ impl Window {
 
     /// Act on the keys pressed, before anything is drawn that would take them.
     pub(crate) fn command_keys(&mut self, ui: &mut Ui) {
-        self.go_to.narrow = ui.available_width() < PHONE_MAX_WIDTH;
+        self.go_to.narrow = phone_layout(ui);
         if self.go_to_open() || self.dialog_open() {
             return;
         }
@@ -655,16 +674,17 @@ impl Window {
         let pressed = ui.input_mut(|input| pressed.into_iter().find(|(modifiers, key, _)| take(input, *modifiers, *key)));
         if let Some((.., what)) = pressed {
             self.go_to.before = ui.memory(|memory| memory.focused());
-            self.run(what);
+            self.run(ui.ctx(), what);
         }
     }
 
     /// The keys pressed in the call's own window.
     pub(crate) fn call_keys(&mut self, ui: &mut Ui) {
+        self.size_keys(ui);
         let can = self.can_do();
         let pressed = KEYS.into_iter().filter(|(.., what)| CALL_KEYS.contains(what) && can.contains(what));
         if let Some((.., what)) = ui.input_mut(|input| pressed.into_iter().find(|(modifiers, key, _)| take(input, *modifiers, *key))) {
-            self.run(what);
+            self.run(ui.ctx(), what);
         }
     }
 
@@ -677,7 +697,7 @@ impl Window {
         let button = app_bar_button(ui, 40.0, self.go_to_open(), "Go to");
         if button.clicked() {
             self.go_to.before = Some(button.id);
-            self.run(Do::Find);
+            self.run(ui.ctx(), Do::Find);
         }
         button.on_hover_text(Do::Find.keys(ui.ctx()));
     }
@@ -721,7 +741,7 @@ impl Window {
         });
         if let Some(choice) = chosen {
             self.close_go_to();
-            if self.choose(choice) {
+            if self.choose(ui.ctx(), choice) {
                 self.go_to.give_back = None;
             }
         } else if shown.inner || shown.should_close() || ui.input(|input| input.key_pressed(Key::Escape)) {
@@ -730,12 +750,12 @@ impl Window {
     }
 
     /// True when the choice says where the focus goes.
-    fn choose(&mut self, choice: Choice) -> bool {
+    fn choose(&mut self, ctx: &Context, choice: Choice) -> bool {
         match choice {
             Choice::Do(what) => {
                 // The list of the keys opens over the same place, so the same control gets focus back.
                 self.go_to.before = self.go_to.give_back;
-                return self.run(what);
+                return self.run(ctx, what);
             }
             Choice::Person(typed) => {
                 self.show_chat();
@@ -836,22 +856,30 @@ impl Window {
     /// The list of the keys. True when the person is done with it.
     fn keys_ui(&mut self, ui: &mut Ui) -> bool {
         ui.heading("Keyboard shortcuts");
+        ui.label("Some work only where there is something for them to do.");
         ScrollArea::vertical().id_salt("shortcuts").max_height(ui.ctx().content_rect().height() - 180.0).show(ui, |ui| {
             // Nothing in it takes the focus, so the arrows scroll it.
             let step = |key: Key, by: f32| ui.input(|input| input.num_presses(key)) as f32 * by;
             ui.scroll_with_delta(vec2(0.0, step(Key::ArrowUp, 60.0) + step(Key::ArrowDown, -60.0)));
+            let commands = KEYS.map(|(.., what)| (what.keys(ui.ctx()), what.label().to_owned()));
+            let others = OTHER_KEYS.map(|(keys, label)| (keys.to_owned(), label.to_owned()));
+            let all = commands.into_iter().chain(format_bar::keys(ui.ctx())).chain(others);
+            if ui.available_width() < TWO_COLUMNS {
+                for (keys, label) in all {
+                    ui.strong(keys);
+                    ui.label(label);
+                    ui.add_space(6.0);
+                }
+                return;
+            }
             Grid::new("crewcraft-shortcuts").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
-                let commands = KEYS.map(|(.., what)| (what.keys(ui.ctx()), what.label().to_owned()));
-                let others = OTHER_KEYS.map(|(keys, label)| (keys.to_owned(), label.to_owned()));
-                let formatting = format_bar::keys(ui.ctx());
-                for (keys, label) in commands.into_iter().chain(formatting).chain(others) {
+                for (keys, label) in all {
                     ui.strong(keys);
                     ui.label(label);
                     ui.end_row();
                 }
             });
         });
-        ui.label("Some work only where there is something for them to do.");
         let done = ui.button("Done");
         if std::mem::take(&mut self.go_to.focus_first) {
             done.request_focus();

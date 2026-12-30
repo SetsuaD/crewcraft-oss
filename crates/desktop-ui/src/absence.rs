@@ -11,7 +11,7 @@ use egui::{Align2, Button, Id, Key, RichText, TextEdit, Ui, vec2};
 
 use crate::later::{offered_times, written};
 use crate::status::{Status, cleaned};
-use crate::{Action, Clock, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, dated_time, live_label, read_start};
+use crate::{Action, Clock, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, dated_time, live_label, read_start, scrolled};
 
 /// The most people whose absence is said at once.
 const MOST_SAID: usize = 3;
@@ -188,35 +188,37 @@ impl Window {
             if screen.x < PHONE_MAX_WIDTH {
                 ui.spacing_mut().interact_size.y = TOUCH_TARGET;
             }
-            ui.heading("Out of office");
-            ui.label("Whoever writes to you or mentions you is told, before they send it. You still get everything.");
-            ui.add_space(8.0);
-            let mut entered = false;
-            let mut field = |ui: &mut Ui, name: &str, text: &mut String, most: usize, width: f32| {
-                let label = ui.label(name);
-                let edit = ui.add(TextEdit::singleline(text).char_limit(most).desired_width(width)).labelled_by(label.id);
-                entered |= edit.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
-                edit
-            };
-            let from = field(ui, "From, in your time zone", &mut form.from, 40, 200.0);
-            if std::mem::take(&mut form.focus) {
-                from.request_focus();
-            }
-            field(ui, "Until, in your time zone", &mut form.until, 40, 200.0);
-            ui.horizontal_wrapped(|ui| {
-                for (name, at) in offered_times(clock).into_iter().skip(1) {
-                    if ui.button(name).clicked() {
-                        form.until = written(clock, at);
-                    }
+            scrolled(ui, |ui| {
+                ui.heading("Out of office");
+                ui.label("Whoever writes to you or mentions you is told, before they send it. You still get everything.");
+                ui.add_space(8.0);
+                let mut entered = false;
+                let mut field = |ui: &mut Ui, name: &str, text: &mut String, most: usize, width: f32| {
+                    let label = ui.label(name);
+                    let edit = ui.add(TextEdit::singleline(text).char_limit(most).desired_width(width)).labelled_by(label.id);
+                    entered |= edit.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+                    edit
+                };
+                let from = field(ui, "From, in your time zone", &mut form.from, 40, 200.0);
+                if std::mem::take(&mut form.focus) {
+                    from.request_focus();
                 }
-            });
-            field(ui, "What to tell them, such as who helps meanwhile", &mut form.text, MAX_ABSENCE_CHARS, f32::INFINITY);
-            save |= entered;
-            live_label(ui, "crewcraft-absence-says", RichText::new(&form.says).color(ui.visuals().warn_fg_color));
-            ui.horizontal_wrapped(|ui| {
-                save |= ui.add_enabled(form.sent.is_none(), Button::new("Save")).clicked();
-                end = had && ui.add_enabled(form.sent.is_none(), Button::new("I am back")).clicked();
-                close = ui.button("Cancel").clicked();
+                field(ui, "Until, in your time zone", &mut form.until, 40, 200.0);
+                ui.horizontal_wrapped(|ui| {
+                    for (name, at) in offered_times(clock).into_iter().skip(1) {
+                        if ui.button(name).clicked() {
+                            form.until = written(clock, at);
+                        }
+                    }
+                });
+                field(ui, "What to tell them, such as who helps meanwhile", &mut form.text, MAX_ABSENCE_CHARS, f32::INFINITY);
+                save |= entered;
+                live_label(ui, "crewcraft-absence-says", RichText::new(&form.says).color(ui.visuals().warn_fg_color));
+                ui.horizontal_wrapped(|ui| {
+                    save |= ui.add_enabled(form.sent.is_none(), Button::new("Save")).clicked();
+                    end = had && ui.add_enabled(form.sent.is_none(), Button::new("I am back")).clicked();
+                    close = ui.button("Cancel").clicked();
+                });
             });
         });
         close |= dialog.should_close() || ui.input(|input| input.key_pressed(Key::Escape));

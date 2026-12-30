@@ -8,7 +8,7 @@
 use crewcraft_ui_model::{DeviceChoice, DeviceTrouble, SoundDevice, SoundDevices};
 use egui::{Button, Id, Key, Response, RichText, ScrollArea, Ui, vec2};
 
-use crate::{Action, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, live_label};
+use crate::{Action, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, list_height, live_label, scrolled};
 
 #[derive(Default)]
 pub(crate) struct SoundForm {
@@ -111,35 +111,37 @@ impl Window {
         let area = egui::Modal::default_area(id).anchor(egui::Align2::CENTER_TOP, vec2(0.0, 40.0));
         let dialog = egui::Modal::new(id).area(area).show(ui.ctx(), |ui| {
             ui.set_width((screen.x - 48.0).min(380.0));
-            ui.heading(if cameras { "Microphone, speaker and camera" } else { "Microphone and speaker" });
-            ui.label("For calls on this computer. A change counts at once, also in the call you are in.");
-            let none = SoundDevices::default();
-            let (devices, says) = match &form.found {
-                None => (&none, "Looking for devices...".to_owned()),
-                Some(Ok(devices)) if *devices == none => (devices, "No devices were found.".to_owned()),
-                Some(Ok(devices)) => (devices, String::new()),
-                Some(Err(DeviceTrouble::NoSoundSystem)) => (&none, "The sound of this computer cannot be reached.".to_owned()),
-                Some(Err(DeviceTrouble::Denied)) => (&none, "The system does not let this app see its devices.".to_owned()),
-                Some(Err(DeviceTrouble::Other(why))) => (&none, format!("The devices could not be listed ({why}).")),
-                Some(Err(_)) => (&none, "No devices were found.".to_owned()),
-            };
-            live_label(ui, "crewcraft-sound-says", RichText::new(says).color(ui.visuals().warn_fg_color));
-            ScrollArea::vertical().max_height((screen.y - 320.0).max(120.0)).show(ui, |ui| {
-                choose(ui, "Microphone", "microphone", &devices.microphones, &mut choice.microphone, std::mem::take(&mut form.focus_first));
-                choose(ui, "Speaker", "speaker", &devices.speakers, &mut choice.speaker, false);
-                if cameras {
-                    choose(ui, "Camera", "camera", &devices.cameras, &mut choice.camera, false);
-                }
-            });
-            ui.add_space(6.0);
-            let mut tone = !choice.no_tone;
-            ui.add_enabled(!choice.silent, egui::Checkbox::new(&mut tone, "Play a tone when someone calls"));
-            choice.no_tone = !tone;
-            ui.checkbox(&mut choice.silent, "Mute all sounds, except in a call");
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                look = ui.add_enabled(form.found.is_some(), Button::new("Look again").min_size(vec2(0.0, height))).clicked();
-                close = ui.add(Button::new("Done").min_size(vec2(0.0, height))).clicked();
+            scrolled(ui, |ui| {
+                ui.heading(if cameras { "Microphone, speaker and camera" } else { "Microphone and speaker" });
+                ui.label("For calls on this computer. A change counts at once, also in the call you are in.");
+                let none = SoundDevices::default();
+                let (devices, says) = match &form.found {
+                    None => (&none, "Looking for devices...".to_owned()),
+                    Some(Ok(devices)) if *devices == none => (devices, "No devices were found.".to_owned()),
+                    Some(Ok(devices)) => (devices, String::new()),
+                    Some(Err(DeviceTrouble::NoSoundSystem)) => (&none, "The sound of this computer cannot be reached.".to_owned()),
+                    Some(Err(DeviceTrouble::Denied)) => (&none, "The system does not let this app see its devices.".to_owned()),
+                    Some(Err(DeviceTrouble::Other(why))) => (&none, format!("The devices could not be listed ({why}).")),
+                    Some(Err(_)) => (&none, "No devices were found.".to_owned()),
+                };
+                live_label(ui, "crewcraft-sound-says", RichText::new(says).color(ui.visuals().warn_fg_color));
+                ScrollArea::vertical().max_height(list_height(ui, 320.0)).show(ui, |ui| {
+                    choose(ui, "Microphone", "microphone", &devices.microphones, &mut choice.microphone, std::mem::take(&mut form.focus_first));
+                    choose(ui, "Speaker", "speaker", &devices.speakers, &mut choice.speaker, false);
+                    if cameras {
+                        choose(ui, "Camera", "camera", &devices.cameras, &mut choice.camera, false);
+                    }
+                });
+                ui.add_space(6.0);
+                let mut tone = !choice.no_tone;
+                ui.add_enabled(!choice.silent, egui::Checkbox::new(&mut tone, "Play a tone when someone calls"));
+                choice.no_tone = !tone;
+                ui.checkbox(&mut choice.silent, "Mute all sounds, except in a call");
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    look = ui.add_enabled(form.found.is_some(), Button::new("Look again").min_size(vec2(0.0, height))).clicked();
+                    close = ui.add(Button::new("Done").min_size(vec2(0.0, height))).clicked();
+                });
             });
         });
         if look {

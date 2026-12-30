@@ -15,7 +15,7 @@ use crewcraft_ui_model::Command;
 use egui::{Align2, Button, Color32, Event, Id, Key, Label, Rect, RichText, ScrollArea, Sense, Shape, Stroke, TextEdit, TextWrapMode, Ui, vec2};
 
 use crate::appearance::Appearance;
-use crate::{Action, Clock, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, live_label, shown_time};
+use crate::{Action, Clock, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, list_height, live_label, scrolled, shown_time};
 
 /// The app is told of use at most this often, in seconds.
 const USE_EVERY: f64 = 20.0;
@@ -307,68 +307,70 @@ impl Window {
             if screen.x < PHONE_MAX_WIDTH {
                 ui.spacing_mut().interact_size.y = TOUCH_TARGET;
             }
-            ui.heading("Your status");
-            ui.label("Everybody you share a room with sees it.");
-            let height = screen.y - 190.0;
-            let all = ScrollArea::vertical().id_salt("status").max_height(height).min_scrolled_height(height).auto_shrink([false, true]);
-            all.show(ui, |ui| {
-                for choice in Choice::ALL {
-                    let does = explained(choice);
-                    let text = if does.is_empty() { choice_words(choice).to_owned() } else { format!("{}: {does}", choice_words(choice)) };
-                    let radio = ui.radio(form.choice == choice, text);
-                    if form.focus && form.choice == choice {
-                        radio.request_focus();
-                        form.focus = false;
-                    }
-                    if radio.gained_focus() {
-                        radio.scroll_to_me(None);
-                    }
-                    if radio.clicked() {
-                        form.choice = choice;
-                    }
-                }
-                ui.add_space(8.0);
-                let label = ui.label("Status message");
-                let line = TextEdit::singleline(&mut form.text).char_limit(MAX_STATUS_CHARS).desired_width(f32::INFINITY);
-                let line = ui.add(line.hint_text("Such as: back at two")).labelled_by(label.id);
-                save |= line.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
-                ui.add_space(8.0);
-                ui.label("Back to Automatic, without the message");
-                ui.horizontal_wrapped(|ui| {
-                    let mut ends = vec![(Ends::Never, "When I change it".to_owned())];
-                    if had != 0 && clock.is_some() {
-                        ends.push((Ends::At(had), format!("At {}", shown_time(clock, had))));
-                    }
-                    ends.extend(
-                        [(30, "In 30 minutes"), (60, "In 1 hour"), (240, "In 4 hours")]
-                            .map(|(minutes, text)| (Ends::Minutes(minutes), text.to_owned())),
-                    );
-                    ends.extend(clock.map(|_| (Ends::Tonight, "At midnight".to_owned())));
-                    for (when, text) in ends {
-                        let radio = ui.radio(form.ends == when, text);
+            scrolled(ui, |ui| {
+                ui.heading("Your status");
+                ui.label("Everybody you share a room with sees it.");
+                let height = list_height(ui, 190.0);
+                let all = ScrollArea::vertical().id_salt("status").max_height(height).min_scrolled_height(height).auto_shrink([false, true]);
+                all.show(ui, |ui| {
+                    for choice in Choice::ALL {
+                        let does = explained(choice);
+                        let text = if does.is_empty() { choice_words(choice).to_owned() } else { format!("{}: {does}", choice_words(choice)) };
+                        let radio = ui.radio(form.choice == choice, text);
+                        if form.focus && form.choice == choice {
+                            radio.request_focus();
+                            form.focus = false;
+                        }
                         if radio.gained_focus() {
                             radio.scroll_to_me(None);
                         }
                         if radio.clicked() {
-                            form.ends = when;
+                            form.choice = choice;
+                        }
+                    }
+                    ui.add_space(8.0);
+                    let label = ui.label("Status message");
+                    let line = TextEdit::singleline(&mut form.text).char_limit(MAX_STATUS_CHARS).desired_width(f32::INFINITY);
+                    let line = ui.add(line.hint_text("Such as: back at two")).labelled_by(label.id);
+                    save |= line.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+                    ui.add_space(8.0);
+                    ui.label("Back to Automatic, without the message");
+                    ui.horizontal_wrapped(|ui| {
+                        let mut ends = vec![(Ends::Never, "When I change it".to_owned())];
+                        if had != 0 && clock.is_some() {
+                            ends.push((Ends::At(had), format!("At {}", shown_time(clock, had))));
+                        }
+                        ends.extend(
+                            [(30, "In 30 minutes"), (60, "In 1 hour"), (240, "In 4 hours")]
+                                .map(|(minutes, text)| (Ends::Minutes(minutes), text.to_owned())),
+                        );
+                        ends.extend(clock.map(|_| (Ends::Tonight, "At midnight".to_owned())));
+                        for (when, text) in ends {
+                            let radio = ui.radio(form.ends == when, text);
+                            if radio.gained_focus() {
+                                radio.scroll_to_me(None);
+                            }
+                            if radio.clicked() {
+                                form.ends = when;
+                            }
+                        }
+                    });
+                    if let Some(on) = &mut form.receipts {
+                        ui.add_space(8.0);
+                        let text = "Read receipts: others see which messages I have read, and I see which of mine they have";
+                        let choice = ui.checkbox(on, text);
+                        if choice.gained_focus() {
+                            choice.scroll_to_me(None);
                         }
                     }
                 });
-                if let Some(on) = &mut form.receipts {
-                    ui.add_space(8.0);
-                    let text = "Read receipts: others see which messages I have read, and I see which of mine they have";
-                    let choice = ui.checkbox(on, text);
-                    if choice.gained_focus() {
-                        choice.scroll_to_me(None);
-                    }
-                }
-            });
-            live_label(ui, "crewcraft-status-says", RichText::new(&form.says).color(ui.visuals().warn_fg_color));
-            ui.horizontal_wrapped(|ui| {
-                save |= ui.add_enabled(!form.sent, Button::new("Save")).clicked();
-                close = ui.button("Cancel").clicked();
-                away = absences && ui.button("Out of office...").clicked();
-                work = hours && ui.button("Working hours...").clicked();
+                live_label(ui, "crewcraft-status-says", RichText::new(&form.says).color(ui.visuals().warn_fg_color));
+                ui.horizontal_wrapped(|ui| {
+                    save |= ui.add_enabled(!form.sent, Button::new("Save")).clicked();
+                    close = ui.button("Cancel").clicked();
+                    away = absences && ui.button("Out of office...").clicked();
+                    work = hours && ui.button("Working hours...").clicked();
+                });
             });
         });
         close |= dialog.should_close() || ui.input(|input| input.key_pressed(Key::Escape));

@@ -1,4 +1,4 @@
-//! The colors the person chose in the app (task T470), kept between runs: the file `my-colors.toml` in the app's data folder.
+//! The colors (task T470) and the size of everything (T575) the person chose in the app, kept between runs: the file `my-colors.toml` in the app's data folder.
 //!
 //! Owns: reading the file and writing what the person changes; its format is `crewcraft_desktop_ui::appearance::Choice`'s.
 //! Called by `app`. It is a file of its own because `appearance.toml` is an installer's or an organization's to write: a new
@@ -20,12 +20,12 @@ pub fn load(dir: &Path) -> Result<Choice, String> {
     match std::fs::metadata(&path) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Choice::default()),
         Ok(meta) if !meta.is_file() || meta.len() > MAX_SETTINGS_BYTES as u64 => {
-            return Err(format!("{COLORS_FILE} is not a file of at most {MAX_SETTINGS_BYTES} bytes, so the colors you chose are not used."));
+            return Err(format!("{COLORS_FILE} is not a file of at most {MAX_SETTINGS_BYTES} bytes, so the look you chose is not used."));
         }
         _ => {}
     }
-    let text = std::fs::read_to_string(&path)
-        .map_err(|error| format!("{COLORS_FILE} could not be read ({error}), so the colors you chose are not used."))?;
+    let text =
+        std::fs::read_to_string(&path).map_err(|error| format!("{COLORS_FILE} could not be read ({error}), so the look you chose is not used."))?;
     Choice::from_file(&text).map_err(|error| format!("{COLORS_FILE} was not used: {error}."))
 }
 
@@ -33,5 +33,5 @@ pub fn load(dir: &Path) -> Result<Choice, String> {
 pub fn keep(window: &mut Window, dir: &Path) -> Result<(), String> {
     let Some(choice) = window.take_colors() else { return Ok(()) };
     crate::unsent_file::replace(dir, COLORS_FILE, choice.to_file().as_bytes())
-        .map_err(|error| format!("The colors you chose hold until CrewCraft closes: they could not be saved ({error})."))
+        .map_err(|error| format!("The look you chose holds until CrewCraft closes: it could not be saved ({error})."))
 }

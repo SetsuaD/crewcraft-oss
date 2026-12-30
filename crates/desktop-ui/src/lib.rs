@@ -1737,8 +1737,20 @@ pub enum PhonePane {
 
 /// Below this width (in points) the chat screen uses the phone layout.
 pub const PHONE_MAX_WIDTH: f32 = 600.0;
+/// Below this height too, on the whole screen: the bars, the room's options and the message box of the wide layout leave no
+/// place for the conversation (T575). Such are a phone held sideways, and a computer's window at 200 %.
+const WIDE_MIN_HEIGHT: f32 = 430.0;
+/// Below this width the tabs of the phone layout stand close together, and a dialog's buttons take more than one row.
+const TABS_WIDTH: f32 = 260.0;
+/// What the Options button takes of the phone's conversation bar, and the least there is for the room's name beside it.
+const OPTIONS_WIDTH: f32 = 84.0;
+const NAME_WIDTH: f32 = 90.0;
 /// The smallest height of anything tapped in the phone layout, in points.
 pub const TOUCH_TARGET: f32 = 44.0;
+/// Less than this is no list to choose from.
+const LIST_MIN_HEIGHT: f32 = 100.0;
+/// What a dialog's frame and the space above it take of the window's height.
+const DIALOG_MARGINS: f32 = 56.0;
 /// What the edges of a phone's conversation take between the room's options and the message box, with no message in view.
 const MARGINS: f32 = 30.0;
 
@@ -2390,6 +2402,7 @@ impl Window {
     /// The app hands over the whole window area; each screen paints its own panels.
     pub fn ui(&mut self, ui: &mut Ui) {
         self.prepare_previews(ui.ctx());
+        self.size_keys(ui);
         // What is drawn now has been said: rooms that go later are a new announcement.
         self.gone.clear();
         self.members.drawn = false;
@@ -2445,6 +2458,10 @@ impl Window {
             self.command_keys(ui);
             self.conversation_drawn = false;
             ui.scope_builder(egui::UiBuilder::new().scope_id(chat), |ui| self.chat_ui(ui));
+            if self.conversation_drawn && !self.go_to.narrow {
+                // A window that becomes too small for the wide layout goes on with the conversation.
+                self.phone_pane = PhonePane::Conversation;
+            }
             self.watch_recording();
             self.say_looking();
             self.quiet_ui(ui);
@@ -2731,7 +2748,7 @@ impl Window {
     }
 
     fn chat_ui(&mut self, ui: &mut Ui) {
-        if ui.available_width() < PHONE_MAX_WIDTH {
+        if phone_layout(ui) {
             self.phone_chat_ui(ui);
             return;
         }
@@ -3069,6 +3086,10 @@ impl Window {
         let in_conversation = self.activity_filter.is_none() && self.phone_pane == PhonePane::Conversation && self.rooms.selected().is_some();
         if !in_conversation {
             egui::Panel::bottom("crewcraft-tabs").show(ui, |ui| {
+                if ui.available_width() < TABS_WIDTH {
+                    // So that no name of a tab is broken inside a word.
+                    (ui.spacing_mut().item_spacing.x, ui.spacing_mut().button_padding.x) = (2.0, 1.0);
+                }
                 ui.columns(3, |columns| {
                     let total = self.rooms.total_unread();
                     let chats = if total > 0 { format!("Chats ({total})") } else { "Chats".to_owned() };
@@ -3152,14 +3173,23 @@ impl Window {
                 }
                 let height = ui.available_height();
                 egui::Panel::top("crewcraft-conversation-bar").show(ui, |ui| {
+                    let name = RichText::new(self.rooms.label(&room)).strong();
+                    let mut beside = true;
                     ui.horizontal(|ui| {
                         if ui.add_sized([96.0, TOUCH_TARGET], egui::Button::new("< Chats")).clicked() {
                             self.phone_pane = PhonePane::Chats;
                             self.room_options = false;
                         }
-                        direct::room_heading(ui, RichText::new(self.rooms.label(&room)).strong(), 0.7);
+                        let place = ui.available_width();
+                        beside = place - OPTIONS_WIDTH >= NAME_WIDTH;
+                        if beside {
+                            direct::room_heading(ui, name.clone(), 1.0 - OPTIONS_WIDTH / place);
+                        }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.options_button(ui));
                     });
+                    if !beside {
+                        direct::room_heading(ui, name, 1.0);
+                    }
                     self.topic_line(ui, &room);
                     self.status_line(ui, &room);
                     // A call that is going on stays in sight; starting one is among the options.
@@ -3516,7 +3546,7 @@ impl Window {
             ui.input_mut(|input| input.events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }));
             return true;
         }
-        let phone = ui.available_width() < PHONE_MAX_WIDTH;
+        let phone = phone_layout(ui);
         let composing = !phone || self.phone_pane == PhonePane::Conversation;
         if composing && self.attach_focused && self.attach_path.take().is_some() {
             self.attach_focused = false;
@@ -4800,7 +4830,7 @@ impl Window {
     fn attach_ui(&mut self, ui: &mut Ui, room: &str, hint: bool, can_wait: bool) -> bool {
         let Some(mut typed) = self.attach_path.take() else {
             let mut record = false;
-            ui.horizontal(|ui| {
+            let buttons = |ui: &mut Ui| {
                 let button = ui.button("Attach file");
                 if self.attach_focus == Some(false) {
                     button.request_focus();
@@ -4818,7 +4848,18 @@ impl Window {
                 if hint {
                     ui.add(egui::Label::new(RichText::new("Drop a file onto the window, or paste a picture, to attach it.").weak()).truncate());
                 }
-            });
+            };
+            if hint {
+                ui.horizontal(buttons);
+            } else if ui.ctx().viewport_rect().height() < WIDE_MIN_HEIGHT {
+                // One row that scrolls sideways: more of them would leave no place for the conversation.
+                ScrollArea::horizontal().id_salt("composer-buttons").animated(false).show(ui, |ui| {
+                    ui.horizontal(buttons);
+                    show_new_focus(ui);
+                });
+            } else {
+                ui.horizontal_wrapped(buttons);
+            }
             return record;
         };
         let mut close = false;
@@ -5514,6 +5555,43 @@ fn live_label(ui: &mut Ui, id: &str, text: RichText) {
 /// The heading of the joining, authenticator and sign-in screens: one polite live region they share, so moving to the
 /// next screen changes its text and a screen reader says the new screen. Focus is not moved into a field to say it: on
 /// a phone that would raise the on-screen keyboard unasked (T407).
+/// Whether the chat screen is too small for the wide layout. The height is the screen's without what covers it: a keyboard that
+/// comes up must not change the layout.
+pub(crate) fn phone_layout(ui: &Ui) -> bool {
+    ui.available_width() < PHONE_MAX_WIDTH || ui.ctx().viewport_rect().height() < WIDE_MIN_HEIGHT
+}
+
+/// What is in a dialog, scrolling where the window is too low for it, to whatever gets the focus.
+pub(crate) fn scrolled<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+    let most = (ui.ctx().content_rect().height() - DIALOG_MARGINS).max(TOUCH_TARGET);
+    let area = ScrollArea::vertical().max_height(most).min_scrolled_height(most).auto_shrink([false, true]).animated(false);
+    area.show(ui, |ui| {
+        let shown = add_contents(ui);
+        show_new_focus(ui);
+        shown
+    })
+    .inner
+}
+
+/// Scroll the control that just got the focus into view. Only then: whoever scrolls on by hand is left alone. And not in the
+/// frame of a click, in which egui takes the focus from a control it is asked about when the click was elsewhere, such as on
+/// the button that opened a dialog.
+fn show_new_focus(ui: &Ui) {
+    let focused = ui.memory(|memory| memory.focused()).filter(|_| !ui.input(|input| input.pointer.any_click()));
+    let focused = focused.and_then(|id| ui.ctx().read_response(id));
+    if let Some(focused) = focused.filter(|focused| focused.gained_focus() && !ui.clip_rect().contains_rect(focused.rect)) {
+        ui.scroll_to_rect(focused.rect, None);
+    }
+}
+
+/// How high the list in a dialog may be whose other rows take `others`, with its buttons in one row. Where that leaves too
+/// little, or the buttons need more rows, the list is as high as what is in it, and the dialog scrolls as a whole (`scrolled`).
+pub(crate) fn list_height(ui: &Ui, others: f32) -> f32 {
+    let window = ui.ctx().content_rect();
+    let left = window.height() - others;
+    if left < LIST_MIN_HEIGHT || window.width() < TABS_WIDTH && window.height() < WIDE_MIN_HEIGHT { f32::INFINITY } else { left }
+}
+
 /// Scroll what has the focus into view, before this frame is shown. egui asks for a phone's on-screen keyboard only
 /// while the focused field is visible, so a field that the rising keyboard pushed out of view for one frame would send
 /// the keyboard away, come back into view, and call it up again, for ever.

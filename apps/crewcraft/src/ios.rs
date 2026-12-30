@@ -74,7 +74,7 @@ fn points(value: f32) -> f32 {
     if value.is_finite() { value.max(0.0) } else { 0.0 }
 }
 
-/// The insets egui lays the window out within: the safe area, with the bottom raised to the keyboard's top edge
+/// The insets egui lays the window out within, in the phone's points: the safe area, with the bottom raised to the keyboard's top edge
 /// whenever the keyboard covers more of the screen than the safe area does.
 pub fn insets(screen: &Screen) -> SafeAreaInsets {
     let height = points(screen.height);
@@ -266,7 +266,8 @@ impl<A: eframe::App> eframe::App for PhoneApp<A> {
         self.take_link(ctx);
         self.inner.raw_input_hook(ctx, raw_input);
         if let Some(screen) = (self.read)() {
-            let insets = insets(&screen);
+            // The phone's points are not the window's while the person has everything drawn larger or smaller (T575).
+            let insets = SafeAreaInsets(insets(&screen).0 / ctx.zoom_factor());
             raw_input.safe_area_insets = Some(insets);
             if let Some(dark) = screen.dark {
                 self.system = Some(if dark { egui::Theme::Dark } else { egui::Theme::Light });

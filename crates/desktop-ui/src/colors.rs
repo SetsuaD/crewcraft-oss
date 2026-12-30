@@ -1,13 +1,14 @@
-//! Light, dark or automatic colors, and the theme, chosen by the person (T470, REQUIREMENTS 2.19).
+//! Light, dark or automatic colors, the theme (T470, REQUIREMENTS 2.19) and the size of everything (T575), chosen by the
+//! person.
 //!
-//! Owns: the dialog, the button that opens it, and what the person chose. A choice shows at once and holds for this device
-//! only. Called by `lib.rs`. What a theme looks like, and the file format the choice is kept in, are `appearance`'s; the app
-//! reads and writes the file (`colors_file`).
+//! Owns: the dialog, the button that opens it, the keys for the size, and what the person chose. A choice shows at once
+//! and holds for this device only. Called by `lib.rs`. What a theme looks like, and the file format the choice is kept
+//! in, are `appearance`'s; the app reads and writes the file (`colors_file`).
 
-use egui::{Button, Id, Key, Ui};
+use egui::{Button, Event, Id, Key, RichText, Ui};
 
-use crate::appearance::{Appearance, Choice, Mode};
-use crate::{PHONE_MAX_WIDTH, TOUCH_TARGET, Window, app_bar_button};
+use crate::appearance::{Appearance, Choice, Mode, SIZES, USUAL_SIZE};
+use crate::{PHONE_MAX_WIDTH, TOUCH_TARGET, Window, app_bar_button, live_label, scrolled};
 
 #[derive(Default)]
 pub(crate) struct Colors {
@@ -20,6 +21,46 @@ pub(crate) struct Colors {
     /// The control that opened the dialog.
     opener: Option<Id>,
     focus_first: bool,
+}
+
+/// What a person does to the size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sizing {
+    Larger,
+    Smaller,
+    Usual,
+}
+
+impl Sizing {
+    /// The size it makes of `now`: the next one of `SIZES`, or `now` at the end of them.
+    fn of(self, now: u16) -> u16 {
+        let next = match self {
+            Self::Larger => SIZES.into_iter().find(|size| *size > now),
+            Self::Smaller => SIZES.into_iter().rev().find(|size| *size < now),
+            Self::Usual => Some(USUAL_SIZE),
+        };
+        next.unwrap_or(now)
+    }
+
+    /// The key pressed with Ctrl, or Command on a Mac. Plus is on another key, or needs Shift, on many keyboards.
+    fn by(key: Key) -> Option<Self> {
+        match key {
+            Key::Plus | Key::Equals => Some(Self::Larger),
+            Key::Minus => Some(Self::Smaller),
+            Key::Num0 => Some(Self::Usual),
+            _ => None,
+        }
+    }
+}
+
+/// The size in words, also that it goes no further.
+fn size_said(size: u16) -> String {
+    let end = match size {
+        _ if size == SIZES[SIZES.len() - 1] => ", the largest",
+        _ if size == SIZES[0] => ", the smallest",
+        _ => "",
+    };
+    format!("Size of text and buttons: {size} %{end}.")
 }
 
 impl Window {
@@ -45,9 +86,9 @@ impl Window {
             return;
         }
         let button = if wide {
-            ui.add_sized([ui.available_width(), TOUCH_TARGET], Button::new("Colors"))
+            ui.add_sized([ui.available_width(), TOUCH_TARGET], Button::new("Display"))
         } else {
-            app_bar_button(ui, 40.0, self.colors.open, "Colors")
+            app_bar_button(ui, 40.0, self.colors.open, "Display")
         };
         if button.clicked() {
             self.open_colors(Some(button.id));
@@ -58,6 +99,41 @@ impl Window {
         (self.colors.open, self.colors.focus_first, self.colors.opener) = (true, true, opener);
     }
 
+    /// Act on the keys for the size, wherever the focus is and whatever is open. They are taken, so that no box writes them.
+    /// Not with Alt: AltGr, which many keyboards send as Ctrl with Alt, writes other characters with these keys.
+    pub(crate) fn size_keys(&mut self, ui: &Ui) {
+        let mut pressed = None;
+        ui.input_mut(|input| {
+            input.events.retain(|event| match event {
+                Event::Key { key, pressed: true, modifiers, .. } if modifiers.command && !modifiers.alt => match Sizing::by(*key) {
+                    Some(sizing) => {
+                        pressed = Some(sizing);
+                        false
+                    }
+                    None => true,
+                },
+                _ => true,
+            });
+        });
+        if let Some(sizing) = pressed {
+            self.change_size(ui.ctx(), sizing);
+        }
+    }
+
+    pub(crate) fn change_size(&mut self, ctx: &egui::Context, sizing: Sizing) {
+        let now = self.colors.choice.size.unwrap_or(USUAL_SIZE);
+        let size = sizing.of(now);
+        if size != now {
+            self.colors.choice.size = Some(size);
+            self.colors.changed = true;
+            ctx.set_zoom_factor(f32::from(size) / 100.0);
+        }
+        // The dialog says it itself.
+        if !self.colors.open {
+            self.announce(size_said(size));
+        }
+    }
+
     /// The dialog, over whatever the window shows. Esc closes it.
     pub(crate) fn colors_ui(&mut self, ui: &mut Ui) {
         let form = &mut self.colors;
@@ -65,44 +141,60 @@ impl Window {
         let shown = given.chosen(&form.choice);
         let before = form.choice.clone();
         let mut close = false;
+        let mut sizing = None;
         let dialog = egui::Modal::new(Id::unique("crewcraft-colors")).show(ui.ctx(), |ui| {
             let screen = ui.ctx().content_rect().size();
             ui.set_width((screen.x - 60.0).min(340.0));
             if screen.x < PHONE_MAX_WIDTH {
                 ui.spacing_mut().interact_size.y = TOUCH_TARGET;
             }
-            ui.heading("Colors");
-            ui.label("Your choice holds for this device.");
-            ui.add_space(8.0);
-            for (mode, label) in [(Mode::Light, "Light"), (Mode::System, "Auto: light or dark as this device is set"), (Mode::Dark, "Dark")] {
-                let here = shown.mode == mode;
-                let radio = ui.radio(here, label);
-                if here && std::mem::take(&mut form.focus_first) {
-                    radio.request_focus();
-                }
-                if radio.clicked() {
-                    form.choice.mode = Some(mode);
-                }
-            }
-            if given.themes.len() > 1 {
+            scrolled(ui, |ui| {
+                ui.heading("Display");
+                ui.label("Your choice holds for this device.");
                 ui.add_space(8.0);
-                ui.strong("Theme");
-                for theme in &given.themes {
-                    let here = shown.theme.as_ref().is_some_and(|shown| shown.id == theme.id);
-                    if ui.radio(here, &theme.name).clicked() {
-                        form.choice.theme = Some(theme.id.clone());
+                for (mode, label) in [(Mode::Light, "Light"), (Mode::System, "Auto: light or dark as this device is set"), (Mode::Dark, "Dark")] {
+                    let here = shown.mode == mode;
+                    let radio = ui.radio(here, label);
+                    if here && std::mem::take(&mut form.focus_first) {
+                        radio.request_focus();
+                    }
+                    if radio.clicked() {
+                        form.choice.mode = Some(mode);
                     }
                 }
-            }
-            ui.add_space(8.0);
-            close = ui.button("Done").clicked();
+                if given.themes.len() > 1 {
+                    ui.add_space(8.0);
+                    ui.strong("Theme");
+                    for theme in &given.themes {
+                        let here = shown.theme.as_ref().is_some_and(|shown| shown.id == theme.id);
+                        if ui.radio(here, &theme.name).clicked() {
+                            form.choice.theme = Some(theme.id.clone());
+                        }
+                    }
+                }
+                ui.add_space(8.0);
+                live_label(ui, "crewcraft-size", RichText::new(size_said(form.choice.size.unwrap_or(USUAL_SIZE))));
+                ui.horizontal_wrapped(|ui| {
+                    for (label, what) in [("Smaller", Sizing::Smaller), ("Larger", Sizing::Larger), ("Usual size", Sizing::Usual)] {
+                        if ui.button(label).clicked() {
+                            sizing = Some(what);
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                close = ui.button("Done").clicked();
+            });
         });
-        if form.choice != before {
+        let looks = |choice: &Choice| (choice.mode, choice.theme.clone());
+        if looks(&form.choice) != looks(&before) {
             form.changed = true;
             let chosen = given.chosen(&form.choice);
             chosen.install(ui.ctx());
             self.bubbles = chosen.bubble_colors();
             self.status.colors = chosen.mark_colors();
+        }
+        if let Some(sizing) = sizing {
+            self.change_size(ui.ctx(), sizing);
         }
         if close || dialog.should_close() || ui.input(|input| input.key_pressed(Key::Escape)) {
             self.colors.open = false;

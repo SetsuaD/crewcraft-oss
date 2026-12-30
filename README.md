@@ -134,6 +134,9 @@ under `tasks/`.
 - Choose light or dark colors, or let them follow the device, and the high-contrast theme. The choice shows at once and is
   kept on that device in `my-colors.toml` in the app's data folder; an organization's `appearance.toml` says what holds
   until someone chooses.
+- Make text and buttons larger or smaller, from 80 to 200 %, under Display or with Ctrl+Plus, Ctrl+Minus and Ctrl+0. It is
+  kept on that device with the colors. In a small window, or at a large size, the app shows one thing at a time as it does
+  on a phone.
 - See which version the app is, and the license of all the software in it, under About, before signing in too.
   `crewcraft licenses` lists the same, and `crewcraft licenses <name>` prints the license texts of one.
 - Mark a message important or urgent. An urgent one tells people again every two minutes until they read it, for twenty

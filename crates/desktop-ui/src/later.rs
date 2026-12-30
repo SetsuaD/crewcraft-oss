@@ -20,7 +20,7 @@ use egui::{Align2, Button, Id, Key, Label, RichText, ScrollArea, Sense, TextEdit
 
 use crate::new_room::part;
 use crate::quiet::{at_local, local};
-use crate::{Action, Clock, PHONE_MAX_WIDTH, Return, TOUCH_TARGET, Window, focus_if, live_label, shown_time};
+use crate::{Action, Clock, PHONE_MAX_WIDTH, Return, TOUCH_TARGET, Window, focus_if, live_label, scrolled, shown_time};
 
 const HOUR_MS: u64 = 60 * 60 * 1000;
 /// "Tomorrow" and "Monday" are at this hour.
@@ -400,21 +400,23 @@ impl Window {
             if screen.x < PHONE_MAX_WIDTH {
                 ui.spacing_mut().interact_size.y = TOUCH_TARGET;
             }
-            ui.heading("Send this message later");
-            ui.label("The server sends it at that time, also when CrewCraft is closed. Until then you can change it or take it back.");
-            ui.add_space(8.0);
-            let enter = ui.input(|input| input.key_pressed(Key::Enter));
-            let focused = ui.memory(|memory| memory.focused());
-            when_ui(ui, clock, &mut form.when, form.focus.take_if(|focus| *focus == Field::When).is_some());
-            if repeats {
-                repeat_ui(ui, clock, form, alone);
-            }
-            // Enter in the box is the button; on a button it is that button's.
-            let in_box = enter && focused.is_some() && ui.memory(|memory| memory.focused()).is_none();
-            live_label(ui, "crewcraft-send-later-says", RichText::new(&form.says).color(ui.visuals().warn_fg_color));
-            ui.horizontal(|ui| {
-                send = ui.add_enabled(!form.sent, Button::new("Send at that time")).clicked() || in_box;
-                close = ui.button("Cancel").clicked();
+            scrolled(ui, |ui| {
+                ui.heading("Send this message later");
+                ui.label("The server sends it at that time, also when CrewCraft is closed. Until then you can change it or take it back.");
+                ui.add_space(8.0);
+                let enter = ui.input(|input| input.key_pressed(Key::Enter));
+                let focused = ui.memory(|memory| memory.focused());
+                when_ui(ui, clock, &mut form.when, form.focus.take_if(|focus| *focus == Field::When).is_some());
+                if repeats {
+                    repeat_ui(ui, clock, form, alone);
+                }
+                // Enter in the box is the button; on a button it is that button's.
+                let in_box = enter && focused.is_some() && ui.memory(|memory| memory.focused()).is_none();
+                live_label(ui, "crewcraft-send-later-says", RichText::new(&form.says).color(ui.visuals().warn_fg_color));
+                ui.horizontal_wrapped(|ui| {
+                    send = ui.add_enabled(!form.sent, Button::new("Send at that time")).clicked() || in_box;
+                    close = ui.button("Cancel").clicked();
+                });
             });
         });
         // Once it is sent the answer decides, so that what was written is neither lost nor sent twice.

@@ -9,7 +9,7 @@ use crewcraft_ui_model::Command;
 use egui::{Align2, Button, Id, Key, Label, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};
 
 use crate::new_room::part;
-use crate::{Action, PHONE_MAX_WIDTH, Screen, TOUCH_TARGET, Window, app_bar_button, focus_if, live_label, shown_time};
+use crate::{Action, PHONE_MAX_WIDTH, Screen, TOUCH_TARGET, Window, app_bar_button, focus_if, live_label, scrolled, shown_time};
 
 /// A character is at most four bytes.
 const MAX_REASON_CHARS: usize = MAX_REASON / 4;
@@ -174,21 +174,23 @@ impl Window {
             if screen.x < PHONE_MAX_WIDTH {
                 ui.spacing_mut().interact_size.y = TOUCH_TARGET;
             }
-            ui.heading("Report this message");
-            ui.label(
+            scrolled(ui, |ui| {
+                ui.heading("Report this message");
+                ui.label(
                 "The moderators of this server get a copy of the message, your name, and what you write here. Whoever wrote the message is not told.",
             );
-            ui.add_space(8.0);
-            let label = ui.label("What is wrong with it? (optional)");
-            let reason = TextEdit::multiline(&mut form.reason).char_limit(MAX_REASON_CHARS).desired_rows(3).desired_width(f32::INFINITY);
-            let reason = ui.add(reason).labelled_by(label.id);
-            if std::mem::take(&mut form.focus) {
-                reason.request_focus();
-            }
-            live_label(ui, "crewcraft-report-says", RichText::new(&form.says).color(ui.visuals().warn_fg_color));
-            ui.horizontal(|ui| {
-                send = ui.add_enabled(!form.sent, Button::new("Send report")).clicked();
-                close = ui.button("Cancel").clicked();
+                ui.add_space(8.0);
+                let label = ui.label("What is wrong with it? (optional)");
+                let reason = TextEdit::multiline(&mut form.reason).char_limit(MAX_REASON_CHARS).desired_rows(3).desired_width(f32::INFINITY);
+                let reason = ui.add(reason).labelled_by(label.id);
+                if std::mem::take(&mut form.focus) {
+                    reason.request_focus();
+                }
+                live_label(ui, "crewcraft-report-says", RichText::new(&form.says).color(ui.visuals().warn_fg_color));
+                ui.horizontal_wrapped(|ui| {
+                    send = ui.add_enabled(!form.sent, Button::new("Send report")).clicked();
+                    close = ui.button("Cancel").clicked();
+                });
             });
         });
         if send {

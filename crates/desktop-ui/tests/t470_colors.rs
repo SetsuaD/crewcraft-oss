@@ -45,7 +45,7 @@ fn radio(h: &mut Harness<'_, Window>, name: &str) {
 }
 
 fn open(h: &mut Harness<'_, Window>) {
-    h.get_by_role_and_label(Role::Button, "Colors").click();
+    h.get_by_role_and_label(Role::Button, "Display").click();
     settle(h);
 }
 
@@ -62,7 +62,7 @@ fn a_choice_shows_at_once_and_is_told_once() {
     assert_eq!(h.state_mut().take_colors(), None);
     radio(&mut h, "Light");
     let light = pane(&h);
-    assert_eq!(h.state_mut().take_colors(), Some(Choice { mode: Some(Mode::Light), theme: None }));
+    assert_eq!(h.state_mut().take_colors(), Some(Choice { mode: Some(Mode::Light), theme: None, size: None }));
     assert_eq!(h.state_mut().take_colors(), None);
     radio(&mut h, "Dark");
     assert_ne!(pane(&h), light);
@@ -70,7 +70,7 @@ fn a_choice_shows_at_once_and_is_told_once() {
     radio(&mut h, "High contrast");
     assert_ne!(pane(&h), dark);
     let chosen = h.state_mut().take_colors();
-    assert_eq!(chosen, Some(Choice { mode: Some(Mode::Dark), theme: Some("crewcraft-high-contrast".into()) }));
+    assert_eq!(chosen, Some(Choice { mode: Some(Mode::Dark), theme: Some("crewcraft-high-contrast".into()), size: None }));
 
     // The same look at the next start, over whatever the device was given.
     let (given, _) = Appearance::resolve(Some("[appearance]\nmode = \"light\"\n"), None);
@@ -92,11 +92,11 @@ fn the_keyboard_opens_it_chooses_and_comes_back() {
     key(&mut h, Key::Escape);
     assert!(h.query_by_label(AUTO).is_none());
 
-    h.get_by_role_and_label(Role::Button, "Colors").focus();
+    h.get_by_role_and_label(Role::Button, "Display").focus();
     settle(&mut h);
     key(&mut h, Key::Enter);
     key(&mut h, Key::Escape);
-    assert!(h.get_by_role_and_label(Role::Button, "Colors").is_focused());
+    assert!(h.get_by_role_and_label(Role::Button, "Display").is_focused());
 }
 
 #[test]
