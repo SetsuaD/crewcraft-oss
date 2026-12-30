@@ -593,7 +593,7 @@ impl Run {
         }
     }
 
-    /// Note how it goes, for the report at the end of the call.
+    /// Note how it goes, for the person and for the report at the end of the call.
     fn note(&mut self, now: Instant) {
         let mut stay = self.stay.lock().unwrap_or_else(PoisonError::into_inner);
         stay.connection(now, self.media.state() == State::Connected, || self.media.take_carried());
@@ -612,6 +612,7 @@ impl Run {
             microphone: self.microphone.trouble.clone(),
             speaker: self.speaker.trouble.clone(),
             speaking: self.media.speaking(),
+            poor: self.stay.lock().unwrap_or_else(PoisonError::into_inner).poor_now(),
         };
         if self.told.as_ref() != Some(&state) {
             self.told = Some(state.clone());

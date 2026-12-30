@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crewcraft_client_core::call_acts::{CallAct, CallNow};
 use crewcraft_client_core::call_roles::{self, EVERYTHING, SHARE, SHOW, SPEAK};
-use crewcraft_desktop_ui::{call_problems, camera_problem, no_room_problem, screen_problem};
+use crewcraft_desktop_ui::{GOOD_AGAIN, call_problems, camera_problem, no_room_problem, poor_connection, screen_problem};
 use crewcraft_proto::push::{REACTIONS, reaction_name};
 use crewcraft_ui_model::{CallPicture, CallPicturesState, CallSoundState, Command, ScreenChoice, ScreenSource, ScreensOffered, SoundLink};
 
@@ -282,9 +282,13 @@ fn acted(now: &mut Now, acts: CallNow, say: &mut dyn FnMut(&str)) {
 /// Say how the call sounds, only what is new of it. Who speaks changes all the time: `who` says that.
 fn sounds(now: &mut Now, sound: CallSoundState, say: &mut dyn FnMut(&str)) {
     let before = now.sound.replace(sound.clone());
+    let was_poor = before.as_ref().is_some_and(|before| poor_connection(before).is_some());
     let (was_muted, was) = before.map_or((false, Vec::new()), |before| (before.muted, state(&before)));
     let is = state(&sound);
     is.iter().filter(|line| !was.contains(line)).for_each(|line| say(line));
+    if was_poor && sound.link == SoundLink::Connected && sound.poor == Default::default() {
+        say(GOOD_AGAIN);
+    }
     if sound.muted != was_muted {
         say(if sound.muted { "Your microphone is muted." } else { "Your microphone is on." });
     }

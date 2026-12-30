@@ -80,6 +80,17 @@ pub struct DeviceChoice {
     pub silent: bool,
 }
 
+/// What is wrong with a call's connection though there is one (task T581).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PoorConnection {
+    /// Not all this person says reaches the media server, and the others.
+    pub said: bool,
+    /// Not all the others say is here in time.
+    pub heard: bool,
+    /// What is said arrives so late that people talk over each other.
+    pub late: bool,
+}
+
 /// How the call this app is in sounds (task T451).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallSoundState {
@@ -90,12 +101,13 @@ pub struct CallSoundState {
     pub speaker: Option<DeviceTrouble>,
     /// Who of the others is speaking.
     pub speaking: Vec<String>,
+    pub poor: PoorConnection,
 }
 
 impl CallSoundState {
     /// A call that only has `link` to say.
     pub fn only(link: SoundLink) -> Self {
-        Self { link, muted: false, microphone: None, speaker: None, speaking: Vec::new() }
+        Self { link, muted: false, microphone: None, speaker: None, speaking: Vec::new(), poor: PoorConnection::default() }
     }
 }
 

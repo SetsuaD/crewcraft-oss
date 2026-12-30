@@ -93,7 +93,7 @@ pub use access::AccessEnds;
 pub use app_update::NewerApp;
 pub use attendance::{attendance_csv, attendance_file_name, attendance_words, attended_name, attended_words};
 pub use calendar::{parse_start, read_start};
-pub use call_bar::{camera_problem, no_room_problem, problems as call_problems};
+pub use call_bar::{GOOD_AGAIN, camera_problem, no_room_problem, poor_connection, problems as call_problems};
 pub use call_window::CallWindowOffer;
 pub use calls_page::{call_when, call_words};
 pub use clock::{Clock, dated_time, shown_time};

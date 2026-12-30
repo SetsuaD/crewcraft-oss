@@ -515,6 +515,12 @@ that during the call; every 5 seconds it asks the media session what was lost ea
 the day the call started, which `crewcraft-server call-quality` shows ([SERVER.md](SERVER.md)). Nothing about what was said
 or shown is in it, nor an address or a device. Only the voices are judged, not the pictures.
 
+**A poor connection is said, built (T581).** What two looks in a row saw, the person is told until two in a row saw nothing of
+it: the others do not hear all they say, they do not hear all the others say, or what is said arrives late. The call bar and
+the call's own window say it, and `crewcraft call`; a screen reader hears it too, and that it is good again. When somebody else's
+way to the server is the bad one, the people who hear them are told that they do not hear everything: their app cannot
+know where it was lost.
+
 ## The app (T360g)
 
 **Ringing, built (T476).** A call that someone else starts while the app is signed in rings for 30 seconds: the window
@@ -534,5 +540,5 @@ device choice; in-call chat in the side pane. Missed calls in Activity.
 
 - The TCP 443 relay for restricted networks (a TLS-wrapped TURN-style relay answering only to its own server name).
 - Guest meetings with the lobby, and staff-only meetings (REQUIREMENTS 2.5); the calendar: designed in [MEETINGS.md](MEETINGS.md).
-- Background blur without any outside service; picture-in-picture; a call-quality indicator.
+- Background blur without any outside service; picture-in-picture.
 - Recording and transcription, with consent and, for encrypted calls, a visible per-call opt-in.

@@ -1,5 +1,6 @@
-//! How the sound of the call this app is in goes (task T580): what the app tells the server when it leaves the call, for
-//! the counts an operator reads to see why calls fail (docs/CALLS.md).
+//! How the sound of the call this app is in goes: what the person is told while the connection is poor (task T581), and
+//! what the app tells the server when it leaves the call, for the counts an operator reads to see why calls fail (task
+//! T580; docs/CALLS.md).
 //!
 //! Owns: [`Stay`], one for each time in a call, which the call's thread (`call_sound`) keeps up to date and the worker
 //! asks for its report on the way out. It holds times and numbers, never anything that was said or shown.
@@ -8,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crewcraft_call_media::Carried;
 use crewcraft_proto::call_report::{CallReport, Reached, Worked};
-use crewcraft_ui_model::DeviceTrouble;
+use crewcraft_ui_model::{DeviceTrouble, PoorConnection};
 
 /// How long the connection is watched before it is judged.
 pub const LOOK: Duration = Duration::from_secs(5);
@@ -21,12 +22,14 @@ const ENOUGH: u64 = 50;
 /// From this round trip on people talk over each other.
 const SLOW: Duration = Duration::from_millis(400);
 
-/// Whether what the connection carried since the last look sounded bad.
-pub fn poor(carried: &Carried) -> bool {
+/// What was bad about what the connection carried since the last look.
+pub fn poor(carried: &Carried) -> PoorConnection {
     let all = carried.played + carried.missing;
-    let heard_badly = all >= ENOUGH && carried.missing * MISSING_PART >= all;
-    let sent_badly = carried.sent_lost.is_some_and(|lost| lost * MISSING_PART as f32 >= 1.0);
-    heard_badly || sent_badly || carried.round_trip.is_some_and(|took| took >= SLOW)
+    PoorConnection {
+        said: carried.sent_lost.is_some_and(|lost| lost * MISSING_PART as f32 >= 1.0),
+        heard: all >= ENOUGH && carried.missing * MISSING_PART >= all,
+        late: carried.round_trip.is_some_and(|took| took >= SLOW),
+    }
 }
 
 /// One time in a call.
@@ -43,6 +46,9 @@ pub struct Stay {
     cuts: u16,
     connected: Duration,
     poor: Duration,
+    /// What the last look saw, and what the person is told.
+    seen: PoorConnection,
+    told: PoorConnection,
     microphone: Worked,
     speaker: Worked,
 }
@@ -58,6 +64,8 @@ impl Stay {
             cuts: 0,
             connected: Duration::ZERO,
             poor: Duration::ZERO,
+            seen: PoorConnection::default(),
+            told: PoorConnection::default(),
             microphone: Worked::No,
             speaker: Worked::No,
         }
@@ -75,6 +83,7 @@ impl Stay {
             if self.first.is_some() {
                 self.down.get_or_insert(now);
             }
+            (self.seen, self.told) = Default::default();
             return;
         }
         let came_back = self.down.take().is_some();
@@ -92,10 +101,24 @@ impl Stay {
             // A computer that slept heard nothing in that time.
             let looked_at = looked_at.min(LOOK * 2);
             self.connected += looked_at;
-            if poor(&carried()) {
+            let (now, before) = (poor(&carried()), self.seen);
+            if now != PoorConnection::default() {
                 self.poor += looked_at;
             }
+            // One bad moment is not told, nor is one good moment the end of it.
+            let twice = |now: bool, before: bool, told: bool| if now == before { now } else { told };
+            self.told = PoorConnection {
+                said: twice(now.said, before.said, self.told.said),
+                heard: twice(now.heard, before.heard, self.told.heard),
+                late: twice(now.late, before.late, self.told.late),
+            };
+            self.seen = now;
         }
+    }
+
+    /// What the person is told of the connection: what the last two looks saw both.
+    pub fn poor_now(&self) -> PoorConnection {
+        self.told
     }
 
     /// Whether the microphone and the speaker are open, and if not, why.
@@ -141,12 +164,35 @@ mod tests {
 
     #[test]
     fn a_connection_is_poor_when_words_go_missing_either_way_or_come_late() {
-        assert!(!poor(&GOOD) && !poor(&Carried::default()));
-        assert!(poor(&Carried { missing: 40, ..GOOD }));
-        assert!(poor(&Carried { sent_lost: Some(0.2), ..GOOD }));
-        assert!(poor(&Carried { round_trip: Some(Duration::from_secs(1)), ..GOOD }));
+        let fine = PoorConnection::default();
+        assert_eq!((poor(&GOOD), poor(&Carried::default())), (fine, fine));
+        assert_eq!(poor(&Carried { missing: 40, ..GOOD }), PoorConnection { heard: true, ..fine });
+        assert_eq!(poor(&Carried { sent_lost: Some(0.2), ..GOOD }), PoorConnection { said: true, ..fine });
+        assert_eq!(poor(&Carried { round_trip: Some(Duration::from_secs(1)), ..GOOD }), PoorConnection { late: true, ..fine });
         // Three frames of somebody who coughed.
-        assert!(!poor(&Carried { played: 2, missing: 1, ..GOOD }));
+        assert_eq!(poor(&Carried { played: 2, missing: 1, ..GOOD }), fine);
+    }
+
+    #[test]
+    fn the_person_is_told_what_lasts() {
+        let start = Instant::now();
+        let mut stay = Stay::new(start);
+        stay.connection(start, true, || GOOD);
+        let mut seconds = 0;
+        let mut look = |stay: &mut Stay, sent_lost: f32, missing: u64| {
+            seconds += 5;
+            stay.connection(start + Duration::from_secs(seconds), true, || Carried { sent_lost: Some(sent_lost), missing, ..GOOD });
+            (stay.poor_now().said, stay.poor_now().heard)
+        };
+        let told = [(0.2, 0), (0.0, 0), (0.2, 0), (0.2, 90), (0.2, 90), (0.0, 90), (0.2, 90), (0.0, 90), (0.0, 0), (0.0, 0)]
+            .map(|(lost, missing)| look(&mut stay, lost, missing));
+        let (none, said, both, heard) = ((false, false), (true, false), (true, true), (false, true));
+        assert_eq!(told, [none, none, none, said, both, both, both, both, heard, none]);
+        // Without a connection there is something else to say.
+        look(&mut stay, 0.2, 0);
+        assert_eq!(look(&mut stay, 0.2, 0), said);
+        stay.connection(start + Duration::from_secs(999), false, || GOOD);
+        assert_eq!(stay.poor_now(), PoorConnection::default());
     }
 
     #[test]

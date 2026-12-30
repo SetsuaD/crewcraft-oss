@@ -227,6 +227,8 @@ under `tasks/`.
   from anywhere in the window, and turn on your camera: everybody's picture shows above whatever you are doing. A computer
   uses the camera you choose, and a phone its front or back one. On a computer a screen or a single window can be shared with the call.
 - Pop out the call into its own window, which can stay on top of other apps, and go on writing in the first one.
+- When the connection is poor, the call says what that does: the others do not hear all you say, you do not hear all they
+  say, or it arrives late.
 - In a call, raise a hand, react, and see who did. Whoever started the call or called the meeting, and the room's admins
   and owners, can mute everybody else, take hands down and put one person in the spotlight. People unmute themselves.
 - A calendar showing a week of meetings, in your own time zone: schedule, edit, cancel and join, with conflict

@@ -24,8 +24,26 @@ pub fn problems(sound: &CallSoundState) -> Vec<String> {
     {
         problems.extend(trouble.as_ref().map(|trouble| device_problem(device, trouble, so)));
     }
+    problems.extend(poor_connection(sound));
     problems
 }
+
+/// What a poor connection does to what is said, while it does (task T581). Nobody misses the words of somebody muted.
+pub fn poor_connection(sound: &CallSoundState) -> Option<String> {
+    let poor = sound.poor;
+    let does = [
+        (poor.said && !sound.muted, "the others do not hear all you say"),
+        (poor.heard, "you do not hear all they say"),
+        (poor.late, "what is said arrives late"),
+    ];
+    let does: Vec<&str> = does.into_iter().filter(|(is, _)| *is).map(|(_, does)| does).collect();
+    let (last, others) = does.split_last()?;
+    let list = if others.is_empty() { (*last).to_owned() } else { format!("{} and {last}", others.join(", ")) };
+    Some(format!("The connection is poor: {list}."))
+}
+
+/// What is said when that is over.
+pub const GOOD_AGAIN: &str = "The connection is good again.";
 
 /// Why the others cannot see this person, though their camera is on.
 pub fn camera_problem(pictures: &CallPicturesState) -> Option<String> {
@@ -73,7 +91,11 @@ impl Window {
             return;
         }
         let before = self.call_muted();
-        self.call_sound = Some(sound);
+        let good_again = sound.link == SoundLink::Connected && sound.poor == Default::default();
+        let was_poor = self.call_sound.replace(sound).is_some_and(|sound| poor_connection(&sound).is_some());
+        if was_poor && good_again {
+            self.announce_of_call(GOOD_AGAIN.to_owned());
+        }
         match (before, self.call_muted()) {
             (Some(false), Some(true)) => {
                 let words = self.muted_words();

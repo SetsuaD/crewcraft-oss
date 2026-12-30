@@ -198,7 +198,7 @@ day and one, `all`, for them together, with tabs in between:
 |---|---|---|
 | `in calls` | somebody was in a call | |
 | `no media server` | there was no sound because the media server did not answer this server | `health`; the media server and its link |
-| `no way through` | the media server answered, but nothing came through between it and the app | the firewall: its UDP port must be open from where people are, and `address` in `media.toml` must be the one they reach |
+| `no way through` | the media server answered, but nothing came through between it and the app | the firewall: its UDP port must be open from where people are, and `address` in `media.toml` and the media server's `public-address` must be the one they reach |
 | `cut off` | the connection was lost during the call, once or more often | the person's network, or a restart of the media server |
 | `poor` | in a tenth of the call or more, words went missing (one in 20) or came late (0.4 seconds there and back) | the person's network, or the media server's |
 | `no microphone`, `no speaker` | there was none that the app could use, during the whole call | the computer's sound settings, and whether the app may use the microphone |
