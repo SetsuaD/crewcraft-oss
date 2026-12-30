@@ -20,6 +20,7 @@ mod attendance;
 mod calendar;
 mod call_acts;
 mod call_bar;
+mod call_roles;
 mod call_stage;
 mod call_window;
 mod calls_page;
@@ -1342,6 +1343,7 @@ pub struct Window {
     call_window: call_window::CallWindow,
     /// Raised hands and reactions in it (T510).
     acts: call_acts::Acts,
+    call_roles: call_roles::Roles,
     /// Whose sender keys reached this app in the call it is in (T360d3).
     call_security: Option<(u64, Vec<String>)>,
     /// Rooms nobody can write in: imported archives (T350d2) and rooms somebody archived (T509). Listed under Archive.

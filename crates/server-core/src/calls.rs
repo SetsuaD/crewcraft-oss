@@ -45,6 +45,8 @@ pub struct Call {
     pub sealed: BTreeMap<(String, String, u64), Vec<u8>>,
     /// Raised hands and what else people do in it (task T510). Not journaled either.
     pub acts: crate::call_acts::Acts,
+    /// Who may be heard and seen in it (task T565).
+    pub roles: crate::call_roles::Roles,
 }
 
 /// One time that a person was in a call.
@@ -131,6 +133,7 @@ impl Calls {
             keys: BTreeMap::new(),
             sealed: BTreeMap::new(),
             acts: Default::default(),
+            roles: Default::default(),
         };
         self.calls.insert(id, call);
         self.open.insert(room.to_owned(), id);
@@ -157,6 +160,8 @@ impl Calls {
             record.keys.clear();
             record.sealed.clear();
             record.acts = Default::default();
+            // With them, a call that is over would still have limits to tell.
+            record.roles = Default::default();
             self.open.remove(&record.room);
         }
     }
@@ -223,6 +228,10 @@ pub(crate) fn replay(server: &mut Server, calls: &mut Calls, op: Op) -> Result<R
             let record = calls.open_in(&slug, call).ok_or(())?.clone();
             server.call_line(&slug, &record.started_by, call, true, &end_line(&record, ended_ms)).map_err(|_| ())?;
             calls.end(call, ended_ms);
+            Ok(Replayed::Done)
+        }
+        Op::CallRoles { slug, call, only, presenters, .. } => {
+            calls.open_in_mut(&slug, call).ok_or(())?.roles.set(only, &presenters);
             Ok(Replayed::Done)
         }
         other => Ok(Replayed::NotCall(other)),

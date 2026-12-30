@@ -1831,6 +1831,11 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         }
     }
 
+    /// Whether the server knows who may speak, show a camera and share a screen in a call (`more::CALL_ROLES`, task T565).
+    pub fn call_roles_offered(&self) -> bool {
+        self.call_acts() && self.more & crewcraft_proto::more::CALL_ROLES != 0
+    }
+
     /// Whether the server knows raised hands and the rest of `call_acts` (`more::CALL_ACTS`, task T510).
     pub fn call_acts(&self) -> bool {
         self.more & crewcraft_proto::more::CALL_ACTS != 0

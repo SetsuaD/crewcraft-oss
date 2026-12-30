@@ -106,6 +106,8 @@ pub const DIRECTORY: u64 = 4_294_967_296;
 pub const PICTURES: u64 = 8_589_934_592;
 /// Messages the server sends again and again: `later::Repeat` (task T563).
 pub const REPEATS: u64 = 17_179_869_184;
+/// Who may speak, show a camera and share a screen in a call: `call_roles` (task T565).
+pub const CALL_ROLES: u64 = 34_359_738_368;
 
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
@@ -141,4 +143,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | WORK_HOURS
     | DIRECTORY
     | PICTURES
-    | REPEATS;
+    | REPEATS
+    | CALL_ROLES;

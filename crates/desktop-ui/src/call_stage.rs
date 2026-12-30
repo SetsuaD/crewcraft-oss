@@ -112,7 +112,9 @@ impl Window {
     }
 
     pub(crate) fn toggle_camera(&mut self) {
-        if let Some(on) = self.camera_on() {
+        if let Some(on) = self.camera_on()
+            && (on || self.may_in_call(crewcraft_client_core::call_roles::SHOW))
+        {
             self.actions.push(Action::Room(Command::CallCamera { on: !on }));
         }
     }

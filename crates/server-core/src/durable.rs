@@ -1411,7 +1411,7 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         | Op::ImportFiles { .. }
         | Op::ImportDetails { .. } => Ok(0),
         // Handled by `calls::replay` (task T360a1).
-        Op::CallStart { .. } | Op::CallJoin { .. } | Op::CallLeave { .. } | Op::CallEnd { .. } => Ok(0),
+        Op::CallStart { .. } | Op::CallJoin { .. } | Op::CallLeave { .. } | Op::CallEnd { .. } | Op::CallRoles { .. } => Ok(0),
         // Handled by `continuation::replay` (task T352).
         Op::ArchiveDirect { .. } | Op::Continue { .. } => Ok(0),
         // Handled by `new_room::replay` (task T317).

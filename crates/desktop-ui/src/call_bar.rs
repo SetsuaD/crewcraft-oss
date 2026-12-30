@@ -99,7 +99,9 @@ impl Window {
     }
 
     pub(crate) fn toggle_mute(&mut self) {
-        if let Some(muted) = self.call_muted() {
+        if let Some(muted) = self.call_muted()
+            && (!muted || self.may_in_call(crewcraft_client_core::call_roles::SPEAK))
+        {
             self.actions.push(Action::Room(Command::CallMute { on: !muted }));
         }
     }

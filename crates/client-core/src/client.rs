@@ -393,7 +393,7 @@ impl Client {
             } else if first == crewcraft_proto::writing::WRITING_TAG {
                 let (id, people) = crewcraft_proto::writing::decode_writing(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Writing { id, people });
-            } else if first == crewcraft_proto::call_acts::CALL_NOW_TAG {
+            } else if matches!(first, crewcraft_proto::call_acts::CALL_NOW_TAG | crewcraft_proto::call_acts::CALL_ROLES_TAG) {
                 let (id, now) = crewcraft_proto::call_acts::decode_call_now(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::CallNow { id, now });
             } else if first == crewcraft_proto::work_hours::WORK_HOURS_TAG {

@@ -4,8 +4,8 @@
 //!
 //! Owns: reading `media.toml` ([`parse`], [`load`]), the media key (made at the first start, owner-only, with its
 //! public half beside it for the media server's `chat-server-key`), and [`MediaLink::run`]: every tick it sweeps the
-//! calls (so a stopped heartbeat drops someone without waiting for traffic), takes the core's `MediaEvent`s and sends
-//! them over mutual TLS. A reconnect within this process resends unacknowledged events before dispatching guest
+//! calls (so a stopped heartbeat drops someone without waiting for traffic), takes the core's `MediaEvent`s and the calls' limits (`call_limits`, task T565) and
+//! sends them over mutual TLS. A reconnect within this process resends unacknowledged events before dispatching guest
 //! offers. A chat server restart still reconstructs removed guests from durable state for open calls.
 //! Called by: `main.rs` (`serve`) and `lab_runtime` (the thread beside the listener).
 //!
@@ -29,7 +29,7 @@
 //! the files), copying the media server's three files across and restarting both servers. Until both have the new
 //! files the link refuses to connect and the chat server keeps the events waiting.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::path::Path;
@@ -40,6 +40,7 @@ use std::time::{Duration, Instant};
 use crewcraft_media_auth::Issuer;
 use crewcraft_proto::frame::{encode, read_frame};
 use crewcraft_proto::media_control::{ControlMessage, MAX_CONTROL_MESSAGE, REFUSED_CREDENTIAL, decode_control, encode_control};
+use crewcraft_server_core::call_roles::CallLimits;
 use crewcraft_server_core::durable::DurableServer;
 use crewcraft_server_core::guests::{GuestEntrance, GuestError, GuestProof};
 use crewcraft_server_core::media::{MAX_MEDIA_EVENTS, MediaEvent, MediaIssuer};
@@ -206,6 +207,39 @@ pub(crate) fn exchange(control: &mut Control, message: &ControlMessage) -> io::R
     decode_control(frame.payload()).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
 }
 
+/// The control connection with what the media server was told on it.
+struct Line {
+    control: Control,
+    /// The limits of calls. The media server may have been restarted before this connection: it starts with none.
+    told: BTreeMap<u64, CallLimits>,
+}
+
+impl Line {
+    fn acknowledged(&mut self, seq: u64, message: &ControlMessage) -> io::Result<()> {
+        match exchange(&mut self.control, message)? {
+            ControlMessage::Ack { seq: acked } if acked == seq => Ok(()),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+
+    /// Tell the limits of `call`, unless the media server was told them on this connection.
+    fn limit(&mut self, seq: u64, call: u64, limits: &CallLimits) -> io::Result<()> {
+        if self.told.get(&call) == Some(limits) {
+            return Ok(());
+        }
+        self.acknowledged(seq, &ControlMessage::Limits { seq, call, what: limits.what, people: limits.people.clone() })?;
+        self.told.insert(call, limits.clone());
+        Ok(())
+    }
+
+    /// Tell what changed of the limits of all calls.
+    fn limit_all(&mut self, pending: &mut PendingMedia, limits: &BTreeMap<u64, CallLimits>) -> io::Result<()> {
+        // The limits of a call that is over went with it.
+        self.told.retain(|call, _| limits.contains_key(call));
+        limits.iter().try_for_each(|(call, limits)| self.limit(pending.next(), *call, limits))
+    }
+}
+
 /// Whether an idle connection has ended: the media server stopped, or restarted. Between two exchanges it has nothing to
 /// say, so whatever waits to be read means that the connection is of no more use.
 fn ended(control: &Control) -> bool {
@@ -324,8 +358,8 @@ impl MediaLink {
     /// A queued guest waits for the link and the media loop's acknowledgements before it is authorized.
     /// Once sent, a join is never retried: its credential admits once.
     fn relay_join(
-        control: &mut Option<Control>,
-        pending: &mut PendingMedia,
+        control: &mut Option<Line>,
+        (pending, limits): (&mut PendingMedia, &BTreeMap<u64, CallLimits>),
         join: JoinRequest,
         rooms: &Mutex<DurableServer>,
         now_ms: &dyn Fn() -> u64,
@@ -342,7 +376,8 @@ impl MediaLink {
             let _ = join.reply.send(Err(RelayRefusal::Unavailable));
             return None;
         };
-        if is_guest && connected.conn.is_handshaking() && connected.conn.complete_io(&mut connected.sock).is_err() {
+        let tls = &mut connected.control;
+        if is_guest && tls.conn.is_handshaking() && tls.conn.complete_io(&mut tls.sock).is_err() {
             *control = None;
             return Some(join);
         }
@@ -377,9 +412,16 @@ impl MediaLink {
                 }
             }
         };
+        // Nobody comes into a call whose limits the media server does not have. One too old to know of them ends the
+        // connection: then the calls that have some do without sound and pictures, and the others go on.
+        if limits.get(&call).is_some_and(|limits| connected.limit(pending.next(), call, limits).is_err()) {
+            *control = None;
+            let _ = reply.send(Err(RelayRefusal::Unavailable));
+            return None;
+        }
         let seq = pending.next();
         let message = ControlMessage::Join { seq, call, credential, offer };
-        let answer = match exchange(connected, &message) {
+        let answer = match exchange(&mut connected.control, &message) {
             Ok(ControlMessage::JoinAnswer { seq: answered, answer }) if answered == seq => Ok(answer),
             Ok(ControlMessage::JoinRefused { seq: answered, reason }) if answered == seq => Err(RelayRefusal::Refused(reason)),
             _ => {
@@ -412,15 +454,16 @@ impl MediaLink {
     }
 
     /// Send `event` as message `seq` and wait for its acknowledgement.
-    fn send(control: &mut Control, seq: u64, event: &MediaEvent) -> io::Result<()> {
+    fn send(line: &mut Line, seq: u64, event: &MediaEvent) -> io::Result<()> {
         let message = match event {
             MediaEvent::DropPerson { call, person } => ControlMessage::DropPerson { seq, call: *call, person: person.clone() },
             MediaEvent::EndCall { call } => ControlMessage::EndCall { seq, call: *call },
         };
-        match exchange(control, &message)? {
-            ControlMessage::Ack { seq: acked } if acked == seq => Ok(()),
-            _ => Err(io::ErrorKind::InvalidData.into()),
-        }
+        line.acknowledged(seq, &message)
+    }
+
+    fn line(&self) -> io::Result<Line> {
+        Ok(Line { control: self.endpoint.connect()?, told: BTreeMap::new() })
     }
 
     /// Run until `stopped`: sweep the calls of `rooms`, take their media events and deliver them, in order, and relay
@@ -430,23 +473,25 @@ impl MediaLink {
         let mut pending = PendingMedia { waiting: VecDeque::new(), next_seq: 1, overflowed: false };
         let mut next_join: Option<JoinRequest> = None;
         let mut deferred_guests = VecDeque::new();
-        let mut control: Option<Control> = None;
+        let mut control: Option<Line> = None;
         let mut retry_at = Instant::now();
         while !stopped() {
-            {
+            let limits = {
                 let Ok(mut rooms) = rooms.lock() else { return };
                 // A failed sweep is the journal failing; the listener's own requests report that.
                 pending.collect(&mut rooms, now_ms());
-            }
+                rooms.call_limits()
+            };
             let join = next_join.take().or_else(|| deferred_guests.pop_front());
             let staff_offer = join.as_ref().is_some_and(|join| matches!(&join.admission, JoinAdmission::Staff { .. }));
-            let needs_ordered_link = !pending.waiting.is_empty() || (join.is_some() && !staff_offer);
+            let new_limits = control.as_ref().map_or(!limits.is_empty(), |line| line.told != limits);
+            let needs_ordered_link = new_limits || !pending.waiting.is_empty() || (join.is_some() && !staff_offer);
             // A join is sent once only, so it must not be spent on a connection that ended since the last one.
-            if (needs_ordered_link || staff_offer) && control.as_ref().is_some_and(ended) {
+            if (needs_ordered_link || staff_offer) && control.as_ref().is_some_and(|line| ended(&line.control)) {
                 control = None;
             }
             if control.is_none() && needs_ordered_link && Instant::now() >= retry_at {
-                match self.endpoint.connect() {
+                match self.line() {
                     Ok(connected) => control = Some(connected),
                     Err(_) => retry_at = Instant::now() + RETRY,
                 }
@@ -464,13 +509,18 @@ impl MediaLink {
                     pending.waiting.pop_front();
                 }
             }
+            // After the removals: a media server that does not know limits must not keep them from it.
+            if control.as_mut().is_some_and(|line| line.limit_all(&mut pending, &limits).is_err()) {
+                control = None;
+                retry_at = Instant::now() + RETRY;
+            }
             if staff_offer && control.is_none() {
                 // Preserve the existing staff attempt after an event delivery fails.
-                control = self.endpoint.connect().ok();
+                control = self.line().ok();
             }
             if let Some(join) = join {
                 let was_connected = control.is_some();
-                let deferred = Self::relay_join(&mut control, &mut pending, join, rooms, now_ms);
+                let deferred = Self::relay_join(&mut control, (&mut pending, &limits), join, rooms, now_ms);
                 if control.is_none() && was_connected {
                     retry_at = Instant::now() + RETRY;
                 }

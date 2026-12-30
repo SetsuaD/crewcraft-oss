@@ -777,6 +777,11 @@ impl SignedInSession {
         self.chat.call_history()
     }
 
+    /// Whether the server knows who may speak, show a camera and share a screen in a call (task T565).
+    pub fn call_roles_offered(&self) -> bool {
+        self.chat.call_roles_offered()
+    }
+
     /// Whether the server knows raised hands and reactions in a call (task T510).
     pub fn call_acts_offered(&self) -> bool {
         self.chat.call_acts()

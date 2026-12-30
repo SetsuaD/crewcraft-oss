@@ -7,6 +7,7 @@ pub use crewcraft_proto::PROTOCOL_VERSION;
 pub use crewcraft_proto::attendance;
 pub use crewcraft_proto::call_acts;
 pub use crewcraft_proto::call_history;
+pub use crewcraft_proto::call_roles;
 pub use crewcraft_proto::devices;
 pub use crewcraft_proto::directory;
 pub use crewcraft_proto::feedback;

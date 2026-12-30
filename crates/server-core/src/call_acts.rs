@@ -5,7 +5,7 @@
 //! restart hands are raised again. `DurableServer::call_act` is used by `connection`; `calls` takes a person out who left.
 //!
 //! The server mutes nobody: it tells each app in the call, and the app mutes its microphone. The sound is end-to-end
-//! encrypted, and its person may unmute again.
+//! encrypted, and its person may unmute again. What only presenters may do is kept in `call_roles`, and is enforced.
 
 use std::collections::BTreeMap;
 
@@ -13,7 +13,6 @@ use crewcraft_proto::call_acts::{CallAct, CallNow, CallReaction, MAX_CALL_REACTI
 
 use crate::calls::{Call, CallError};
 use crate::durable::DurableServer;
-use crate::room::Role;
 
 /// A reaction is shown for this long.
 pub const REACTION_MS: u64 = 5_000;
@@ -61,6 +60,7 @@ impl Acts {
             spotlight: self.spotlight.clone(),
             hands: hands.into_iter().take(MAX_HANDS).map(|(person, _)| person.clone()).collect(),
             reactions: reactions.split_off(reactions.len().saturating_sub(MAX_CALL_REACTIONS)),
+            roles: None,
         }
     }
 }
@@ -71,12 +71,18 @@ impl DurableServer {
     /// in the call.
     pub fn call_act(&mut self, slug: &str, actor: &str, call: u64, act: &CallAct, now_ms: u64) -> Result<CallNow, CallError> {
         self.call_heartbeat(slug, actor, call, now_ms)?;
-        let leads = self.leads(slug, actor, call);
+        let leads = self.call(call).is_some_and(|call| self.who_leads(call)(actor));
+        if act.is_about_roles() {
+            if !leads {
+                return Err(CallError::NotAllowed);
+            }
+            self.change_call_roles(slug, actor, call, act, now_ms)?;
+        }
         let record = self.calls.open_in_mut(slug, call).ok_or(CallError::NoSuchCall)?;
-        let Call { acts, present, .. } = record;
+        let Call { acts, present, roles, .. } = record;
         acts.reactions.retain(|_, (_, _, at)| now_ms.saturating_sub(*at) < REACTION_MS);
         match act {
-            CallAct::Look => {}
+            CallAct::Look | CallAct::OnlyPresenters(_) | CallAct::Present(_) | CallAct::StopPresenting(_) => {}
             CallAct::RaiseHand => {
                 // One that is up keeps its place.
                 if !acts.hands.contains_key(actor) {
@@ -105,13 +111,6 @@ impl DurableServer {
             CallAct::Spotlight(person) => acts.spotlight = Some(person.clone()),
             CallAct::EndSpotlight => acts.spotlight = None,
         }
-        Ok(acts.now(leads))
-    }
-
-    /// Who started the call leads it, and so do the room's admins and owners, and whoever called the meeting it is for.
-    fn leads(&self, slug: &str, actor: &str, call: u64) -> bool {
-        let started = self.call(call).is_some_and(|call| call.started_by == actor);
-        let admin = self.server.room(slug).is_ok_and(|room| room.role(actor).is_some_and(|role| role >= Role::Admin));
-        started || admin || self.meetings.meetings.values().any(|meeting| meeting.owner == actor && meeting.calls.contains(&call))
+        Ok(CallNow { roles: Some(roles.told()), ..acts.now(leads) })
     }
 }

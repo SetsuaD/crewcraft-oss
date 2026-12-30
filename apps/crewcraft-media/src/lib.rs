@@ -325,13 +325,45 @@ pub struct MediaServer {
     /// Goodbyes (DTLS close_notify) of removed participants, sent on the next `poll`.
     outbox: Vec<Datagram>,
     max_call_size: usize,
+    /// The calls in which not everybody may send everything (task T565).
+    limits: BTreeMap<u64, Limits>,
+}
+
+/// What only `people` may send in a call; where nothing is set, everybody may send everything.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Limits {
+    pub microphone: bool,
+    pub camera: bool,
+    pub screen: bool,
+    pub people: BTreeSet<String>,
+}
+
+impl Limits {
+    /// Whether what `person` sends as `role` is passed on.
+    fn pass(&self, person: &str, role: Role) -> bool {
+        let limited = match role {
+            Role::Microphone => self.microphone,
+            Role::Camera => self.camera,
+            Role::Screen => self.screen,
+        };
+        !limited || self.people.contains(person)
+    }
 }
 
 impl MediaServer {
     pub fn new(config: Config) -> Self {
         let verifier = Verifier::new(config.trusted_key, &config.server_name);
         let crypto = Arc::new(crewcraft_media_crypto::provider());
-        Self { config, verifier, crypto, participants: BTreeMap::new(), next_id: 1, outbox: Vec::new(), max_call_size: MAX_CALL_SIZE }
+        Self {
+            config,
+            verifier,
+            crypto,
+            participants: BTreeMap::new(),
+            next_id: 1,
+            outbox: Vec::new(),
+            max_call_size: MAX_CALL_SIZE,
+            limits: BTreeMap::new(),
+        }
     }
 
     /// Allow at most `size` participants per call, between 1 and `MAX_CALL_SIZE` (the default). Calls already larger
@@ -485,8 +517,21 @@ impl MediaServer {
         ids.into_iter().filter(|id| self.remove(*id)).count()
     }
 
+    /// Pass on in `call` only what `limits` allow, from now on and until they are replaced or the call ends. What a
+    /// section carries is told by its place in the participant's offer: a changed app that may show a camera can send its
+    /// screen as one.
+    pub fn limit(&mut self, call: u64, limits: Limits) {
+        if limits.microphone || limits.camera || limits.screen {
+            self.limits.insert(call, limits);
+        } else {
+            self.limits.remove(&call);
+        }
+        self.assign();
+    }
+
     /// Drop everyone in `call` (the call ended). Returns how many were dropped.
     pub fn end_call(&mut self, call: u64) -> usize {
+        self.limits.remove(&call);
         let ids: Vec<ParticipantId> = self.participants.iter().filter(|(_, p)| p.call == call).map(|(id, _)| *id).collect();
         ids.into_iter().filter(|id| self.remove(*id)).count()
     }
@@ -510,7 +555,11 @@ impl MediaServer {
             .participants
             .iter()
             .filter(|(_, p)| p.alive)
-            .flat_map(|(id, p)| p.sends().map(move |(mid, role)| (*id, p.call, mid, role)))
+            .flat_map(|(id, p)| {
+                let limits = self.limits.get(&p.call);
+                let passed = p.sends().filter(move |(_, role)| limits.is_none_or(|limits| limits.pass(&p.person, *role)));
+                passed.map(move |(mid, role)| (*id, p.call, mid, role))
+            })
             .collect();
         for (id, participant) in &mut self.participants {
             let call = participant.call;

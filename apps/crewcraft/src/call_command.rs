@@ -7,6 +7,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
 use crewcraft_client_core::call_acts::{CallAct, CallNow};
+use crewcraft_client_core::call_roles::{self, EVERYTHING, SHARE, SHOW, SPEAK};
 use crewcraft_desktop_ui::{call_problems, camera_problem, no_room_problem, screen_problem};
 use crewcraft_proto::push::{REACTIONS, reaction_name};
 use crewcraft_ui_model::{CallPicture, CallPicturesState, CallSoundState, Command, ScreenChoice, ScreenSource, ScreensOffered, SoundLink};
@@ -16,7 +17,8 @@ use crate::signed_in::Credentials;
 use crate::worker::{Event, Worker};
 
 pub const COMMANDS: &str = "mute, unmute, camera on, camera off, screen on, screen off, hand up, hand down [PERSON], react NAME, mute others, \
-                            hands down, spotlight PERSON, spotlight off, who, leave";
+                            hands down, spotlight PERSON, spotlight off, only presenters [speak] [show] [share], everybody, present PERSON, \
+                            present no more PERSON, who, leave";
 /// How often the typed lines are looked at.
 const TURN: Duration = Duration::from_millis(50);
 /// How long the server has to answer the leaving; the call is left on this side either way.
@@ -130,6 +132,7 @@ fn typed(worker: &Worker, now: &mut Now, room: &str, call: u64, line: &str, say:
                     (is(CallPicture::Screen), "sharing a screen"),
                     (acts.is_some_and(|acts| acts.hands.contains(person)), "hand up"),
                     (acts.is_some_and(|acts| acts.spotlight.as_ref() == Some(person)), "in the spotlight"),
+                    (acts.and_then(|acts| acts.roles.as_ref()).is_some_and(|roles| roles.presenters.contains(person)), "presenter"),
                 ];
                 let says: Vec<_> = says.into_iter().filter_map(|(so, says)| so.then_some(says)).collect();
                 printable(person) + &if says.is_empty() { String::new() } else { format!(" ({})", says.join(", ")) }
@@ -165,7 +168,26 @@ fn act(line: &str) -> Option<Result<CallAct, String>> {
         "hands down" => CallAct::LowerHands,
         "mute others" => CallAct::MuteOthers,
         "spotlight off" => CallAct::EndSpotlight,
+        "everybody" => CallAct::OnlyPresenters(0),
         _ => {
+            if let Some(parts) = line.strip_prefix("only presenters") {
+                let parts = parts.split_whitespace().map(|part| match part {
+                    "speak" => Some(SPEAK),
+                    "show" => Some(SHOW),
+                    "share" => Some(SHARE),
+                    _ => None,
+                });
+                let only = parts.reduce(|all, part| Some(all? | part?)).unwrap_or(Some(EVERYTHING));
+                return Some(
+                    only.map(CallAct::OnlyPresenters).ok_or_else(|| "Use only presenters with speak, show or share, or with none for all.".into()),
+                );
+            }
+            if let Some(person) = line.strip_prefix("present no more ") {
+                return Some(Ok(CallAct::StopPresenting(person.trim().to_owned())));
+            }
+            if let Some(person) = line.strip_prefix("present ") {
+                return Some(Ok(CallAct::Present(person.trim().to_owned())));
+            }
             if let Some(name) = line.strip_prefix("react") {
                 let code = REACTIONS.iter().zip(1..).find(|(known, _)| known.eq_ignore_ascii_case(name.trim())).map(|(_, code)| code);
                 return Some(code.map(CallAct::React).ok_or_else(|| format!("Use react and one of {}.", REACTIONS.join(", "))));
@@ -233,6 +255,19 @@ fn acted(now: &mut Now, acts: CallNow, say: &mut dyn FnMut(&str)) {
         Some(person) if acts.spotlight != before.spotlight => say(&format!("{} is in the spotlight.", printable(person))),
         None if before.spotlight.is_some() => say("Nobody is in the spotlight any more."),
         _ => {}
+    }
+    let (roles, had) = (acts.roles.unwrap_or_default(), before.roles.unwrap_or_default());
+    if roles.only != had.only {
+        say(&match roles.only {
+            0 => format!("Everybody may {}.", call_roles::in_words(EVERYTHING)),
+            only => format!("Only presenters may {}.", call_roles::in_words(only)),
+        });
+    }
+    for person in roles.presenters.iter().filter(|person| !had.presenters.contains(person)) {
+        say(&format!("{} presents.", printable(person)));
+    }
+    for person in had.presenters.iter().filter(|person| !roles.presenters.contains(person)) {
+        say(&format!("{} presents no more.", printable(person)));
     }
 }
 

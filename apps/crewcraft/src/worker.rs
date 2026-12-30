@@ -42,6 +42,7 @@ use std::time::{Duration, Instant};
 
 use crewcraft_client_core::call_acts::{CallAct, CallNow};
 use crewcraft_client_core::call_history::PastCall;
+use crewcraft_client_core::call_roles;
 use crewcraft_client_core::devices::{EndDevice, OwnDevice};
 use crewcraft_client_core::guest::GuestReply;
 use crewcraft_client_core::presence::{Absence, Choice, Presence};
@@ -915,6 +916,10 @@ pub enum Problem {
     QuotesNotOffered,
     /// The server does not know raised hands, reactions and the like in a call (task T510).
     CallActsNotOffered,
+    /// The server does not know presenters in a call (task T565).
+    CallRolesNotOffered,
+    /// Only presenters may do this in the call: a bit of `call_roles` (task T565).
+    OnlyPresenters(u8),
     /// The server does not mark messages, or the person sent all the urgent ones they can for now (task T441).
     MarksNotOffered,
     TooManyUrgent,
@@ -945,8 +950,11 @@ impl std::fmt::Display for Problem {
         if let Self::Sections(refused) = self {
             return refused.fmt(output);
         }
+        if let Self::OnlyPresenters(what) = self {
+            return write!(output, "Only presenters may {} in this call. Raise your hand to ask.", call_roles::in_words(*what));
+        }
         output.write_str(match self {
-            Self::RoomsLeftOut(_) | Self::Sections(_) => "",
+            Self::RoomsLeftOut(_) | Self::Sections(_) | Self::OnlyPresenters(_) => "",
             Self::NotSignedIn => "Sign in first.",
             Self::InvalidRoom => "That room name is not valid.",
             Self::TooManyRooms => "Too many rooms are open.",
@@ -978,6 +986,7 @@ impl std::fmt::Display for Problem {
             Self::QuotesNotOffered => "This server does not offer quoting messages.",
             Self::QuotedGone => "The message it quotes was deleted.",
             Self::CallActsNotOffered => "This server does not know raised hands and reactions in a call.",
+            Self::CallRolesNotOffered => "This server does not know presenters in a call.",
             Self::MarksNotOffered => "This server does not offer important and urgent messages.",
             Self::TooManyUrgent => "You have sent as many urgent messages as you can in an hour. Mark it important instead, or send it later.",
             Self::MeetingsNotOffered => "This server does not offer meetings.",
@@ -1020,6 +1029,8 @@ impl Problem {
                 | Self::QuotesNotOffered
                 | Self::QuotedGone
                 | Self::CallActsNotOffered
+                | Self::CallRolesNotOffered
+                | Self::OnlyPresenters(_)
                 | Self::MarksNotOffered
                 | Self::TooManyUrgent
                 | Self::MeetingsNotOffered
@@ -2029,10 +2040,16 @@ impl Run {
                 Some(Input::Command(Command::CallStart { room, video })) => self.call_start(room, video),
                 Some(Input::Command(Command::CallJoin { room, call })) => self.call_join(room, call),
                 Some(Input::Command(Command::CallLeave { room, call })) => self.call_leave(room, call),
-                Some(Input::Command(Command::CallMute { on })) => self.mute(on),
+                Some(Input::Command(Command::CallMute { on })) => {
+                    if on || self.may_in_call(call_roles::SPEAK) {
+                        self.mute(on);
+                    }
+                }
                 Some(Input::Command(Command::CallAct { act })) => self.call_act(act),
                 Some(Input::Command(Command::CallCamera { on })) => {
-                    if let Some(sound) = &self.sound {
+                    if (!on || self.may_in_call(call_roles::SHOW))
+                        && let Some(sound) = &self.sound
+                    {
                         sound.order(Order::Camera(on));
                     }
                 }
@@ -2042,7 +2059,9 @@ impl Run {
                     }
                 }
                 Some(Input::Command(Command::CallScreen { share })) => {
-                    if let Some(sound) = &self.sound {
+                    if (share.is_none() || self.may_in_call(call_roles::SHARE))
+                        && let Some(sound) = &self.sound
+                    {
                         sound.order(Order::Screen(share));
                     }
                 }
@@ -4497,6 +4516,31 @@ impl Run {
         }
     }
 
+    /// Whether this person may do `part`, a bit of `call_roles`, in the call this app is in; if not, that is said. The media
+    /// server passes nothing on that they may not send, so doing it anyway would only look as if it worked (task T565).
+    fn may_in_call(&mut self, part: u8) -> bool {
+        let may = self.call_now.as_ref().is_none_or(|now| now.allows(&self.me) & part != 0);
+        if !may {
+            self.emit(Event::Failed(Problem::OnlyPresenters(part)));
+        }
+        may
+    }
+
+    /// Stop what this person may not do any more. What they may do again is theirs to begin.
+    fn stop_what_is_not_allowed(&mut self) {
+        let Some(allowed) = self.call_now.as_ref().map(|now| now.allows(&self.me)) else { return };
+        if allowed & call_roles::SPEAK == 0 && !self.muted {
+            self.mute(true);
+        }
+        let Some(sound) = &self.sound else { return };
+        if allowed & call_roles::SHOW == 0 {
+            sound.order(Order::Camera(false));
+        }
+        if allowed & call_roles::SHARE == 0 {
+            sound.order(Order::Screen(None));
+        }
+    }
+
     /// Do `act` in the call this app is in, and hear how the call is then (task T510). When somebody muted everybody else
     /// since the last answer, this app mutes its microphone; what was before it entered is over.
     fn call_act(&mut self, act: CallAct) {
@@ -4515,15 +4559,22 @@ impl Run {
             }
             return;
         }
+        if act.is_about_roles() && !session.call_roles_offered() {
+            return self.emit(Event::Failed(Problem::CallRolesNotOffered));
+        }
         match session.call_act(&room, call, act) {
             Ok(now) => {
                 let muted = self.call_now.as_ref().is_some_and(|before| now.muted_ms > before.muted_ms) && now.muted_by != self.me;
-                if self.call_now.as_ref() != Some(&now) {
+                let anew = self.call_now.as_ref() != Some(&now);
+                if anew {
                     self.call_now = Some(now.clone());
                     self.emit(Event::CallNow(now));
                 }
                 if muted {
                     self.mute(true);
+                }
+                if anew {
+                    self.stop_what_is_not_allowed();
                 }
             }
             // The call ended, or they left the room, a moment ago: the heartbeat finds that out.

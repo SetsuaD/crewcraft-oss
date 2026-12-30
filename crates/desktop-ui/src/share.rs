@@ -60,11 +60,11 @@ impl Window {
     pub(crate) fn toggle_screen(&mut self, opener: Option<Id>) {
         match self.screen_on() {
             Some(true) => self.actions.push(Action::Room(Command::CallScreen { share: None })),
-            Some(false) => {
+            Some(false) if self.may_in_call(crewcraft_client_core::call_roles::SHARE) => {
                 self.share.opener = opener;
                 self.look_for_screens();
             }
-            None => {}
+            Some(false) | None => {}
         }
     }
 

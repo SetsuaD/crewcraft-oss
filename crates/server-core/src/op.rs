@@ -92,6 +92,8 @@
 //!   now on, or that they have none
 //! - tag 84 (T563): `Later` of a message that is sent again: what tag 61 has, then `u8 every | u16 n | n x u64 at_ms`: the times
 //!   after `at_ms`. A `SentLater` of it makes the first of them its next time
+//! - tag 85 `CallRoles` (T565): `str slug | u64 call | str actor | u64 now_ms | u8 only | u32 count | count x str`: what only
+//!   presenters may do in the call from now on (bits of `crewcraft_proto::call_roles`), and who presents
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -420,6 +422,15 @@ pub enum Op {
         slug: String,
         call: u64,
         ended_ms: u64,
+    },
+    /// Who may do what in a call, from now on (task T565, `call_roles`).
+    CallRoles {
+        slug: String,
+        call: u64,
+        actor: String,
+        only: u8,
+        presenters: Vec<String>,
+        now_ms: u64,
     },
     /// A reaction added or taken back (task T341a).
     React {
@@ -853,6 +864,18 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             encode_str(&mut out, slug)?;
             out.extend_from_slice(&call.to_be_bytes());
             out.extend_from_slice(&ended_ms.to_be_bytes());
+        }
+        Op::CallRoles { slug, call, actor, only, presenters, now_ms } => {
+            out.push(CALL_ROLES);
+            encode_str(&mut out, slug)?;
+            out.extend_from_slice(&call.to_be_bytes());
+            encode_str(&mut out, actor)?;
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            out.push(*only);
+            out.extend_from_slice(&u32::try_from(presenters.len()).map_err(|_| CodecError::FieldLength)?.to_be_bytes());
+            for person in presenters {
+                encode_str(&mut out, person)?;
+            }
         }
         Op::ImportRoom { key, name } => {
             out.push(IMPORT_ROOM);
@@ -1606,6 +1629,19 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(Op::CallEnd { slug, call, ended_ms })
         }
+        CALL_ROLES => {
+            let slug = decode_str(bytes, &mut pos)?;
+            let call = decode_u64(bytes, &mut pos)?;
+            let actor = decode_str(bytes, &mut pos)?;
+            let now_ms = decode_u64(bytes, &mut pos)?;
+            let [only] = decode_array::<1>(bytes, &mut pos)?;
+            let count = u32::from_be_bytes(decode_array::<4>(bytes, &mut pos)?);
+            let presenters = (0..count).map(|_| decode_str(bytes, &mut pos)).collect::<Result<_, _>>()?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::CallRoles { slug, call, actor, only, presenters, now_ms })
+        }
         IMPORT_ROOM => {
             let key = decode_str(bytes, &mut pos)?;
             let name = decode_str(bytes, &mut pos)?;
@@ -2018,6 +2054,8 @@ const CARD: u8 = 82;
 /// The tag of `Op::Picture` (task T561).
 const PICTURE: u8 = 83;
 const REPEATING: u8 = 84;
+/// The tag of `Op::CallRoles` (task T565).
+const CALL_ROLES: u8 = 85;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 

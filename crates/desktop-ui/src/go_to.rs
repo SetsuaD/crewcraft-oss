@@ -55,6 +55,7 @@ enum Do {
     Hand,
     CallWindow,
     MuteOthers,
+    Presenters,
     Share,
     StopSharing,
     Sound,
@@ -171,6 +172,7 @@ impl Do {
             Self::Hand => "Raise your hand in the call, or lower it",
             Self::CallWindow => "Pop out the call into its own window, or bring it back",
             Self::MuteOthers => "Mute everybody else in the call",
+            Self::Presenters => "Choose who presents in the call, and who may speak",
             Self::Share => "Share your screen with the call",
             Self::StopSharing => "Stop sharing your screen",
             Self::Sound => "Choose the microphone and speaker for calls",
@@ -338,6 +340,7 @@ impl Window {
         can.extend(self.hand_up().map(|_| Do::Hand));
         can.extend(self.call_popped_out().map(|_| Do::CallWindow));
         can.extend(self.leads_call().then_some(Do::MuteOthers));
+        can.extend(self.chooses_presenters().then_some(Do::Presenters));
         can.extend(self.screen_on().map(|on| if on { Do::StopSharing } else { Do::Share }));
         can.extend(self.sound_offered().then_some(if self.pictures.has_camera { Do::Devices } else { Do::Sound }));
         can.extend(self.tone_on().map(|_| Do::Tone));
@@ -504,6 +507,7 @@ impl Window {
                 self.call_act(crewcraft_client_core::call_acts::CallAct::MuteOthers);
                 return false;
             }
+            Do::Presenters => self.open_presenters(),
             Do::Share | Do::StopSharing => {
                 // The dialog, if there is one, opens only when the app has looked for the screens.
                 self.toggle_screen(self.go_to.before);

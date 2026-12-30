@@ -362,9 +362,30 @@ and who reacted, as it sees who is in the call.
   picture goes before that.
 - **Muting others is a request that apps follow.** The app mutes its microphone once and says who asked; its person may
   unmute. The sound is end-to-end encrypted and the server could not tell silence from speech, so nothing is enforced
-  there: an older app stays on, and a changed app could. Who must not be heard is removed from the room.
+  there: an older app stays on, and a changed app could. Who must not be heard is no presenter where only presenters may
+  speak (below), or is removed from the room.
 - `crewcraft lab call` takes `hand up`, `hand down`, `react NAME`, and for whoever leads `mute others`, `hands down`,
   `hand down PERSON`, `spotlight PERSON` and `spotlight off`.
+
+**Who may speak and present, built (T565).** Everybody may speak, show a camera and share a screen when a call begins.
+Whoever leads it can leave each of the three to presenters, and says who presents (`crates/proto/src/call_roles.rs`).
+Whoever leads may always do everything.
+
+- **The media server enforces it.** The chat server tells it on the control connection what only some may send in a call,
+  and who they are (`Limits`), before anybody's offer for that call goes there and again on every new connection. What a
+  person may not send is passed on to nobody, whatever app they have.
+- The app mutes the microphone and stops the camera and the screen of somebody who may not have them on any more, says
+  why, and turns on nothing that nobody would get. What a person may do again is theirs to turn on.
+- The roles belong to the call and are in the journal: a presenter who comes back still is one, and after a restart the
+  call is as it was. The next call of the room begins without them. A meeting cannot have them set beforehand yet.
+- A guest of a meeting is no presenter: where only presenters may speak, a guest listens.
+- An older app does not say that its person is not heard. Its call goes on, and nothing of it is passed on.
+- What a section carries is told by its place in the offer, and the media server cannot look into the pictures. So
+  somebody who may show a camera but no screen can, with a changed app, send their screen as a camera.
+- **Update the media server first.** One from before this ends the connection when it is told of limits. Nobody then
+  comes into the sound of a call that has or had some, and the other calls go on.
+- `crewcraft lab call` takes `only presenters` with any of `speak`, `show` and `share`, `everybody`, `present PERSON` and
+  `present no more PERSON`.
 
 **Cameras, built (T458).** A camera can be turned on in a call, and everybody in it gets the picture. `crates/video` has the
 cameras (`kessel-video`: V4L2, Media Foundation, AVFoundation, Camera2) and the codec (VP8 at no more than 640 by 480, 15

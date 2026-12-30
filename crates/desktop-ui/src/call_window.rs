@@ -124,7 +124,11 @@ impl Window {
             });
         });
         // Whoever leads the call has a button here for each person in it.
-        ScrollArea::vertical().id_salt("crewcraft-call-window-acts").max_height(acts).show(ui, |ui| self.act_rows(ui, 0.0));
+        ScrollArea::vertical()
+            .id_salt("crewcraft-call-window-acts")
+            .max_height(acts)
+            .auto_shrink([false, true])
+            .show(ui, |ui| self.act_rows(ui, 0.0));
         ui.add(Label::new(self.call_text(room)).truncate());
         let people = self.open_calls.get(room).filter(|open| open.call == call).map(|open| self.in_the_call(open)).unwrap_or_default();
         ui.add(Label::new(people).truncate());

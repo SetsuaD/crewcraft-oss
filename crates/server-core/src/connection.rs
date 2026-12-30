@@ -416,6 +416,7 @@ impl Connection {
             let room_settings = self.features & crewcraft_proto::request::FEATURE_ROOM_SETTINGS != 0;
             let mentions_only = self.more & crewcraft_proto::more::MENTIONS_ONLY != 0;
             let call_acts_on = self.more & crewcraft_proto::more::CALL_ACTS != 0;
+            let call_roles_on = call_acts_on && self.more & crewcraft_proto::more::CALL_ROLES != 0;
             let posting_on = self.more & crewcraft_proto::more::POSTING != 0;
             let archiving_on = self.more & crewcraft_proto::more::ARCHIVING != 0;
             let sections_on = self.more & crewcraft_proto::more::SECTIONS != 0;
@@ -511,6 +512,7 @@ impl Connection {
                 || (matches!(request, Request::Directory(_)) && !directory_on)
                 || (matches!(request, Request::Picture(_)) && !pictures_on)
                 || (matches!(request, Request::CallAct { .. }) && !call_acts_on)
+                || (matches!(&request, Request::CallAct { act, .. } if act.is_about_roles()) && !call_roles_on)
                 || (matches!(request, Request::Find(_)) && !find_on)
                 || (matches!(request, Request::FindFiles(_)) && !file_pages_on)
                 || (matches!(request, Request::LookInto(_)) && !look_into_on && !self.service)
@@ -694,7 +696,8 @@ impl Connection {
                     let frame = crewcraft_proto::receipts::encode_receipts(id, &receipts).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
-                Some(Follow::CallNow(now)) => {
+                Some(Follow::CallNow(mut now)) => {
+                    now.roles.take_if(|_| !call_roles_on);
                     let frame = crewcraft_proto::call_acts::encode_call_now(id, &now).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
