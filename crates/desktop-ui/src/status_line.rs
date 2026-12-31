@@ -1,4 +1,5 @@
-//! The status line of the chat: the last problem or hint, and the last thing that changed away from focus (T586).
+//! The status line of the chat: the last problem or hint, the last thing that changed away from focus (T586), and what
+//! can be done with the file saved last (`saved_file.rs`).
 //!
 //! Owns: where the two show and how long they stay. Called by: `Window::ui`, before the chat. Who says something sets
 //! `Window::notice` or calls `Window::announce`. Both are live regions, so a screen reader speaks them when they appear
@@ -26,11 +27,13 @@ pub(crate) struct Shown {
 
 impl Window {
     pub(crate) fn status_line_ui(&mut self, ui: &mut Ui) {
-        if self.notice.is_none() && self.announcement.is_none() {
+        let phone = phone_layout(ui);
+        // A narrow window has a row for the file (`saved_file_ui`).
+        let file = !phone && self.saved_file_shows();
+        if self.notice.is_none() && self.announcement.is_none() && !file {
             self.said.text.clear();
             return;
         }
-        let phone = phone_layout(ui);
         let pointed_at = if phone {
             egui::Panel::top("crewcraft-notice").show(ui, |ui| self.status_texts_ui(ui, phone)).response.contains_pointer()
         } else {
@@ -40,6 +43,9 @@ impl Window {
                 Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_max_width(WIDTH);
                     self.status_texts_ui(ui, phone);
+                    if file {
+                        self.saved_file_buttons_ui(ui, 0.0);
+                    }
                 });
             });
             area.response.contains_pointer()
