@@ -984,7 +984,11 @@ impl SignedInSession {
     pub fn calls(&mut self, room: &str) -> (Option<crewcraft_client_core::room_view::OpenCall>, Vec<(u64, String)>) {
         let meetings = self.chat.meeting_lines(room);
         let Some(view) = self.chat.view(room) else { return (None, Vec::new()) };
-        let mut lines: Vec<(u64, String)> = view.call_lines().iter().map(|(cursor, line)| (*cursor, line.text.clone())).collect();
+        // The words of a call's start do not say whose it is; those of its end name who was in it.
+        let said = |line: &crewcraft_client_core::room_view::CallLineRow| {
+            if line.ended { line.text.clone() } else { format!("{} {}", line.author, line.text) }
+        };
+        let mut lines: Vec<(u64, String)> = view.call_lines().iter().map(|(cursor, line)| (*cursor, said(line))).collect();
         lines.extend(meetings);
         lines.extend(view.room_lines().iter().map(|(cursor, text)| (*cursor, text.clone())));
         lines.extend(view.deleted().map(|cursor| (cursor, "This message has been deleted.".to_owned())));
