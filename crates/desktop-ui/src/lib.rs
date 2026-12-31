@@ -1267,7 +1267,9 @@ pub struct Window {
     by_organization: bool,
     password_instead: bool,
     /// Focus goes to the password box, which took the place of the button that showed it.
-    focus_password: Option<()>,
+    form_focus: Option<FormFocus>,
+    /// Whether Cancel had the keyboard while the organization's page was open.
+    on_cancel: bool,
     actions: Vec<Action>,
     /// Which pane a phone-width window shows (one at a time, T402).
     phone_pane: PhonePane,
@@ -1495,6 +1497,18 @@ pub struct Window {
     /// The announcement says which screen just opened (the chat, after signing in). It goes once focus lands on a
     /// control: by then the person is working on that screen (T407).
     arrival: bool,
+}
+
+/// Where the keyboard goes on the joining and sign-in screens, once it is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FormFocus {
+    /// The password, after "Use a password instead".
+    Password,
+    /// The first box to fill in again after a try that failed.
+    Again,
+    /// Cancel, while the organization's page is open in the browser, and the button that opened that page.
+    Cancel,
+    Organization,
 }
 
 /// A control in the chat area that keyboard focus moves to (rule 1 of the Craft accessibility standard, T407).
@@ -1878,7 +1892,15 @@ impl Window {
         // The browser page opening changes nothing but what the sign-in screen says: the sign-in is still in progress.
         if update == Update::WaitingForBrowser {
             self.waiting_for_browser = self.busy && matches!(self.screen(), Screen::SignIn | Screen::Enroll);
+            self.on_cancel = false;
             return;
+        }
+        if self.busy && self.screen() != Screen::Chat && matches!(update, Update::Failed(_)) {
+            self.form_focus = match (self.waiting_for_browser, self.form_focus) {
+                (true, _) => self.on_cancel.then_some(FormFocus::Organization),
+                (false, Some(FormFocus::Cancel)) => Some(FormFocus::Organization),
+                (false, _) => Some(FormFocus::Again),
+            };
         }
         self.busy = false;
         self.waiting_for_browser = false;
@@ -2615,6 +2637,7 @@ impl Window {
     fn go(&mut self, screen: Screen) {
         self.screen = Some(screen);
         self.password_instead = false;
+        self.form_focus = None;
         self.notice = None;
         self.code = Zeroizing::default();
     }
@@ -2632,6 +2655,11 @@ impl Window {
             "Paste the invitation link your administrator sent you, and choose a password."
         });
         let link_field = secret_field(ui, "Invitation link", &mut self.link, false);
+        // The link is to be pasted again, whichever way was tried.
+        if self.form_focus == Some(FormFocus::Organization) {
+            self.form_focus = Some(FormFocus::Again);
+        }
+        self.again_from(ui, &link_field);
         // A link that names the way in offers only that way (T611k); otherwise both are offered.
         let way = self.way_in();
         if way != Some(crewcraft_enroll::SignInWay::Organization) {
@@ -2664,6 +2692,7 @@ impl Window {
                 self.link = Zeroizing::default();
                 self.password = Zeroizing::default();
                 self.busy = true;
+                self.form_focus = Some(FormFocus::Cancel);
                 self.actions.push(Action::EnrollExternal { link });
             }
         }
@@ -2686,6 +2715,7 @@ impl Window {
             }
         }
         let code_field = secret_field(ui, "Authenticator code", &mut self.code, false);
+        self.again_from(ui, &code_field);
         let ready = !self.busy && is_code(&self.code);
         let enter = entered(ui, &[code_field], ready);
         if ui.add_enabled(ready, egui::Button::new("Confirm")).clicked() || enter {
@@ -2700,8 +2730,23 @@ impl Window {
     fn browser_wait_ui(&mut self, ui: &mut Ui) {
         ui.label("Finish signing in on the page that opened in your browser.");
         ui.label("Then come back to CrewCraft.");
-        if ui.button("Cancel").clicked() {
+        let cancel = ui.button("Cancel");
+        focus_if(&mut self.form_focus, FormFocus::Cancel, &cancel);
+        self.on_cancel = cancel.has_focus();
+        if cancel.clicked() {
             self.actions.push(Action::CancelSignIn);
+        }
+    }
+
+    /// After a try that failed the person starts again at `field`, unless the keyboard is somewhere already. On a phone that
+    /// would cover what went wrong with the keyboard.
+    fn again_from(&mut self, ui: &Ui, field: &egui::Response) {
+        if self.form_focus != Some(FormFocus::Again) {
+            return;
+        }
+        self.form_focus = None;
+        if !phone_screen(ui) && ui.memory(|memory| memory.focused().is_none()) {
+            field.request_focus();
         }
     }
 
@@ -2718,7 +2763,7 @@ impl Window {
             ui.separator();
             if !self.waiting_for_browser && ui.add_enabled(!self.busy, egui::Button::new("Use a password instead")).clicked() {
                 self.password_instead = true;
-                self.focus_password = Some(());
+                self.form_focus = Some(FormFocus::Password);
                 ui.ctx().request_repaint();
             }
         } else {
@@ -2738,7 +2783,8 @@ impl Window {
     /// Sign-in with a password and the authenticator's code. `email_field` is the box above it.
     fn password_sign_in_ui(&mut self, ui: &mut Ui, email_field: egui::Response) {
         let password_field = secret_field(ui, "Password", &mut self.password, true);
-        focus_if(&mut self.focus_password, (), &password_field);
+        focus_if(&mut self.form_focus, FormFocus::Password, &password_field);
+        self.again_from(ui, &password_field);
         let code_field = secret_field(ui, "Authenticator code", &mut self.code, false);
         let ready = !self.busy && !self.email.trim().is_empty() && !self.password.is_empty() && is_code(&self.code);
         let enter = entered(ui, &[email_field, password_field, code_field], ready);
@@ -2760,8 +2806,13 @@ impl Window {
         }
         let ready = !self.busy && !self.email.trim().is_empty();
         let enter = email_field.is_some_and(|field| entered(ui, &[field], ready));
-        if ui.add_enabled(ready, egui::Button::new("Sign in with your organization")).clicked() || enter {
+        let button = ui.add_enabled(ready, egui::Button::new("Sign in with your organization"));
+        if ready {
+            focus_if(&mut self.form_focus, FormFocus::Organization, &button);
+        }
+        if button.clicked() || enter {
             self.busy = true;
+            self.form_focus = Some(FormFocus::Cancel);
             self.actions.push(Action::SignInExternal { email: self.email.trim().to_owned() });
         }
     }
@@ -5800,9 +5851,14 @@ pub(crate) fn phone_layout(ui: &Ui) -> bool {
     ui.available_width() < PHONE_MAX_WIDTH || ui.ctx().viewport_rect().height() < WIDE_MIN_HEIGHT
 }
 
+/// Whether the screen has the phone layout, asked from within a form or a dialog, which is narrow on every screen.
+fn phone_screen(ui: &Ui) -> bool {
+    ui.ctx().content_rect().width() < PHONE_MAX_WIDTH || ui.ctx().viewport_rect().height() < WIDE_MIN_HEIGHT
+}
+
 /// In a dialog over a screen that has the phone layout: make what is tapped large enough (T591).
 pub(crate) fn touch_sized(ui: &mut Ui) {
-    if ui.ctx().content_rect().width() < PHONE_MAX_WIDTH || ui.ctx().viewport_rect().height() < WIDE_MIN_HEIGHT {
+    if phone_screen(ui) {
         ui.spacing_mut().interact_size.y = TOUCH_TARGET;
     }
 }
