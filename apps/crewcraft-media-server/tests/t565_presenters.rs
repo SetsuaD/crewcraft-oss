@@ -457,8 +457,13 @@ fn only_presenters_are_heard() {
 
     alice.types(&format!("present {BOB}"));
     alice.is_told(&format!("{BOB} presents."));
-    alice.types("who");
-    alice.is_told(&format!("{BOB} (presenter)"));
+    // For a moment after he was muted he still counts as speaking, so she asks until he does not.
+    let presents = || {
+        alice.types("who");
+        thread::sleep(Duration::from_millis(100));
+        alice.says(&format!("{BOB} (presenter)"))
+    };
+    until("she sees that he presents", presents, || format!("{:?}", alice.said.lock().unwrap()));
     next("that he may", &mut |event| {
         assert!(!matches!(&event, Event::CallSound(sound) if !sound.muted), "his microphone came on");
         matches!(event, Event::CallNow(now) if now.allows(BOB) == EVERYTHING)
