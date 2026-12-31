@@ -9,7 +9,7 @@ use crewcraft_client_core::room_view::{QuoteLine, Quoted};
 use crewcraft_ui_model::FeedRow;
 use egui::{Button, RichText, Ui};
 
-use crate::{MessageAction, Return, Window, focus_if, message_text, or_attachments};
+use crate::{MessageAction, Return, Window, author_text, focus_if, message_text, or_attachments};
 
 /// The most characters of a quoted message that are shown.
 const MAX_SHOWN: usize = 140;
@@ -59,7 +59,7 @@ pub(crate) fn line(author: &str, text: &str) -> String {
     let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let start: String = words.chars().take(MAX_SHOWN).collect();
     let more = if start.len() < words.len() { "..." } else { "" };
-    format!("{author}: {start}{more}")
+    format!("{}: {start}{more}", author_text(author))
 }
 
 /// The quote above a message's own words: a control that shows the quoted message in the conversation.

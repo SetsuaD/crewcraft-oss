@@ -19,7 +19,7 @@ use egui::{Button, Key, RichText, ScrollArea, TextEdit, Ui};
 
 use crate::new_room::part;
 use crate::quote::line;
-use crate::{Action, Clock, FileChip, MAX_SEARCH_BYTES, Window, focus_if, live_label, message_text, shown_time};
+use crate::{Action, Clock, FileChip, MAX_SEARCH_BYTES, Window, author_text, focus_if, live_label, message_text, shown_time};
 
 /// What goes somewhere.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,8 +70,8 @@ enum Return {
 /// What stands above a forwarded message's own words.
 pub(crate) fn origin_line(clock: Option<Clock>, origin: &Origin) -> String {
     match origin.sent_ms {
-        Some(sent_ms) => format!("Forwarded from {}, {}", origin.author, shown_time(clock, sent_ms)),
-        None => format!("Forwarded from {}", origin.author),
+        Some(sent_ms) => format!("Forwarded from {}, {}", author_text(&origin.author), shown_time(clock, sent_ms)),
+        None => format!("Forwarded from {}", author_text(&origin.author)),
     }
 }
 

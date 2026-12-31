@@ -271,7 +271,7 @@ mod tests {
     }
 
     fn app() -> App {
-        App { name: "CrewCraft".into(), id: "CrewCraft.Desktop".into(), desktop_entry: "crewcraft".into() }
+        App { name: "CrewCraft".into(), id: "CrewCraft.Desktop".into(), icon: None, desktop_entry: "crewcraft".into() }
     }
 
     fn chosen() -> (Chosen, mpsc::Receiver<Event>, Arc<AtomicUsize>) {

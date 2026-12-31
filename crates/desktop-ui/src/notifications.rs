@@ -40,7 +40,7 @@ use crewcraft_ui_model::Command;
 use egui::Ui;
 
 use crate::text::html_to_text;
-use crate::{Action, PhonePane, Screen, Window};
+use crate::{Action, PhonePane, Screen, Window, author_text};
 
 /// The most characters of a message a notification carries.
 const MAX_BODY_CHARS: usize = 120;
@@ -249,9 +249,9 @@ impl Window {
         // A direct message is titled with the person who wrote, so the words stand alone.
         let body = match (text.is_empty(), title.eq_ignore_ascii_case(&line.author)) {
             (true, true) => "New message.".to_owned(),
-            (true, false) => format!("{} sent a message.", line.author),
+            (true, false) => format!("{} sent a message.", author_text(&line.author)),
             (false, true) => text,
-            (false, false) => format!("{}: {text}", line.author),
+            (false, false) => format!("{}: {text}", author_text(&line.author)),
         };
         let body = match self.marks.messages.get(room).and_then(|marks| marks.get(&line.cursor)) {
             Some(Importance::Urgent) => format!("Urgent. {body}"),
@@ -345,7 +345,7 @@ impl Window {
         }
         self.show(room, line);
         self.watch.want(Attention::Urgent);
-        self.announce(format!("Urgent message from {} in {}", line.author, self.label(room)));
+        self.announce(format!("Urgent message from {} in {}", author_text(&line.author), self.label(room)));
     }
 
     /// Tell the urgent messages again whose time has come (T441).
