@@ -69,6 +69,8 @@ under `tasks/`.
 **Chat**
 - Write to one person: the two of you have one direct message, whoever opens it first. Keep notes to yourself, which no other user sees.
 - Make a group room: name it, find the people by their address, and it appears in their list within seconds.
+- The command-line chat goes from room to room too: `rooms` lists yours, `go <room>` goes to one, and
+  `room new <name> | <address>, <address>`, `direct <address>` and `notes` start new ones.
 - A room's owners and admins add and remove people and give roles, and anyone can leave. The room says each change in
   a line, and a room you are no longer in leaves your list. In the window the Members button of a room shows who is in
   it, with each person's role, and offers what your own role allows; it asks before it removes someone, makes someone

@@ -45,6 +45,7 @@ pub mod people_commands;
 pub mod phone_files;
 pub mod phone_sound;
 mod pictures;
+pub mod place_commands;
 pub mod quiet_file;
 pub mod renewal;
 pub mod ringer;
