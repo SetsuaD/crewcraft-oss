@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
+
 use crate::service_cli::{self, Certificate, Posted, ServiceError};
 
 /// How often the service shows itself to the chat server, so that its certificate is renewed also when nothing is sent;
@@ -22,13 +24,30 @@ const SHOWS: (Duration, Duration) = (Duration::from_secs(24 * 60 * 60), Duration
 pub enum Note {
     /// The webhook of this name, or the mail address, was used: the message, or why there is none.
     Used(String, Result<Posted, String>),
-    /// Which there are could not be read, so whoever asked was sent away.
+    /// Whoever asked was sent away before anything was read, and why: such as that `webhooks.json` cannot be read.
     Unread(String),
     /// The chat server answered this service: asked at the start, and once a day.
     Admitted,
     /// It did not, so what is sent now would not be posted.
     NotAdmitted(ServiceError),
     Certificate(Certificate),
+}
+
+/// The longest file of what a service listens for.
+const MAX_KEPT: u64 = 1024 * 1024;
+
+/// The JSON in the file `name` of the store folder. None when there is no such file yet.
+pub(crate) fn kept(store_dir: &Path, name: &str) -> Result<Option<Value>, io::ErrorKind> {
+    let mut text = Vec::new();
+    match std::fs::File::open(store_dir.join(name)) {
+        Ok(file) => file.take(MAX_KEPT + 1).read_to_end(&mut text).map_err(|error| error.kind())?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.kind()),
+    };
+    if text.len() as u64 > MAX_KEPT {
+        return Err(io::ErrorKind::InvalidData);
+    }
+    serde_json::from_slice(&text).map(Some).map_err(|_| io::ErrorKind::InvalidData)
 }
 
 pub(crate) struct Desk {
@@ -39,6 +58,15 @@ pub(crate) struct Desk {
     /// One at a time: a service has one connection's worth of posts a second, and one certificate to renew.
     posting: Mutex<()>,
     note: Box<dyn Fn(Note) + Send + Sync>,
+}
+
+/// One of the connections there may be at a time. It is free again however this one ends.
+struct Place(Arc<AtomicUsize>);
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// A connection that gives nothing more after a while, however slowly it goes on sending.
@@ -87,15 +115,13 @@ impl Desk {
                 open.fetch_sub(1, Ordering::SeqCst);
                 continue;
             }
-            let (desk, one, open_there) = (Arc::clone(&desk), Arc::clone(&one), Arc::clone(&open));
-            let started = std::thread::Builder::new().name("service-asked".to_owned()).spawn(move || {
+            let (desk, one, place) = (Arc::clone(&desk), Arc::clone(&one), Place(Arc::clone(&open)));
+            // Without a thread, its place goes with what it was to run.
+            let _ = std::thread::Builder::new().name("service-asked".to_owned()).spawn(move || {
+                let _place = place;
                 one(&desk, &stream);
                 let _ = stream.shutdown(Shutdown::Both);
-                open_there.fetch_sub(1, Ordering::SeqCst);
             });
-            if started.is_err() {
-                open.fetch_sub(1, Ordering::SeqCst);
-            }
         }
     }
 

@@ -174,6 +174,10 @@ fn run(args: &[OsString]) -> io::Result<()> {
             use crewcraft::service_news::Until;
             service_news(Path::new(store), Path::new(places), if until == "wait" { Until::Something } else { Until::Stopped })?
         }
+        [service, mail, store, rest @ ..] if service == "service" && mail == "mail" => {
+            let rest = rest.iter().map(|word| text_arg(word)).collect::<io::Result<Vec<&str>>>()?;
+            service_mail(Path::new(store), &rest)?
+        }
         [service, webhook, store, rest @ ..] if service == "service" && webhook == "webhook" => {
             let rest = rest.iter().map(|word| text_arg(word)).collect::<io::Result<Vec<&str>>>()?;
             service_webhook(Path::new(store), &rest)?
@@ -268,6 +272,11 @@ fn run(args: &[OsString]) -> io::Result<()> {
             eprintln!("crewcraft service webhook <store-folder> listen <address:port> [--behind-proxy]");
             eprintln!("    Answer those addresses until stopped, such as http://127.0.0.1:8190/<the end>. Only this computer's own");
             eprintln!("    addresses are taken, but for --behind-proxy: then a proxy with a certificate must stand in front.");
+            eprintln!("crewcraft service mail <store-folder> add <name> <room> --from <address>|@<domain>...");
+            eprintln!("crewcraft service mail <store-folder> list|remove <name>");
+            eprintln!("    Post the mail that these senders write to <name>@ your mail domain in that room, with its files.");
+            eprintln!("crewcraft service mail <store-folder> listen <address:port> [--from-server <number>]...");
+            eprintln!("    Take that mail from the mail server until stopped. Only this computer may bring it, and the servers named.");
             eprintln!("crewcraft lab chat <loopback-address> <root.der> <root-sha256> <email> <room>");
             eprintln!("crewcraft lab call <loopback-address> <root.der> <root-sha256> <email> <room> [<meeting>]");
             eprintln!("    Start the call of a room or join the one there is, or join a meeting by its number, with this computer's");
@@ -429,9 +438,65 @@ fn service_news(store: &Path, places: &Path, until: crewcraft::service_news::Unt
     follow(store, places, until, SERVICE_ENROLL_TIMEOUT, &mut io::stdout(), &mut note).map_err(io::Error::other)
 }
 
+/// `service mail` (task T636). What a log should have goes to standard error, a line for each mail.
+fn service_mail(store: &Path, rest: &[&str]) -> io::Result<()> {
+    use crewcraft::service_mail::{add, list, listen, remove, serve};
+    let values = |options: &[&str], name: &str, usage: &'static str| {
+        let (options, left) = options.as_chunks::<2>();
+        if !left.is_empty() || options.iter().any(|[option, _]| *option != name) {
+            return Err(invalid(usage));
+        }
+        Ok(options.iter().map(|[_, value]| (*value).to_owned()).collect::<Vec<String>>())
+    };
+    match rest {
+        ["add", name, room, options @ ..] => {
+            let senders = values(options, "--from", "service mail <store-folder> add <name> <room> --from <address>|@<domain>...")?;
+            add(store, name, room, &senders).map_err(io::Error::other)?;
+            println!("Mail to {name}@ from {} is posted in {room} where service mail listens.", senders.join(", "));
+        }
+        ["remove", name] => {
+            remove(store, name).map_err(io::Error::other)?;
+            println!("{name} is removed. Mail to it is refused.");
+        }
+        ["list"] => {
+            for mailbox in list(store).map_err(io::Error::other)? {
+                println!("{} {} {}", mailbox.name, mailbox.room, mailbox.senders.join(" "));
+            }
+        }
+        ["listen", address, options @ ..] => {
+            let address = address.parse().map_err(|_| invalid("the address is a number and a port, such as 127.0.0.1:2525"))?;
+            let servers = values(options, "--from-server", "service mail <store-folder> listen <address:port> [--from-server <number>]...")?;
+            let servers: Vec<_> = servers
+                .iter()
+                .map(|server| server.parse())
+                .collect::<Result<_, _>>()
+                .map_err(|_| invalid("--from-server takes a number, such as 192.0.2.25"))?;
+            list(store).map_err(io::Error::other)?;
+            let listener = listen(address, &servers).map_err(io::Error::other)?;
+            println!("Taking mail on {}", listener.local_addr()?);
+            serve(&listener, servers, store, SERVICE_ENROLL_TIMEOUT, service_note);
+        }
+        _ => return Err(invalid("service mail <store-folder> add|list|remove|listen")),
+    }
+    Ok(())
+}
+
+/// A line of the log of a service that listens.
+fn service_note(note: crewcraft::service_webhook::Note) {
+    use crewcraft::service_webhook::Note;
+    match note {
+        Note::Used(name, Ok(posted)) => eprintln!("{name}: message {}{}", posted.cursor, if posted.found { ", which was there" } else { "" }),
+        Note::Used(name, Err(why)) => eprintln!("{name}: {why}"),
+        Note::Unread(error) => eprintln!("A connection was closed: {error}."),
+        Note::Admitted => eprintln!("The server answers this service."),
+        Note::NotAdmitted(error) => eprintln!("What is sent now is not posted: {error}."),
+        Note::Certificate(certificate) => certificate_note(certificate),
+    }
+}
+
 /// `service webhook` (task T564). What a log should have goes to standard error, a line for each message.
 fn service_webhook(store: &Path, rest: &[&str]) -> io::Result<()> {
-    use crewcraft::service_webhook::{Note, add, list, listen, remove, serve};
+    use crewcraft::service_webhook::{add, list, listen, remove, serve};
     match rest {
         ["add", name, room, options @ ..] => {
             let (options, left) = options.as_chunks::<2>();
@@ -456,14 +521,7 @@ fn service_webhook(store: &Path, rest: &[&str]) -> io::Result<()> {
             list(store).map_err(io::Error::other)?;
             let listener = listen(address, !proxy.is_empty()).map_err(io::Error::other)?;
             println!("Listening for webhooks on http://{}/", listener.local_addr()?);
-            serve(&listener, store, SERVICE_ENROLL_TIMEOUT, |note| match note {
-                Note::Used(name, Ok(posted)) => eprintln!("{name}: message {}{}", posted.cursor, if posted.found { ", which was there" } else { "" }),
-                Note::Used(name, Err(why)) => eprintln!("{name}: {why}"),
-                Note::Unread(error) => eprintln!("A request was closed: {error}."),
-                Note::Admitted => eprintln!("The server answers this service."),
-                Note::NotAdmitted(error) => eprintln!("What is sent now is not posted: {error}."),
-                Note::Certificate(certificate) => certificate_note(certificate),
-            });
+            serve(&listener, store, SERVICE_ENROLL_TIMEOUT, service_note);
         }
         _ => return Err(invalid("service webhook <store-folder> add|list|remove|listen")),
     }

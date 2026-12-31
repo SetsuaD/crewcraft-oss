@@ -28,13 +28,12 @@ use sha2::{Digest, Sha256};
 
 use crate::service_cli::{self, E_BAD_TEXT, E_CONFLICT, E_RATE_LIMITED, ServiceError};
 pub use crate::service_desk::Note;
-use crate::service_desk::{Desk, Timed};
+use crate::service_desk::{self, Desk, Timed};
 use crate::service_link::LinkError;
 use crate::unsent_file;
 
 /// The file in the store folder.
 const FILE: &str = "webhooks.json";
-const MAX_FILE: u64 = 1024 * 1024;
 /// The most webhooks of one service.
 pub const MAX_WEBHOOKS: usize = 200;
 /// The longest name of one, and the longest place of a text in what is sent.
@@ -102,31 +101,21 @@ impl fmt::Display for WebhookError {
 
 impl std::error::Error for WebhookError {}
 
-fn not_ours() -> WebhookError {
-    WebhookError::File(io::ErrorKind::InvalidData)
-}
-
 /// The webhooks of the service whose record is in `store_dir`, by name.
 pub fn list(store_dir: &Path) -> Result<Vec<Webhook>, WebhookError> {
     if !store_dir.is_dir() {
         return Err(WebhookError::Service(ServiceError::NoStore));
     }
-    let mut text = Vec::new();
-    match std::fs::File::open(store_dir.join(FILE)) {
-        Ok(file) => file.take(MAX_FILE + 1).read_to_end(&mut text).map_err(|error| WebhookError::File(error.kind()))?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(WebhookError::File(error.kind())),
-    };
-    if text.len() as u64 > MAX_FILE {
-        return Err(not_ours());
-    }
-    let kept: Value = serde_json::from_slice(&text).map_err(|_| not_ours())?;
+    let Some(kept) = service_desk::kept(store_dir, FILE).map_err(WebhookError::File)? else { return Ok(Vec::new()) };
     let read = |one: &Value| {
         let text = |field: &str| one.get(field)?.as_str().map(str::to_owned);
         let places = one.get("places")?.as_array()?.iter().map(|place| place.as_str().map(str::to_owned)).collect::<Option<_>>()?;
         Some(Webhook { name: text("name")?, room: text("room")?, places, hash: text("hash")? })
     };
-    kept.get("webhooks").and_then(Value::as_array).and_then(|all| all.iter().map(read).collect()).ok_or_else(not_ours)
+    kept.get("webhooks")
+        .and_then(Value::as_array)
+        .and_then(|all| all.iter().map(read).collect())
+        .ok_or(WebhookError::File(io::ErrorKind::InvalidData))
 }
 
 fn keep(store_dir: &Path, webhooks: &[Webhook]) -> Result<(), WebhookError> {

@@ -822,6 +822,44 @@ a certificate of its own. When the proxy runs on another computer or in another 
 any address; then nothing but the proxy may be able to reach that port. Proxies often write the addresses that were asked for
 to their log: switch that off for this one, or keep the log as you would keep a password.
 
+#### Email into a room
+
+A room can have an email address: what the people named for it write there is posted in the room, with the files. As with
+webhooks, the chat server has no part in it. The mail server that already receives for your domain hands the mail to `crewcraft
+service mail`, which runs where a service account is enrolled and posts as that service. The service must be in the room.
+
+```sh
+crewcraft service mail /var/lib/helper/crewcraft add alerts alerts --from @example.org --from monitor@example.com
+crewcraft service mail /var/lib/helper/crewcraft listen 127.0.0.1:2525
+```
+
+`add` takes what stands before the `@` of the new address, the room, and who may write to it: single addresses, or everybody
+at a domain. `list` prints them; `remove <name>` ends one, also while `listen` runs.
+
+Then tell the mail server to pass mail for those addresses on, over SMTP, to where `listen` runs: a transport for a domain of
+their own, such as `rooms.example.org`, is the simplest. Only the same computer may connect. For a mail server on another one, name it:
+`listen 192.0.2.10:2525 --from-server 192.0.2.25`, once for each. That connection is not encrypted, so keep it inside your own
+network.
+
+**Let the mail server refuse forged mail first.** `service mail` looks at the sender the mail itself names (`From:`) and believes
+it. Whether that is true only the mail server can tell, with SPF, DKIM and DMARC. If it lets forged mail through, anybody can write
+to the room.
+
+The message is the subject, the sender, and the words of the mail, from its HTML when it has no plain text. Of a mail that is too long
+for a message the beginning is posted, and all of it goes along as `mail.txt`. At most 10 files go along; the message says how many
+did not, also when the service's storage is full. A mail is at most 36 MB, which is files of about 25 MB. An `@name` in a mail calls
+that person, as in any message.
+
+| The mail server is told | When | It then |
+|---|---|---|
+| 250 | It is posted, or was already: a mail is there once, by its `Message-ID` | is done |
+| 451, or the connection closes | The chat server does not answer, or takes no more for a moment | brings it again later |
+| 550, 552, 554 | No such address, a sender who is not named for it, a room that takes nothing from the service, or too large | tells the sender |
+
+Nothing is kept here: the mail server has a mail until it is posted. `listen` writes one line for each mail to standard error, with
+the name of the address and what became of it, never what it says or who sent it. It shows itself to the chat server as the webhooks'
+`listen` does. It sends no mail, so nothing can be relayed through it.
+
 ### Which version of the app people need
 
 A file `apps.toml` in the data folder tells the apps that sign in which version they should have. It has one section

@@ -40,6 +40,7 @@ use crate::device::{DeviceError, NewDevice, StoredDevice};
 use crate::device_store::{DeviceStore, StoreError};
 use crate::enroll_client::{EnrollmentError, ExchangeProblem};
 use crate::lab_client::LabError;
+use crate::mail_text::Attached;
 use crate::renewal::SavedCertificate;
 use crate::server_endpoint::ServerEndpoint;
 use crate::service_link::{Attach, LinkError, ServiceLink};
@@ -474,8 +475,38 @@ pub fn post_files_keeping(
         files.push(read_file(path).map_err(|error| ServiceError::ReadFile(number, error.kind()))?);
     }
     let mut files: Vec<_> = files.iter_mut().map(|(of, size, file)| Attach { of: of.clone(), size: *size, source: file }).collect();
+    post_all_keeping(store_dir, room, key, text, &mut files, timeout)
+}
+
+/// As `post_files_keeping`, with files that are in memory.
+pub(crate) fn post_attached_keeping(
+    store_dir: &Path,
+    room: &str,
+    key: &str,
+    text: &str,
+    files: &[Attached],
+    timeout: Duration,
+) -> Result<(Posted, Certificate), ServiceError> {
+    if files.is_empty() {
+        return post_keeping(store_dir, room, key, text, timeout);
+    }
+    let of = |file: &Attached| FileOf { name: file.name.clone(), sha256: Sha256::digest(&file.bytes).into() };
+    let mut sources: Vec<_> = files.iter().map(|file| io::Cursor::new(&file.bytes)).collect();
+    let mut files: Vec<_> =
+        files.iter().zip(&mut sources).map(|(file, source)| Attach { of: of(file), size: file.bytes.len() as u64, source }).collect();
+    post_all_keeping(store_dir, room, key, text, &mut files, timeout)
+}
+
+fn post_all_keeping(
+    store_dir: &Path,
+    room: &str,
+    key: &str,
+    text: &str,
+    files: &mut [Attach<'_>],
+    timeout: Duration,
+) -> Result<(Posted, Certificate), ServiceError> {
     posted_keeping(store_dir, open(store_dir, timeout)?, |link| {
-        link.post_files(room, key, text, &mut files, &mut |stream| stream.sock.set_deadline(Instant::now() + timeout))
+        link.post_files(room, key, text, files, &mut |stream| stream.sock.set_deadline(Instant::now() + timeout))
     })
 }
 
