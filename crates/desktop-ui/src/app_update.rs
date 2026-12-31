@@ -6,8 +6,8 @@
 //! `Action::GetApp`, for a version the person gets from a web page, and `Action::InstallApp`, for one the app got itself.
 //! While it still gets it, there is nothing to do and no line says so.
 //!
-//! The gate never interrupts a call: until the person leaves it, a line above the chat says what comes. What they had
-//! typed and not sent stays in the window, and the gate offers to copy it, because installing the new version ends
+//! The gate never interrupts a call, or files on their way: until they are over, a line above the chat says what comes. What
+//! they had typed and not sent stays in the window, and the gate offers to copy it, because installing the new version ends
 //! this one. Signed out, the sign-in screen is shown as always: signing in is how the app learns that the server
 //! accepts it again.
 
@@ -83,13 +83,17 @@ impl Window {
     }
 
     /// Whether the window shows that the app must be updated in place of the chat.
-    /// Not in the middle of a call or of a voice message.
+    /// Not in the middle of a call or of a voice message, nor while files are sent or saved.
     pub fn must_update(&self) -> bool {
-        self.screen() == Screen::Chat && !self.talks() && self.app_update.newer.as_ref().is_some_and(|newer| newer.required)
+        self.screen() == Screen::Chat && !self.busy() && self.app_update.newer.as_ref().is_some_and(|newer| newer.required)
     }
 
     fn talks(&self) -> bool {
         self.in_call.is_some() || self.recording()
+    }
+
+    fn busy(&self) -> bool {
+        self.talks() || !self.transfers.is_empty()
     }
 
     fn package_comes(&self) -> bool {
@@ -129,11 +133,7 @@ impl Window {
             self.get_app(newer.link);
         }
         if self.app_update.opened {
-            live_label(
-                ui,
-                "crewcraft-update-opened",
-                RichText::new("The page to get it opens in your browser. Install it, then start CrewCraft again."),
-            );
+            live_label(ui, "crewcraft-update-opened", RichText::new("The page to get it opens. Install it, then start CrewCraft again."));
         }
         let unsent = self.unsent_text();
         if !unsent.is_empty() {
@@ -155,12 +155,13 @@ impl Window {
         self.app_update.newer.as_ref().is_some_and(|newer| newer.required || !put_off(newer))
     }
 
-    /// The line above the chat: a newer version exists, or the gate waits for the end of a call.
+    /// The line above the chat: a newer version exists, or the gate waits for the end of a call or of files.
     pub(crate) fn newer_app_ui(&mut self, ui: &mut Ui) {
         let Some(newer) = self.app_update.newer.clone() else { return };
         ui.horizontal_wrapped(|ui| {
             if newer.required {
-                live_label(ui, "crewcraft-newer-app", RichText::new("CrewCraft must be updated. You can finish your call first."));
+                let first = if self.talks() { "You can finish your call first." } else { "Your files get through first." };
+                live_label(ui, "crewcraft-newer-app", RichText::new(format!("CrewCraft must be updated. {first}")));
                 return;
             }
             let ready = self.app_update.package == Some(AppPackage::Ready);
@@ -188,7 +189,7 @@ impl Window {
     fn install_ui(&mut self, ui: &mut Ui) {
         if self.app_update.installing {
             live_label(ui, "crewcraft-update-installs", RichText::new("CrewCraft closes, is updated and starts again."));
-        } else if self.talks() || !self.transfers.is_empty() {
+        } else if self.busy() {
             ui.label("You can update when your call is over and your files are through.");
         } else if ui.button("Restart and update").clicked() {
             self.install_app();
@@ -198,7 +199,7 @@ impl Window {
     /// Install it, unless that would end a call or files on their way. The first time, only say what would be lost.
     fn install_app(&mut self) {
         let update = &self.app_update;
-        if update.package != Some(AppPackage::Ready) || update.installing || self.talks() || !self.transfers.is_empty() {
+        if update.package != Some(AppPackage::Ready) || update.installing || self.busy() {
             return;
         }
         if !self.must_update() && !self.app_update.warned && !self.text_of_no_room().is_empty() {
