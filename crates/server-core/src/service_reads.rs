@@ -125,7 +125,8 @@ impl ServiceReads {
         | Op::Quote { slug, .. }
         | Op::Forward { slug, .. }
         | Op::Edit { slug, .. }
-        | Op::Delete { slug, .. }) = op
+        | Op::Delete { slug, .. }
+        | Op::DeleteReported { slug, .. }) = op
         else {
             return;
         };
@@ -160,7 +161,7 @@ impl ServiceReads {
                 let revision = row.revision.saturating_add(1);
                 Row { changed: at, revision, edited_ms: Some((*now_ms).max(1)), text: text.trim().to_owned(), ..row.clone() }
             }
-            Op::Delete { target, .. } => {
+            Op::Delete { target, .. } | Op::DeleteReported { target, .. } => {
                 let Some(row) = history.rows.get(target) else { return };
                 Row { changed: at, deleted: true, files: false, text: String::new(), ..row.clone() }
             }
