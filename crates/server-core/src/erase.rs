@@ -168,6 +168,7 @@ impl Found {
             | Op::Quote { slug, author, .. }
             | Op::ServicePost { slug, author, .. }
             | Op::ServiceReply { slug, author, .. }
+            | Op::ServicePostFiles { slug, author, .. }
             | Op::Forward { slug, author, .. }
             | Op::ImportMessage { slug, author, .. } => {
                 let place = (slug.clone(), server.room(slug).map_or(0, |room| room.head() + 1));
@@ -241,6 +242,7 @@ impl<'a> Gone<'a> {
             | Op::Quote { text, .. }
             | Op::ServicePost { text, .. }
             | Op::ServiceReply { text, .. }
+            | Op::ServicePostFiles { text, .. }
             | Op::Edit { text, .. }
             | Op::ImportMessage { text, .. }
             | Op::ImportEdit { text, .. } => {

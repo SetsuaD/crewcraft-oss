@@ -524,6 +524,16 @@ nothing is posted. Keys are kept for good, also after someone deletes the messag
 in each room. Derive the key from what the message is about (a record's number and what happened to it), not from the
 time of the attempt, or a retry will post twice.
 
+```sh
+echo "Hours of last week" | crewcraft service post /var/lib/billing/crewcraft hours hours-week-41 --file week41.csv --file week41.pdf
+```
+
+With `--file`, up to 10 times, the message has these files, in this order and under their own names; the text may then
+be empty. A file may be 100 MB, and is sent as it is: what a camera wrote into a photo stays in it. The key stands for the
+files too, so the same key and text with another file is refused. A run that finds the message is there already sends no
+file again. A service's files count against its storage as a person's do. The server must be as new as the program: an
+older one closes the connection, and nothing is posted. The other commands that post have no files.
+
 The command exits with an error and posts nothing when the service is not in the room (or there is no such room; the
 two are told apart for no one), when the text is empty or too long for one message, and when the service has posted
 more than a person could in a short time. When the server's answer is lost, the command says so and the message may

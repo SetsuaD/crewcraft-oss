@@ -15,15 +15,47 @@
 //!   MAX_KEY) | str text (0 to MAX_BODY)`: the same, in the direct message of the service and the person. Answered as
 //!   `ServicePost` is.
 //!
-//! The key is the caller's own name for the message: `valid_key`. A key that was used with another text is refused
+//! - request `ServicePostFiles` (`request::SERVICE_POST_FILES`, tag 132, task T635): what `ServicePost` has, then `u8 count
+//!   (1 to MAX_POST_FILES) | count x (str name (1 to MAX_FILE_NAME) | 32 SHA-256)`: the same, with files, in this order. Each
+//!   is one the service uploaded to the room (`UploadBegin` and what follows it) that is in no message yet, found by its
+//!   name and what is in it. Answered as `ServicePost` is, or `E_NO_SUCH_FILE` when a file is not there: the service
+//!   asks, uploads them if it is told so, and asks again. So one that asks again after a lost answer uploads nothing.
+//!
+//! The key is the caller's own name for the message: `valid_key`. A key that was used with another text, or other files, is refused
 //! (the server's `E_CONFLICT`), so a retry is safe and a key can never stand for two messages.
 
 use crate::message::CodecError;
+use crate::request::{MAX_FILE_NAME, MAX_POST_FILES, read_array, read_string, write_str};
 
 /// The longest key, in bytes.
 pub const MAX_KEY: usize = 64;
 /// The first byte of a posted frame.
 pub const POSTED_TAG: u8 = 153;
+
+/// A file of a service's message: its name, and the SHA-256 of what is in it (task T635).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileOf {
+    pub name: String,
+    pub sha256: [u8; 32],
+}
+
+pub(crate) fn write_files(out: &mut Vec<u8>, files: &[FileOf]) -> Result<(), CodecError> {
+    let count = u8::try_from(files.len()).ok().filter(|count| (1..=MAX_POST_FILES).contains(&usize::from(*count))).ok_or(CodecError::FieldLength)?;
+    out.push(count);
+    for file in files {
+        write_str(out, &file.name, 1, MAX_FILE_NAME)?;
+        out.extend_from_slice(&file.sha256);
+    }
+    Ok(())
+}
+
+pub(crate) fn read_files(bytes: &[u8], pos: &mut usize) -> Result<Vec<FileOf>, CodecError> {
+    let [count] = read_array::<1>(bytes, pos)?;
+    if !(1..=MAX_POST_FILES).contains(&usize::from(count)) {
+        return Err(CodecError::FieldLength);
+    }
+    (0..count).map(|_| Ok(FileOf { name: read_string(bytes, pos, 1, MAX_FILE_NAME)?, sha256: read_array::<32>(bytes, pos)? })).collect()
+}
 
 /// Whether `key` may name a service's message: 1 to `MAX_KEY` printable ASCII characters, none of them a space.
 pub fn valid_key(key: &str) -> bool {

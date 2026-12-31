@@ -250,7 +250,8 @@ impl Connection {
     }
 
     /// The same connection, for a service account's device (task T620e). It has an allow-list, `Ping`,
-    /// `ServicePost` (task T620f) and `RenewCertificate` (task T620h): every other request, of today or added later,
+    /// `ServicePost` (task T620f) and the others for services, the uploads for `ServicePostFiles` (task T635) and
+    /// `RenewCertificate` (task T620h): every other request, of today or added later,
     /// is refused with `E_NOT_ALLOWED` before anything looks at it. The list does not depend on the features of the
     /// handshake, which the client chooses. A person's connection is refused `ServicePost`.
     pub fn for_service(mut self) -> Self {
@@ -445,6 +446,7 @@ impl Connection {
             let service_post = matches!(
                 request,
                 Request::ServicePost { .. }
+                    | Request::ServicePostFiles { .. }
                     | Request::ServiceNotify { .. }
                     | Request::ServiceRead { .. }
                     | Request::ServiceReply { .. }
@@ -455,7 +457,9 @@ impl Connection {
                     | Request::ServiceSuggestions { .. }
             );
             let allowed = if self.service {
-                service_post || matches!(request, Request::Ping | Request::RenewCertificate { .. } | Request::LookInto(_))
+                // It uploads what `ServicePostFiles` posts (task T635); `PostFiles` has no key, so it is not for a service.
+                let uploads = matches!(request, Request::UploadBegin { .. } | Request::UploadChunk { .. } | Request::UploadFinish { .. });
+                service_post || uploads || matches!(request, Request::Ping | Request::RenewCertificate { .. } | Request::LookInto(_))
             } else {
                 !service_post
             };
@@ -661,8 +665,10 @@ impl Connection {
             let resp_bytes = encode_response(id, &response).map_err(ConnError::Request)?;
             let framed_resp = encode(&resp_bytes).map_err(ConnError::Frame)?;
             out.extend_from_slice(&framed_resp);
+            // A service that is told to upload its files first was refused nothing (task T635).
             if self.service
                 && let Response::Error { code, .. } = &response
+                && *code != crate::dispatch::E_NO_SUCH_FILE
             {
                 self.refusals.push(*code);
             }
@@ -1375,7 +1381,7 @@ fn continuation(server: &mut DurableServer, user: &str, request: &Request, now_m
     })
 }
 
-/// Answer a service account's `ServicePost` (task T620f), `ServiceNotify` (task T621) and `ServiceDirect` (task T552) over
+/// Answer a service account's `ServicePost` (task T620f), `ServicePostFiles` (task T635), `ServiceNotify` (task T621) and `ServiceDirect` (task T552) over
 /// a durable server: `None` for any other request. The connection has already checked that it is a service's. A storage failure is fatal.
 fn service_post(
     server: &mut DurableServer,
@@ -1384,11 +1390,14 @@ fn service_post(
     request: &Request,
     now_ms: u64,
 ) -> Option<Result<Answered, DurableConnError>> {
-    use crate::dispatch::{E_BAD_KEY, E_BAD_NAME, E_CONFLICT, E_NO_SUCH_PERSON, E_NOT_ALLOWED, E_TOO_MANY_ROOMS, error_code};
+    use crate::dispatch::{E_BAD_KEY, E_BAD_NAME, E_CONFLICT, E_NO_SUCH_FILE, E_NO_SUCH_PERSON, E_NOT_ALLOWED, E_TOO_MANY_ROOMS, error_code};
     use crate::service_notice::{Notice, NoticeError};
     use crate::service_post::ServicePostError;
     let posted = match request {
         Request::ServicePost { room, key, text } => server.service_post(room, user, key, text, now_ms).map_err(NoticeError::Post),
+        Request::ServicePostFiles { room, key, text, files } => {
+            server.service_post_files(room, user, key, text, files, now_ms).map_err(NoticeError::Post)
+        }
         Request::ServiceNotify { person, room_name, key, text } => {
             server.service_notify(user, Notice { person, room_name, key, text }, people, now_ms)
         }
@@ -1403,6 +1412,7 @@ fn service_post(
         Err(NoticeError::TakenOut) => E_NOT_ALLOWED,
         Err(NoticeError::Post(ServicePostError::BadKey)) => E_BAD_KEY,
         Err(NoticeError::Post(ServicePostError::Conflict)) => E_CONFLICT,
+        Err(NoticeError::Post(ServicePostError::NoSuchFile)) => E_NO_SUCH_FILE,
         Err(NoticeError::Post(ServicePostError::Durable(DurableError::Server(error)))) => error_code(error),
         Err(NoticeError::Post(ServicePostError::Durable(error))) => return Some(Err(DurableConnError::Storage(error))),
     };
@@ -1411,7 +1421,7 @@ fn service_post(
 
 /// Answer a service account's `ServiceRead` and `ServiceReply` (task T622a) and `ServiceRooms` (task T551), as `service_post` does.
 fn service_reads(server: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
-    use crate::dispatch::{E_ACTIVITY_POSITION, E_BAD_KEY, E_CONFLICT, E_NO_SUCH_MESSAGE, E_NO_SUCH_ROOM, E_NOT_ALLOWED, error_code};
+    use crate::dispatch::{E_ACTIVITY_POSITION, E_BAD_KEY, E_CONFLICT, E_NO_SUCH_FILE, E_NO_SUCH_MESSAGE, E_NO_SUCH_ROOM, E_NOT_ALLOWED, error_code};
     use crate::service_post::ServicePostError;
     use crate::service_reads::ReadError;
     let answered = match request {
@@ -1434,6 +1444,8 @@ fn service_reads(server: &mut DurableServer, user: &str, request: &Request, now_
         Err(ReadError::NoSuchMessage) => E_NO_SUCH_MESSAGE,
         Err(ReadError::Post(ServicePostError::BadKey)) => E_BAD_KEY,
         Err(ReadError::Post(ServicePostError::Conflict)) => E_CONFLICT,
+        // A reply has no files.
+        Err(ReadError::Post(ServicePostError::NoSuchFile)) => E_NO_SUCH_FILE,
         Err(ReadError::Post(ServicePostError::Durable(DurableError::Server(error)))) => error_code(error),
         Err(ReadError::Post(ServicePostError::Durable(error))) => return Some(Err(DurableConnError::Storage(error))),
     };

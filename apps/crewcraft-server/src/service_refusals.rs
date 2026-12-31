@@ -15,8 +15,8 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use crewcraft_server_core::dispatch::{
-    E_ACTIVITY_POSITION, E_BAD_KEY, E_BAD_NAME, E_BAD_TEXT, E_CONFLICT, E_NO_STORAGE, E_NO_SUCH_MESSAGE, E_NO_SUCH_PERSON, E_NO_SUCH_ROOM,
-    E_NOT_ALLOWED, E_RATE_LIMITED, E_ROOM_FULL, E_TOO_MANY_ROOMS,
+    E_ACTIVITY_POSITION, E_BAD_FILE, E_BAD_KEY, E_BAD_NAME, E_BAD_TEXT, E_CONFLICT, E_NO_STORAGE, E_NO_SUCH_MESSAGE, E_NO_SUCH_PERSON,
+    E_NO_SUCH_ROOM, E_NOT_ALLOWED, E_OVER_QUOTA, E_RATE_LIMITED, E_ROOM_FULL, E_TOO_MANY_ROOMS,
 };
 use serde_json::{Map, Value};
 
@@ -93,6 +93,8 @@ pub fn reason(code: u16) -> String {
         E_NOT_ALLOWED => "not_allowed".to_owned(),
         E_BAD_TEXT => "bad_text".to_owned(),
         E_NO_STORAGE => "no_storage".to_owned(),
+        E_BAD_FILE => "bad_file".to_owned(),
+        E_OVER_QUOTA => "over_quota".to_owned(),
         E_CONFLICT => "conflict".to_owned(),
         E_BAD_KEY => "bad_key".to_owned(),
         E_NO_SUCH_MESSAGE => "no_such_message".to_owned(),

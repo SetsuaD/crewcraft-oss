@@ -160,6 +160,8 @@
 //! - tag 64 `ServicePost` (task T620f): a service account's message, made once for its key. No feature bit announces
 //!   it: only a service account's connection may send it. See `service_post` for its fields and the posted frame (153).
 //! - tag 65 `ServiceNotify` (task T621): the same, in a person's own room. See `service_post`.
+//! - tag 132 `ServicePostFiles` (task T635): a service account's message with files it uploaded, made once for its key. See
+//!   `service_post`.
 //! - tags 67 `ServiceRead` and 68 `ServiceReply` (task T622a): a service account reads a room it may read, and replies
 //!   to one message there, once for its key. See `service_read` for their fields and the read page (154).
 //! - tags 48 and 49 (T347), announced by `FEATURE_ACTIVITY`: `ListActivity` carries `u8 filter`; `Ok.cursor` is the
@@ -515,6 +517,8 @@ pub const APP_PACKAGE: u8 = 129;
 pub const DEVICE_CODE: u8 = 130;
 /// `GuestLinkPlace` (task T370r).
 pub const GUEST_LINK_PLACE: u8 = 131;
+/// `ServicePostFiles` (task T635).
+pub const SERVICE_POST_FILES: u8 = 132;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -871,6 +875,13 @@ pub enum Request {
         room: String,
         key: String,
         text: String,
+    },
+    /// Post `text` with `files` in `room` as the service account this connection belongs to, once for `key` (task T635).
+    ServicePostFiles {
+        room: String,
+        key: String,
+        text: String,
+        files: Vec<crate::service_post::FileOf>,
     },
     /// Post `text` for `person`, in their own room `room_name`, as the service account this connection belongs to, once
     /// for `key` (task T621).
@@ -1247,6 +1258,14 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             write_str(&mut out, room, 1, MAX_NAME)?;
             write_str(&mut out, key, 1, crate::service_post::MAX_KEY)?;
             write_str(&mut out, text, 0, MAX_BODY)?;
+        }
+        Request::ServicePostFiles { room, key, text, files } => {
+            out.push(SERVICE_POST_FILES);
+            out.extend_from_slice(&id.to_be_bytes());
+            write_str(&mut out, room, 1, MAX_NAME)?;
+            write_str(&mut out, key, 1, crate::service_post::MAX_KEY)?;
+            write_str(&mut out, text, 0, MAX_BODY)?;
+            crate::service_post::write_files(&mut out, files)?;
         }
         Request::ServiceRead { room, after } => {
             out.push(SERVICE_READ);
@@ -1948,7 +1967,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != CALL_ACT
         && tag != SET_ABSENCE
         && tag != LIST_GROUPS
-        && !(CREATE_TEAM..=GUEST_LINK_PLACE).contains(&tag)
+        && !(CREATE_TEAM..=SERVICE_POST_FILES).contains(&tag)
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -2036,6 +2055,12 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
             let key = read_string(bytes, &mut pos, 1, crate::service_post::MAX_KEY)?;
             Request::ServicePost { room, key, text: read_string(bytes, &mut pos, 0, MAX_BODY)? }
+        }
+        SERVICE_POST_FILES => {
+            let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
+            let key = read_string(bytes, &mut pos, 1, crate::service_post::MAX_KEY)?;
+            let text = read_string(bytes, &mut pos, 0, MAX_BODY)?;
+            Request::ServicePostFiles { room, key, text, files: crate::service_post::read_files(bytes, &mut pos)? }
         }
         SERVICE_READ => {
             let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
@@ -3088,7 +3113,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 132, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 133, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

@@ -103,6 +103,8 @@
 //!   and are gone; the room got a `Deleted` event for the last `told` of them
 //! - tag 90 `CallReport` (T580): `u32 day (since 1970, UTC) | report`: how the sound of a call that started that day was for
 //!   one of its people, as in `crewcraft_proto::call_report`. Not who, and not which call
+//! - tag 91 `ServicePostFiles` (T635): `str slug | str author | str key | str text | u64 now_ms | u8 count | count x 16 file`: a
+//!   service account's post with files, and the key it was made for, in one record
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -329,6 +331,16 @@ pub enum Op {
         quoted: u64,
         text: String,
         now_ms: u64,
+    },
+    /// The service account `author` posted `text` with `files` for its own `key` (task T635). It replays as the `PostFiles` it
+    /// is, as `ServicePost` does as a `Post`.
+    ServicePostFiles {
+        slug: String,
+        author: String,
+        key: String,
+        text: String,
+        now_ms: u64,
+        files: Vec<[u8; 16]>,
     },
     /// `person`'s own room `name` for the notices of `service`, made in place of any they had (task T621).
     NoticeRoom {
@@ -1215,6 +1227,17 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             encode_str(&mut out, text)?;
             out.extend_from_slice(&now_ms.to_be_bytes());
         }
+        Op::ServicePostFiles { slug, author, key, text, now_ms, files } => {
+            out.push(SERVICE_POST_FILES);
+            for field in [slug, author, key, text] {
+                encode_str(&mut out, field)?;
+            }
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            out.push(u8::try_from(files.len()).map_err(|_| CodecError::FieldLength)?);
+            for file in files {
+                out.extend_from_slice(file);
+            }
+        }
         Op::NoticeRoom { service, person, name } => {
             out.push(NOTICE_ROOM);
             for field in [service, person, name] {
@@ -2044,6 +2067,19 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(Op::ServiceReply { slug, author, key, quoted, text, now_ms })
         }
+        SERVICE_POST_FILES => {
+            let slug = decode_str(bytes, &mut pos)?;
+            let author = decode_str(bytes, &mut pos)?;
+            let key = decode_str(bytes, &mut pos)?;
+            let text = decode_str(bytes, &mut pos)?;
+            let now_ms = decode_u64(bytes, &mut pos)?;
+            let [count] = decode_array::<1>(bytes, &mut pos)?;
+            let files = (0..count).map(|_| decode_array::<16>(bytes, &mut pos)).collect::<Result<Vec<_>, _>>()?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::ServicePostFiles { slug, author, key, text, now_ms, files })
+        }
         NOTICE_ROOM => {
             let service = decode_str(bytes, &mut pos)?;
             let person = decode_str(bytes, &mut pos)?;
@@ -2209,6 +2245,8 @@ const HOLD: u8 = 88;
 const OLD: u8 = 89;
 /// The tag of `Op::CallReport` (task T580).
 const CALL_REPORT: u8 = 90;
+/// The tag of `Op::ServicePostFiles` (task T635).
+const SERVICE_POST_FILES: u8 = 91;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 
@@ -2820,6 +2858,14 @@ mod new_room_tests {
             text: "Billed".into(),
             now_ms: 9,
         };
+        let service_files = Op::ServicePostFiles {
+            slug: "invoices".into(),
+            author: "service:billing".into(),
+            key: "inv-2".into(),
+            text: "Invoice 2".into(),
+            now_ms: 9,
+            files: vec![[1; 16], [2; 16]],
+        };
         let linked_room = Op::LinkedRoom {
             service: "service:tickets".into(),
             record: "ticket-118".into(),
@@ -2867,6 +2913,7 @@ mod new_room_tests {
             quote,
             service_reads,
             service_reply,
+            service_files,
             suggested,
             works(Some(hours)),
             works(None),

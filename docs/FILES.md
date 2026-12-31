@@ -45,6 +45,11 @@ carries the attachments (file id, name, size, image size), and so does its push,
 message. A body may be empty only when files are attached. Redacting a message detaches its files: they are then not
 found.
 
+A service account attaches files with a request of its own, `ServicePostFiles` (T635), made once for its key as every post of
+a service is. It names each file by its name and its SHA-256: the server looks for the service's own upload in that room that
+no message has, and answers `E_NO_SUCH_FILE` when there is none. The service asks first and uploads only then, so one that
+asks again after a lost answer, or that may not post there, uploads nothing.
+
 A file that no message carries for 7 days is removed, its record and its bytes, and no longer counts against the
 person's storage (T530, `server-core::unposted`). It is left when somebody gives up a message after the upload, or loses
 the connection in between. A file of a message that waits to be sent (T487) is one that a message carries. The time starts

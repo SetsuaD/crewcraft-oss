@@ -1,0 +1,38 @@
+{
+  "id": "T635-service-files",
+  "title": "A service attaches files to its message",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft-server/src/service_refusals.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/service_cli.rs",
+    "apps/crewcraft/src/service_link.rs",
+    "crates/proto/src/request.rs",
+    "crates/proto/src/service_post.rs",
+    "crates/proto/tests/t124_request_codec.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/dispatch.rs",
+    "crates/server-core/src/durable.rs",
+    "crates/server-core/src/erase.rs",
+    "crates/server-core/src/op.rs",
+    "crates/server-core/src/quote.rs",
+    "crates/server-core/src/service_post.rs",
+    "crates/server-core/src/service_reads.rs",
+    "docs/FILES.md",
+    "docs/PARITY.md",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t635_service_files.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t635_service_files",
+  "depends_on": [
+    "T330c-attach"
+  ],
+  "spec": "REQUIREMENTS 2.11: a service account's post, made once for its key, had only a text, and its connection could upload nothing. New request `ServicePostFiles` (132): what `ServicePost` has and 1 to 10 files, each named by its file name and SHA-256. The server takes the service's own uploads in that room that no message has, or answers `E_NO_SUCH_FILE`; the client asks first, uploads when it is told so (`UploadBegin`, `UploadChunk` and `UploadFinish` are now on a service's allow-list) and asks again. So a retry after a lost answer uploads nothing, and neither does a post the room refuses. The key stands for the text and the files: another file under the same key is a conflict. One journal record (91) holds the message, its files and its key; a server from before it cannot read a journal that has one. Being told to upload first is not counted as a refusal in `health`. `PostFiles`, which has no key, stays closed to services, and `ServicePostFiles` to people. `crewcraft service post <store> <room> <key> --file <file>`, up to 10 times.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SPEC.md",
+    "docs/FILES.md",
+    "docs/SERVER.md"
+  ]
+}

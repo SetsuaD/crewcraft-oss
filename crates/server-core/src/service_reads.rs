@@ -23,7 +23,7 @@ use crewcraft_proto::service_post::valid_key;
 use crewcraft_proto::service_read::{MAX_ROW_BYTES, MAX_ROWS, ReadPage, Row};
 use crewcraft_proto::service_rooms::{MAX_ROOMS, OwnRoom, RoomsPage};
 
-use crate::durable::{AttachError, DurableError, DurableServer, Quoting};
+use crate::durable::{AttachError, DurableError, DurableServer, Making};
 use crate::op::Op;
 use crate::room::{Role, RoomError};
 use crate::room_service::{RoomService, ServiceError};
@@ -352,7 +352,7 @@ impl DurableServer {
         if quoted <= from || !self.is_live_post(slug, address, quoted) {
             return Err(ReadError::NoSuchMessage);
         }
-        let made = self.add_post(slug, address, text, &[], now_ms, Some(Quoting { of: quoted, key: Some(key) }));
+        let made = self.add_post(slug, address, text, &[], now_ms, Making { quoted: Some(quoted), key: Some(key) });
         let cursor = made.map_err(|error| match error {
             AttachError::Durable(error) => ReadError::Post(ServicePostError::Durable(error)),
             // It has no files to refuse.
@@ -361,7 +361,7 @@ impl DurableServer {
             }
         })?;
         self.quotes.insert((slug.to_owned(), cursor), quoted);
-        self.service_posts.keep_reply(slug, address, key, print, cursor);
+        self.service_posts.keep_made(slug, address, key, print, cursor);
         Ok(Posted { cursor, found: false })
     }
 }

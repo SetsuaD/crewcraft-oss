@@ -327,6 +327,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::ChangeMember { .. }
         | Request::DescribeRoom { .. }
         | Request::ServicePost { .. }
+        | Request::ServicePostFiles { .. }
         | Request::ServiceNotify { .. }
         | Request::ServiceRead { .. }
         | Request::ServiceReply { .. }

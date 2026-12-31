@@ -43,12 +43,12 @@ pub enum DurableError {
     Poisoned,
 }
 
-/// What a quote reply is about (`DurableServer::add_post`).
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Quoting<'a> {
+/// What a post is besides its text and its files (`DurableServer::add_post`).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Making<'a> {
     /// The cursor of the message it quotes.
-    pub(crate) of: u64,
-    /// The key a service account made it for, which has no files then (task T622a).
+    pub(crate) quoted: Option<u64>,
+    /// The key a service account made it for: a reply without files (task T622a), or a message with files (task T635).
     pub(crate) key: Option<&'a str>,
 }
 
@@ -353,7 +353,7 @@ impl DurableServer {
                 op
             };
             // A service account's post is a post from here on; its key is kept once the post has its cursor (task T620f).
-            let (op, service_key) = crate::service_post::unwrap(op);
+            let (op, service_key) = crate::service_post::unwrap(op, &files);
             if let Op::Guest(record) = &op {
                 crate::guests::apply(&mut server, &mut meetings, &mut calls, &mut guests, record).map_err(|_| DurableError::Corrupt { index })?;
                 continue;
@@ -771,11 +771,11 @@ impl DurableServer {
     /// reads as its files' names. Returns the message's cursor.
     pub fn post_files(&mut self, slug: &str, author: &str, text: &str, files: &[[u8; 16]], now_ms: u64) -> Result<u64, AttachError> {
         self.check_alive().map_err(AttachError::Durable)?;
-        self.add_post(slug, author, text, files, now_ms, None)
+        self.add_post(slug, author, text, files, now_ms, Making::default())
     }
 
     /// Post `text` with `files` in one record: as `PostFiles`, or, quoting a message, as `Quote`, which may have no
-    /// files (task T342a), or as `ServiceReply` when it has a service's key (task T622a).
+    /// files (task T342a). With a service's key it is `ServicePostFiles` (task T635) or `ServiceReply` (task T622a).
     pub(crate) fn add_post(
         &mut self,
         slug: &str,
@@ -783,9 +783,9 @@ impl DurableServer {
         text: &str,
         files: &[[u8; 16]],
         now_ms: u64,
-        quoting: Option<Quoting<'_>>,
+        making: Making<'_>,
     ) -> Result<u64, AttachError> {
-        let quoted = quoting.map(|quoting| quoting.of);
+        let quoted = making.quoted;
         let body = post_body(&self.files, &self.attached, slug, author, text, files, quoted.is_some())?;
         let cursor = self.server.post(slug, author, &body, now_ms).map_err(|error| AttachError::Durable(DurableError::Server(error)))?;
         let (slug_of, author_of, text_of, files_of) = (slug.to_owned(), author.to_owned(), text.to_owned(), files.to_vec());
@@ -793,9 +793,13 @@ impl DurableServer {
             Some(quoted) => Op::Quote { slug: slug_of, author: author_of, quoted, text: text_of, now_ms, files: files_of },
             None => Op::PostFiles { slug: slug_of, author: author_of, text: text_of, now_ms, files: files_of },
         };
-        let recorded = if let Some(Quoting { of, key: Some(key) }) = quoting {
+        let recorded = if let Some(key) = making.key {
             let (slug, author, key, text) = (slug.to_owned(), author.to_owned(), key.to_owned(), text.to_owned());
-            self.record_as(&Op::ServiceReply { slug, author, key, quoted: of, text, now_ms }, &op)
+            let keyed = match quoted {
+                Some(quoted) => Op::ServiceReply { slug, author, key, quoted, text, now_ms },
+                None => Op::ServicePostFiles { slug, author, key, text, now_ms, files: files.to_vec() },
+            };
+            self.record_as(&keyed, &op)
         } else {
             self.record(&op)
         };
@@ -1482,8 +1486,8 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         Op::LinkedRoom { .. } => Ok(0),
         // Handled by `service_reads::replay` (task T622a).
         Op::ServiceReads { .. } => Ok(0),
-        // `service_post::unwrap` has made it the `Quote` it replays as (task T622a).
-        Op::ServiceReply { .. } => Ok(0),
+        // `service_post::unwrap` has made them the `Quote` and the `PostFiles` they replay as (tasks T622a and T635).
+        Op::ServiceReply { .. } | Op::ServicePostFiles { .. } => Ok(0),
         // Handled by `meetings::replay` (task T370a).
         Op::Meeting(_) | Op::Guest(_) => Ok(0),
     }

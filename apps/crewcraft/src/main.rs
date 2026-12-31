@@ -140,9 +140,9 @@ fn run(args: &[OsString]) -> io::Result<()> {
             println!("The server answered: it admits this host as {subject}.");
             certificate_note(certificate);
         }
-        [service, post, store, room, key] if service == "service" && post == "post" => {
-            let (room, key) = (text_arg(room)?, text_arg(key)?);
-            service_post(|text| crewcraft::service_cli::post_keeping(Path::new(store), room, key, text, SERVICE_ENROLL_TIMEOUT))?
+        [service, post, store, room, key, files @ ..] if service == "service" && post == "post" => {
+            let (room, key, files) = (text_arg(room)?, text_arg(key)?, attached(files)?);
+            service_post(|text| crewcraft::service_cli::post_files_keeping(Path::new(store), room, key, text, &files, SERVICE_ENROLL_TIMEOUT))?
         }
         [service, notify, store, person, room_name, key] if service == "service" && notify == "notify" => {
             let (person, room_name, key) = (text_arg(person)?, text_arg(room_name)?, text_arg(key)?);
@@ -215,10 +215,12 @@ fn run(args: &[OsString]) -> io::Result<()> {
             eprintln!("    Connect as the service enrolled in that folder and wait for the server's answer. It answers only while");
             eprintln!("    it admits this host; the command fails once the device is revoked or the service removed.");
             eprintln!("    Every service command but enroll also renews the host's certificate when it is in its last 30 days.");
-            eprintln!("crewcraft service post <store-folder> <room> <key>");
+            eprintln!("crewcraft service post <store-folder> <room> <key> [--file <file>]...");
             eprintln!("    Post the text on standard input in a room the service is in, once for the key: 1 to 64 printable");
             eprintln!("    characters of your choosing, with no space. Running it again with the same key and text posts nothing");
             eprintln!("    new. Prints the message's number and \"posted\" or \"found\", or \"refused\" and the refusal's code.");
+            eprintln!("    With --file, up to 10 times, the message has these files, and the key stands for them too. The text may");
+            eprintln!("    then be empty.");
             eprintln!("crewcraft service notify <store-folder> <email> <room-name> <key>");
             eprintln!("    Post the text on standard input for one person, in a room of their own with that name, once for the");
             eprintln!("    key. The server makes the room the first time. Prints what service post prints.");
@@ -315,6 +317,19 @@ fn service_post(
     println!("{} {}", posted.cursor, if posted.found { "found" } else { "posted" });
     certificate_note(certificate);
     Ok(())
+}
+
+/// The files of `service post` (task T635), from its options.
+fn attached(options: &[std::ffi::OsString]) -> io::Result<Vec<std::path::PathBuf>> {
+    let mut files = Vec::new();
+    for option in options.chunks(2) {
+        match option {
+            [name, file] if name == "--file" => files.push(file.into()),
+            _ => return Err(invalid("the one option is --file <file>")),
+        }
+    }
+    let most = crewcraft_proto::request::MAX_POST_FILES;
+    if files.len() > most { Err(invalid("a message has at most 10 files")) } else { Ok(files) }
 }
 
 /// `service suggest` (task T553). The text comes from standard input and the note from a file, so neither is in a command line.

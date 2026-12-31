@@ -19,7 +19,7 @@
 //! is saved. If enrollment fails the folder is removed again, so the command can be repeated as typed.
 
 use std::fmt;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -28,9 +28,11 @@ use crewcraft_enroll::InvitationLink;
 use crewcraft_enroll::place_link::PlaceLink;
 use crewcraft_proto::linked_room::LinkedRoom;
 use crewcraft_proto::look_into::{Ask, Page, SomeMessage, SomeRoom};
+use crewcraft_proto::service_post::FileOf;
 use crewcraft_proto::service_read::ReadPage;
 use crewcraft_proto::service_rooms::OwnRoom;
 use crewcraft_proto::suggestions::{Suggest, Told};
+use sha2::{Digest, Sha256};
 use x509_parser::prelude::{FromDer, X509Certificate};
 
 use crate::connect::Transport;
@@ -40,7 +42,7 @@ use crate::enroll_client::{EnrollmentError, ExchangeProblem};
 use crate::lab_client::LabError;
 use crate::renewal::SavedCertificate;
 use crate::server_endpoint::ServerEndpoint;
-use crate::service_link::{LinkError, ServiceLink};
+use crate::service_link::{Attach, LinkError, ServiceLink};
 use crate::worker::CertificateKeeper;
 
 /// The one record's name in a service's store folder.
@@ -63,6 +65,11 @@ pub(crate) const E_RATE_LIMITED: u16 = 2;
 pub(crate) const E_NOT_ALLOWED: u16 = 3;
 pub(crate) const E_BAD_TEXT: u16 = 4;
 const E_NO_SUCH_MESSAGE: u16 = 5;
+/// And a file of a post (task T635): its name or its size is not one a file can have; the server keeps no files; the
+/// service's files take all the space they may.
+pub(crate) const E_BAD_FILE: u16 = 6;
+pub(crate) const E_NO_STORAGE: u16 = 7;
+pub(crate) const E_OVER_QUOTA: u16 = 12;
 pub(crate) const E_CONFLICT: u16 = 13;
 const E_PAST_END: u16 = 17;
 const E_BAD_KEY: u16 = 26;
@@ -108,6 +115,8 @@ pub enum ServiceError {
     ReadText(io::ErrorKind),
     /// The text to post is longer than one message holds.
     TextTooLong,
+    /// The file to attach that was named here in the list, from 1, could not be read. Nothing was posted.
+    ReadFile(usize, io::ErrorKind),
     /// The server refused to show the room, with its code.
     NotRead(u16),
     /// The server refused to show a room the service need not be in, or their list, with its code (task T554).
@@ -234,6 +243,14 @@ impl fmt::Display for ServiceError {
                 "nothing was posted: that key was already used for another message. A key names one message; use a new key for a \
                  new message",
             ),
+            Self::NotPosted(E_BAD_FILE) => f.write_str(
+                "nothing was posted: the server does not take one of the files. It must not be empty nor larger than 100 MB, and its name must \
+                 not be longer than 255 bytes",
+            ),
+            Self::NotPosted(E_NO_STORAGE) => f.write_str("nothing was posted: the server could not store the files"),
+            Self::NotPosted(E_OVER_QUOTA) => f.write_str("nothing was posted: the service's files take all the space one account may use"),
+            Self::ReadFile(number, kind) => write!(f, "nothing was posted: file {number} of those named could not be read ({kind})"),
+            Self::Link(LinkError::File(kind)) => write!(f, "nothing was posted: a file could not be read, or was changed while it was sent ({kind})"),
             Self::NotPosted(E_BAD_KEY) => f.write_str("nothing was posted: a key is 1 to 64 printable characters, with no space"),
             Self::NotPosted(code) => write!(f, "nothing was posted: the server refused (code {code})"),
             Self::NotSuggested(E_NOT_ALLOWED) => f.write_str(
@@ -439,6 +456,38 @@ pub fn post_keeping(store_dir: &Path, room: &str, key: &str, text: &str, timeout
     posted_keeping(store_dir, connect(store_dir, timeout)?, |link| link.post(room, key, text))
 }
 
+/// As `post_keeping`, with the files at `paths` (task T635), each under its own name. The key then stands for the text and
+/// the files. `timeout` is for each step, not for all of a large file. Without files it is `post_keeping`.
+pub fn post_files_keeping(
+    store_dir: &Path,
+    room: &str,
+    key: &str,
+    text: &str,
+    paths: &[PathBuf],
+    timeout: Duration,
+) -> Result<(Posted, Certificate), ServiceError> {
+    if paths.is_empty() {
+        return post_keeping(store_dir, room, key, text, timeout);
+    }
+    let mut files = Vec::with_capacity(paths.len());
+    for (path, number) in paths.iter().zip(1..) {
+        files.push(read_file(path).map_err(|error| ServiceError::ReadFile(number, error.kind()))?);
+    }
+    let mut files: Vec<_> = files.iter_mut().map(|(of, size, file)| Attach { of: of.clone(), size: *size, source: file }).collect();
+    posted_keeping(store_dir, open(store_dir, timeout)?, |link| {
+        link.post_files(room, key, text, &mut files, &mut |stream| stream.sock.set_deadline(Instant::now() + timeout))
+    })
+}
+
+/// The file at `path`: what it is, its size, and the file itself.
+fn read_file(path: &Path) -> io::Result<(FileOf, u64, File)> {
+    let name = path.file_name().and_then(|name| name.to_str()).ok_or(io::ErrorKind::InvalidInput)?.to_owned();
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let size = io::copy(&mut file, &mut hasher)?;
+    Ok((FileOf { name, sha256: hasher.finalize().into() }, size, file))
+}
+
 /// Post `text` for `person` as the service whose record is in `store_dir`, in their own room `room_name`, once for
 /// `key`. The server makes the room if the service has none of that name for them.
 pub fn notify(store_dir: &Path, person: &str, room_name: &str, key: &str, text: &str, timeout: Duration) -> Result<Posted, ServiceError> {
@@ -552,7 +601,7 @@ fn posted_keeping<S: Read + Write>(
     match post(&mut link) {
         Ok((cursor, found)) => Ok((Posted { cursor, found }, keep_certificate(store_dir, &mut link, unix_now()))),
         Err(LinkError::Refused(code)) => Err(ServiceError::NotPosted(code)),
-        Err(LinkError::Unsendable) => Err(ServiceError::Link(LinkError::Unsendable)),
+        Err(error @ (LinkError::Unsendable | LinkError::File(_))) => Err(ServiceError::Link(error)),
         Err(error) => Err(ServiceError::PostUnknown(error)),
     }
 }
