@@ -319,7 +319,7 @@ sudo -u crewcraft crewcraft-server export /var/lib/crewcraft /srv/exports/2026-1
 ```
 
 The first writes every message the person wrote, in every room, direct message and archive, with the versions of documents
-they saved; the second writes what is in one room, whoever wrote it. `rooms --direct` lists the short names of rooms. The days
+they saved, and the meetings and calls they had to do with; the second writes what is in one room, whoever wrote it. `rooms --direct` lists the short names of rooms. The days
 are in UTC, and the last one is included; something whose time the server does not know is always in it. The person need not
 have an account any more. The server can go on running and people notice nothing. The command reads all messages of the
 server while it works, so it takes about as much memory as the server.
@@ -329,6 +329,9 @@ The new folder has:
 - `index.html`, to open in a browser, with a page for each room in `rooms/`; the uploaded files in `files/`.
 - `messages.jsonl` and `documents.jsonl`, the same for programs: one JSON object a line. A message has what it said, what it
   said before each edit, when it was sent, what it answers or quotes, and its files.
+- `meetings.jsonl` and `calls.jsonl`. A meeting has its title, start and length, who called it, its agenda and notes, who
+  answered what, the guests who were let in, and its calls. A call has who was in it, from when until when. Both count to the
+  day they started, or are to start.
 - `manifest.json`: what was asked for, how much of it there is in each room, and what is not in it.
 - `SHA256SUMS`, the SHA-256 of every file here (`sha256sum -c SHA256SUMS`).
 
@@ -339,7 +342,10 @@ added to, so whoever has the server or a later backup can take the same bytes, c
 have to show it. Each page names the numbers of the messages that were deleted in the room.
 
 Not in it: what deleted messages said, and whose they were; anybody's own notes, which nobody else may know of; reactions and
-answers to polls; calls; meetings with their agendas and notes; messages that wait to be sent. `index.html` says so too.
+answers to polls; what was said and shown in calls, which the server never has; what a meeting or its notes said before they
+were changed; messages that wait to be sent. In the export of a person there is nothing of the others in a meeting or call:
+only the title, the time and the person's own answer and stay, the agenda when they called it, and the notes when they
+saved them last. Notes are written together, and whose which words are is not kept. `index.html` says so too.
 
 `export.begin` is in the audit log before anything is read; when it cannot be written, there is no export. The new folder
 appears under its name only when it is whole, and an existing one is never changed. When an uploaded file is damaged or

@@ -6,8 +6,8 @@
 //! new folder, which gets its name only when it is whole.
 //!
 //! The server may go on running, and its data is only read. The folder has `index.html`, one page for each room in
-//! `rooms`, the uploaded files in `files`, the same messages for programs in `messages.jsonl` and `documents.jsonl`,
-//! `manifest.json` with the counts, and `SHA256SUMS` over all of these.
+//! `rooms`, the uploaded files in `files`, the same for programs in `messages.jsonl`, `documents.jsonl`, `meetings.jsonl` and
+//! `calls.jsonl` (task T638), `manifest.json` with the counts, and `SHA256SUMS` over all of these.
 //!
 //! How somebody checks it later: the journal is only ever appended to, but for `erase`, so the length and SHA-256 of what was read, which
 //! `manifest.json` has, say which state of the server this is, and the same can be exported from a backup again. The
@@ -24,9 +24,10 @@ use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Days, NaiveDate, NaiveTime};
+use crewcraft_proto::answers::Answer;
 use crewcraft_server_core::account_store::{AccountStore, AppendLog};
 use crewcraft_server_core::durable::DurableServer;
-use crewcraft_server_core::export::{Asked, ExportedFile, ExportedMessage, ExportedRoom, ExportedVersion, Span};
+use crewcraft_server_core::export::{Asked, ExportedCall, ExportedFile, ExportedMeeting, ExportedMessage, ExportedRoom, ExportedVersion, Span};
 use crewcraft_server_core::file_store::hex;
 use crewcraft_server_core::html_text::html_text;
 use crewcraft_server_core::import::ARCHIVE_OWNER;
@@ -48,12 +49,14 @@ pub const FORMAT: &str = "crewcraft-export/1";
 const MAX_NAME: usize = 120;
 
 /// What is never in an export. It says so itself.
-const NOT_IN_IT: [&str; 6] = [
+const NOT_IN_IT: [&str; 8] = [
     "What deleted messages said. Their numbers are listed for each room; whose they were is not known.",
     "Anybody's own notes.",
     "Messages that wait for their time to be sent, and files no message carries.",
     "Reactions, answers to polls, and what somebody saved, pinned or read.",
-    "Calls, and meetings with their agendas and notes.",
+    "What was said and shown in calls, which the server never has, and how good the connection was.",
+    "What a meeting or its notes said before they were changed, and who wrote which words of the notes.",
+    "In the export of a person: whose the other meetings and calls were they came to, and who else was there.",
     "Files an import could not bring here. The messages name them.",
 ];
 
@@ -145,6 +148,8 @@ pub struct Exported {
     pub rooms: usize,
     pub messages: usize,
     pub versions: usize,
+    pub meetings: usize,
+    pub calls: usize,
     pub files: usize,
     /// The uploaded files that are missing or damaged on the server, by their names. Everything else is in the export.
     pub damaged: Vec<String>,
@@ -201,6 +206,7 @@ impl Folder<'_> {
     fn fill(&mut self, rooms: &DurableServer, store: &Path, asked: Asked<'_>, span: Span, mut manifest: Value) -> io::Result<()> {
         create_dir(&self.root.join("rooms"))?;
         let (mut messages, mut versions) = (Lines::new(self.root, "messages.jsonl")?, Lines::new(self.root, "documents.jsonl")?);
+        let (mut meetings, mut calls) = (Lines::new(self.root, "meetings.jsonl")?, Lines::new(self.root, "calls.jsonl")?);
         let (mut about, mut contents) = (Vec::new(), String::new());
         for room in rooms.rooms_to_export(asked) {
             let Some(room) = rooms.export_room(room, asked, span) else { continue };
@@ -221,23 +227,43 @@ impl Folder<'_> {
                 versions.json(&version_json(&room.about.slug, version, &files))?;
                 page.put(&version_html(version, &files))?;
             }
+            if !room.meetings.is_empty() {
+                page.put("<h2>Meetings</h2>\n")?;
+            }
+            for meeting in &room.meetings {
+                meetings.json(&meeting_json(&room.about.slug, meeting))?;
+                page.put(&meeting_html(meeting))?;
+            }
+            if !room.calls.is_empty() {
+                page.put("<h2>Calls</h2>\n")?;
+            }
+            for call in &room.calls {
+                calls.json(&call_json(&room.about.slug, call))?;
+                page.put(&call_html(call))?;
+            }
             page.put(PAGE_END)?;
             self.add(page)?;
             self.exported.messages += room.messages.len();
             self.exported.versions += room.versions.len();
+            self.exported.meetings += room.meetings.len();
+            self.exported.calls += room.calls.len();
             let _ = writeln!(
                 contents,
-                "<tr><td><a href=\"{page_path}\">{}</a><td>{}<td>{}<td>{}<td>{}",
+                "<tr><td><a href=\"{page_path}\">{}</a><td>{}<td>{}<td>{}<td>{}<td>{}<td>{}",
                 escape_html(&room.about.name),
                 kind(&room),
                 room.messages.len(),
                 room.versions.len(),
+                room.meetings.len(),
+                room.calls.len(),
                 room.deleted.len()
             );
             about.push(room_json(&room, &page_path));
         }
         self.add(messages)?;
         self.add(versions)?;
+        self.add(meetings)?;
+        self.add(calls)?;
         let mut index = Lines::new(self.root, "index.html")?;
         index.put(&index_html(&manifest, &self.exported, &contents))?;
         self.add(index)?;
@@ -245,6 +271,8 @@ impl Folder<'_> {
             "rooms": self.exported.rooms,
             "messages": self.exported.messages,
             "document_versions": self.exported.versions,
+            "meetings": self.exported.meetings,
+            "calls": self.exported.calls,
             "files": self.exported.files,
         });
         manifest["rooms"] = Value::Array(about);
@@ -400,6 +428,8 @@ fn room_json(room: &ExportedRoom, page: &str) -> Value {
         "first": room.messages.first().map(|message| message.number),
         "last": room.messages.last().map(|message| message.number),
         "document_versions": room.versions.len(),
+        "meetings": room.meetings.len(),
+        "calls": room.calls.len(),
         "deleted_in_room": room.deleted,
     })
 }
@@ -439,6 +469,46 @@ fn version_json(room: &str, version: &ExportedVersion, files: &[Option<String>])
     })
 }
 
+fn answer_word(answer: Answer) -> &'static str {
+    match answer {
+        Answer::Yes => "yes",
+        Answer::Maybe => "maybe",
+        Answer::No => "no",
+    }
+}
+
+fn meeting_json(room: &str, meeting: &ExportedMeeting) -> Value {
+    let answer = |(person, answer): &(String, Answer)| json!({ "address": person, "answer": answer_word(*answer) });
+    json!({
+        "room": room,
+        "meeting": meeting.number,
+        "title": meeting.title,
+        "called_by": meeting.called_by,
+        "agenda": meeting.agenda,
+        "start": time(meeting.start_ms),
+        "minutes": meeting.minutes,
+        "cancelled": meeting.cancelled,
+        "repeats": meeting.repeats,
+        "for_guests": meeting.for_guests,
+        "answers": meeting.answers.iter().map(answer).collect::<Vec<_>>(),
+        "notes": meeting.notes.as_ref().map(|notes| json!({ "text": notes.text, "saved_by": notes.by, "saved": time(notes.at_ms) })),
+        "guests": meeting.guests.iter().map(|guest| json!({ "name": guest.name, "came": time(guest.came_ms), "left": guest.left_ms.and_then(time) })).collect::<Vec<_>>(),
+        "calls": meeting.calls,
+    })
+}
+
+fn call_json(room: &str, call: &ExportedCall) -> Value {
+    json!({
+        "room": room,
+        "call": call.number,
+        "started_by": call.started_by,
+        "video": call.video,
+        "started": time(call.started_ms),
+        "ended": call.ended_ms.and_then(time),
+        "people": call.stays.iter().map(|stay| json!({ "address": stay.person, "came": time(stay.from_ms), "left": stay.until_ms.and_then(time) })).collect::<Vec<_>>(),
+    })
+}
+
 /// A path in the folder, as a link in a page writes it.
 fn link(path: &str) -> String {
     let mut link = String::with_capacity(path.len());
@@ -461,7 +531,7 @@ fn page_head(title: &str, about: &str) -> String {
         "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">\
          <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\"><title>{title}</title>\
          <style>:root{{color-scheme:light dark}}body{{font:1rem/1.5 system-ui,sans-serif;max-width:60rem;margin:2rem auto;padding:0 1rem}}\
-         article{{border-top:1px solid GrayText;padding:.5rem 0;overflow-wrap:anywhere}}\
+         pre{{white-space:pre-wrap;font:inherit}}article{{border-top:1px solid GrayText;padding:.5rem 0;overflow-wrap:anywhere}}\
          th,td{{text-align:left;padding:.2rem 1rem .2rem 0;vertical-align:top}}dt{{font-weight:600}}</style></head>\n<body><h1>{title}</h1>\n{about}"
     )
 }
@@ -520,6 +590,68 @@ fn version_html(version: &ExportedVersion, files: &[Option<String>]) -> String {
     html
 }
 
+fn meeting_html(meeting: &ExportedMeeting) -> String {
+    let mut html = format!(
+        "<article id=\"meeting{0}\"><header><b>{1}</b> meeting {0}, {2}, {3} minutes",
+        meeting.number,
+        escape_html(&meeting.title),
+        page_time(meeting.start_ms),
+        meeting.minutes
+    );
+    if let Some(by) = &meeting.called_by {
+        let _ = write!(html, ", called by {}", escape_html(by));
+    }
+    for (says, so) in
+        [(meeting.repeats.unwrap_or_default(), meeting.repeats.is_some()), ("for guests too", meeting.for_guests), ("cancelled", meeting.cancelled)]
+    {
+        if so {
+            let _ = write!(html, " · {says}");
+        }
+    }
+    html.push_str("</header>\n");
+    if let Some(agenda) = meeting.agenda.as_deref().filter(|agenda| !agenda.is_empty()) {
+        let _ = writeln!(html, "<p>Agenda:</p><pre>{}</pre>", escape_html(agenda));
+    }
+    if let Some(notes) = &meeting.notes {
+        let _ = writeln!(
+            html,
+            "<p>Notes, saved last by {} {}:</p><pre>{}</pre>",
+            escape_html(&notes.by),
+            page_time(notes.at_ms),
+            escape_html(&notes.text)
+        );
+    }
+    for (person, answer) in &meeting.answers {
+        let _ = writeln!(html, "<p>{} answered: {}</p>", escape_html(person), answer_word(*answer));
+    }
+    for guest in &meeting.guests {
+        let _ = writeln!(html, "<p>Guest {} {}</p>", escape_html(&guest.name), from_until(guest.came_ms, guest.left_ms));
+    }
+    for call in &meeting.calls {
+        let _ = writeln!(html, "<p>It was held in <a href=\"#call{call}\">call {call}</a></p>");
+    }
+    html.push_str("</article>\n");
+    html
+}
+
+fn call_html(call: &ExportedCall) -> String {
+    let video = if call.video { "Video call" } else { "Call" };
+    let mut html = format!("<article id=\"call{0}\"><header><b>{video} {0}</b> {1}", call.number, from_until(call.started_ms, call.ended_ms));
+    if let Some(by) = &call.started_by {
+        let _ = write!(html, ", started by {}", escape_html(by));
+    }
+    html.push_str("</header>\n");
+    for stay in &call.stays {
+        let _ = writeln!(html, "<p>{} {}</p>", escape_html(&stay.person), from_until(stay.from_ms, stay.until_ms));
+    }
+    html.push_str("</article>\n");
+    html
+}
+
+fn from_until(from_ms: u64, until_ms: Option<u64>) -> String {
+    format!("from {} until {}", page_time(from_ms), until_ms.map_or_else(|| "after this was exported".to_owned(), page_time))
+}
+
 fn push_files(html: &mut String, files: &[ExportedFile], paths: &[Option<String>]) {
     for (file, path) in files.iter().zip(paths) {
         let name = escape_html(&file.name);
@@ -534,7 +666,7 @@ fn index_html(manifest: &Value, exported: &Exported, rooms: &str) -> String {
     let text = |at: &Value| escape_html(at.as_str().unwrap_or("as far as there is"));
     let asked = &manifest["asked"];
     let title = match (&asked["person"], &asked["room"]) {
-        (Value::String(person), _) => format!("What {person} wrote"),
+        (Value::String(person), _) => format!("What {person} wrote and took part in"),
         (_, room) => format!("The room {}", room.as_str().unwrap_or_default()),
     };
     let left_out: String = NOT_IN_IT.iter().map(|what| format!("<li>{}", escape_html(what))).collect();
@@ -544,9 +676,9 @@ fn index_html(manifest: &Value, exported: &Exported, rooms: &str) -> String {
     let _ = write!(
         html,
         "<dl><dt>From the server<dd>{}<dt>Made<dd>{} by {}<dt>First day<dd>{}<dt>Last day<dd>{}\
-         <dt>Messages<dd>{}<dt>Versions of documents<dd>{}<dt>Files<dd>{}<dt>Rooms and direct messages<dd>{}</dl>\n\
+         <dt>Messages<dd>{}<dt>Versions of documents<dd>{}<dt>Meetings<dd>{}<dt>Calls<dd>{}<dt>Files<dd>{}<dt>Rooms and direct messages<dd>{}</dl>\n\
          <p>Times and days are in UTC. Numbers count everything that happens in a room, so messages do not follow each other without a gap.</p>\n\
-         <table><tr><th>Where<th>Kind<th>Messages<th>Documents<th>Deleted in it, by anybody\n{rooms}</table>\n{damaged}\
+         <table><tr><th>Where<th>Kind<th>Messages<th>Documents<th>Meetings<th>Calls<th>Deleted in it, by anybody\n{rooms}</table>\n{damaged}\
          <h2>What is not in it</h2><ul>{left_out}</ul>\n\
          <h2>How to check it</h2>\n<p>SHA256SUMS has the SHA-256 of every file here: <code>sha256sum -c SHA256SUMS</code>. The SHA-256 of \
          SHA256SUMS itself is in the audit log of the server, in the line <code>export.made</code>.</p>\n\
@@ -560,6 +692,8 @@ fn index_html(manifest: &Value, exported: &Exported, rooms: &str) -> String {
         text(&manifest["to"]),
         exported.messages,
         exported.versions,
+        exported.meetings,
+        exported.calls,
         exported.files,
         exported.rooms,
         manifest["journal"]["bytes"],

@@ -85,9 +85,9 @@ crewcraft-server restore <data-directory> <new-data-directory> --up-to-damage
     written to the rooms from the damaged place on. The damaged directory stays as it is.
 crewcraft-server export <data-directory> <new-directory> --person <email> [--from <day>] [--to <day>]
 crewcraft-server export <data-directory> <new-directory> --room <room> [--from <day>] [--to <day>]
-    Write everything one person wrote, in every room and direct message, or everything in one room, into a new
-    directory: pages to read (index.html), the same for programs (messages.jsonl, documents.jsonl), the uploaded files,
-    and what proves that it is complete and unchanged. Days are in UTC, such as 2026-01-31, the last one included. The
+    Write everything one person wrote, in every room and direct message, with the meetings and calls they had to do with,
+    or everything in one room, into a new directory: pages to read (index.html), the same for programs (messages.jsonl,
+    documents.jsonl, meetings.jsonl, calls.jsonl), the uploaded files, and what proves that it is complete and unchanged. Days are in UTC, such as 2026-01-31, the last one included. The
     server can go on running. The audit log says that it was made; index.html says what is not in it. Whoever has the
     directory can read all of it, so keep it private. Exits non-zero when an uploaded file is damaged or missing.
 crewcraft-server invite <data-directory> <email> [--invitation-file <new-file>]
@@ -727,9 +727,9 @@ fn export_data(data: &Path, to: &Path, asked: Asked<'_>, days: export::Range) ->
         let (installation, _) = open_offline(data)?;
         export::begin(&installation.accounts, &installation.rooms, now_in(&Audit::open(data)), asked, &days.words()).map_err(io::Error::other)?
     });
-    let export::Exported { rooms, messages, versions, files, damaged, sums } = export::write(data, to, asked, days, now_ms())?;
+    let export::Exported { rooms, messages, versions, meetings, calls, files, damaged, sums } = export::write(data, to, asked, days, now_ms())?;
     println!(
-        "Exported to {}: {messages} messages, {versions} saved versions of documents and {files} files, from {rooms} rooms and direct messages.",
+        "Exported to {}: {messages} messages, {versions} saved versions of documents, {meetings} meetings, {calls} calls and {files} files, from {rooms} rooms and direct messages.",
         to.display()
     );
     println!("SHA-256 of its SHA256SUMS: {sums}");

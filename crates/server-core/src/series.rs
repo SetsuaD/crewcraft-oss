@@ -23,10 +23,10 @@ use crate::server::Server;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Series {
     first: u64,
-    every: Every,
+    pub(crate) every: Every,
 }
 
-fn every_words(every: Every) -> &'static str {
+pub(crate) fn every_words(every: Every) -> &'static str {
     match every {
         Every::Day => "every day",
         Every::Weekday => "every weekday",

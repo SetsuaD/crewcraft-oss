@@ -439,6 +439,11 @@ impl DurableServer {
         self.calls.calls.get(&call)
     }
 
+    /// Every call there was in `slug`, the oldest first.
+    pub(crate) fn calls_in<'a>(&'a self, slug: &'a str) -> impl Iterator<Item = &'a Call> {
+        self.calls.calls.values().filter(move |call| call.room == slug)
+    }
+
     /// The calls `user` missed (REQUIREMENTS 2.5), newest end first: in a room they are still in, started by someone
     /// else after they joined the room, ended, and never joined by them.
     pub fn missed_calls(&self, user: &str) -> Vec<MissedCall> {
