@@ -124,7 +124,7 @@ under `tasks/`.
   name, such as "mute" or "pause", and F1 lists the keyboard shortcuts.
 - Scroll back to a room's first message, and search all messages, or only the active rooms, the archive or one room. A
   hit opens its room on the message, however old it is.
-- Files: attach them (also from the keyboard), paste a screenshot into a message, download them, image previews, a Files area for every file in your
+- Files: attach them from the computer's file chooser or by dropping them, paste a screenshot into a message, download them, image previews, a Files area for every file in your
   rooms, by kind, room and words, and per-person storage quotas. On a computer, open what you saved or show it in its
   folder. In the command-line chat: `send <file> | <message>`, `save <cursor> [<folder>]`; `sync` names the files.
 - Personal room settings shared across your devices: pin a room to the top, mute it, hide it.

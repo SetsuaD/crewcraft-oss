@@ -16,6 +16,7 @@ mod absence;
 mod access;
 mod app_update;
 pub mod appearance;
+mod attach;
 mod calendar;
 mod call_acts;
 mod call_bar;
@@ -147,6 +148,11 @@ pub enum Action {
         feedback: crewcraft_client_core::feedback::Feedback,
         picture: Option<std::sync::Arc<egui::ColorImage>>,
     },
+    /// Show the computer's own file chooser, for files to add to the next message in `room` (task T585);
+    /// `Update::FilesChosen` or `Update::NoFileChooser` answers, or nothing when the person chose none.
+    ChooseFiles {
+        room: String,
+    },
     /// Show the phone's own picker for photos and videos, or for any file, for at most `most` files to add to the next
     /// message in `room` (task T429).
     PickFiles {
@@ -198,6 +204,7 @@ impl fmt::Debug for Action {
             Self::SendFeedback { feedback, picture } => {
                 f.debug_struct("SendFeedback").field("feedback", feedback).field("picture", &picture.is_some()).finish()
             }
+            Self::ChooseFiles { room } => f.debug_struct("ChooseFiles").field("room", room).finish(),
             Self::PickFiles { room, photos, most } => {
                 f.debug_struct("PickFiles").field("room", room).field("photos", photos).field("most", most).finish()
             }
@@ -298,6 +305,15 @@ pub enum Update {
     OrganizationSignIn(bool),
     /// The app can show the phone's own pickers for photos and files (task T429); sent once, at the start.
     PicksFiles,
+    /// The app can show the computer's own file chooser (task T585); sent once, at the start.
+    ChoosesFiles,
+    /// The files chosen for `room` in it.
+    FilesChosen {
+        room: String,
+        files: Vec<std::path::PathBuf>,
+    },
+    /// The computer could show no file chooser after all: the message box asks for a path instead.
+    NoFileChooser,
     /// `files` picked on the phone for `room` are on their way to the server: an `Uploaded` or a `NotAdded` follows for
     /// each (task T429).
     Adding {
@@ -778,6 +794,9 @@ impl fmt::Debug for Update {
             Self::LastEmail(email) => f.debug_tuple("LastEmail").field(email).finish(),
             Self::OrganizationSignIn(on) => f.debug_tuple("OrganizationSignIn").field(on).finish(),
             Self::PicksFiles => f.write_str("PicksFiles"),
+            Self::ChoosesFiles => f.write_str("ChoosesFiles"),
+            Self::FilesChosen { room, files } => f.debug_struct("FilesChosen").field("room", room).field("files", &files.len()).finish(),
+            Self::NoFileChooser => f.write_str("NoFileChooser"),
             Self::Adding { room, files } => f.debug_struct("Adding").field("room", room).field("files", files).finish(),
             Self::SearchResults { query, results } => f.debug_struct("SearchResults").field("query", query).field("results", &results.len()).finish(),
             Self::Uploaded { room, file } => f.debug_struct("Uploaded").field("room", room).field("name", &file.name).finish(),
@@ -1098,6 +1117,8 @@ pub struct Window {
     pending_files: HashMap<String, Vec<FileChip>>,
     /// The phone's own pickers (task T429).
     phone_files: phone_files::PhoneFiles,
+    /// Whether the app can show the computer's file chooser (T585).
+    chooses_files: bool,
     /// The typed path of a file to attach, while the composer's path entry is open: attaching without dragging.
     attach_path: Option<String>,
     /// Give keyboard focus to the path entry (`Some(true)`) or back to the Attach file button (`Some(false)`) when they
@@ -1717,6 +1738,9 @@ impl Window {
             Update::NotAdded { room } => self.phone_files.one_done(&room),
             Update::Transfers(transfers) => self.transfers = transfers,
             Update::PicksFiles => self.phone_files.offered = true,
+            Update::ChoosesFiles => self.chooses_files = true,
+            Update::FilesChosen { room, files } => self.add_files(&room, files),
+            Update::NoFileChooser => self.no_file_chooser(),
             Update::Adding { room, files } => self.phone_files.adding(room, files),
             Update::Attachments { room, files } => {
                 self.message_files.insert(room, files.into_iter().collect());
@@ -2705,14 +2729,8 @@ impl Window {
     /// Files dropped onto the window are uploaded to the open room, to attach to the next post (T330e).
     fn take_dropped_files(&mut self, ui: &Ui, room: &str) {
         let dropped = ui.ctx().input(|input| input.raw.dropped_files.clone());
-        for file in dropped {
-            let path = file.path().to_path_buf();
-            // A file dropped on the web has only its name; the desktop app uploads from a real path.
-            if path.is_absolute() {
-                self.phone_files.adding(room.to_owned(), 1);
-                self.actions.push(Action::Room(Command::Attach { room: room.to_owned(), path }));
-            }
-        }
+        // A file dropped on the web has only its name; the desktop app uploads from a real path.
+        self.add_files(room, dropped.iter().map(|file| file.path().to_path_buf()).filter(|path| path.is_absolute()).collect());
     }
 
     /// The phone layout: one pane at a time, a bottom tab bar, and larger touch targets (T402).
@@ -4281,7 +4299,8 @@ impl Window {
             self.actions.extend(asked);
         } else if editing.is_none() {
             self.phone_files.adding_ui(ui, room);
-            self.attach_ui(ui, room, pending.is_empty() && !phone, can_wait);
+            // The files above come and go; the keyboard stays on the button.
+            new_room::part(ui, ("composer", "attach"), |ui| self.attach_ui(ui, room, pending.is_empty() && !phone, can_wait));
         }
         let id = ui.make_persistent_id("crewcraft-composer");
         self.take_pasted_pictures(ui, room, id, editing.is_none());
@@ -4375,9 +4394,10 @@ impl Window {
         });
     }
 
-    /// Attach a file without dragging: the Attach file button opens a path entry in the composer, and Enter or Attach
-    /// uploads the file through the same command a dropped file uses. Esc or Cancel closes it. Focus moves into the
-    /// entry when it opens and back to the button when it closes, so the whole path works from the keyboard.
+    /// Attach a file without dragging: the Attach file button shows the computer's file chooser (`attach.rs`). Without one
+    /// it opens a path entry in the composer, and Enter or Attach uploads the file through the same command a dropped file
+    /// uses. Esc or Cancel closes it. Focus moves into the entry when it opens and back to the button when it closes, so
+    /// the whole path works from the keyboard.
     fn attach_ui(&mut self, ui: &mut Ui, room: &str, hint: bool, can_wait: bool) {
         let Some(mut typed) = self.attach_path.take() else {
             ui.horizontal(|ui| {
@@ -4387,8 +4407,7 @@ impl Window {
                     self.attach_focus = None;
                 }
                 if button.clicked() {
-                    self.attach_path = Some(String::new());
-                    self.attach_focus = Some(true);
+                    self.attach_files(room);
                 }
                 self.marks.button_ui(ui, room, &mut self.focus_to);
                 self.format_bar.button_ui(ui);

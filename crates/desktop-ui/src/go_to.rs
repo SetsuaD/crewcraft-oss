@@ -399,8 +399,9 @@ impl Window {
                 }
             }
             Do::Attach => {
-                self.attach_path.get_or_insert_default();
-                self.attach_focus = Some(true);
+                if let Some(room) = shown {
+                    self.attach_files(&room);
+                }
             }
             Do::Format => {
                 self.format_bar.open = !self.format_bar.open;

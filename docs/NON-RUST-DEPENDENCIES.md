@@ -114,4 +114,6 @@ Each is decided when its milestone starts, and recorded here if it adds a row.
   Objective-C or Swift source, and nothing compiled from C. The same crate shows an organization's sign-in page over
   the app with Apple's `SFSafariViewController` (T414b): it links the system's SafariServices framework, declares the
   one class it uses, and ships nothing more. Its pickers for photos and files (T429) do the same with PhotosUI and
-  UniformTypeIdentifiers.
+  UniformTypeIdentifiers. The computer's file chooser (T585) is asked for the same way: on Windows and macOS through
+  `rfd`, whose bindings (`windows-sys`, the `objc2` family) compile no C, and on Linux by asking the desktop's portal over
+  D-Bus with `zbus`. `rfd` is not used on Linux: there it loads the C library `libdbus`.

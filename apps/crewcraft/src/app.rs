@@ -660,6 +660,8 @@ impl Controller {
                     _ => vec![Update::SignedOut],
                 }
             }
+            // `DesktopApp` shows the chooser itself, over its window.
+            Action::ChooseFiles { .. } => vec![Update::NoFileChooser],
             Action::PickFiles { room, photos, most } => {
                 let step = self.files.as_mut().and_then(|files| files.pick(room, photos, most));
                 self.take_file_steps(step)
@@ -1260,6 +1262,9 @@ pub struct DesktopApp {
     colors_dir: Option<PathBuf>,
     /// What later starts of CrewCraft were opened with (T499); `None` on a phone, which starts an app once.
     later_starts: Option<Receiver<String>>,
+    /// The computer's file chooser (T585).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    chooser: crate::file_chooser::FileChooser,
 }
 
 /// The tray, started on the first frame (its event loop must already run on Windows and macOS).
@@ -1320,6 +1325,8 @@ impl DesktopApp {
         let folder = dir.clone();
         let quiet_dir = dir.clone().filter(|_| cfg!(not(any(target_os = "android", target_os = "ios"))));
         let mut app = Self::with_controller(context, folder, |wake| Controller::start(dir, join, wake, WorkerConfig::default()));
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        app.apply(Update::ChoosesFiles);
         if let Some(dir) = quiet_dir {
             if let Err(problem) = crate::quiet_file::start(&mut app.window, &dir) {
                 app.apply(Update::Failed(problem));
@@ -1380,6 +1387,8 @@ impl DesktopApp {
             quiet_dir: None,
             colors_dir: dir,
             later_starts: None,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            chooser: crate::file_chooser::FileChooser::default(),
         };
         app.window.set_title(appearance.title());
         let (stage, has_camera) = app.controller.call_stage();
@@ -1401,6 +1410,19 @@ impl DesktopApp {
             app.apply(Update::Failed(problems.join(" ")));
         }
         app
+    }
+
+    /// Attach what the person chose in the computer's file chooser (T585).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn take_chosen_files(&mut self) {
+        use crate::file_chooser::Chosen;
+        for (room, chosen) in self.chooser.answers() {
+            match chosen {
+                Chosen::Files(files) => self.apply(Update::FilesChosen { room, files }),
+                Chosen::Nothing => {}
+                Chosen::Unavailable => self.apply(Update::NoFileChooser),
+            }
+        }
     }
 
     /// Show `update` in the window, and in the tray's status.
@@ -1507,8 +1529,15 @@ impl eframe::App for DesktopApp {
             self.apply(update);
         }
         self.run_later_starts(&ui.ctx().clone());
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        self.take_chosen_files();
         self.window.ui(ui);
         for action in self.window.take_actions() {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if let Action::ChooseFiles { room } = action {
+                self.chooser.show(room, frame, ui.ctx());
+                continue;
+            }
             for update in self.controller.act(action) {
                 self.apply(update);
             }
