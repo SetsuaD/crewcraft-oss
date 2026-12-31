@@ -139,15 +139,15 @@ fn a_channel_of_an_archived_team_says_so_and_takes_nothing() {
     let mut h = chat(WIDE);
     members(&mut h, "Site", SITE);
     let with_team = |h: &Harness<'_, Window>| h.query_by_label_contains("archived with its team").is_some();
-    assert!(button(&h, ADD) && button(&h, "Archive room") && !with_team(&h));
+    assert!(button(&h, ADD) && button(&h, "Archive channel") && !with_team(&h));
     // One channel alone is restored where it is.
     archived(&mut h, &[SITE]);
-    assert!(button(&h, ADD) && button(&h, "Restore room") && !with_team(&h));
+    assert!(button(&h, ADD) && button(&h, "Restore channel") && !with_team(&h));
     // The whole team, by somebody else: the channel that is open says so.
     archived(&mut h, &[]);
     archived(&mut h, &[GENERAL, SITE]);
     assert!(announced(&h, "This room was archived. Nobody can write in it."));
-    assert!(with_team(&h) && !button(&h, "Restore room") && !button(&h, "Archive room"));
+    assert!(with_team(&h) && !button(&h, "Restore channel") && !button(&h, "Archive channel"));
     // Its channels are under Archive with its name, and it takes no other.
     assert!(button(&h, "Crew / Site") && button(&h, "Crew / General"));
     assert!(!button(&h, ADD) && !button(&h, "Crew"));

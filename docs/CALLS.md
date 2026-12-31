@@ -70,8 +70,8 @@ SFU can read the RTP headers and feedback it needs but not the media.
   suites, with the RFC's test vectors as the test. AES-GCM through `ring`, which the TLS stack already brings (no new
   native code).
 - T360d, keys. Each participant makes a random **sender key** per call and sends it to each other admitted
-  participant through the chat server, sealed to that participant's device key (ECDH P-256 with the device's
-  enrolled key, HKDF, AES-GCM; all in `ring`). The chat server relays sealed keys and can read none of them. When
+  participant through the chat server, sealed to a key that participant's device makes for its calls and publishes there
+  (X25519 with `curve25519-dalek`, HKDF and AES-GCM with `ring`; `crates/sframe/src/seal.rs`). The chat server relays sealed keys and can read none of them. When
   anyone leaves or is removed, everyone makes a new sender key (a new key id) and the departed device never receives
   it: removed means removed for the media too. In-call chat uses the same keys.
 - The client shows that a call is end-to-end encrypted, and that recording or transcription, when they come, need a

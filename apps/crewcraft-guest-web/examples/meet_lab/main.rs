@@ -369,6 +369,7 @@ fn visit(
         check(until(&format!("{name}: waits"), || browser.text("#waiting-title") == "Waiting to be let in"));
         decide(rooms, meeting, &format!("Guest of {name}"), GuestDecision::Admit);
         check(until(&format!("{name}: is in"), || browser.text("#waiting-title").starts_with("You are in")));
+        check(until(&format!("{name}: its tab says so"), || browser.title() == "You are in: Planning"));
         shot(browser, "early");
     }
     start_call();

@@ -205,6 +205,12 @@ impl Browser {
         }
     }
 
+    /// What the tab says.
+    pub fn title(&mut self) -> String {
+        let title = if self.is_marionette() { self.marionette("GetTitle", &json!({})) } else { self.driver("GET", "title", &Value::Null) };
+        title.as_str().unwrap().to_owned()
+    }
+
     /// What a person reads there.
     pub fn text(&mut self, css: &str) -> String {
         let id = self.one(css);

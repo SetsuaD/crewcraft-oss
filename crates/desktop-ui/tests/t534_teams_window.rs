@@ -307,7 +307,7 @@ fn a_channel_is_archived_but_not_general() {
         activate(&mut h, row);
         key(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::M);
         members(&mut h, room, MemberRole::Owner, if archives { Changes::Fixed } else { Changes::Any });
-        assert_eq!(h.query_by_label("Archive room").is_some(), archives, "{row}");
+        assert_eq!(h.query_by_label("Archive channel").is_some(), archives, "{row}");
     }
     apply(&mut h, Update::ArchivedRooms { offered: true, rooms: [SITE.to_owned()].into() });
     let rows = listed(&h);

@@ -32,10 +32,10 @@ zeroize.workspace = true
 [dependencies.web-sys]
 version = "0.3"
 features = [
-    "AnalyserNode", "AudioContext", "AudioNode", "DedicatedWorkerGlobalScope", "DisplayMediaStreamConstraints", "Document", "Element", "Event",
-    "EventTarget", "History", "HtmlAudioElement", "HtmlButtonElement", "HtmlCollection", "HtmlElement", "HtmlInputElement", "HtmlMediaElement",
+    "AnalyserNode", "AudioContext", "AudioDestinationNode", "AudioNode", "AudioParam", "DedicatedWorkerGlobalScope", "DisplayMediaStreamConstraints", "Document", "Element", "Event",
+    "EventTarget", "GainNode", "History", "HtmlAudioElement", "HtmlButtonElement", "HtmlCollection", "HtmlElement", "HtmlInputElement", "HtmlMediaElement",
     "HtmlMeterElement", "HtmlOptionElement", "HtmlSelectElement", "HtmlVideoElement", "Location", "MediaDeviceInfo", "MediaDeviceKind",
-    "MediaDevices", "MediaStream", "MediaStreamAudioSourceNode", "MediaStreamConstraints", "MediaStreamTrack", "MediaStreamTrackState", "MessageEvent", "Navigator", "Node",
+    "MediaDevices", "MediaStream", "MediaStreamAudioSourceNode", "MediaStreamConstraints", "MediaStreamTrack", "MediaStreamTrackState", "MessageEvent", "Navigator", "Node", "OscillatorNode",
     "ReadableStream", "ReadableStreamDefaultReader", "Request", "RequestInit", "Response", "RtcConfiguration", "RtcPeerConnection", "RtcPeerConnectionState", "RtcRtpCapabilities", "RtcRtpCodecCapability",
     "RtcRtpReceiver", "RtcRtpSender", "RtcRtpTransceiver", "RtcRtpTransceiverDirection", "RtcRtpTransceiverInit", "RtcSdpType",
     "RtcSessionDescriptionInit", "Url", "Window", "Worker", "WorkerOptions", "WorkerType", "WritableStream",

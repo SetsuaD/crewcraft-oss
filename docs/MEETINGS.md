@@ -340,9 +340,11 @@ loads some 150 KB. It has CrewCraft's own colors, light or dark as the device or
 - **What a guest gets:** up to seven cameras, one shared screen and seven voices.
 - **Asking again.** A request that got no answer is made again, later each time, except a knock: nobody knows whether
   the server heard it, so the guest decides. A connection that broke is made anew.
+- **Doing something else meanwhile.** The browser's tab says how it stands ("Waiting: Planning"), and two short notes
+  tell the guest that they were let in.
 - **Leaving.** Closing the page is leaving. Going back to it in the browser's history starts from the beginning.
 - **What it cannot do yet:** say that somebody's picture has no room on the way to others (a browser cannot send the
-  marks of CALLS.md), raise a hand, react, ring when they are let in, or speak another language than English.
+  marks of CALLS.md), raise a hand, react, or speak another language than English.
 
 `cargo xtask guest-web --out <folder>` builds the page ([RELEASE.md](RELEASE.md#the-guests-page)). The server reads the
 folder when it starts. It serves the files under an address that has their hash in it, so that browsers keep them and

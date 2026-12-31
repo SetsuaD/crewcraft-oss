@@ -93,6 +93,16 @@ enum Of {
     Channel,
 }
 
+impl Of {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Room => "room",
+            Self::Team => "team",
+            Self::Channel => "channel",
+        }
+    }
+}
+
 /// One field with its button. Returns whether the person sent what the field holds.
 fn field(ui: &mut Ui, (what, of): (Detail, Of), text: &mut String, has: &str, waiting: bool, focus_to: &mut Option<Detail>) -> bool {
     let (title, most, button) = match what {
@@ -207,7 +217,7 @@ impl RoomDetails {
 
     /// Archive room with its question, or Restore room; of the team, in its General room (T538). Returns whether the
     /// person asked for it. A channel that is archived with its team has neither: it is restored there.
-    fn archive_ui(&mut self, ui: &mut Ui, room: &str, label: &str, waiting: bool) -> bool {
+    fn archive_ui(&mut self, ui: &mut Ui, room: &str, (label, of): (&str, Of), waiting: bool) -> bool {
         let away = self.archived.contains(room);
         let team = self.team_names.get(room);
         let mut wanted = false;
@@ -246,13 +256,8 @@ impl RoomDetails {
             });
             return wanted;
         }
-        let says = match (away, team.is_some()) {
-            (false, false) => "Archive room",
-            (true, false) => "Restore room",
-            (false, true) => "Archive team",
-            (true, true) => "Restore team",
-        };
-        let button = ui.add_enabled(!waiting, Button::new(says));
+        let says = if away { "Restore" } else { "Archive" };
+        let button = ui.add_enabled(!waiting, Button::new(format!("{says} {}", of.word())));
         if self.focus_archive.take_if(|to| *to == ArchiveFocus::Again).is_some() {
             button.request_focus();
         }
@@ -315,7 +320,7 @@ impl RoomDetails {
             send = Some((Detail::Posting, rule.text().to_owned()));
         }
         if let Some(label) = archive.filter(|_| self.archives)
-            && self.archive_ui(ui, room, label, waiting)
+            && self.archive_ui(ui, room, (label, of), waiting)
         {
             send = Some((Detail::Archived, if self.archived.contains(room) { String::new() } else { ARCHIVED.to_owned() }));
         }
@@ -327,12 +332,7 @@ impl RoomDetails {
         let warn = ui.visuals().warn_fg_color;
         match (&self.sending, &self.said) {
             (Some((_, Detail::Name, _)), _) => {
-                let what = match of {
-                    Of::Room => "room",
-                    Of::Team => "team",
-                    Of::Channel => "channel",
-                };
-                live_label(ui, "crewcraft-room-details-said", RichText::new(format!("Renaming the {what}...")));
+                live_label(ui, "crewcraft-room-details-said", RichText::new(format!("Renaming the {}...", of.word())));
             }
             (Some((_, Detail::Topic, _)), _) => live_label(ui, "crewcraft-room-details-said", RichText::new("Changing the topic...")),
             (Some((_, Detail::Posting, _)), _) => {
@@ -340,11 +340,7 @@ impl RoomDetails {
             }
             (Some((_, Detail::Archived, to)), _) => {
                 let doing = if to.is_empty() { "Restoring" } else { "Archiving" };
-                live_label(
-                    ui,
-                    "crewcraft-room-details-said",
-                    RichText::new(format!("{doing} the {}...", if of == Of::Team { "team" } else { "room" })),
-                );
+                live_label(ui, "crewcraft-room-details-said", RichText::new(format!("{doing} the {}...", of.word())));
             }
             (None, Some((said, true))) => live_label(ui, "crewcraft-room-details-said", RichText::new(said).color(warn)),
             (None, Some((said, false))) => live_label(ui, "crewcraft-room-details-said", RichText::new(said)),

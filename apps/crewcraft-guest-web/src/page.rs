@@ -337,6 +337,7 @@ impl Page {
     }
 
     fn visit(&mut self, event: Event) {
+        let waited = self.visit.stage() == Stage::Waiting;
         for wanted in self.visit.on(event) {
             match wanted {
                 Do::Send(request) => self.send(request),
@@ -362,6 +363,9 @@ impl Page {
                     self.voices.clear();
                 }
             }
+        }
+        if waited && matches!(self.visit.stage(), Stage::Early | Stage::Call) {
+            self.chime();
         }
         if matches!(self.visit.stage(), Stage::Over(_)) {
             for track in [self.microphone.take(), self.camera.take(), self.screen.take()].into_iter().flatten() {
@@ -431,14 +435,27 @@ impl Page {
         self.connection = Some(connection);
     }
 
-    fn listen_to(&mut self, track: &MediaStreamTrack) -> Option<Level> {
+    fn sound(&mut self) -> Option<&AudioContext> {
         if self.sound.is_none() {
             self.sound = AudioContext::new().ok();
         }
         let sound = self.sound.as_ref()?;
         // Made while nobody pressed anything, it waits.
         js::ask(sound, "resume");
-        level_of(sound, track)
+        Some(sound)
+    }
+
+    fn listen_to(&mut self, track: &MediaStreamTrack) -> Option<Level> {
+        level_of(self.sound()?, track)
+    }
+
+    /// Two short notes: the guest was let in, and may be looking at something else.
+    fn chime(&mut self) {
+        let Some(sound) = self.sound() else { return };
+        for (after, pitch) in [(0.0, 660.0), (0.18, 880.0)] {
+            // Without it the page still says so.
+            let _ = note(sound, sound.current_time() + after, pitch);
+        }
     }
 
     /// Say in the list who speaks. Nothing of it is read out by itself.
@@ -695,6 +712,20 @@ impl Page {
         let (title, host) = self.visit.meeting().map(|of| (of.title.as_str(), of.host_name.as_str())).unwrap_or_default();
         self.parts.text("meeting", if title.is_empty() { "Meeting" } else { title });
         let host = if host.is_empty() { "The host" } else { host };
+        // Who looks at another tab reads there how it stands.
+        let tab = match stage {
+            Stage::NoCode | Stage::Looking => "Join a meeting".to_owned(),
+            Stage::Soon => format!("Not open yet: {title}"),
+            Stage::Door | Stage::Knocking => format!("Join {title}"),
+            Stage::Waiting => format!("Waiting: {title}"),
+            Stage::Early if self.visit.had_call() => format!("The call is over: {title}"),
+            Stage::Early => format!("You are in: {title}"),
+            Stage::Call => format!("In the call: {title}"),
+            Stage::Over(_) => format!("Over: {title}"),
+        };
+        if self.parts.0.title() != tab {
+            self.parts.0.set_title(&tab);
+        }
         match stage {
             Stage::Door | Stage::Knocking => {
                 self.parts.text("door-title", &format!("Join {title}"));
@@ -855,17 +886,30 @@ impl Page {
     }
 }
 
+/// How much of a sound is looked at: a fifth of a second or so, what was said since it was looked at before.
+const WAVE: u32 = 8192;
+
 /// The loudest of what came last, of 128.
 fn loudest(Level(level, _): &Level) -> u8 {
-    let mut wave = [128_u8; 512];
+    let mut wave = [128_u8; WAVE as usize];
     level.get_byte_time_domain_data(&mut wave);
     wave.iter().map(|at| at.abs_diff(128)).max().unwrap_or_default()
 }
 
+fn note(sound: &AudioContext, at: f64, pitch: f32) -> Result<(), JsValue> {
+    let (tone, volume) = (sound.create_oscillator()?, sound.create_gain()?);
+    tone.frequency().set_value(pitch);
+    volume.gain().set_value(0.1);
+    volume.gain().linear_ramp_to_value_at_time(0.0, at + 0.3)?;
+    tone.connect_with_audio_node(&volume)?;
+    volume.connect_with_audio_node(&sound.destination())?;
+    tone.start_with_when(at)?;
+    tone.stop_with_when(at + 0.3)
+}
+
 fn level_of(context: &AudioContext, track: &MediaStreamTrack) -> Option<Level> {
-    // A fifth of a second or so: what was said since it was asked before.
     let analyser = context.create_analyser().ok()?;
-    analyser.set_fft_size(8192);
+    analyser.set_fft_size(WAVE);
     let source = context.create_media_stream_source(&stream_of(track)?).ok()?;
     source.connect_with_audio_node(&analyser).ok()?;
     Some(Level(analyser, source))
