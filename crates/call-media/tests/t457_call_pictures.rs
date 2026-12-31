@@ -10,10 +10,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crewcraft_audio::FRAME_SAMPLES;
-use crewcraft_call_media::{CallMedia, Picture, SUITE, Seen, State};
+use crewcraft_call_crypto::PictureSender;
+use crewcraft_call_media::{CallMedia, Picture, Seen, State};
 use crewcraft_media::{Config, Datagram, MediaServer};
 use crewcraft_media_auth::Issuer;
-use crewcraft_sframe::{Key, Sender};
 use str0m::change::SdpOffer;
 use str0m::format::Codec;
 use str0m::media::{MediaKind, Mid};
@@ -392,9 +392,9 @@ fn a_server_cannot_show_a_picture_again_or_as_another() {
     }
 
     // Ana's own camera.
-    let camera = |name: &str, kid: u64| Sender::new(Key::new(SUITE, kid | 1 << 32, &key(name, 1)).unwrap());
-    let mut ana = camera(ANA, 1);
-    let frames: Vec<Vec<u8>> = (0..10).map(|n| ana.encrypt(&[], &frame(ANA, Picture::Camera, n, n == 0)).unwrap()).collect();
+    let camera = |name: &str| PictureSender::new(Picture::Camera, 1, &key(name, 1)).unwrap();
+    let mut ana = camera(ANA);
+    let frames: Vec<Vec<u8>> = (0..10).map(|n| ana.seal(&frame(ANA, Picture::Camera, n, n == 0)).unwrap()).collect();
     let last = forger.sections.len() - 1;
     let mut seen = Vec::new();
     for sealed in &frames {
@@ -406,18 +406,18 @@ fn a_server_cannot_show_a_picture_again_or_as_another() {
 
     // Again, from the keyframe on; under a key nobody has; changed; and in the clear.
     let mut made_up = frames.clone();
-    made_up.push(camera("eve@example.org", 1).encrypt(&[], &frame(ANA, Picture::Camera, 10, true)).unwrap());
+    made_up.push(camera("eve@example.org").seal(&frame(ANA, Picture::Camera, 10, true)).unwrap());
     made_up.push(frames[0].iter().enumerate().map(|(at, byte)| if at == 100 { byte ^ 1 } else { *byte }).collect());
     made_up.push(frame(ANA, Picture::Camera, 10, true));
     for sealed in &made_up {
         assert_eq!(forger.send(&mut ben, 0, Some(sealed)), []);
     }
     // And Ana goes on where she was.
-    let next = ana.encrypt(&[], &frame(ANA, Picture::Camera, 10, false)).unwrap();
+    let next = ana.seal(&frame(ANA, Picture::Camera, 10, false)).unwrap();
     assert_eq!(forger.send(&mut ben, 0, Some(&next)).len(), 1);
 
     // One that never comes: those after it are of no use, until a keyframe.
-    let mut next = |n, key| ana.encrypt(&[], &frame(ANA, Picture::Camera, n, key)).unwrap();
+    let mut next = |n, key| ana.seal(&frame(ANA, Picture::Camera, n, key)).unwrap();
     next(11, false);
     for n in 12..15 {
         assert_eq!(forger.send(&mut ben, 0, Some(&next(n, false))), []);

@@ -8,6 +8,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+crewcraft-media-pace.workspace = true
 crewcraft-proto.workspace = true
 crewcraft-sframe = { path = "../sframe" }
 rand_core.workspace = true

@@ -179,10 +179,16 @@ takes eight cameras and one screen share. Encoded VP8 frames go in and come out;
 window come next.
 
 - **Keys.** Each picture is a stream of its own under the person's sender key. Its SFrame key id is the sender key's id
-  plus 2^32 for the camera and 2^33 for the screen share, and the voice keeps the plain id. SFrame derives a key and a
+  plus 2^32 for the camera and 2 times 2^32 for the screen share, and the voice keeps the plain id. SFrame derives a key and a
   nonce from the key id, so no counter is ever used twice under one key, and a gap in a picture is no gap in the voice.
   Whoever opens a frame knows from its key whose it is and which picture, so the server announces nothing and cannot
   pass a screen share off as a camera.
+- **What of a frame can be read (T370m).** The whole VP8 frame is encrypted, and before it stands a readable beginning: 10
+  bytes for a keyframe (three zeros, then the start code and size as VP8 has them) and one byte, 1, for any other. A
+  browser looks there for keyframes before it hands a frame to the code that decrypts it, and one who came late would never
+  see a picture if it found none. The encryption vouches for the beginning. So the media server and the network can tell
+  which frames are keyframes and how large the picture is, which the size of the packets shows roughly anyway. Apps from
+  before this do not see the pictures of later ones, nor the other way round; everybody hears everybody.
 - **Gaps.** A frame builds on the one before. The counters show when one is missing, and then nothing is handed to the
   decoder until a keyframe is here, which is asked for every half second. A frame that was already there is never shown
   again.
@@ -477,8 +483,9 @@ before).
   It is tried again after 15 seconds, and after twice as long each time that was too early, up to five minutes; a
   try that fails ends at once.
 - The call bar says so (T465): "Your connection is too slow for the screen of ...". Whoever shows a picture
-  sends a mark each second, a sealed frame of one byte. The server passes frames that small on also where there is no room
-  for the picture, and an app that gets nothing but marks for three seconds says what is missing.
+  sends a mark each second, a sealed frame that begins with the byte 3 and counts under a key id of its own (3 and 4 times
+  2^32 above the sender key's). The server passes it on only where there is no room for the picture, and an app that gets
+  nothing but marks for three seconds says what is missing.
 - A picture that begins while a connection does not carry everything waits until it is known whether there is room.
 - When a connection turns out to be too narrow, the voice breaks up for the first seconds: some four in the tests.
 

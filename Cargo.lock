@@ -1279,6 +1279,7 @@ dependencies = [
 name = "crewcraft-call-crypto"
 version = "0.0.0"
 dependencies = [
+ "crewcraft-media-pace",
  "crewcraft-proto",
  "crewcraft-sframe",
  "rand_core 0.6.4",
@@ -1290,6 +1291,7 @@ name = "crewcraft-call-media"
 version = "0.0.0"
 dependencies = [
  "crewcraft-audio",
+ "crewcraft-call-crypto",
  "crewcraft-media",
  "crewcraft-media-auth",
  "crewcraft-media-crypto",

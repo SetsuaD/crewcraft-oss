@@ -1,4 +1,4 @@
-//! The app's call keys (docs/CALLS.md end-to-end encryption, task T360d3): a state machine with no I/O, driven by
+//! One person's keys for one call (docs/CALLS.md end-to-end encryption, task T360d3): a state machine with no I/O, driven by
 //! what the server last said about the call (its participants' call keys and the boxes sealed to this person), and
 //! returning the requests to send.
 //!
@@ -8,8 +8,10 @@
 //! under the next key id, sealed again to everyone still there), so the person who left never gets it; open every box
 //! sealed to this person once. Someone who shows another call key left and came back, or went on with another device:
 //! they start anew, their key ids included, so nothing of theirs from before is kept. When that is this person, this
-//! device is no longer the one in the call ([`CallCrypto::replaced`]). Called by the app's worker (`apps/crewcraft/src/worker.rs`); calls
+//! device is no longer the one in the call ([`CallCrypto::replaced`]). What is done with a picture's frames is in [`Sealed`] and [`PictureSender`]. Called by the app's worker (`apps/crewcraft/src/worker.rs`); calls
 //! `crewcraft_sframe::seal`.
+
+mod pictures;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,6 +20,8 @@ use crewcraft_sframe::Error;
 use crewcraft_sframe::seal::{CallKeyPair, open, seal};
 use rand_core::{OsRng, RngCore};
 use zeroize::Zeroizing;
+
+pub use pictures::{Picture, PictureKeys, PictureSender, SUITE, Sealed, Shown, is_keyframe};
 
 /// What a step asks the worker to send.
 #[derive(Debug, Clone, PartialEq, Eq)]

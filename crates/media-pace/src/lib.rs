@@ -56,6 +56,9 @@ pub fn is_again(datagram: &[u8], again: Option<u8>) -> bool {
     datagram.get(1).is_some_and(|second| Some(second & 0x7f) == again)
 }
 
+/// What the mark that a picture is shown begins with (`crewcraft-call-crypto`). It is for those who do not get the picture.
+pub const MARK: u8 = 3;
+
 impl<T> Pace<T> {
     pub fn new(bytes_per_second: u32) -> Self {
         Self {

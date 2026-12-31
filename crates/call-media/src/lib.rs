@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use crewcraft_audio::{EncoderSettings, FRAME_SAMPLES, SAMPLE_RATE, VoiceEncoder};
 use crewcraft_media_pace::{Flow, Pace, Report, is_again, is_picture};
-use crewcraft_sframe::{CipherSuite, Key, Sender};
+use crewcraft_sframe::{Key, Sender};
 use str0m::bwe::BweKind;
 use str0m::change::{SdpAnswer, SdpPendingOffer};
 use str0m::format::Codec;
@@ -31,8 +31,9 @@ use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 use zeroize::Zeroizing;
 
 pub use clean::Cleaner;
+pub use crewcraft_call_crypto::{Picture, SUITE};
 use incoming::Incoming;
-pub use video::{Picture, Seen};
+pub use video::Seen;
 use video::{Pictures, Watched};
 
 /// Other people one session can receive at the same time.
@@ -47,8 +48,6 @@ const REPORTS: Duration = Duration::from_secs(1);
 const BEHIND: Duration = Duration::from_millis(400);
 /// The least a camera gets beside a screen share, in bits a second.
 const CAMERA_LEAST: u32 = 60_000;
-/// SFrame's cipher suite for call media, the same in every client.
-pub const SUITE: CipherSuite = CipherSuite::Aes128GcmSha256;
 /// How long [`CallMedia::poll`] lets the caller wait at most.
 const IDLE: Duration = Duration::from_millis(100);
 /// Outputs taken from the session in one poll; the rest wait for the next.

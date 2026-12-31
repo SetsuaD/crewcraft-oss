@@ -39,7 +39,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crewcraft_media_auth::Verifier;
-use crewcraft_media_pace::{Flow, Pace, Report, is_again, is_picture};
+use crewcraft_media_pace::{Flow, MARK, Pace, Report, is_again, is_picture};
 use str0m::change::SdpOffer;
 use str0m::format::Codec;
 use str0m::media::{KeyframeRequestKind, MediaAdded, MediaData, MediaKind, Mid};
@@ -76,7 +76,7 @@ const REPORTS: Duration = Duration::from_secs(1);
 /// small writing alone takes a while on a slow connection.
 const BEHIND: Duration = Duration::from_secs(3);
 /// Frames of at most so many bytes go to somebody without room for the picture too. No picture is so small: it is the word
-/// that there is one, or that it is over.
+/// that it is over.
 const WORD: usize = 64;
 /// When so little waits, they get the pictures again.
 const CAUGHT_UP: Duration = Duration::from_millis(300);
@@ -674,7 +674,8 @@ impl MediaServer {
     }
 
     /// Send `data`, which `from` sent, to every other participant of its call that has a section for it. The bytes
-    /// are passed on as they came: the server never looks inside them.
+    /// are passed on as they came. Of a picture's the server reads the first one: a mark is for whoever does not get the
+    /// picture.
     fn forward(&mut self, from: ParticipantId, data: &MediaData) {
         let Some(call) = self.participants.get(&from).map(|p| p.call) else {
             return;
@@ -688,7 +689,9 @@ impl MediaServer {
             let Some(slot) = participant.slots.iter_mut().find(|slot| slot.source == Some((from, data.mid))) else {
                 continue;
             };
-            if slot.waits && data.data.len() > WORD {
+            let marks = data.data.first() == Some(&MARK) && slot.kind == MediaKind::Video;
+            let passes = if slot.waits { marks || data.data.len() <= WORD } else { !marks };
+            if !passes {
                 continue;
             }
             if participant.behind && slot.kind == MediaKind::Video {

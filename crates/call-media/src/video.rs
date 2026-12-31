@@ -1,24 +1,22 @@
 //! The pictures of a call: this person's camera and screen share out, the others' in (docs/CALLS.md, task T457). What is
 //! passed on here is VP8 frames as an encoder makes them and a decoder takes them; cameras and codecs are the caller's.
 //!
-//! Each picture is a stream of its own under the sender key, with its own key id ([`Picture::kid`]): SFrame makes another
-//! key and another count of it, so voice, camera and screen share never use one counter twice, and the key that opens a
-//! frame says whose it is and which of the two. The media server can neither read a frame nor pass one off as another's.
+//! How a frame is encrypted, and what of it can be read, is `crewcraft-call-crypto`'s.
 //!
 //! A frame builds on the one before, up to the last keyframe. The counters show when one is missing: nothing is handed on
 //! then until a keyframe is here, which is asked for.
 //!
-//! Beside the frames goes a mark each second, a frame of one byte. The media server passes it on to those whose connection
-//! has no room for the picture too, so that their app can say so.
+//! Beside the frames goes a mark each second. The media server passes it on to those whose connection has no room for the
+//! picture, so that their app can say so.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use crewcraft_sframe::{Header, Key, Sender};
+use crewcraft_call_crypto::{Picture, PictureKeys, PictureSender, Sealed, Shown, is_keyframe};
 use str0m::media::Mid;
 use zeroize::Zeroizing;
 
-use crate::{Error, SUITE};
+use crate::Error;
 
 /// Keys held for one person: the one they send under, and the one before while its last frames arrive.
 const KEYS: usize = 2;
@@ -28,32 +26,8 @@ const ASK_AGAIN: Duration = Duration::from_millis(500);
 const OVER: Duration = Duration::from_secs(5);
 /// A picture of which nothing but marks comes for so long has no room on this connection.
 const NO_ROOM: Duration = Duration::from_secs(3);
-/// The mark, and how often it goes out. No VP8 frame is so short.
-const MARK: &[u8] = &[1];
+/// How often the mark goes out.
 const MARKS: Duration = Duration::from_secs(1);
-
-/// The two pictures a person can show at the same time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Picture {
-    Camera,
-    Screen,
-}
-
-impl Picture {
-    pub const ALL: [Self; 2] = [Self::Camera, Self::Screen];
-
-    /// The key id of this picture under sender key `kid`; the voice has `kid` itself. `None` for one that leaves no room,
-    /// which no call reaches: they are counted from 1.
-    fn kid(self, kid: u64) -> Option<u64> {
-        (kid >> 32 == 0).then_some(kid | (self as u64 + 1) << 32)
-    }
-
-    /// The picture, and the sender key's id, that a frame's key id stands for.
-    fn of(kid: u64) -> Option<(Self, u64)> {
-        let picture = Self::ALL.into_iter().find(|picture| kid >> 32 == *picture as u64 + 1)?;
-        Some((picture, kid & u64::from(u32::MAX)))
-    }
-}
 
 /// What there is to see of the others.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,14 +40,9 @@ pub enum Seen {
     Gone { person: String, picture: Picture },
 }
 
-/// Whether a VP8 frame needs none before it.
-fn is_keyframe(frame: &[u8]) -> bool {
-    frame.first().is_some_and(|tag| tag & 1 == 0)
-}
-
 /// One picture of this person's on its way out.
 struct Outgoing {
-    sender: Option<Sender>,
+    sender: Option<PictureSender>,
     /// Something of it went out, and not that it is over.
     begun: bool,
     /// Somebody needs a keyframe.
@@ -102,8 +71,8 @@ impl Pictures {
 
     pub(crate) fn set_key(&mut self, kid: u64, base: &[u8]) -> Result<(), Error> {
         for picture in Picture::ALL {
-            let key = picture.kid(kid).map(|kid| Key::new(SUITE, kid, base).map_err(|_| Error::Key)).transpose()?;
-            *self.get(picture) = Outgoing { sender: key.map(Sender::new), ..Outgoing::default() };
+            let sender = PictureSender::new(picture, kid, base).map_err(|_| Error::Key)?;
+            *self.get(picture) = Outgoing { sender: Some(sender), ..Outgoing::default() };
         }
         Ok(())
     }
@@ -130,7 +99,7 @@ impl Pictures {
         let Some(sender) = &mut out.sender else { return Ok(None) };
         out.begun = true;
         out.wanted &= !is_keyframe(frame);
-        sender.encrypt(&[], frame).map(Some).map_err(|_| Error::Key)
+        sender.seal(frame).map(Some).map_err(|_| Error::Key)
     }
 
     /// The mark that this picture is shown, when it is time for one.
@@ -139,7 +108,7 @@ impl Pictures {
         let due = out.begun && out.marked.is_none_or(|last| now >= last + MARKS);
         let Some(sender) = out.sender.as_mut().filter(|_| due) else { return Ok(None) };
         out.marked = Some(now);
-        sender.encrypt(&[], MARK).map(Some).map_err(|_| Error::Key)
+        sender.mark().map(Some).map_err(|_| Error::Key)
     }
 
     /// The word that there is no more of this picture: a frame with nothing in it. What comes later starts anew.
@@ -147,14 +116,14 @@ impl Pictures {
         let out = self.get(picture);
         out.wanted = true;
         let Some(sender) = out.sender.as_mut().filter(|_| std::mem::take(&mut out.begun)) else { return Ok(None) };
-        sender.encrypt(&[], &[]).map(Some).map_err(|_| Error::Key)
+        sender.seal(&[]).map(Some).map_err(|_| Error::Key)
     }
 }
 
 struct PersonKey {
     kid: u64,
     base: Zeroizing<Vec<u8>>,
-    keys: [Key; 2],
+    keys: PictureKeys,
 }
 
 /// One picture of somebody else's.
@@ -162,7 +131,9 @@ struct Stream {
     kid: u64,
     /// The key it is under: with the same one it goes on after [`Watched::forget`], so nothing is shown twice.
     base: Zeroizing<Vec<u8>>,
+    /// The counts of the newest frame and the newest mark.
     newest: Option<u64>,
+    newest_mark: Option<u64>,
     /// Every frame since the last keyframe is here.
     whole: bool,
     /// Frames come that are of no use without a keyframe.
@@ -188,13 +159,11 @@ pub(crate) struct Watched {
 
 impl Watched {
     pub(crate) fn set_key(&mut self, person: &str, kid: u64, base: &[u8]) -> Result<(), Error> {
-        let [Some(camera), Some(screen)] = Picture::ALL.map(|picture| picture.kid(kid)) else { return Ok(()) };
         let keys = self.keys.entry(person.to_owned()).or_default();
         if keys.iter().any(|key| key.kid == kid && key.base[..] == *base) {
             return Ok(());
         }
-        let key = |kid| Key::new(SUITE, kid, base).map_err(|_| Error::Key);
-        let new = PersonKey { kid, base: Zeroizing::new(base.to_vec()), keys: [key(camera)?, key(screen)?] };
+        let new = PersonKey { kid, base: Zeroizing::new(base.to_vec()), keys: PictureKeys::new(kid, base).map_err(|_| Error::Key)? };
         // Another key under an id there was: they left and came back, and count from the start again.
         if keys.iter().any(|key| key.kid == kid) {
             keys.clear();
@@ -220,17 +189,16 @@ impl Watched {
         }
     }
 
-    /// A frame that came in section `mid`. Returns whether it was a picture's: the voice has other key ids.
+    /// A frame that came in section `mid`. Returns whether it was a picture's.
     pub(crate) fn take(&mut self, now: Instant, mid: Mid, frame: &[u8]) -> bool {
-        let Ok((header, _)) = Header::decode(frame) else { return false };
-        let Some((picture, kid)) = Picture::of(header.kid) else { return false };
+        let Some(sealed) = Sealed::read(frame) else { return false };
+        let kid = sealed.kid();
         // Everybody counts their key ids from 1: the key that opens it says who sent it.
         let opened = self.keys.iter().find_map(|(person, keys)| {
             let key = keys.iter().find(|key| key.kid == kid)?;
-            let data = key.keys.iter().find(|key| key.kid() == header.kid)?.decrypt(&[], frame).ok()?;
-            Some((person.clone(), key.base.clone(), data))
+            Some((person.clone(), key.base.clone(), key.keys.open(&sealed)?))
         });
-        let Some((person, base, data)) = opened else { return true };
+        let Some((person, base, (picture, shown))) = opened else { return true };
         let at = (person.clone(), picture);
         let held = |stream: &Stream| self.keys.get(&person).is_some_and(|keys| keys.iter().any(|key| key.base == stream.base));
         let before = self.streams.get(&at);
@@ -239,34 +207,48 @@ impl Watched {
             return true;
         }
         if before.is_none_or(|stream| stream.base != base) {
-            let shown = before.is_some_and(|stream| stream.shown);
-            let new =
-                Stream { kid, base, newest: None, whole: false, awaits: false, marks: None, no_room: false, shown, mid, last: now, asked: None };
+            let new = Stream {
+                kid,
+                base,
+                newest: None,
+                newest_mark: None,
+                whole: false,
+                awaits: false,
+                marks: None,
+                no_room: false,
+                shown: before.is_some_and(|stream| stream.shown),
+                mid,
+                last: now,
+                asked: None,
+            };
             self.streams.insert(at.clone(), new);
         }
         let Some(stream) = self.streams.get_mut(&at) else { return true };
+        let newest = if shown == Shown::Mark { &mut stream.newest_mark } else { &mut stream.newest };
         // Repeated or late: what came after it is already shown.
-        if stream.newest.is_some_and(|newest| header.ctr <= newest) {
+        if newest.is_some_and(|newest| sealed.count() <= newest) {
             return true;
         }
-        let next = stream.newest.is_some_and(|newest| header.ctr == newest + 1);
-        (stream.newest, stream.mid, stream.last) = (Some(header.ctr), mid, now);
-        if data.is_empty() {
-            self.gone(&person, picture);
-            return true;
-        }
-        let mark = data == MARK;
-        stream.whole = !mark && is_keyframe(&data) || stream.whole && next;
-        stream.awaits = !stream.whole;
-        if !mark {
-            stream.marks = None;
-        } else if !stream.whole && now >= *stream.marks.get_or_insert(now) + NO_ROOM && !stream.no_room {
-            (stream.shown, stream.no_room) = (true, true);
-            self.seen.push(Seen::NoRoom { person: person.clone(), picture });
-        }
-        if stream.whole && !mark {
-            (stream.shown, stream.no_room) = (true, false);
-            self.seen.push(Seen::Frame { person, picture, data });
+        let next = newest.replace(sealed.count()).is_some_and(|before| sealed.count() == before + 1);
+        (stream.mid, stream.last) = (mid, now);
+        match shown {
+            Shown::End => self.gone(&person, picture),
+            Shown::Mark => {
+                // The media server passes one on only while it keeps the picture back.
+                (stream.whole, stream.awaits) = (false, true);
+                if now >= *stream.marks.get_or_insert(now) + NO_ROOM && !stream.no_room {
+                    (stream.shown, stream.no_room) = (true, true);
+                    self.seen.push(Seen::NoRoom { person, picture });
+                }
+            }
+            Shown::Frame(data) => {
+                stream.whole = is_keyframe(&data) || stream.whole && next;
+                (stream.awaits, stream.marks) = (!stream.whole, None);
+                if stream.whole {
+                    (stream.shown, stream.no_room) = (true, false);
+                    self.seen.push(Seen::Frame { person, picture, data });
+                }
+            }
         }
         true
     }
