@@ -102,6 +102,11 @@ impl Window {
         self.status.colors = look.mark_colors();
     }
 
+    /// Whether this device asks programs to move less (T584).
+    pub(crate) fn less_motion(&self) -> bool {
+        self.colors.device.less_motion
+    }
+
     /// What the person chose since the last call, for the app to keep.
     pub fn take_colors(&mut self) -> Option<Choice> {
         std::mem::take(&mut self.colors.changed).then(|| self.colors.choice.clone())

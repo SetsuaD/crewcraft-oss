@@ -60,7 +60,8 @@ again when the server restarts.
 `Download { file, offset, length }` (up to 256 KiB per request) answers with the bytes. Membership in the file's
 room is checked on every request, and a file on a redacted message, or in a room the person has left, is not found.
 The client writes what it downloads to a file the person chose, or, for an inline image preview, keeps it in memory
-up to a size cap. CrewCraft opens nothing a server sends by itself; the person can, once it is saved (T514):
+up to a size cap. A preview that moves plays for 30 seconds, one frame decoded at a time; a picture of more than a million
+pixels a frame, and what goes beyond 64 MB of such files, shows its first frame only (T640). CrewCraft opens nothing a server sends by itself; the person can, once it is saved (T514):
 
 - **Open and Show in folder** follow a save on a computer, and stay in the Ctrl+K box. Open hands the file to the program
   the system has for it. It is offered only for documents, pictures, sound and video that hold no program: not for

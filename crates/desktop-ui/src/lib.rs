@@ -54,6 +54,7 @@ mod meeting_roles;
 pub mod meeting_series;
 mod members;
 mod mentions;
+mod moving;
 mod new_room;
 mod notifications;
 mod own_devices;
@@ -1460,6 +1461,8 @@ pub struct Window {
     storage: Option<(u64, u64)>,
     /// Image previews (T333): asked for, decoded and waiting for a texture, shown, or given up on.
     previews: HashMap<[u8; 16], Preview>,
+    /// Those that move (T640).
+    moving: moving::Moving,
     /// Each room's open call (T360a2).
     open_calls: HashMap<String, crewcraft_client_core::room_view::OpenCall>,
     /// Each room's call history lines by cursor (T360a2).
@@ -1728,6 +1731,8 @@ struct Bubbles<'a> {
     files: &'a std::collections::BTreeMap<u64, Vec<FileChip>>,
     /// Image previews by file id (T333).
     previews: &'a HashMap<[u8; 16], egui::TextureHandle>,
+    /// Which of them can move, and play (T640).
+    moving: &'a moving::Playing,
     /// The voice message that plays (T567).
     voice: voice::Heard,
     replies: &'a std::collections::BTreeMap<u64, usize>,
@@ -1805,6 +1810,8 @@ enum MessageAction {
     Save(FileChip),
     /// Play this voice message, or stop it (T567).
     Play(FileChip),
+    /// Play this moving picture, or pause it (T640).
+    Move([u8; 16]),
     /// Load more messages of this range, from its oldest end or its newest (T353); the control, if it had focus.
     Load(Unloaded, bool, Option<egui::Id>),
     /// Open the thread of the message at this cursor (T340b), from this control, which focus returns to when it
@@ -2271,7 +2278,10 @@ impl Window {
             Update::Storage { used, quota } => self.storage = Some((used, quota)),
             Update::Preview { file, bytes } => {
                 let state = match decode_preview(&bytes) {
-                    Some(image) => Preview::Decoded(image),
+                    Some(image) => {
+                        self.moving.add(file, &bytes);
+                        Preview::Decoded(image)
+                    }
                     None => Preview::Failed,
                 };
                 self.previews.insert(file, state);
@@ -2532,6 +2542,7 @@ impl Window {
                 self.saved_view = false;
                 self.storage = None;
                 self.previews.clear();
+                self.moving.clear();
                 self.call_lines.clear();
                 self.continued.clear();
                 self.calendar = calendar::Calendar::default();
@@ -3210,6 +3221,7 @@ impl Window {
         let mut action = None;
         let files = self.message_files.get(room).cloned().unwrap_or_default();
         let previews = self.shown_previews();
+        let moving = self.moving.playing(self.less_motion());
         let replies = self.reply_counts(room);
         let quotes = self.quotes.in_room(room);
         let origins = self.origins.get(room).cloned().unwrap_or_default();
@@ -3239,6 +3251,7 @@ impl Window {
             confirming: view.confirming,
             files: &files,
             previews: &previews,
+            moving: &moving,
             voice: self.voice.heard,
             replies: &replies,
             quotes: &quotes,
@@ -4413,6 +4426,11 @@ impl Window {
                 *state = Preview::Shown(texture);
             }
         }
+        let (less_motion, previews) = (self.less_motion(), &self.previews);
+        self.moving.go_on(ctx, less_motion, |file| match previews.get(file) {
+            Some(Preview::Shown(texture)) => Some(texture.clone()),
+            _ => None,
+        });
         for room in self.rooms.selected().into_iter().chain(self.chat_windows.rooms()).map(str::to_owned).collect::<Vec<_>>() {
             self.prepare_previews_in(&room, appeared);
         }
@@ -4607,6 +4625,7 @@ impl Window {
         let me = self.email.clone();
         let files = self.message_files.get(room).cloned().unwrap_or_default();
         let previews = self.shown_previews();
+        let moving = self.moving.playing(self.less_motion());
         let replies = std::collections::BTreeMap::new();
         let quotes = self.quotes.in_room(room);
         let origins = self.origins.get(room).cloned().unwrap_or_default();
@@ -4631,6 +4650,7 @@ impl Window {
             confirming: self.confirm_delete,
             files: &files,
             previews: &previews,
+            moving: &moving,
             voice: self.voice.heard,
             replies: &replies,
             quotes: &quotes,
@@ -4859,6 +4879,7 @@ impl Window {
                 self.actions.push(Action::Room(Command::LoadOlder { room: room.to_owned(), range, oldest }));
             }
             Some(MessageAction::Play(chip)) => self.play(&chip),
+            Some(MessageAction::Move(file)) => self.play_or_pause(file),
             Some(MessageAction::Save(chip)) => {
                 self.actions.push(Action::Room(Command::Save { file: chip.file, size: chip.size, name: chip.name, to: None }));
             }
@@ -5564,10 +5585,17 @@ fn own_bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut 
         if let Some(texture) = look.previews.get(&chip.file) {
             let size = texture.resolution_vec2();
             let scale = (PREVIEW_WIDTH.min(ui.available_width()) / size.x).min(1.0);
-            ui.with_layout(layout, |ui| ui.add(egui::Image::new((texture.id(), size * scale)).alt_text(chip.name.clone())));
+            let image = ui.with_layout(layout, |ui| ui.add(egui::Image::new((texture.id(), size * scale)).alt_text(chip.name.clone())));
+            if look.moving.contains_key(&chip.file) && ui.is_rect_visible(image.inner.rect) {
+                moving::drawn(ui, chip.file);
+            }
         }
         // A long name stands under its button. What Play and the time take is counted before it plays, so nothing jumps then.
-        let side_by_side = text_width(ui, &format!("Save {} {}", chip.name, chip.label())) + 40.0 + look.voice.width(ui, chip) < ui.available_width();
+        let side_by_side = text_width(ui, &format!("Save {} {}", chip.name, chip.label()))
+            + 40.0
+            + look.voice.width(ui, chip)
+            + moving::width(ui, look.moving, chip)
+            < ui.available_width();
         let row = if side_by_side { layout } else { Layout::top_down(if right { Align::Max } else { Align::Min }) };
         ui.with_layout(row, |ui| {
             // A file an import could not capture has no bytes to save (T350e).
@@ -5577,6 +5605,9 @@ fn own_bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut 
             }
             if look.voice.play_button(ui, chip) {
                 action = Some(MessageAction::Play(chip.clone()));
+            }
+            if moving::button(ui, look.moving, chip) {
+                action = Some(MessageAction::Move(chip.file));
             }
             if ui.add(small(ui, format!("Save {}", chip.name))).clicked() {
                 action = Some(MessageAction::Save(chip.clone()));
@@ -5829,8 +5860,18 @@ pub fn decode_preview(bytes: &[u8]) -> Option<egui::ColorImage> {
         if on_its_side { (decoded.height(), (u32::MAX, PREVIEW_WIDTH as u32)) } else { (decoded.width(), (PREVIEW_WIDTH as u32, u32::MAX)) };
     let mut small = if across > PREVIEW_WIDTH as u32 { decoded.thumbnail(most.0, most.1) } else { decoded };
     small.apply_orientation(turn);
-    let rgba = small.to_rgba8();
-    Some(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
+    Some(drawable(small))
+}
+
+/// A frame of a moving picture, at the size of its preview (T640).
+fn scaled_down(frame: image::DynamicImage) -> egui::ColorImage {
+    let wide = frame.width() > PREVIEW_WIDTH as u32;
+    drawable(if wide { frame.thumbnail(PREVIEW_WIDTH as u32, u32::MAX) } else { frame })
+}
+
+fn drawable(image: image::DynamicImage) -> egui::ColorImage {
+    let rgba = image.into_rgba8();
+    egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw())
 }
 
 /// An image within the limits of `decode_preview`, as it is stored, and how it is to be turned: a phone stores a photo as its

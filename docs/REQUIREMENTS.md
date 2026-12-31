@@ -125,6 +125,8 @@ organization plug in its own identity provider and authorization service instead
 - **Download and preview.** Membership is checked on every request. Common raster images and PDF may display inline;
   everything else downloads as an attachment. Responses are sandboxed, forbid content sniffing and are marked private
   and not cacheable. A file on a redacted message, or one the person can no longer reach, is not found.
+- **Moving pictures.** A GIF, animated WebP or animated PNG plays where its preview stands, and can be paused and played. It
+  stops by itself after a while, moves only where it can be seen, and waits to be asked on a device set to less motion.
 - **File browser.** Per room and across all of a person's rooms: substring search over file name, room name and
   uploader, a type filter (all, images, documents), and cursor paging in which each cursor is tied to the same person,
   room and query and access is re-checked on every page. Counts show rows loaded so far, never an implied total.
