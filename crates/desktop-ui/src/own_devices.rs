@@ -11,6 +11,8 @@ use egui::{Align2, Button, Id, Key, Label, RichText, ScrollArea, Ui, vec2};
 use crate::new_room::part;
 use crate::{Action, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, focus_if, live_label, shown_time};
 
+const YOUR_DEVICES: &str = "Your devices";
+
 /// A control of the dialog that keyboard focus moves to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Focus {
@@ -57,11 +59,16 @@ impl OwnDevices {
 
 impl Window {
     /// The button that opens the dialog: in the title bar, or `wide` in a phone's Account pane.
+    /// What the button says, when there is one.
+    pub(crate) fn own_devices_button_text(&self) -> Option<&'static str> {
+        self.own_devices.offered.then_some(YOUR_DEVICES)
+    }
+
     pub(crate) fn own_devices_button(&mut self, ui: &mut Ui, wide: bool) {
         if !self.own_devices.offered {
             return;
         }
-        let button = Button::new("Your devices");
+        let button = Button::new(YOUR_DEVICES);
         let button = if wide { ui.add_sized([ui.available_width(), TOUCH_TARGET], button) } else { ui.add(button) };
         if button.clicked() {
             self.open_own_devices(Some(button.id));

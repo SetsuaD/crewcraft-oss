@@ -1210,9 +1210,6 @@ pub struct SearchResult {
     pub snippet: String,
 }
 
-/// Below this width (in points) the title bar leaves out the server's name and gives its search boxes a second row.
-pub const TITLE_BAR_SERVER_WIDTH: f32 = 1050.0;
-
 /// The longest message search the window sends, in bytes (`proto::request::MAX_QUERY`).
 pub const MAX_SEARCH_BYTES: usize = 200;
 
@@ -1776,6 +1773,12 @@ pub const PHONE_MAX_WIDTH: f32 = 600.0;
 const WIDE_MIN_HEIGHT: f32 = 430.0;
 /// Below this width the tabs of the phone layout stand close together, and a dialog's buttons take more than one row.
 const TABS_WIDTH: f32 = 260.0;
+/// How wide a search box of the title bar is.
+const SEARCH_WIDTH: f32 = 180.0;
+/// How much of a long address the title bar shows at least beside the search boxes.
+const ADDRESS_WIDTH: f32 = 160.0;
+/// How much of a server's long name the title bar shows, or it leaves the name out.
+const SERVER_WIDTH: f32 = 80.0;
 /// What the Options button takes of the phone's conversation bar, and the least there is for the room's name beside it.
 const OPTIONS_WIDTH: f32 = 84.0;
 const NAME_WIDTH: f32 = 90.0;
@@ -2754,7 +2757,12 @@ impl Window {
 
     /// The room filter and the message search (T320c): Enter or the button sends the search, and the main pane then shows
     /// what it found.
+    /// The two boxes. They stay the same ones, with the keyboard and what is typed, when they move to the other row.
     fn search_boxes(&mut self, ui: &mut Ui, width: f32) {
+        new_room::part(ui, ("title-bar", "search"), |ui| self.search_boxes_ui(ui, width));
+    }
+
+    fn search_boxes_ui(&mut self, ui: &mut Ui, width: f32) {
         let label = ui.label("Search rooms");
         ui.add(TextEdit::singleline(&mut self.room_filter).hint_text("Type to filter").desired_width(width)).labelled_by(label.id);
         ui.add_space(16.0);
@@ -2778,6 +2786,18 @@ impl Window {
         }
     }
 
+    /// How wide the title bar must be for the search boxes to stand in it, beside a good part of the person's address.
+    fn title_bar_width(&self, ui: &Ui) -> f32 {
+        let (gap, padding) = (ui.spacing().item_spacing.x, 2.0 * ui.spacing().button_padding.x);
+        let texts =
+            [self.title(), &unread_words(self.rooms.total_unread()), "Search rooms", "Search messages"].map(|text| text_width(ui, text) + gap);
+        let (status, devices) = (self.status_button_text(), self.own_devices_button_text());
+        let buttons = [Some("Search"), Some("Sign out"), status.as_deref(), devices];
+        let buttons = buttons.into_iter().flatten().map(|text| text_width(ui, text) + padding + gap);
+        let boxes = 2.0 * (SEARCH_WIDTH + gap) + 32.0;
+        texts.iter().sum::<f32>() + buttons.sum::<f32>() + boxes + text_width(ui, &self.email).min(ADDRESS_WIDTH)
+    }
+
     fn chat_ui(&mut self, ui: &mut Ui) {
         if phone_layout(ui) {
             self.phone_chat_ui(ui);
@@ -2786,33 +2806,35 @@ impl Window {
         self.chat_escape(ui);
         egui::Panel::top("crewcraft-title-bar").show(ui, |ui| {
             // Too narrow for one row, the search boxes have a row of their own.
-            let one_row = ui.available_width() >= TITLE_BAR_SERVER_WIDTH;
+            let one_row = ui.available_width() >= self.title_bar_width(ui);
             ui.horizontal(|ui| {
                 ui.strong(self.title().to_owned());
                 if one_row {
                     ui.add_space(16.0);
-                    self.search_boxes(ui, 180.0);
+                    self.search_boxes(ui, SEARCH_WIDTH);
                 }
                 let total = self.rooms.total_unread();
                 if total > 0 {
-                    ui.label(format!("{total} unread"));
+                    ui.label(unread_words(total));
                 }
-                // The address and the server's name are cut short where they would cover something else.
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // The address and the server's name are cut short where they would cover something else; without place for a
+                // good part of it, the server is not named. The keyboard stays on a button when what is beside it changes.
+                let account = egui::UiBuilder::new().scope_id(egui::Id::unique("crewcraft-account")).layout(Layout::right_to_left(Align::Center));
+                ui.scope_builder(account, |ui| {
                     if ui.button("Sign out").clicked() {
                         self.actions.push(Action::SignOut);
                     }
                     self.own_devices_button(ui, false);
                     self.status_button(ui, false);
                     ui.add(egui::Label::new(&self.email).truncate());
-                    if one_row && !self.server.is_empty() {
+                    if !self.server.is_empty() && ui.available_width() >= text_width(ui, &self.server).min(SERVER_WIDTH) {
                         ui.add(egui::Label::new(RichText::new(&self.server).weak()).truncate());
                     }
                 });
             });
             if !one_row {
                 // Half of what the labels and the button leave.
-                let width = ((ui.available_width() - 320.0) / 2.0).clamp(80.0, 180.0);
+                let width = ((ui.available_width() - 320.0) / 2.0).clamp(80.0, SEARCH_WIDTH);
                 ui.horizontal_wrapped(|ui| self.search_boxes(ui, width));
             }
         });
@@ -5487,6 +5509,11 @@ fn confirm_delete_ui(ui: &mut Ui, cursor: u64, question: &str, focus_to: &mut Op
         *action = Some(MessageAction::Delete(cursor));
     }
     ui.label(question);
+}
+
+/// How many messages are unread, for the title bar; empty without any.
+fn unread_words(total: u32) -> String {
+    if total > 0 { format!("{total} unread") } else { String::new() }
 }
 
 /// How wide `text` is in one line, in the font of labels.

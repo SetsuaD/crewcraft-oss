@@ -248,10 +248,16 @@ impl Window {
     }
 
     /// The button that opens the dialog and says what others see: in the title bar, or `wide` in a phone's Account pane.
-    pub(crate) fn status_button(&mut self, ui: &mut Ui, wide: bool) {
-        let Some(own) = self.status.now.as_ref().map(|now| &now.own).filter(|_| self.status.offered) else { return };
+    /// What the button to the person's status says, once the status is known.
+    pub(crate) fn status_button_text(&self) -> Option<String> {
+        let own = self.status.now.as_ref().map(|now| &now.own).filter(|_| self.status.offered)?;
         let away = if self.away_now() { ", out of office" } else { "" };
-        let button = Button::new(format!("Status: {}{away}", state_words(own.state)));
+        Some(format!("Status: {}{away}", state_words(own.state)))
+    }
+
+    pub(crate) fn status_button(&mut self, ui: &mut Ui, wide: bool) {
+        let Some(text) = self.status_button_text() else { return };
+        let button = Button::new(text);
         let button = if wide { ui.add_sized([ui.available_width(), TOUCH_TARGET], button) } else { ui.add(button) };
         if button.clicked() {
             self.open_status(Some(button.id));

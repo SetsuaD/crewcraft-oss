@@ -1,0 +1,23 @@
+{
+  "id": "T588-title-bar",
+  "title": "The title bar covers nothing, at any width",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/own_devices.rs",
+    "crates/desktop-ui/src/status.rs",
+    "crates/desktop-ui/tests/window_fits.rs",
+    "docs/ACCESSIBILITY.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t588_title_bar.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t588_title_bar",
+  "depends_on": [
+    "T481-presence",
+    "T575-text-size"
+  ],
+  "spec": "On a window 1280 points wide the title bar cut the server's name to a crumb, which in the high contrast theme lay over the Search button. How wide the bar must be for one row is measured from what stands in it, with the status, the devices and the unread count; narrower, the search boxes have a row of their own, as before. The server is named only where a good part of its name fits, also beside a second row. The boxes and buttons are the same ones in both forms, so the keyboard and what is typed stay when a longer status or a new count changes the rows.",
+  "status": "done",
+  "context": [
+    "docs/ACCESSIBILITY.md"
+  ]
+}

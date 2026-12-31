@@ -6,7 +6,7 @@ use crewcraft_client_core::room_view::{OpenCall, QuoteLine, Quoted, Shown};
 use crewcraft_client_core::timeline::Line;
 use crewcraft_desktop_ui::appearance::{Appearance, Choice};
 use crewcraft_desktop_ui::quiet::QuietTimes;
-use crewcraft_desktop_ui::{Clock, FileChip, PHONE_MAX_WIDTH, SearchResult, TITLE_BAR_SERVER_WIDTH, Update, Window, fonts};
+use crewcraft_desktop_ui::{Clock, FileChip, PHONE_MAX_WIDTH, SearchResult, Update, Window, fonts};
 use crewcraft_proto::activity::{ActivityFilter, ActivityItem, ActivityKind, ActivitySnapshot};
 use crewcraft_proto::meeting::{Audience, Meeting, MeetingState};
 use crewcraft_proto::members::{Changes, MemberRole, Members};
@@ -65,7 +65,7 @@ fn assert_fits(h: &Harness<'_, Window>, what: &str) {
 #[test]
 fn nothing_is_covered_or_cut_off_at_any_width() {
     for unread in [0, 1280] {
-        for width in [NARROWEST, 720.0, 840.0, 960.0, TITLE_BAR_SERVER_WIDTH, TITLE_BAR_SERVER_WIDTH + 16.0, 1400.0] {
+        for width in [NARROWEST, 720.0, 840.0, 960.0, 1050.0, 1066.0, 1400.0] {
             let mut h = chat(width, 640.0, unread);
             assert_fits(&h, &format!("{width} wide, {unread} unread"));
             h.get_by_label("Attach file").click();
