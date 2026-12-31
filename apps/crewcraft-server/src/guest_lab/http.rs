@@ -1,5 +1,6 @@
-//! One bounded HTTP/1.1 exchange on the lab listener's deadline-limited HTTPS stream. `events` holds its answer until there
-//! is news (task T370k); every other route answers at once.
+//! One bounded HTTP/1.1 exchange on the guest listener's deadline-limited HTTPS stream. `events` holds its answer until there
+//! is news (task T370k); every other route answers at once. On the public entrance every address begins with `/m/<gate>`, and
+//! nothing is said to who shows no good one (task T370p).
 
 use std::io::{self, Read, Write};
 use std::net::IpAddr;
@@ -10,6 +11,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use crewcraft_proto::guest::GuestState;
 use crewcraft_server_core::durable::DurableServer;
 use crewcraft_server_core::guest_calls::{GuestSeal, GuestView, MAX_SEALS};
+use crewcraft_server_core::guest_gate::GATE_LEN;
 use crewcraft_server_core::guests::{GuestBearer, GuestEntrance, GuestError, GuestKnock, GuestPreview, GuestProof};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -41,7 +43,7 @@ const PAGE_CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'
 const PAGE_DEADLINE: Duration = Duration::from_secs(30);
 const _: () = assert!(PAGE.len() <= 8 * 1024);
 
-enum Problem {
+pub(super) enum Problem {
     Malformed,
     Refused,
     LargeBody,
@@ -136,7 +138,39 @@ fn decode_proof(authorization: Option<&[u8]>) -> Option<GuestProof> {
     Some(GuestProof { meeting: u64::from_be_bytes(*meeting), guest: u64::from_be_bytes(*guest), bearer: GuestBearer(bearer.try_into().ok()?) })
 }
 
-fn parse_head(bytes: &[u8], authority: &str, origin: &str) -> Result<Option<(Head, usize)>, Problem> {
+/// Where the listener stands.
+pub(super) struct Front<'a> {
+    pub authority: &'a str,
+    pub origin: &'a str,
+    /// Its addresses begin with a gate.
+    pub public: bool,
+}
+
+const GATE_PATH: &str = "/m/";
+
+/// The gate in a request's first line, once that has come whole; `Some(None)` when there is none in it.
+fn gate_in(bytes: &[u8]) -> Option<Option<&str>> {
+    let end = bytes.iter().position(|byte| *byte == b'\n')?;
+    let gate = std::str::from_utf8(&bytes[..end]).ok().and_then(|line| {
+        let (gate, rest) = line.split(' ').nth(1)?.strip_prefix(GATE_PATH)?.split_at_checked(GATE_LEN)?;
+        (rest.is_empty() || rest.starts_with(['/', '?'])).then_some(gate)
+    });
+    Some(gate)
+}
+
+/// `path` as the lab has it, without the gate. A mail program may add a query to a link; the page takes none.
+fn behind_gate(path: &str) -> Option<String> {
+    let rest = path.strip_prefix(GATE_PATH)?.get(GATE_LEN..)?;
+    match rest {
+        "" => Some("/guest/".to_owned()),
+        "/" => None,
+        _ if rest.starts_with('?') => Some("/guest/".to_owned()),
+        _ if rest.starts_with("/v1/") => Some(rest.to_owned()),
+        _ => Some(format!("/guest{rest}")),
+    }
+}
+
+fn parse_head(bytes: &[u8], &Front { authority, origin, public }: &Front<'_>) -> Result<Option<(Head, usize)>, Problem> {
     let mut fields = [httparse::EMPTY_HEADER; MAX_FIELDS];
     let mut request = httparse::Request::new(&mut fields);
     let head_len = match request.parse(bytes) {
@@ -168,12 +202,14 @@ fn parse_head(bytes: &[u8], authority: &str, origin: &str) -> Result<Option<(Hea
     if !host.is_some_and(|host| host.eq_ignore_ascii_case(authority.as_bytes())) {
         return Err(Problem::Malformed);
     }
+    let path = if public { request.path.and_then(behind_gate) } else { request.path.map(str::to_owned) };
+    let path = path.as_deref();
     let route = match request.method {
         Some("GET") => {
             if length.unwrap_or_default() != 0 {
                 return Err(Problem::Malformed);
             }
-            match request.path {
+            match path {
                 Some("/guest/") => Route::Page(header(fields, "Cookie")?.and_then(Choice::of)),
                 Some(path) if path.starts_with("/guest/") => Route::File(path.to_owned()),
                 _ => return Err(Problem::Refused),
@@ -183,7 +219,7 @@ fn parse_head(bytes: &[u8], authority: &str, origin: &str) -> Result<Option<(Hea
             if request_origin != Some(origin.as_bytes()) || content_type != Some(JSON.as_bytes()) || length.is_none() {
                 return Err(Problem::Malformed);
             }
-            Route::Api(match request.path {
+            Route::Api(match path {
                 Some("/v1/guest/lookup") => ApiRoute::Lookup,
                 Some("/v1/guest/knock") => ApiRoute::Knock,
                 Some("/v1/guest/status") => ApiRoute::Status(decode_proof(authorization)),
@@ -333,7 +369,7 @@ enum Reply {
 }
 
 /// The rooms, when they come free soon. A guest never queues behind them for longer.
-fn soon(rooms: &Mutex<DurableServer>) -> Result<MutexGuard<'_, DurableServer>, Problem> {
+pub(super) fn soon(rooms: &Mutex<DurableServer>) -> Result<MutexGuard<'_, DurableServer>, Problem> {
     let until = Instant::now() + ROOMS_WAIT;
     loop {
         match rooms.try_lock() {
@@ -526,12 +562,10 @@ fn write_problem(stream: &mut impl Write, problem: Problem) -> io::Result<()> {
 }
 
 /// The page and what it loads. It runs only what is served here, and speaks with nobody else.
-fn respond_page(stream: &mut impl Write, content_type: &str, body: &[u8], file: bool) -> io::Result<()> {
-    // The name of a file changes with what is in it.
-    let kept = if file { "Cache-Control: max-age=31536000, immutable\r\nContent-Encoding: gzip" } else { "Cache-Control: no-store" };
+fn respond_page(stream: &mut impl Write, content_type: &str, body: &[u8], kept: &str) -> io::Result<()> {
     write!(
         stream,
-        "HTTP/1.1 200 OK\r\nConnection: close\r\n{kept}\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n\
+        "HTTP/1.1 200 OK\r\nConnection: close\r\nCache-Control: {kept}\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n\
          Content-Security-Policy: {PAGE_CSP}\r\nPermissions-Policy: camera=(self), microphone=(self), display-capture=(self)\r\n\
          Content-Type: {content_type}\r\nContent-Length: {}\r\n\r\n",
         body.len()
@@ -559,20 +593,33 @@ fn respond(stream: &mut impl Write, status: &str, content_type: Option<&str>, bo
 
 pub(super) fn serve(
     stream: &mut Stream,
-    (authority, origin): (&str, &str),
+    front: &Front<'_>,
+    admit: &mut dyn FnMut(&str) -> bool,
     desk: &Desk<'_>,
     peer: IpAddr,
     wait: &dyn Fn() -> bool,
 ) -> io::Result<()> {
     let mut bytes = Zeroizing::new(vec![0; MAX_HEAD]);
     let mut used = 0;
+    // Nothing is said before.
+    let mut gate: Option<String> = None;
     let (head, head_len) = loop {
         let count = stream.read(&mut bytes[used..MAX_HEAD])?;
+        if front.public && gate.is_none() {
+            match gate_in(&bytes[..used + count]) {
+                Some(Some(shown)) if admit(shown) => gate = Some(shown.to_owned()),
+                None if count > 0 && used + count < MAX_HEAD => {
+                    used += count;
+                    continue;
+                }
+                _ => return Err(io::ErrorKind::PermissionDenied.into()),
+            }
+        }
         if count == 0 {
             return if used == 0 { Ok(()) } else { write_problem(stream, Problem::Malformed) };
         }
         used += count;
-        match parse_head(&bytes[..used], authority, origin) {
+        match parse_head(&bytes[..used], front) {
             Ok(Some(parsed)) => break parsed,
             Ok(None) => {}
             Err(problem) => return write_problem(stream, problem),
@@ -596,13 +643,15 @@ pub(super) fn serve(
 
     match head.route {
         Route::Page(choice) => match desk.page {
-            Some(page) => respond_page(stream, "text/html; charset=utf-8", page.index(choice).as_bytes(), false),
+            Some(page) => respond_page(stream, "text/html; charset=utf-8", page.index(choice, gate.as_deref()).as_bytes(), "no-store"),
             None => respond(stream, "200 OK", Some("text/html; charset=utf-8"), PAGE.as_bytes(), false),
         },
         Route::File(path) => match desk.page.and_then(|page| page.file(&path)) {
             Some(File { content_type, gzipped }) => {
                 stream.sock.set_deadline(Instant::now() + PAGE_DEADLINE);
-                respond_page(stream, content_type, gzipped, true)
+                // The name of a file changes with what is in it. A public address has the gate in it, and leaves nothing behind.
+                let kept = if front.public { "no-store" } else { "max-age=31536000, immutable" };
+                respond_page(stream, content_type, gzipped, &format!("{kept}\r\nContent-Encoding: gzip"))
             }
             None => write_problem(stream, Problem::Refused),
         },

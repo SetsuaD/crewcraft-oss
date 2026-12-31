@@ -189,6 +189,7 @@ impl LabRuntime {
             .with_media(self.media.as_ref().and_then(MediaLink::check))
             .with_service_refusals(self.refusals.clone())
             .with_feedback(self.feedback.clone())
+            .with_guests(self.guest_lab.as_ref().and_then(GuestLab::entrance).map(|entrance| entrance.certificate()))
             .with_audit(self.audit.clone());
         let audit = self.audit.clone();
         let beside = move |stopped: &dyn Fn() -> bool, accounts: &Mutex<AccountStore>, rooms: &Mutex<DurableServer>, now_ms: &dyn Fn() -> u64| {
@@ -254,7 +255,7 @@ impl LabRuntime {
                     let launched = thread::Builder::new().name("guest-lab".into()).spawn_scoped(scope, move || {
                         let result = guest.serve(finished, rooms, move || clock());
                         if result.is_err() {
-                            eprintln!("crewcraft-server: guest lab listener stopped");
+                            eprintln!("crewcraft-server: guests' listener stopped");
                         }
                         result
                     });

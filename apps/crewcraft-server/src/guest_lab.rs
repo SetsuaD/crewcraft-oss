@@ -1,7 +1,9 @@
-//! Separate loopback HTTPS ingress for the synthetic browser guest lobby.
+//! The HTTPS listener for guests, apart from the staff's. Without a gate it is a lab and only on loopback (task T370f); with
+//! `guests.toml` it is the entrance that faces the internet (`public`, task T370p).
 
 mod http;
 mod page;
+pub mod public;
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -85,12 +87,15 @@ impl ConnectionBudget {
 }
 
 /// A guest listener with its own HTTPS identity. It shares no staff accept or authentication path.
+#[must_use]
 pub struct GuestLab {
     listener: Listener,
     authority: String,
     config: Arc<ServerConfig>,
     relay: Option<Arc<dyn GuestRelay>>,
     page: Option<page::Page>,
+    /// What stands in front of it when it faces the internet.
+    entrance: Option<Arc<public::Entrance>>,
 }
 
 impl GuestLab {
@@ -115,7 +120,7 @@ impl GuestLab {
             .with_no_client_auth()
             .with_single_cert(identity.0, identity.1)
             .map_err(io::Error::other)?;
-        Ok(Self { listener, authority, config: Arc::new(tls), relay: None, page: None })
+        Ok(Self { listener, authority, config: Arc::new(tls), relay: None, page: None, entrance: None })
     }
 
     /// Send guests' offers to `relay`. Without one, the call goes on without them.
@@ -135,16 +140,31 @@ impl GuestLab {
         self.listener.local_addr()
     }
 
+    /// The host in the addresses of this listener, with its port unless it is HTTPS's own.
+    pub fn authority(&self) -> &str {
+        &self.authority
+    }
+
+    /// Of the entrance that faces the internet; the lab has none.
+    pub fn entrance(&self) -> Option<Arc<public::Entrance>> {
+        self.entrance.clone()
+    }
+
     /// Run until shutdown with separate TLS and HTTP I/O deadlines and a budget before either.
     pub fn serve(self, shutdown: &AtomicBool, rooms: Arc<Mutex<DurableServer>>, now_ms: impl Fn() -> u64 + Send + Sync + 'static) -> io::Result<()> {
-        let Self { listener, authority, config, relay, page } = self;
+        let Self { listener, authority, config, relay, page, entrance } = self;
         let origin = format!("https://{authority}");
         let budget = Mutex::new(ConnectionBudget { expires: Instant::now(), total: 0, per_source: BTreeMap::new() });
-        listener.serve(shutdown, move |tcp| {
+        listener.serve_admitting(shutdown, move |tcp, place| {
             let Ok(peer) = tcp.peer_addr() else { return };
             let peer = peer.ip().to_canonical();
-            if !peer.is_loopback() || !budget.lock().is_ok_and(|mut state| state.take(peer, Instant::now())) {
-                return;
+            match &entrance {
+                Some(entrance) => entrance.prepare(now_ms()),
+                None => {
+                    if !peer.is_loopback() || !budget.lock().is_ok_and(|mut state| state.take(peer, Instant::now())) || !place.claim() {
+                        return;
+                    }
+                }
             }
             let (Ok(connection), Ok(watched)) = (ServerConnection::new(config.clone()), tcp.try_clone()) else { return };
             let mut stream = StreamOwned::new(connection, DeadlineSocket::new(tcp, Instant::now() + DEADLINE));
@@ -155,15 +175,33 @@ impl GuestLab {
             }
             stream.sock.set_deadline(Instant::now() + DEADLINE);
             let desk = http::Desk { rooms: &rooms, relay: relay.as_deref(), now: &now_ms, page: page.as_ref() };
-            let _ = http::serve(&mut stream, (&authority, &origin), &desk, peer, &|| still_waits(&watched));
-            stream.conn.send_close_notify();
-            let _ = stream.flush();
+            let front = http::Front { authority: &authority, origin: &origin, public: entrance.is_some() };
+            let served = match &entrance {
+                Some(entrance) if !entrance.awake(&rooms, now_ms()) => return,
+                // The place counts from here: whoever shows no gate never keeps a guest out.
+                Some(entrance) => {
+                    let mut admit = |gate: &str| entrance.admits(gate, &rooms, now_ms()) && place.claim();
+                    http::serve(&mut stream, &front, &mut admit, &desk, peer, &|| still_waits(&watched))
+                }
+                None => http::serve(&mut stream, &front, &mut |_| false, &desk, peer, &|| still_waits(&watched)),
+            };
+            if served.is_ok() || entrance.is_none() {
+                stream.conn.send_close_notify();
+                let _ = stream.flush();
+            }
         })
     }
 }
 
-/// Guest serving is disabled by default. A configured listener uses fixed, separate lab PEM files.
+/// Guest serving is disabled by default. `guests.toml` turns the public entrance on. A lab listener uses fixed, separate lab
+/// PEM files.
 pub fn load(data: &Path) -> io::Result<Option<GuestLab>> {
+    if let Some(entrance) = public::load(data)? {
+        if data.join(CONFIG_FILE).exists() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("take {CONFIG_FILE} away: {} is there too", public::GUESTS_FILE)));
+        }
+        return Ok(Some(entrance));
+    }
     let bytes = match read_file(&data.join(CONFIG_FILE), SETTINGS_LIMIT, false) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),

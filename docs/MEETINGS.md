@@ -241,6 +241,27 @@ MIT OR Apache-2.0. Check the pinned release and locked graph with the repository
 before implementation. Framing follows the fixed-length subset described in
 [RFC 9112 section 6](https://www.rfc-editor.org/rfc/rfc9112.html#section-6).
 
+### The entrance that faces the internet
+
+The lab above listens on loopback only. `guests.toml` in the data directory turns on the same listener for a network (task
+T370p; [SERVER.md](SERVER.md#let-guests-in-from-the-internet) says how to set it up). There, every address begins with
+`/m/<gate>`, as the link of an invitation does ([plan](plans/EXTERNAL-MEETINGS.md), section 3): the page is at `/m/<gate>`,
+and `/m/<gate>/v1/guest/lookup` and the others are the routes above.
+
+- **Without a gate there is no answer.** A gate is made by this server for one meeting and says when the link ends. A
+  request whose first line has none, a made-up one, or one of a link that is closed, cancelled or over ends the connection
+  with no byte. Only behind a good gate is there an error message.
+- **Dark when idle.** While no guest link of the server is live, a connection ends after the TLS handshake, before it can
+  ask anything.
+- **The certificate** is shown only to a client that names the host. The server looks at its files once a minute and takes
+  a new certificate without a restart. One that does not fit its key or the host is not taken, and the one before stays.
+- **Places.** Whoever has shown no gate takes no place from a guest. One address holds a share of the places at most.
+- **Nothing is kept.** Every answer is `no-store`, also the page's files, because their addresses have the gate in them.
+- `guest-gate.key`, made at the first start, makes the gates. Without it, or with another, every link sent out so far is
+  turned away.
+
+The app does not make links with a gate yet (task T370r), so nobody has one to open.
+
 ### Guests in the call
 
 A guest who was let in may be in the call that a colleague started for the meeting (task T370k). They publish a call key

@@ -44,6 +44,7 @@ use serde_json::{Map, Value, json};
 use crate::audit_file::Audit;
 use crate::external_signin::ExternalSignIn;
 use crate::feedback::FeedbackDesk;
+use crate::guest_lab::public::GuestCertificate;
 use crate::lab_installation::{ACCOUNTS, ROOMS};
 use crate::media_check::MediaCheck;
 use crate::server_install::{self, ServerConfig};
@@ -184,6 +185,8 @@ pub struct HealthProbe {
     feedback: Option<Arc<FeedbackDesk>>,
     refusals: Option<Arc<ServiceRefusals>>,
     audit: Option<Arc<Audit>>,
+    /// What guests' browsers see (task T370p).
+    guests: Option<Arc<GuestCertificate>>,
 }
 
 impl HealthProbe {
@@ -201,6 +204,7 @@ impl HealthProbe {
             feedback: None,
             refusals: None,
             audit: None,
+            guests: None,
         }
     }
 
@@ -219,6 +223,12 @@ impl HealthProbe {
     /// Also check that administrative actions can be, and were, recorded in `audit` (task T620k).
     pub fn with_audit(mut self, audit: Arc<Audit>) -> Self {
         self.audit = Some(audit);
+        self
+    }
+
+    /// Also look at the certificate of the guests' entrance (task T370p).
+    pub fn with_guests(mut self, certificate: Option<Arc<GuestCertificate>>) -> Self {
+        self.guests = certificate;
         self
     }
 
@@ -261,6 +271,7 @@ impl HealthProbe {
         report.add("authorizer", if deciding.is_some() { self.authorizer.wait(deadline).into() } else { State::NotConfigured });
         report.add("media_server", if self.media.is_some() { self.media_server.wait(deadline).into() } else { State::NotConfigured });
         report.add("feedback", if self.feedback.is_some() { self.feedback_service.wait(deadline).into() } else { State::NotConfigured });
+        report.add("guest_entrance", self.guests.as_ref().map_or(State::NotConfigured, |guests| guests.check(now_ms).into()));
         if let Some(refusals) = &self.refusals {
             report.set_service_refusals(refusals.shown(REFUSALS_BYTES));
         }

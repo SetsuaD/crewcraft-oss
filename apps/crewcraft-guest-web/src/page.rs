@@ -22,7 +22,7 @@ use web_sys::{
 use crate::call::{Connection, capture, stream_of};
 use crate::frames::{Kind, Seen};
 use crate::js;
-use crate::visit::{Ask, Do, Ending, Event, Request, Stage, Trouble, Visit};
+use crate::visit::{Ask, Do, Ending, Event, Request, Stage, Trouble, Visit, behind};
 use crate::worker::{Said, Told};
 
 /// From how loud somebody counts as speaking, and for how many ticks after.
@@ -196,7 +196,8 @@ fn ask(window: &Window, request: &Request) -> Promise {
     init.set_headers(&js::object(&headers));
     // A goodbye goes out although the page is closing.
     js::set(&init, "keepalive", &(request.ask == Ask::Leave).into());
-    window.fetch_with_str_and_init(request.route(), &init)
+    let path = window.location().pathname().unwrap_or_default();
+    window.fetch_with_str_and_init(&format!("{}{}", behind(&path), request.route()), &init)
 }
 
 async fn answer(asked: Promise) -> Option<(u16, String)> {

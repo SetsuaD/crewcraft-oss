@@ -246,6 +246,11 @@ fn code_in(text: &str) -> Option<String> {
     GuestCode(code.clone()).is_valid().then_some(code)
 }
 
+/// What the addresses of requests begin with, on a page at `path`: the gate of the link it was opened with.
+pub fn behind(path: &str) -> &str {
+    if path.starts_with("/m/") { path } else { "" }
+}
+
 fn key_of(text: &str) -> Option<[u8; 32]> {
     URL_SAFE_NO_PAD.decode(text).ok()?.try_into().ok()
 }

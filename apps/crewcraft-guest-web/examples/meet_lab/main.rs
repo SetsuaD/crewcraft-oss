@@ -10,13 +10,14 @@ mod browser;
 
 use std::collections::BTreeMap;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs, thread};
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use browser::Browser;
 use crewcraft_audio::FRAME_SAMPLES;
 use crewcraft_call_crypto::{CallCrypto, Picture, Send};
@@ -26,13 +27,12 @@ use crewcraft_media_auth::Issuer;
 use crewcraft_pki::Authority;
 use crewcraft_proto::guest::{GuestDecision, GuestMeetingChange, GuestMeetingDraft, GuestReply, GuestState};
 use crewcraft_server::device_session::RelayRefusal;
-use crewcraft_server::guest_lab::{GuestLab, GuestRelay};
+use crewcraft_server::guest_lab::{self, GuestLab, GuestRelay};
 use crewcraft_server_core::calls::SealedKey;
 use crewcraft_server_core::durable::DurableServer;
 use crewcraft_server_core::guests::{GuestProof, MIN_LINK_MS};
 use crewcraft_server_core::media::MediaIssuer;
 use crewcraft_video::{Decoder, Encoder, Frame};
-use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 
 const HOST: &str = "ana.lee@example.org";
 const MEDIA: &str = "media.example.org";
@@ -208,6 +208,29 @@ fn own_address() -> Ipv4Addr {
     }
 }
 
+/// The entrance as it faces the internet (task T370p), for this computer only.
+fn entrance(folder: &Path, page: &Path) -> GuestLab {
+    let data = folder.join(format!("entrance-{}", now_ms()));
+    fs::create_dir(&data).unwrap();
+    let ca = Authority::create_root("Lab CA", now_ms()).unwrap();
+    let new = ca.server_certificate("localhost", now_ms()).unwrap();
+    let pem = |label: &str, der: &[u8]| format!("-----BEGIN {label}-----\n{}\n-----END {label}-----\n", STANDARD.encode(der));
+    fs::write(data.join("guests.pem"), new.chain.iter().map(|der| pem("CERTIFICATE", der)).collect::<String>()).unwrap();
+    fs::write(data.join("guests-key.pem"), pem("PRIVATE KEY", &new.key_pkcs8)).unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(data.join("guests-key.pem"), std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    // The address stands in the settings before it is listened on.
+    let address = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap();
+    let page = fs::canonicalize(page).unwrap();
+    let settings = format!(
+        "[guests]\nlisten = \"{address}\"\nhost = \"localhost:{}\"\ncertificate = \"guests.pem\"\nkey = \"guests-key.pem\"\npage = \"{}\"\n",
+        address.port(),
+        page.display().to_string().replace('\\', "\\\\")
+    );
+    fs::write(data.join(guest_lab::public::GUESTS_FILE), settings).unwrap();
+    guest_lab::load(&data).unwrap().unwrap()
+}
+
 fn setup(folder: &Path) -> (DurableServer, String, u64, String) {
     let mut rooms = DurableServer::open(&folder.join(format!("rooms-{}", now_ms()))).unwrap();
     let room = rooms.create_room(HOST, "Planning").unwrap();
@@ -244,12 +267,9 @@ fn main() {
     let server = Mutex::new(MediaServer::new(Config { server_name: MEDIA.to_owned(), trusted_key: issuer.public_key(), address }));
     let media = Arc::new(Media { server, issuer, socket, room: room.clone(), rooms: rooms.clone() });
 
-    let ca = Authority::create_root("Lab CA", now_ms()).unwrap();
-    let cert = ca.server_certificate("localhost", now_ms()).unwrap();
-    let identity = (cert.chain.into_iter().map(CertificateDer::from).collect(), PrivatePkcs8KeyDer::from(cert.key_pkcs8).into());
-    let entrance = GuestLab::bind((Ipv4Addr::LOCALHOST, 0).into(), "localhost", identity).unwrap();
-    let entrance = entrance.with_media(media.clone()).with_page(&page).unwrap();
-    let url = format!("https://localhost:{}/guest/#{code}", entrance.local_addr().unwrap().port());
+    let entrance = entrance(&folder, &page).with_media(media.clone());
+    let gate = entrance.entrance().unwrap().gate(meeting, now_ms() + MIN_LINK_MS);
+    let url = format!("https://{}/m/{gate}#{code}", entrance.authority());
     let stop = Arc::new(AtomicBool::new(false));
     let got = Arc::new(Mutex::new(Got::default()));
     let entrance: thread::JoinHandle<io::Result<()>> = {

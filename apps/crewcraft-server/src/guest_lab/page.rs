@@ -39,6 +39,8 @@ pub(super) struct File {
 
 pub(super) struct Page {
     index: String,
+    /// The folder of the files in the page's address.
+    version: String,
     /// By path.
     files: BTreeMap<String, File>,
 }
@@ -76,14 +78,19 @@ impl Page {
             .for_each(|(name, file)| all.update(Sha256::digest(name).iter().chain(&Sha256::digest(&file.gzipped)).copied().collect::<Vec<u8>>()));
         let version = URL_SAFE_NO_PAD.encode(&all.finalize()[..12]);
         let index = index.replace(&format!("\"{FOLDER}/"), &format!("\"{version}/"));
-        Ok(Self { index, files: found.into_iter().map(|(name, file)| (format!("/guest/{version}/{name}"), file)).collect() })
+        Ok(Self { index, files: found.into_iter().map(|(name, file)| (format!("/guest/{version}/{name}"), file)).collect(), version })
     }
 
-    pub fn index(&self, choice: Option<Choice>) -> String {
-        match choice {
+    /// The page. At an address that ends with `gate`, everything it loads lies behind that.
+    pub fn index(&self, choice: Option<Choice>, gate: Option<&str>) -> String {
+        let index = match choice {
             Some(Choice::Light) => self.index.replacen("<html", "<html data-theme=\"light\"", 1),
             Some(Choice::Dark) => self.index.replacen("<html", "<html data-theme=\"dark\"", 1),
             None => self.index.clone(),
+        };
+        match gate {
+            Some(gate) => index.replace(&format!("\"{}/", self.version), &format!("\"{gate}/{}/", self.version)),
+            None => index,
         }
     }
 

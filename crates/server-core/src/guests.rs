@@ -656,6 +656,16 @@ impl DurableServer {
         Ok(())
     }
 
+    /// Whether the link to `meeting` lets anybody in now.
+    pub fn guest_link_live(&self, meeting: u64, now_ms: u64) -> bool {
+        self.guests.live(meeting, now_ms).is_ok()
+    }
+
+    /// Whether any link does.
+    pub fn any_guest_link_live(&self, now_ms: u64) -> bool {
+        self.guests.deadlines.last().is_some_and(|(at, _)| now_ms < *at)
+    }
+
     pub fn guest_lobby_state(&self, room: &str, user: &str) -> Option<(u64, u32)> {
         let service = self.server.room(room).ok()?;
         if service.role(user)? == Role::Guest || service.is_read_only() {

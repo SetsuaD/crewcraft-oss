@@ -25,9 +25,9 @@ call keys (T360c, T360d1 to T360d3) and Opus audio (T360e2). [MEETINGS.md](../ME
 | Piece | State on `main` | Missing for a guest meeting |
 |---|---|---|
 | Guest meeting record, link code, lobby, admit, decline, remove, close | done (T370c, T370d) | nothing |
-| Guest entrance over HTTPS: lookup, knock, status, leave | done, loopback lab only (T370f) | a public mode that stays dark (section 3); media signalling and events are there (T370k) |
+| Guest entrance over HTTPS: lookup, knock, status, leave | done: in the loopback lab (T370f), with media signalling and events (T370k), and on an entrance that stays dark to strangers (T370p) | a soak and the owner's review (G5, G6) |
 | Media server: admission by credential, forwarding, drops | done: audio (T363a), camera and screen share (T363c) | TCP for networks that block UDP |
-| Gate tokens for guest links | made and checked (T370g) | the key kept on disk and the listener that asks for a gate (T370p) |
+| Gate tokens for guest links | made and checked (T370g), and asked for by the entrance (T370p) | links with a gate in the app (T370r) |
 | Guest media credential and offer relay check | done (T370e), with its route (T370k) | nothing |
 | SFrame and sealed sender keys | done for enrolled devices (T360c, T360d) and for a guest's keys (T370k) | nothing (T370m) |
 | A guest page that does anything | done (T370l): see, hear, be seen and heard, share a screen, encrypted (T370m); tried in Chromium and Firefox by the lab (T370n) | Safari, and a real phone |
@@ -44,7 +44,7 @@ call keys (T360c, T360d1 to T360d3) and Opus audio (T360e2). [MEETINGS.md](../ME
 | `crates/server-core` | `guest_gate` (minting and checking gate tokens, section 3), guests in the call (`guest_calls`), the join window |
 | `crates/client-core` | `invitation` (iCalendar, the email message, the join link), the host's "join in browser" request |
 | `crates/sframe` | unchanged; compiled to WebAssembly as well, so the browser uses the same SFrame code as the apps |
-| `apps/crewcraft-server` | the public guest listener (from the T370f lab), its budgets and certificate reload, the offer and event routes |
+| `apps/crewcraft-server` | the public guest listener (`guest_lab::public`, on the T370f lab's code), its budgets and certificate reload, the offer and event routes |
 | `apps/crewcraft-media` | video and screen-share forwarding, keyframe requests, ICE over TCP |
 | `apps/crewcraft-guest-web` (new) | the guest and host browser client: device check, lobby, call stage, SFrame in the browser's encoded transform. Rust to WebAssembly through `wasm-bindgen` and `web-sys`, no handwritten JavaScript (AGENTS.md rule 11). Served by the guest listener |
 | `apps/crewcraft` and `crates/desktop-ui` | "Invite guests" (writes the invitation), "Join in browser" for the host, lobby control (already there) |
@@ -146,7 +146,7 @@ served.
 |---|---|
 | completes TLS and sends a request whose path does not start with a valid, unexpired gate | the connection closed with no response bytes |
 | has a valid gate for a meeting whose link is closed, cancelled or past its join window | the connection closed with no response bytes |
-| has a valid gate and asks for the page or its assets | the page, `Cache-Control: no-store`, a same-origin content security policy, no referrer |
+| has a valid gate and asks for the page or its assets, also with a query that a mail program added | the page, `Cache-Control: no-store`, a same-origin content security policy, no referrer |
 | has a valid gate and calls a guest route with a wrong code or proof | T370f's uniform refusal (only someone holding a live gate ever sees one) |
 
 And around that:
@@ -155,19 +155,22 @@ And around that:
   after the TLS handshake.
 - **Separate listener and name:** the guest listener has its own address, port, certificate and host name, as the
   T370f lab already does. The staff listener is untouched and keeps refusing anything without a device certificate.
-- **Budgets for a real network:** T370f's lab budget (16 connections, one request per connection) is too small for
-  long polling. The public mode raises the global budget to 256 concurrent connections and caps each source address at
-  8, keeps the five-second handshake and header deadlines, the 8 KiB header and 4 KiB body limits, and adds a 64 KiB
-  limit for an SDP offer. All limits come from the settings file with these defaults.
+- **Budgets for a real network:** at most 256 connections at once that have shown a live gate, and 32 of them from one
+  address (one IPv6 /64). This plan said 8, but several guests may sit in one office, and each holds a connection while
+  they wait for news. Both numbers can be set. A connection that has shown no gate yet takes none of these places; when
+  too many wait, the oldest of the busiest address goes. The five-second handshake and header deadlines, the 8 KiB header
+  and 4 KiB body limits and the 64 KiB limit for an offer are fixed.
 - **Certificate:** a browser needs a publicly trusted certificate. The operator supplies the certificate and key files
-  and the server reloads them when they change (decision D6). A public certificate is published in Certificate
+  and the server reloads them when they change (decision D6). Whoever connects without naming the host is shown no
+  certificate at all. A public certificate is published in Certificate
   Transparency logs, so the guest host name is public; a wildcard certificate keeps it out of the logs.
 - **Media port:** the media server's UDP and TCP ports answer only ICE checks whose username belongs to a credential the
   chat server issued for an admitted participant. Anything else is dropped without a reply.
 
 ### 3.3 What a scanner sees
 
-On the guest port: a TLS handshake that shows a certificate, then a closed connection for every request it can make.
+On the guest port: a TLS handshake that shows a certificate to whoever names the host, then a closed connection for every
+request it can make.
 No page, no login form, no error text, no product name, no version. On the media ports: no answer. On the staff port:
 what it sees today, a handshake that demands a client certificate and closes. This is the property the lab proves from
 outside (T370p): without a live gate, `openssl s_client` plus a hand-written HTTP/1.1 request ends with no response

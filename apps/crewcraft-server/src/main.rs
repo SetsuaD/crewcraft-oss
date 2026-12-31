@@ -1483,7 +1483,13 @@ fn serve(data: &Path) -> io::Result<()> {
     };
     let runtime = match guest_lab {
         Some(guest_lab) => {
-            println!("Lab guest lobby listening on {} ({})", guest_lab.local_addr()?, crewcraft_server::guest_lab::CONFIG_FILE);
+            match guest_lab.entrance() {
+                Some(_) => {
+                    let file = guest_lab::public::GUESTS_FILE;
+                    println!("Guests' entrance listening on {} for https://{} ({file})", guest_lab.local_addr()?, guest_lab.authority());
+                }
+                None => println!("Lab guest lobby listening on {} ({})", guest_lab.local_addr()?, guest_lab::CONFIG_FILE),
+            }
             runtime.with_guest_lab(guest_lab)
         }
         None => runtime,

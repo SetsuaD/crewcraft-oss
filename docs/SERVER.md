@@ -947,6 +947,36 @@ A page that could not be read is left alone for ten minutes. Nothing of it is ke
 There is no health check for it: the sites are not part of this server, and a message is as good without a card.
 `crewcraft-server run` prints a line when the file is there.
 
+### Let guests in from the internet
+
+People without an account can join a meeting from their browser ([MEETINGS.md](MEETINGS.md)). **The app cannot send them
+links yet** (task T370r), so today this is for looking at the entrance, not for meetings. It is off until `guests.toml` is
+in the data folder:
+
+```toml
+[guests]
+listen = "0.0.0.0:443"
+host = "meet.example.org"          # as in the links; with :port when it is not 443
+certificate = "guests.pem"         # a certificate browsers trust, with its chain
+key = "guests-key.pem"             # its key, readable by the server's account only
+page = "guest-page"                # the folder from `cargo xtask guest-web`
+# connections = 256                # at once, over all guests
+# connections-per-address = 32     # of these, from one address
+```
+
+Names without a folder are in the data folder. A file that does not check out stops the server at its start, with the
+reason.
+
+- **It is a listener of its own**, with its own name, port and certificate. The one for staff does not change, and
+  answers only enrolled devices.
+- **Strangers get nothing.** The server answers only who comes with the link of a meeting, while that link is good.
+- **Put a new certificate in place of the old** when it is due, for example from your ACME client. The server takes it
+  within a minute. The `guest_entrance` check of `health` fails a week before it ends, and when the files cannot be used.
+- **`guest-gate.key`** appears in the data folder. Keep it secret, and in the backup. To turn away every link sent out so
+  far, delete it and start the server again.
+- **Look at it from outside** with `tools/dark-probe.sh meet.example.org`. It sends what a stranger might send and fails
+  when any of it gets an answer.
+
 ## 5. Watch its health
 
 ```sh
@@ -957,7 +987,7 @@ It prints one line of JSON and exits non-zero when anything failed, so a timer o
 raise the alarm:
 
 ```json
-{"checks":{"accounts":{"state":"ok"},"audit":{"state":"ok"},"authorizer":{"state":"not configured"},"disk":{"state":"ok"},"feedback":{"state":"not configured"},"identity_provider":{"state":"not configured"},"listener":{"state":"ok"},"media_server":{"state":"not configured"},"rooms":{"state":"ok"}},"status":"ok"}
+{"checks":{"accounts":{"state":"ok"},"audit":{"state":"ok"},"authorizer":{"state":"not configured"},"disk":{"state":"ok"},"feedback":{"state":"not configured"},"guest_entrance":{"state":"not configured"},"identity_provider":{"state":"not configured"},"listener":{"state":"ok"},"media_server":{"state":"not configured"},"rooms":{"state":"ok"}},"status":"ok"}
 ```
 
 | Check | What it shows |
@@ -970,6 +1000,7 @@ raise the alarm:
 | `authorizer` | With an `[authorizer]`: it answers a question with a decision ([AUTHORIZER.md](AUTHORIZER.md)). |
 | `media_server` | With a `media.toml` ([CALLS.md](CALLS.md)): people can join calls. The media server is asked what it is asked for everyone who joins, and takes this server's credentials. Nobody is added to a call. It also fails when a certificate between the two servers ends within 7 days (or within the last quarter of a shorter life), while calls still work; the detail says so. That people reach the media server's UDP port needs a check from outside. |
 | `feedback` | With a `feedback.toml` (section 4): the service can be reached. It is asked for the address with `GET`, without a report, so an answer such as 405 will do. It fails for 401, 403 and 500 or above, and from a report that the service refused with 401 or 403 until it takes one or the server starts again. |
+| `guest_entrance` | With a `guests.toml` (section 4): the certificate that guests' browsers see can be read, fits its key and the host, and lasts another 7 days (or the last quarter of a shorter life). That the port can be reached needs a check from outside. |
 | `server` | Appears only when no running server gave a report: none is running, it is an older version, it is too busy to answer, or it could not open its control socket (section 4). |
 
 A failing check has a `detail`. One that hangs is reported as failing, with the results of the others. When several hang

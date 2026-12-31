@@ -2,9 +2,8 @@
 //!
 //! Owns: [`GateKey`], which makes a gate for a meeting and says whether a gate it is shown is one of its own and has not
 //! expired. A gate grants nothing but an answer from the public guest listener, and holds nothing of the guest code.
-//! Keeping the key, using it in the listener and changing it are later work (T370p).
 //!
-//! Called by: nothing yet. Calls: nothing of this crate.
+//! Called by: the server's `guest_lab::public`, which keeps the key. Calls: nothing of this crate.
 
 use std::fmt;
 
