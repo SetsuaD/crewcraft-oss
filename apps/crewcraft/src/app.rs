@@ -1390,6 +1390,8 @@ pub struct DesktopApp {
     colors_dir: Option<PathBuf>,
     /// Whether the window had the focus at the last look (`follow_device`).
     focused: Option<bool>,
+    /// How this computer is set to show programs: Linux says it later, from another thread.
+    device: (std::sync::mpsc::Sender<Device>, std::sync::mpsc::Receiver<Device>),
     /// What later starts of CrewCraft were opened with (T499); `None` on a phone, which starts an app once.
     later_starts: Option<Receiver<String>>,
     /// When the window was last drawn, by egui's clock and by the computer's.
@@ -1498,9 +1500,14 @@ impl DesktopApp {
         if self.focused != Some(focused) {
             self.focused = Some(focused);
             // On a phone the shell does this.
-            if let Some(device) = crate::device_look::read() {
-                self.device_is(context, device);
-            }
+            let (tell, wake) = (self.device.0.clone(), context.clone());
+            crate::device_look::read(move |device| {
+                let _ = tell.send(device);
+                wake.request_repaint();
+            });
+        }
+        while let Ok(device) = self.device.1.try_recv() {
+            self.device_is(context, device);
         }
     }
 
@@ -1536,6 +1543,7 @@ impl DesktopApp {
             quiet_dir: None,
             colors_dir: dir,
             focused: None,
+            device: std::sync::mpsc::channel(),
             later_starts: None,
             drawn: (0.0, Instant::now()),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]

@@ -182,12 +182,13 @@ Each gap names the standard's rule it falls under. The "Known failures" items of
 3. **Closed: image previews are named** (rule 5). The previews under messages (T333) are image nodes whose name is
    their file name, read back from the tree in `a11y_image_names`. The name is the file name only: CrewCraft has no
    way yet for the sender to write a description of the picture.
-4. **Not every system setting is followed** (rule 6). The app follows the system's light or dark choice, and on phones and
-   Windows the size its text is set to, up to 200 % (T583); a size chosen in the app (T575) goes before it. On phones, Windows
-   and macOS it follows high contrast, with its own high contrast theme and not the system's colors, until the person chooses
+4. **Mostly closed: system settings** (rule 6). The app follows the system's light or dark choice, and on phones, Windows
+   and Linux the size its text is set to, up to 200 % (T583); a size chosen in the app (T575) goes before it. On phones,
+   Windows, macOS and Linux it follows high contrast, with its own high contrast theme and not the system's colors, until the person chooses
    a theme, and the reduced motion setting: nothing fades or glides then (T584). Android has a contrast setting since version
-   14; only its highest step counts. macOS has no text size for all programs. On Linux no setting but light or dark is asked
-   for: size and theme are chosen in the app, and egui's short fades and glides stay.
+   14; only its highest step counts. macOS has no text size for all programs. A Linux desktop is asked
+   through its portal (`org.freedesktop.portal.Settings`): the portal's own keys for contrast and motion count, and GNOME's
+   for contrast, motion and text size, which other desktops use too. Left: KDE's animation speed, and its text size on Wayland.
 5. **Mostly closed: keyboard shortcuts** (rule 1). F1 lists them, and the arrows scroll the list where the window is
    short; what has no shortcut is found by name with Ctrl+K. F6 goes from the open room in the list to the message
    box, on to the thread or the Members pane when one is open beside them, and back (`t445_go_to_window`,
@@ -236,5 +237,5 @@ Each gap names the standard's rule it falls under. The "Known failures" items of
    focus return for the chat's panes and confirmations, and announcing a new screen (T407). Esc works in the phone layout too (T593). F6 reaches
    every part of the window (T594). Still to do: the rest of gaps 6 and 7, and checking the screen announcements with a real screen
    reader (gaps 10 and 11).
-5. Ask Linux desktops for their text size, high contrast and reduced motion settings (gap 4).
+5. Done: Linux desktops are asked for their text size, high contrast and reduced motion settings (gap 4).
 6. A first manual pass with NVDA on Windows and Orca on Linux over the core tasks, recorded in this file (gap 10).

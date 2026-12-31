@@ -135,8 +135,8 @@ under `tasks/`.
   kept on that device in `my-colors.toml` in the app's data folder; an organization's `appearance.toml` says what holds
   until someone chooses.
 - Make text and buttons larger or smaller, from 80 to 200 %, under Display or with Ctrl+Plus, Ctrl+Minus and Ctrl+0. It is
-  kept on that device with the colors. Until you choose, a phone and Windows say how large (their own setting for text).
-- Phones, Windows and macOS that are set to high contrast get the high contrast theme until you choose one, and where they are
+  kept on that device with the colors. Until you choose, a phone, Windows and Linux say how large (their own setting for text).
+- Devices that are set to high contrast get the high contrast theme until you choose one, and where they are
   set to less motion nothing fades or glides. In a small window, or at a large size, the app shows one thing at a time as it does
   on a phone.
 - See which version the app is, and the license of all the software in it, under About, before signing in too.
