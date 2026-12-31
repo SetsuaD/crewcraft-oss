@@ -1,0 +1,23 @@
+{
+  "id": "T586-status-line",
+  "title": "What the status line says moves nothing and does not stay for ever",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/status_line.rs",
+    "docs/ACCESSIBILITY.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t586_status_line.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t586_status_line",
+  "depends_on": [
+    "T407-keyboard-panels",
+    "T514-open-saved-file",
+    "T575-text-size"
+  ],
+  "spec": "The chat's status line was a row at the top of the window. It pushed everything down when it came, also for a message in another room, so a click could miss, and most of what it said stayed until something else took its place. In the wide layout it is a box in the lower left corner, over dialogs too, and moves nothing. An announcement goes after ten seconds in which the window was drawn and had the keyboard, not while the pointer is on it. A problem stays until the person presses Dismiss, which gives the keyboard to the message box. On a phone it stays a row at the top, with the same rules. Both parts stay live regions.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/ACCESSIBILITY.md"
+  ]
+}

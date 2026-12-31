@@ -131,7 +131,10 @@ standard egui widgets that should work this way, with no test that proves it. "N
   (`crewcraft-high-contrast`), chosen in the app under Display (T470).
 - **Announcements.** Changes away from focus go to the status line, a polite AccessKit live region: new messages in
   another room, a call someone starts, the connection lost and back, errors and hints, and arriving in the chat after
-  signing in. That last line goes once focus lands on a control.
+  signing in. That last line goes once focus lands on a control. The others go after ten seconds in which the window was
+  drawn and had the keyboard, not while the pointer is on them; what they say is also where it happened (the room list, the
+  call bar). A problem stays until the person dismisses it. In the wide layout both are a box in the lower left corner and
+  move nothing in the window; on a phone they are a row at its top (tested: `t586_status_line`).
 - **System notifications add to the announcements; they replace none.** A new message in a room that is not on
   screen is shown as a notification by the operating system (Linux and Windows, T348), which its own screen reader
   and keyboard reach. The status line and the room list's unread count say the same inside the app, so nothing
@@ -157,8 +160,8 @@ standard egui widgets that should work this way, with no test that proves it. "N
 
 Each gap names the standard's rule it falls under. The "Known failures" items of the standard are marked (KF).
 
-1. **Partly closed: live-region announcements** (rule 4, KF "a state change nobody hears"). The status line at the
-   top of the window is a polite live region: a new message in another room, a call someone starts, a lost
+1. **Partly closed: live-region announcements** (rule 4, KF "a state change nobody hears"). The status line of
+   the window is a polite live region: a new message in another room, a call someone starts, a lost
    connection, the connection coming back and every error or hint shown there are announced without moving focus
    (`a11y_announcements` reads the tree and checks focus stays put). Still not announced: a new message in the open
    room, a finished upload, a search result count and "sent".

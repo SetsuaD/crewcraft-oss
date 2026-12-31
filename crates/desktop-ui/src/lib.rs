@@ -78,6 +78,7 @@ mod share;
 mod share_channel;
 mod sound;
 mod status;
+mod status_line;
 mod teams;
 pub mod text;
 mod thread;
@@ -1235,6 +1236,8 @@ pub struct Window {
     /// A change that happened away from focus (a new message in another room, the connection coming back), shown in
     /// the status line and announced by screen readers through a live region.
     announcement: Option<String>,
+    /// How long it has been there to read (`status_line`).
+    said: status_line::Shown,
     /// What the call this app is in announced last (`announce_of_call`).
     call_said: Option<String>,
     /// The rooms that went since the window was last drawn, by label: one announcement says them all (`room_gone`).
@@ -2443,18 +2446,7 @@ impl Window {
         if screen == Screen::Chat && !gate {
             self.watch_focus(ui);
             self.say_in_use(ui);
-            // The status line: the last problem or hint, and the last change away from focus. Both are live regions,
-            // so a screen reader speaks them when they appear or change, wherever focus is.
-            if self.notice.is_some() || self.announcement.is_some() {
-                egui::Panel::top("crewcraft-notice").show(ui, |ui| {
-                    if let Some(notice) = &self.notice {
-                        live_label(ui, "crewcraft-notice-text", RichText::new(notice).color(ui.visuals().warn_fg_color));
-                    }
-                    if let Some(announcement) = &self.announcement {
-                        live_label(ui, "crewcraft-announcement", RichText::new(announcement));
-                    }
-                });
-            }
+            self.status_line_ui(ui);
             self.saved_file_ui(ui);
             self.transfers_ui(ui);
             if self.tells_of_newer_app() {
