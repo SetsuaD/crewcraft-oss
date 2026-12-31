@@ -67,7 +67,7 @@ const PHONE_ASKS: &str = "The system asks you whether this app may use the";
 
 fn device_problem(device: &str, trouble: &DeviceTrouble, so: &str) -> String {
     match trouble {
-        DeviceTrouble::NoSoundSystem => format!("The sound of this computer cannot be reached, so {so}."),
+        DeviceTrouble::NoSoundSystem => format!("The sound of this device cannot be reached, so {so}."),
         DeviceTrouble::Missing => format!("There is no {device}, so {so}."),
         DeviceTrouble::Denied => format!("The system does not let this app use the {device}, so {so}. Its privacy settings can allow it."),
         DeviceTrouble::Asking => format!("{PHONE_ASKS} {device}. Until you allow it, {so}."),

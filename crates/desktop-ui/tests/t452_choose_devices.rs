@@ -75,7 +75,7 @@ fn another_device_is_chosen() {
     assert!(h.get_by_label("The system's microphone").accesskit_node().is_focused());
     h.state_mut().apply(Update::SoundDevices(Err(DeviceTrouble::NoSoundSystem)));
     h.run_steps(4);
-    assert!(h.query_by_label("The sound of this computer cannot be reached.").is_some());
+    assert!(h.query_by_label("The sound of this device cannot be reached.").is_some());
     h.state_mut().take_actions();
     tap(&mut h, "Look again");
     assert_eq!(h.state_mut().take_actions(), [Action::FindSoundDevices]);

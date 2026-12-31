@@ -1048,7 +1048,7 @@ impl std::fmt::Display for Problem {
             Self::SectionsNotOffered => "This server does not keep sections of the room list.",
             Self::TooFast => "Too many changes at once. Try again in a moment.",
             Self::ActivityNotOffered => "This server does not offer Activity.",
-            Self::LocalFile(_) => "CrewCraft could not read or write that file on this computer.",
+            Self::LocalFile(_) => "CrewCraft could not read or write that file on this device.",
         })
     }
 }

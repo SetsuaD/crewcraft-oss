@@ -1330,11 +1330,11 @@ pub fn store_problem(error: StoreError) -> String {
     match error {
         StoreError::Permissions => "The saved enrollment's folder or file can be read by other users, so CrewCraft will not use it.".to_owned(),
         StoreError::Corrupt | StoreError::TooLarge => "The saved enrollment is damaged. Enroll this device again.".to_owned(),
-        StoreError::NotFound => "No enrollment is saved on this computer.".to_owned(),
-        StoreError::KeyStoreUnavailable => "CrewCraft could not reach this computer's key store, which holds the key to its saved \
+        StoreError::NotFound => "No enrollment is saved on this device.".to_owned(),
+        StoreError::KeyStoreUnavailable => "CrewCraft could not reach this device's key store, which holds the key to its saved \
                                             enrollment. Unlock or start the key store, then restart CrewCraft."
             .to_owned(),
-        StoreError::KeyMissing => "The key to the saved enrollment is not in this computer's key store (it was removed, or the \
+        StoreError::KeyMissing => "The key to the saved enrollment is not in this device's key store (it was removed, or the \
                                    files came from another computer or user). Enroll this device again."
             .to_owned(),
         StoreError::Sealed => format!(

@@ -247,7 +247,7 @@ impl Window {
                 None => "Notifications are on.".to_owned(),
             };
             live_label(ui, "crewcraft-quiet-now", RichText::new(now).strong());
-            ui.label("While it is quiet, this computer shows no notifications and does not ask for attention. Messages still arrive and are marked unread. An urgent message you have not read is told when the quiet time ends.");
+            ui.label("While it is quiet, this device shows no notifications and does not ask for attention. Messages still arrive and are marked unread. An urgent message you have not read is told when the quiet time ends.");
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 let now = (clock.now_ms)();

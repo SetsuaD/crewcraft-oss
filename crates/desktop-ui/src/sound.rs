@@ -114,13 +114,13 @@ impl Window {
             crate::touch_sized(ui);
             scrolled(ui, |ui| {
                 ui.heading(if cameras { "Microphone, speaker and camera" } else { "Microphone and speaker" });
-                ui.label("For calls on this computer. A change counts at once, also in the call you are in.");
+                ui.label("For calls on this device. A change counts at once, also in the call you are in.");
                 let none = SoundDevices::default();
                 let (devices, says) = match &form.found {
                     None => (&none, "Looking for devices...".to_owned()),
                     Some(Ok(devices)) if *devices == none => (devices, "No devices were found.".to_owned()),
                     Some(Ok(devices)) => (devices, String::new()),
-                    Some(Err(DeviceTrouble::NoSoundSystem)) => (&none, "The sound of this computer cannot be reached.".to_owned()),
+                    Some(Err(DeviceTrouble::NoSoundSystem)) => (&none, "The sound of this device cannot be reached.".to_owned()),
                     Some(Err(DeviceTrouble::Denied)) => (&none, "The system does not let this app see its devices.".to_owned()),
                     Some(Err(DeviceTrouble::Other(why))) => (&none, format!("The devices could not be listed ({why}).")),
                     Some(Err(_)) => (&none, "No devices were found.".to_owned()),
