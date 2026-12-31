@@ -82,6 +82,7 @@ use crewcraft_ui_model::{CallPicturesState, CallSoundState, Command, DeviceTroub
 use rand_core::{OsRng, RngCore};
 use rustls::client::ResolvesClientCert;
 
+use crate::app_package::{Fetch, PackageNews, Place, Stop};
 use crate::call_sound::{CallDesk, CallSound, Order, Report};
 use crate::chat_session::{ChatError, ExternalStart};
 use crate::connect::{Connection, interrupt};
@@ -560,6 +561,8 @@ pub enum Event {
     /// The newer version of the app the server has, or `None` when this one is the newest (task T413b): once for each
     /// session, before `SignedIn`, and when the answer changes.
     AppVersion(Option<crewcraft_proto::app_update::Offer>),
+    /// What there is of the package of the version `AppVersion` named last, whenever that changes (task T599).
+    AppPackage(PackageNews),
     /// The last moment of the device's certificate, in Unix seconds, and whether the worker can still hope to renew it:
     /// false once it asked and got none it could keep, or the server renews none (task T242d). When the worker starts, if
     /// its `CertificateKeeper` knows, and whenever it changes.
@@ -889,6 +892,8 @@ const RENEWAL_CHECK: Duration = Duration::from_secs(60 * 60);
 
 /// How often a signed-in worker asks whether there is a newer version of the app (task T413b).
 const APP_CHECK: Duration = Duration::from_secs(10 * 60);
+/// How often in a row the connection may be lost while the app's newer version comes, before it waits for that again.
+const FETCH_TRIES: u32 = 3;
 /// How long the worker waits after asking for a certificate before it asks again. The server gives a device one a
 /// day, so sooner would only be refused.
 const RENEWAL_RETRY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -1483,6 +1488,8 @@ pub struct Installed {
     /// each session's start and every `APP_CHECK` whether there is a newer one. `None` for an app that was not released,
     /// which never asks.
     pub app: Option<(String, String)>,
+    /// Which packages of a newer version it can use (task T599); `None` where something else updates it.
+    pub packages: Option<Place>,
     /// The microphone and speaker for calls (task T451); `None` where the app cannot use them, and calls have no sound.
     pub sound: Option<Arc<CallDesk>>,
 }
@@ -1491,7 +1498,7 @@ impl Installed {
     /// For an app that keeps nothing between runs.
     pub fn kept_nowhere() -> Self {
         let browser = Arc::new(crate::loopback::open_browser);
-        Self { keeper: Box::new(MemoryOnly), certificates: Box::new(NoRenewal), browser, app: None, sound: None }
+        Self { keeper: Box::new(MemoryOnly), certificates: Box::new(NoRenewal), browser, app: None, packages: None, sound: None }
     }
 }
 
@@ -1550,7 +1557,7 @@ impl Worker {
         browser: Browser,
         wake: impl Fn() + Send + 'static,
     ) -> io::Result<(Self, Receiver<Event>)> {
-        Self::start_installed(endpoint, device, config, Installed { keeper, certificates, browser, app: None, sound: None }, wake)
+        Self::start_installed(endpoint, device, config, Installed { keeper, certificates, browser, app: None, packages: None, sound: None }, wake)
     }
 
     /// As `start_renewing`, for an app that knows which version it is (task T413b).
@@ -1561,7 +1568,7 @@ impl Worker {
         installed: Installed,
         wake: impl Fn() + Send + 'static,
     ) -> io::Result<(Self, Receiver<Event>)> {
-        let Installed { keeper, certificates, browser, app, sound } = installed;
+        let Installed { keeper, certificates, browser, app, packages, sound } = installed;
         let ticket = keeper.load();
         let retry = ticket.as_ref().map(|_| Retry { at: Instant::now(), wait: config.first_retry });
         let (inputs, input_queue) = mpsc::channel();
@@ -1677,6 +1684,11 @@ impl Worker {
             ends_sent: None,
             app,
             app_sent: None,
+            packages,
+            fetch: None,
+            fetch_lost: 0,
+            settled: None,
+            package_sent: PackageNews::Gone,
             next_app_check: Instant::now(),
         };
         let thread = thread::Builder::new().name("crewcraft-connection".into()).spawn(move || run.run(&input_queue))?;
@@ -1981,6 +1993,13 @@ struct Run {
     app: Option<(String, String)>,
     app_sent: Option<Option<crewcraft_proto::app_update::Offer>>,
     next_app_check: Instant,
+    /// What this app can take of its newer version, that on its way, and how often in a row its connection was lost; the
+    /// version there is nothing more to do for; and what `Event::AppPackage` said last (task T599).
+    packages: Option<Place>,
+    fetch: Option<Fetch>,
+    fetch_lost: u32,
+    settled: Option<String>,
+    package_sent: PackageNews,
 }
 
 /// Fresh random bytes for the external sign-in's PKCE verifier and state.
@@ -2024,7 +2043,8 @@ impl Run {
             if let Some(transfers) = self.transfers.news() {
                 self.emit(Event::Transfers(transfers));
             }
-            let moving = self.session.is_some() && !self.transfers.is_empty();
+            let fetching = self.fetch.is_some() && self.in_call.is_none();
+            let moving = self.session.is_some() && (fetching || !self.transfers.is_empty());
             let due = match self.session {
                 Some(_) if moving => Some(Instant::now()),
                 Some(_) if self.in_call.is_some() => Some(self.next_poll.min(self.next_call_turn)),
@@ -2599,13 +2619,76 @@ impl Run {
         self.next_app_check = Instant::now() + APP_CHECK;
         match session.app_update(platform, version) {
             Ok(offer) => {
+                let newest = offer.as_ref().map(|offer| offer.newest.clone());
                 if self.app_sent.as_ref() != Some(&offer) {
                     self.app_sent = Some(offer.clone());
                     self.emit(Event::AppVersion(offer));
                 }
+                self.look_for_package(newest);
                 None
             }
             Err(error) => Some(problem(error)).filter(|problem| problem.ends_session()),
+        }
+    }
+
+    /// Begin to get the package of `newest`, the newer version there is, if this app can use one and the server may have it
+    /// (task T599).
+    fn look_for_package(&mut self, newest: Option<String>) {
+        let (Some(place), Some((_, current))) = (&self.packages, &self.app) else { return };
+        let Some(newest) = newest else {
+            (self.fetch, self.settled) = (None, None);
+            place.clear();
+            return self.package_is(PackageNews::Gone);
+        };
+        let known = self.settled.as_ref() == Some(&newest) || self.fetch.as_ref().is_some_and(|fetch| fetch.version == newest);
+        if known || !self.session.as_ref().is_some_and(SignedInSession::app_packages_offered) {
+            return;
+        }
+        (self.fetch, self.fetch_lost) = (Fetch::new(place, current, &newest), 0);
+        if self.fetch.is_some() {
+            self.package_is(PackageNews::Coming(0));
+        }
+    }
+
+    /// One part of the app's newer version (task T599). What is refused now is asked for again at the next `check_app`.
+    fn fetch_package(&mut self) {
+        let (Some(session), Some(fetch)) = (self.session.as_mut(), self.fetch.as_mut()) else { return };
+        let stop = match fetch.step(session) {
+            Ok(news) => {
+                self.fetch_lost = 0;
+                if matches!(news, PackageNews::Ready(_)) {
+                    self.settled = self.fetch.take().map(|fetch| fetch.version);
+                }
+                return self.package_is(news);
+            }
+            Err(stop) => stop,
+        };
+        let lost = match stop {
+            Stop::Lab(error) => Some(problem(error)).filter(|problem| problem.ends_session()),
+            Stop::Here(error) => {
+                eprintln!("crewcraft: the new version could not be kept: {error}");
+                None
+            }
+            Stop::Wrong(why) => {
+                eprintln!("crewcraft: {why}");
+                self.settled = Some(fetch.version.clone());
+                None
+            }
+        };
+        self.fetch_lost += 1;
+        if lost.is_none() || self.fetch_lost >= FETCH_TRIES {
+            self.fetch = None;
+            self.package_is(PackageNews::Gone);
+        }
+        if let Some(problem) = lost {
+            self.fail_connection(problem, true);
+        }
+    }
+
+    fn package_is(&mut self, news: PackageNews) {
+        if self.package_sent != news {
+            self.package_sent = news.clone();
+            self.emit(Event::AppPackage(news));
         }
     }
 
@@ -4600,6 +4683,9 @@ impl Run {
 
     /// One part of a file on its way (task T527).
     fn transfer(&mut self) {
+        if self.transfers.is_empty() {
+            return self.fetch_package();
+        }
         let Some(outcome) = self.session.as_mut().and_then(|session| self.transfers.step(session)) else { return };
         match outcome {
             Outcome::Uploaded { to: to @ For { put: Some(put), .. }, file } => self.put_in_library(to, put, &file),

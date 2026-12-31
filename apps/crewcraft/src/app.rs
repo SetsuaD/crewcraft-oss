@@ -15,6 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::process::ChildStdin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -22,12 +23,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crewcraft_desktop_ui::appearance::{Appearance, Device};
-use crewcraft_desktop_ui::{AccessEnds, Action, CallWindowOffer, Update, Window};
+use crewcraft_desktop_ui::{AccessEnds, Action, AppPackage, CallWindowOffer, Update, Window};
 use crewcraft_enroll::{EnrollmentCode, InvitationLink};
 use crewcraft_ui_model::library::{self, News, Put};
 use crewcraft_ui_model::{Command, DeviceChoice};
 use zeroize::Zeroizing;
 
+use crate::app_install::Updater;
+use crate::app_package::{Package, PackageNews};
 use crate::bootstrap_transport::MAX_CONFIRMATION_WINDOW;
 use crate::call_sound::{CallDesk, CallDevices, system_devices};
 use crate::device::{DeviceError, StoredDevice};
@@ -286,6 +289,13 @@ pub struct Controller {
     no_ringer_told: Arc<AtomicBool>,
     /// The version this app was released as (T413b); `None` for a build from source, which never asks for a newer one.
     version: Option<String>,
+    /// How this app gets its newer version (T599), the package that is ready, the installation that runs, whether the app is
+    /// to end for it, and what keeps the new version waiting until it has.
+    updater: Option<Updater>,
+    package: Option<Package>,
+    installing: Option<Receiver<Result<Option<ChildStdin>, String>>>,
+    ends_for_update: bool,
+    _waits: Option<ChildStdin>,
     /// The worker's last `CertificateEnds`, and what the window was last told of it (task T242d).
     certificate: Option<(i64, bool)>,
     access_sent: Option<AccessEnds>,
@@ -340,7 +350,21 @@ impl Controller {
         wake: Wake,
         config: WorkerConfig,
     ) -> (Self, Vec<Update>) {
-        Self::start_with_store(version, dir, |dir| open_store(dir, open_vault), None, join, wake, config)
+        let updater = version.and(dir.as_deref()).and_then(Updater::here);
+        Self::start_updating(version, updater, dir, open_vault, join, wake, config)
+    }
+
+    /// `start_as` with another way to get and install newer versions (T599; tests).
+    pub fn start_updating(
+        version: Option<&str>,
+        updater: Option<Updater>,
+        dir: Option<PathBuf>,
+        open_vault: OpenVault<'_>,
+        join: Join,
+        wake: Wake,
+        config: WorkerConfig,
+    ) -> (Self, Vec<Update>) {
+        Self::start_with_store((version, updater), dir, |dir| open_store(dir, open_vault), None, join, wake, config)
     }
 
     /// Start a phone app whose device keys live in the hardware key store `keys` (the Android Keystore; tests pass
@@ -359,8 +383,9 @@ impl Controller {
     /// the start: a saved device's connection begins here.
     pub fn start_phone(dir: Option<PathBuf>, phone: Phone, join: Join, wake: Wake, config: WorkerConfig) -> (Self, Vec<Update>) {
         let store_keys = phone.keys.clone();
+        // Its store updates it.
         Self::start_with_store(
-            OWN_VERSION,
+            (OWN_VERSION, None),
             dir,
             move |dir| DeviceStore::open_hardware(dir, store_keys).map_err(store_problem),
             Some(phone),
@@ -371,7 +396,7 @@ impl Controller {
     }
 
     fn start_with_store(
-        version: Option<&str>,
+        (version, updater): (Option<&str>, Option<Updater>),
         dir: Option<PathBuf>,
         open: impl FnOnce(&Path) -> Result<DeviceStore, String>,
         phone: Option<Phone>,
@@ -433,6 +458,11 @@ impl Controller {
             voice: VoiceDesk::new(wake),
             no_ringer_told: Arc::default(),
             version: version.filter(|version| !version.is_empty()).map(str::to_owned),
+            updater,
+            package: None,
+            installing: None,
+            ends_for_update: false,
+            _waits: None,
             certificate: None,
             access_sent: None,
             files,
@@ -692,6 +722,7 @@ impl Controller {
                 Ok(()) => Vec::new(),
                 Err(_) => vec![Update::Failed(format!("The page could not be opened. Get the new version of CrewCraft at {link}"))],
             },
+            Action::InstallApp => self.install_app(),
             Action::AttachPicture { room, name, picture } => match &self.worker {
                 Some((worker, _)) if worker.attach_picture(room, name, picture) => Vec::new(),
                 _ => vec![Update::SignedOut],
@@ -767,9 +798,37 @@ impl Controller {
         }
     }
 
+    /// Put the package that is ready in this app's place (T599). It is checked and copied away from the window's own thread.
+    fn install_app(&mut self) -> Vec<Update> {
+        let (Some(updater), Some(package), None) = (&self.updater, &self.package, &self.installing) else { return Vec::new() };
+        let (install, package, wake) = (updater.install.clone(), package.clone(), self.wake.clone());
+        let (done, installing) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(install(&package).map_err(|error| error.to_string()));
+            wake();
+        });
+        self.installing = Some(installing);
+        Vec::new()
+    }
+
+    /// Whether the app is to end now, because its new version waits for that to start (T599). Says so once.
+    pub fn ends_for_update(&mut self) -> bool {
+        std::mem::take(&mut self.ends_for_update)
+    }
+
     /// Everything the enrollment and the worker reported since the last call.
     pub fn poll(&mut self) -> Vec<Update> {
         let mut updates = Vec::new();
+        if let Some(done) = self.installing.as_ref().and_then(|installing| installing.try_recv().ok()) {
+            self.installing = None;
+            match done {
+                Ok(waits) => (self._waits, self.ends_for_update) = (waits, true),
+                Err(problem) => {
+                    updates.push(Update::AppPackage(self.package.is_some().then_some(AppPackage::Ready)));
+                    updates.push(Update::Failed(format!("CrewCraft could not be updated: {problem}")));
+                }
+            }
+        }
         self.looking.retain(|looking| match looking.try_recv() {
             Err(mpsc::TryRecvError::Empty) => true,
             found => {
@@ -880,6 +939,12 @@ impl Controller {
                         // The window is told which version is running, which the worker's event does not say.
                         if let Event::AppVersion(offer) = event {
                             updates.push(Update::AppVersion(newer_app(self.version.as_deref(), offer)));
+                            continue;
+                        }
+                        if let Event::AppPackage(news) = event {
+                            let (package, told) = package_is(news);
+                            self.package = package;
+                            updates.push(Update::AppPackage(told));
                             continue;
                         }
                         if let Event::Saved { path, .. } | Event::MeetingFile { path } = &event
@@ -1043,6 +1108,7 @@ impl Controller {
                 certificates: Box::new(SavedCertificate::new(store.clone(), PROFILE)),
                 browser: self.browser.clone(),
                 app: self.version.clone().map(|version| (std::env::consts::OS.to_owned(), version)),
+                packages: self.updater.as_ref().map(|updater| updater.place.clone()),
                 sound: Some(self.call_desk.clone()),
             },
             _ => Installed { sound: Some(self.call_desk.clone()), ..Installed::kept_nowhere() },
@@ -1057,6 +1123,15 @@ impl Controller {
             }
             Err(_) => vec![Update::Enrolled { server }, Update::Failed("CrewCraft could not start its connection.".to_owned())],
         }
+    }
+}
+
+/// The newer version's package once it is all there, and what the window is told of it (T599).
+fn package_is(news: PackageNews) -> (Option<Package>, Option<AppPackage>) {
+    match news {
+        PackageNews::Coming(percent) => (None, Some(AppPackage::Coming(percent))),
+        PackageNews::Ready(package) => (Some(package), Some(AppPackage::Ready)),
+        PackageNews::Gone => (None, None),
     }
 }
 
@@ -1191,7 +1266,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::Forwarded { from, cursor, to } => vec![Update::Forwarded { from, cursor, to }],
         Event::NotForwarded { from, cursor, to, reason } => vec![Update::NotForwarded { from, cursor, to, reason }],
         // The controller knows which version is running (`newer_app`, in `Controller::poll`).
-        Event::AppVersion(_) | Event::CertificateEnds { .. } => Vec::new(),
+        Event::AppVersion(_) | Event::AppPackage(_) | Event::CertificateEnds { .. } => Vec::new(),
         Event::Quotes { room, quotes } => vec![Update::Quotes { room, quotes }],
         Event::Threads { room, parents } => vec![Update::Threads { room, parents }],
         Event::Reactions { room, reactions } => vec![Update::Reactions { room, reactions }],
@@ -1458,6 +1533,7 @@ impl DesktopApp {
     pub fn with_data_dir(context: &eframe::egui::Context, join: Join, dir: Option<PathBuf>) -> Self {
         let folder = dir.clone();
         let quiet_dir = dir.clone().filter(|_| cfg!(not(any(target_os = "android", target_os = "ios"))));
+        let not_updated = dir.as_deref().and_then(crate::app_install::not_updated);
         let mut app = Self::with_controller(context, folder, |wake| Controller::start(dir, join, wake, WorkerConfig::default()));
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         app.apply(Update::ChoosesFiles);
@@ -1466,6 +1542,9 @@ impl DesktopApp {
                 app.apply(Update::Failed(problem));
             }
             app.quiet_dir = Some(dir);
+        }
+        if let Some(why) = not_updated {
+            app.apply(Update::NotUpdated(why));
         }
         app
     }
@@ -1679,6 +1758,10 @@ impl DesktopApp {
     fn take_news(&mut self, context: &eframe::egui::Context) {
         for update in self.controller.poll() {
             self.apply(update);
+        }
+        if self.controller.ends_for_update() {
+            self.controller.keep_unsent(&self.window, true);
+            context.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
         }
         self.run_later_starts(context);
         #[cfg(not(any(target_os = "android", target_os = "ios")))]

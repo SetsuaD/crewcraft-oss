@@ -47,6 +47,8 @@ crewcraft-tls.workspace = true
 # Only for the self-test (feature `selftest`): it answers the authenticator step itself.
 crewcraft-totp = { workspace = true, optional = true }
 crewcraft-ui-model.workspace = true
+# The app's own newer version, from its server (T599).
+crewcraft-update.workspace = true
 # The OS key store behind one small API; each platform's store is its own crate below, so no other backend is built.
 keyring-core = "1.0.1"
 png = "0.18"

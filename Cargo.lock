@@ -1162,6 +1162,7 @@ dependencies = [
  "crewcraft-tls",
  "crewcraft-totp",
  "crewcraft-ui-model",
+ "crewcraft-update",
  "crewcraft-video",
  "eframe",
  "egui_kittest",

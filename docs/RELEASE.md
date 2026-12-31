@@ -425,6 +425,8 @@ The beta builds are not code-signed.
 
 ## Signed release manifests (milestone M5)
 
+What a server does with one, and how its apps update themselves from it: [SERVER.md](SERVER.md#hand-out-new-versions-of-the-desktop-app-yourself).
+
 A server updates itself, and its apps update from it, only from a release manifest signed with a release key whose
 public half the build pins (REQUIREMENTS 2.21, `crewcraft_update`). `cargo xtask release` (task T501) makes and
 checks them:

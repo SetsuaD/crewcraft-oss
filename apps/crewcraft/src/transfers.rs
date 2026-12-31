@@ -24,7 +24,7 @@ use crate::signed_in::{FileOpError, SignedInSession, Uploaded};
 
 /// The first part of a file, in bytes. Later ones are larger while they pass quickly and smaller while they pass slowly:
 /// nothing else is sent before a part is through.
-const FIRST_PART: usize = 64 * 1024;
+pub(crate) const FIRST_PART: usize = 64 * 1024;
 const LEAST_PART: usize = 16 * 1024;
 const QUICK: Duration = Duration::from_millis(250);
 const SLOW: Duration = Duration::from_secs(1);
@@ -450,7 +450,7 @@ fn is_lost(error: &FileOpError) -> bool {
 }
 
 /// How large a part is to be after one of `part` bytes that took `took`.
-fn next_part(part: usize, took: Duration) -> usize {
+pub(crate) fn next_part(part: usize, took: Duration) -> usize {
     if took < QUICK {
         (part * 2).min(MAX_CHUNK)
     } else if took > SLOW {

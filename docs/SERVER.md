@@ -824,7 +824,7 @@ get = "https://chat.example.org/get-crewcraft" # optional: where people get it; 
 
 An app older than `newest` shows a line that a newer version is available, which the person can put off. An app older
 than `required` shows only that it must be updated, in place of the chat, as soon as its person is signed in and not in
-a call. Its Update button opens `get` in the browser. Set `required` to the same version as `newest` to have everyone on
+a call. Its Update button opens `get` in the browser, unless the app can update itself (the next section). Set `required` to the same version as `newest` to have everyone on
 the newest version before they go on. Put a platform's new version where `get` leads before you raise `required`, or its
 people are told to update to something they cannot get yet.
 
@@ -853,9 +853,26 @@ runs, and the apps learn of the new version within ten minutes.
   may still be used is then the release's own `min-client`.
 - For a system that is in `apps.toml`, that section counts and nothing else. Name an older version there to hold a new
   one back.
+- The apps check the release again with the keys they were built with, so a server can give them nothing that was not
+  signed with a release key.
 - To take a version back, remove its folder. Apps that have it already keep it: an app never goes back to an older one.
-- An app that cannot get its package here, such as one on a phone, still has the page that `get` names.
+- An app that cannot update itself still has the page that `get` names.
 - `app-releases` is not in the server's backups, because the release can be given to a server again.
+
+An app gets its package while its person works, at times when no other file is on its way and they are in no call, and goes
+on where it was after a lost connection. When all of it is there the app says so, with a **Restart and update** button:
+the app closes, is updated and starts again, and its device, its settings and an unsent message stay. The person can put it
+off with **Later**, unless their version may no longer be used.
+
+| Installed from | What **Restart and update** does |
+|---|---|
+| The Windows installer | Runs the new installer. Windows asks for an administrator's permission. |
+| The AppImage | Puts the new file where the old one is, under the same name. |
+| The macOS disk image | Puts the new app where the old one is. The app must have been moved out of the disk image. |
+
+This works only when the person may write where the AppImage or the macOS app is, and on Windows for an app in `Program
+Files`. Any other app shows the line of the section above: one from a Linux package, which the system's own updates
+replace, one on a phone, which its store updates, and one built from source, which has no version.
 
 ### Where people's feedback goes
 

@@ -1,0 +1,35 @@
+{
+  "id": "T599-app-updates-itself",
+  "title": "The desktop app gets its newer version from its server and installs it",
+  "crate": "crewcraft-server",
+  "files": [
+    "Cargo.lock",
+    "apps/crewcraft/Cargo.toml",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/app_install.rs",
+    "apps/crewcraft/src/app_package.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/transfers.rs",
+    "apps/crewcraft/src/worker.rs",
+    "apps/crewcraft/tests/t599_install.rs",
+    "crates/desktop-ui/src/app_update.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/tests/t599_update_ready_window.rs",
+    "docs/RELEASE.md",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t599_app_updates_itself.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t599_app_updates_itself",
+  "depends_on": [
+    "T598-app-releases",
+    "T413b-update-gate"
+  ],
+  "spec": "When the server names a newer version and hands out packages, a desktop app that can replace itself (the Windows installer's, an AppImage, a macOS app its person may write to) gets the signed manifest, checks it with the release keys it was built with, and gets its package a part at a time while no other file is on its way and the person is in no call. It goes on where it was after a lost connection or a restart. Taken is only a release of CrewCraft of the version named, newer than the app's own, whose package has the signed size and hash; anything else is removed and never offered. The window says nothing while it comes, or how far it is when the app must be updated, and then offers one button, Restart and update: not during a call, a recording or files on their way, and only after it said what would be lost when text of a thread or of a changed message was not sent. The app keeps the unsent message, puts the new version in its place (Windows: the installer, by a helper that waits until the app ended), ends, and the new version starts. When it did not work the old version is still there and says why.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SERVER.md",
+    "docs/RELEASE.md"
+  ]
+}

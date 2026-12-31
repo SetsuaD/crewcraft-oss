@@ -93,7 +93,7 @@ mod writing;
 
 pub use absence::away_words;
 pub use access::AccessEnds;
-pub use app_update::NewerApp;
+pub use app_update::{AppPackage, NewerApp};
 pub use attach::FilesFor;
 pub use attendance::{attendance_csv, attendance_file_name, attendance_words, attended_name, attended_words};
 pub use calendar::{parse_start, read_start};
@@ -216,6 +216,8 @@ pub enum Action {
     GetApp {
         link: String,
     },
+    /// Put the newer version that is ready in the place of this one, end the app and start it again (task T599).
+    InstallApp,
     /// Open a link of a message in the browser (task T473): an `http` or `https` address.
     OpenLink {
         address: String,
@@ -256,6 +258,7 @@ impl fmt::Debug for Action {
             Self::FindScreens => f.write_str("FindScreens"),
             Self::PickPicture => f.write_str("PickPicture"),
             Self::UseSoundDevices(choice) => f.debug_tuple("UseSoundDevices").field(choice).finish(),
+            Self::InstallApp => f.write_str("InstallApp"),
             Self::GetApp { link } => f.debug_struct("GetApp").field("link", link).finish(),
             Self::OpenLink { .. } => f.write_str("OpenLink { .. }"),
             Self::OpenSaved => f.write_str("OpenSaved"),
@@ -396,6 +399,10 @@ pub enum Update {
     QuotesOffered(bool),
     /// The newer version of the app the server has, or `None` when this one is the newest (task T413b).
     AppVersion(Option<NewerApp>),
+    /// What there is of that version on this computer (task T599), when the app can install it itself.
+    AppPackage(Option<AppPackage>),
+    /// Why this start of the app still is the older version (task T599).
+    NotUpdated(String),
     /// This device's access runs out soon, or did (T242d); `None` when there is nothing to say of it. Sent when it changes.
     Access(Option<AccessEnds>),
     /// Whether people can be offered while a mention is written (task T442).
@@ -979,6 +986,8 @@ impl fmt::Debug for Update {
             Self::NotAdded { room } => f.debug_struct("NotAdded").field("room", room).finish(),
             Self::Transfers(transfers) => f.debug_tuple("Transfers").field(transfers).finish(),
             Self::Attachments { room, files } => f.debug_struct("Attachments").field("room", room).field("messages", &files.len()).finish(),
+            Self::NotUpdated(why) => f.debug_tuple("NotUpdated").field(why).finish(),
+            Self::AppPackage(package) => f.debug_tuple("AppPackage").field(package).finish(),
             Self::AppVersion(newer) => f.debug_tuple("AppVersion").field(newer).finish(),
             Self::Access(ends) => f.debug_tuple("Access").field(ends).finish(),
             Self::QuotesOffered(offered) => f.debug_tuple("QuotesOffered").field(offered).finish(),
@@ -1970,6 +1979,10 @@ impl Window {
                     self.open_room(&first, false);
                 }
                 self.open_waiting_place();
+                // Said when the app started, and gone too soon if the sign-in took its place.
+                if let Some(why) = self.app_update.not_updated.take() {
+                    self.apply(Update::Failed(why));
+                }
             }
             Update::Snapshot { room, shown } => {
                 self.feeds.insert(room.clone(), feed_rows(&shown));
@@ -2081,6 +2094,11 @@ impl Window {
                 self.threads.insert(room, parents.into_iter().collect());
             }
             Update::AppVersion(newer) => self.newer_app(newer),
+            Update::AppPackage(package) => self.app_package(package),
+            Update::NotUpdated(why) => {
+                self.app_update.not_updated = Some(why.clone());
+                self.apply(Update::Failed(why));
+            }
             Update::Access(ends) => self.access = ends,
             Update::QuotesOffered(offered) => self.quotes.offered = offered,
             Update::Quotes { room, quotes } => self.quotes.set(room, quotes),

@@ -84,6 +84,11 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [flag] if flag == "--version" => version(),
         [word] if word == "licenses" => read_to_the_end(licenses(None))?,
         [word, name] if word == "licenses" => read_to_the_end(licenses(Some(text_arg(name)?)))?,
+        // The helper that an app being updated starts (T599).
+        #[cfg(not(target_os = "ios"))]
+        [word, program, package @ ..] if word == crewcraft::app_install::AFTER_UPDATE && package.len() <= 1 => {
+            crewcraft::app_install::after(Path::new(program), package.first().map(Path::new))?
+        }
         [word] if word == "start-with-system" => start_with_system(None)?,
         [word, choice] if word == "start-with-system" && (choice == "on" || choice == "off") => start_with_system(Some(choice == "on"))?,
         [word] if word == "sound" => sound(None)?,
