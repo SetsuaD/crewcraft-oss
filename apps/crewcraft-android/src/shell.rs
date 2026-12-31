@@ -294,6 +294,10 @@ impl eframe::App for PhoneApp {
         self.inner.raw_input_hook(ctx, raw_input);
     }
 
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.inner.logic(ctx, frame);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         if let Some(link) = LINK.lock().unwrap_or_else(PoisonError::into_inner).take() {
             open_link(self.inner.inner_mut(), &link);

@@ -332,6 +332,10 @@ impl<A: eframe::App> eframe::App for PhoneApp<A> {
         }
     }
 
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.inner.logic(ctx, frame);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         inside_insets(ui, |ui| self.inner.ui(ui, frame));
         self.match_bars(ui.visuals().panel_fill);
