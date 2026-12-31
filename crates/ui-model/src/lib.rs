@@ -142,6 +142,9 @@ pub enum Command {
     /// The end of this room's conversation is in front of the person, up to the message with this cursor; or of no room. What
     /// arrives there is read (task T484).
     Looking { at: Option<(String, u64)> },
+    /// The conversations of these rooms are in windows of their own (task T634). They are kept as up to date as the open
+    /// room's.
+    Beside { rooms: Vec<String> },
     /// The person writes a message in the room, sent every few seconds while they do, so that others see it (task T483).
     Writing { room: String },
     /// Ask `poll` in `room` (task T488).

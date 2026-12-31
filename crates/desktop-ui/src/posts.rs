@@ -102,7 +102,7 @@ fn replies_ui(
     if count > replies.len() {
         let text = format!("All {count} replies");
         let name = format!("{text} to {whose}");
-        action = thread_button(ui, small(ui, text), name, post, Return::Replies(post), focus_to);
+        action = thread_button(ui, small(ui, text), name, (look.window, post), Return::Replies(post), focus_to);
     }
     for reply in replies {
         head_ui(ui, reply, look);
@@ -111,15 +111,22 @@ fn replies_ui(
     if look.answers {
         let high = if ui.spacing().interact_size.y < TOUCH_TARGET { 0.0 } else { TOUCH_TARGET };
         let button = Button::new("Reply").min_size(egui::vec2(0.0, high));
-        action = thread_button(ui, button, format!("Reply to {whose}"), post, Return::Answer(post), focus_to).or(action.take());
+        action = thread_button(ui, button, format!("Reply to {whose}"), (look.window, post), Return::Answer(post), focus_to).or(action.take());
     }
     action
 }
 
 /// A button that opens the thread of `post`, which a screen reader calls `name`. Focus comes back to it as `opener`.
-fn thread_button(ui: &mut Ui, button: Button<'_>, name: String, post: u64, opener: Return, focus_to: &mut Option<Return>) -> Option<MessageAction> {
+fn thread_button(
+    ui: &mut Ui,
+    button: Button<'_>,
+    name: String,
+    (window, post): (u64, u64),
+    opener: Return,
+    focus_to: &mut Option<Return>,
+) -> Option<MessageAction> {
     // An id of its own keeps the keyboard on the button when a reply comes in above it.
-    let id = Id::unique(("crewcraft-post", post, opener == Return::Answer(post)));
+    let id = Id::unique(("crewcraft-post", window, post, opener == Return::Answer(post)));
     let button = ui.scope_builder(UiBuilder::new().scope_id(id), |ui| ui.add(button)).inner;
     ui.ctx().accesskit_node_builder(button.id, |node| node.set_label(name));
     focus_if(focus_to, opener, &button);

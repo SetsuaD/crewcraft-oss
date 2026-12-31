@@ -31,7 +31,7 @@ pub struct CallWindowOffer {
 
 #[derive(Default)]
 pub(crate) struct CallWindow {
-    offer: Option<CallWindowOffer>,
+    pub(crate) offer: Option<CallWindowOffer>,
     /// The call that is in the window.
     out: Option<u64>,
     on_top: bool,

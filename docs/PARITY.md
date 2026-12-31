@@ -16,6 +16,7 @@ REQUIREMENTS section is fully met.
 | Chat | Priority and urgent messages, scheduled send, read receipts | 2.1, 2.3 | M3 | partial (important and urgent messages, urgent ones told again until read while the app runs; read receipts in rooms of up to 20 people, with one switch for showing and seeing them; messages the server sends at a time their writer chooses, once or again and again) |
 | Chat | Forward, share to another chat, save for later | 2.1 | M3 | partial (forwarding with files, pinned messages and a Saved list; no words of one's own with a forward, and no share from another app yet) |
 | Chat | What is behind a link: a page's title and text under the message | 2.1 | M3 | partial (from sites the operator lists; no picture, and whoever wrote the message cannot take it off) |
+| Chat | A chat in its own window, which can stay on top | 2.20 | M3 | done on computers (threads, changing and forwarding a message are in the main window) |
 | Teams | Teams with owners and members, standard, private and shared channels, General channel | 2.2 | M1, M3 | partial (all of it is in the server, the app and the command line, proven by tests; not used on real devices yet) |
 | Teams | Posts with threaded replies, announcements, channel moderation | 2.2, 2.11 | M3 | partial (a channel shows posts with their latest replies, titles and announcements, and rooms where only admins and the members they allow start posts or write) |
 | Teams | Team templates, archive and restore a team | 2.2 | M4 | done (a new team starts with the channels of one you are in) |

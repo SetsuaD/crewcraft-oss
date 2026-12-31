@@ -1,0 +1,34 @@
+{
+  "id": "T634-chat-windows",
+  "title": "A chat in its own window",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "README.md",
+    "apps/crewcraft-server/tests/t484_read_along.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/desktop-ui/src/call_window.rs",
+    "crates/desktop-ui/src/chat_window.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/notifications.rs",
+    "crates/desktop-ui/src/posts.rs",
+    "crates/desktop-ui/src/room_gone.rs",
+    "crates/desktop-ui/src/writing.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/PARITY.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t634_chat_window.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t634_chat_window",
+  "depends_on": [
+    "T434-unsent-text",
+    "T484-read-along",
+    "T562-call-window"
+  ],
+  "spec": "A person on a computer opens a chat in a window of its own, beside the layout of REQUIREMENTS 2.20, with 'Open in its own window' among the room's options, and works in another room beside it. That window has the room's name, its messages with all their buttons, the box to write in, 'Back to the main window', and 'Keep on top' where the system lets an app ask for it. The main window can be minimized. The message being written is one: when both windows show the room, both boxes hold it. Each window has its own chosen message and its own place in the conversation. What needs more room, such as a thread, changing a message, forwarding or reporting it, opens in the main window, which comes to the front. The app reads the rooms with a window as often as the open one, a message that arrives in the window with the keyboard is read and not notified, and a screen reader hears it there. The window goes when the person leaves the room, signs out or starts the app again. At most eight chats have a window. A phone does not offer it. The server needs nothing new for it.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "crates/desktop-ui/src/call_window.rs",
+    "crates/desktop-ui/src/lib.rs"
+  ]
+}

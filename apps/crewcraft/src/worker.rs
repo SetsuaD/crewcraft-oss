@@ -1602,6 +1602,7 @@ impl Worker {
             me: String::new(),
             left_out_told: 0,
             open: None,
+            beside: BTreeSet::new(),
             followed: BTreeSet::new(),
             synced: BTreeSet::new(),
             left: BTreeSet::new(),
@@ -1644,7 +1645,7 @@ impl Worker {
             waiting_sent: Vec::new(),
             suggestions_sent: None,
             links: Links::default(),
-            polls_known: None,
+            polls_known: BTreeMap::new(),
             poll_names: None,
             looking: None,
             waited: false,
@@ -1837,6 +1838,8 @@ struct Run {
     /// How many rooms the person was told are left out (task T354): a reconnection does not say it again.
     left_out_told: usize,
     open: Option<String>,
+    /// The rooms whose conversations are in windows of their own (task T634).
+    beside: BTreeSet<String>,
     followed: BTreeSet<String>,
     /// The followed rooms that have synced: the server refusing one of these means the person is no longer in it
     /// (task T319a).
@@ -1948,8 +1951,8 @@ struct Run {
     pictures_known: u64,
     /// The links in the open room's messages (T579).
     links: Links,
-    /// The room of the last `Event::Polls` and the version of the server's answer (T488).
-    polls_known: Option<(String, u64)>,
+    /// By room on the screen, the version of the server's answer in the last `Event::Polls` (T488).
+    polls_known: BTreeMap<String, u64>,
     /// The poll whose names the window shows.
     poll_names: Option<(String, u64)>,
     /// The last `Event::Waiting` (T487).
@@ -1964,7 +1967,7 @@ struct Run {
     writing_sent: (String, Vec<String>),
     /// The room whose end is in front of the person, and the newest message the window drew there (T484).
     looking: Option<(String, u64)>,
-    /// Whether the unread messages of the open room were kept back in the last poll.
+    /// Whether the unread messages of the room in front of the person were kept back in the last poll.
     waited: bool,
     /// By room, the revision of the person's read position at which nothing there was unread. Another one with unread
     /// messages means that somebody, here or on another device, marked them unread.
@@ -2105,10 +2108,13 @@ impl Run {
                         }
                     }
                 }
+                Some(Input::Command(Command::Beside { rooms })) => self.show_beside(rooms),
                 Some(Input::Command(Command::Writing { room })) => {
                     self.in_use();
                     if self.open.as_ref() == Some(&room) {
                         self.ask_writing(true);
+                    } else if self.beside.contains(&room) {
+                        self.write_beside(&room);
                     }
                 }
                 Some(Input::Command(Command::Find(ask))) => self.find(ask),
@@ -2123,7 +2129,7 @@ impl Run {
                 Some(Input::Command(Command::ClosePoll { room, cursor })) => self.change_poll(|session| session.close_poll(&room, cursor)),
                 Some(Input::Command(Command::PollNames { room, cursor })) => {
                     self.poll_names = cursor.map(|cursor| (room, cursor));
-                    self.polls_known = None;
+                    self.polls_known.clear();
                     self.ask_polls();
                 }
                 Some(Input::Command(Command::SendLater { draft })) => self.send_later(draft, None),
@@ -2536,7 +2542,9 @@ impl Run {
         let teams_like = session.makes_teams_like();
         let pages_files = session.pages_files();
         self.links.start_over();
-        self.polls_known = None;
+        self.polls_known.clear();
+        // The window says again which rooms it shows.
+        self.beside.clear();
         self.waiting_sent.clear();
         self.suggestions_sent = None;
         self.reports_sent = None;
@@ -2904,6 +2912,7 @@ impl Run {
             self.open = None;
         }
         let followed = &self.followed;
+        self.beside.retain(|room| followed.contains(room));
         self.synced.retain(|room| followed.contains(room));
         self.read_at.clear();
         self.shown.retain(|room, _| followed.contains(room));
@@ -2930,6 +2939,7 @@ impl Run {
         if self.open.as_deref() == Some(room) {
             self.open = None;
         }
+        self.beside.remove(room);
         if self.members_open.as_ref().is_some_and(|(open, _)| open == room) {
             self.members_open = None;
         }
@@ -3003,9 +3013,40 @@ impl Run {
         // Before the messages, which show the words that name the person.
         self.list_groups(&room);
         // First, so that a poll never shows as the text of its message (T488).
-        self.polls_known = None;
+        self.polls_known.clear();
         self.ask_polls();
         self.sync_room(&room, true);
+    }
+
+    /// Whether the person sees the messages of `room`: it is the open room, or has a window of its own.
+    fn on_screen(&self, room: &str) -> bool {
+        self.open.as_deref() == Some(room) || self.beside.contains(room)
+    }
+
+    /// These rooms' conversations are in windows of their own now (task T634): those that were not get what the open room does.
+    fn show_beside(&mut self, rooms: Vec<String>) {
+        let before = std::mem::take(&mut self.beside);
+        for room in rooms {
+            if self.follow(&room).is_ok() {
+                self.beside.insert(room);
+            }
+        }
+        for room in self.beside.difference(&before).cloned().collect::<Vec<_>>() {
+            self.polls_known.remove(&room);
+            self.sync_room(&room, true);
+        }
+        self.ask_polls();
+    }
+
+    /// Say that the person writes in a window beside the open room (T483). Who else does is asked for the open room only.
+    fn write_beside(&mut self, room: &str) {
+        let Some(session) = self.session.as_mut().filter(|session| session.writing_offered()) else { return };
+        match session.writing(room, true) {
+            Ok(_) | Err(LabError::Chat(ChatError::Rejected(_))) => {}
+            Err(error) => {
+                self.request_failed(error);
+            }
+        }
     }
 
     /// Only a deliberate room-open or Mark as read command writes a read marker. Polling and automatic startup
@@ -3097,6 +3138,7 @@ impl Run {
             if self.open.as_deref() == Some(room.as_str()) {
                 self.open = None;
             }
+            self.beside.remove(&room);
             self.emit(Event::MarkedUnread { room });
         }
     }
@@ -3972,7 +4014,7 @@ impl Run {
         };
         self.emit(Event::PollFailed(why));
         // The window shows what the person chose at once: it hears that it is not so.
-        self.polls_known = None;
+        self.polls_known.clear();
         self.ask_polls();
     }
 
@@ -3994,14 +4036,20 @@ impl Run {
         }
     }
 
-    /// Look what changed in the polls of the open room (T488).
+    /// Look what changed in the polls of the rooms on the screen (T488).
     fn ask_polls(&mut self) {
-        let (Some(room), Some(session)) = (self.open.clone(), self.session.as_mut().filter(|session| session.polls_offered())) else { return };
-        let known = self.polls_known.as_ref().filter(|(of, _)| *of == room).map_or(0, |(_, version)| *version);
+        for room in self.open.iter().chain(&self.beside).cloned().collect::<BTreeSet<_>>() {
+            self.ask_polls_in(room);
+        }
+    }
+
+    fn ask_polls_in(&mut self, room: String) {
+        let Some(session) = self.session.as_mut().filter(|session| session.polls_offered()) else { return };
+        let known = self.polls_known.get(&room).copied().unwrap_or(0);
         let names = self.poll_names.as_ref().filter(|(of, _)| *of == room).map_or(0, |(_, cursor)| *cursor);
         match session.polls(&room, known, names) {
             Ok(answer) => {
-                self.polls_known = Some((room.clone(), answer.version));
+                self.polls_known.insert(room.clone(), answer.version);
                 if let Some(polls) = answer.polls {
                     self.emit(Event::Polls { room, polls });
                 }
@@ -4485,7 +4533,7 @@ impl Run {
 
     /// Whether what is unread in `room` only arrived there, while the person was at its end and the computer in use.
     fn arrived_in_front(&self, room: &str, state: &ReadState) -> bool {
-        let there = self.looking.as_ref().is_some_and(|(at, _)| at == room) && self.open.as_deref() == Some(room);
+        let there = self.looking.as_ref().is_some_and(|(at, _)| at == room) && self.on_screen(room);
         there && read_as_it_arrives(state, self.caught_up.get(room).copied(), self.last_used.elapsed())
     }
 
@@ -4517,7 +4565,7 @@ impl Run {
     fn about_to_be_read(&mut self, room: &str) -> bool {
         let Some(state) = self.session.as_mut().and_then(|session| session.read_state(room)) else { return false };
         let wait = self.arrived_in_front(room, &state) && !self.waited;
-        if self.open.as_deref() == Some(room) {
+        if self.looking.as_ref().is_none_or(|(at, _)| at == room) {
             self.waited = wait;
         }
         wait
@@ -5570,10 +5618,10 @@ impl Run {
     }
 
     /// Whether reading `room` again would bring nothing new: the server's stamp for it is the one it had when the
-    /// room was last read to its end. The open room and the room of the call this app is in are always read: the
+    /// room was last read to its end. The rooms on the screen and the room of the call this app is in are always read: the
     /// person is looking at the first, and the second exchanges the call's keys.
     fn nothing_new(&self, room: &str, stamp: Option<(u64, u64)>) -> bool {
-        let watched = self.open.as_deref() == Some(room) || self.in_call.as_ref().is_some_and(|(in_room, _)| in_room == room);
+        let watched = self.on_screen(room) || self.in_call.as_ref().is_some_and(|(in_room, _)| in_room == room);
         !watched && stamp.is_some() && self.read_at.get(room).copied() == stamp
     }
 
@@ -5666,6 +5714,7 @@ impl Run {
                     if self.open.as_deref() == Some(room) {
                         self.open = None;
                     }
+                    self.beside.remove(room);
                 }
                 return false;
             }
@@ -5797,8 +5846,9 @@ impl Run {
             self.marks_sent.insert(room.to_owned(), marks.clone());
             self.emit(Event::Marks { room: room.to_owned(), marks: marks.clone() });
         }
-        if is_open || recovered {
-            if is_open {
+        let on_screen = self.on_screen(room);
+        if on_screen || recovered {
+            if on_screen {
                 let newest = lines.iter().filter_map(|entry| if let Shown::Line(line) = entry { Some(line.cursor) } else { None }).max();
                 let seen = self.seen.entry(room.to_owned()).or_insert(0);
                 *seen = newest.map_or(*seen, |newest| newest.max(*seen));
@@ -5864,7 +5914,7 @@ impl Run {
             return true;
         }
         let seen = self.seen.get(room).copied().unwrap_or(0);
-        let count = if is_open {
+        let count = if on_screen {
             0
         } else {
             let unread = lines

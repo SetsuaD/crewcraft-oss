@@ -26,6 +26,7 @@ mod call_roles;
 mod call_stage;
 mod call_window;
 mod calls_page;
+mod chat_window;
 mod clock;
 mod colors;
 mod direct;
@@ -1466,6 +1467,8 @@ pub struct Window {
     /// The pictures of the call this app is in (T459).
     pictures: call_stage::Pictures,
     call_window: call_window::CallWindow,
+    /// The rooms whose conversations have windows of their own (T634).
+    chat_windows: chat_window::ChatWindows,
     /// Raised hands and reactions in it (T510).
     acts: call_acts::Acts,
     call_roles: call_roles::Roles,
@@ -1590,6 +1593,28 @@ struct Spot {
     end: f32,
 }
 
+/// How a window draws a conversation.
+struct View {
+    /// As in `Bubbles`.
+    window: u64,
+    /// How far it is scrolled is kept under this.
+    visit: u64,
+    selected: Option<u64>,
+    /// Asking "Delete this message?" for the selected one.
+    confirming: bool,
+    /// The highlighted message, and whether it was scrolled to.
+    focus: Option<u64>,
+    focus_scrolled: bool,
+}
+
+/// What came of drawing it.
+struct Drawn {
+    place: Place,
+    action: Option<MessageAction>,
+    /// The highlighted message is among those drawn.
+    focus_found: bool,
+}
+
 /// Where the reader is in the conversation being drawn (T353).
 struct Place {
     /// The message to put back where it was, now that something was added above it.
@@ -1683,6 +1708,8 @@ fn focus_if<C: PartialEq>(focus_to: &mut Option<C>, control: C, response: &egui:
 /// the reply counts of the room.
 #[derive(Clone, Copy)]
 struct Bubbles<'a> {
+    /// 0 in the first window, another number in each other one (T634): what is drawn in several has an id of its own in each.
+    window: u64,
     me: &'a str,
     faces: &'a pictures::Faces,
     /// The names of the groups the reader is in (T520).
@@ -1962,6 +1989,7 @@ impl Window {
                 self.search_opener = None;
                 self.email = email;
                 self.unloaded.clear();
+                self.chat_windows.signed_in(&rooms);
                 self.stale = self.feeds.keys().cloned().collect();
                 self.forget_loads();
                 self.pins.clear();
@@ -2041,7 +2069,7 @@ impl Window {
             Update::Unread { room, unread } => {
                 let before = self.rooms.rows().into_iter().find(|row| row.name == room).map(|row| row.unread);
                 let away = self.rooms.selected() != Some(room.as_str()) && !self.archived.contains(&room);
-                let away = !self.new_room.just_added(&room) && away;
+                let away = !self.new_room.just_added(&room) && away && !self.in_front(&room);
                 if self.rooms.set_unread(&room, unread) && away && before.is_some_and(|before| unread > before) {
                     let what = if self.watch.rings(&room) { "Urgent message" } else { "New messages" };
                     self.announce(format!("{what} in {}: {unread} unread", self.label(&room)));
@@ -2073,6 +2101,7 @@ impl Window {
                 }
             }
             Update::MarkedUnread { room } => {
+                self.chat_windows.close(&room);
                 if self.rooms.selected() == Some(room.as_str()) {
                     self.rooms.clear_selection(&room);
                     self.selected_message = None;
@@ -2422,6 +2451,7 @@ impl Window {
                 self.reset_guest_lobby();
                 self.voice_over();
                 self.watch.signed_out();
+                self.chat_windows.signed_out();
                 self.announcement = None;
                 self.arrival = false;
                 self.focus_to = None;
@@ -2582,6 +2612,7 @@ impl Window {
                 self.phone_pane = PhonePane::Conversation;
             }
             self.watch_recording();
+            self.chat_windows_ui(ui);
             self.say_looking();
             self.quiet_ui(ui);
             self.go_to_ui(ui);
@@ -3128,122 +3159,16 @@ impl Window {
         } else {
             None
         };
-        let me = self.email.clone();
-        let mut action = None;
-        let files = self.message_files.get(&room).cloned().unwrap_or_default();
-        let previews = self.shown_previews();
-        let replies = self.reply_counts(&room);
-        let quotes = self.quotes.in_room(&room);
-        let origins = self.origins.get(&room).cloned().unwrap_or_default();
-        let marks = self.marks.messages.get(&room).cloned().unwrap_or_default();
-        let reactions = self.reactions.get(&room).cloned().unwrap_or_default();
-        let saved = self.saved_in(&room);
-        let times = self.sent_times.get(&room).cloned().unwrap_or_default();
-        let cards = self.link_cards.get(&room).cloned().unwrap_or_default();
-        let seen = self.seen_words(&room);
-        let polls = self.polls_in(&room);
-        let focus = self.focus.as_ref().filter(|(r, _)| *r == room).map(|(_, cursor)| *cursor);
-        let mut focus_found = false;
-        let read_only = self.archived.contains(&room);
-        let (starts, answers) = (self.takes_posts(&room), self.takes_replies(&room));
-        let threads = self.threads.get(&room).cloned().unwrap_or_default();
-        let present = self.message_cursors(&room);
-        let call_lines = self.system_lines(&room);
-        let groups = self.mentions.mine.clone();
-        let faces = self.faces.clone();
-        let look = Bubbles {
-            me: &me,
-            faces: &faces,
-            groups: &groups,
-            colors: self.bubbles,
-            selected: self.chosen(false),
-            confirming: self.confirm_delete,
-            files: &files,
-            previews: &previews,
-            voice: self.voice.heard,
-            replies: &replies,
-            quotes: &quotes,
-            can_quote: self.quotes.offered,
-            can_report: self.reports.offered,
-            marks: &marks,
-            origins: &origins,
-            can_forward: self.forward.offered,
-            can_keep: self.library.offered,
-            moderates: self.moderates.contains(&room),
-            versions: self.versions.offered,
-            can_link: !self.server.is_empty(),
-            reactions: &reactions,
-            pinned: self.pins.get(&room).map(|pin| pin.target),
-            saved: &saved,
-            read_only,
-            starts,
-            answers,
-            clock: self.clock,
-            times: &times,
-            polls: &polls,
-            cards: &cards,
-            seen: &seen,
-            thread: false,
-            posts: self.teams.of(&room).is_some(),
-            reply: false,
-            focus,
-            scroll: !self.focus_scrolled,
-        };
-        let gaps = self.unloaded.get(&room).cloned().unwrap_or_default();
-        let mut place = self.place(&room);
+        let view = self.view(&room);
+        let place = self.place(&room);
         let mut focus_to = self.conversation_focus(ui, &place);
-        let latest = posts::latest(self.feeds.get(&room).map(Vec::as_slice).unwrap_or_default(), &threads);
         // The conversation draws in a scope of its own id, so its controls keep their ids when the thread pane opens or
         // closes beside it: otherwise focus sent back to the thread's opener by Close thread would be lost a frame later.
         let feed = ui.scope_id().with("crewcraft-feed");
-        ui.scope_builder(egui::UiBuilder::new().scope_id(feed), |ui| {
-            egui::CentralPanel::default_margins().show(ui, |ui| {
-                let scrolled = ScrollArea::vertical()
-                    .id_salt(("conversation", self.room_visit))
-                    .animated(false)
-                    .stick_to_bottom(place.keep.is_none() && (focus.is_none() || self.focus_scrolled))
-                    .auto_shrink(false)
-                    .show(ui, |ui| {
-                        // Replies live in their thread, not in the conversation (T340b).
-                        let mut shown_lines = 0;
-                        place.top = ui.cursor().top();
-                        let mut gaps = gaps.iter().peekable();
-                        let mut previous_orphan = None;
-                        for row in self.feeds.get(&room).map(Vec::as_slice).unwrap_or_default() {
-                            if let FeedRow::Message { cursor, .. } = row {
-                                while let Some(range) = gaps.next_if(|range| range.before <= *cursor) {
-                                    action = unloaded_ui(ui, *range, &mut place, &mut focus_to).or(action.take());
-                                }
-                                shown_lines = call_lines_ui(ui, &call_lines, shown_lines, *cursor);
-                            }
-                            let parent = match row {
-                                FeedRow::Message { cursor, .. } => threads.get(cursor).copied(),
-                                _ => None,
-                            };
-                            if parent.is_some_and(|parent| present.contains(&parent)) {
-                                if let FeedRow::Message { cursor, .. } = row {
-                                    place.pass(ui, *cursor, None);
-                                }
-                                continue;
-                            }
-                            action = orphan_thread_ui(ui, parent, &mut previous_orphan, &mut focus_to).or(action.take());
-                            if matches!(row, FeedRow::Message { cursor, .. } if Some(*cursor) == focus) {
-                                focus_found = true;
-                            }
-                            let (start, did) = posts::row_ui(ui, row, parent.is_some(), &look, &latest, &mut focus_to);
-                            action = did.or(action.take());
-                            if let FeedRow::Message { cursor, .. } = row {
-                                place.pass(ui, *cursor, Some(start));
-                            }
-                        }
-                        for range in gaps {
-                            action = unloaded_ui(ui, *range, &mut place, &mut focus_to).or(action.take());
-                        }
-                        call_lines_ui(ui, &call_lines, shown_lines, u64::MAX);
-                    });
-                place.scrolled(&scrolled);
-            });
+        let drawn = ui.scope_builder(egui::UiBuilder::new().scope_id(feed), |ui| {
+            egui::CentralPanel::default_margins().show(ui, |ui| self.conversation_ui(ui, &room, &view, place, &mut focus_to)).inner
         });
+        let Drawn { place, action, focus_found } = drawn.inner;
         self.focus_to = focus_to.or(self.focus_to.take());
         self.note_place(&room, &place);
         if matches!(action, Some(MessageAction::Select(_))) && self.selected_thread.take().is_some() {
@@ -3256,6 +3181,131 @@ impl Window {
         if self.takes_posts(&room) {
             self.take_dropped_files(ui, &room);
         }
+    }
+
+    /// How the window itself draws the conversation of `room`.
+    fn view(&self, room: &str) -> View {
+        View {
+            window: 0,
+            visit: self.room_visit,
+            selected: self.chosen(false),
+            confirming: self.confirm_delete,
+            focus: self.focus.as_ref().filter(|(of, _)| of == room).map(|(_, cursor)| *cursor),
+            focus_scrolled: self.focus_scrolled,
+        }
+    }
+
+    /// The messages of `room`, in this window or in one of its own (T634).
+    fn conversation_ui(&self, ui: &mut Ui, room: &str, view: &View, mut place: Place, focus_to: &mut Option<Return>) -> Drawn {
+        let me = self.email.clone();
+        let mut action = None;
+        let files = self.message_files.get(room).cloned().unwrap_or_default();
+        let previews = self.shown_previews();
+        let replies = self.reply_counts(room);
+        let quotes = self.quotes.in_room(room);
+        let origins = self.origins.get(room).cloned().unwrap_or_default();
+        let marks = self.marks.messages.get(room).cloned().unwrap_or_default();
+        let reactions = self.reactions.get(room).cloned().unwrap_or_default();
+        let saved = self.saved_in(room);
+        let times = self.sent_times.get(room).cloned().unwrap_or_default();
+        let cards = self.link_cards.get(room).cloned().unwrap_or_default();
+        let seen = self.seen_words(room);
+        let polls = self.polls_in(room);
+        let focus = view.focus;
+        let mut focus_found = false;
+        let read_only = self.archived.contains(room);
+        let (starts, answers) = (self.takes_posts(room), self.takes_replies(room));
+        let threads = self.threads.get(room).cloned().unwrap_or_default();
+        let present = self.message_cursors(room);
+        let call_lines = self.system_lines(room);
+        let groups = self.mentions.mine.clone();
+        let faces = self.faces.clone();
+        let look = Bubbles {
+            window: view.window,
+            me: &me,
+            faces: &faces,
+            groups: &groups,
+            colors: self.bubbles,
+            selected: view.selected,
+            confirming: view.confirming,
+            files: &files,
+            previews: &previews,
+            voice: self.voice.heard,
+            replies: &replies,
+            quotes: &quotes,
+            can_quote: self.quotes.offered,
+            can_report: self.reports.offered,
+            marks: &marks,
+            origins: &origins,
+            can_forward: self.forward.offered,
+            can_keep: self.library.offered,
+            moderates: self.moderates.contains(room),
+            versions: self.versions.offered,
+            can_link: !self.server.is_empty(),
+            reactions: &reactions,
+            pinned: self.pins.get(room).map(|pin| pin.target),
+            saved: &saved,
+            read_only,
+            starts,
+            answers,
+            clock: self.clock,
+            times: &times,
+            polls: &polls,
+            cards: &cards,
+            seen: &seen,
+            thread: false,
+            posts: self.teams.of(room).is_some(),
+            reply: false,
+            focus,
+            scroll: !view.focus_scrolled,
+        };
+        let gaps = self.unloaded.get(room).cloned().unwrap_or_default();
+        let latest = posts::latest(self.feeds.get(room).map(Vec::as_slice).unwrap_or_default(), &threads);
+        let scrolled = ScrollArea::vertical()
+            .id_salt(("conversation", view.visit))
+            .animated(false)
+            .stick_to_bottom(place.keep.is_none() && (focus.is_none() || view.focus_scrolled))
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                // Replies live in their thread, not in the conversation (T340b).
+                let mut shown_lines = 0;
+                place.top = ui.cursor().top();
+                let mut gaps = gaps.iter().peekable();
+                let mut previous_orphan = None;
+                for row in self.feeds.get(room).map(Vec::as_slice).unwrap_or_default() {
+                    if let FeedRow::Message { cursor, .. } = row {
+                        while let Some(range) = gaps.next_if(|range| range.before <= *cursor) {
+                            action = unloaded_ui(ui, *range, &mut place, focus_to).or(action.take());
+                        }
+                        shown_lines = call_lines_ui(ui, &call_lines, shown_lines, *cursor);
+                    }
+                    let parent = match row {
+                        FeedRow::Message { cursor, .. } => threads.get(cursor).copied(),
+                        _ => None,
+                    };
+                    if parent.is_some_and(|parent| present.contains(&parent)) {
+                        if let FeedRow::Message { cursor, .. } = row {
+                            place.pass(ui, *cursor, None);
+                        }
+                        continue;
+                    }
+                    action = orphan_thread_ui(ui, parent, &mut previous_orphan, focus_to).or(action.take());
+                    if matches!(row, FeedRow::Message { cursor, .. } if Some(*cursor) == focus) {
+                        focus_found = true;
+                    }
+                    let (start, did) = posts::row_ui(ui, row, parent.is_some(), &look, &latest, focus_to);
+                    action = did.or(action.take());
+                    if let FeedRow::Message { cursor, .. } = row {
+                        place.pass(ui, *cursor, Some(start));
+                    }
+                }
+                for range in gaps {
+                    action = unloaded_ui(ui, *range, &mut place, focus_to).or(action.take());
+                }
+                call_lines_ui(ui, &call_lines, shown_lines, u64::MAX);
+            });
+        place.scrolled(&scrolled);
+        Drawn { place, action, focus_found }
     }
 
     /// Files dropped onto the window are uploaded to the open room, to attach to the next post (T330e).
@@ -3413,116 +3463,11 @@ impl Window {
                     egui::CentralPanel::default_margins().show(ui, |ui| self.thread_ui(ui, &room, parent, true));
                     return;
                 }
-                let me = self.email.clone();
-                let mut action = None;
-                let files = self.message_files.get(&room).cloned().unwrap_or_default();
-                let previews = self.shown_previews();
-                let replies = self.reply_counts(&room);
-                let quotes = self.quotes.in_room(&room);
-                let origins = self.origins.get(&room).cloned().unwrap_or_default();
-                let marks = self.marks.messages.get(&room).cloned().unwrap_or_default();
-                let reactions = self.reactions.get(&room).cloned().unwrap_or_default();
-                let saved = self.saved_in(&room);
-                let times = self.sent_times.get(&room).cloned().unwrap_or_default();
-                let cards = self.link_cards.get(&room).cloned().unwrap_or_default();
-                let seen = self.seen_words(&room);
-                let polls = self.polls_in(&room);
-                let focus = self.focus.as_ref().filter(|(r, _)| *r == room).map(|(_, cursor)| *cursor);
-                let mut focus_found = false;
-                let read_only = self.archived.contains(&room);
-                let (starts, answers) = (self.takes_posts(&room), self.takes_replies(&room));
-                let threads = self.threads.get(&room).cloned().unwrap_or_default();
-                let present = self.message_cursors(&room);
-                let call_lines = self.system_lines(&room);
-                let groups = self.mentions.mine.clone();
-                let faces = self.faces.clone();
-                let look = Bubbles {
-                    me: &me,
-                    faces: &faces,
-                    groups: &groups,
-                    colors: self.bubbles,
-                    selected: self.chosen(false),
-                    confirming: self.confirm_delete,
-                    files: &files,
-                    previews: &previews,
-                    voice: self.voice.heard,
-                    replies: &replies,
-                    quotes: &quotes,
-                    can_quote: self.quotes.offered,
-                    can_report: self.reports.offered,
-                    marks: &marks,
-                    origins: &origins,
-                    can_forward: self.forward.offered,
-                    can_keep: self.library.offered,
-                    moderates: self.moderates.contains(&room),
-                    versions: self.versions.offered,
-                    can_link: !self.server.is_empty(),
-                    reactions: &reactions,
-                    pinned: self.pins.get(&room).map(|pin| pin.target),
-                    saved: &saved,
-                    read_only,
-                    starts,
-                    answers,
-                    clock: self.clock,
-                    times: &times,
-                    polls: &polls,
-                    cards: &cards,
-                    seen: &seen,
-                    thread: false,
-                    posts: self.teams.of(&room).is_some(),
-                    reply: false,
-                    focus,
-                    scroll: !self.focus_scrolled,
-                };
-                let gaps = self.unloaded.get(&room).cloned().unwrap_or_default();
-                let mut place = self.place(&room);
+                let view = self.view(&room);
+                let place = self.place(&room);
                 let mut focus_to = self.conversation_focus(ui, &place);
-                let latest = posts::latest(self.feeds.get(&room).map(Vec::as_slice).unwrap_or_default(), &threads);
-                egui::CentralPanel::default_margins().show(ui, |ui| {
-                    let scrolled = ScrollArea::vertical()
-                        .id_salt(("conversation", self.room_visit))
-                        .animated(false)
-                        .stick_to_bottom(place.keep.is_none() && (focus.is_none() || self.focus_scrolled))
-                        .auto_shrink(false)
-                        .show(ui, |ui| {
-                            let mut shown_lines = 0;
-                            place.top = ui.cursor().top();
-                            let mut gaps = gaps.iter().peekable();
-                            let mut previous_orphan = None;
-                            for row in self.feeds.get(&room).map(Vec::as_slice).unwrap_or_default() {
-                                if let FeedRow::Message { cursor, .. } = row {
-                                    while let Some(range) = gaps.next_if(|range| range.before <= *cursor) {
-                                        action = unloaded_ui(ui, *range, &mut place, &mut focus_to).or(action.take());
-                                    }
-                                    shown_lines = call_lines_ui(ui, &call_lines, shown_lines, *cursor);
-                                }
-                                let parent = match row {
-                                    FeedRow::Message { cursor, .. } => threads.get(cursor).copied(),
-                                    _ => None,
-                                };
-                                if parent.is_some_and(|parent| present.contains(&parent)) {
-                                    if let FeedRow::Message { cursor, .. } = row {
-                                        place.pass(ui, *cursor, None);
-                                    }
-                                    continue;
-                                }
-                                action = orphan_thread_ui(ui, parent, &mut previous_orphan, &mut focus_to).or(action.take());
-                                if matches!(row, FeedRow::Message { cursor, .. } if Some(*cursor) == focus) {
-                                    focus_found = true;
-                                }
-                                let (start, did) = posts::row_ui(ui, row, parent.is_some(), &look, &latest, &mut focus_to);
-                                action = did.or(action.take());
-                                if let FeedRow::Message { cursor, .. } = row {
-                                    place.pass(ui, *cursor, Some(start));
-                                }
-                            }
-                            for range in gaps {
-                                action = unloaded_ui(ui, *range, &mut place, &mut focus_to).or(action.take());
-                            }
-                            call_lines_ui(ui, &call_lines, shown_lines, u64::MAX);
-                        });
-                    place.scrolled(&scrolled);
-                });
+                let drawn = egui::CentralPanel::default_margins().show(ui, |ui| self.conversation_ui(ui, &room, &view, place, &mut focus_to));
+                let Drawn { place, action, focus_found } = drawn.inner;
                 self.focus_to = focus_to.or(self.focus_to.take());
                 self.note_place(&room, &place);
                 self.message_action(&room, action);
@@ -3922,6 +3867,7 @@ impl Window {
         if let Some(reading) = self.reading.take_if(|(of, _)| of == room) {
             self.keep_place = Some(reading);
         }
+        self.chat_windows.keep_reading(room);
     }
 
     /// The person went on to something else, so the message still being opened is not shown when it comes (T353).
@@ -3999,8 +3945,12 @@ impl Window {
         let keep = self.keep_place.take_if(|(of, _)| of == room).map(|(_, spot)| spot);
         let opened = self.focus.as_ref().filter(|(of, _)| of == room && !self.focus_scrolled);
         let scrolls = opened.is_some_and(|(_, cursor)| self.message_cursors(room).contains(cursor));
+        self.place_from(room, keep.filter(|_| !scrolls))
+    }
+
+    fn place_from(&self, room: &str, keep: Option<Spot>) -> Place {
         Place {
-            keep: keep.filter(|_| !scrolls),
+            keep,
             seen: None,
             last: None,
             beside: false,
@@ -4322,6 +4272,7 @@ impl Window {
             if !self.server.is_empty() && ui.button("Copy link to room").clicked() {
                 self.copy_place(ui.ctx(), room, None);
             }
+            self.chat_window_button(ui, room);
         });
     }
 
@@ -4450,14 +4401,19 @@ impl Window {
                 *state = Preview::Shown(texture);
             }
         }
-        let Some(room) = self.rooms.selected().map(str::to_owned) else { return };
+        for room in self.rooms.selected().into_iter().chain(self.chat_windows.rooms()).map(str::to_owned).collect::<Vec<_>>() {
+            self.prepare_previews_in(&room, appeared);
+        }
+    }
+
+    fn prepare_previews_in(&mut self, room: &str, appeared: bool) {
         // An image that appears above what is being read, such as one in older messages, does not move it (T353).
         if appeared {
-            self.keep_reading(&room);
+            self.keep_reading(room);
         }
         let wanted: Vec<FileChip> = self
             .message_files
-            .get(&room)
+            .get(room)
             .into_iter()
             .flat_map(|files| files.values().flatten())
             .filter(|chip| previewable(chip) && !self.previews.contains_key(&chip.file))
@@ -4654,6 +4610,7 @@ impl Window {
         let groups = self.mentions.mine.clone();
         let faces = self.faces.clone();
         let look = Bubbles {
+            window: 0,
             me: &me,
             faces: &faces,
             groups: &groups,
@@ -5052,14 +5009,7 @@ impl Window {
         ui.horizontal(|ui| {
             // A phone has no room for the label, and no Shift key to explain (T427).
             let label = (!phone).then(|| ui.label("Message").id);
-            // Enter sends, as in other chat apps; Shift+Enter starts a new line. The key is taken before the text box
-            // sees it, so the draft never gets a stray newline. Ctrl+Enter (Cmd+Enter on macOS) also sends.
-            let focused = ui.memory(|memory| memory.has_focus(id));
-            // `consume_key` compares modifiers loosely (it ignores Shift), so Shift is checked here first.
-            let enter = focused
-                && ui.input_mut(|input| {
-                    !input.modifiers.shift && (input.consume_key(Modifiers::NONE, Key::Enter) || input.consume_key(Modifiers::COMMAND, Key::Enter))
-                });
+            let enter = enter_sends(ui, id);
             // In a channel this box starts a post; a reply is written in the post's thread (T535).
             let what = if editing.is_none() && self.teams.of(room).is_some() { "Start a post" } else { "Write a message" };
             let edit = TextEdit::multiline(&mut self.draft)
@@ -5090,55 +5040,67 @@ impl Window {
                 self.back_to_box();
             }
             if pressed || (enter && ready) {
-                self.writing.sent();
-                // A post with files may have no text (T330e).
-                let files: Vec<[u8; 16]> = self.pending_files(room).iter().map(|chip| chip.file).collect();
-                if editing.is_none() && !files.is_empty() {
-                    let text = self.draft.trim().to_owned();
-                    if text.chars().count() > crewcraft_ui_model::MAX_DRAFT_CHARS {
-                        self.notice = Some(format!("Messages can be up to {} characters.", crewcraft_ui_model::MAX_DRAFT_CHARS));
-                        return;
-                    }
-                    self.draft.clear();
-                    self.composer.set(room, "");
-                    self.pending_files.remove(room);
-                    self.notice = None;
-                    let room = room.to_owned();
-                    let post = match self.quotes.writing.remove(&room) {
-                        Some(quoted) => Command::Quote { room: room.clone(), quoted, text, files },
-                        None => Command::PostFiles { room: room.clone(), text, files },
-                    };
-                    let post = self.marked(&room, post);
-                    self.actions.push(Action::Room(post));
-                    return;
-                }
-                let submitted = match (editing, self.quoting(room)) {
-                    (Some(cursor), _) => {
-                        let waiting = self.composer.draft(room).to_owned();
-                        self.composer.set(room, &self.draft);
-                        let submitted = self.composer.submit_edit(room, cursor);
-                        self.composer.set(room, &waiting);
-                        submitted
-                    }
-                    (None, Some(quoted)) => self.composer.submit_quote(room, quoted),
-                    (None, None) => self.composer.submit(room),
-                };
-                match submitted {
-                    Ok(command) => {
-                        self.back_to_draft(room);
-                        self.notice = None;
-                        self.editing = None;
-                        self.quotes.writing.remove(room);
-                        let command = if editing.is_none() { self.marked(room, command) } else { command };
-                        self.actions.push(Action::Room(command));
-                    }
-                    Err(DraftError::Empty) => {}
-                    Err(DraftError::TooLong) => {
-                        self.notice = Some(format!("Messages can be up to {} characters.", crewcraft_ui_model::MAX_DRAFT_CHARS));
-                    }
-                }
+                self.send(room, editing);
             }
         });
+    }
+
+    /// Send what is written to `room`, or save it as the new text of the message at `editing`.
+    fn send(&mut self, room: &str, editing: Option<u64>) {
+        self.writing.sent();
+        // A post with files may have no text (T330e).
+        let files: Vec<[u8; 16]> = self.pending_files(room).iter().map(|chip| chip.file).collect();
+        let submitted = match (editing, self.quoting(room)) {
+            (None, _) if !files.is_empty() => {
+                let text = self.composer.draft(room).trim().to_owned();
+                if text.chars().count() > crewcraft_ui_model::MAX_DRAFT_CHARS {
+                    Err(DraftError::TooLong)
+                } else {
+                    self.composer.set(room, "");
+                    self.pending_files.remove(room);
+                    let room = room.to_owned();
+                    Ok(match self.quotes.writing.remove(&room) {
+                        Some(quoted) => Command::Quote { room, quoted, text, files },
+                        None => Command::PostFiles { room, text, files },
+                    })
+                }
+            }
+            (Some(cursor), _) => {
+                let waiting = self.composer.draft(room).to_owned();
+                self.composer.set(room, &self.draft);
+                let submitted = self.composer.submit_edit(room, cursor);
+                self.composer.set(room, &waiting);
+                submitted
+            }
+            (None, Some(quoted)) => self.composer.submit_quote(room, quoted),
+            (None, None) => self.composer.submit(room),
+        };
+        match submitted {
+            Ok(command) => {
+                self.notice = None;
+                let command = if editing.is_none() {
+                    self.quotes.writing.remove(room);
+                    self.marked(room, command)
+                } else {
+                    self.editing = None;
+                    command
+                };
+                // The box of this window shows another room, or a message being edited, when a chat window sent this.
+                if self.box_shows_draft(room) {
+                    self.back_to_draft(room);
+                }
+                self.actions.push(Action::Room(command));
+            }
+            Err(DraftError::Empty) => {}
+            Err(DraftError::TooLong) => {
+                self.notice = Some(format!("Messages can be up to {} characters.", crewcraft_ui_model::MAX_DRAFT_CHARS));
+            }
+        }
+    }
+
+    /// Whether `draft` is what is being written to `room`.
+    fn box_shows_draft(&self, room: &str) -> bool {
+        self.rooms.selected() == Some(room) && self.editing.is_none()
     }
 
     /// Attach a file without dragging: the Attach file button shows the computer's file chooser (`attach.rs`). Without one
@@ -5255,6 +5217,17 @@ impl Window {
             self.actions.push(Action::Room(Command::Read { room: room.to_owned() }));
         }
     }
+}
+
+/// Whether Enter was pressed in the message box `id`. Enter sends, as in other chat apps; Shift+Enter starts a new line. The
+/// key is taken before the text box sees it, so the draft never gets a stray newline. Ctrl+Enter (Cmd+Enter on macOS) also
+/// sends.
+fn enter_sends(ui: &Ui, id: egui::Id) -> bool {
+    // `consume_key` compares modifiers loosely (it ignores Shift), so Shift is checked here first.
+    ui.memory(|memory| memory.has_focus(id))
+        && ui.input_mut(|input| {
+            !input.modifiers.shift && (input.consume_key(Modifiers::NONE, Key::Enter) || input.consume_key(Modifiers::COMMAND, Key::Enter))
+        })
 }
 
 /// The file a path typed into the composer's path entry names, or what is wrong with it. Surrounding space and
@@ -5422,7 +5395,7 @@ fn bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut Opti
     let FeedRow::Message { cursor, .. } = row else { return own_bubble_ui(ui, row, look, focus_to) };
     // Ids of its own, so that focus stays on a message when others above it come or go. It can be drawn in the conversation
     // and in its thread at once.
-    let own = egui::Id::unique(("crewcraft-message", *cursor, look.thread));
+    let own = egui::Id::unique(("crewcraft-message", look.window, *cursor, look.thread));
     let action = ui.scope_builder(egui::UiBuilder::new().scope_id(own), |ui| own_bubble_ui(ui, row, look, focus_to)).inner;
     // The space under a message is in it already.
     ui.add_space(-ui.spacing().item_spacing.y);

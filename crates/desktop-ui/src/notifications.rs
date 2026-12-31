@@ -161,15 +161,22 @@ fn brief(text: &str) -> String {
 
 impl Window {
     /// Whether `room` is in front of the person: its conversation is what the window drew last, and the window has
-    /// the keyboard. A room that is selected behind the calendar, a search or the narrow layout's room list is not.
-    fn in_front(&self, room: &str) -> bool {
-        self.watch.focused && self.conversation_drawn && self.rooms.selected() == Some(room)
+    /// the keyboard. A room that is selected behind the calendar, a search or the narrow layout's room list is not. Or it has
+    /// a window of its own (T634), and that has the keyboard.
+    pub(crate) fn in_front(&self, room: &str) -> bool {
+        (self.watch.focused && self.conversation_drawn && self.rooms.selected() == Some(room))
+            || self.chat_windows.in_front().is_some_and(|(of, _)| of == room)
     }
 
     /// Tell the app what the person reads as it arrives: the room in front of them, at its end, up to the newest message
     /// that was drawn there (T484). Only a server that says who is there makes the app learn whether anybody is.
     pub(crate) fn say_looking(&mut self) {
-        let room = self.rooms.selected().filter(|room| self.status.offered && self.at_end && self.in_front(room));
+        let here = self.rooms.selected().filter(|room| self.at_end && self.in_front(room));
+        let room = match self.chat_windows.in_front() {
+            Some((room, at_end)) => at_end.then_some(room),
+            None => here,
+        };
+        let room = room.filter(|_| self.status.offered);
         let at = room.and_then(|room| Some((room.to_owned(), self.message_cursors(room).last().copied()?)));
         if self.looking != at {
             self.looking.clone_from(&at);
@@ -184,12 +191,12 @@ impl Window {
             return;
         }
         if line.author.eq_ignore_ascii_case(&self.email) {
-            return self.hear("Sent.".to_owned());
+            return self.hear_in(room, "Sent.".to_owned());
         }
         let text = message_text(&line.html);
         let start: String = text.chars().take(MAX_HEARD).collect();
         let more = if start.len() < text.len() { "..." } else { "" };
-        self.hear(format!("{}: {start}{more}", author_text(&line.author)));
+        self.hear_in(room, format!("{}: {start}{more}", author_text(&line.author)));
     }
 
     /// `line` is the newest message of `room` and arrived since the person signed in: ask for a notification when
@@ -415,7 +422,8 @@ impl Window {
     pub(crate) fn watch_focus(&mut self, ui: &Ui) {
         let (focused, now) = ui.input(|input| (input.focused, input.time));
         self.watch.focused = focused;
-        if let Some(room) = self.rooms.selected().filter(|room| self.in_front(room)).map(str::to_owned) {
+        let rooms = self.rooms.selected().into_iter().chain(self.chat_windows.rooms());
+        for room in rooms.filter(|room| self.in_front(room)).map(str::to_owned).collect::<Vec<_>>() {
             self.watch.take_down(&room);
         }
         if self.reports_in_front() {
@@ -440,6 +448,7 @@ impl Window {
             self.rings_end(context, now);
             self.ask_attention(context, now);
             self.watch_recording();
+            self.chat_windows.undrawn();
             self.say_looking();
         }
     }
