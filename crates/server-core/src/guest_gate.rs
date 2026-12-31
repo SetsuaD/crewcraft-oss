@@ -3,7 +3,8 @@
 //! Owns: [`GateKey`], which makes a gate for a meeting and says whether a gate it is shown is one of its own and has not
 //! expired. A gate grants nothing but an answer from the public guest listener, and holds nothing of the guest code.
 //!
-//! Called by: the server's `guest_lab::public`, which keeps the key. Calls: nothing of this crate.
+//! Called by: the server's `guest_lab::public`, which keeps the key, and `guests`, which tells a host where a link leads.
+//! Calls: nothing of this crate.
 
 use std::fmt;
 
@@ -36,6 +37,7 @@ pub enum GateError {
 }
 
 /// The secret that makes and checks a server's gates.
+#[derive(Clone)]
 pub struct GateKey(Zeroizing<[u8; BLOCK_LEN]>);
 
 impl fmt::Debug for GateKey {

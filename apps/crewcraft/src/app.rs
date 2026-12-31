@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 use crewcraft_desktop_ui::appearance::{Appearance, Device};
 use crewcraft_desktop_ui::{AccessEnds, Action, AppPackage, CallWindowOffer, Update, Window};
 use crewcraft_enroll::{EnrollmentCode, InvitationLink};
+use crewcraft_ui_model::guest::GuestCommand;
 use crewcraft_ui_model::library::{self, News, Put};
 use crewcraft_ui_model::{Command, DeviceChoice};
 use zeroize::Zeroizing;
@@ -766,6 +767,12 @@ impl Controller {
                     _ => vec![Update::Failed("The phone has no room to save the file.".to_owned())],
                 }
             }
+            Action::Room(Command::GuestLobby(GuestCommand::SaveInvitation { invitation, to: None })) if self.files.is_some() => {
+                match self.files.as_mut().map(|files| files.place(&crewcraft_client_core::invitation::mail_name(&invitation.meeting.title))) {
+                    Some(Ok(to)) => self.act(Action::Room(Command::GuestLobby(GuestCommand::SaveInvitation { invitation, to: Some(to) }))),
+                    _ => vec![Update::Failed("The phone has no room to save the file.".to_owned())],
+                }
+            }
             Action::Room(Command::AttendanceFile { title, attendance, to: None }) if self.files.is_some() => {
                 match self.files.as_mut().map(|files| files.place(&crewcraft_desktop_ui::attendance_file_name(&title))) {
                     Some(Ok(to)) => self.act(Action::Room(Command::AttendanceFile { title, attendance, to: Some(to) })),
@@ -947,14 +954,14 @@ impl Controller {
                             updates.push(Update::AppPackage(told));
                             continue;
                         }
-                        if let Event::Saved { path, .. } | Event::MeetingFile { path } = &event
+                        if let Event::Saved { path, .. } | Event::MeetingFile { path } | Event::InvitationFile { path } = &event
                             && self.files.as_mut().is_some_and(|files| files.arrived(path))
                         {
                             continue;
                         }
                         let saved = match (&event, &self.viewer) {
                             (Event::Saved { path, opens }, Some(_)) => Some((path.clone(), *opens, View::Open)),
-                            (Event::MeetingFile { path }, Some(_)) => Some((path.clone(), true, View::OpenOwn)),
+                            (Event::MeetingFile { path } | Event::InvitationFile { path }, Some(_)) => Some((path.clone(), true, View::OpenOwn)),
                             _ => None,
                         };
                         let signed_in = if let Event::SignedIn { email, .. } = &event { Some(email.clone()) } else { None };
@@ -1184,6 +1191,9 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::NotAdded { room } => vec![Update::NotAdded { room }],
         Event::Transfers(transfers) => vec![Update::Transfers(transfers)],
         Event::Saved { path, .. } => vec![Update::Done(format!("Saved to {}", path.display()))],
+        Event::InvitationFile { path } => {
+            vec![Update::Done(format!("Saved to {}. Open it in your mail program, look at it, and send it.", path.display()))]
+        }
         Event::MeetingFile { path } => vec![Update::Done(format!("Saved to {}. It does not change when the meeting does.", path.display()))],
         Event::QuotesOffered(offered) => vec![Update::QuotesOffered(offered)],
         Event::MentionsOffered(offered) => vec![Update::MentionsOffered(offered)],

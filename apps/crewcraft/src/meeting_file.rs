@@ -1,17 +1,20 @@
 //! A meeting as a calendar file on this computer or phone, for a calendar of the person's own (task T532), and who came to it
-//! as a file for a spreadsheet (T557).
+//! as a file for a spreadsheet (T557), and the email that invites guests (T370r).
 //!
 //! Owns: writing it, never over a file that is there. Called by: `worker` and `meeting_commands`. Calls:
-//! `crewcraft_client_core::invitation::entry` for what is in the one, `crewcraft_desktop_ui::attendance_csv` for the other.
+//! `crewcraft_client_core::invitation` for what is in the calendar file and the email, `crewcraft_desktop_ui::attendance_csv` for
+//! the other.
 
 use std::fs::OpenOptions;
 use std::io::{self, ErrorKind, Write};
 use std::path::PathBuf;
 
-use crewcraft_client_core::invitation::entry;
+use crewcraft_client_core::invitation::link::JoinLink;
+use crewcraft_client_core::invitation::{Invitation, Method, Person, entry, message};
 use crewcraft_desktop_ui::attendance_csv;
 use crewcraft_proto::attendance::Attendance;
-use crewcraft_proto::meeting::Meeting;
+use crewcraft_proto::guest::GuestMeetingDraft;
+use crewcraft_proto::meeting::{Audience, Meeting, MeetingState};
 
 /// Write `meeting` to the new file `to`, with `place` as the room's name; `server` is the server's DNS name, which makes the
 /// meeting's id unique among calendars. `to` is `None` when the system names no folder for it.
@@ -24,6 +27,27 @@ pub fn write(meeting: &Meeting, place: &str, server: &str, to: Option<PathBuf>) 
 /// Write who came to a meeting to the new file `to` (task T557).
 pub fn write_attendance(attendance: &Attendance, to: Option<PathBuf>) -> io::Result<PathBuf> {
     write_new(&attendance_csv(Some(crate::local_clock::clock()), attendance), to)
+}
+
+/// The meeting a server that took `draft` has now, with the number `id`.
+pub fn scheduled(draft: GuestMeetingDraft, id: u64, owner: &str) -> Meeting {
+    let GuestMeetingDraft { room, start_ms, duration, title, agenda, .. } = draft;
+    let (owner, audience, state) = (owner.to_owned(), Audience::Guests, MeetingState::Scheduled);
+    Meeting { id, room, version: 1, owner, audience, start_ms, duration, title, agenda, state }
+}
+
+/// An invitation to `meeting` by `organizer`, to nobody yet; `server` as for `write`.
+pub fn invitation(meeting: Meeting, organizer: Person, server: &str, link: &JoinLink) -> Invitation {
+    let clock = crate::local_clock::clock();
+    let (stamp_ms, offset_seconds) = ((clock.now_ms)(), (clock.offset_seconds)(meeting.start_ms));
+    let (uid_domain, link) = (server.to_owned(), link.to_string());
+    Invitation { meeting, uid_domain, organizer, guests: Vec::new(), message: String::new(), link, stamp_ms, offset_seconds }
+}
+
+/// Write the email for the person's own mail program to the new file `to` (task T370r).
+pub fn write_invitation(invitation: &Invitation, to: Option<PathBuf>) -> io::Result<PathBuf> {
+    let now = Invitation { stamp_ms: (crate::local_clock::clock().now_ms)(), ..invitation.clone() };
+    write_new(&message(&now, Method::Request).map_err(|_| ErrorKind::InvalidData)?, to)
 }
 
 fn write_new(text: &str, to: Option<PathBuf>) -> io::Result<PathBuf> {

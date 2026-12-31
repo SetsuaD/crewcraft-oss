@@ -27,12 +27,12 @@ call keys (T360c, T360d1 to T360d3) and Opus audio (T360e2). [MEETINGS.md](../ME
 | Guest meeting record, link code, lobby, admit, decline, remove, close | done (T370c, T370d) | nothing |
 | Guest entrance over HTTPS: lookup, knock, status, leave | done: in the loopback lab (T370f), with media signalling and events (T370k), and on an entrance that stays dark to strangers (T370p) | a soak and the owner's review (G5, G6) |
 | Media server: admission by credential, forwarding, drops | done: audio (T363a), camera and screen share (T363c) | TCP for networks that block UDP |
-| Gate tokens for guest links | made and checked (T370g), and asked for by the entrance (T370p) | links with a gate in the app (T370r) |
+| Gate tokens for guest links | made and checked (T370g), asked for by the entrance (T370p), and in the links the app makes (T370r) | nothing |
 | Guest media credential and offer relay check | done (T370e), with its route (T370k) | nothing |
 | SFrame and sealed sender keys | done for enrolled devices (T360c, T360d) and for a guest's keys (T370k) | nothing (T370m) |
 | A guest page that does anything | done (T370l): see, hear, be seen and heard, share a screen, encrypted (T370m); tried in Chromium and Firefox by the lab (T370n) | Safari, and a real phone |
-| The staff side of a call in the desktop app | call records and buttons; audio not yet connected to speakers and microphone; no video | either the browser stage for staff (decision D1) or the native stage (the rest of M7) |
-| Invitations | the join link, the iCalendar file and the email message (T370j, T370h, T370i) | the app's Invite guests, which makes and saves them (T370r) |
+| The staff side of a call in the desktop app | done: the app has its own stage, with microphone, cameras and screen sharing | nothing |
+| Invitations | the join link, the iCalendar file and the email message (T370j, T370h, T370i), and Invite guests in the app, which makes and saves them (T370r) | telling guests that a meeting moved or is cancelled |
 
 ## 2. Architecture
 
@@ -200,8 +200,8 @@ would give media in one meeting and nothing else.
      Accept and Decline;
    - for a **cancelled or rescheduled** meeting, the same `UID` with a higher `SEQUENCE`, and `METHOD:CANCEL` for a
      cancellation, so the guests' calendars update the entry they already have.
-3. Sending (decision D4): first version, the app saves the message as an `.eml` file and the iCalendar file beside it,
-   and opens the organizer's mail program, so the organizer reviews and sends it from their own mailbox. Sending through
+3. Sending (decision D4): first version, the app saves the message as an `.eml` file, which holds the iCalendar file,
+   and offers to open it in the organizer's mail program, so the organizer reviews and sends it from their own mailbox. Sending through
    the server's own SMTP relay is M4 work and can replace this later without changing the message.
 4. Guests' replies (Accept, Decline) go to the organizer's mailbox as ordinary calendar replies. Reading them back into
    CrewCraft is M9.
@@ -259,8 +259,8 @@ milestone is done.
 | G0 | **Plan approved** | the owner has approved this plan and answered section 10 |
 | G1 | **Building blocks** | the five tasks in section 7: gate tokens, join links, the iCalendar file, the email message, video forwarding |
 | G2 | **A browser meeting on one machine** | the guest offer, key and event routes (T370k), the guest web client (T370l), SFrame in the browser (T370m) and the browser lab (T370n): two headless browsers, one staff and one guest, knock, are admitted and exchange audio and video through the real servers, encrypted end to end |
-| G3 | **The public guest entrance** | the public listener mode with gate tokens, silent closes, dark when idle, budgets and certificate reload (T370p), ICE over TCP (T363d), the host link (T370q) |
-| G4 | **Invite and join from the app** | Invite guests and Join in browser in the desktop app (T370r): schedule, save the invitation, open it in a calendar app, join by link from another network |
+| G3 | **The public guest entrance** | the public listener mode with gate tokens, silent closes, dark when idle, budgets and certificate reload (T370p), ICE over TCP (T363d) |
+| G4 | **Invite and join from the app** | Invite guests in the desktop app (T370r): schedule, save the invitation, open it in a calendar app, join by link from another network |
 | G5 | **Internal soak** | five days of staff-only meetings on the organization's own server with the release build |
 | G6 | **Owner review and go-live** | section 9 |
 | H1 | **Helper (deferred by D2; only if the browser lab measures a gap)** | the portable helper on Windows and macOS, signed, soaked five days |
@@ -314,8 +314,13 @@ gate does not compile them and stays green without stubs in the source (a `todo!
 
 Later tasks, written as test-defined tasks once the G1 tasks land: T370k (guest offer, key and event routes), T370l
 (guest web client), T370m (SFrame in the browser and guest keys), T370n (the lab with real browsers), T370p (public guest
-listener), T363d (ICE over TCP), T370q (host link), T370r (Invite guests and Join in browser in the app), T370s (the join
-window that D5 chose), and the helper's T380 series only if D2 is reopened.
+listener), T363d (ICE over TCP), T370r (Invite guests in the app), T370s (the join window
+that D5 chose), and the helper's T380 series only if D2 is reopened.
+
+**T370q (the host link and Join in browser, section 3.4) is put off.** Decision D1 chose it because staff had no other way to
+take part. Since then the desktop app got its own call stage, with cameras and screen sharing, and guests are in it by name
+(T370k2). Another way in for staff would be one more thing on the internet to guard. It comes back if the owner still wants
+staff to join from a browser.
 
 ## 8. Cost and signatures
 

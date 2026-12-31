@@ -260,7 +260,25 @@ and `/m/<gate>/v1/guest/lookup` and the others are the routes above.
 - `guest-gate.key`, made at the first start, makes the gates. Without it, or with another, every link sent out so far is
   turned away.
 
-The app does not make links with a gate yet (task T370r), so nobody has one to open.
+### Inviting guests
+
+**Built (T370r).** On a server with that entrance, whoever schedules a guest meeting sees its link in the lobby right
+after, in place of the bare code, with Copy guest link and Hide guest link. Under it is Invite guests:
+
+- **Save invitation** writes an email (`Invitation <title>.eml`) with the addresses and the message typed there, the link,
+  and the calendar entry, which mail programs show with Accept and Decline. The app offers to open it, on a phone to share
+  it. The person looks at it in their own mail program and sends it from there: CrewCraft sends nothing itself.
+- **Copy invitation** copies the text alone, for mail that is written in a browser, or for any other message.
+- The text gives the time where the organizer is, how far that is from UTC, and the time in UTC. The calendar entry shows
+  each guest their own time. The agenda is the room's own and is in neither.
+- **The link is shown once**, as the code was. The server keeps only a digest of the code, so it cannot make the link
+  again. Hiding it, closing the lobby or closing the guest link ends the inviting. Whoever kept the link can still write an
+  invitation with it on the command line (`meeting invite`).
+- Only staff who may see the lobby are told where a link leads, and only while it is open. The server announces this
+  (`more::GUEST_LINKS`) only when it has the entrance; without one the app shows the code, as before.
+
+**What it cannot do yet:** write to the guests when the meeting moves or is cancelled. The app does not keep whom it wrote
+to, so the organizer tells them.
 
 ### Guests in the call
 
@@ -365,7 +383,8 @@ application data. A local browser check can reuse the owned browser runner when 
    media server.
 4. **T370d, the staff lobby in the app.** Staff can schedule a guest meeting in Calendar and copy its code
    when it is created. If creation finishes after the form closes, the app confirms the meeting was created.
-   Staff can close its guest link from Calendar and schedule another meeting to get a new code.
+   Staff can close its guest link from Calendar and schedule another meeting to get a new code. Since T370r it shows the
+   whole link on a server that guests can reach (Inviting guests, above).
    The Lobby button displays confirmed guest state and actions for the selected meeting.
    Closing the link and allowing new guests to enter directly require confirmation. A changed revision calls
    for a fresh read and a fresh decision. Disconnect and loss of room access clear the roster and code.
@@ -529,7 +548,10 @@ Starts are written and shown as `YYYY-MM-DD HH:MM` in the time zone of the compu
 - `meeting notes <number.version>` shows the notes of a meeting (T558). With `add` and a text after it that text becomes their
   last line, and with `from` and a file the file takes their place.
 - `meeting guests <start> <minutes> <days> <name> | <title> | <agenda>` schedules a meeting with guests, whose link works that
-  many days, and prints its code. The code is not shown again.
+  many days, and prints its link, or only its code when the server has no entrance for guests. Neither is shown again.
+- `meeting invite <link> <weeks> <address>,<address> | <message> | <folder>` writes the email that invites to it (T370r), in
+  Downloads or that folder. `<weeks>` says which week the meeting is in, as for `meetings`; it, the addresses, the message
+  and the folder may be left out.
 - `lobby <meeting>` shows the guests by number. After it, `admit`, `decline` or `remove` and a number decide about one,
   `off anyone` lets new guests enter directly, `on` brings the lobby back, and `close` closes the link.
 - `crewcraft lab call` with a meeting's number after the room joins that meeting.

@@ -55,9 +55,18 @@ pub fn entry(meeting: &Meeting, place: &str, uid_domain: &str, stamp_ms: u64) ->
 
 /// A name for the calendar file of a meeting with this title, which every system takes.
 pub fn file_name(title: &str) -> String {
+    format!("Meeting {}.ics", in_name(title))
+}
+
+/// The same for the email that invites to it.
+pub fn mail_name(title: &str) -> String {
+    format!("Invitation {}.eml", in_name(title))
+}
+
+fn in_name(title: &str) -> String {
     let keep = |c: char| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' };
     let title: String = title.chars().take(MAX_TITLE_IN_NAME).map(keep).collect();
-    format!("Meeting {}.ics", title.trim())
+    title.trim().to_owned()
 }
 
 /// The file up to what differs between an invitation and an entry of one's own.

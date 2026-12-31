@@ -1,11 +1,14 @@
-//! The staff guest lobby in Calendar (T370d). Controls emit commands and only confirmed snapshots update the roster.
+//! The staff guest lobby in Calendar (T370d), where guests are invited right after the meeting is scheduled (T370r).
+//! Controls emit commands and only confirmed snapshots update the roster.
 
 use std::collections::HashMap;
 
 use crewcraft_proto::meeting::{Audience, Meeting, MeetingState};
 use crewcraft_ui_model::Command;
-use crewcraft_ui_model::guest::{GuestCommand, GuestDecision, GuestLobby, GuestState, GuestUpdate};
-use egui::{Button, Ui};
+use crewcraft_ui_model::guest::{
+    GuestCommand, GuestDecision, GuestLobby, GuestState, GuestUpdate, Invitation, Method, Person, invitation_text, is_address,
+};
+use egui::{Button, RichText, TextEdit, Ui};
 use zeroize::Zeroizing;
 
 use crate::{Action, Clock, Screen, Window, dated_time};
@@ -21,12 +24,79 @@ pub(crate) struct LobbyUi {
     wanted: Option<String>,
 }
 
+/// Inviting guests, while their link is known (T370r).
+struct Invite {
+    invitation: Box<Invitation>,
+    to: String,
+    message: String,
+    error: Option<String>,
+    /// To be saved, once the whole panel is drawn.
+    save: Option<Box<Invitation>>,
+}
+
+impl Invite {
+    /// The invitation as it is written now, or what is wrong with it.
+    fn filled(&self) -> Result<Invitation, String> {
+        let mut invitation = (*self.invitation).clone();
+        for address in self.to.split(|c: char| matches!(c, ',' | ';') || c.is_whitespace()).filter(|address| !address.is_empty()) {
+            if !is_address(address) {
+                return Err(format!("{address} is not an email address."));
+            }
+            invitation.guests.push(Person { name: String::new(), email: address.to_owned() });
+        }
+        self.message.trim().clone_into(&mut invitation.message);
+        Ok(invitation)
+    }
+
+    /// `false` when the link is to be hidden.
+    fn ui(&mut self, ui: &mut Ui) -> bool {
+        ui.label("Guests join with this link in their browser. Send it before you leave this lobby. It is shown only after scheduling.");
+        ui.label(RichText::new(&self.invitation.link).monospace());
+        let mut keep = true;
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Copy guest link").clicked() {
+                ui.ctx().copy_text(self.invitation.link.clone());
+            }
+            if ui.button("Hide guest link").clicked() {
+                keep = false;
+            }
+        });
+        ui.label(RichText::new("Invite guests").strong());
+        let label = ui.label("Email addresses, with commas between them");
+        ui.add(crate::one_line(&mut self.to).desired_width(f32::INFINITY)).labelled_by(label.id);
+        let label = ui.label("Message to them (optional)");
+        ui.add(TextEdit::multiline(&mut self.message).desired_rows(3).desired_width(f32::INFINITY)).labelled_by(label.id);
+        if let Some(error) = &self.error {
+            crate::live_label(ui, "crewcraft-invite-error", RichText::new(error).color(ui.visuals().warn_fg_color));
+        }
+        ui.label("Save it as an email for your mail program, where you look at it and send it. Or copy the text into a message of your own.");
+        ui.horizontal_wrapped(|ui| {
+            let (save, copy) = (ui.button("Save invitation").clicked(), ui.button("Copy invitation").clicked());
+            if !save && !copy {
+                return;
+            }
+            self.error = None;
+            match self.filled() {
+                Err(error) => self.error = Some(error),
+                Ok(invitation) if save => self.save = Some(Box::new(invitation)),
+                Ok(invitation) => match invitation_text(&invitation, Method::Request) {
+                    Ok(text) => ui.ctx().copy_text(text),
+                    Err(_) => self.error = Some("The invitation cannot be written. Copy the link instead.".to_owned()),
+                },
+            }
+        });
+        ui.separator();
+        keep
+    }
+}
+
 pub(crate) struct Panel {
     room: String,
     meeting: u64,
     title: String,
     snapshot: Option<GuestLobby>,
     code: Option<Zeroizing<String>>,
+    invite: Option<Invite>,
     phase: Phase,
     confirm: Option<(u64, Confirm)>,
     notice: Option<String>,
@@ -93,6 +163,7 @@ impl Panel {
             title,
             snapshot: None,
             code: None,
+            invite: None,
             phase: Phase::Loading,
             confirm: None,
             notice: None,
@@ -127,6 +198,7 @@ impl Panel {
         }
         if lobby.closed {
             self.code = None;
+            self.invite = None;
             self.confirm = None;
         }
         self.snapshot = Some(lobby);
@@ -149,7 +221,11 @@ impl Panel {
 
         ui.heading("Lobby");
         ui.label(&self.title);
-        if let Some(code) = &self.code {
+        if let Some(invite) = &mut self.invite {
+            if !ui.push_id("invite", |ui| invite.ui(ui)).inner {
+                self.invite = None;
+            }
+        } else if let Some(code) = &self.code {
             ui.label("Copy the guest code before leaving this lobby. It is shown only after scheduling.");
             ui.monospace(code.as_str());
             if ui.button("Copy guest code").clicked() {
@@ -371,6 +447,9 @@ impl Window {
             Some(Pick::Send(command)) => self.actions.push(Action::Room(Command::GuestLobby(command))),
             None => {}
         }
+        if let Some(invitation) = self.guest_lobby.panel.as_mut().and_then(|panel| panel.invite.as_mut()?.save.take()) {
+            self.actions.push(Action::Room(Command::GuestLobby(GuestCommand::SaveInvitation { invitation, to: None })));
+        }
     }
 
     pub(crate) fn apply_guest_lobby(&mut self, update: GuestUpdate) {
@@ -424,6 +503,12 @@ impl Window {
                 } else if let Some(panel) = self.guest_lobby.panel.as_mut().filter(|panel| panel.room == room && panel.meeting == lobby.meeting) {
                     let notice = panel.update(lobby);
                     self.clear_lobby_notice(notice);
+                }
+            }
+            GuestUpdate::Link(invitation) => {
+                if let Some(panel) = self.guest_lobby.panel.as_mut().filter(|panel| panel.code.is_some() && panel.meeting == invitation.meeting.id) {
+                    panel.code = None;
+                    panel.invite = Some(Invite { invitation, to: String::new(), message: String::new(), error: None, save: None });
                 }
             }
             GuestUpdate::Refused { meeting, reason, conflict, access_lost, panel_unavailable } => {

@@ -49,6 +49,7 @@ use crewcraft_client_core::call_roles::MeetingRoles;
 use crewcraft_client_core::devices::{AuthenticatorCode, EndDevice, OwnDevice};
 use crewcraft_client_core::free_times::{Everybody, TimesAsk};
 use crewcraft_client_core::guest::GuestReply;
+use crewcraft_client_core::invitation::Person;
 use crewcraft_client_core::presence::{Absence, Choice, Presence};
 use crewcraft_client_core::room_view::{GapNotice, GuestLobbyState, Importance, Origin, PinnedMessage, QuoteLine, ReadState, Shown, Unloaded};
 use crewcraft_client_core::sections::Section;
@@ -278,6 +279,10 @@ pub enum Event {
     },
     /// A meeting was written as a calendar file at `path` (task T532).
     MeetingFile {
+        path: std::path::PathBuf,
+    },
+    /// An invitation for guests was written as an email at `path` (task T370r).
+    InvitationFile {
         path: std::path::PathBuf,
     },
     /// Each reply's parent in `room`, by the reply's cursor, whenever they change (task T340b).
@@ -2268,6 +2273,13 @@ impl Run {
                     let save = MeetingSave { room, meeting: 0, version: 0, start_ms: wall_ms(), duration, title, agenda };
                     self.save_meeting(save, true);
                 }
+                Some(Input::Command(Command::GuestLobby(GuestCommand::SaveInvitation { invitation, to }))) => {
+                    let to = to.or_else(|| downloads_path(&crewcraft_client_core::invitation::mail_name(&invitation.meeting.title)));
+                    self.emit(match crate::meeting_file::write_invitation(&invitation, to) {
+                        Ok(path) => Event::InvitationFile { path },
+                        Err(error) => Event::Failed(Problem::LocalFile(error.kind())),
+                    });
+                }
                 Some(Input::Command(Command::GuestLobby(action))) => self.guest_action(action),
                 Some(Input::OpenFolder { room, folder, manager }) => self.open_folder(&room, folder, manager),
                 Some(Input::FolderOpened(answer)) => self.folder_opened(answer),
@@ -3214,7 +3226,7 @@ impl Run {
             | GuestCommand::SetLobby { meeting, .. }
             | GuestCommand::Decide { meeting, .. }
             | GuestCommand::CloseLink { meeting, .. } => Some(*meeting),
-            GuestCommand::ClosePanel | GuestCommand::Create(_) => None,
+            GuestCommand::ClosePanel | GuestCommand::Create(_) | GuestCommand::SaveInvitation { .. } => None,
         };
         let Some(session) = self.session.as_mut().filter(|session| session.guest_meetings_offered()) else {
             self.emit(Event::GuestLobby(GuestUpdate::Refused {
@@ -3233,13 +3245,25 @@ impl Run {
             }
             GuestCommand::Create(draft) => {
                 let room = draft.room.clone();
-                match session.guest_save(GuestMeetingChange::Create(draft)) {
+                match session.guest_save(GuestMeetingChange::Create(draft.clone())) {
                     Ok(GuestReply::Created { lobby, code }) => {
+                        let meeting = lobby.meeting;
+                        let link = session.guest_link(meeting, &code);
+                        let organizer = Person { name: draft.host_name.clone(), email: session.email().to_owned() };
                         self.select_guest_lobby(Some((room.clone(), lobby.meeting)));
                         self.emit(Event::GuestLobby(GuestUpdate::Snapshot { room, lobby, code: Some(code) }));
+                        match link {
+                            None => {}
+                            Some(Ok(link)) => {
+                                let scheduled = crate::meeting_file::scheduled(draft, meeting, &organizer.email);
+                                let invitation = crate::meeting_file::invitation(scheduled, organizer, self.endpoint.server_name(), &link);
+                                self.emit(Event::GuestLobby(GuestUpdate::Link(Box::new(invitation))));
+                            }
+                            Some(Err(error)) => self.guest_refused(Some(meeting), error, false),
+                        }
                         self.refresh_meetings();
                     }
-                    Ok(GuestReply::Lobby(_)) => self.guest_refused(None, LabError::Chat(ChatError::UnexpectedResponse), false),
+                    Ok(GuestReply::Lobby(_) | GuestReply::Place(_)) => self.guest_refused(None, LabError::Chat(ChatError::UnexpectedResponse), false),
                     Err(error) => self.guest_refused(None, error, false),
                 }
             }
@@ -3247,7 +3271,7 @@ impl Run {
                 let result = session.guest_save(GuestMeetingChange::SetLobby { meeting, revision, lobby, confirm_direct });
                 let result = result.and_then(|reply| match reply {
                     GuestReply::Lobby(lobby) => Ok(lobby),
-                    GuestReply::Created { .. } => Err(LabError::Chat(ChatError::UnexpectedResponse)),
+                    GuestReply::Created { .. } | GuestReply::Place(_) => Err(LabError::Chat(ChatError::UnexpectedResponse)),
                 });
                 self.publish_guest_result(meeting, result, false);
             }
@@ -3259,7 +3283,7 @@ impl Run {
                 let result = session.guest_close(meeting, revision);
                 self.publish_guest_result(meeting, result, false);
             }
-            GuestCommand::ClosePanel => {}
+            GuestCommand::ClosePanel | GuestCommand::SaveInvitation { .. } => {}
         }
     }
 

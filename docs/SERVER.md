@@ -949,9 +949,8 @@ There is no health check for it: the sites are not part of this server, and a me
 
 ### Let guests in from the internet
 
-People without an account can join a meeting from their browser ([MEETINGS.md](MEETINGS.md)). **The app cannot send them
-links yet** (task T370r), so today this is for looking at the entrance, not for meetings. It is off until `guests.toml` is
-in the data folder:
+People without an account can join a meeting from their browser ([MEETINGS.md](MEETINGS.md)), with a link that
+the app shows to whoever schedules the meeting. This is off until `guests.toml` is in the data folder:
 
 ```toml
 [guests]

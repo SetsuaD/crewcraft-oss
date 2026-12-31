@@ -139,6 +139,8 @@ pub struct Connection {
     takes_feedback: bool,
     /// Whether a service may read rooms it is not in: only then is the feature that says so granted (task T554).
     a_service_looks: bool,
+    /// Guests can reach this server (task T370r).
+    guests_enter: bool,
     /// A service account's connection (task T620e): only the requests on its allow-list are answered.
     service: bool,
     /// The codes of the refusals a service's connection was answered and the caller has not taken yet (task T620j).
@@ -241,6 +243,7 @@ impl Connection {
             feedback: None,
             takes_feedback: false,
             a_service_looks: false,
+            guests_enter: false,
             service: false,
             refusals: Vec::new(),
         }
@@ -370,6 +373,7 @@ impl Connection {
         // Calls whose people stopped sending heartbeats close first (task T360a1).
         server.sweep_calls(now_ms).map_err(DurableConnError::Storage)?;
         self.a_service_looks = people.any_service_looks();
+        self.guests_enter = server.has_guest_entrance();
         let media_device = self.device.filter(|_| self.features & crewcraft_proto::request::FEATURE_MEDIA != 0);
         let guests_on = guest_meetings_enabled(self.features);
         let quotes = self.features & crewcraft_proto::request::FEATURE_QUOTES != 0;
@@ -629,6 +633,7 @@ impl Connection {
                 || (matches!(request, Request::SetSections { .. } | Request::ListSections { .. }) && !sections_on)
                 || (is_meeting(&request) && !meetings_on)
                 || (is_guest_meeting(&request) && !guests_on)
+                || (matches!(request, Request::GuestLinkPlace { .. }) && self.more & crewcraft_proto::more::GUEST_LINKS == 0)
                 || (matches!(request, Request::ListActivity { .. } | Request::MarkActivitySeen { .. }) && !activity)
                 || matches!(request, Request::RenewCertificate { .. } | Request::AppUpdate { .. } | Request::ListDevices | Request::EndDevice { .. })
                 || matches!(
@@ -641,7 +646,8 @@ impl Connection {
                 let service_looks = if self.a_service_looks { 0 } else { crewcraft_proto::more::SERVICE_LOOKS };
                 let administration = if self.administrator { 0 } else { crewcraft_proto::more::ADMINISTRATION };
                 let links = if self.looks_at_links { 0 } else { crewcraft_proto::more::LINK_PREVIEWS };
-                self.more = features & crewcraft_proto::more::ALL & !feedback & !service_looks & !administration & !links;
+                let entrance = if self.guests_enter { 0 } else { crewcraft_proto::more::GUEST_LINKS };
+                self.more = features & crewcraft_proto::more::ALL & !feedback & !service_looks & !administration & !links & !entrance;
                 (Response::Ok { cursor: self.more }, None)
             } else {
                 dispatch(server, &self.user, id, &request, now_ms)?
@@ -1944,7 +1950,11 @@ fn guest_meetings_enabled(features: u32) -> bool {
 fn is_guest_meeting(request: &Request) -> bool {
     matches!(
         request,
-        Request::GuestMeetingSave { .. } | Request::GuestLinkClose { .. } | Request::GuestLobbyList { .. } | Request::GuestLobbyDecide { .. }
+        Request::GuestMeetingSave { .. }
+            | Request::GuestLinkClose { .. }
+            | Request::GuestLobbyList { .. }
+            | Request::GuestLobbyDecide { .. }
+            | Request::GuestLinkPlace { .. }
     )
 }
 
@@ -2053,6 +2063,7 @@ fn guest_meetings(server: &mut DurableServer, user: &str, request: &Request, now
         Request::GuestMeetingSave { change } => server.guest_meeting_save(user, change, now_ms),
         Request::GuestLinkClose { meeting, revision } => server.guest_link_close(user, *meeting, *revision, now_ms).map(GuestReply::Lobby),
         Request::GuestLobbyList { meeting } => server.guest_lobby(user, *meeting, now_ms).map(GuestReply::Lobby),
+        Request::GuestLinkPlace { meeting } => server.guest_link_place(user, *meeting, now_ms).map(GuestReply::Place),
         Request::GuestLobbyDecide { meeting, guest, revision, decision } => {
             server.guest_lobby_decide(user, *meeting, *guest, *revision, *decision, now_ms).map(GuestReply::Lobby)
         }
@@ -2063,6 +2074,7 @@ fn guest_meetings(server: &mut DurableServer, user: &str, request: &Request, now
             let cursor = match &reply {
                 GuestReply::Created { lobby, .. } => lobby.meeting,
                 GuestReply::Lobby(lobby) => lobby.revision,
+                GuestReply::Place(place) => place.meeting,
             };
             Ok((Response::Ok { cursor }, Some(Follow::Guest(reply))))
         }

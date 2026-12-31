@@ -11,6 +11,7 @@ use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crewcraft_client_core::invitation::link::JoinLink;
 use crewcraft_client_core::notify::Settings;
 use crewcraft_client_core::room_view::{GuestLobbyState, Importance, Shown, Unloaded};
 use crewcraft_client_core::sections::{self, Edit, Section};
@@ -25,7 +26,7 @@ use crewcraft_proto::directory::{DirectoryAnswer, DirectoryAsk};
 use crewcraft_proto::feedback::{self, Feedback};
 use crewcraft_proto::find::{Ask, Found};
 use crewcraft_proto::free_times::{Everybody, TimesAsk};
-use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
+use crewcraft_proto::guest::{GuestCode, GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
 use crewcraft_proto::handshake::Hello;
 use crewcraft_proto::later::{Act, Draft, Repeat, Waiting};
 use crewcraft_proto::library::{Change, Find, FoundDocument, Page, Place, Version, Where};
@@ -1249,6 +1250,20 @@ impl SignedInSession {
             return Err(LabError::Usage);
         }
         self.chat.guest_save(change, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// The link to the guest meeting `meeting`, whose code was just told (task T370r). `None` when the server has no entrance
+    /// for guests.
+    pub fn guest_link(&mut self, meeting: u64, code: &GuestCode) -> Option<Result<JoinLink, LabError>> {
+        if !self.chat.guest_links() {
+            return None;
+        }
+        let place = self.chat.guest_place(meeting, Instant::now() + OPERATION_TIMEOUT);
+        Some(
+            place.map_err(LabError::Chat).and_then(|place| {
+                JoinLink::new(&place.host, place.port, &place.gate, code).map_err(|_| LabError::Chat(ChatError::UnexpectedResponse))
+            }),
+        )
     }
 
     pub fn guest_list(&mut self, meeting: u64) -> Result<GuestLobby, LabError> {

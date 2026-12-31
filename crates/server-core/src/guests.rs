@@ -7,7 +7,8 @@ use std::fmt;
 use std::net::IpAddr;
 
 use crewcraft_proto::guest::{
-    GuestCode, GuestDecision, GuestEntry, GuestLobby, GuestMeetingChange, GuestMeetingDraft, GuestReply, GuestState, person as guest_person,
+    GuestCode, GuestDecision, GuestEntry, GuestLobby, GuestMeetingChange, GuestMeetingDraft, GuestPlace, GuestReply, GuestState,
+    person as guest_person,
 };
 use crewcraft_proto::meeting::{Audience, MeetingChange};
 use rand_core::{OsRng, RngCore};
@@ -17,6 +18,7 @@ use zeroize::Zeroize;
 
 use crate::calls::{Call, CallError, Calls};
 use crate::durable::{DurableError, DurableServer};
+use crate::guest_gate::GateKey;
 use crate::meetings::{Draft, Meeting, MeetingError, Meetings};
 use crate::rate_limit::{Limiter, TokenBucket};
 use crate::room::Role;
@@ -150,6 +152,8 @@ pub(crate) struct Guests {
     rooms: BTreeMap<String, u64>,
     waiting: BTreeMap<String, u32>,
     deadlines: BTreeSet<(u64, u64)>,
+    /// The host and port guests come in at, and what makes their gates (T370r).
+    entrance: Option<(String, u16, GateKey)>,
     sources: Limiter<IpAddr>,
     global: TokenBucket,
 }
@@ -164,6 +168,7 @@ impl Default for Guests {
             rooms: BTreeMap::new(),
             waiting: BTreeMap::new(),
             deadlines: BTreeSet::new(),
+            entrance: None,
             sources: Limiter::new(30, 2),
             global: TokenBucket::new(200, 20, 0),
         }
@@ -610,6 +615,24 @@ impl DurableServer {
         self.guests.lobby(meeting)
     }
 
+    /// Guests come in at `host`, a DNS name, and `port`, with a gate of `gates` (task T370r).
+    pub fn set_guest_entrance(&mut self, host: String, port: u16, gates: GateKey) {
+        self.guests.entrance = Some((host, port, gates));
+    }
+
+    pub fn has_guest_entrance(&self) -> bool {
+        self.guests.entrance.is_some()
+    }
+
+    /// Where the open link of `meeting` leads, for who may see its lobby.
+    pub fn guest_link_place(&mut self, user: &str, meeting: u64, now_ms: u64) -> Result<GuestPlace, GuestError> {
+        self.check_alive().map_err(GuestError::Durable)?;
+        staff(&self.server, &self.meetings, user, meeting, false)?;
+        let expires_ms = self.guests.live(meeting, now_ms)?.expires_ms;
+        let (host, port, gates) = self.guests.entrance.as_ref().ok_or(GuestError::NotAllowed)?;
+        Ok(GuestPlace { meeting, host: host.clone(), port: *port, gate: gates.mint(meeting, expires_ms) })
+    }
+
     pub fn guest_lobby_decide(
         &mut self,
         user: &str,
@@ -925,7 +948,7 @@ mod tests {
         };
         match server.guest_meeting_save(OWNER, &GuestMeetingChange::Create(draft), NOW)? {
             GuestReply::Created { lobby, code } => Ok((lobby, code)),
-            GuestReply::Lobby(_) => Err(GuestError::NoSuchGuest),
+            GuestReply::Lobby(_) | GuestReply::Place(_) => Err(GuestError::NoSuchGuest),
         }
     }
 

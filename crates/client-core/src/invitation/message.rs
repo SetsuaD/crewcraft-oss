@@ -4,11 +4,13 @@
 //! Owns: writing it as a file for the organizer's own mail program, which opens it as a draft to look at and send. The
 //! guest code is only in the text and the calendar file, never in a header, because headers are logged on the way.
 //!
-//! Called by: nothing yet (the app's Invite guests, T370r). Calls: `ics`, `invitation` for the checks.
+//! The same text goes out by itself for mail that is written in a browser (`text`, T370r).
+//!
+//! Called by: the app's lobby panel and `meeting_file`. Calls: `ics`, `invitation` for the checks.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use chrono::{DateTime, Datelike, Month, Timelike, Utc};
+use chrono::{DateTime, Datelike, Month, TimeZone, Timelike};
 
 use super::{Invitation, InvitationError, Method, Person, ics, one_line};
 
@@ -21,24 +23,44 @@ const WORD_BYTES: usize = 45;
 /// A longer text is written in encoded words, whose lines can be folded anywhere.
 const MAX_PLAIN: usize = 250;
 
+/// The invitation, or that the meeting is cancelled, as a text to paste into any message.
+pub fn text(invitation: &Invitation, method: Method) -> Result<String, InvitationError> {
+    let times = invitation.check()?;
+    let (start, end) = (times.start.with_timezone(&invitation.zone()?), times.end.with_timezone(&invitation.zone()?));
+    let mut when = format!("{}, {} to {}", date(start, Month::name), clock(start), clock(end));
+    // Who reads it may be anywhere, and only the calendar file is shown in their own time.
+    when += &match invitation.offset_seconds {
+        0 => " UTC".to_owned(),
+        _ => format!(" (UTC{})\nThat is {} UTC.", start.offset(), clock(times.start)),
+    };
+    let (first, last) = match method {
+        Method::Request => {
+            let join = format!("Join in a browser, no account needed:\n{}\n\nPlease do not pass this link on.", invitation.link);
+            ("You are invited to a meeting.", join)
+        }
+        Method::Cancel => ("This meeting is cancelled.", String::new()),
+    };
+    let text = [first, &format!("{}\n{when}", one_line(&invitation.meeting.title)), invitation.message.trim(), &last];
+    let text: Vec<&str> = text.into_iter().filter(|paragraph| !paragraph.is_empty()).collect();
+    Ok(text.join("\n\n").replace("\r\n", "\n") + "\n")
+}
+
+/// The hour and minute, as `09:30`.
+fn clock<Z: TimeZone>(time: DateTime<Z>) -> String {
+    format!("{:02}:{:02}", time.hour(), time.minute())
+}
+
 /// The email that invites the guests to the meeting, or tells them it is cancelled.
 pub fn message(invitation: &Invitation, method: Method) -> Result<String, InvitationError> {
     let times = invitation.check()?;
     let calendar = ics(invitation, method)?;
     let meeting = &invitation.meeting;
     let title = one_line(&meeting.title);
-    let (kind, subject, first, last) = match method {
-        Method::Request => {
-            let join = format!("Join in a browser, no account needed:\n{}\n\nPlease do not pass this link on.", invitation.link);
-            ("REQUEST", format!("Invitation: {title}"), "You are invited to a meeting.", join)
-        }
-        Method::Cancel => ("CANCEL", format!("Cancelled: {title}"), "This meeting is cancelled.", String::new()),
+    let (kind, subject) = match method {
+        Method::Request => ("REQUEST", format!("Invitation: {title}")),
+        Method::Cancel => ("CANCEL", format!("Cancelled: {title}")),
     };
-    let start = times.start;
-    let when = format!("{}, {:02}:{:02} UTC ({} min)", date(start, Month::name), start.hour(), start.minute(), meeting.duration);
-    let text = [first, &format!("{title}\n{when}"), invitation.message.trim(), &last];
-    let text: Vec<&str> = text.into_iter().filter(|paragraph| !paragraph.is_empty()).collect();
-    let text = text.join("\n\n").replace("\r\n", "\n").replace('\n', "\r\n") + "\r\n";
+    let text = text(invitation, method)?.replace('\n', "\r\n");
 
     let sent = times.stamp;
     let short = |month: &Month| month.name().get(..3).unwrap_or_default();
@@ -61,7 +83,7 @@ pub fn message(invitation: &Invitation, method: Method) -> Result<String, Invita
 }
 
 /// `Fri, 15 January 2027`, with the month as `month` writes it.
-fn date<'a>(time: DateTime<Utc>, month: impl Fn(&Month) -> &'a str) -> String {
+fn date<'a, Z: TimeZone>(time: DateTime<Z>, month: impl Fn(&Month) -> &'a str) -> String {
     let name = u8::try_from(time.month()).ok().and_then(|number| Month::try_from(number).ok());
     format!("{}, {} {} {}", time.weekday(), time.day(), name.as_ref().map_or("", month), time.year())
 }

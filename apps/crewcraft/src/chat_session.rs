@@ -22,7 +22,7 @@ use crewcraft_proto::directory::{DirectoryAnswer, DirectoryAsk};
 use crewcraft_proto::find::{Ask, Found};
 use crewcraft_proto::frame::{self, ReceivedFrame};
 use crewcraft_proto::free_times::{Everybody, TimesAsk};
-use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestReply};
+use crewcraft_proto::guest::{GuestDecision, GuestLobby, GuestMeetingChange, GuestPlace, GuestReply};
 use crewcraft_proto::handshake::Hello;
 use crewcraft_proto::later::{Act, Draft, Repeat, Waiting};
 use crewcraft_proto::library_shares;
@@ -648,6 +648,22 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.guest_lobby_exchange(deadline, |session| GuestRequest::close(session, meeting, revision, 0))
     }
 
+    /// Whether the server says where a guest link leads (`more::GUEST_LINKS`, task T370r).
+    pub fn guest_links(&self) -> bool {
+        self.guest_meetings_offered() && self.more & crewcraft_proto::more::GUEST_LINKS != 0
+    }
+
+    /// Where the open guest link of `meeting` leads.
+    pub fn guest_place(&mut self, meeting: u64, deadline: Instant) -> Result<GuestPlace, ChatError> {
+        if !self.guest_links() {
+            return Err(ChatError::Unsupported);
+        }
+        match self.guest_exchange(deadline, |session| GuestRequest::place(session, meeting, 0))? {
+            GuestReply::Place(place) => Ok(place),
+            GuestReply::Created { .. } | GuestReply::Lobby(_) => Err(self.guest_error(GuestRequestError::Malformed)),
+        }
+    }
+
     pub fn guest_decide(
         &mut self,
         meeting: u64,
@@ -666,10 +682,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     ) -> Result<GuestLobby, ChatError> {
         match self.guest_exchange(deadline, prepare)? {
             GuestReply::Lobby(lobby) => Ok(lobby),
-            GuestReply::Created { .. } => {
-                self.closed = true;
-                Err(ChatError::UnexpectedResponse)
-            }
+            GuestReply::Created { .. } | GuestReply::Place(_) => Err(self.guest_error(GuestRequestError::Malformed)),
         }
     }
 

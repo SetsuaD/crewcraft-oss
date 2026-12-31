@@ -247,6 +247,9 @@ impl LabRuntime {
             };
             let guest_side = match guest_lab {
                 Some(guest) => {
+                    if let Some(entrance) = guest.entrance() {
+                        entrance.tell(&mut *rooms.lock().map_err(|_| io::Error::other("the room store is unavailable"))?);
+                    }
                     let guest = match &media {
                         Some(link) => guest.with_media(Arc::new(link.relay())),
                         None => guest,

@@ -3,6 +3,9 @@
 //! Follow frame: tag 145 | u32 request id | u8 kind (0 lobby, 1 created) | u64 meeting | u64 revision |
 //! u64 expires_ms | u8 lobby | u8 closed | u8 count | count × (u64 guest | str name | u8 state | u64 revision).
 //! Kind 1 alone ends with the 24 ASCII bytes of the new link code. Strings carry a big-endian u16 length.
+//!
+//! Kind 2 answers `GuestLinkPlace` (T370r): u64 meeting | str host | u16 port | the 43 ASCII bytes of the gate. With the code
+//! these make the link, and only who scheduled the meeting was told that.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -15,6 +18,12 @@ pub const GUEST_CODE_LEN: usize = 24;
 pub const MAX_GUEST_NAME: usize = 60;
 pub const MAX_GUEST_NAME_BYTES: usize = MAX_GUEST_NAME * 4;
 pub const MAX_GUEST_ENTRIES: usize = 64;
+/// 32 bytes in unpadded Base64url (T370g).
+pub const GUEST_GATE_LEN: usize = 43;
+const MAX_HOST: usize = 253;
+const LOBBY: u8 = 0;
+const CREATED: u8 = 1;
+const PLACE: u8 = 2;
 
 /// Who the guest with this number is in a call (T370c, T370k).
 pub fn person(guest: u64) -> String {
@@ -148,14 +157,60 @@ impl fmt::Debug for GuestCode {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GuestReply {
-    Created { lobby: GuestLobby, code: GuestCode },
+    Created {
+        lobby: GuestLobby,
+        code: GuestCode,
+    },
     Lobby(GuestLobby),
+    /// Where a guest link leads (T370r).
+    Place(GuestPlace),
+}
+
+/// A guest link without its code: `https://<host>:<port>/m/<gate>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuestPlace {
+    pub meeting: u64,
+    pub host: String,
+    pub port: u16,
+    pub gate: String,
+}
+
+impl GuestPlace {
+    fn is_valid(&self) -> bool {
+        let gate = self.gate.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+        let host = self.host.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.'));
+        self.meeting != 0 && self.port != 0 && gate && self.gate.len() == GUEST_GATE_LEN && host
+    }
+}
+
+fn write_place(id: u32, place: &GuestPlace) -> Result<Vec<u8>, CodecError> {
+    if !place.is_valid() {
+        return Err(CodecError::FieldLength);
+    }
+    let mut out = vec![GUEST_TAG];
+    out.extend_from_slice(&id.to_be_bytes());
+    out.push(PLACE);
+    out.extend_from_slice(&place.meeting.to_be_bytes());
+    write_str(&mut out, &place.host, 1, MAX_HOST)?;
+    out.extend_from_slice(&place.port.to_be_bytes());
+    out.extend_from_slice(place.gate.as_bytes());
+    Ok(out)
+}
+
+fn read_place(bytes: &[u8], pos: &mut usize) -> Result<GuestPlace, CodecError> {
+    let meeting = read_u64(bytes, pos)?;
+    let host = read_string(bytes, pos, 1, MAX_HOST)?;
+    let port = u16::from_be_bytes(read_array(bytes, pos)?);
+    let gate = String::from_utf8(read_array::<GUEST_GATE_LEN>(bytes, pos)?.to_vec()).map_err(|_| CodecError::BadUtf8)?;
+    let place = GuestPlace { meeting, host, port, gate };
+    if place.is_valid() { Ok(place) } else { Err(CodecError::FieldLength) }
 }
 
 pub fn encode_guest(id: u32, reply: &GuestReply) -> Result<Vec<u8>, CodecError> {
     let (lobby, code) = match reply {
         GuestReply::Created { lobby, code } => (lobby, Some(code)),
         GuestReply::Lobby(lobby) => (lobby, None),
+        GuestReply::Place(place) => return write_place(id, place),
     };
     check_lobby(lobby)?;
     if code.is_some_and(|code| lobby.closed || !code.is_valid()) {
@@ -164,7 +219,7 @@ pub fn encode_guest(id: u32, reply: &GuestReply) -> Result<Vec<u8>, CodecError> 
 
     let mut out = vec![GUEST_TAG];
     out.extend_from_slice(&id.to_be_bytes());
-    out.push(u8::from(code.is_some()));
+    out.push(if code.is_some() { CREATED } else { LOBBY });
     out.extend_from_slice(&lobby.meeting.to_be_bytes());
     out.extend_from_slice(&lobby.revision.to_be_bytes());
     out.extend_from_slice(&lobby.expires_ms.to_be_bytes());
@@ -188,7 +243,15 @@ pub fn decode_guest(bytes: &[u8]) -> Result<(u32, GuestReply), CodecError> {
         return Err(CodecError::BadKind(tag));
     }
     let id = read_u32(bytes, &mut pos)?;
-    let created = read_bool(bytes, &mut pos)?;
+    let created = match read_array(bytes, &mut pos)? {
+        [LOBBY] => false,
+        [CREATED] => true,
+        [PLACE] => {
+            let place = read_place(bytes, &mut pos)?;
+            return if pos == bytes.len() { Ok((id, GuestReply::Place(place))) } else { Err(CodecError::TrailingBytes) };
+        }
+        [kind] => return Err(CodecError::BadKind(kind)),
+    };
     let meeting = read_u64(bytes, &mut pos)?;
     let revision = read_u64(bytes, &mut pos)?;
     let expires_ms = read_u64(bytes, &mut pos)?;
@@ -266,7 +329,8 @@ mod tests {
         assert!(!format!("{created:?}").contains(&code.0));
         let mut listed = lobby();
         listed.entries.push(GuestEntry { guest: 4, name: "Guest name".into(), state: GuestState::Waiting, revision: 1 });
-        for reply in [created, GuestReply::Lobby(listed)] {
+        let place = GuestPlace { meeting: 2, host: "meet.example.org".into(), port: 8443, gate: "a-_".repeat(14) + "Z" };
+        for reply in [created, GuestReply::Lobby(listed), GuestReply::Place(place.clone())] {
             let mut encoded = encode_guest(17, &reply)?;
             assert_eq!(decode_guest(&encoded)?, (17, reply));
             for end in 0..encoded.len() {
@@ -274,6 +338,13 @@ mod tests {
             }
             encoded.push(0);
             assert_eq!(decode_guest(&encoded), Err(CodecError::TrailingBytes));
+        }
+        for wrong in [
+            GuestPlace { host: "meet.example.org/x".into(), ..place.clone() },
+            GuestPlace { gate: "a/_".repeat(14) + "Z", ..place.clone() },
+            GuestPlace { port: 0, ..place },
+        ] {
+            assert!(encode_guest(17, &GuestReply::Place(wrong)).is_err());
         }
         Ok(())
     }

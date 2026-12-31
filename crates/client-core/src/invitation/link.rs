@@ -4,10 +4,12 @@
 //! Owns: [`JoinLink`], built by the app and read back by whoever opens it. The gate is in the path, where the server looks
 //! at it before it answers; the code is in the fragment, which a browser never sends.
 //!
-//! Called by: nothing yet (the app builds links, the guest's page and the helper will read them). Calls: nothing.
+//! Called by: the app's worker, which builds links, and `meeting_commands`, which reads them. Calls: nothing.
 
 use std::fmt;
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use crewcraft_proto::guest::GuestCode;
 
 /// The port a link does not name.
@@ -97,6 +99,12 @@ impl JoinLink {
 
     pub fn gate(&self) -> &str {
         &self.gate
+    }
+
+    /// The number of the meeting, which the gate begins with. Only the server knows whether the rest of it is right.
+    pub fn meeting(&self) -> Option<u64> {
+        let gate = URL_SAFE_NO_PAD.decode(&self.gate).ok()?;
+        gate.first_chunk().map(|number| u64::from_be_bytes(*number))
     }
 
     pub fn code(&self) -> &GuestCode {

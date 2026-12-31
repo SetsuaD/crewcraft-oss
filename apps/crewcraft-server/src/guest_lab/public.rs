@@ -154,6 +154,8 @@ impl ResolvesServerCert for GuestCertificate {
 
 /// What stands in front of the public listener.
 pub struct Entrance {
+    host: String,
+    port: u16,
     gates: GateKey,
     certificate: Arc<GuestCertificate>,
     /// Whether a link was live, and until when to believe it.
@@ -168,6 +170,11 @@ impl Entrance {
     /// The gate for a link to `meeting` that ends at `expires_ms`.
     pub fn gate(&self, meeting: u64, expires_ms: u64) -> String {
         self.gates.mint(meeting, expires_ms)
+    }
+
+    /// Let the server say in the app where links lead (task T370r).
+    pub fn tell(&self, rooms: &mut DurableServer) {
+        rooms.set_guest_entrance(self.host.clone(), self.port, self.gates.clone());
     }
 
     /// Before a connection's handshake.
@@ -249,8 +256,8 @@ pub(super) fn load(data: &Path) -> io::Result<Option<GuestLab>> {
         .with_cert_resolver(certificate.clone());
     let places = |count| NonZeroUsize::new(count).unwrap_or(NonZeroUsize::MIN);
     let listener = Listener::bind_network(address, places(connections))?.with_share(places(share));
-    let host = host.to_str();
-    let authority = if port == HTTPS { host.into_owned() } else { format!("{host}:{port}") };
-    let entrance = Entrance { gates, certificate, awake: Mutex::new((0, false)) };
+    let host = host.to_str().into_owned();
+    let authority = if port == HTTPS { host.clone() } else { format!("{host}:{port}") };
+    let entrance = Entrance { host, port, gates, certificate, awake: Mutex::new((0, false)) };
     Ok(Some(GuestLab { listener, authority, config: Arc::new(tls), relay: None, page: Some(page), entrance: Some(Arc::new(entrance)) }))
 }

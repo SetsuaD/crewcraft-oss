@@ -195,6 +195,7 @@ impl Staff {
         let cursor = match &reply {
             GuestReply::Created { lobby, .. } => lobby.meeting,
             GuestReply::Lobby(lobby) => lobby.revision,
+            GuestReply::Place(place) => place.meeting,
         };
         assert_eq!(answer, Response::Ok { cursor });
         reply

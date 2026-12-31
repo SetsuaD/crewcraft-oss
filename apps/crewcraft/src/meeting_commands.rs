@@ -9,7 +9,8 @@
 use std::path::Path;
 
 use crewcraft_client_core::calendar::week_here;
-use crewcraft_client_core::invitation::file_name;
+use crewcraft_client_core::invitation::link::JoinLink;
+use crewcraft_client_core::invitation::{Person, file_name, is_address, mail_name};
 use crewcraft_desktop_ui::free_times::{look_between, offers};
 use crewcraft_desktop_ui::later::{every_words, repeat};
 use crewcraft_desktop_ui::meeting_answers::{counts, words};
@@ -47,8 +48,10 @@ pub const COMMANDS: &str = "meetings [<weeks from this one>], meeting new <YYYY-
                             [<weeks from this one> [<folder>]], meeting attendance <number.version> [file [<folder>]], meeting notes \
                             <number.version> [add <text>|from <file>], meeting roles <number.version> [only presenters [speak] [show] \
                             [share]|everybody|present <person>|present no more <person>], meeting guests \
-                            <YYYY-MM-DD HH:MM> <minutes> <days the link works> <your name for guests> | <title> [| <agenda>], lobby <meeting> \
+                            <YYYY-MM-DD HH:MM> <minutes> <days the link works> <your name for guests> | <title> [| <agenda>], meeting invite <link> \
+                            [<weeks from this one>] [<address>,<address>] [| <message> [| <folder>]], lobby <meeting> \
                             [admit|decline|remove <guest>|on|off|close]";
+type FileAct = fn(&mut SignedInSession, &str, &str) -> Result<String, String>;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 const NO_MEETINGS: &str = "This server does not offer meetings.";
 /// How often notes are saved again when somebody else was faster.
@@ -72,10 +75,13 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
 }
 
 /// `meeting file <number>.<version> [<weeks> [<folder>]]`: a meeting of that week as a calendar file, in Downloads or another
-/// folder. `server` is the server's DNS name. `None` for any other command.
+/// folder. `meeting invite <link> …`: an email that invites guests. `server` is the server's DNS name. `None` for any other
+/// command.
 pub fn run_file(session: &mut SignedInSession, server: &str, command: &str) -> Option<Result<String, String>> {
-    let rest = command.strip_prefix("meeting file").filter(|rest| rest.is_empty() || rest.starts_with(' '))?;
-    Some(if session.meetings() { file(session, server, rest) } else { Err(NO_MEETINGS.into()) })
+    let acts: [(&str, FileAct); 2] = [("meeting file", file), ("meeting invite", invite)];
+    let after = |name| command.strip_prefix(name).filter(|rest| rest.is_empty() || rest.starts_with(' '));
+    let (act, rest) = acts.into_iter().find_map(|(name, act)| Some((act, after(name)?)))?;
+    Some(if session.meetings() { act(session, server, rest) } else { Err(NO_MEETINGS.into()) })
 }
 
 fn file(session: &mut SignedInSession, server: &str, rest: &str) -> Result<String, String> {
@@ -92,6 +98,39 @@ fn file(session: &mut SignedInSession, server: &str, rest: &str) -> Result<Strin
     let to = if folder.is_empty() { downloads_path(&name) } else { path_in(Path::new(folder), &name) };
     let saved = meeting_file::write(meeting, &meeting.room, server, to).map_err(|error| format!("The file could not be written ({error})."))?;
     Ok(format!("Saved {}. It does not change when the meeting does.", printable(&saved.display().to_string())))
+}
+
+/// `meeting invite <link> [<weeks>] [<address>,…] [| <message> [| <folder>]]`: an email for the person's own mail program, in
+/// Downloads or another folder. The link is as `meeting guests` said it.
+fn invite(session: &mut SignedInSession, server: &str, rest: &str) -> Result<String, String> {
+    let mut parts = rest.splitn(3, '|');
+    let (link, mut about) = word(parts.next().unwrap_or_default());
+    let (message, folder) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default().trim());
+    let link = JoinLink::parse(link).map_err(|_| "Write the link that meeting guests gave you, then to whom.")?;
+    let mut weeks = "";
+    if let (first, rest) = word(about)
+        && first.parse::<i32>().is_ok()
+    {
+        (weeks, about) = (first, rest);
+    }
+    let mut guests = Vec::new();
+    for address in about.split([',', ' ']).filter(|address| !address.is_empty()) {
+        if !is_address(address) {
+            return Err(format!("{} is not an email address.", printable(address)));
+        }
+        guests.push(Person { name: String::new(), email: address.to_owned() });
+    }
+    let page = week(session, weeks)?;
+    let meeting = page.meetings.into_iter().find(|meeting| Some(meeting.id) == link.meeting() && meeting.state != MeetingState::Cancelled);
+    let meeting =
+        meeting.ok_or("The meeting of that link is not in that week, or it is cancelled. After the link say which week, as for meetings.")?;
+    let organizer = Person { name: String::new(), email: session.email().to_owned() };
+    let mut invitation = meeting_file::invitation(meeting, organizer, server, &link);
+    (invitation.guests, invitation.message) = (guests, message.trim().to_owned());
+    let name = mail_name(&invitation.meeting.title);
+    let to = if folder.is_empty() { downloads_path(&name) } else { path_in(Path::new(folder), &name) };
+    let saved = meeting_file::write_invitation(&invitation, to).map_err(|error| format!("The file could not be written ({error})."))?;
+    Ok(format!("Saved {}. Open it in your mail program, look at it, and send it.", printable(&saved.display().to_string())))
 }
 
 fn failed(error: LabError, refusal: fn(u16) -> &'static str) -> String {
@@ -437,7 +476,7 @@ fn roles(session: &mut SignedInSession, rest: &str) -> Result<String, String> {
     Ok(lines.join("\n"))
 }
 
-/// `meeting guests <start> <minutes> <days> <name> | <title> [| <agenda>]`: the code of the link is said once, here.
+/// `meeting guests <start> <minutes> <days> <name> | <title> [| <agenda>]`: the link, or its code, is said once, here.
 fn with_guests(session: &mut SignedInSession, room: &str, rest: &str) -> Result<String, String> {
     let (start_ms, duration, rest) = when(rest)?;
     let (days, rest) = word(rest);
@@ -448,13 +487,14 @@ fn with_guests(session: &mut SignedInSession, room: &str, rest: &str) -> Result<
     let (room, host_name) = (room.to_owned(), host.trim().to_owned());
     let draft = GuestMeetingDraft { room, start_ms, duration, title, agenda, host_name, expires_ms, lobby: true, confirm_direct: false };
     match session.guest_save(GuestMeetingChange::Create(draft)).map_err(|error| failed(error, guest_refusal))? {
-        GuestReply::Created { lobby, code } => Ok(format!(
-            "The meeting is scheduled, as number {}. The code for guests, which is not shown again: {}\n{}",
-            lobby.meeting,
-            printable(&code.0),
-            guests(&lobby)
-        )),
-        GuestReply::Lobby(_) => Err(guest_refusal(0).into()),
+        GuestReply::Created { lobby, code } => {
+            let link = match session.guest_link(lobby.meeting, &code) {
+                Some(Ok(link)) => format!("link for guests, which is not shown again: {link}"),
+                Some(Err(_)) | None => format!("code for guests, which is not shown again: {}", printable(&code.0)),
+            };
+            Ok(format!("The meeting is scheduled, as number {}. The {link}\n{}", lobby.meeting, guests(&lobby)))
+        }
+        GuestReply::Lobby(_) | GuestReply::Place(_) => Err(guest_refusal(0).into()),
     }
 }
 
@@ -475,7 +515,7 @@ fn lobby(session: &mut SignedInSession, _room: &str, rest: &str) -> Result<Strin
         [] => Ok(now),
         ["on"] | ["off", "anyone"] => session.guest_save(set(words[0] == "on")).and_then(|reply| match reply {
             GuestReply::Lobby(lobby) => Ok(lobby),
-            GuestReply::Created { .. } => Err(LabError::Chat(ChatError::UnexpectedResponse)),
+            GuestReply::Created { .. } | GuestReply::Place(_) => Err(LabError::Chat(ChatError::UnexpectedResponse)),
         }),
         ["off"] => {
             let warning = "New guests will enter directly. Anyone already waiting still needs a decision.";
