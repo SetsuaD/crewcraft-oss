@@ -1143,6 +1143,7 @@ dependencies = [
  "crewcraft-admission",
  "crewcraft-audio",
  "crewcraft-autostart",
+ "crewcraft-call-crypto",
  "crewcraft-call-media",
  "crewcraft-client-core",
  "crewcraft-dav",
@@ -1271,6 +1272,16 @@ dependencies = [
  "rand_core 0.6.4",
  "rcgen",
  "rustls",
+ "zeroize",
+]
+
+[[package]]
+name = "crewcraft-call-crypto"
+version = "0.0.0"
+dependencies = [
+ "crewcraft-proto",
+ "crewcraft-sframe",
+ "rand_core 0.6.4",
  "zeroize",
 ]
 
@@ -1477,6 +1488,7 @@ dependencies = [
  "crewcraft-audio",
  "crewcraft-authz",
  "crewcraft-bootstrap",
+ "crewcraft-call-crypto",
  "crewcraft-client-core",
  "crewcraft-dav",
  "crewcraft-desktop-ui",

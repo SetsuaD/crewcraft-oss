@@ -47,6 +47,8 @@ x509-parser.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+# What a guest in a call does with its keys (T370k).
+crewcraft-call-crypto.workspace = true
 crewcraft = { path = "../crewcraft" }
 crewcraft-audio.workspace = true
 crewcraft-desktop-ui.workspace = true

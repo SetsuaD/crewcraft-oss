@@ -14,7 +14,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use crewcraft::call_crypto::{CallCrypto, Send};
+use crewcraft_call_crypto::{CallCrypto, Send};
 use crewcraft_pki::Authority;
 use crewcraft_proto::guest::{GuestCode, GuestDecision, GuestMeetingChange, GuestMeetingDraft, GuestReply};
 use crewcraft_proto::media_control::{REFUSED_CALL_FULL, REFUSED_OFFER};

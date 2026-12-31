@@ -289,7 +289,7 @@ keeps `crewcraft-audio` and `opus-pure` free of C.
 **Built (T449).** `crates/call-media` (`crewcraft-call-media`) is the app's side of a call's sound: `CallMedia` makes the
 offer for the media server (one section for this person's voice, 15 to receive others), codes and encrypts 20 ms frames
 from the microphone, and mixes what the others say. It has no sockets, no devices and no clock of its own; the app gives
-it those, and the keys (`call_crypto.rs`). A frame says only its key id, and everybody counts key ids from 1, so the key
+it those, and the keys (`crates/call-crypto`). A frame says only its key id, and everybody counts key ids from 1, so the key
 that opens a frame says who sent it. Frames are played in the order of the counter inside the encryption, each once, so the
 media server cannot repeat or reorder what somebody said. When a connection is lost, a new session in the same
 `CallMedia` goes on with the frame counter: two frames with one counter under one key would give the key away. Muting sends

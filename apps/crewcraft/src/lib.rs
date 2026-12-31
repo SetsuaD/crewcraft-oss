@@ -6,7 +6,6 @@ pub mod app_package;
 pub mod badge;
 pub mod bootstrap_transport;
 pub mod call_command;
-pub mod call_crypto;
 pub mod call_pictures;
 mod call_report;
 pub mod call_sound;

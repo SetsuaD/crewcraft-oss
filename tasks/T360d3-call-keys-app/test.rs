@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use crewcraft::call_crypto::{CallCrypto, Send};
+use crewcraft_call_crypto::{CallCrypto, Send};
 use crewcraft_sframe::{CipherSuite, Key, decrypt};
 
 const CALL: u64 = 7;

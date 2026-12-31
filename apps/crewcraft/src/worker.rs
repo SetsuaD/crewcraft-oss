@@ -1900,7 +1900,7 @@ struct Run {
     /// When the room of the call is read next.
     next_call_turn: Instant,
     /// This app's keys for the call it is in, and what was last said about them (task T360d3).
-    crypto: Option<crate::call_crypto::CallCrypto>,
+    crypto: Option<crewcraft_call_crypto::CallCrypto>,
     security_sent: Option<(u64, u64, Vec<String>)>,
     /// The last `Event::CallNow` of the call this app is in (task T510).
     call_now: Option<CallNow>,
@@ -4789,7 +4789,7 @@ impl Run {
         let Some((room, call)) = self.in_call.clone() else { return };
         let me = self.me.clone();
         if self.crypto.as_ref().is_none_or(|crypto| crypto.call() != call) {
-            self.crypto = crate::call_crypto::CallCrypto::new(call, &me).ok();
+            self.crypto = crewcraft_call_crypto::CallCrypto::new(call, &me).ok();
             self.security_sent = None;
         }
         let (Some(session), Some(crypto)) = (self.session.as_mut(), self.crypto.as_mut()) else { return };
@@ -4802,8 +4802,8 @@ impl Run {
         }
         for send in sends {
             let request = match send {
-                crate::call_crypto::Send::Publish(public) => crewcraft_proto::request::Request::CallKey { room: room.clone(), call, public },
-                crate::call_crypto::Send::Seal { to, kid, sealed } => {
+                crewcraft_call_crypto::Send::Publish(public) => crewcraft_proto::request::Request::CallKey { room: room.clone(), call, public },
+                crewcraft_call_crypto::Send::Seal { to, kid, sealed } => {
                     crewcraft_proto::request::Request::CallSeal { room: room.clone(), call, to, kid, sealed }
                 }
             };

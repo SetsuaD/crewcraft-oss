@@ -40,8 +40,8 @@ crewcraft-media-pace.workspace = true
 crewcraft-sound.workspace = true
 # Its camera and the video codec (T458).
 crewcraft-video.workspace = true
-# Call keys: sealing sender keys and SFrame (T360d3).
-crewcraft-sframe = { path = "../../crates/sframe" }
+# Call keys (T360d3).
+crewcraft-call-crypto.workspace = true
 crewcraft-strict-toml.workspace = true
 crewcraft-tls.workspace = true
 # Only for the self-test (feature `selftest`): it answers the authenticator step itself.
@@ -152,6 +152,7 @@ rfd = { version = "0.18", default-features = false }
 pollster = "1.0"
 
 [dev-dependencies]
+crewcraft-sframe = { path = "../../crates/sframe" }
 # T611g: the PKCE challenge recomputed in the test.
 base64.workspace = true
 crewcraft-admission.workspace = true

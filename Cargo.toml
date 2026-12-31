@@ -31,6 +31,7 @@ crewcraft-admission = { path = "crates/admission" }
 crewcraft-ui-model = { path = "crates/ui-model" }
 crewcraft-desktop-ui = { path = "crates/desktop-ui" }
 crewcraft-audio = { path = "crates/audio" }
+crewcraft-call-crypto = { path = "crates/call-crypto" }
 crewcraft-call-media = { path = "crates/call-media" }
 crewcraft-media-pace = { path = "crates/media-pace" }
 crewcraft-sound = { path = "crates/sound" }

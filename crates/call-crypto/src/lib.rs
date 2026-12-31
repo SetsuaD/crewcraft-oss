@@ -8,7 +8,7 @@
 //! under the next key id, sealed again to everyone still there), so the person who left never gets it; open every box
 //! sealed to this person once. Someone who shows another call key left and came back, or went on with another device:
 //! they start anew, their key ids included, so nothing of theirs from before is kept. When that is this person, this
-//! device is no longer the one in the call ([`CallCrypto::replaced`]). Called by the worker (`worker.rs`); calls
+//! device is no longer the one in the call ([`CallCrypto::replaced`]). Called by the app's worker (`apps/crewcraft/src/worker.rs`); calls
 //! `crewcraft_sframe::seal`.
 
 use std::collections::{BTreeMap, BTreeSet};
