@@ -183,14 +183,9 @@ Use a loopback address and `localhost` or the literal listener address as the ho
 dedicated certificate in `guest-lab.pem` and its private key in the owner-only
 `guest-lab-key.pem`. Startup reports the bound lab address before serving.
 
-The lab API serves a static status page at `GET /guest/`. Guest interaction on that page is a
-separate Rust/WebAssembly client slice, following [SPEC.md section 7](SPEC.md#7-rust-only).
-That client will accept an invite code in a field without a form name and clear it on a successful
-knock. Codes and proofs stay out of URLs, cookies, browser storage, logs and telemetry. The client
-will keep proof in memory and clear it on confirmed leave, a terminal status or page exit. If a
-leave times out, the client will retain proof for a deliberate retry. Closing a tab can discard
-local proof without completing a leave. Restoring from browser history will start a fresh lobby.
-The client will render meeting and guest strings as text.
+`GET /guest/` is [the guest's page](#the-guests-page) when `page` is set in that section, the folder that
+`cargo xtask guest-web` made, relative to the data directory. Otherwise it is a short static page, and only the API is there.
+Codes and proofs stay out of URLs, cookies, browser storage, logs and telemetry.
 
 | JSON request | Body and authentication | Successful response |
 |---|---|---|
@@ -238,7 +233,7 @@ Headers or bodies above budget use `431` or `413`. Resource-independent limits c
 with a fixed `Retry-After`. Ineligible and full lobbies use the same refusal shape. Credentials
 and staff data never appear in errors. All replies are `Cache-Control: no-store`. The page uses
 a same-origin content security policy. Its policy blocks native form submission, framing and base
-URL overrides, and it sends no referrer.
+URL overrides, and it sends no referrer. It lets WebAssembly run (`wasm-unsafe-eval`), and no script in the page itself.
 
 Reuse rustls, the already locked `serde_json`, and the existing workspace `subtle`. The proposed
 optional request-head parser is [httparse 1.10.1](https://github.com/seanmonstar/httparse), licensed
@@ -276,6 +271,40 @@ the call and may come back. Whoever leaves, is removed or falls silent, or whose
 key sealed to them at once, and the media server drops them.
 
 An offer that the media server cannot take answers `400`, a full call `409`, and a server without media `503`.
+
+### The guest's page
+
+Whoever opens the invitation link gets a page and nothing to install (`apps/crewcraft-guest-web`, tasks T370l and
+T370m): the meeting's name and its host, their own camera and microphone to try first, a name to give, then waiting to be
+let in, and the call with everybody's pictures, who speaks, and buttons to mute, to turn the camera on or off, to share
+the screen and to leave. It is Rust compiled for the browser, with no JavaScript written by hand (SPEC.md section 7), and
+loads some 150 KB. It has CrewCraft's own colors, light or dark as the device or as chosen.
+
+- **The code** stands behind the `#` of the link, which a browser does not send. The page takes it out of the address at
+  once, and only the page's memory holds it and the proof. Without a link, the code can be typed.
+- **Encryption.** Sound and pictures are encrypted in the browser with the code the apps use (`crates/call-crypto`), before
+  they reach the connection ([CALLS.md](CALLS.md)). A browser that cannot do that is told so and gets no further
+  (decision D3 in the [plan](plans/EXTERNAL-MEETINGS.md)): there is no call without it.
+- **What a guest gets:** up to seven cameras, one shared screen and seven voices.
+- **Asking again.** A request that got no answer is made again, later each time, except a knock: nobody knows whether
+  the server heard it, so the guest decides. A connection that broke is made anew.
+- **Leaving.** Closing the page is leaving. Going back to it in the browser's history starts from the beginning.
+- **What it cannot do yet:** say that somebody's picture has no room on the way to others (a browser cannot send the
+  marks of CALLS.md), raise a hand, react, ring when they are let in, or speak another language than English.
+
+`cargo xtask guest-web --out <folder>` builds the page ([RELEASE.md](RELEASE.md#the-guests-page)). The server reads the
+folder when it starts. It serves the files under an address that has their hash in it, so that browsers keep them and
+never mix two versions.
+
+**The lab with real browsers (T370n).** `cargo run -p crewcraft-guest-web --example meet_lab -- <page folder> <folder for
+pictures> chromium firefox` starts a chat server's guest entrance and a media server on this computer, lets a colleague
+into a call, and has each browser named go through a visit as a person would, with made-up cameras and microphones: knock,
+be let in, see, hear, be seen and be heard, turn the camera off and on, share a screen, leave, come back, close the page.
+It says what worked, keeps pictures of every step, and ends with `failed: 0`. It needs `chromedriver` with Chromium, or
+`firefox-esr`, and for Firefox a sound server (`pulseaudio` with `module-null-sink` will do). It is not part of the gate,
+which has no browsers.
+
+### Acceptance
 
 Lab acceptance runs the actual server on isolated listeners with synthetic state. It proves lookup,
 knock, scoped status and leave, with durable replay and unchanged staff authorization. It also

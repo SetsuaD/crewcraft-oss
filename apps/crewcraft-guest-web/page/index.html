@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Join a meeting</title>
+  <link rel="stylesheet" href="app/theme.css">
+  <link rel="stylesheet" href="app/style.css">
+  <script type="module" id="app" src="app/app.js"></script>
+</head>
+<body>
+  <header>
+    <p id="meeting" class="meeting">Meeting</p>
+    <fieldset class="theme">
+      <legend>Colors</legend>
+      <label><input type="radio" name="theme" id="theme-light" value="light"><span>Light</span></label>
+      <label><input type="radio" name="theme" id="theme-auto" value="auto" checked><span>Auto</span></label>
+      <label><input type="radio" name="theme" id="theme-dark" value="dark"><span>Dark</span></label>
+    </fieldset>
+  </header>
+  <main>
+    <p id="status" class="status" role="status"></p>
+    <p id="trouble" class="trouble" role="alert"></p>
+
+    <section id="loading">
+      <h1>Opening the meeting…</h1>
+      <noscript><p>This page needs JavaScript turned on in your browser.</p></noscript>
+    </section>
+
+    <section id="unsupported" hidden>
+      <h1 tabindex="-1">This browser cannot join</h1>
+      <p>Meetings here are encrypted from person to person, and this browser cannot do that. Open the link in a current
+        Chrome, Edge, Firefox or Safari.</p>
+    </section>
+
+    <section id="no-code" hidden>
+      <h1 tabindex="-1">Join a meeting</h1>
+      <form id="code-form">
+        <label for="code">Paste your invitation link or code</label>
+        <input id="code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false">
+        <button type="submit" class="main">Continue</button>
+      </form>
+    </section>
+
+    <section id="door" hidden>
+      <h1 tabindex="-1" id="door-title">Join the meeting</h1>
+      <p id="door-host"></p>
+      <div class="check">
+        <div class="preview">
+          <video id="preview" muted playsinline autoplay aria-label="Your camera"></video>
+          <p id="preview-off">Your camera is off</p>
+        </div>
+        <div class="devices">
+          <button type="button" id="door-mic">Turn on microphone</button>
+          <label for="level" id="level-label" hidden>Microphone level</label>
+          <meter id="level" min="0" max="1" value="0" hidden></meter>
+          <label for="mic-choice" id="mic-label" hidden>Microphone</label>
+          <select id="mic-choice" hidden></select>
+          <button type="button" id="door-camera">Turn on camera</button>
+          <label for="camera-choice" id="camera-label" hidden>Camera</label>
+          <select id="camera-choice" hidden></select>
+        </div>
+      </div>
+      <form id="name-form">
+        <label for="name">Your name</label>
+        <input id="name" type="text" maxlength="60" autocomplete="name" required>
+        <button type="submit" id="knock" class="main">Ask to join</button>
+      </form>
+    </section>
+
+    <section id="waiting" hidden>
+      <h1 tabindex="-1" id="waiting-title">Waiting to be let in</h1>
+      <p id="waiting-text"></p>
+      <button type="button" id="waiting-leave">Leave</button>
+    </section>
+
+    <section id="call" hidden>
+      <h1 tabindex="-1" class="unseen">In the call</h1>
+      <div id="tiles" class="tiles">
+        <figure id="own" class="tile" hidden>
+          <video id="own-picture" muted playsinline autoplay aria-label="Your camera"></video>
+          <figcaption>You</figcaption>
+        </figure>
+      </div>
+      <p id="nobody">Nobody shows a picture.</p>
+      <h2 id="people-title">People</h2>
+      <ul id="people" aria-labelledby="people-title"></ul>
+      <p class="note">Sound and pictures are encrypted from person to person.</p>
+      <div class="bar" role="group" aria-label="Call">
+        <button type="button" id="mic">Turn on microphone</button>
+        <button type="button" id="camera">Turn on camera</button>
+        <button type="button" id="screen">Share screen</button>
+        <button type="button" id="leave" class="leave">Leave</button>
+      </div>
+    </section>
+
+    <section id="over" hidden>
+      <h1 tabindex="-1" id="over-title">You left the meeting</h1>
+      <p id="over-text"></p>
+    </section>
+    <div id="voices" hidden></div>
+  </main>
+  <footer>
+    <a href="app/licenses.txt" target="_blank" rel="noopener">Licenses of the software in this page</a>
+    <a href="app/rust-library-licenses.html" target="_blank" rel="noopener">and of Rust's library</a>
+  </footer>
+</body>
+</html>

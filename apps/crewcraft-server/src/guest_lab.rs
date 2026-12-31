@@ -1,6 +1,7 @@
 //! Separate loopback HTTPS ingress for the synthetic browser guest lobby.
 
 mod http;
+mod page;
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -89,6 +90,7 @@ pub struct GuestLab {
     authority: String,
     config: Arc<ServerConfig>,
     relay: Option<Arc<dyn GuestRelay>>,
+    page: Option<page::Page>,
 }
 
 impl GuestLab {
@@ -113,7 +115,7 @@ impl GuestLab {
             .with_no_client_auth()
             .with_single_cert(identity.0, identity.1)
             .map_err(io::Error::other)?;
-        Ok(Self { listener, authority, config: Arc::new(tls), relay: None })
+        Ok(Self { listener, authority, config: Arc::new(tls), relay: None, page: None })
     }
 
     /// Send guests' offers to `relay`. Without one, the call goes on without them.
@@ -122,13 +124,20 @@ impl GuestLab {
         self
     }
 
+    /// Serve the page in `folder`, which `cargo xtask guest-web` builds (task T370l). Without one there is a page that says
+    /// what this is, and nothing more.
+    pub fn with_page(mut self, folder: &Path) -> io::Result<Self> {
+        self.page = Some(page::Page::read(folder)?);
+        Ok(self)
+    }
+
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.listener.local_addr()
     }
 
     /// Run until shutdown with separate TLS and HTTP I/O deadlines and a budget before either.
     pub fn serve(self, shutdown: &AtomicBool, rooms: Arc<Mutex<DurableServer>>, now_ms: impl Fn() -> u64 + Send + Sync + 'static) -> io::Result<()> {
-        let Self { listener, authority, config, relay } = self;
+        let Self { listener, authority, config, relay, page } = self;
         let origin = format!("https://{authority}");
         let budget = Mutex::new(ConnectionBudget { expires: Instant::now(), total: 0, per_source: BTreeMap::new() });
         listener.serve(shutdown, move |tcp| {
@@ -145,7 +154,7 @@ impl GuestLab {
                 }
             }
             stream.sock.set_deadline(Instant::now() + DEADLINE);
-            let desk = http::Desk { rooms: &rooms, relay: relay.as_deref(), now: &now_ms };
+            let desk = http::Desk { rooms: &rooms, relay: relay.as_deref(), now: &now_ms, page: page.as_ref() };
             let _ = http::serve(&mut stream, (&authority, &origin), &desk, peer, &|| still_waits(&watched));
             stream.conn.send_close_notify();
             let _ = stream.flush();
@@ -164,7 +173,7 @@ pub fn load(data: &Path) -> io::Result<Option<GuestLab>> {
     let doc = toml::parse(text, SETTINGS_LIMIT as usize).map_err(io::Error::other)?;
     doc.check_sections(&["guest-lab"], &[]).map_err(io::Error::other)?;
     let options = doc.require("guest-lab").map_err(io::Error::other)?;
-    options.check_keys("guest-lab", &["listen", "host"]).map_err(io::Error::other)?;
+    options.check_keys("guest-lab", &["listen", "host", "page"]).map_err(io::Error::other)?;
     let (address, _) = options.req_str("guest-lab", "listen").map_err(io::Error::other)?;
     let address: SocketAddr = address.parse().map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid guest lab listen address"))?;
     if !address.ip().is_loopback() {
@@ -174,5 +183,10 @@ pub fn load(data: &Path) -> io::Result<Option<GuestLab>> {
     let certificate = read_file(&data.join(CERTIFICATE_FILE), PEM_LIMIT, false)?;
     let key = Zeroizing::new(read_file(&data.join(PRIVATE_KEY_FILE), PEM_LIMIT, true)?);
     let identity = crewcraft_tls::pem::identity(&certificate, &key)?;
-    GuestLab::bind(address, host, identity).map(Some)
+    let lab = GuestLab::bind(address, host, identity)?;
+    match options.opt_str("page").map_err(io::Error::other)? {
+        // A name alone is in the data directory.
+        Some((folder, _)) => lab.with_page(&data.join(folder)).map(Some),
+        None => Ok(Some(lab)),
+    }
 }

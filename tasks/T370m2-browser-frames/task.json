@@ -1,0 +1,24 @@
+{
+  "id": "T370m2-browser-frames",
+  "title": "Encrypt a guest's sound and pictures in their browser",
+  "crate": "crewcraft-guest-web",
+  "files": [
+    "apps/crewcraft-guest-web/src/frames.rs",
+    "apps/crewcraft-guest-web/src/js.rs",
+    "apps/crewcraft-guest-web/src/worker.rs",
+    "docs/CALLS.md",
+    "docs/MEETINGS.md"
+  ],
+  "test_path": "apps/crewcraft-guest-web/tests/t370m_frames.rs",
+  "test_cmd": "cargo test -p crewcraft-guest-web --test t370m_frames",
+  "depends_on": [
+    "T370m-readable-beginning",
+    "T370l-guest-page"
+  ],
+  "spec": "Seal and open every frame of a call in the browser with crates/call-crypto, as docs/CALLS.md says for the apps: each voice frame is heard once, a picture starts with a keyframe and again after a gap, a repeated frame shows nothing in any section, and whoever has no room is named.",
+  "status": "done",
+  "context": [
+    "docs/MEETINGS.md",
+    "docs/CALLS.md"
+  ]
+}

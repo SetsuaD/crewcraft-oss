@@ -6,7 +6,7 @@
 //! (what a built binary links), [`sums`] (`SHA256SUMS.txt`), [`names`] (asset names) and [`version`].
 //! [`dist`] runs cargo and puts the pieces together. `cargo xtask apk` builds the Android app: [`android`] (the
 //! manifest, icons and build) and [`apk`] (the APK zip and its v2 signature). `cargo xtask aab`
-//! writes the same app as a bundle for Google Play: [`aab`]. [`notices`] writes the licenses of the software by others
+//! writes the same app as a bundle for Google Play: [`aab`]. [`guest_web`] builds the page for guests of a meeting. [`notices`] writes the licenses of the software by others
 //! that every package carries.
 
 use std::fmt;
@@ -21,6 +21,7 @@ pub mod authenticode;
 pub mod deb;
 pub mod dex;
 pub mod dist;
+pub mod guest_web;
 pub mod icon;
 pub mod ios;
 pub mod linkage;

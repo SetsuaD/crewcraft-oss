@@ -394,6 +394,21 @@ the reason); a second launch signs in again from the saved record (`enrolled_now
 'crewcraft://enroll?...'` on the launch starts the app from a link, which logs `crewcraft: opened from an invitation
 link`. `cargo test -p xtask --test t425_ios_device_self_test` checks the archive name and the marker.
 
+## The guest's page
+
+`cargo xtask guest-web` builds the page on which guests join a meeting in their browser
+([MEETINGS.md](MEETINGS.md#the-guests-page)):
+
+```bash
+rustup target add wasm32-unknown-unknown      # once; clang and llvm too (Debian: apt install clang llvm)
+cargo xtask guest-web --out guest-page
+```
+
+The folder holds `index.html` and, compressed, the program, its styles and the licenses of all that is in it. Name it as
+`page` under `[guest-lab]` in the server's `guest-lab.toml`; the server reads it at its next start. `cargo xtask dist` does
+not make it yet, because the guest entrance is a lab until it can face the internet
+([plan](plans/EXTERNAL-MEETINGS.md), T370p).
+
 ## Signing the Windows package
 
 Anyone who publishes their own Windows package can sign it with their own certificate. Windows checks two files, so two

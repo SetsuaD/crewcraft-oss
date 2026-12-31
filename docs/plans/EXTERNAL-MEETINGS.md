@@ -29,8 +29,8 @@ call keys (T360c, T360d1 to T360d3) and Opus audio (T360e2). [MEETINGS.md](../ME
 | Media server: admission by credential, forwarding, drops | done: audio (T363a), camera and screen share (T363c) | TCP for networks that block UDP |
 | Gate tokens for guest links | made and checked (T370g) | the key kept on disk and the listener that asks for a gate (T370p) |
 | Guest media credential and offer relay check | done (T370e), with its route (T370k) | nothing |
-| SFrame and sealed sender keys | done for enrolled devices (T360c, T360d) and for a guest's keys (T370k) | SFrame inside the browser |
-| A guest page that does anything | static status page only | the whole browser client (Rust compiled to WebAssembly) |
+| SFrame and sealed sender keys | done for enrolled devices (T360c, T360d) and for a guest's keys (T370k) | nothing (T370m) |
+| A guest page that does anything | done (T370l): see, hear, be seen and heard, share a screen, encrypted (T370m); tried in Chromium and Firefox by the lab (T370n) | Safari, and a real phone |
 | The staff side of a call in the desktop app | call records and buttons; audio not yet connected to speakers and microphone; no video | either the browser stage for staff (decision D1) or the native stage (the rest of M7) |
 | Invitations | the join link, the iCalendar file and the email message (T370j, T370h, T370i) | the app's Invite guests, which makes and saves them (T370r) |
 
@@ -48,7 +48,7 @@ call keys (T360c, T360d1 to T360d3) and Opus audio (T360e2). [MEETINGS.md](../ME
 | `apps/crewcraft-media` | video and screen-share forwarding, keyframe requests, ICE over TCP |
 | `apps/crewcraft-guest-web` (new) | the guest and host browser client: device check, lobby, call stage, SFrame in the browser's encoded transform. Rust to WebAssembly through `wasm-bindgen` and `web-sys`, no handwritten JavaScript (AGENTS.md rule 11). Served by the guest listener |
 | `apps/crewcraft` and `crates/desktop-ui` | "Invite guests" (writes the invitation), "Join in browser" for the host, lobby control (already there) |
-| `xtask` | `cargo xtask meet-lab`: the real servers on loopback and two headless browsers in one call, the acceptance check of section 6 |
+| `xtask` | `cargo xtask guest-web`: builds the page. The acceptance check of section 6, the real servers and two headless browsers in one call, is an example of `apps/crewcraft-guest-web` |
 | `apps/crewcraft-meet-helper` (deferred, section 5) | the portable helper, only if the owner chooses to build it |
 
 ### 2.2 Media path
@@ -273,8 +273,9 @@ cargo test -p crewcraft-server-core --test t370g_guest_gate \
   && cargo test -p crewcraft-client-core --test t370h_meeting_ics \
   && cargo test -p crewcraft-client-core --test t370i_invitation_message \
   && cargo test -p crewcraft-media --test t363c_video_forwarding
-# G2 (and `--browsers safari` on the macOS lab machine)
-cargo xtask meet-lab --browsers chromium,firefox
+# G2 (Safari on the macOS lab machine is still to come)
+cargo xtask guest-web --out target/guest-page \
+  && cargo run -p crewcraft-guest-web --example meet_lab -- target/guest-page target/meet-lab chromium firefox
 # G3 (the probe runs from a machine outside the organization's network)
 cargo test -p crewcraft-server --test t370p_public_guest_listener \
   && cargo test -p crewcraft-media --test t363d_ice_tcp \
@@ -309,7 +310,7 @@ gate does not compile them and stays green without stubs in the source (a `todo!
 `-D warnings`). Each task's first change adds the module its test names.
 
 Later tasks, written as test-defined tasks once the G1 tasks land: T370k (guest offer, key and event routes), T370l
-(guest web client), T370m (SFrame in the browser and guest keys), T370n (`cargo xtask meet-lab`), T370p (public guest
+(guest web client), T370m (SFrame in the browser and guest keys), T370n (the lab with real browsers), T370p (public guest
 listener), T363d (ICE over TCP), T370q (host link), T370r (Invite guests and Join in browser in the app), T370s (the join
 window that D5 chose), and the helper's T380 series only if D2 is reopened.
 

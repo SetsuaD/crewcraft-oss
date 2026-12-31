@@ -1,0 +1,65 @@
+[package]
+name = "crewcraft-guest-web"
+description = "The page a guest joins a meeting on: Rust in the browser, served by the guest entrance"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# `cargo xtask guest-web` builds it (docs/MEETINGS.md). It compiles for this computer too, where only what needs no
+# browser can run: the tests.
+[[bin]]
+name = "crewcraft-guest-web"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+base64.workspace = true
+crewcraft-call-crypto.workspace = true
+crewcraft-proto.workspace = true
+crewcraft-sframe = { path = "../../crates/sframe" }
+futures-channel = "0.3"
+futures-util = { version = "0.3", default-features = false }
+js-sys = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The browser's own functions, declared for Rust. The version is the one `xtask` writes the glue for.
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+zeroize.workspace = true
+
+[dependencies.web-sys]
+version = "0.3"
+features = [
+    "AnalyserNode", "AudioContext", "AudioNode", "DedicatedWorkerGlobalScope", "DisplayMediaStreamConstraints", "Document", "Element", "Event",
+    "EventTarget", "History", "HtmlAudioElement", "HtmlButtonElement", "HtmlCollection", "HtmlElement", "HtmlInputElement", "HtmlMediaElement",
+    "HtmlMeterElement", "HtmlOptionElement", "HtmlSelectElement", "HtmlVideoElement", "Location", "MediaDeviceInfo", "MediaDeviceKind",
+    "MediaDevices", "MediaStream", "MediaStreamAudioSourceNode", "MediaStreamConstraints", "MediaStreamTrack", "MediaStreamTrackState", "MessageEvent", "Navigator", "Node",
+    "ReadableStream", "ReadableStreamDefaultReader", "Request", "RequestInit", "Response", "RtcConfiguration", "RtcPeerConnection", "RtcPeerConnectionState", "RtcRtpCapabilities", "RtcRtpCodecCapability",
+    "RtcRtpReceiver", "RtcRtpSender", "RtcRtpTransceiver", "RtcRtpTransceiverDirection", "RtcRtpTransceiverInit", "RtcSdpType",
+    "RtcSessionDescriptionInit", "Url", "Window", "Worker", "WorkerOptions", "WorkerType", "WritableStream",
+    "WritableStreamDefaultWriter", "console",
+]
+
+# In a browser the operating system's random numbers are the browser's.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
+ring = { version = "0.17", features = ["wasm32_unknown_unknown_js"] }
+
+# `examples/meet_lab`: real browsers in a call with a colleague who has the app's own call code (T370n).
+[dev-dependencies]
+crewcraft-audio.workspace = true
+crewcraft-call-media.workspace = true
+crewcraft-media = { path = "../crewcraft-media" }
+crewcraft-media-auth = { path = "../../crates/media-auth" }
+crewcraft-pki.workspace = true
+crewcraft-server = { path = "../crewcraft-server" }
+crewcraft-server-core.workspace = true
+crewcraft-tls.workspace = true
+crewcraft-video.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+
+[lints]
+workspace = true

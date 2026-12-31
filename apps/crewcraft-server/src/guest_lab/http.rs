@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
+use super::page::{Choice, File, Page};
 use super::{DEADLINE, GuestRelay, Stream};
 use crate::device_session::RelayRefusal;
 
@@ -34,6 +35,10 @@ const ROOMS_WAIT: Duration = Duration::from_secs(1);
 const JSON: &str = "application/json";
 const PAGE: &str = include_str!("lobby.html");
 const CSP: &str = "default-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
+const PAGE_CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; style-src 'self'; \
+                        form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
+/// How long the page's program may take to arrive.
+const PAGE_DEADLINE: Duration = Duration::from_secs(30);
 const _: () = assert!(PAGE.len() <= 8 * 1024);
 
 enum Problem {
@@ -70,7 +75,10 @@ impl From<RelayRefusal> for Problem {
 }
 
 enum Route {
-    Page,
+    /// With the colours the visitor chose.
+    Page(Option<Choice>),
+    /// Something the page loads, by its path.
+    File(String),
     Api(ApiRoute),
 }
 
@@ -166,7 +174,8 @@ fn parse_head(bytes: &[u8], authority: &str, origin: &str) -> Result<Option<(Hea
                 return Err(Problem::Malformed);
             }
             match request.path {
-                Some("/guest/") => Route::Page,
+                Some("/guest/") => Route::Page(header(fields, "Cookie")?.and_then(Choice::of)),
+                Some(path) if path.starts_with("/guest/") => Route::File(path.to_owned()),
                 _ => return Err(Problem::Refused),
             }
         }
@@ -340,6 +349,7 @@ pub(super) struct Desk<'a> {
     pub rooms: &'a Mutex<DurableServer>,
     pub relay: Option<&'a dyn GuestRelay>,
     pub now: &'a dyn Fn() -> u64,
+    pub page: Option<&'a Page>,
 }
 
 /// What the guest is told once it is something else than `cursor` stands for, or after `HOLD`. `None` when nobody waits for
@@ -515,6 +525,21 @@ fn write_problem(stream: &mut impl Write, problem: Problem) -> io::Result<()> {
     respond(stream, status, Some(JSON), body, matches!(problem, Problem::RateLimited))
 }
 
+/// The page and what it loads. It runs only what is served here, and speaks with nobody else.
+fn respond_page(stream: &mut impl Write, content_type: &str, body: &[u8], file: bool) -> io::Result<()> {
+    // The name of a file changes with what is in it.
+    let kept = if file { "Cache-Control: max-age=31536000, immutable\r\nContent-Encoding: gzip" } else { "Cache-Control: no-store" };
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nConnection: close\r\n{kept}\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n\
+         Content-Security-Policy: {PAGE_CSP}\r\nPermissions-Policy: camera=(self), microphone=(self), display-capture=(self)\r\n\
+         Content-Type: {content_type}\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )?;
+    stream.write_all(body)?;
+    stream.flush()
+}
+
 fn respond(stream: &mut impl Write, status: &str, content_type: Option<&str>, body: &[u8], retry: bool) -> io::Result<()> {
     write!(
         stream,
@@ -570,7 +595,17 @@ pub(super) fn serve(
     }
 
     match head.route {
-        Route::Page => respond(stream, "200 OK", Some("text/html; charset=utf-8"), PAGE.as_bytes(), false),
+        Route::Page(choice) => match desk.page {
+            Some(page) => respond_page(stream, "text/html; charset=utf-8", page.index(choice).as_bytes(), false),
+            None => respond(stream, "200 OK", Some("text/html; charset=utf-8"), PAGE.as_bytes(), false),
+        },
+        Route::File(path) => match desk.page.and_then(|page| page.file(&path)) {
+            Some(File { content_type, gzipped }) => {
+                stream.sock.set_deadline(Instant::now() + PAGE_DEADLINE);
+                respond_page(stream, content_type, gzipped, true)
+            }
+            None => write_problem(stream, Problem::Refused),
+        },
         Route::Api(route) => {
             let reply = route.request(&bytes[head_len..end]).and_then(|request| apply(request, desk, peer, wait));
             // The answer has a time of its own: an offer and events take longer than a request may.
