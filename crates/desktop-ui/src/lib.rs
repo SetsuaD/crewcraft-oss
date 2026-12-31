@@ -4165,7 +4165,7 @@ impl Window {
         ui.horizontal_wrapped(|ui| {
             open = ui.add(egui::Button::new(format!("Pinned: {preview}")).wrap()).clicked();
             if self.takes_posts(room) {
-                unpin = ui.small_button("Unpin").clicked();
+                unpin = ui.add(small(ui, "Unpin")).clicked();
             }
         });
         if open {
@@ -4765,7 +4765,7 @@ impl Window {
                     if let Some(at) = self.voice.heard.at(chip) {
                         ui.label(at);
                     }
-                    if ui.small_button(format!("Remove {}", chip.name)).clicked()
+                    if ui.add(small(ui, format!("Remove {}", chip.name))).clicked()
                         && let Some(files) = self.pending_files.get_mut(room)
                     {
                         files.retain(|file| file.file != chip.file);
@@ -5640,6 +5640,13 @@ fn live_label(ui: &mut Ui, id: &str, text: RichText) {
 /// comes up must not change the layout.
 pub(crate) fn phone_layout(ui: &Ui) -> bool {
     ui.available_width() < PHONE_MAX_WIDTH || ui.ctx().viewport_rect().height() < WIDE_MIN_HEIGHT
+}
+
+/// In a dialog over a screen that has the phone layout: make what is tapped large enough (T591).
+pub(crate) fn touch_sized(ui: &mut Ui) {
+    if ui.ctx().content_rect().width() < PHONE_MAX_WIDTH || ui.ctx().viewport_rect().height() < WIDE_MIN_HEIGHT {
+        ui.spacing_mut().interact_size.y = TOUCH_TARGET;
+    }
 }
 
 /// What is in a dialog, scrolling where the window is too low for it, to whatever gets the focus.

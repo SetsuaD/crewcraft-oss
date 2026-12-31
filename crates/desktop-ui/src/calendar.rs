@@ -643,6 +643,7 @@ impl Window {
                 ComboBox::from_id_salt("guest-link-expiry")
                     .selected_text(expiry_label(guest.expiry_days))
                     .show_ui(ui, |ui| {
+                        crate::touch_sized(ui);
                         for days in GUEST_EXPIRY_DAYS {
                             ui.selectable_value(&mut guest.expiry_days, days, expiry_label(days));
                         }

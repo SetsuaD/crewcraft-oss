@@ -734,6 +734,7 @@ impl Window {
         let area = egui::Modal::default_area(id).anchor(Align2::CENTER_TOP, vec2(0.0, 48.0));
         let shown = egui::Modal::new(id).area(area).show(ui.ctx(), |ui| {
             ui.set_width((ui.ctx().content_rect().width() - 60.0).min(460.0));
+            crate::touch_sized(ui);
             match dialog {
                 Dialog::Find => chosen = self.find_ui(ui),
                 Dialog::Keys => return self.keys_ui(ui),
@@ -873,7 +874,7 @@ impl Window {
                 }
                 return;
             }
-            Grid::new("crewcraft-shortcuts").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
+            Grid::new("crewcraft-shortcuts").num_columns(2).min_row_height(0.0).spacing([24.0, 6.0]).show(ui, |ui| {
                 for (keys, label) in all {
                     ui.strong(keys);
                     ui.label(label);

@@ -134,6 +134,9 @@ standard egui widgets that should work this way, with no test that proves it. "N
   behind it can be read, but what is announced still is; the dialog is one for the system too, with its heading as its name.
   `crates/desktop-ui/src/reading.rs` does this for every dialog and every system, when a frame is drawn. The Tab key goes
   as before: the message box, then the messages (tested: `t590_reading_order`).
+- **Sizes for a finger** (T591). At a phone's size every button, box and choice is at least 44 points high, on every page and
+  in every dialog: the test presses everything, and everything on what that opens, three deep, and measures it (tested:
+  `t591_touch_sizes`).
 - **Announcements.** Changes away from focus go to the status line, a polite AccessKit live region: new messages in
   another room, a call someone starts, the connection lost and back, errors and hints, and arriving in the chat after
   signing in. That last line goes once focus lands on a control. The others go after ten seconds in which the window was

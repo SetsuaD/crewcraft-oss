@@ -13,7 +13,7 @@ use crewcraft_client_core::notify::Quiet;
 use crewcraft_strict_toml as toml;
 use egui::{Button, Key, RichText, TextEdit, Ui};
 
-use crate::{Clock, TOUCH_TARGET, Window, app_bar_button, live_label, scrolled, shown_time};
+use crate::{Clock, TOUCH_TARGET, Window, app_bar_button, live_label, scrolled, shown_time, touch_sized};
 
 /// The largest file accepted.
 pub const MAX_QUIET_BYTES: usize = 4 * 1024;
@@ -239,6 +239,7 @@ impl Window {
         let mut close = false;
         let dialog = egui::Modal::new(egui::Id::unique("crewcraft-quiet")).show(ui.ctx(), |ui| {
             ui.set_max_width((ui.ctx().content_rect().width() - 60.0).min(340.0));
+            touch_sized(ui);
             scrolled(ui, |ui| {
             ui.heading("Quiet hours");
             let now = match until {

@@ -111,6 +111,7 @@ impl Window {
         let area = egui::Modal::default_area(id).anchor(egui::Align2::CENTER_TOP, vec2(0.0, 40.0));
         let dialog = egui::Modal::new(id).area(area).show(ui.ctx(), |ui| {
             ui.set_width((screen.x - 48.0).min(380.0));
+            crate::touch_sized(ui);
             scrolled(ui, |ui| {
                 ui.heading(if cameras { "Microphone, speaker and camera" } else { "Microphone and speaker" });
                 ui.label("For calls on this computer. A change counts at once, also in the call you are in.");
