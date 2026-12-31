@@ -569,5 +569,5 @@ device choice; in-call chat in the side pane. Missed calls in Activity.
 - A relay inside TLS on TCP 443, answering only to its own server name, for networks that let only TLS through: if ICE over TCP
   (T363d) turns out not to be enough.
 - Guest meetings with the lobby, and staff-only meetings (REQUIREMENTS 2.5); the calendar: designed in [MEETINGS.md](MEETINGS.md).
-- Background blur without any outside service; picture-in-picture.
+- Background blur without any outside service.
 - Recording and transcription, with consent and, for encrypted calls, a visible per-call opt-in.

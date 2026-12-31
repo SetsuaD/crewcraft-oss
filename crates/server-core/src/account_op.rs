@@ -194,7 +194,6 @@ pub enum AccountOp {
         name: String,
         on: bool,
     },
-    /// The person starts over: only a new invitation lets them in again (task T468).
     Moderator {
         email: String,
         on: bool,
@@ -207,6 +206,7 @@ pub enum AccountOp {
     PersonExpected {
         email: String,
     },
+    /// The person starts over: only a new invitation lets them in again (task T468).
     PersonReset {
         email: String,
     },

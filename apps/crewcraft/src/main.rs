@@ -82,8 +82,8 @@ fn run(args: &[OsString]) -> io::Result<()> {
             crewcraft::ios::run(true)?;
         }
         [flag] if flag == "--version" => version(),
-        [word] if word == "licenses" => licenses(None)?,
-        [word, name] if word == "licenses" => licenses(Some(text_arg(name)?))?,
+        [word] if word == "licenses" => read_to_the_end(licenses(None))?,
+        [word, name] if word == "licenses" => read_to_the_end(licenses(Some(text_arg(name)?)))?,
         [word] if word == "start-with-system" => start_with_system(None)?,
         [word, choice] if word == "start-with-system" && (choice == "on" || choice == "off") => start_with_system(Some(choice == "on"))?,
         [word] if word == "sound" => sound(None)?,
@@ -228,10 +228,11 @@ fn run(args: &[OsString]) -> io::Result<()> {
             eprintln!("    Print what became of the service's last 100 suggestions, one JSON object a line: \"waiting\", \"later\" (the");
             eprintln!("    person sends it at a time), \"sent\" or \"dropped\". With withdraw, take back one that waits first.");
             eprintln!("crewcraft service room <store-folder> <record> <room-name> <email>...");
-            eprintln!("crewcraft service link <store-folder> <room> [<message>]");
             eprintln!("    Make sure there is a room for a record in another system, such as a ticket, and that these people are in");
             eprintln!("    it. The record is your own name for it, 1 to 64 printable characters with no space. Prints the room's");
             eprintln!("    short name and \"made\" or \"found\", then \"absent\" and the address of each person who is not in it.");
+            eprintln!("crewcraft service link <store-folder> <room> [<message>]");
+            eprintln!("    Print the link that opens this room, or this message in it, in the app.");
             eprintln!("crewcraft service read <store-folder> <room> <position>");
             eprintln!("    Print the messages of a room the service may read that were posted, edited or deleted after the");
             eprintln!("    position, 0 the first time: one JSON object a line, and a last one with \"next\", the position for the");
@@ -557,6 +558,11 @@ fn licenses(name: Option<&str>) -> io::Result<()> {
         return Err(io::Error::other(format!("nothing in CrewCraft is called {name:?}; `crewcraft licenses` lists all names")));
     }
     wanted.try_for_each(|license| writeln!(out, "{}: {}\n\n{}\n", license.name, license.license, license.text))
+}
+
+/// Whoever reads the output, such as `head`, may stop before its end: that is no failure.
+fn read_to_the_end(printed: io::Result<()>) -> io::Result<()> {
+    printed.or_else(|error| if error.kind() == io::ErrorKind::BrokenPipe { Ok(()) } else { Err(error) })
 }
 
 /// Say whether CrewCraft starts when its person signs in to this computer, after turning that on or off when

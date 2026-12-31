@@ -91,6 +91,11 @@ impl Window {
         self.room_labels.get(room).is_some_and(|label| label == NOTES)
     }
 
+    /// Whether a call in `room` could reach nobody: it has the person's own notes, or is a direct message with a service.
+    pub(crate) fn nobody_answers(&self, room: &str) -> bool {
+        self.is_notes(room) || self.room_labels.get(room).is_some_and(|label| crewcraft_proto::service::name_of(label).is_some())
+    }
+
     /// What the person reads for `room`: the other person's address in a direct message, else its name.
     pub(crate) fn label(&self, room: &str) -> String {
         self.rooms.label(room).to_owned()

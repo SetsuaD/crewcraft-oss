@@ -353,3 +353,16 @@ fn a_server_without_direct_messages_shows_no_button() {
     apply(&mut h, Update::Directs { offered: false, labels: BTreeMap::new() });
     assert!(h.query_by_label("Direct message").is_none() && h.query_by_label(FIND).is_none());
 }
+
+/// Nobody could answer a call in one's own notes, or in a direct message with a service.
+#[test]
+fn a_call_is_offered_only_where_somebody_could_answer() {
+    for (label, offered) in [(BO, true), (NOTES, false), ("service:helper", false)] {
+        let mut h = chat(DESKTOP, &["one"], &[("one", label)]);
+        assert_eq!(h.query_by_role_and_label(Role::Button, "Call").is_some(), offered, "{label}");
+        h.key_press_modifiers(egui::Modifiers::CTRL | egui::Modifiers::COMMAND, Key::K);
+        settle(&mut h);
+        type_text(&mut h, "video call");
+        assert_eq!(h.query_all_by_label_contains("Start a video call").next().is_some(), offered, "{label}");
+    }
+}

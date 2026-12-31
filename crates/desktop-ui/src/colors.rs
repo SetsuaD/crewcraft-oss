@@ -78,6 +78,9 @@ impl Sizing {
     }
 }
 
+/// The theme nobody chose.
+const AUTO_THEME: &str = "Auto: high contrast when this device is set to it";
+
 impl Window {
     /// Let the person choose, starting from `given` with the `choice` they made before. The app installs that look itself.
     pub fn offer_colors(&mut self, given: Appearance, choice: Choice) {
@@ -194,8 +197,12 @@ impl Window {
                 if given.themes.len() > 1 {
                     ui.add_space(8.0);
                     ui.strong("Theme");
+                    let own = given.themes.iter().any(|theme| Some(&theme.id) == form.choice.theme.as_ref());
+                    if ui.radio(!own, AUTO_THEME).clicked() {
+                        form.choice.theme = None;
+                    }
                     for theme in &given.themes {
-                        let here = shown.theme.as_ref().is_some_and(|shown| shown.id == theme.id);
+                        let here = form.choice.theme.as_ref() == Some(&theme.id);
                         if ui.radio(here, &theme.name).clicked() {
                             form.choice.theme = Some(theme.id.clone());
                         }

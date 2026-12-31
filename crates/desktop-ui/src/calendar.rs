@@ -41,6 +41,8 @@ pub(crate) struct Calendar {
     form: Option<Form>,
     /// The meeting whose Cancel waits for a confirmation.
     confirm_cancel: Option<u64>,
+    /// The keyboard is on an answer to that question.
+    answering: bool,
     /// Restore keyboard focus when leaving a lobby.
     pub(crate) focus_lobby: Option<u64>,
     /// Give keyboard focus to this control when it is next drawn: the Keep button of a confirmation that just opened,
@@ -282,6 +284,10 @@ impl Window {
                 let cancellable = |id: u64| meetings.iter().any(|meeting| meeting.id == id && meeting.state == MeetingState::Scheduled);
                 if self.calendar.confirm_cancel.is_some_and(|id| !cancellable(id)) {
                     self.calendar.confirm_cancel = None;
+                    self.notice = Some("That meeting has started or was cancelled already.".to_owned());
+                    if std::mem::take(&mut self.calendar.answering) {
+                        self.calendar.focus_to = Some(Return::Schedule);
+                    }
                 }
                 self.calendar.week = Some(Week { from_ms, now_ms, meetings, more });
             }
@@ -508,7 +514,8 @@ impl Window {
                 if self.calendar.confirm_cancel == Some(meeting.id) {
                     ui.label(format!("Cancel {} for everyone in {}?", meeting.title, self.rooms.label(&meeting.room)));
                     ui.horizontal_wrapped(|ui| {
-                        if ui.button("Yes, cancel the meeting").clicked() {
+                        let yes = ui.button("Yes, cancel the meeting");
+                        if yes.clicked() {
                             pick = Some(Pick::Cancel(meeting.room.clone(), meeting.id, meeting.version));
                         }
                         // The confirmation opens with focus on the safe answer.
@@ -519,9 +526,11 @@ impl Window {
                         }
                         // Last, because it comes only once the server has said how many there are.
                         let after = self.calendar.series.after(meeting.id);
-                        if after > 0 && ui.button(format!("Cancel it and the {after} after it")).clicked() {
+                        let all = (after > 0).then(|| ui.button(format!("Cancel it and the {after} after it")));
+                        if all.as_ref().is_some_and(egui::Response::clicked) {
                             pick = Some(Pick::CancelAll(meeting.id, meeting.version));
                         }
+                        self.calendar.answering = yes.has_focus() || keep.has_focus() || all.is_some_and(|all| all.has_focus());
                     });
                     return;
                 }

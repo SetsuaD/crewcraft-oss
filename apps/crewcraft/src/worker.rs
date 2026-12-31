@@ -2989,7 +2989,6 @@ impl Run {
         }
     }
 
-    /// Continue an archive room (task T352). The room it continues in is followed; the window opens it.
     /// Read the calendar's week again, when the window shows one (task T370b).
     fn refresh_meetings(&mut self) {
         let Some(weeks) = self.calendar_weeks else { return };
@@ -3247,6 +3246,7 @@ impl Run {
         }
     }
 
+    /// Continue an archive room (task T352). The room it continues in is followed; the window opens it.
     fn continue_archive(&mut self, archive: String) {
         let Some(session) = self.session.as_mut() else {
             return self.emit(Event::Failed(Problem::NotSignedIn));

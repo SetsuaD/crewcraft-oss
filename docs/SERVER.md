@@ -323,7 +323,7 @@ appears under its name only when it is whole, and an existing one is never chang
 missing on the server, the export is made without it, names it, and the command fails. Whoever has the folder can read all
 of it: only the server's account can at first, so take care where you copy it, and remove it when it is no longer needed.
 
-### Reading the archive
+### Groups of people, their cards and pictures
 
 A message can mention a group of people by one name, such as `@on-call`. You say who is in it:
 
@@ -365,6 +365,8 @@ sudo -u crewcraft crewcraft-server person-picture /var/lib/crewcraft person@exam
 Pictures are kept with the files and are in every backup. They need file storage to be on, do not count for anybody's
 storage, and are at most 64 KB each. The app makes them from the middle of an image and leaves out what a photo says about
 itself, such as where it was taken. A server from before this command cannot open data with a picture.
+
+### Reading the archive
 
 After an [import](IMPORT.md) people find the conversations they were in. A new colleague can be put in all of them:
 

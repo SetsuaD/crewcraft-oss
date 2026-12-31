@@ -160,7 +160,8 @@ fn only_owner(list: &Members) -> bool {
 /// owner gives any role and removes anyone, and steps down once someone else is an owner; an admin only acts on those
 /// below an admin. Both let a member post where only admins may, or no longer: `posts` says whether the person is let,
 /// and is none where nobody needs to be (T540). A service with any role is let post,
-/// or only suggest messages (T555).
+/// or only suggest messages (T555), and is not offered to be made an admin or owner: nobody could ask it for anything, and
+/// the last owner could leave the room to it.
 fn choices(list: &Members, (person, role): (&str, MemberRole), own: bool, posts: Option<bool>) -> Vec<MemberChange> {
     let roles = list.changes == Changes::Any;
     let removes = list.changes != Changes::Fixed;
@@ -174,7 +175,7 @@ fn choices(list: &Members, (person, role): (&str, MemberRole), own: bool, posts:
                 offered.extend(
                     [MemberChange::MakeMember, MemberChange::MakeAdmin, MemberChange::MakeOwner]
                         .into_iter()
-                        .filter(|change| role_given(*change) != Some(role)),
+                        .filter(|change| role_given(*change) != Some(role) && (*change == MemberChange::MakeMember || !is_service(person))),
                 );
             }
             if removes {

@@ -41,14 +41,13 @@ fn pick(h: &mut Harness<'_, Window>, theme: &str) {
     h.run_steps(3);
 }
 
-/// The theme the dialog shows as the one in use, and the color of the window's panes.
+const AUTO: &str = "Auto: high contrast when this device is set to it";
+
+/// The choice the dialog shows as made, and the color of the lines around its buttons.
 fn theme(h: &Harness<'_, Window>) -> (&'static str, Color32) {
     let on = |name: &str| h.get_by_role_and_label(Role::RadioButton, name).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True);
-    let name = match (on("CrewCraft"), on("High contrast")) {
-        (true, false) => "CrewCraft",
-        (false, true) => "High contrast",
-        both => panic!("one theme is in use: {both:?}"),
-    };
+    let names = [AUTO, "CrewCraft", "High contrast"].into_iter().filter(|name| on(name)).collect::<Vec<_>>();
+    let [name] = names[..] else { panic!("one is chosen: {names:?}") };
     (name, h.ctx.global_style().visuals.widgets.inactive.bg_stroke.color)
 }
 
@@ -56,10 +55,10 @@ fn theme(h: &Harness<'_, Window>) -> (&'static str, Color32) {
 fn the_devices_high_contrast_counts_until_the_person_chooses_a_theme() {
     let mut h = dialog(Choice::default());
     let usual = theme(&h);
-    assert_eq!(usual.0, "CrewCraft");
+    assert_eq!(usual.0, AUTO);
     set(&mut h, CONTRAST);
     let contrast = theme(&h);
-    assert!(contrast.0 == "High contrast" && contrast.1 != usual.1);
+    assert!(contrast.0 == AUTO && contrast.1 != usual.1);
     assert!(h.query_by_label(SAID).is_some() && h.state_mut().take_colors().is_none(), "it is said, and nothing is kept");
     set(&mut h, Device::default());
     assert_eq!((theme(&h), h.query_by_label(SAID).is_some()), (usual, false));
@@ -67,14 +66,18 @@ fn the_devices_high_contrast_counts_until_the_person_chooses_a_theme() {
     set(&mut h, CONTRAST);
     pick(&mut h, "CrewCraft");
     set(&mut h, CONTRAST);
-    assert_eq!((theme(&h), h.query_by_label(SAID).is_some()), (usual, false), "the person's own choice stays");
+    assert_eq!((theme(&h), h.query_by_label(SAID).is_some()), (("CrewCraft", usual.1), false), "the person's own choice stays");
+    h.state_mut().take_colors();
+    pick(&mut h, AUTO);
+    assert_eq!((theme(&h), h.query_by_label(SAID).is_some()), (contrast, true), "and can be taken back");
+    assert_eq!(h.state_mut().take_colors(), Some(Choice::default()));
 }
 
 #[test]
 fn a_chosen_theme_that_is_gone_leaves_it_to_the_device() {
     let mut h = dialog(Choice { theme: Some("not-there".into()), ..Choice::default() });
     set(&mut h, CONTRAST);
-    assert!(theme(&h).0 == "High contrast" && h.query_by_label(SAID).is_some());
+    assert!(theme(&h).0 == AUTO && h.query_by_label(SAID).is_some());
 }
 
 #[test]

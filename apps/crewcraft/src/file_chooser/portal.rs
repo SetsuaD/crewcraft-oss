@@ -16,7 +16,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
-use super::Chosen;
+use super::{Asked, Chosen, PICTURES};
 
 const NAME: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
@@ -34,15 +34,20 @@ pub(super) fn window_name(window: &impl HasWindowHandle) -> String {
 }
 
 /// Show the chooser and wait until the person is done with it.
-pub(super) fn choose(bus: &Connection, over: &str, title: &str, several: bool) -> zbus::Result<Chosen> {
+pub(super) fn choose(bus: &Connection, over: &str, asked: Asked) -> zbus::Result<Chosen> {
     // The request's name is random, so another program cannot answer it before the portal does.
     let token = format!("crewcraft_{:016x}{:016x}", OsRng.next_u64(), OsRng.next_u64());
     // Listening starts before the call: the answer may come at once.
     let answers = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).interface(REQUEST)?.member("Response")?;
     let answers = if bus.inner().is_bus() { answers.sender(NAME)? } else { answers };
     let answers = MessageIterator::for_match_rule(answers.build(), bus, Some(64))?;
-    let options = HashMap::from([("handle_token", Value::from(token.as_str())), ("multiple", Value::from(several))]);
-    let taken = bus.call_method(Some(NAME), PATH, Some(CHOOSER), "OpenFile", &(over, title, options))?;
+    let mut options = HashMap::from([("handle_token", Value::from(token.as_str())), ("multiple", Value::from(asked.several))]);
+    if asked.pictures {
+        // A filter is its name and the kinds of file it lets through; 1 says that a kind is a media type.
+        let kinds = PICTURES.map(|kind| (1u32, kind)).to_vec();
+        options.insert("filters", Value::from(vec![("Pictures", kinds)]));
+    }
+    let taken = bus.call_method(Some(NAME), PATH, Some(CHOOSER), "OpenFile", &(over, asked.title, options))?;
     let request: OwnedObjectPath = taken.body().deserialize()?;
     let taken = taken.header();
     for answer in answers {
@@ -83,6 +88,10 @@ mod tests {
 
     use super::*;
 
+    const ATTACH: Asked = Asked { title: "Attach files", several: true, pictures: false };
+    const ADD: Asked = Asked { title: "Add a version", several: false, pictures: false };
+    const PICTURE: Asked = Asked { title: "Choose a picture", several: false, pictures: true };
+
     /// A portal at one end of a socket pair. It answers the call with a request named after the app's token, then sends
     /// these answers, each for that request or for another one.
     fn portal(answers: Vec<(bool, u32, Vec<&'static str>)>) -> Connection {
@@ -104,6 +113,10 @@ mod tests {
                 let (over, title, options): (String, String, HashMap<String, OwnedValue>) = message.body().deserialize().unwrap();
                 assert_eq!(over, "x11:2a");
                 assert_eq!(bool::try_from(options.get("multiple").unwrap()).unwrap(), title == "Attach files", "several files at once");
+                let filters =
+                    options.get("filters").map(|filters| Vec::<(String, Vec<(u32, String)>)>::try_from(filters.try_clone().unwrap()).unwrap());
+                let pictures = vec![("Pictures".to_owned(), ["png", "jpeg", "gif", "webp"].map(|kind| (1, format!("image/{kind}"))).to_vec())];
+                assert_eq!(filters, (title == "Choose a picture").then_some(pictures));
                 let request = |name: &str| OwnedObjectPath::try_from(format!("{PATH}/request/app/{name}")).unwrap();
                 let ours = request(<&str>::try_from(options.get("handle_token").unwrap()).unwrap());
                 desktop.reply(&header, &ours).unwrap();
@@ -121,13 +134,13 @@ mod tests {
     fn the_chosen_files_are_those_of_this_request() {
         let bus = portal(vec![(false, 0, vec!["file:///etc/other"]), (true, 0, vec!["file:///home/ana/a%20b%C3%A9.txt", "file:///home/ana/c.png"])]);
         let files = vec![PathBuf::from("/home/ana/a bé.txt"), PathBuf::from("/home/ana/c.png")];
-        assert_eq!(choose(&bus, "x11:2a", "Attach files", true).unwrap(), Chosen::Files(files));
+        assert_eq!(choose(&bus, "x11:2a", ATTACH).unwrap(), Chosen::Files(files));
     }
 
     #[test]
     fn closing_the_chooser_is_not_the_same_as_having_none() {
-        assert_eq!(choose(&portal(vec![(true, 1, vec![])]), "x11:2a", "Add a version", false).unwrap(), Chosen::Nothing);
-        assert_eq!(choose(&portal(vec![(true, 2, vec![])]), "x11:2a", "Add a version", false).unwrap(), Chosen::Nothing, "Esc");
-        assert_eq!(choose(&portal(vec![(true, 0, vec!["https://example.org/a"])]), "x11:2a", "Add a version", false).unwrap(), Chosen::Unavailable);
+        assert_eq!(choose(&portal(vec![(true, 1, vec![])]), "x11:2a", ADD).unwrap(), Chosen::Nothing);
+        assert_eq!(choose(&portal(vec![(true, 2, vec![])]), "x11:2a", PICTURE).unwrap(), Chosen::Nothing, "Esc");
+        assert_eq!(choose(&portal(vec![(true, 0, vec!["https://example.org/a"])]), "x11:2a", ADD).unwrap(), Chosen::Unavailable);
     }
 }

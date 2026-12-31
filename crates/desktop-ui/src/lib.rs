@@ -3729,6 +3729,8 @@ impl Window {
         } else if let Some(cursor) = self.selected_message.filter(|_| self.confirm_delete) {
             self.confirm_delete = false;
             self.focus_to = Some(Return::Delete(cursor));
+        } else if let Some(room) = selected.as_deref().filter(|room| self.escape_cancels_editing(room)) {
+            self.cancel_editing(room);
         } else if selected.as_ref().is_some_and(|room| self.members.shows(room)) {
             self.members_escape();
         } else if let Some(room) = selected.as_deref().filter(|room| self.quoting(room).is_some()) {
@@ -4280,17 +4282,27 @@ impl Window {
                             row_or_lines(ui, &format!("{} {room} Edited", message.author), |ui| {
                                 self.faces.draw(ui, &message.author, &message.author, pictures::SMALL);
                                 author_name_ui(ui, &message.author);
-                                ui.weak(room);
+                                ui.weak(&room);
                                 if message.edited {
                                     ui.weak("Edited");
                                 }
                             });
                             ui.add(egui::Label::new(message_text(&message.html)).wrap());
                             ui.horizontal(|ui| {
-                                if ui.button("Open message").clicked() {
+                                // Which message, for who hears the button without its row.
+                                let words = message_text(&message.html);
+                                let words = words.lines().next().unwrap_or_default().chars().take(60).collect::<String>();
+                                let named = |ui: &Ui, button: &egui::Response, text: &str| {
+                                    let name = format!("{text}: {} {room}: {words}", author_text(&message.author));
+                                    ui.ctx().accesskit_node_builder(button.id, |node| node.set_label(name));
+                                };
+                                let button = ui.button("Open message");
+                                named(ui, &button, "Open message");
+                                if button.clicked() {
                                     open = Some((message.room.clone(), message.cursor));
                                 }
                                 let button = ui.button("Remove from saved");
+                                named(ui, &button, "Remove from saved");
                                 focus_if(&mut self.focus_to, Return::Unsave(index), &button);
                                 if button.gained_focus() {
                                     button.scroll_to_me(None);
@@ -4428,7 +4440,8 @@ impl Window {
     }
 
     /// The room header's call controls (T360a2): Call and Video call when the room has no call; "Call in progress"
-    /// with Join when it has one this app is not in; "In call" with Leave when it is. An archive room has none.
+    /// with Join when it has one this app is not in; "In call" with Leave when it is. An archive room has none, nor has one
+    /// where nobody could answer.
     fn call_controls(&mut self, ui: &mut Ui, room: &str) {
         if self.archived.contains(room) {
             return;
@@ -4454,6 +4467,7 @@ impl Window {
                 }
                 ui.label(format!("Call in progress ({})", open.participants.len()));
             }
+            None if self.nobody_answers(room) => {}
             None => {
                 if ui.button("Video call").clicked() {
                     self.video_call_started(room);
@@ -4803,6 +4817,18 @@ impl Window {
         self.draft = self.composer.draft(room).to_owned();
     }
 
+    fn cancel_editing(&mut self, room: &str) {
+        self.editing = None;
+        self.back_to_draft(room);
+        self.back_to_box();
+    }
+
+    /// Whether Esc cancels the edit in `room`'s message box: beside a thread or the Members pane, only from the box.
+    fn escape_cancels_editing(&self, room: &str) -> bool {
+        let beside = self.members.shows(room) || self.open_thread.as_ref().is_some_and(|(of, _)| of == room);
+        self.editing.as_ref().is_some_and(|(of, _)| of == room) && (self.go_to.in_composer || !beside)
+    }
+
     fn composer_ui(&mut self, ui: &mut Ui, room: &str, phone: bool) {
         // An archive room takes no messages (T350d2); an imported one can be continued as an active conversation (T352).
         if self.archived.contains(room) {
@@ -4844,9 +4870,7 @@ impl Window {
             ui.horizontal(|ui| {
                 ui.label("Editing your message");
                 if ui.button("Cancel editing").clicked() {
-                    self.editing = None;
-                    self.back_to_draft(room);
-                    self.back_to_box();
+                    self.cancel_editing(room);
                 }
                 self.format_bar.button_ui(ui);
             });
@@ -5756,9 +5780,6 @@ fn live_label(ui: &mut Ui, id: &str, text: RichText) {
     });
 }
 
-/// The heading of the joining, authenticator and sign-in screens: one polite live region they share, so moving to the
-/// next screen changes its text and a screen reader says the new screen. Focus is not moved into a field to say it: on
-/// a phone that would raise the on-screen keyboard unasked (T407).
 /// Whether the chat screen is too small for the wide layout. The height is the screen's without what covers it: a keyboard that
 /// comes up must not change the layout.
 pub(crate) fn phone_layout(ui: &Ui) -> bool {
@@ -5828,6 +5849,9 @@ fn back_pressed(ui: &Ui) -> bool {
     ui.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Key { key: Key::BrowserBack, pressed: true, repeat: false, .. })))
 }
 
+/// The heading of the joining, authenticator and sign-in screens: one polite live region they share, so moving to the
+/// next screen changes its text and a screen reader says the new screen. Focus is not moved into a field to say it: on
+/// a phone that would raise the on-screen keyboard unasked (T407).
 fn screen_heading(ui: &mut Ui, text: &str) {
     live_label(ui, "crewcraft-screen-heading", RichText::new(text).heading());
 }

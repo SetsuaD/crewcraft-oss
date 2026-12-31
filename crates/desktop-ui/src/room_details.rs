@@ -84,11 +84,23 @@ fn clean(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// One field with its button, of a room or of a `team`. Returns whether the person sent what the field holds.
-fn field(ui: &mut Ui, (what, team): (Detail, bool), text: &mut String, has: &str, waiting: bool, focus_to: &mut Option<Detail>) -> bool {
+/// What has the name and the topic.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Of {
+    Room,
+    /// In a team's General room.
+    Team,
+    Channel,
+}
+
+/// One field with its button. Returns whether the person sent what the field holds.
+fn field(ui: &mut Ui, (what, of): (Detail, Of), text: &mut String, has: &str, waiting: bool, focus_to: &mut Option<Detail>) -> bool {
     let (title, most, button) = match what {
-        Detail::Name if team => ("Team name", MAX_NAME_CHARS, "Rename"),
-        Detail::Name => ("Room name", MAX_NAME_CHARS, "Rename"),
+        Detail::Name => match of {
+            Of::Team => ("Team name", MAX_NAME_CHARS, "Rename"),
+            Of::Channel => ("Channel name", MAX_NAME_CHARS, "Rename"),
+            Of::Room => ("Room name", MAX_NAME_CHARS, "Rename"),
+        },
         Detail::Topic if text.trim().is_empty() && !has.is_empty() => ("Topic", MAX_TOPIC_CHARS, "Remove topic"),
         _ => ("Topic", MAX_TOPIC_CHARS, "Set topic"),
     };
@@ -282,14 +294,18 @@ impl RoomDetails {
             self.focus_archive = None;
         }
         let waiting = self.sending.is_some();
-        let team = self.team_names.contains_key(room);
+        let of = match self.general_of.contains_key(room) {
+            _ if self.team_names.contains_key(room) => Of::Team,
+            true => Of::Channel,
+            false => Of::Room,
+        };
         let (name, topic) = (self.has(room, Detail::Name).to_owned(), self.has(room, Detail::Topic).to_owned());
         ui.add_space(8.0);
         let mut send = None;
-        if field(ui, (Detail::Name, team), &mut self.name, &name, waiting, &mut self.focus_to) {
+        if field(ui, (Detail::Name, of), &mut self.name, &name, waiting, &mut self.focus_to) {
             send = Some((Detail::Name, clean(&self.name)));
         }
-        if field(ui, (Detail::Topic, team), &mut self.topic, &topic, waiting, &mut self.focus_to) {
+        if field(ui, (Detail::Topic, of), &mut self.topic, &topic, waiting, &mut self.focus_to) {
             send = Some((Detail::Topic, clean(&self.topic)));
         }
         if archive.is_some()
@@ -310,15 +326,25 @@ impl RoomDetails {
         }
         let warn = ui.visuals().warn_fg_color;
         match (&self.sending, &self.said) {
-            (Some((_, Detail::Name, _)), _) if team => live_label(ui, "crewcraft-room-details-said", RichText::new("Renaming the team...")),
-            (Some((_, Detail::Name, _)), _) => live_label(ui, "crewcraft-room-details-said", RichText::new("Renaming the room...")),
+            (Some((_, Detail::Name, _)), _) => {
+                let what = match of {
+                    Of::Room => "room",
+                    Of::Team => "team",
+                    Of::Channel => "channel",
+                };
+                live_label(ui, "crewcraft-room-details-said", RichText::new(format!("Renaming the {what}...")));
+            }
             (Some((_, Detail::Topic, _)), _) => live_label(ui, "crewcraft-room-details-said", RichText::new("Changing the topic...")),
             (Some((_, Detail::Posting, _)), _) => {
                 live_label(ui, "crewcraft-room-details-said", RichText::new("Changing who can write..."));
             }
             (Some((_, Detail::Archived, to)), _) => {
                 let doing = if to.is_empty() { "Restoring" } else { "Archiving" };
-                live_label(ui, "crewcraft-room-details-said", RichText::new(format!("{doing} the {}...", if team { "team" } else { "room" })));
+                live_label(
+                    ui,
+                    "crewcraft-room-details-said",
+                    RichText::new(format!("{doing} the {}...", if of == Of::Team { "team" } else { "room" })),
+                );
             }
             (None, Some((said, true))) => live_label(ui, "crewcraft-room-details-said", RichText::new(said).color(warn)),
             (None, Some((said, false))) => live_label(ui, "crewcraft-room-details-said", RichText::new(said)),
@@ -435,6 +461,7 @@ impl Window {
         };
         let said = match what {
             Detail::Name if form.team_names.contains_key(room) => format!("The team is now called {has}."),
+            Detail::Name if form.general_of.contains_key(room) => format!("The channel is now called {has}."),
             Detail::Name => format!("The room is now called {has}."),
             Detail::Topic if has.is_empty() => "The topic was removed.".to_owned(),
             Detail::Topic => format!("The topic is now: {has}"),

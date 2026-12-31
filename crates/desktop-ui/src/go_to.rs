@@ -370,6 +370,7 @@ impl Window {
                 _ if self.archived.contains(room) => {}
                 Some(open) if self.in_call.as_ref().is_some_and(|(of, call)| of == room && *call == open.call) => can.push(Do::LeaveCall),
                 Some(_) => can.push(Do::JoinCall),
+                None if self.nobody_answers(room) => {}
                 None => can.extend([Do::Call { video: false }, Do::Call { video: true }]),
             }
         }

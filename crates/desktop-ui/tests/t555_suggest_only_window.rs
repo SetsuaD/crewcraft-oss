@@ -147,6 +147,7 @@ fn it_is_offered_of_a_service_only_and_not_everywhere() {
             activate(&mut h, CHANGE);
         }
         let offered = button(&h, STOP) || button(&h, ALLOW);
+        assert!(!button(&h, "Make owner: service:helper") && !button(&h, "Make admin: service:helper"));
         // Everyone may write here, so nobody needs to be let.
         if button(&h, "Change bo@example.org") {
             activate(&mut h, "Change bo@example.org");

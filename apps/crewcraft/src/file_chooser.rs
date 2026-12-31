@@ -28,6 +28,22 @@ fn title(wanted: &FilesFor) -> &'static str {
     }
 }
 
+/// What a chooser is to show.
+#[derive(Clone, Copy)]
+struct Asked {
+    title: &'static str,
+    /// More than one file can be chosen.
+    several: bool,
+    /// Only pictures that the app can read (`PICTURES`) are offered.
+    pictures: bool,
+}
+
+/// The kinds of picture the app can make a person's picture from: how their names end, and what a desktop calls them.
+#[cfg(any(windows, target_os = "macos"))]
+const PICTURES: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
+#[cfg(not(any(windows, target_os = "macos")))]
+const PICTURES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
 /// What became of a chooser.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Chosen {
@@ -50,7 +66,7 @@ impl FileChooser {
     pub(crate) fn show(&mut self, wanted: FilesFor, window: &eframe::Frame, context: &Context) {
         let (chosen, answer) = channel();
         let context = context.clone();
-        let what = (title(&wanted), wanted.several());
+        let what = Asked { title: title(&wanted), several: wanted.several(), pictures: matches!(wanted, FilesFor::Picture) };
         self.open.push((wanted, answer));
         // When this cannot start, `chosen` is dropped, which `answers` takes for a chooser that could not be shown.
         ask(window, what, move |chose| {
@@ -78,18 +94,19 @@ impl FileChooser {
 /// On macOS the chooser is a sheet of `window`, made here on its thread; on Windows it runs on a thread of its own and
 /// `window` takes no input meanwhile. Either way another thread waits for the answer.
 #[cfg(any(windows, target_os = "macos"))]
-fn ask(window: &eframe::Frame, (title, several): (&str, bool), answer: impl FnOnce(Chosen) + Send + 'static) {
+fn ask(window: &eframe::Frame, asked: Asked, answer: impl FnOnce(Chosen) + Send + 'static) {
     use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
     // Without a window to belong to, macOS' chooser would block this thread.
     if window.window_handle().is_err() || window.display_handle().is_err() {
         return;
     }
-    let chooser = rfd::AsyncFileDialog::new().set_title(title).set_parent(window);
+    let chooser = rfd::AsyncFileDialog::new().set_title(asked.title).set_parent(window);
+    let chooser = if asked.pictures { chooser.add_filter("Pictures", &PICTURES) } else { chooser };
     let chosen = |files: Option<Vec<rfd::FileHandle>>| {
         files.map_or(Chosen::Nothing, |files| Chosen::Files(files.iter().map(|file| file.path().to_path_buf()).collect()))
     };
-    if several {
+    if asked.several {
         let files = chooser.pick_files();
         wait(move || answer(chosen(pollster::block_on(files))));
     } else {
@@ -99,11 +116,11 @@ fn ask(window: &eframe::Frame, (title, several): (&str, bool), answer: impl FnOn
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn ask(window: &eframe::Frame, (title, several): (&'static str, bool), answer: impl FnOnce(Chosen) + Send + 'static) {
+fn ask(window: &eframe::Frame, asked: Asked, answer: impl FnOnce(Chosen) + Send + 'static) {
     let over = portal::window_name(window);
     wait(move || {
-        let asked = zbus::blocking::Connection::session().and_then(|bus| portal::choose(&bus, &over, title, several));
-        answer(asked.unwrap_or(Chosen::Unavailable));
+        let chosen = zbus::blocking::Connection::session().and_then(|bus| portal::choose(&bus, &over, asked));
+        answer(chosen.unwrap_or(Chosen::Unavailable));
     });
 }
 

@@ -1570,8 +1570,6 @@ impl SignedInSession {
         self.chat.list_rooms(0, Instant::now() + OPERATION_TIMEOUT).map(Some).map_err(LabError::Chat)
     }
 
-    /// The messages the person can read that match `query`, newest first (task T320c). `None` when the server did not
-    /// agree to `FEATURE_SEARCH` (nothing is sent then). `query` must be 1 to `request::MAX_QUERY` bytes.
     /// The bytes the person's files take and their quota (task T332b); `None` when the server keeps no files.
     pub fn storage_use(&mut self) -> Result<Option<(u64, u64)>, LabError> {
         if !self.chat.files() {
@@ -1588,6 +1586,8 @@ impl SignedInSession {
         self.chat.list_files(0, Instant::now() + OPERATION_TIMEOUT).map(Some).map_err(LabError::Chat)
     }
 
+    /// The messages the person can read that match `query`, newest first (task T320c). `None` when the server did not
+    /// agree to `FEATURE_SEARCH` (nothing is sent then). `query` must be 1 to `request::MAX_QUERY` bytes.
     pub fn search(&mut self, query: &str) -> Result<Option<Vec<SearchHit>>, LabError> {
         if query.is_empty() || query.len() > crewcraft_proto::request::MAX_QUERY {
             return Err(LabError::Usage);
