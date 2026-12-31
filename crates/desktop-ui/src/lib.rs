@@ -3155,14 +3155,21 @@ impl Window {
     /// The phone layout: one pane at a time, a bottom tab bar, and larger touch targets (T402).
     fn phone_chat_ui(&mut self, ui: &mut Ui) {
         ui.spacing_mut().interact_size.y = TOUCH_TARGET;
-        // The phone layout has no app bar or title-bar search to give focus back to.
-        if matches!(self.focus_to, Some(Return::Activity | Return::Saved | Return::SearchBox | Return::SearchButton))
-            || (self.focus_to == Some(Return::Files) && !self.files_page.offered)
-        {
+        self.phone_escape(ui);
+        let in_conversation = self.activity_filter.is_none() && self.phone_pane == PhonePane::Conversation && self.rooms.selected().is_some();
+        // The phone layout has no title-bar search to give focus back to, and the buttons of the areas are not on every
+        // screen.
+        let gone = match self.focus_to {
+            Some(Return::SearchBox | Return::SearchButton) => true,
+            Some(Return::Activity) => in_conversation,
+            Some(Return::Files) if !self.files_page.offered => true,
+            Some(Return::Saved | Return::Files | Return::Calls | Return::Find) => in_conversation || self.phone_pane == PhonePane::Account,
+            _ => false,
+        };
+        if gone {
             self.focus_to = None;
         }
         self.search_opener = None;
-        let in_conversation = self.activity_filter.is_none() && self.phone_pane == PhonePane::Conversation && self.rooms.selected().is_some();
         if !in_conversation {
             let place = ui.unique_id();
             egui::Panel::bottom("crewcraft-tabs").show(ui, |ui| {
@@ -3176,9 +3183,9 @@ impl Window {
                     let chats = if total > 0 { format!("Chats ({total})") } else { "Chats".to_owned() };
                     let size = [columns[0].available_width(), TOUCH_TARGET];
                     let activity = self.activity_label();
-                    if columns[0].add_sized(size, egui::Button::selectable(self.activity_filter.is_some(), activity)).clicked()
-                        && self.activity_filter.is_none()
-                    {
+                    let activity = columns[0].add_sized(size, egui::Button::selectable(self.activity_filter.is_some(), activity));
+                    focus_if(&mut self.focus_to, Return::Activity, &activity);
+                    if activity.clicked() && self.activity_filter.is_none() {
                         self.open_activity(ActivityFilter::All);
                     }
                     if columns[1]
@@ -3228,29 +3235,16 @@ impl Window {
             return;
         }
         if (self.new_room.open || self.direct.open) && self.phone_pane == PhonePane::Chats {
-            match (ui.input(|input| input.key_pressed(Key::Escape)), self.direct.open) {
-                (true, true) => self.cancel_direct(),
-                (true, false) => self.cancel_new_room(),
-                (false, true) => return self.direct_ui(ui),
-                (false, false) => return self.new_room_ui(ui),
-            }
+            return if self.direct.open { self.direct_ui(ui) } else { self.new_room_ui(ui) };
         }
         match self.phone_pane {
             PhonePane::Conversation if in_conversation => {
                 let room = self.rooms.selected().map(str::to_owned).unwrap_or_default();
                 if self.forwarding(&room) {
-                    if !ui.input(|input| input.key_pressed(Key::Escape)) {
-                        return self.forward_ui(ui, &room);
-                    }
-                    self.cancel_forward();
+                    return self.forward_ui(ui, &room);
                 }
                 if self.library_shows(&room) {
-                    if ui.input(|input| input.key_pressed(Key::Escape)) {
-                        self.library_escape();
-                    }
-                    if self.library_shows(&room) {
-                        return self.library_ui(ui, &room, true);
-                    }
+                    return self.library_ui(ui, &room, true);
                 }
                 let height = ui.available_height();
                 egui::Panel::top("crewcraft-conversation-bar").show(ui, |ui| {
@@ -3290,25 +3284,10 @@ impl Window {
                     self.pin_bar(ui, &room);
                     self.gap_ui(ui, &room);
                 });
-                // Esc over a dialog is that dialog's, which is drawn later.
-                let over = self.dialog_open() || self.go_to_open() || egui::Popup::is_any_open(ui.ctx());
-                let escape = !over && ui.input(|input| input.key_pressed(Key::Escape));
                 // On a phone who is in the room takes the conversation's place, without the composer (T319b).
-                if escape && self.close_mentions(ui.ctx()) {
-                    // Esc puts the people offered for a mention away first (T442).
-                } else if escape && self.choosing_importance(&room) && !self.members.shows(&room) {
-                    self.close_importance();
-                } else if self.members.shows(&room) {
-                    if escape {
-                        self.members_escape();
-                    }
-                    if self.members.shows(&room) {
-                        egui::CentralPanel::default_margins().show(ui, |ui| self.members_ui(ui, &room));
-                        return;
-                    }
-                } else if self.room_options && self.quoting(&room).is_none() && self.attach_path.is_none() && escape {
-                    // Esc puts the options away once nothing else on the screen takes it.
-                    self.close_options();
+                if self.members.shows(&room) {
+                    egui::CentralPanel::default_margins().show(ui, |ui| self.members_ui(ui, &room));
+                    return;
                 }
                 let place = ui.unique_id();
                 let composer = egui::Panel::bottom("crewcraft-composer").show(ui, |ui| {
@@ -3574,15 +3553,61 @@ impl Window {
     /// else the composer's quote (T342b), else the thread pane. The Calendar and the attach path entry handle their
     /// own Esc, and an open drop-down list takes its own.
     fn chat_escape(&mut self, ui: &Ui) {
-        if self.dialog_open() || self.go_to_open() || self.calendar.open || (self.attach_path.is_some() && self.attach_focused) {
-            return;
-        }
-        if !ui.input(|input| input.key_pressed(Key::Escape)) || egui::Popup::is_any_open(ui.ctx()) {
-            return;
-        }
-        if !self.close_mentions(ui.ctx()) {
+        if self.escape_is_ours(ui) && !self.close_mentions(ui.ctx()) {
             self.close_innermost();
         }
+    }
+
+    /// Esc in the phone layout does what Back does (T593), but it does not lead from a conversation to the room list: who
+    /// writes on a keyboard presses it easily.
+    fn phone_escape(&mut self, ui: &Ui) {
+        if !self.escape_is_ours(ui) || self.close_mentions(ui.ctx()) {
+            return;
+        }
+        if self.phone_area_open() {
+            self.close_innermost();
+        } else if self.phone_pane == PhonePane::Conversation && self.rooms.selected().is_some() {
+            self.close_in_conversation();
+        } else if self.phone_pane == PhonePane::Chats {
+            self.close_form();
+        }
+    }
+
+    /// Esc was pressed, and nothing over the chat or in it takes it.
+    fn escape_is_ours(&self, ui: &Ui) -> bool {
+        let taken = self.dialog_open() || self.go_to_open() || self.calendar.open || (self.attach_path.is_some() && self.attach_focused);
+        !taken && ui.input(|input| input.key_pressed(Key::Escape)) && !egui::Popup::is_any_open(ui.ctx())
+    }
+
+    /// An area of the phone layout is open in place of the rooms or the conversation.
+    fn phone_area_open(&self) -> bool {
+        self.activity_filter.is_some() || self.saved_view || self.calls_page.open || self.find.open || self.files_shown_on_phone()
+    }
+
+    /// Close the innermost thing open in a phone's conversation, the options last. False if nothing was open.
+    fn close_in_conversation(&mut self) -> bool {
+        // What only a wide window shows stays as it is.
+        let wide = (self.files_view.take(), self.results.take());
+        let form = self.new_room.open || self.direct.open;
+        let closed = !form && self.close_innermost();
+        (self.files_view, self.results) = wide;
+        if !closed && self.room_options {
+            self.close_options();
+            return true;
+        }
+        closed
+    }
+
+    /// Close the form for a direct message or a new room. False if neither is open.
+    fn close_form(&mut self) -> bool {
+        if self.direct.open {
+            self.cancel_direct();
+        } else if self.new_room.open {
+            self.cancel_new_room();
+        } else {
+            return false;
+        }
+        true
     }
 
     /// Whether a dialog that takes its own Esc is open over the chat. The go-to box is not one of these.
@@ -3640,27 +3665,18 @@ impl Window {
             self.attach_focus = Some(false);
             return true;
         }
-        if !phone || self.activity_filter.is_some() || self.saved_view || self.calls_page.open || self.find.open || self.files_shown_on_phone() {
+        if !phone || self.phone_area_open() {
             return self.close_innermost();
         }
-        let form = self.new_room.open || self.direct.open;
         match self.phone_pane {
             PhonePane::Account => self.phone_pane = PhonePane::Chats,
             PhonePane::Conversation if self.rooms.selected().is_some() => {
-                // What only a wide window shows stays as it is.
-                let wide = (self.files_view.take(), self.results.take());
-                let closed = !form && self.close_innermost();
-                (self.files_view, self.results) = wide;
-                if !closed && self.room_options {
-                    self.close_options();
-                } else if !closed {
+                if !self.close_in_conversation() {
                     self.phone_pane = PhonePane::Chats;
                     self.focus_room = self.rooms.selected().map(str::to_owned);
                 }
             }
-            _ if self.direct.open => self.cancel_direct(),
-            _ if self.new_room.open => self.cancel_new_room(),
-            _ => return false,
+            _ => return self.close_form(),
         }
         true
     }

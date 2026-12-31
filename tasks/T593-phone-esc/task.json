@@ -1,0 +1,19 @@
+{
+  "id": "T593-phone-esc",
+  "title": "Esc closes what is open in the phone layout",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "crates/desktop-ui/src/lib.rs",
+    "docs/ACCESSIBILITY.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t593_phone_esc.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t593_phone_esc",
+  "depends_on": [
+    "T411-android-back"
+  ],
+  "spec": "In the phone layout, which a small window has too, Esc closes the innermost thing open and puts the focus back on what opened it: an area (Activity, Saved, Calls, Search, Files), the form for a new room or a direct message, and in a conversation what is open there, its options last. It does not lead from a conversation to the rooms, as Back does, and does not leave the app. Dialogs, the Calendar and lists take their own Esc.",
+  "status": "done",
+  "context": [
+    "docs/ACCESSIBILITY.md"
+  ]
+}

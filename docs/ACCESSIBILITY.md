@@ -197,10 +197,10 @@ Each gap names the standard's rule it falls under. The "Known failures" items of
    closes the Activity, Saved or Files pane, else the search results, else a message's Delete confirmation, else the
    Members pane (`t319b_members_window`), else the thread pane, with focus back on the app-bar button, the search box
    or Search button, Delete, the Members button, or the reply count or message that opened the thread
-   (`t407_keyboard_panels`). Still not handled: Esc in the phone layout outside the Calendar, the New room and Direct
-   message forms and the Members pane; opening Files, Saved or Activity leaves focus on its app-bar button rather than
-   moving into the pane; and after a confirmed Delete in the conversation, focus is not placed anywhere (in a thread it goes to the box for a
-   reply).
+   (`t407_keyboard_panels`). In the phone layout, which a small window has too, it closes the area, the form, or the
+   innermost thing in the conversation, the options last, and never leaves the conversation (T593, `t593_phone_esc`).
+   After a confirmed Delete the message beside it has the focus. Still not handled: opening Files, Saved or Activity
+   leaves focus on its app-bar button rather than moving into the pane.
 7. **Partly closed: keyboard paths in tests** (Checks). Driven by keyboard only in tests: joining, the authenticator,
    sign-in, opening a room and sending (`t406_keyboard_route`), the calendar form (`t370b2_calendar_keyboard`) and its
    panels and the guest lobby (`t406_keyboard_route`, `t407_keyboard_panels`), attaching a file
@@ -231,8 +231,8 @@ Each gap names the standard's rule it falls under. The "Known failures" items of
 3. Done: new messages in the open room, sent messages, finished uploads and the number of messages found are announced
    (T592). The counts of the other searches are left (gap 1).
 4. Partly done: keyboard tests for join, sign-in, send and the Calendar's panels, with Esc there (T406), and Esc with
-   focus return for the chat's panes and confirmations, and announcing a new screen (T407). Still to do: F6 (gap 5),
-   Esc in the phone layout and the rest of gaps 6 and 7, and checking the screen announcements with a real screen
+   focus return for the chat's panes and confirmations, and announcing a new screen (T407). Esc works in the phone layout too (T593). Still to
+   do: F6 (gap 5), the rest of gaps 6 and 7, and checking the screen announcements with a real screen
    reader (gaps 10 and 11).
 5. Ask Linux desktops for their text size, high contrast and reduced motion settings (gap 4).
 6. A first manual pass with NVDA on Windows and Orca on Linux over the core tasks, recorded in this file (gap 10).
