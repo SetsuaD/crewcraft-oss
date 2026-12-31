@@ -821,6 +821,7 @@ impl<L: AppendLog> AccountStore<L> {
         let (bootstrap_pub, device_name, certificate) =
             (activation.bootstrap_pub, activation.device_name.trim().to_string(), activation.certificate.to_vec());
         let (spki_sha256, mut counter) = (activation.spki_sha256, activation.counter);
+        let another_device = new_person.is_none();
         if external.is_some()
             && let (None, Some(person)) = (&new_person, self.people.get(&email))
         {
@@ -841,6 +842,14 @@ impl<L: AppendLog> AccountStore<L> {
                 subject: subject.to_string(),
             },
         };
+        if another_device {
+            // Their other devices are asked again (docs/SPEC.md section 2, task T630). That comes first: no device is ever
+            // added without it. Should adding it fail after all, they only signed out for nothing.
+            self.check(&op)?;
+            for device in self.own_devices(&email, now_ms) {
+                self.sign_out_device(&email, device.number, now_ms)?;
+            }
+        }
         self.commit(op)?;
         Ok(device_id)
     }

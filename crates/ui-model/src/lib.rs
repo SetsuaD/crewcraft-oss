@@ -133,6 +133,8 @@ pub enum Command {
     ListDevices,
     /// Sign out or remove devices of the person (task T469).
     EndDevice { end: crewcraft_client_core::devices::EndDevice },
+    /// Make an invitation for another device of the person, with what their authenticator shows when that is asked (task T630).
+    InviteDevice { code: Option<crewcraft_client_core::devices::AuthenticatorCode> },
     /// Read what a message said before it was edited, `target` being its cursor (task T479).
     ListVersions { room: String, target: u64 },
     /// The person uses the app: sent now and then while they do, so that others see them there (task T481).

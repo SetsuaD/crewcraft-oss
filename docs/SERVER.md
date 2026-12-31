@@ -101,9 +101,11 @@ sudo -u crewcraft crewcraft-server room /var/lib/crewcraft admin@example.org Gen
 sudo -u crewcraft crewcraft-server add-member /var/lib/crewcraft <room> admin@example.org person@example.org
 ```
 
-For another device of someone who has an account (a phone, a new computer), run `invite` again with the same address. They
-enroll with the password and the authenticator they already have, or through your organization's sign-in as before, and
-their earlier devices go on working. A person can have ten devices.
+For another device of someone who has an account (a phone, a new computer), they make the link themselves on a device they are
+signed in on, under "Your devices"; it lasts an hour and is `device.invite` in the audit log. When they have no device at
+hand, run `invite` again with the same address. They enroll with the password and the authenticator they already have, or
+through your organization's sign-in as before. Their earlier devices go on working, but each asks for a sign-in once more.
+A person can have ten devices.
 
 Someone who starts next week can be added now, before they sign in for the first time:
 
@@ -823,9 +825,11 @@ get = "https://chat.example.org/get-crewcraft" # optional: where people get it; 
 ```
 
 An app older than `newest` shows a line that a newer version is available, which the person can put off. An app older
-than `required` shows only that it must be updated, in place of the chat, as soon as its person is signed in and not in
-a call. Its Update button opens `get` in the browser, unless the app can update itself (the next section). Set `required` to the same version as `newest` to have everyone on
-the newest version before they go on. Put a platform's new version where `get` leads before you raise `required`, or its
+than `required` shows only that it must be updated, in place of the chat, as soon as its person is signed in, not in a
+call, and has no files on their way. Its Update button opens `get`, unless the app can update itself (the next section). On a
+phone, make `get` the app's page in the store, which opens in the store's own app. Raise `newest` and `required` for a phone
+only once the store gives out that version. Set `required` to the same version as `newest` to have everyone on the
+newest version before they go on. Put a platform's new version where `get` leads before you raise `required`, or its
 people are told to update to something they cannot get yet.
 
 The file counts without a restart: an app asks when it connects and every ten minutes. A server does not start with a

@@ -45,6 +45,7 @@ use x509_parser::parse_x509_certificate;
 use crate::administration::{self, Administered, Asking};
 use crate::app_releases::AppReleases;
 use crate::audit_file::Audit;
+use crate::device_code;
 use crate::device_session::{AuthError, CommittedSignIn, DeviceAuth, DevicesAnswer, Renewal};
 use crate::external_signin::{ExternalSignIn, Redirect, Start};
 use crate::feedback::FeedbackDesk;
@@ -462,7 +463,7 @@ impl StoredDeviceAuth {
         }
     }
 
-    /// List this person's own devices or end some of them (task T469). The person is the server's own record of this
+    /// List this person's own devices, end some of them, or invite another (tasks T469, T630). The person is the server's own record of this
     /// connection's certificate, never something the request says.
     fn answer_devices(&self, store: &mut AccountStore, ask: DevicesAsk, now_ms: u64) -> Result<DevicesAnswer, AuthError> {
         let this = |device: &OwnDevice| device.number == self.device_id;
@@ -472,6 +473,14 @@ impl StoredDeviceAuth {
                 return Ok(DevicesAnswer::Listed(listed.map(|device| OwnDevice { this: this(&device), ..device }).collect()));
             }
             DevicesAsk::End(end) => end,
+            DevicesAsk::Code(code) => {
+                let asking =
+                    device_code::Asking { user: &self.user, code, organization: self.external.is_some(), audit: self.audit.as_deref(), now_ms };
+                return Ok(match device_code::invite(store, &self.throttle, &asking) {
+                    Ok(invitation) => DevicesAnswer::Invited(invitation),
+                    Err(code) => DevicesAnswer::Refused(code),
+                });
+            }
         };
         let ended = match end {
             EndDevice::SignOut(number) | EndDevice::Remove(number) if number == self.device_id => return Ok(DevicesAnswer::ThisDevice),

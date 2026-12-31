@@ -1,15 +1,20 @@
-//! The person's own devices (T469): the dialog that lists them, signs one out, or removes one that is lost.
+//! The person's own devices (T469): the dialog that lists them, signs one out, or removes one that is lost. It also makes the
+//! link that adds another one (T630), after a code of the person's authenticator when the server asks for that.
 //!
 //! Owns: the dialog and the devices as the server last listed them. The list is read when the dialog opens and after every
-//! change; the dialog says what a change did when the new list is here. Not to be mixed up with `sound.rs`, which chooses
+//! change; the dialog says what a change did when the new list is here. The link is gone when the dialog closes. Not to be mixed up with `sound.rs`, which chooses
 //! the microphone, speaker and camera.
 
-use crewcraft_client_core::devices::{EndDevice, OwnDevice};
+use crewcraft_client_core::devices::{AuthenticatorCode, EndDevice, OwnDevice};
 use crewcraft_ui_model::Command;
+use crewcraft_ui_model::administration::{Invited, NotInvited};
 use egui::{Align2, Button, Id, Key, Label, RichText, ScrollArea, Ui, vec2};
 
+use zeroize::Zeroizing;
+
+use crate::administration::link_ui;
 use crate::new_room::part;
-use crate::{Action, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, focus_if, live_label, shown_time};
+use crate::{Action, Clock, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, entered, focus_if, live_label, secret_field, shown_time};
 
 const YOUR_DEVICES: &str = "Your devices";
 
@@ -19,11 +24,29 @@ enum Focus {
     Done,
     /// The Remove button of the device with this number, or the one that says it again.
     Remove(u64),
+    /// The authenticator's code, and the button that copies the link.
+    Code,
+    Copy,
+}
+
+/// How far the person is with another device.
+#[derive(Default)]
+enum Adding {
+    #[default]
+    Not,
+    /// The server was asked, with or without a code.
+    Asked,
+    Code,
+    Link(Invited),
 }
 
 #[derive(Default)]
 pub(crate) struct OwnDevices {
     pub(crate) offered: bool,
+    /// Whether the person can add another device by themself.
+    pub(crate) invites: bool,
+    adding: Adding,
+    code: Zeroizing<String>,
     /// `None` until the first list is here.
     list: Option<Vec<OwnDevice>>,
     pub(crate) open: bool,
@@ -55,6 +78,21 @@ impl OwnDevices {
         self.sent = None;
         self.says = why;
     }
+
+    /// What came of asking for the link.
+    pub(crate) fn invited(&mut self, answer: Result<Invited, NotInvited>) {
+        if !matches!(self.adding, Adding::Asked) {
+            return;
+        }
+        (self.adding, self.says, self.focus_to) = match answer {
+            Ok(invited) => (Adding::Link(invited), "Here is the link for your other device.".to_owned(), Some(Focus::Copy)),
+            Err(NotInvited::CodeNeeded) => (Adding::Code, String::new(), Some(Focus::Code)),
+            Err(NotInvited::CodeWrong) => {
+                (Adding::Code, "That code was not accepted. Wait until your authenticator shows the next one.".to_owned(), Some(Focus::Code))
+            }
+            Err(NotInvited::Because(why)) => (Adding::Not, why, Some(Focus::Done)),
+        };
+    }
 }
 
 impl Window {
@@ -77,8 +115,8 @@ impl Window {
 
     pub(crate) fn open_own_devices(&mut self, opener: Option<Id>) {
         // What was listed last may be old, but shows at once; the new list follows.
-        let OwnDevices { offered, list, .. } = std::mem::take(&mut self.own_devices);
-        self.own_devices = OwnDevices { offered, list, open: true, opener, focus_to: Some(Focus::Done), ..OwnDevices::default() };
+        let OwnDevices { offered, invites, list, .. } = std::mem::take(&mut self.own_devices);
+        self.own_devices = OwnDevices { offered, invites, list, open: true, opener, focus_to: Some(Focus::Done), ..OwnDevices::default() };
         self.actions.push(Action::Room(Command::ListDevices));
     }
 
@@ -106,8 +144,21 @@ impl Window {
             let height = screen.y - 170.0;
             let list = ScrollArea::vertical().id_salt("own-devices").max_height(height).min_scrolled_height(height).auto_shrink([false, true]);
             list.show(ui, |ui| {
+                let link = matches!(form.adding, Adding::Link(_));
+                if !link {
                 ui.label("Sign out a device you left signed in: whoever uses it next must sign in again. Remove one that is lost, or that you gave away: it is never let in again.");
                 ui.add_space(8.0);
+                }
+                if form.invites {
+                    ui.scope_builder(egui::UiBuilder::new().scope_id(Id::unique("crewcraft-add-device")), |ui| {
+                        wanted = add_ui(ui, &form.adding, &mut form.code, &mut form.focus_to, clock);
+                    });
+                    ui.add_space(8.0);
+                }
+                // The link has the dialog to itself: on a small screen there is no room for more.
+                if link {
+                    return;
+                }
                 let Some(list) = &form.list else {
                     ui.label(if form.says.is_empty() { "Reading the list…" } else { "The list could not be read." });
                     return;
@@ -136,6 +187,13 @@ impl Window {
                 (form.removing, form.sent) = (None, Some(done));
                 self.actions.push(Action::Room(Command::EndDevice { end }));
             }
+            Some(Wanted::Link(code)) => {
+                form.says.clear();
+                form.code = Zeroizing::default();
+                form.adding = Adding::Asked;
+                self.actions.push(Action::Room(Command::InviteDevice { code }));
+            }
+            Some(Wanted::Copied) => form.says = "The link is copied.".to_owned(),
             Some(Wanted::End(..)) | None => {}
         }
         let form = &mut self.own_devices;
@@ -156,6 +214,35 @@ enum Wanted {
     Keep(u64),
     /// Do it, and what it did in words.
     End(EndDevice, String),
+    /// Make the link for another device.
+    Link(Option<AuthenticatorCode>),
+    Copied,
+}
+
+/// Adding another device: the button, the code that proves who asks, and the link.
+fn add_ui(ui: &mut Ui, adding: &Adding, code: &mut Zeroizing<String>, focus_to: &mut Option<Focus>, clock: Option<Clock>) -> Option<Wanted> {
+    match adding {
+        Adding::Not => ui.button("Add another device").clicked().then_some(Wanted::Link(None)),
+        Adding::Asked => {
+            ui.label("Making a link…");
+            None
+        }
+        Adding::Code => {
+            ui.label("To add a device, type the code your authenticator app shows. It proves that it is you.");
+            let field = secret_field(ui, "Authenticator code", code, false);
+            focus_if(focus_to, Focus::Code, &field);
+            let digits = AuthenticatorCode::new(code.trim());
+            let enter = entered(ui, &[field], digits.is_some());
+            let pressed = ui.add_enabled(digits.is_some(), Button::new("Make a link")).clicked();
+            digits.filter(|_| pressed || enter).map(|digits| Wanted::Link(Some(digits)))
+        }
+        Adding::Link(invited) => {
+            let until = shown_time(clock, invited.expires_ms);
+            ui.label(format!("Install CrewCraft on the other device and open this link there. It works once, until {until}, and is shown only now. Keep it to yourself."));
+            ui.label("When that device is added, your other devices, this one too, ask you to sign in again.");
+            link_ui(ui, &invited.link, |button| focus_if(focus_to, Focus::Copy, button)).then_some(Wanted::Copied)
+        }
+    }
 }
 
 /// One device, with what can be done with it. `asking`: whether it is to be removed.

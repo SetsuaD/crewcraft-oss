@@ -151,6 +151,8 @@ under `tasks/`.
   sections (`read`, `unread`, `pin`, `unpin`, `hide`, `unhide`, `sections`, `section ...`).
 - See your own devices, sign out one you left signed in, or all others, and remove one that is lost. In the command-line
   chat: `devices`, `device sign-out <number>`, `device sign-out others`, `device remove <number>`.
+- Add your phone or another computer yourself: "Your devices" shows a link, also as a picture for a phone's camera, after a
+  code of your authenticator. On the command line: `device invite <code>`.
 - Work without the mouse: Ctrl+K (Cmd+K on a Mac) opens a box that goes to a room, a person or a command by part of its
   name, such as "mute" or "pause", and F1 lists the keyboard shortcuts.
 - Scroll back to a room's first message, and search all messages, or only the active rooms, the archive or one room. A

@@ -1,6 +1,6 @@
 //! What an administrator learns about the server's people and rooms (tasks T572 to T574), as the worker tells it to the window.
 //!
-//! Owns: `Administered` and `Invited`. Called by: `desktop-ui`'s dialog and the app's worker and command line.
+//! Owns: `Administered`, `Invited` and `NotInvited`. Called by: `desktop-ui`'s dialog and the app's worker and command line.
 
 use crewcraft_client_core::administration::{Farewell, Listed, ListedRoom};
 use crewcraft_client_core::devices::OwnDevice;
@@ -38,6 +38,16 @@ pub enum Administered {
 pub struct Invited {
     pub link: String,
     pub expires_ms: u64,
+}
+
+/// Why a person got no invitation for another device of theirs (task T630).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotInvited {
+    /// The server wants to see a code of their authenticator first.
+    CodeNeeded,
+    /// It did not accept the one it got.
+    CodeWrong,
+    Because(String),
 }
 
 impl std::fmt::Debug for Invited {

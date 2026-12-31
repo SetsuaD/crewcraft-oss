@@ -1254,6 +1254,8 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::PastCalls { missed, before, answer } => vec![Update::PastCalls { missed, before, answer }],
         Event::OwnDevicesOffered(offered) => vec![Update::OwnDevicesOffered(offered)],
         Event::OwnDevices(devices) => vec![Update::OwnDevices(devices)],
+        Event::DeviceCodesOffered(offered) => vec![Update::DeviceCodesOffered(offered)],
+        Event::DeviceInvited(answer) => vec![Update::DeviceInvited(answer)],
         Event::OwnDevicesFailed(reason) => vec![Update::OwnDevicesFailed(reason)],
         Event::Groups { room, groups } => vec![Update::Groups { room, groups }],
         Event::Mentionable { room, members } => vec![Update::Mentionable { room, members }],

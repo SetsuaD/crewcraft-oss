@@ -114,9 +114,9 @@ fn decode_request_badkind_unknown_tag() {
     bytes[0] = 7;
     assert_eq!(decode_request(&bytes).unwrap_err(), CodecError::BadKind(7));
 
-    // tag 130 is not a request tag
-    bytes[0] = 130;
-    assert_eq!(decode_request(&bytes).unwrap_err(), CodecError::BadKind(130));
+    // tag 131 is not a request tag
+    bytes[0] = 131;
+    assert_eq!(decode_request(&bytes).unwrap_err(), CodecError::BadKind(131));
 }
 
 #[test]

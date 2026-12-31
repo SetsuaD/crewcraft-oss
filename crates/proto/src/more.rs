@@ -130,6 +130,9 @@ pub const CALL_REPORTS: u64 = 4_398_046_511_104;
 /// The server hands out newer versions of the app itself: `app_update::PackagePart` (task T598).
 pub const APP_PACKAGES: u64 = 8_796_093_022_208;
 
+/// A person gets an invitation for another device of theirs: `devices::AuthenticatorCode` (task T630).
+pub const DEVICE_CODES: u64 = 17_592_186_044_416;
+
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
     | SECTIONS
@@ -173,4 +176,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | ADMINISTRATION
     | LINK_PREVIEWS
     | CALL_REPORTS
-    | APP_PACKAGES;
+    | APP_PACKAGES
+    | DEVICE_CODES;

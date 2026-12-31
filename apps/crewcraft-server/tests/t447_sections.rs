@@ -287,8 +287,12 @@ fn office(features: u32) -> Office {
         }));
         app
     };
-    let desk = device(1, Duration::from_millis(50));
+    let mut desk = device(1, Duration::from_millis(50));
     let phone = device(2, Duration::from_secs(3600));
+    // Their first device is asked again now that there is another (task T630).
+    poll_until(&mut desk, "the sign-in form", |update| matches!(update, Update::SignedOut));
+    desk.act(Action::SignInExternal { email: ALICE.into() });
+    poll_until(&mut desk, "sign-in", |update| matches!(update, Update::SignedIn { .. }));
     Office { desk, phone, room, told, _running: running, _scratch: scratch }
 }
 

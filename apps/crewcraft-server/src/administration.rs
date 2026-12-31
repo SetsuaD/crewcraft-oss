@@ -70,6 +70,19 @@ impl ProtectedDisplay for Captured {
     }
 }
 
+/// An invitation for a device of `person`, who is in the accounts or is to be; an error code when there is none.
+pub(crate) fn invitation<L: AppendLog>(
+    accounts: &mut AccountStore<L>,
+    person: &str,
+    lasts_ms: Option<u64>,
+    organization: bool,
+    now_ms: u64,
+) -> Result<Invitation, u16> {
+    let mut shown = Captured(None);
+    let receipt = lab_admin::invite(accounts, person, lasts_ms, now_ms, &mut shown).map_err(|_| E_OTHER)?;
+    Ok(Invitation { code: shown.0.ok_or(E_OTHER)?, expires_ms: receipt.expires_ms, organization })
+}
+
 /// Do `act` for `asking.user`, if they are an administrator.
 pub fn administer<L: AppendLog>(accounts: &mut AccountStore<L>, asking: &Asking<'_>, act: &AdminAct) -> Administered {
     if !accounts.administers(asking.user, asking.authorizer) {
@@ -111,10 +124,7 @@ fn carry_out<L: AppendLog>(accounts: &mut AccountStore<L>, asking: &Asking<'_>, 
         AdminAct::Invite { person } => {
             let person = touch(accounts, person)?;
             record(&["person.invite", &person])?;
-            let mut shown = Captured(None);
-            let receipt = lab_admin::invite(accounts, &person, None, asking.now_ms, &mut shown).map_err(|_| E_OTHER)?;
-            let code = shown.0.ok_or(E_OTHER)?;
-            let invitation = Invitation { code, expires_ms: receipt.expires_ms, organization: asking.organization };
+            let invitation = invitation(accounts, &person, None, asking.organization, asking.now_ms)?;
             Ok(Administered::Answer(AdminAnswer::Invitation(invitation)))
         }
         AdminAct::RemoveDevice { person, device } => {

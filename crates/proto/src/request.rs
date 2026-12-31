@@ -130,6 +130,8 @@
 //!   `call_report` for its fields. A response starts with 128 too; the two go opposite ways and never meet.
 //! - tag 129 `AppPackage` (task T598), announced by `more::APP_PACKAGES`: a part of the app's newer version, which the server
 //!   holds. See `app_update` for its fields; answered as `Download` is.
+//! - tag 130 `DeviceCode` (task T630), announced by `more::DEVICE_CODES`: an invitation for another device of the person's
+//!   own. See `devices` for its field and its answer.
 //! - tags 104 `LIST_FOLDER`, 105 `LIST_DOCUMENT` and 106 `CHANGE_LIBRARY` (task T541), announced by `more::LIBRARIES`:
 //!   `Library`. See `library` for their fields and the frames that follow the first two (178, 179). 107 `TAKE_FILE` (T543)
 //!   is another `Library`, answered by an id frame (133), and so is 108 `FIND_DOCUMENTS` (T546), answered by a found frame
@@ -188,7 +190,7 @@
 //!
 //! `ListRooms` is answered `Ok { cursor: n }`, and then, as `Sync`'s events follow its answer, by one room-list frame
 //! (`encode_rooms`): `u8 tag (131) | u32 id | u16 n | n × str room`, where `id` repeats the request's and `n` is 0 to
-//! `MAX_ROOMS`. Tag 130 is unassigned.
+//! `MAX_ROOMS`. Tag 131 is unassigned.
 //!
 //! `Search` is answered `Ok { cursor: n }`, and then by one hits frame (`encode_hits`): `u8 tag (132) | u32 id | u16 n |
 //! n × (str room | u64 cursor | str author | str snippet)`, where `n` is 0 to `MAX_HITS`, newest first: the messages the
@@ -507,6 +509,8 @@ pub const LINK_PREVIEWS: u8 = 127;
 pub const CALL_REPORT: u8 = 128;
 /// `AppPackage` (task T598).
 pub const APP_PACKAGE: u8 = 129;
+/// `DeviceCode` (task T630).
+pub const DEVICE_CODE: u8 = 130;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -976,6 +980,9 @@ pub enum Request {
     },
     /// Some bytes of a newer version of the app (task T598; `app_update`).
     AppPackage(crate::app_update::PackagePart),
+    /// Make an invitation for another device of this person, who proves with their authenticator's code that it is them
+    /// (task T630; `devices`).
+    DeviceCode(Option<crate::devices::AuthenticatorCode>),
     /// Read when people work, or give the person's own hours (task T559; `work_hours`).
     WorkHours(crate::work_hours::HoursAsk),
     /// Find people, read a card, or give the person's own details (task T560; `directory`).
@@ -1468,6 +1475,11 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.extend_from_slice(&id.to_be_bytes());
             crate::app_update::write_part(&mut out, part)?;
         }
+        Request::DeviceCode(code) => {
+            out.push(DEVICE_CODE);
+            out.extend_from_slice(&id.to_be_bytes());
+            crate::devices::write_code(&mut out, code.as_ref());
+        }
         Request::MeetingRoles { meeting, act } => {
             out.push(MEETING_ROLES);
             out.extend_from_slice(&id.to_be_bytes());
@@ -1923,7 +1935,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != CALL_ACT
         && tag != SET_ABSENCE
         && tag != LIST_GROUPS
-        && !(CREATE_TEAM..=APP_PACKAGE).contains(&tag)
+        && !(CREATE_TEAM..=DEVICE_CODE).contains(&tag)
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -2342,6 +2354,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         LINK_PREVIEWS => Request::LinkPreviews(crate::link_previews::read_ask(bytes, &mut pos)?),
         CALL_REPORT => Request::CallReport { call: read_u64(bytes, &mut pos)?, report: crate::call_report::read_report(bytes, &mut pos)? },
         APP_PACKAGE => Request::AppPackage(crate::app_update::read_part(bytes, &mut pos)?),
+        DEVICE_CODE => Request::DeviceCode(crate::devices::read_code(bytes, &mut pos)?),
         MEETING_ROLES => {
             let meeting = read_u64(bytes, &mut pos)?;
             let act = crate::call_acts::read_act(bytes, &mut pos)?;
@@ -3061,7 +3074,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 130, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 131, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

@@ -78,6 +78,11 @@ pub(crate) const E_CONFLICT: u16 = 13;
 /// The person has no such device, or may not end this one (`crewcraft_server_core::dispatch`, task T469).
 pub(crate) const E_NO_SUCH_DEVICE: u16 = 28;
 pub(crate) const E_NOT_ALLOWED: u16 = 3;
+/// What stands in the way of an invitation for another device (`crewcraft_server_core::dispatch`, task T630).
+pub(crate) const E_RATE_LIMITED: u16 = 2;
+pub(crate) const E_OVER_QUOTA: u16 = 12;
+pub(crate) const E_CODE_NEEDED: u16 = 35;
+pub(crate) const E_CODE_WRONG: u16 = 36;
 
 type SetDeadline = fn(&mut Transport, Instant);
 
@@ -850,6 +855,20 @@ impl SignedInSession {
     /// Sign out or remove devices of the person; returns how many that changed (task T469).
     pub fn end_device(&mut self, end: EndDevice) -> Result<u64, LabError> {
         self.chat.end_device(end, 0, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server gives the person an invitation for another device of theirs (task T630).
+    pub fn device_codes(&self) -> bool {
+        self.chat.device_codes()
+    }
+
+    /// An invitation for another device of the person (task T630). `endpoint` is this server.
+    pub fn invite_device(
+        &mut self,
+        endpoint: &ServerEndpoint,
+        code: Option<crewcraft_proto::devices::AuthenticatorCode>,
+    ) -> Result<crewcraft_ui_model::administration::Invited, LabError> {
+        self.chat.invite_device(endpoint, code, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether the server keeps the person's own sections of their room list (task T447).

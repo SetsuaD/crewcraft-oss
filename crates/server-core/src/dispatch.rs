@@ -80,6 +80,10 @@ pub const E_NAME_TAKEN: u16 = 32;
 pub const E_TOO_DEEP: u16 = 33;
 /// The library has as much in it as it can (task T541).
 pub const E_LIBRARY_FULL: u16 = 34;
+/// An authenticator's code is needed and none came (task T630).
+pub const E_CODE_NEEDED: u16 = 35;
+/// The authenticator's code was not accepted, or was used before (task T630).
+pub const E_CODE_WRONG: u16 = 36;
 /// Anything else (`AlreadyMember`, `LastOwner`, `BadName`).
 pub const E_OTHER: u16 = 99;
 
@@ -242,7 +246,12 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         }
         // A certificate is renewed by the transport, which knows the device (task T242): never here.
         // Nor are the person's devices listed or ended here (task T469): the accounts hold them.
-        Request::RenewCertificate { .. } | Request::AppUpdate { .. } | Request::AppPackage(_) | Request::ListDevices | Request::EndDevice { .. } => {
+        Request::RenewCertificate { .. }
+        | Request::AppUpdate { .. }
+        | Request::AppPackage(_)
+        | Request::ListDevices
+        | Request::EndDevice { .. }
+        | Request::DeviceCode(_) => {
             return Ok(refusal(E_NOT_ALLOWED));
         }
         // Uploads (task T330b) need a journal; the connection answers them (`connection::Connection::receive_durable`)

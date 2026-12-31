@@ -225,6 +225,16 @@ directory (Linux and macOS; task T238). It is a local channel for the server's o
 On Windows the Rust standard library offers neither Unix domain sockets nor named pipes, and CrewCraft's crates use no
 `unsafe` code, so a Windows server has no control socket: there, these commands still need the server stopped.
 
+### Another device, asked for from one there is (task T630)
+
+A person signed in on one device gets an invitation for another. Where the server has their password, they give a code of
+their authenticator for it: whoever finds a device open cannot add one of their own. Wrong codes count with those of sign-in, a
+code that was used does not count again, and enrolling asks for the password and a later code as well. Where an identity
+provider signs people in, the server has no such code; the new device has to get through the provider's sign-in. The invitation
+lasts an hour, takes the place of an unused one, and is in the audit log before it is made. When any further device is
+enrolled, by such an invitation or by an administrator's, the person's other sessions end before the device is added, so an
+added device never goes unnoticed.
+
 ### Administration from the app (task T572)
 
 An administrator looks after people over their own signed-in session: their device's certificate and its sign-in are checked as

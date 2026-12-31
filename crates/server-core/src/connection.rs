@@ -3,7 +3,7 @@
 //! response frame; after a successful `Sync`, the room's events follow as push frames (`proto::push`, T131), and after
 //! a `ListRooms` the room-list frame follows (`proto::request::encode_rooms`, T233). Task T135.
 
-use crewcraft_proto::devices::EndDevice;
+use crewcraft_proto::devices::{AuthenticatorCode, EndDevice};
 use crewcraft_proto::frame::{Decoder, FrameError, encode};
 use crewcraft_proto::guest::{GuestReply, encode_guest};
 use crewcraft_proto::meeting::MeetingChange;
@@ -123,7 +123,7 @@ pub struct Connection {
     renewal: Option<PendingRenewal>,
     /// An `AppUpdate` or `AppPackage` waiting for the caller, which has the versions (tasks T413a, T598).
     app: Option<PendingApp>,
-    /// A `ListDevices` or `EndDevice` waiting for the caller, which holds the accounts (task T469).
+    /// A `ListDevices`, `EndDevice` or `DeviceCode` waiting for the caller, which holds the accounts (tasks T469, T630).
     devices: Option<PendingDevices>,
     /// An `Administer` waiting for the caller, which holds the accounts (task T572).
     administer: Option<PendingAdminister>,
@@ -201,6 +201,8 @@ pub struct PendingFeedback {
 pub enum DevicesAsk {
     List,
     End(EndDevice),
+    /// An invitation for another one, with what their authenticator shows (task T630).
+    Code(Option<AuthenticatorCode>),
 }
 
 /// A participant's WebRTC offer the chat server must relay to the media server, then answer request `id` with what
@@ -279,7 +281,7 @@ impl Connection {
         self.app.take()
     }
 
-    /// The `ListDevices` or `EndDevice` the last `receive_durable` stopped at, if any (task T469), to answer as
+    /// The `ListDevices`, `EndDevice` or `DeviceCode` the last `receive_durable` stopped at, if any (tasks T469, T630), to answer as
     /// `take_renewal`'s is.
     pub fn take_devices(&mut self) -> Option<PendingDevices> {
         self.devices.take()
@@ -532,11 +534,12 @@ impl Connection {
             }
             // So are the person's own devices (task T469).
             let ask = match &request {
-                Request::ListDevices => Some(DevicesAsk::List),
-                Request::EndDevice { end } => Some(DevicesAsk::End(*end)),
+                Request::ListDevices => Some((DevicesAsk::List, crewcraft_proto::more::DEVICES)),
+                Request::EndDevice { end } => Some((DevicesAsk::End(*end), crewcraft_proto::more::DEVICES)),
+                Request::DeviceCode(code) => Some((DevicesAsk::Code(*code), crewcraft_proto::more::DEVICE_CODES)),
                 _ => None,
             };
-            if let Some(ask) = ask.filter(|_| self.more & crewcraft_proto::more::DEVICES != 0) {
+            if let Some((ask, _)) = ask.filter(|(_, feature)| self.more & feature != 0) {
                 self.devices = Some(PendingDevices { id, ask });
                 break;
             }
@@ -628,8 +631,10 @@ impl Connection {
                 || (is_guest_meeting(&request) && !guests_on)
                 || (matches!(request, Request::ListActivity { .. } | Request::MarkActivitySeen { .. }) && !activity)
                 || matches!(request, Request::RenewCertificate { .. } | Request::AppUpdate { .. } | Request::ListDevices | Request::EndDevice { .. })
-                || matches!(request, Request::Feedback(_) | Request::Administer(_) | Request::LinkPreviews(_) | Request::AppPackage(_))
-            {
+                || matches!(
+                    request,
+                    Request::Feedback(_) | Request::Administer(_) | Request::LinkPreviews(_) | Request::AppPackage(_) | Request::DeviceCode(_)
+                ) {
                 (refusal_of(crate::dispatch::E_NOT_ALLOWED), None)
             } else if let Request::MoreFeatures { features } = &request {
                 let feedback = if self.takes_feedback { 0 } else { crewcraft_proto::more::FEEDBACK };

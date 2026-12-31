@@ -46,7 +46,7 @@ use crewcraft_client_core::call_acts::{CallAct, CallNow};
 use crewcraft_client_core::call_history::PastCall;
 use crewcraft_client_core::call_roles;
 use crewcraft_client_core::call_roles::MeetingRoles;
-use crewcraft_client_core::devices::{EndDevice, OwnDevice};
+use crewcraft_client_core::devices::{AuthenticatorCode, EndDevice, OwnDevice};
 use crewcraft_client_core::free_times::{Everybody, TimesAsk};
 use crewcraft_client_core::guest::GuestReply;
 use crewcraft_client_core::presence::{Absence, Choice, Presence};
@@ -75,7 +75,7 @@ use crewcraft_proto::room_details::Detail;
 use crewcraft_proto::suggestions::Suggested;
 use crewcraft_proto::teams::{ChannelKind, SharedChannel, Team, TeamAsk};
 use crewcraft_proto::work_hours::{AllHours, Hours};
-use crewcraft_ui_model::administration::Administered;
+use crewcraft_ui_model::administration::{Administered, Invited, NotInvited};
 use crewcraft_ui_model::guest::{GuestCommand, GuestMeetingChange, GuestUpdate};
 use crewcraft_ui_model::library::{self, News, NotPut, Put};
 use crewcraft_ui_model::{CallPicturesState, CallSoundState, Command, DeviceTrouble, ScreensOffered, SoundLink, Transfer};
@@ -315,6 +315,10 @@ pub enum Event {
     },
     /// Whether the person can see and end their own devices, before every `SignedIn` (task T469).
     OwnDevicesOffered(bool),
+    /// Whether the person can make an invitation for another device of theirs, before every `SignedIn` (task T630).
+    DeviceCodesOffered(bool),
+    /// It, or why there is none, after `InviteDevice`.
+    DeviceInvited(Result<Invited, NotInvited>),
     /// Whether the server tells what a message said before it was edited, before every `SignedIn` (task T479).
     VersionsOffered(bool),
     /// What the message at `target` said before each edit, newest first, and whether there are older ones than these; or why
@@ -2074,6 +2078,7 @@ impl Run {
                 Some(Input::Command(Command::EditSections { edit })) => self.edit_sections(&edit),
                 Some(Input::Command(Command::ListDevices)) => self.list_devices(""),
                 Some(Input::Command(Command::EndDevice { end })) => self.end_device(end),
+                Some(Input::Command(Command::InviteDevice { code })) => self.invite_device(code),
                 Some(Input::Command(Command::ListVersions { room, target })) => self.list_versions(room, target),
                 Some(Input::Command(Command::ListCalls { missed, before })) => self.list_calls(missed, before),
                 Some(Input::Command(Command::InUse)) => self.in_use(),
@@ -2481,6 +2486,7 @@ impl Run {
         let mentions_offered = session.mentions_offered();
         let mentions_only_offered = session.mentions_only_offered();
         let own_devices_offered = session.own_devices_offered();
+        let device_codes = session.device_codes();
         let versions_offered = session.versions_offered();
         let call_history_offered = session.call_history_offered();
         let attendance_offered = session.attendance_offered();
@@ -2555,6 +2561,7 @@ impl Run {
         self.emit(Event::MentionsOffered(mentions_offered));
         self.emit(Event::MentionsOnlyOffered(mentions_only_offered));
         self.emit(Event::OwnDevicesOffered(own_devices_offered));
+        self.emit(Event::DeviceCodesOffered(device_codes));
         self.emit(Event::VersionsOffered(versions_offered));
         self.emit(Event::CallHistoryOffered(call_history_offered));
         self.emit(Event::AttendanceOffered(attendance_offered));
@@ -4381,6 +4388,18 @@ impl Run {
                 self.emit(Event::OwnDevicesFailed(format!("{before}{problem}")));
             }
         }
+    }
+
+    /// Make an invitation for another device of the person (T630).
+    fn invite_device(&mut self, code: Option<AuthenticatorCode>) {
+        let answer = match self.session.as_mut().map(|session| session.invite_device(&self.endpoint, code)) {
+            None => Err(NotInvited::Because(NOT_CONNECTED.to_owned())),
+            Some(Ok(invited)) => Ok(invited),
+            Some(Err(error)) => {
+                Err(crate::device_commands::not_invited(&error).unwrap_or_else(|| NotInvited::Because(self.request_failed(error).to_string())))
+            }
+        };
+        self.emit(Event::DeviceInvited(answer));
     }
 
     /// Sign out or remove devices of the person (T469). The window is told what there is then.

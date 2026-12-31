@@ -234,6 +234,10 @@ pub enum DevicesAnswer {
     NoSuchDevice,
     /// The device that asks does not end itself this way.
     ThisDevice,
+    /// An invitation for another device (task T630).
+    Invited(crewcraft_proto::administration::Invitation),
+    /// Nothing was done, for the reason of this code.
+    Refused(u16),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -389,10 +393,17 @@ fn answer_devices(devices: PendingDevices, answer: &DevicesAnswer) -> Result<Vec
         DevicesAnswer::Ended(count) => Response::Ok { cursor: *count },
         DevicesAnswer::NoSuchDevice => refusal(E_NO_SUCH_DEVICE, "you have no such device"),
         DevicesAnswer::ThisDevice => refusal(E_NOT_ALLOWED, "this is the device you are using: sign out on it instead"),
+        DevicesAnswer::Invited(_) => Response::Ok { cursor: 0 },
+        DevicesAnswer::Refused(code) => refusal(*code, "that was not done"),
     };
     let mut out = frame(encode_response(devices.id, &response))?;
-    if let DevicesAnswer::Listed(listed) = answer {
-        out.extend(frame(encode_devices(devices.id, listed))?);
+    match answer {
+        DevicesAnswer::Listed(listed) => out.extend(frame(encode_devices(devices.id, listed))?),
+        DevicesAnswer::Invited(invitation) => {
+            let invited = crewcraft_proto::administration::AdminAnswer::Invitation(invitation.clone());
+            out.extend(frame(crewcraft_proto::administration::encode_administration(devices.id, &invited))?);
+        }
+        _ => {}
     }
     Ok(out)
 }

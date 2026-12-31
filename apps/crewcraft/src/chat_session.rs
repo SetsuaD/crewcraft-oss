@@ -1172,6 +1172,37 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         }
     }
 
+    /// Whether the server gives the person an invitation for another device of theirs (`more::DEVICE_CODES`, task T630).
+    pub fn device_codes(&self) -> bool {
+        self.more & crewcraft_proto::more::DEVICE_CODES != 0
+    }
+
+    /// An invitation for another device of the person, for `endpoint` (task T630). `code` is what their authenticator shows;
+    /// `Rejected(E_CODE_NEEDED)` says that the server wants one.
+    pub fn invite_device(
+        &mut self,
+        endpoint: &ServerEndpoint,
+        code: Option<crewcraft_proto::devices::AuthenticatorCode>,
+        deadline: Instant,
+    ) -> Result<Invited, ChatError> {
+        if !self.device_codes() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = match self.exchange(Request::DeviceCode(code), 0, 0, deadline)? {
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Administration { id: answered, answer: AdminAnswer::Invitation(invitation) } = event
+                    && answered == id
+                {
+                    return invited(endpoint, &invitation);
+                }
+            }
+        }
+    }
+
     /// Whether the server tells what a message said before it was edited (`more::VERSIONS`, task T479).
     pub fn versions_offered(&self) -> bool {
         self.more & crewcraft_proto::more::VERSIONS != 0
@@ -1446,11 +1477,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                             AdminAnswer::Farewell(farewell) => Ok(Administered::Farewell(farewell)),
                             AdminAnswer::Rooms { rooms, more } => Ok(Administered::Rooms { rooms, more }),
                             AdminAnswer::RoomPeople { people, more } => Ok(Administered::RoomPeople { people, more }),
-                            AdminAnswer::Invitation(invitation) => {
-                                let link =
-                                    endpoint.invitation_link(&invitation.code, invitation.organization).ok_or(ChatError::UnexpectedResponse)?;
-                                Ok(Administered::Invited(Invited { link, expires_ms: invitation.expires_ms }))
-                            }
+                            AdminAnswer::Invitation(invitation) => invited(endpoint, &invitation).map(Administered::Invited),
                         };
                     }
                     _ => {}
@@ -2774,4 +2801,10 @@ pub fn end_session<S: Read + Write>(
         signin::Reply::Ended => Ok(()),
         _ => Err(ChatError::SignInProtocol),
     }
+}
+
+/// The invitation as a link for `endpoint`, which is what a person passes on.
+fn invited(endpoint: &ServerEndpoint, invitation: &crewcraft_proto::administration::Invitation) -> Result<Invited, ChatError> {
+    let link = endpoint.invitation_link(&invitation.code, invitation.organization).ok_or(ChatError::UnexpectedResponse)?;
+    Ok(Invited { link, expires_ms: invitation.expires_ms })
 }

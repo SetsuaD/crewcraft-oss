@@ -12,7 +12,7 @@ use egui::{Align2, Button, Id, Key, Label, RichText, ScrollArea, TextEdit, Ui, v
 
 use crate::farewell::{Leaving, leaving_ui, lines_ui};
 use crate::new_room::part;
-use crate::{Action, Clock, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, author_text, focus_if, live_label, shown_time};
+use crate::{Action, Clock, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, author_text, focus_if, live_label, qr, shown_time};
 
 pub(crate) const MAX_ADDRESS_CHARS: usize = 254;
 
@@ -558,13 +558,24 @@ fn invited_ui(ui: &mut Ui, invited: &Invited, focus_to: &mut Option<Focus>, cloc
         Label::new(format!("Send them this link in a way only they can read. Whoever has it can use it, once, until {until}. It is shown only now."))
             .wrap(),
     );
-    let mut link = invited.link.as_str();
-    let field = TextEdit::multiline(&mut link).desired_rows(3).desired_width(f32::INFINITY);
-    let field = ui.add(field);
-    ui.ctx().accesskit_node_builder(field.id, |node| node.set_label("Invitation link"));
-    if ui_button(ui, "Copy the link", true, focus_to, Focus::Copy) {
-        ui.ctx().copy_text(invited.link.clone());
-        return Some(Did::Say("The link is copied."));
+    link_ui(ui, &invited.link, |button| focus_if(focus_to, Focus::Copy, button)).then_some(Did::Say("The link is copied."))
+}
+
+/// The link of an invitation: a button that copies it, which `focus` may give the keyboard, a picture for a phone's camera, and
+/// the text. True when it was copied.
+pub(crate) fn link_ui(ui: &mut Ui, link: &str, focus: impl FnOnce(&egui::Response)) -> bool {
+    let copy = ui.button("Copy the link");
+    focus(&copy);
+    if copy.gained_focus() {
+        copy.scroll_to_me(None);
     }
-    None
+    if copy.clicked() {
+        ui.ctx().copy_text(link.to_owned());
+    }
+    ui.label("A phone can read it with its camera:");
+    qr::picture(ui, "The link as a picture for a camera", link);
+    let mut shown = link;
+    let field = ui.add(TextEdit::multiline(&mut shown).desired_rows(3).desired_width(f32::INFINITY));
+    ui.ctx().accesskit_node_builder(field.id, |node| node.set_label("Invitation link"));
+    copy.clicked()
 }

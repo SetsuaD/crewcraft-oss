@@ -58,8 +58,10 @@ already-enrolled device (approved with a TOTP code).
 
 > **Implementation status (early development).** On a server that signs people in through an identity provider, an
 > administrator's new code enrolls another device (task T418a). On a server with its own passwords it does too, and the
-> person proves the password and the authenticator they already have (task T418b). No device can request a code yet, and
-> the sessions of the other devices go on: they are not asked again.
+> person proves the password and the authenticator they already have (task T418b). From a device they are signed in on,
+> people make such a code themselves, as a link and a picture for a phone's camera (tasks T630 and T631). It lasts an hour.
+> Where the server has their password they type an authenticator code for it; where an identity provider signs them in, it
+> asks them on the new device. Once a new device is enrolled, all others ask for a sign-in again.
 
 ## 3. Product scope
 

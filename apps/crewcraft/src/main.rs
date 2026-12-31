@@ -791,6 +791,7 @@ fn chat_loop(device: &LabDevice<'_>, endpoint: &ServerEndpoint, email: &str, roo
                 .or_else(|| share_commands::run(active, server, room, command))
                 .or_else(|| meeting_commands::run_file(active, server, command))
                 .or_else(|| meeting_commands::run(active, room, command))
+                .or_else(|| device_commands::invite(active, endpoint, command))
                 .or_else(|| device_commands::run(active, command))
                 .or_else(|| people_commands::run(active, endpoint, command))
             {

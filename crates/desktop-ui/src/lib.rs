@@ -62,6 +62,7 @@ mod pictures;
 mod place_link;
 pub mod polls;
 mod posts;
+mod qr;
 pub mod quiet;
 mod quote;
 mod reading;
@@ -513,6 +514,10 @@ pub enum Update {
     },
     /// Whether the person can see and end their own devices (T469).
     OwnDevicesOffered(bool),
+    /// Whether the person can make an invitation for another device of theirs (T630).
+    DeviceCodesOffered(bool),
+    /// It, or why there is none.
+    DeviceInvited(Result<crewcraft_ui_model::administration::Invited, crewcraft_ui_model::administration::NotInvited>),
     /// Whether the server says who is there (T481).
     PresenceOffered(bool),
     /// Who is there and what the person shows; `None` when that is not known, such as without a connection.
@@ -1066,6 +1071,8 @@ impl fmt::Debug for Update {
             Self::Writing { people, .. } => f.debug_tuple("Writing").field(&people.len()).finish(),
             Self::StatusSet(answer) => f.debug_tuple("StatusSet").field(answer).finish(),
             Self::OwnDevicesOffered(offered) => f.debug_tuple("OwnDevicesOffered").field(offered).finish(),
+            Self::DeviceCodesOffered(offered) => f.debug_tuple("DeviceCodesOffered").field(offered).finish(),
+            Self::DeviceInvited(answer) => f.debug_tuple("DeviceInvited").field(answer).finish(),
             Self::OwnDevices(devices) => f.debug_tuple("OwnDevices").field(&devices.len()).finish(),
             Self::OwnDevicesFailed(reason) => f.debug_tuple("OwnDevicesFailed").field(reason).finish(),
             Self::Sections { offered, sections } => f.debug_struct("Sections").field("offered", offered).field("sections", &sections.len()).finish(),
@@ -2195,6 +2202,8 @@ impl Window {
             Update::StatusSet(answer) => self.status_set(answer),
             Update::OwnDevicesOffered(offered) => self.own_devices.offered = offered,
             Update::OwnDevices(devices) => self.own_devices.told(devices),
+            Update::DeviceCodesOffered(offered) => self.own_devices.invites = offered,
+            Update::DeviceInvited(answer) => self.own_devices.invited(answer),
             Update::OwnDevicesFailed(reason) => self.own_devices.failed(reason),
             Update::Groups { room, groups } => self.mentions.grouped(room, groups),
             Update::Mentionable { room, members } => self.mentions.listed(room, members),
@@ -2723,7 +2732,8 @@ impl Window {
             ui.label("You have an account on this server. Type the code your authenticator app shows for it.");
         } else {
             screen_heading(ui, "Set up your authenticator");
-            ui.label("Add this entry to your authenticator app, then type the code it shows.");
+            ui.label("Read this picture with your authenticator app, or copy the entry into it. Then type the code it shows.");
+            qr::picture(ui, "The authenticator entry as a picture for a camera", &self.otpauth_uri);
             // The entry is read-only, but it takes focus so it can be read and copied; its label names it.
             let mut uri = self.otpauth_uri.as_str();
             let label = ui.label("Authenticator entry");
