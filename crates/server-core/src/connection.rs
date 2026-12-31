@@ -121,7 +121,7 @@ pub struct Connection {
     offer: Option<PendingOffer>,
     /// A `RenewCertificate` waiting for the caller, which knows the device and holds the issuer (task T242).
     renewal: Option<PendingRenewal>,
-    /// An `AppUpdate` waiting for the caller, which knows the versions (task T413a).
+    /// An `AppUpdate` or `AppPackage` waiting for the caller, which has the versions (tasks T413a, T598).
     app: Option<PendingApp>,
     /// A `ListDevices` or `EndDevice` waiting for the caller, which holds the accounts (task T469).
     devices: Option<PendingDevices>,
@@ -154,12 +154,19 @@ pub struct PendingRenewal {
     pub csr: Vec<u8>,
 }
 
-/// An app's question whether there is a newer version of it (task T413a); the caller answers request `id`.
+/// An app's question about a newer version of it (task T413a); the caller answers request `id`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingApp {
     pub id: u32,
-    pub platform: String,
-    pub version: String,
+    pub ask: AppAsk,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppAsk {
+    /// Whether there is one than `version`, on `platform`.
+    Newer { platform: String, version: String },
+    /// Some bytes of it (task T598).
+    Part(crewcraft_proto::app_update::PackagePart),
 }
 
 /// A person's question about their own devices (task T469); the caller answers request `id`.
@@ -266,7 +273,8 @@ impl Connection {
         self.renewal.take()
     }
 
-    /// The `AppUpdate` the last `receive_durable` stopped at, if any (task T413a), to answer as `take_renewal`'s is.
+    /// The `AppUpdate` or `AppPackage` the last `receive_durable` stopped at, if any (tasks T413a, T598), to answer as
+    /// `take_renewal`'s is.
     pub fn take_app(&mut self) -> Option<PendingApp> {
         self.app.take()
     }
@@ -510,11 +518,16 @@ impl Connection {
                 self.renewal = Some(PendingRenewal { id, csr: csr.clone() });
                 break;
             }
-            // So is the question for a newer app (task T413a).
-            if self.features & crewcraft_proto::request::FEATURE_APP_UPDATE != 0
-                && let Request::AppUpdate { platform, version } = &request
-            {
-                self.app = Some(PendingApp { id, platform: platform.clone(), version: version.clone() });
+            // So are the questions for a newer app (tasks T413a, T598).
+            let ask = match &request {
+                Request::AppUpdate { platform, version } if self.features & crewcraft_proto::request::FEATURE_APP_UPDATE != 0 => {
+                    Some(AppAsk::Newer { platform: platform.clone(), version: version.clone() })
+                }
+                Request::AppPackage(part) if self.more & crewcraft_proto::more::APP_PACKAGES != 0 => Some(AppAsk::Part(part.clone())),
+                _ => None,
+            };
+            if let Some(ask) = ask {
+                self.app = Some(PendingApp { id, ask });
                 break;
             }
             // So are the person's own devices (task T469).
@@ -615,7 +628,7 @@ impl Connection {
                 || (is_guest_meeting(&request) && !guests_on)
                 || (matches!(request, Request::ListActivity { .. } | Request::MarkActivitySeen { .. }) && !activity)
                 || matches!(request, Request::RenewCertificate { .. } | Request::AppUpdate { .. } | Request::ListDevices | Request::EndDevice { .. })
-                || matches!(request, Request::Feedback(_) | Request::Administer(_) | Request::LinkPreviews(_))
+                || matches!(request, Request::Feedback(_) | Request::Administer(_) | Request::LinkPreviews(_) | Request::AppPackage(_))
             {
                 (refusal_of(crate::dispatch::E_NOT_ALLOWED), None)
             } else if let Request::MoreFeatures { features } = &request {

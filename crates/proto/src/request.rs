@@ -128,6 +128,8 @@
 //!   `link_previews` for its field and the frame (198).
 //! - tag 128 `CallReport` (task T580), announced by `more::CALL_REPORTS`: how the sound of a call was for the person. See
 //!   `call_report` for its fields. A response starts with 128 too; the two go opposite ways and never meet.
+//! - tag 129 `AppPackage` (task T598), announced by `more::APP_PACKAGES`: a part of the app's newer version, which the server
+//!   holds. See `app_update` for its fields; answered as `Download` is.
 //! - tags 104 `LIST_FOLDER`, 105 `LIST_DOCUMENT` and 106 `CHANGE_LIBRARY` (task T541), announced by `more::LIBRARIES`:
 //!   `Library`. See `library` for their fields and the frames that follow the first two (178, 179). 107 `TAKE_FILE` (T543)
 //!   is another `Library`, answered by an id frame (133), and so is 108 `FIND_DOCUMENTS` (T546), answered by a found frame
@@ -503,6 +505,8 @@ pub const ADMINISTER: u8 = 126;
 pub const LINK_PREVIEWS: u8 = 127;
 /// `CallReport` (task T580).
 pub const CALL_REPORT: u8 = 128;
+/// `AppPackage` (task T598).
+pub const APP_PACKAGE: u8 = 129;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -970,6 +974,8 @@ pub enum Request {
         call: u64,
         report: crate::call_report::CallReport,
     },
+    /// Some bytes of a newer version of the app (task T598; `app_update`).
+    AppPackage(crate::app_update::PackagePart),
     /// Read when people work, or give the person's own hours (task T559; `work_hours`).
     WorkHours(crate::work_hours::HoursAsk),
     /// Find people, read a card, or give the person's own details (task T560; `directory`).
@@ -1457,6 +1463,11 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.extend_from_slice(&call.to_be_bytes());
             crate::call_report::write_report(&mut out, report)?;
         }
+        Request::AppPackage(part) => {
+            out.push(APP_PACKAGE);
+            out.extend_from_slice(&id.to_be_bytes());
+            crate::app_update::write_part(&mut out, part)?;
+        }
         Request::MeetingRoles { meeting, act } => {
             out.push(MEETING_ROLES);
             out.extend_from_slice(&id.to_be_bytes());
@@ -1912,7 +1923,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != CALL_ACT
         && tag != SET_ABSENCE
         && tag != LIST_GROUPS
-        && !(CREATE_TEAM..=CALL_REPORT).contains(&tag)
+        && !(CREATE_TEAM..=APP_PACKAGE).contains(&tag)
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -2330,6 +2341,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         ADMINISTER => Request::Administer(crate::administration::read_act(bytes, &mut pos)?),
         LINK_PREVIEWS => Request::LinkPreviews(crate::link_previews::read_ask(bytes, &mut pos)?),
         CALL_REPORT => Request::CallReport { call: read_u64(bytes, &mut pos)?, report: crate::call_report::read_report(bytes, &mut pos)? },
+        APP_PACKAGE => Request::AppPackage(crate::app_update::read_part(bytes, &mut pos)?),
         MEETING_ROLES => {
             let meeting = read_u64(bytes, &mut pos)?;
             let act = crate::call_acts::read_act(bytes, &mut pos)?;
@@ -3049,7 +3061,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 129, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 130, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

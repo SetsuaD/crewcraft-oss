@@ -415,7 +415,12 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     /// must be the one the answer announced.
     pub fn download(&mut self, file: [u8; 16], offset: u64, length: u32, now_ms: u64, deadline: Instant) -> Result<Vec<u8>, ChatError> {
         self.files_only()?;
-        let (id, count) = match self.exchange(Request::Download { file, offset, length }, now_ms, 0, deadline)? {
+        self.bytes_of(Request::Download { file, offset, length }, now_ms, deadline)
+    }
+
+    /// Ask `request`, which is answered as a download is.
+    fn bytes_of(&mut self, request: Request, now_ms: u64, deadline: Instant) -> Result<Vec<u8>, ChatError> {
+        let (id, count) = match self.exchange(request, now_ms, 0, deadline)? {
             (id, Response::Ok { cursor }) => (id, cursor),
             (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
         };
@@ -1053,6 +1058,19 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     /// Whether the server can say which version of the app people should have (T413a).
     pub fn app_updates(&self) -> bool {
         self.features() & crewcraft_proto::request::FEATURE_APP_UPDATE != 0
+    }
+
+    /// Whether the server may have newer versions of the app to hand out itself (`more::APP_PACKAGES`, T598).
+    pub fn app_packages(&self) -> bool {
+        self.more & crewcraft_proto::more::APP_PACKAGES != 0
+    }
+
+    /// Some bytes of a newer version of the app, none from its end on (T598). `Unsupported` on a server that hands out none.
+    pub fn app_part(&mut self, part: crewcraft_proto::app_update::PackagePart, deadline: Instant) -> Result<Vec<u8>, ChatError> {
+        if !self.app_packages() {
+            return Err(ChatError::Unsupported);
+        }
+        self.bytes_of(Request::AppPackage(part), 0, deadline)
     }
 
     /// The newer version of the app the server has for one of `version` on `platform`, if any (T413a).

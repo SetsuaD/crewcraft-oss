@@ -1012,6 +1012,16 @@ impl SignedInSession {
         }
     }
 
+    /// Whether the server may have newer versions of the app to hand out itself (T598).
+    pub fn app_packages_offered(&self) -> bool {
+        self.chat.app_packages()
+    }
+
+    /// Some bytes of a newer version of the app, none from its end on (T598).
+    pub fn app_part(&mut self, part: crewcraft_proto::app_update::PackagePart) -> Result<Vec<u8>, LabError> {
+        self.patiently(FILE_PART_TIMEOUT, |chat, deadline| chat.app_part(part, deadline)).map_err(LabError::Chat)
+    }
+
     /// Whether the server keeps personal room settings (T346).
     pub fn room_settings_offered(&self) -> bool {
         self.chat.room_settings()

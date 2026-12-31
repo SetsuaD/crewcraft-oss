@@ -51,6 +51,8 @@ crewcraft = { path = "../crewcraft" }
 crewcraft-audio.workspace = true
 crewcraft-desktop-ui.workspace = true
 crewcraft-ui-model.workspace = true
+# T598: releases signed in the test.
+ed25519-dalek.workspace = true
 crewcraft-client-core.workspace = true
 crewcraft-dav.workspace = true
 rcgen.workspace = true

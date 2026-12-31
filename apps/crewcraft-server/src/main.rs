@@ -27,6 +27,7 @@ use crewcraft_proto::request::{
     FEATURE_LIST_ROOMS, FEATURE_MEETINGS, FEATURE_PINS_SAVED, FEATURE_REACTIONS, FEATURE_READ_STATE, FEATURE_ROOM_SETTINGS, FEATURE_SEARCH,
     FEATURE_THREADS,
 };
+use crewcraft_server::app_packages;
 use crewcraft_server::app_releases::AppReleases;
 use crewcraft_server::audit_file::{Audit, operator_name};
 use crewcraft_server::backup::{self, Damage};
@@ -159,6 +160,10 @@ crewcraft-server usage <data-directory> [<days>]
     How much the server is used, for each of the last 30 days or as many as you say, and for all of them together:
     people who wrote or called, messages, messages of services, files, calls, calls nobody else joined, and minutes of
     calls. Only counts, with tabs between them; the days are in UTC. Imported history and own notes are not counted.
+crewcraft-server app-release <data-directory> <folder>
+    Hand out a new version of the desktop apps: check the signed release in the folder (its .release.toml, that file's
+    .sig, and the packages) and keep a copy of it. The apps of people who sign in learn of it at once, without a restart,
+    unless apps.toml names another version for their system. Run it as the server's own account.
 crewcraft-server call-quality <data-directory> [<days>]
     How the sound of calls was, for each of the last 30 days or as many as you say, and for all of them together: how
     many times somebody was in a call, how often it had no sound because the media server did not answer, or because
@@ -316,6 +321,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [command, data] if command == "groups" => show_list(Path::new(data), List::Groups, "No groups.")?,
         [command, data] if command == "usage" => show_list(Path::new(data), List::Usage { days: "30", now_ms: now_ms() }, "")?,
         [command, data, days] if command == "usage" => show_list(Path::new(data), List::Usage { days: text_arg(days)?, now_ms: now_ms() }, "")?,
+        [command, data, folder] if command == "app-release" => add_app_release(Path::new(data), Path::new(folder))?,
         [command, data] if command == "call-quality" => show_list(Path::new(data), List::CallQuality { days: "30", now_ms: now_ms() }, "")?,
         [command, data, days] if command == "call-quality" => {
             show_list(Path::new(data), List::CallQuality { days: text_arg(days)?, now_ms: now_ms() }, "")?;
@@ -643,6 +649,20 @@ fn make_service(data: &Path, name: &str, invitation_file: Option<&Path>) -> io::
 /// data directory, so nothing else writes the log meanwhile.
 fn now_in(audit: &Audit) -> Record<'_> {
     Record { audit, now_ms: now_ms() }
+}
+
+/// `app-release`: a running server finds it by itself, so it is not asked.
+fn add_app_release(data: &Path, folder: &Path) -> io::Result<()> {
+    if !data.join(server_install::CONFIG_FILE).is_file() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, format!("{} is not a server's data directory", data.display())));
+    }
+    let keys = crewcraft_update::ed25519::pinned_release_keys().map_err(io::Error::other)?;
+    let added = app_packages::add(data, folder, &keys)?;
+    println!("The server hands out CrewCraft {} for {}.", added.version, added.platforms.join(", "));
+    if !added.missing.is_empty() {
+        println!("Not in the folder, so not handed out: {}.", added.missing.join(", "));
+    }
+    Ok(())
 }
 
 fn create_service(data: &Path, name: &str) -> io::Result<()> {

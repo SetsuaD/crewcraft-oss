@@ -242,7 +242,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         }
         // A certificate is renewed by the transport, which knows the device (task T242): never here.
         // Nor are the person's devices listed or ended here (task T469): the accounts hold them.
-        Request::RenewCertificate { .. } | Request::AppUpdate { .. } | Request::ListDevices | Request::EndDevice { .. } => {
+        Request::RenewCertificate { .. } | Request::AppUpdate { .. } | Request::AppPackage(_) | Request::ListDevices | Request::EndDevice { .. } => {
             return Ok(refusal(E_NOT_ALLOWED));
         }
         // Uploads (task T330b) need a journal; the connection answers them (`connection::Connection::receive_durable`)

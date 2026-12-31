@@ -14,7 +14,7 @@ use crewcraft_proto::request::{Response, encode_answer, encode_response};
 use crewcraft_proto::signin::{
     self, CODE_LEN, MAX_AUTH_CODE_BYTES, MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES, MAX_REDIRECT_BYTES, MAX_VERIFIER_LEN, Opening, SignIn,
 };
-use crewcraft_server_core::connection::{DevicesAsk, PendingApp, PendingDevices, PendingOffer, PendingRenewal};
+use crewcraft_server_core::connection::{AppAsk, DevicesAsk, PendingApp, PendingDevices, PendingOffer, PendingRenewal};
 use crewcraft_server_core::durable::{DurableServer, Moderated};
 use crewcraft_server_core::look_into::Looked;
 use crewcraft_server_core::new_room::{Nobody, People};
@@ -103,6 +103,12 @@ pub trait DeviceAuth {
     /// The newer version of the app for one of `version` on `platform` (task T413a). The default knows of none.
     fn app_offer(&self, platform: &str, version: &str) -> Option<crewcraft_proto::app_update::Offer> {
         let _ = (platform, version);
+        None
+    }
+
+    /// Some bytes of a newer version of the app (task T598). The default has none.
+    fn app_part(&self, part: &crewcraft_proto::app_update::PackagePart) -> Option<Vec<u8>> {
+        let _ = part;
         None
     }
 
@@ -327,16 +333,31 @@ fn answer_renewal(renewal: &PendingRenewal, outcome: Renewal) -> Result<Vec<u8>,
     }
 }
 
-/// The frames answering `app`: `Ok`, and the offer frame when there is a newer version (task T413a).
-fn answer_app(app: &PendingApp, offer: Option<&crewcraft_proto::app_update::Offer>) -> Result<Vec<u8>, DeviceSessionError> {
+/// The frames answering `app`: `Ok`, and the offer frame when there is a newer version (task T413a); or the bytes asked for,
+/// as for a file (task T598).
+fn answer_app<A: DeviceAuth>(app: &PendingApp, auth: &A) -> Result<Vec<u8>, DeviceSessionError> {
     let frame = |payload: Result<Vec<u8>, crewcraft_proto::message::CodecError>| -> Result<Vec<u8>, DeviceSessionError> {
         frame::encode(&payload.map_err(|_| DeviceSessionError::InvalidAppReply)?).map_err(|_| DeviceSessionError::InvalidAppReply)
     };
-    let mut out = frame(encode_response(app.id, &Response::Ok { cursor: u64::from(offer.is_some()) }))?;
-    if let Some(offer) = offer {
-        out.extend(frame(crewcraft_proto::app_update::encode_offer(app.id, offer))?);
+    match &app.ask {
+        AppAsk::Newer { platform, version } => {
+            let offer = auth.app_offer(platform, version);
+            let mut out = frame(encode_response(app.id, &Response::Ok { cursor: u64::from(offer.is_some()) }))?;
+            if let Some(offer) = &offer {
+                out.extend(frame(crewcraft_proto::app_update::encode_offer(app.id, offer))?);
+            }
+            Ok(out)
+        }
+        AppAsk::Part(part) => {
+            let Some(bytes) = auth.app_part(part) else {
+                let detail = "the server does not have this version of the app".to_owned();
+                return frame(encode_response(app.id, &Response::Error { code: crewcraft_server_core::dispatch::E_NO_SUCH_FILE, detail }));
+            };
+            let mut out = frame(encode_response(app.id, &Response::Ok { cursor: bytes.len() as u64 }))?;
+            out.extend(frame(crewcraft_proto::request::encode_bytes(app.id, &bytes))?);
+            Ok(out)
+        }
     }
-    Ok(out)
 }
 
 /// The frames answering request `id`: that it was done, and then `payload`.
@@ -527,9 +548,9 @@ pub fn serve_with_media<S: Read + Write, A: DeviceAuth>(
             stream.write_all(&answer)?;
             stream.flush()?;
         }
-        // So is the question for a newer app (task T413a): its answer is read from a file.
+        // So are the questions for a newer app (tasks T413a, T598): their answers are read from files.
         if let Some(app) = session.take_app() {
-            let answer = answer_app(&app, auth.app_offer(&app.platform, &app.version).as_ref())?;
+            let answer = answer_app(&app, auth)?;
             reset_deadline(stream)?;
             stream.write_all(&answer)?;
             stream.flush()?;

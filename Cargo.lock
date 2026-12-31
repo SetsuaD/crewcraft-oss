@@ -1493,6 +1493,7 @@ dependencies = [
  "crewcraft-ui-model",
  "crewcraft-update",
  "ctrlc",
+ "ed25519-dalek",
  "httparse",
  "rand_core 0.6.4",
  "rcgen",

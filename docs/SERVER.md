@@ -834,6 +834,29 @@ file said before and writes the reason to its log. Without the file no app is to
 stays open. This keeps old versions out of use by their own screen. It does not make the server refuse an app that hides
 its version.
 
+### Hand out new versions of the desktop app yourself
+
+The server can hold the desktop packages of a release and give them to the apps that sign in, so nobody needs a web page
+to get them. Put the release's packages in one folder with its signed manifest, `crewcraft-<version>.release.toml`, and
+the signature, `crewcraft-<version>.release.toml.sig`, and give the server that folder:
+
+```sh
+sudo -u crewcraft crewcraft-server app-release /var/lib/crewcraft /srv/crewcraft-2026.12.31
+```
+
+The command checks the signature against the release keys this server was built with, and each package against the
+manifest, and keeps a copy in `app-releases/<version>` in the data folder. Nothing is kept of a release that does not
+check out. It says which systems it has a package for and which packages were not in the folder. It works while the server
+runs, and the apps learn of the new version within ten minutes.
+
+- A system that `apps.toml` says nothing about gets the newest version the server holds for it. The oldest version that
+  may still be used is then the release's own `min-client`.
+- For a system that is in `apps.toml`, that section counts and nothing else. Name an older version there to hold a new
+  one back.
+- To take a version back, remove its folder. Apps that have it already keep it: an app never goes back to an older one.
+- An app that cannot get its package here, such as one on a phone, still has the page that `get` names.
+- `app-releases` is not in the server's backups, because the release can be given to a server again.
+
 ### Where people's feedback goes
 
 With a file `feedback.toml` in the data folder the apps have a Feedback button, and what people write there goes to the

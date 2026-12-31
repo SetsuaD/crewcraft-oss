@@ -3,7 +3,8 @@
 //!
 //! Owns: reading `apps.toml` ([`parse`]), and [`AppReleases::offer`]. The file is read again for each question, so a
 //! new version counts at once, without a restart. A file that does not check out stops the server when it starts;
-//! while it runs, what the file said before goes on and the reason is written to standard error once.
+//! while it runs, what the file said before goes on and the reason is written to standard error once. A platform the file
+//! says nothing about has the newest version that the server hands out itself (`app_packages`, task T598).
 //! Called by: `main.rs` (`serve`) and `lab_runtime`, which gives it to every device session.
 //!
 //! ```toml
@@ -17,10 +18,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crewcraft_proto::app_update::{MAX_LINK, MAX_VERSION, Offer};
+use crewcraft_proto::app_update::{MAX_LINK, MAX_VERSION, Offer, PackagePart};
 use crewcraft_strict_toml as toml;
 use crewcraft_update::Version;
 
+use crate::app_packages;
 use crate::server_install::read_file;
 
 /// The settings file in the data directory.
@@ -78,8 +80,7 @@ pub fn parse(text: &str) -> Result<Vec<AppRelease>, toml::Error> {
 
 /// What an app of `version` on `platform` is told: `None` when it has the newest version, or when nothing is known
 /// about its platform or its version cannot be read.
-fn offer(releases: &[AppRelease], platform: &str, version: &str) -> Option<Offer> {
-    let release = releases.iter().find(|release| release.platform == platform)?;
+fn offer(release: &AppRelease, version: &str) -> Option<Offer> {
     let version = Version::parse(version)?;
     (version < release.newest).then(|| Offer {
         required: release.required.as_ref().is_some_and(|required| version < *required),
@@ -90,6 +91,7 @@ fn offer(releases: &[AppRelease], platform: &str, version: &str) -> Option<Offer
 
 /// The data directory's `apps.toml`, as it is now.
 pub struct AppReleases {
+    dir: PathBuf,
     path: PathBuf,
     last: Mutex<Last>,
 }
@@ -107,7 +109,7 @@ impl AppReleases {
         let path = dir.join(APPS_FILE);
         let text = read(&path)?;
         let releases = checked(text.as_deref())?;
-        Ok(Self { path, last: Mutex::new(Last { text, releases }) })
+        Ok(Self { dir: dir.to_owned(), path, last: Mutex::new(Last { text, releases }) })
     }
 
     /// What an app of `version` on `platform` is told now.
@@ -125,7 +127,18 @@ impl AppReleases {
             // It could not be read just now, for example while it is being replaced: what it said before still counts.
             Err(_) => {}
         }
-        offer(&last.releases, platform, version)
+        if let Some(release) = last.releases.iter().find(|release| release.platform == platform) {
+            return offer(release, version);
+        }
+        drop(last);
+        let platform = PLATFORMS.into_iter().find(|known| *known == platform)?;
+        let (newest, oldest) = app_packages::newest(&self.dir, platform)?;
+        offer(&AppRelease { platform, newest, required: Some(oldest), get: String::new() }, version)
+    }
+
+    /// Some bytes of a version that the server hands out itself (task T598); `None` when it does not have it.
+    pub fn part(&self, part: &PackagePart) -> Option<Vec<u8>> {
+        app_packages::part(&self.dir, part)
     }
 }
 

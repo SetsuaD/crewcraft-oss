@@ -6,15 +6,77 @@
 //! - request `AppUpdate` (`request::APP_UPDATE`, tag 69): `str platform (1 to MAX_PLATFORM) | str version (1 to
 //!   MAX_VERSION)`. Answered `Ok { cursor: 0 }` when there is nothing newer, or `Ok { cursor: 1 }` and then one offer
 //!   frame: `u8 tag (155) | u32 id | u8 required (0 or 1) | str newest (1 to MAX_VERSION) | str link (0 to MAX_LINK)`.
+//! - request `AppPackage` (`request::APP_PACKAGE`, tag 129; task T598, announced by `more::APP_PACKAGES`): `u8 piece (0
+//!   manifest, 1 its signature, 2 package) | str platform (1 to MAX_PLATFORM) | str version (1 to MAX_VERSION) | u64 offset |
+//!   u32 length (1 to request::MAX_CHUNK)`. Answered as `Download` is: `Ok { cursor: n }` and one bytes frame of `n` bytes,
+//!   fewer than `length` only at the end; `n` is 0 from the end on. A server that has none refuses it (`E_NO_SUCH_FILE`).
 
 use crate::message::CodecError;
-use crate::request::{read_bool, read_string, read_u32, write_str};
+use crate::request::{MAX_CHUNK, read_bool, read_string, read_u32, read_u64, write_str};
 
 /// The first byte of an offer frame.
 pub const OFFER_TAG: u8 = 155;
 pub const MAX_PLATFORM: usize = 16;
 pub const MAX_VERSION: usize = 64;
 pub const MAX_LINK: usize = 1024;
+
+/// What there is of a release of the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Piece {
+    /// The signed list of its packages (`crewcraft-update`).
+    Manifest,
+    Signature,
+    /// The package for the platform.
+    Package,
+}
+
+/// Some bytes of one piece of `version`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackagePart {
+    pub piece: Piece,
+    /// The platform as a release names it, such as `windows-x64`.
+    pub platform: String,
+    pub version: String,
+    pub offset: u64,
+    pub length: u32,
+}
+
+/// Write the fields of request `AppPackage` after its id. `FieldLength` for one outside its range.
+pub fn write_part(out: &mut Vec<u8>, part: &PackagePart) -> Result<(), CodecError> {
+    if part.length == 0 || part.length as usize > MAX_CHUNK {
+        return Err(CodecError::FieldLength);
+    }
+    out.push(match part.piece {
+        Piece::Manifest => 0,
+        Piece::Signature => 1,
+        Piece::Package => 2,
+    });
+    write_str(out, &part.platform, 1, MAX_PLATFORM)?;
+    write_str(out, &part.version, 1, MAX_VERSION)?;
+    out.extend_from_slice(&part.offset.to_be_bytes());
+    out.extend_from_slice(&part.length.to_be_bytes());
+    Ok(())
+}
+
+/// Read the fields of request `AppPackage`, in the order of their bytes.
+pub fn read_part(bytes: &[u8], pos: &mut usize) -> Result<PackagePart, CodecError> {
+    let kind = *bytes.get(*pos).ok_or(CodecError::Truncated)?;
+    *pos += 1;
+    let piece = match kind {
+        0 => Piece::Manifest,
+        1 => Piece::Signature,
+        2 => Piece::Package,
+        other => return Err(CodecError::BadKind(other)),
+    };
+    let platform = read_string(bytes, pos, 1, MAX_PLATFORM)?;
+    let version = read_string(bytes, pos, 1, MAX_VERSION)?;
+    let offset = read_u64(bytes, pos)?;
+    let length = read_u32(bytes, pos)?;
+    if length == 0 || length as usize > MAX_CHUNK {
+        return Err(CodecError::FieldLength);
+    }
+    Ok(PackagePart { piece, platform, version, offset, length })
+}
 
 /// A newer version of the app than the one that asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +138,32 @@ mod tests {
         let mut longer = bytes.clone();
         longer.push(0);
         assert_eq!(decode_offer(&longer), Err(CodecError::TrailingBytes));
+        Ok(())
+    }
+
+    #[test]
+    fn a_question_for_a_part_round_trips_and_a_wrong_one_is_refused_both_ways() -> Result<(), CodecError> {
+        let part = |piece, length| {
+            let (platform, version) = ("p".repeat(MAX_PLATFORM), "v".repeat(MAX_VERSION));
+            Request::AppPackage(PackagePart { piece, platform, version, offset: u64::MAX, length })
+        };
+        for piece in [Piece::Manifest, Piece::Signature, Piece::Package] {
+            let ask = part(piece, MAX_CHUNK as u32);
+            let bytes = encode_request(7, &ask)?;
+            assert_eq!(decode_request(&bytes)?, (7, ask));
+            for end in 0..bytes.len() {
+                assert!(decode_request(&bytes[..end]).is_err());
+            }
+        }
+        let mut bytes = encode_request(7, &part(Piece::Package, 1))?;
+        for length in [0, MAX_CHUNK as u32 + 1] {
+            assert_eq!(encode_request(7, &part(Piece::Package, length)), Err(CodecError::FieldLength));
+            let end = bytes.len() - 4;
+            bytes[end..].copy_from_slice(&length.to_be_bytes());
+            assert_eq!(decode_request(&bytes), Err(CodecError::FieldLength));
+        }
+        bytes[5] = 3;
+        assert_eq!(decode_request(&bytes), Err(CodecError::BadKind(3)));
         Ok(())
     }
 

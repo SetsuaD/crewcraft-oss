@@ -127,6 +127,9 @@ pub const LINK_PREVIEWS: u64 = 2_199_023_255_552;
 /// How the sound of a call was for a person: `call_report` (task T580).
 pub const CALL_REPORTS: u64 = 4_398_046_511_104;
 
+/// The server hands out newer versions of the app itself: `app_update::PackagePart` (task T598).
+pub const APP_PACKAGES: u64 = 8_796_093_022_208;
+
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
     | SECTIONS
@@ -169,4 +172,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | FREE_TIMES
     | ADMINISTRATION
     | LINK_PREVIEWS
-    | CALL_REPORTS;
+    | CALL_REPORTS
+    | APP_PACKAGES;

@@ -343,6 +343,10 @@ impl DeviceAuth for StoredDeviceAuth {
         self.apps.as_ref()?.offer(platform, version)
     }
 
+    fn app_part(&self, part: &crewcraft_proto::app_update::PackagePart) -> Option<Vec<u8>> {
+        self.apps.as_ref()?.part(part)
+    }
+
     fn looks_at_links(&self) -> bool {
         self.links.is_some()
     }

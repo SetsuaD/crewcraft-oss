@@ -133,7 +133,7 @@ impl Session {
         self.connection.as_mut().and_then(|connection| connection.take_renewal())
     }
 
-    /// The `AppUpdate` the connection stopped at, waiting for its answer (task T413a; `Connection::take_app`).
+    /// The `AppUpdate` or `AppPackage` the connection stopped at, waiting for its answer (task T413a; `Connection::take_app`).
     pub fn take_app(&mut self) -> Option<crate::connection::PendingApp> {
         self.connection.as_mut().and_then(|connection| connection.take_app())
     }

@@ -330,6 +330,10 @@ impl<A: DeviceAuth> DeviceAuth for BeforeSignIn<A> {
         self.inner.app_offer(platform, version)
     }
 
+    fn app_part(&self, part: &crewcraft_proto::app_update::PackagePart) -> Option<Vec<u8>> {
+        self.inner.app_part(part)
+    }
+
     // The defaults would have nowhere to send feedback (task T506).
     fn takes_feedback(&self) -> bool {
         self.inner.takes_feedback()
