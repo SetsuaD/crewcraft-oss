@@ -2676,7 +2676,7 @@ impl Window {
             // The entry is read-only, but it takes focus so it can be read and copied; its label names it.
             let mut uri = self.otpauth_uri.as_str();
             let label = ui.label("Authenticator entry");
-            form_field(ui, TextEdit::singleline(&mut uri)).labelled_by(label.id);
+            form_field(ui, one_line(&mut uri)).labelled_by(label.id);
             if ui.button("Copy entry").clicked() {
                 ui.ctx().copy_text(self.otpauth_uri.clone());
             }
@@ -2708,7 +2708,7 @@ impl Window {
         }
         ui.scope(|ui| self.access_sign_in_ui(ui));
         let label = ui.label("Email");
-        let email_field = form_field(ui, TextEdit::singleline(&mut self.email)).labelled_by(label.id);
+        let email_field = form_field(ui, one_line(&mut self.email)).labelled_by(label.id);
         if self.by_organization && !self.password_instead {
             self.organization_sign_in_ui(ui, Some(email_field));
             ui.separator();
@@ -2786,10 +2786,10 @@ impl Window {
 
     fn search_boxes_ui(&mut self, ui: &mut Ui, width: f32) {
         let label = ui.label("Search rooms");
-        ui.add(TextEdit::singleline(&mut self.room_filter).hint_text("Type to filter").desired_width(width)).labelled_by(label.id);
+        ui.add(one_line(&mut self.room_filter).hint_text("Type to filter").desired_width(width)).labelled_by(label.id);
         ui.add_space(16.0);
         let label = ui.label("Search messages");
-        let search = ui.add(TextEdit::singleline(&mut self.message_query).hint_text("Find a message").desired_width(width)).labelled_by(label.id);
+        let search = ui.add(one_line(&mut self.message_query).hint_text("Find a message").desired_width(width)).labelled_by(label.id);
         focus_if(&mut self.focus_to, Return::SearchBox, &search);
         let enter = search.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
         let button = ui.button("Search");
@@ -5015,7 +5015,7 @@ impl Window {
         ui.horizontal_wrapped(|ui| {
             let label = ui.label("Path of the file to attach");
             let id = ui.make_persistent_id("crewcraft-attach-path");
-            let entry = ui.add(TextEdit::singleline(&mut typed).id(id).desired_width(320.0)).labelled_by(label.id);
+            let entry = ui.add(one_line(&mut typed).id(id).desired_width(320.0)).labelled_by(label.id);
             self.attach_focused = entry.has_focus();
             if self.attach_focus == Some(true) {
                 entry.request_focus();
@@ -5591,6 +5591,11 @@ fn under<R>(ui: &mut Ui, layout: Layout, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.allocate_ui_with_layout(size, layout.with_cross_align(Align::Center).with_main_wrap(true), add).inner
 }
 
+/// A box for one line. On a phone it is higher than its text, which stands in the middle.
+fn one_line(text: &mut dyn egui::TextBuffer) -> TextEdit<'_> {
+    TextEdit::singleline(text).align(egui::Align2::LEFT_CENTER)
+}
+
 /// A button under a message: a small one, and on a phone one that a finger can hit.
 fn small<'a>(ui: &Ui, text: impl Into<egui::WidgetText>) -> egui::Button<'a> {
     let button = egui::Button::new(text.into());
@@ -5798,7 +5803,7 @@ fn form_field(ui: &mut Ui, field: TextEdit<'_>) -> egui::Response {
 /// A labelled one-line field whose text is zeroed when dropped. `hidden` draws it as a password field.
 fn secret_field(ui: &mut Ui, label: &str, value: &mut Zeroizing<String>, hidden: bool) -> egui::Response {
     let label = ui.label(label);
-    form_field(ui, TextEdit::singleline(&mut **value).password(hidden)).labelled_by(label.id)
+    form_field(ui, one_line(&mut **value).password(hidden)).labelled_by(label.id)
 }
 
 /// Enter in one of a form's one-line fields submits the form when it is ready, as its button does. When it is not

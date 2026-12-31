@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use crewcraft_client_core::later::Every;
 use crewcraft_client_core::series::{About, Moved, Occurrence, SeriesAct};
 use crewcraft_ui_model::Command;
-use egui::{RichText, TextEdit, Ui};
+use egui::{RichText, Ui};
 
 use crate::later::{every_words, latest_day, repeat};
 use crate::new_room::part;
@@ -87,7 +87,7 @@ impl Choice {
             self.last_day = latest_day(clock);
         }
         let label = ui.label("Last day");
-        ui.add(TextEdit::singleline(&mut self.last_day).char_limit(40).desired_width(120.0)).labelled_by(label.id);
+        ui.add(crate::one_line(&mut self.last_day).char_limit(40).desired_width(120.0)).labelled_by(label.id);
         // What is wrong is said when it is to be saved.
         let words = start_ms.and_then(|first| repeat(clock, first, every, &self.last_day).ok()).and_then(|repeat| {
             let last = shown_time(Some(clock), *repeat.times.last()?);

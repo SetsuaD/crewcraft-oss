@@ -10,7 +10,7 @@
 use chrono::{DateTime, Datelike, Days, Utc};
 use crewcraft_client_core::work_hours::{AllHours, Hours};
 use crewcraft_ui_model::Command;
-use egui::{Align2, Button, Id, Key, RichText, TextEdit, Ui, vec2};
+use egui::{Align2, Button, Id, Key, RichText, Ui, vec2};
 
 use crate::quiet::{parse_time, time_text};
 use crate::{Action, Clock, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, live_label, scrolled, shown_time};
@@ -222,7 +222,7 @@ impl Window {
             ui.horizontal_wrapped(|ui| {
                 for (name, text) in [("From", &mut form.from), ("Until", &mut form.to)] {
                     let label = ui.label(name);
-                    let edit = ui.add(TextEdit::singleline(text).char_limit(5).desired_width(70.0)).labelled_by(label.id);
+                    let edit = ui.add(crate::one_line(text).char_limit(5).desired_width(70.0)).labelled_by(label.id);
                     save |= edit.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
                 }
             });

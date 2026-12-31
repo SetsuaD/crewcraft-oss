@@ -3,7 +3,7 @@
 //! Owns: the About dialog, its list of names with a box to find one, the text of the chosen one, and the buttons that open
 //! it, before signing in too. Called by `lib.rs`. What the package's files say is read by `licenses`, when the dialog opens.
 
-use egui::{Align2, Button, Id, Key, Label, RichText, ScrollArea, TextEdit, Ui, vec2};
+use egui::{Align2, Button, Id, Key, Label, RichText, ScrollArea, Ui, vec2};
 
 use crate::licenses::{License, ReadFile, licenses};
 use crate::{PHONE_MAX_WIDTH, TOUCH_TARGET, Window, app_bar_button, live_label};
@@ -111,7 +111,7 @@ impl Window {
             } else {
                 ui.label("CrewCraft is open source and contains the software listed here. Choose a name to read its license.");
                 let label = ui.label("Find a name");
-                let find = ui.add(TextEdit::singleline(&mut form.find).desired_width(f32::INFINITY));
+                let find = ui.add(crate::one_line(&mut form.find).desired_width(f32::INFINITY));
                 let find = find.labelled_by(label.id);
                 let wanted = form.find.trim().to_lowercase();
                 let listed = || form.list.iter().enumerate().filter(|(_, listed)| listed.name.to_lowercase().contains(&wanted));

@@ -5,7 +5,7 @@
 //! `administration`, which owns the page and asks the server. Does not own: which rooms get which owner (the server's `leaving`).
 
 use crewcraft_client_core::administration::{AdminAct, Farewell};
-use egui::{Button, Key, Label, TextEdit, Ui};
+use egui::{Button, Key, Label, Ui};
 
 use crate::administration::{Did, Focus, MAX_ADDRESS_CHARS, Question, ui_button};
 use crate::{author_text, focus_if};
@@ -55,7 +55,7 @@ pub(crate) fn leaving_ui(ui: &mut Ui, person: &str, leaving: &mut Leaving, (asks
     let text = "Did they leave? Then none of their devices works any more, and they are taken out of every room. What they wrote stays. See first what it means for the rooms only they own.";
     ui.add(Label::new(text).wrap());
     let label = ui.add(Label::new("Colleague who gets those rooms, where they are a member (optional)").wrap());
-    let field = TextEdit::singleline(&mut leaving.successor).char_limit(MAX_ADDRESS_CHARS).desired_width(f32::INFINITY);
+    let field = crate::one_line(&mut leaving.successor).char_limit(MAX_ADDRESS_CHARS).desired_width(f32::INFINITY);
     let field = ui.add(field).labelled_by(label.id);
     focus_if(focus_to, Focus::Successor, &field);
     let enter = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));

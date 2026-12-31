@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 use crewcraft_client_core::presence::{Choice, MAX_STATUS_CHARS, Presence, Shown, State};
 use crewcraft_ui_model::Command;
-use egui::{Align2, Button, Color32, Event, Id, Key, Label, Rect, RichText, ScrollArea, Sense, Shape, Stroke, TextEdit, TextWrapMode, Ui, vec2};
+use egui::{Align2, Button, Color32, Event, Id, Key, Label, Rect, RichText, ScrollArea, Sense, Shape, Stroke, TextWrapMode, Ui, vec2};
 
 use crate::appearance::Appearance;
 use crate::{Action, Clock, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, list_height, live_label, scrolled, shown_time};
@@ -336,7 +336,7 @@ impl Window {
                     }
                     ui.add_space(8.0);
                     let label = ui.label("Status message");
-                    let line = TextEdit::singleline(&mut form.text).char_limit(MAX_STATUS_CHARS).desired_width(f32::INFINITY);
+                    let line = crate::one_line(&mut form.text).char_limit(MAX_STATUS_CHARS).desired_width(f32::INFINITY);
                     let line = ui.add(line.hint_text("Such as: back at two")).labelled_by(label.id);
                     save |= line.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
                     ui.add_space(8.0);

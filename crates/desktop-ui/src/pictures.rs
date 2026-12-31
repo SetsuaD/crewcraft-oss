@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crewcraft_client_core::pictures::{MAX_PICTURE, MAX_SIDE};
 use crewcraft_ui_model::Command;
-use egui::{Align2, Button, ColorImage, FontId, Id, Key, Sense, TextEdit, TextureHandle, TextureOptions, Ui, Vec2};
+use egui::{Align2, Button, ColorImage, FontId, Id, Key, Sense, TextureHandle, TextureOptions, Ui, Vec2};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ExtendedColorType, ImageEncoder as _, Rgba};
@@ -213,7 +213,7 @@ impl OwnPicture {
         let free = self.sent.is_none();
         if let Some(mut path) = self.path.take() {
             let label = ui.label("Path of the picture");
-            let field = ui.add(TextEdit::singleline(&mut path).id(Id::unique("crewcraft-picture-path")).desired_width(f32::INFINITY));
+            let field = ui.add(crate::one_line(&mut path).id(Id::unique("crewcraft-picture-path")).desired_width(f32::INFINITY));
             let field = field.labelled_by(label.id);
             if self.focus.take_if(|focus| *focus == Focus::Path).is_some() {
                 field.request_focus();

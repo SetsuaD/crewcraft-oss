@@ -9,7 +9,7 @@ use crewcraft_client_core::administration::{AdminAct, ListedRoom, MAX_CONTAINS};
 use crewcraft_proto::members::{MemberChange, MemberRole};
 use crewcraft_ui_model::Command;
 use crewcraft_ui_model::administration::Administered;
-use egui::{Align2, Button, Id, Key, Label, RichText, ScrollArea, TextEdit, Ui, vec2};
+use egui::{Align2, Button, Id, Key, Label, RichText, ScrollArea, Ui, vec2};
 
 use crate::new_room::part;
 use crate::{Action, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, author_text, focus_if, live_label, members};
@@ -309,7 +309,7 @@ fn rooms_ui(ui: &mut Ui, form: &mut ServerRooms, height: f32) -> Option<Did> {
     ui.add_space(4.0);
     let label = ui.add(Label::new("Part of a room's name, or of the address of somebody in it (optional)").wrap());
     ui.horizontal(|ui| {
-        let words = TextEdit::singleline(&mut form.words).char_limit(MAX_CONTAINS / 4).desired_width((ui.available_width() - 110.0).max(80.0));
+        let words = crate::one_line(&mut form.words).char_limit(MAX_CONTAINS / 4).desired_width((ui.available_width() - 110.0).max(80.0));
         let words = ui.add(words).labelled_by(label.id);
         focus_if(&mut form.focus_to, Focus::Words, &words);
         let enter = words.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));

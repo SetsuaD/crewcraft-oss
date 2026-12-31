@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use crewcraft_proto::new_room::{FoundPeople, MAX_ROOM_PEOPLE};
 use crewcraft_proto::teams::ChannelKind;
 use crewcraft_ui_model::Command;
-use egui::{Button, ComboBox, Id, Key, Response, RichText, ScrollArea, TextEdit, Ui, UiBuilder, vec2};
+use egui::{Button, ComboBox, Id, Key, Response, RichText, ScrollArea, Ui, UiBuilder, vec2};
 
 use crate::{Action, MAX_SEARCH_BYTES, PhonePane, Window, focus_if, live_label};
 
@@ -401,7 +401,7 @@ impl Window {
                 };
                 ui.heading(heading);
                 let label = ui.label(label);
-                let name = ui.add(TextEdit::singleline(&mut form.name).char_limit(MAX_NAME_CHARS).desired_width(320.0)).labelled_by(label.id);
+                let name = ui.add(crate::one_line(&mut form.name).char_limit(MAX_NAME_CHARS).desired_width(320.0)).labelled_by(label.id);
                 focus_if(&mut form.focus_to, Return::Name, &name);
                 if let Making::Channel { name: team, .. } = &form.what {
                     if name.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
@@ -458,7 +458,7 @@ impl Window {
                 }
                 let label = ui.label("Find people by email address");
                 let find =
-                    ui.add(TextEdit::singleline(&mut form.people.text).char_limit(MAX_SEARCH_BYTES).desired_width(320.0)).labelled_by(label.id);
+                    ui.add(crate::one_line(&mut form.people.text).char_limit(MAX_SEARCH_BYTES).desired_width(320.0)).labelled_by(label.id);
                 focus_if(&mut form.focus_to, Return::Find, &find);
                 // Enter goes on to the people, and stays there: a room is only made by its button, never before the
                 // people are picked.

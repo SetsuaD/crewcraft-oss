@@ -358,7 +358,7 @@ fn people_ui(ui: &mut Ui, form: &mut Administration, height: f32) -> Option<Did>
     ui.add_space(4.0);
     let label = ui.label("Part of an address (optional)");
     ui.horizontal(|ui| {
-        let words = TextEdit::singleline(&mut form.words).char_limit(MAX_CONTAINS / 4).desired_width((ui.available_width() - 110.0).max(80.0));
+        let words = crate::one_line(&mut form.words).char_limit(MAX_CONTAINS / 4).desired_width((ui.available_width() - 110.0).max(80.0));
         let words = ui.add(words).labelled_by(label.id);
         focus_if(&mut form.focus_to, Focus::Words, &words);
         let enter = words.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
@@ -405,7 +405,7 @@ fn people_ui(ui: &mut Ui, form: &mut Administration, height: f32) -> Option<Did>
     ui.add_space(8.0);
     let label = ui.label("Address of somebody new");
     ui.horizontal(|ui| {
-        let newcomer = TextEdit::singleline(&mut form.newcomer).char_limit(MAX_ADDRESS_CHARS).desired_width((ui.available_width() - 110.0).max(80.0));
+        let newcomer = crate::one_line(&mut form.newcomer).char_limit(MAX_ADDRESS_CHARS).desired_width((ui.available_width() - 110.0).max(80.0));
         let newcomer = ui.add(newcomer).labelled_by(label.id);
         focus_if(&mut form.focus_to, Focus::Newcomer, &newcomer);
         let enter = newcomer.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));

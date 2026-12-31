@@ -604,21 +604,21 @@ impl Window {
         let mut fields = Vec::new();
         if form.meeting == 0 {
             let label = ui.label("Room");
-            fields.push(ui.add(TextEdit::singleline(&mut form.room).desired_width(320.0).interactive(edit)).labelled_by(label.id));
+            fields.push(ui.add(crate::one_line(&mut form.room).desired_width(320.0).interactive(edit)).labelled_by(label.id));
         } else {
             ui.label(format!("Room: {}", self.rooms.label(&form.room)));
         }
         let label = ui.label("Title");
-        let title = ui.add(TextEdit::singleline(&mut form.title).desired_width(320.0).interactive(edit)).labelled_by(label.id);
+        let title = ui.add(crate::one_line(&mut form.title).desired_width(320.0).interactive(edit)).labelled_by(label.id);
         if form.focus {
             title.request_focus();
             form.focus = false;
         }
         fields.push(title);
         let label = ui.label(if self.clock.is_some() { "Start (your time, YYYY-MM-DD HH:MM)" } else { "Start (UTC, YYYY-MM-DD HH:MM)" });
-        fields.push(ui.add(TextEdit::singleline(&mut form.start).desired_width(320.0).interactive(edit)).labelled_by(label.id));
+        fields.push(ui.add(crate::one_line(&mut form.start).desired_width(320.0).interactive(edit)).labelled_by(label.id));
         let label = ui.label("Length in minutes");
-        fields.push(ui.add(TextEdit::singleline(&mut form.minutes).desired_width(80.0).interactive(edit)).labelled_by(label.id));
+        fields.push(ui.add(crate::one_line(&mut form.minutes).desired_width(80.0).interactive(edit)).labelled_by(label.id));
         let mut found = Found::default();
         if let Some(clock) = self.clock.filter(|_| self.calendar.finding.offered) {
             let room = self.rooms.named(form.room.trim());
@@ -637,7 +637,7 @@ impl Window {
         ui.add(TextEdit::multiline(&mut form.agenda).desired_rows(4).desired_width(f32::INFINITY).interactive(edit)).labelled_by(label.id);
         if let Some(guest) = &mut form.guest {
             let label = ui.label("Host name");
-            fields.push(ui.add(TextEdit::singleline(&mut guest.host_name).desired_width(320.0).interactive(edit)).labelled_by(label.id));
+            fields.push(ui.add(crate::one_line(&mut guest.host_name).desired_width(320.0).interactive(edit)).labelled_by(label.id));
             let label = ui.label("Link expires after");
             ui.add_enabled_ui(edit, |ui| {
                 ComboBox::from_id_salt("guest-link-expiry")

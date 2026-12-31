@@ -10,7 +10,7 @@
 
 use crewcraft_client_core::directory::{Card, Details, DirectoryAnswer, DirectoryAsk, Entry, Field, MAX_DETAIL_CHARS};
 use crewcraft_ui_model::Command;
-use egui::{Align2, Button, Id, Key, Label, RichText, ScrollArea, TextEdit, Ui, vec2};
+use egui::{Align2, Button, Id, Key, Label, RichText, ScrollArea, Ui, vec2};
 
 use crate::new_room::part;
 use crate::pictures::{Faces, IN_LIST, ON_CARD, OwnPicture};
@@ -349,8 +349,7 @@ impl Window {
         let mut pressed = None;
         ui.heading("People");
         let label = ui.label("Find by name, address, job title, department or location");
-        let find =
-            ui.add(TextEdit::singleline(&mut dialog.query).char_limit(MAX_SEARCH_BYTES / 4).desired_width(f32::INFINITY)).labelled_by(label.id);
+        let find = ui.add(crate::one_line(&mut dialog.query).char_limit(MAX_SEARCH_BYTES / 4).desired_width(f32::INFINITY)).labelled_by(label.id);
         focus_if(&mut dialog.focus, Focus::Find, &find);
         // Enter stays here: nobody's card is opened by a search, only by their own button.
         if find.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
@@ -512,7 +511,7 @@ impl Window {
                 let label = ui.label(field_label(field));
                 let mut text = form.get(field).to_owned();
                 let most = if field == Field::Manager { 320 } else { MAX_DETAIL_CHARS };
-                let edit = ui.add(TextEdit::singleline(&mut text).char_limit(most).desired_width(f32::INFINITY)).labelled_by(label.id);
+                let edit = ui.add(crate::one_line(&mut text).char_limit(most).desired_width(f32::INFINITY)).labelled_by(label.id);
                 if edit.changed() {
                     form.set(field, text);
                 }

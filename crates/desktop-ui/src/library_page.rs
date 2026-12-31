@@ -17,7 +17,7 @@ use crewcraft_client_core::library::{Change, Entry, Page, TOP, Version, Where};
 use crewcraft_client_core::library_shares::Ask as LinkAsk;
 use crewcraft_ui_model::Command;
 use crewcraft_ui_model::library::{Ask, News, NotPut, Put};
-use egui::{Button, Key, RichText, Role, ScrollArea, TextEdit, Ui, WidgetInfo};
+use egui::{Button, Key, RichText, Role, ScrollArea, Ui, WidgetInfo};
 
 use crate::attach::{FilesFor, FilesFrom};
 use crate::forward::What;
@@ -873,7 +873,7 @@ fn field_ui(ui: &mut Ui, (label, action): (&str, &str), text: &mut String, busy:
         ui.horizontal_wrapped(|ui| {
             let label = ui.label(label);
             let width = ui.available_width().clamp(80.0, 320.0);
-            let field = ui.add(TextEdit::singleline(text).char_limit(MAX_NAME * 4).desired_width(width)).labelled_by(label.id);
+            let field = ui.add(crate::one_line(text).char_limit(MAX_NAME * 4).desired_width(width)).labelled_by(label.id);
             focus_if(focus_to, Focus::Field, &field);
             let enter = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
             let ready = !busy && !text.trim().is_empty();

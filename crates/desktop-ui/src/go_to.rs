@@ -2,7 +2,7 @@
 //! a command by its name, and the list of the keys. `Do` names each command once; the keys, the box and the list all read
 //! it from here, and `run` does it the way its button does.
 
-use egui::{Align2, Button, Context, Event, Grid, Id, InputState, Key, KeyboardShortcut, Modifiers, RichText, ScrollArea, TextEdit, Ui, vec2};
+use egui::{Align2, Button, Context, Event, Grid, Id, InputState, Key, KeyboardShortcut, Modifiers, RichText, ScrollArea, Ui, vec2};
 
 use crewcraft_client_core::room_view::RoomSetting;
 use crewcraft_proto::activity::ActivityFilter;
@@ -833,7 +833,7 @@ impl Window {
         let label = ui.label("Room, person or command");
         let id = ui.make_persistent_id("crewcraft-go-to-typed");
         let down = ui.memory(|memory| memory.has_focus(id)) && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::ArrowDown));
-        let typed = ui.add(TextEdit::singleline(&mut self.go_to.typed).id(id).desired_width(f32::INFINITY)).labelled_by(label.id);
+        let typed = ui.add(crate::one_line(&mut self.go_to.typed).id(id).desired_width(f32::INFINITY)).labelled_by(label.id);
         if std::mem::take(&mut self.go_to.focus_first) {
             typed.request_focus();
         }

@@ -7,7 +7,7 @@
 
 use crewcraft_client_core::presence::{Absence, MAX_ABSENCE_CHARS, MAX_ABSENCE_MS};
 use crewcraft_ui_model::Command;
-use egui::{Align2, Button, Id, Key, RichText, TextEdit, Ui, vec2};
+use egui::{Align2, Button, Id, Key, RichText, Ui, vec2};
 
 use crate::later::{offered_times, written};
 use crate::status::{Status, cleaned};
@@ -195,7 +195,7 @@ impl Window {
                 let mut entered = false;
                 let mut field = |ui: &mut Ui, name: &str, text: &mut String, most: usize, width: f32| {
                     let label = ui.label(name);
-                    let edit = ui.add(TextEdit::singleline(text).char_limit(most).desired_width(width)).labelled_by(label.id);
+                    let edit = ui.add(crate::one_line(text).char_limit(most).desired_width(width)).labelled_by(label.id);
                     entered |= edit.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
                     edit
                 };

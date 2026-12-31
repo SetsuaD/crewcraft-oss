@@ -23,7 +23,7 @@ use std::sync::Arc;
 use crewcraft_proto::members::{Changes, MemberChange, MemberRole, Members};
 use crewcraft_proto::teams::ChannelKind;
 use crewcraft_ui_model::Command;
-use egui::{Button, Id, Key, Response, RichText, ScrollArea, TextEdit, Ui};
+use egui::{Button, Id, Key, Response, RichText, ScrollArea, Ui};
 
 use crate::new_room::{PeopleSearch, part};
 use crate::pictures::IN_LIST;
@@ -650,7 +650,7 @@ impl Window {
                 ui.add_space(8.0);
                 let find_label = ui.label("Find people by email address");
                 let find = ui
-                    .add(TextEdit::singleline(&mut pane.people.text).char_limit(MAX_SEARCH_BYTES).desired_width(f32::INFINITY))
+                    .add(crate::one_line(&mut pane.people.text).char_limit(MAX_SEARCH_BYTES).desired_width(f32::INFINITY))
                     .labelled_by(find_label.id);
                 take_focus(&mut pane.focus_to, &Return::Find, &find);
                 // Enter stays here: nobody is added by a search, only by their own button.

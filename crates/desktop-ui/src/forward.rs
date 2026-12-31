@@ -15,7 +15,7 @@ use crewcraft_client_core::room_view::Origin;
 use crewcraft_proto::push::MAX_ATTACHMENTS;
 use crewcraft_ui_model::library::Ask;
 use crewcraft_ui_model::{Command, FeedRow, RoomRow};
-use egui::{Button, Key, RichText, ScrollArea, TextEdit, Ui};
+use egui::{Button, Key, RichText, ScrollArea, Ui};
 
 use crate::new_room::part;
 use crate::quote::line;
@@ -221,7 +221,7 @@ impl Window {
                 ui.label(message);
             }
             let label = ui.label("Find a room or a person");
-            let find = ui.add(TextEdit::singleline(&mut form.find).char_limit(MAX_SEARCH_BYTES).desired_width(320.0)).labelled_by(label.id);
+            let find = ui.add(crate::one_line(&mut form.find).char_limit(MAX_SEARCH_BYTES).desired_width(320.0)).labelled_by(label.id);
             focus_if(&mut form.focus_to, Return::Find, &find);
             // Enter stays here: a room is chosen by its own button.
             if find.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {

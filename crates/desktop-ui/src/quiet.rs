@@ -11,7 +11,7 @@
 use chrono::{DateTime, Days, NaiveTime, Timelike};
 use crewcraft_client_core::notify::Quiet;
 use crewcraft_strict_toml as toml;
-use egui::{Button, Key, RichText, TextEdit, Ui};
+use egui::{Button, Key, RichText, Ui};
 
 use crate::{Clock, TOUCH_TARGET, Window, app_bar_button, live_label, scrolled, shown_time, touch_sized};
 
@@ -273,7 +273,7 @@ impl Window {
             ui.horizontal(|ui| {
                 for (label, text, minute) in [("From", &mut form.from, &mut times.from), ("To", &mut form.to, &mut times.to)] {
                     let label = ui.label(label);
-                    ui.add(TextEdit::singleline(text).desired_width(60.0).char_limit(5)).labelled_by(label.id);
+                    ui.add(crate::one_line(text).desired_width(60.0).char_limit(5)).labelled_by(label.id);
                     if let Some(written) = parse_time(text) {
                         *minute = written;
                     }

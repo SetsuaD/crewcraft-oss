@@ -9,7 +9,7 @@ use crewcraft_client_core::file_pages::{Ask, Kind, PagedFile};
 use crewcraft_client_core::library::{Find, FoundDocument, Spot, TOP};
 use crewcraft_ui_model::Command;
 use crewcraft_ui_model::library::Ask as LibraryAsk;
-use egui::{Button, Key, RichText, Role, ScrollArea, TextEdit, Ui, WidgetInfo, vec2};
+use egui::{Button, Key, RichText, Role, ScrollArea, Ui, WidgetInfo, vec2};
 
 use crate::{Action, MAX_SEARCH_BYTES, TOUCH_TARGET, Window, author_text, live_label, short_size, shown_time};
 
@@ -202,7 +202,7 @@ impl Window {
             let label = ui.label("Search files");
             let width = (ui.available_width() - 80.0).clamp(80.0, 320.0);
             let hint = if self.files_page.libraries { "File, folder, room or person" } else { "File, room or person" };
-            let words = ui.add(TextEdit::singleline(&mut self.files_page.text).hint_text(hint).desired_width(width)).labelled_by(label.id);
+            let words = ui.add(crate::one_line(&mut self.files_page.text).hint_text(hint).desired_width(width)).labelled_by(label.id);
             let enter = words.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
             let text = self.files_page.text.trim();
             let button = ui.button("Search");

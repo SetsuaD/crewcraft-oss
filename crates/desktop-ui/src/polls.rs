@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crewcraft_client_core::polls::{MAX_CHOICE_CHARS, MAX_CHOICES, MAX_QUESTION_CHARS, MIN_CHOICES, NewPoll, Poll, Polls as Told, Problem};
 use crewcraft_ui_model::Command;
-use egui::{Align, Align2, Button, Id, Key, Layout, RichText, ScrollArea, TextEdit, Ui, pos2, vec2};
+use egui::{Align, Align2, Button, Id, Key, Layout, RichText, ScrollArea, Ui, pos2, vec2};
 
 use crate::{Action, MessageAction, PHONE_MAX_WIDTH, Return, TOUCH_TARGET, Window, focus_if, list_height, live_label, scrolled};
 
@@ -329,7 +329,7 @@ fn form_ui(ui: &mut Ui, form: &mut Form) {
     let mut focus = form.focus.take();
     let mut line = |ui: &mut Ui, name: String, text: &mut String, chars: usize, number: usize| {
         let label = ui.label(name);
-        let edit = ui.add(TextEdit::singleline(text).id_salt(("poll", number)).char_limit(chars).desired_width(f32::INFINITY)).labelled_by(label.id);
+        let edit = ui.add(crate::one_line(text).id_salt(("poll", number)).char_limit(chars).desired_width(f32::INFINITY)).labelled_by(label.id);
         if focus == Some(number) {
             focus = None;
             edit.request_focus();

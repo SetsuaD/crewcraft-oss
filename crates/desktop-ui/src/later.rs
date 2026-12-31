@@ -233,7 +233,7 @@ impl Later {
 /// A box for the time, with the times people often want under it. Whether it has the focus is `focus`'s to say.
 fn when_ui(ui: &mut Ui, clock: Clock, when: &mut String, focus: bool) {
     let label = ui.label("When, in your time zone");
-    let edit = ui.add(TextEdit::singleline(when).char_limit(40).desired_width(200.0)).labelled_by(label.id);
+    let edit = ui.add(crate::one_line(when).char_limit(40).desired_width(200.0)).labelled_by(label.id);
     if focus {
         edit.request_focus();
     }
@@ -263,7 +263,7 @@ fn repeat_ui(ui: &mut Ui, clock: Clock, form: &mut Form, alone: bool) {
     }
     let Some(every) = form.every else { return };
     let label = ui.label("Last day");
-    let edit = ui.add(TextEdit::singleline(&mut form.last_day).char_limit(40).desired_width(120.0)).labelled_by(label.id);
+    let edit = ui.add(crate::one_line(&mut form.last_day).char_limit(40).desired_width(120.0)).labelled_by(label.id);
     if form.focus.take_if(|focus| *focus == Field::LastDay).is_some() {
         edit.request_focus();
     }

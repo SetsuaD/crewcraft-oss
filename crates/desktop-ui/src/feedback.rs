@@ -216,7 +216,7 @@ impl Feedback {
         }
         ui.add_space(8.0);
         let label = ui.label("In a few words");
-        let title = ui.add(TextEdit::singleline(&mut self.title).char_limit(TITLE_CHARS).desired_width(f32::INFINITY));
+        let title = ui.add(crate::one_line(&mut self.title).char_limit(TITLE_CHARS).desired_width(f32::INFINITY));
         focus_if(&mut self.focus_to, Focus::Title, &title.labelled_by(label.id));
         ui.add_space(4.0);
         let label = ui.label(if self.idea { "What would you like, and why?" } else { "What happened, and what did you expect?" });

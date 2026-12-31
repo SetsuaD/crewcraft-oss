@@ -23,7 +23,7 @@ use crewcraft_proto::posting::{Posting, Rule};
 use crewcraft_proto::room_details::{ARCHIVED, Detail};
 use crewcraft_proto::teams::Team;
 use crewcraft_ui_model::Command;
-use egui::{Button, Key, Label, RichText, TextEdit, Ui};
+use egui::{Button, Key, Label, RichText, Ui};
 
 use crate::teams::general;
 use crate::{Window, live_label};
@@ -96,7 +96,7 @@ fn field(ui: &mut Ui, (what, team): (Detail, bool), text: &mut String, has: &str
     // Nothing to send when the room has it already, and a room is never without a name.
     let ready = !waiting && cleaned != has && (what == Detail::Topic || !cleaned.is_empty());
     let label = ui.label(title);
-    let edit = ui.add(TextEdit::singleline(text).char_limit(most).desired_width(f32::INFINITY)).labelled_by(label.id);
+    let edit = ui.add(crate::one_line(text).char_limit(most).desired_width(f32::INFINITY)).labelled_by(label.id);
     if focus_to.take_if(|to| *to == what).is_some() {
         edit.request_focus();
     }

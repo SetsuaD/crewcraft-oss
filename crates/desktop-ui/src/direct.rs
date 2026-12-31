@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 use crewcraft_client_core::room_view::RoomSetting;
 use crewcraft_ui_model::Command;
-use egui::{Button, Key, Label, RichText, ScrollArea, TextEdit, Ui};
+use egui::{Button, Key, Label, RichText, ScrollArea, Ui};
 
 use crate::directory::Then;
 use crate::new_room::{PeopleSearch, part};
@@ -223,8 +223,7 @@ impl Window {
                     picked = Some(String::new());
                 }
                 let label = ui.label("Find people by email address");
-                let find =
-                    ui.add(TextEdit::singleline(&mut form.people.text).char_limit(MAX_SEARCH_BYTES).desired_width(320.0)).labelled_by(label.id);
+                let find = ui.add(crate::one_line(&mut form.people.text).char_limit(MAX_SEARCH_BYTES).desired_width(320.0)).labelled_by(label.id);
                 focus_if(&mut form.focus_to, Return::Find, &find);
                 // Enter stays here: nobody is written to by a search, only by their own button.
                 if find.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
