@@ -1,0 +1,48 @@
+{
+  "id": "T637-joining-link",
+  "title": "One link for an organization's people to join with",
+  "crate": "crewcraft-bootstrap",
+  "files": [
+    "Cargo.lock",
+    "apps/crewcraft-server/src/control.rs",
+    "apps/crewcraft-server/src/external_signin.rs",
+    "apps/crewcraft-server/src/joining_admin.rs",
+    "apps/crewcraft-server/src/lab_admin.rs",
+    "apps/crewcraft-server/src/lab_bootstrap.rs",
+    "apps/crewcraft-server/src/lab_runtime.rs",
+    "apps/crewcraft-server/src/lib.rs",
+    "apps/crewcraft-server/src/main.rs",
+    "apps/crewcraft-server/tests/t611i_enroll_and_sign_in.rs",
+    "apps/crewcraft-server/tests/t637_joining_command.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/enroll_client.rs",
+    "crates/bootstrap/Cargo.toml",
+    "crates/bootstrap/src/admission.rs",
+    "crates/bootstrap/src/lib.rs",
+    "crates/bootstrap/src/staging.rs",
+    "crates/bootstrap/src/store.rs",
+    "crates/bootstrap/tests/t611i_external_enrollment.rs",
+    "crates/server-core/src/account_op.rs",
+    "crates/server-core/src/account_store.rs",
+    "crates/server-core/src/joining.rs",
+    "crates/server-core/src/lib.rs",
+    "docs/PARITY.md",
+    "docs/SECURITY-DESIGN.md",
+    "docs/SERVER.md"
+  ],
+  "test_path": "crates/bootstrap/tests/t637_joining_link.rs",
+  "test_cmd": "cargo test -p crewcraft-bootstrap --test t637_joining_link",
+  "depends_on": [
+    "T611i-bootstrap",
+    "T611i-app",
+    "T611k-signin-link",
+    "T468-person-reset"
+  ],
+  "spec": "REQUIREMENTS 2.12: on a server with an identity provider, everybody still needed an invitation of their own. `crewcraft-server joining-link <data> make <domain>... [--days N] [--invitation-file f]` makes one enrollment link for everybody whose address is at one of 1 to 10 domains, for 30 days or up to 365; `show` and `end` describe and end it, also while the server runs; one link at a time, kept as account record 25 without its code. The app and the wire are unchanged. Whoever has the link and is signed in by the provider, with an address it vouches for (`email_verified`) at one of the domains, and is allowed by the authorizer if there is one, gets an account; somebody who has one is told to add the device from their other one (error 9). Many people use the link at once: each attempt has its own key, nonce and setup, dropped after 10 minutes. The link is checked again after the provider answered, and nothing is written for anybody refused. The audit log says joining.make, joining.end and person.join.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/SECURITY-DESIGN.md",
+    "docs/SERVER.md"
+  ]
+}

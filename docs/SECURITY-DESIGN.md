@@ -669,6 +669,23 @@ their address. The provider's sign-in must be the identity their account is boun
 provider account, gets nothing, and the invitation stays usable. The record adds the device and changes nothing else about
 the person. The earlier devices go on working, up to ten.
 
+**One link for everybody (task T637).** An operator can make a joining link: an enrollment link whose key stands for no
+address but for one to ten domains, for at most a year, one at a time (`AccountOp::Joining` keeps its public key, domains and dates).
+A device that has it is answered as one with an invitation is, so the server stays silent to everybody else. The two calls
+are the same, with these differences:
+
+- Many people have this bootstrap key. Each attempt therefore gets a key of its own, a hash of the link's key, the device's key
+  and 20 random bytes: the nonce belongs to it, and one person's attempt neither ends nor finishes another's. An attempt is
+  forgotten after 10 minutes, or when the link ends.
+- The address comes from the ID token, so `email_verified` must be true and the address at one of the domains (not one
+  below it). The link is checked again after the provider answered.
+- Neither the address nor the `(issuer, subject)` may have an account: the link makes accounts and never adds a device to one.
+- An invitation for that address, under the attempt's key and valid for a minute, is then written and used by the same
+  connection, so everything above about `activate` holds. Nothing is written for anybody who is refused.
+
+Whoever gets hold of the link can see the server's certificate and sign-in, and is stopped by the provider, as anybody without an
+account there is. The provider's word about addresses decides who gets in; the authorizer, when there is one, is asked as above.
+
 On an `oidc` server, `Redeem` (password and authenticator) is refused, and on any other server `RedeemExternal` is
 refused (`ERR_WRONG_PATH`), so a server has exactly one way in. The app's enrollment screen offers both ("Enroll this
 device" with a password, "Enroll with your organization" with only the link) and says which one the server wants when

@@ -36,7 +36,7 @@ use crate::bootstrap_transport::MAX_CONFIRMATION_WINDOW;
 use crate::call_sound::{CallDesk, CallDevices, system_devices};
 use crate::device::{DeviceError, StoredDevice};
 use crate::device_store::{DeviceStore, StoreError};
-use crate::enroll_client::{BrowserProblem, ERR_EXTERNAL_REFUSED, ERR_NOT_CONFIRMED, ERR_RATE_LIMITED};
+use crate::enroll_client::{BrowserProblem, ERR_EXTERNAL_REFUSED, ERR_HAS_ACCOUNT, ERR_NOT_CONFIRMED, ERR_RATE_LIMITED};
 use crate::enrollment::{Enrollment, EnrollmentEvent, KeySource};
 use crate::file_manager::{FileManager, OwnFileManager};
 use crate::hardware_key::{HardwareKeys, new_alias};
@@ -1385,6 +1385,11 @@ pub fn enrollment_problem(error: DeviceError) -> String {
         DeviceError::Enrollment(Exchange::ConfirmRefused(ERR_EXTERNAL_REFUSED)) => {
             "Your organization's sign-in did not match this invitation, or you do not have access to this chat. Ask your \
              administrator."
+                .to_owned()
+        }
+        DeviceError::Enrollment(Exchange::ConfirmRefused(ERR_HAS_ACCOUNT)) => {
+            "You have an account on this server already. To add this device, choose \"Add another device\" under \"Your devices\" on \
+             a device you use, or ask your administrator for an invitation."
                 .to_owned()
         }
         // Someone who has an account here, and wrong tries (task T418b).

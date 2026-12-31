@@ -118,6 +118,27 @@ need an invitation, before or after that, and find everything when they come. `p
 added by mistake; its rooms keep it as a member until somebody takes it out. A server from before this command cannot open
 data in which someone was added.
 
+On a server with your organization's sign-in ([how to set it up](SECURITY-DESIGN.md#9-signing-in-through-an-external-openid-connect-provider-plan-task-t611)), one link can do for everybody:
+
+```sh
+sudo -u crewcraft crewcraft-server joining-link /var/lib/crewcraft make example.org --days 30
+sudo -u crewcraft crewcraft-server joining-link /var/lib/crewcraft show
+sudo -u crewcraft crewcraft-server joining-link /var/lib/crewcraft end
+```
+
+Put the link where only your people see it. Whoever opens it with the app and signs in at your organization gets an account, if
+your provider vouches for their address (the claim `email_verified`) and the address is at a domain you named; `example.org`
+does not include `mail.example.org`. They need no invitation, and are in no room until somebody adds them. Whoever has the
+link can reach the server's sign-in, but gets nothing without your organization's. There is one link at a time: a new one ends
+the one before. It works for 30 days, or up to 365. The audit log says `person.join` for each person. Before you make one:
+
+- Your provider decides who gets in, so its addresses must be right: people must not be able to give themselves another
+  address there. Where not everybody with an address should use the chat, let an [authorizer](AUTHORIZER.md) decide too.
+- Somebody whom `person-left` or `person-reset` took out can come back with the link while your provider still signs them in.
+  Take away their sign-in there first, or end the link.
+- It is for a first device. The next ones come from "Your devices" in the app, or an invitation.
+- A server from before this command cannot open data in which a link was made.
+
 These commands work while the server runs; there is no need to stop it. A running server listens on a control socket in its data
 folder (`control.sock`), which only the server's own account can use, and the commands hand it their request: the
 person can enroll at once, and a new member sees the room the next time their app lists rooms. With the server stopped,

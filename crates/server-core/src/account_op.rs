@@ -50,6 +50,9 @@
 //!   in rooms. Their first enrollment, or a `PersonReset`, ends it.
 //! - tag 22 `ServiceDirect` (task T552): `str name | u8 on (0 or 1)`: whether people may write to the service directly.
 //! - tag 24 `Administrator` (task T572): `str email | u8 on (0 or 1)`: whether the person is an administrator of the server.
+//! - tag 25 `Joining` (task T637): `u8 domains (0 to 10) | str domain, for each`, and unless there are none
+//!   `bytes[32] bootstrap_pub | u64 made_ms | u64 expires_ms`: the link everybody at these domains may join with, in place
+//!   of the one before. With no domains there is no link any more.
 //! - tag 23 `ServiceLooks` (task T554): `str name | u8 on (0 or 1)`: whether the service may read rooms it is not in.
 //!
 //! A raw session token is never in a record: only its SHA-256.
@@ -63,6 +66,7 @@ use crewcraft_proto::message::CodecError;
 
 use crewcraft_authz::{Capabilities, Capability, Grant, Record};
 
+use crate::joining::{JoiningLink, MAX_DOMAINS};
 use crate::seal::{KEY_ID_BYTES, NONCE_BYTES, Sealed, TAG_BYTES};
 
 /// Longest string field, in bytes.
@@ -206,6 +210,10 @@ pub enum AccountOp {
     PersonExpected {
         email: String,
     },
+    /// The link an organization's people join with, from now on; `None`: no longer any (task T637).
+    Joining {
+        link: Option<JoiningLink>,
+    },
     /// The person starts over: only a new invitation lets them in again (task T468).
     PersonReset {
         email: String,
@@ -283,6 +291,7 @@ impl fmt::Debug for AccountOp {
             AccountOp::Moderator { email, on } => write!(f, "Moderator {{ email: {email:?}, on: {on} }}"),
             AccountOp::Administrator { email, on } => write!(f, "Administrator {{ email: {email:?}, on: {on} }}"),
             AccountOp::PersonExpected { email } => write!(f, "PersonExpected {{ email: {email:?} }}"),
+            AccountOp::Joining { link } => write!(f, "Joining {{ domains: {:?}, .. }}", link.as_ref().map(|link| &link.domains)),
             AccountOp::PersonReset { email } => write!(f, "PersonReset {{ email: {email:?} }}"),
             AccountOp::SessionRevoked { .. } => f.write_str("SessionRevoked { .. }"),
             AccountOp::SignedIn { email, device_id, counter, .. } => {
@@ -415,6 +424,19 @@ pub fn encode_account_op(op: &AccountOp) -> Result<Vec<u8>, CodecError> {
         AccountOp::PersonExpected { email } => {
             out.push(21);
             put_str(&mut out, email)?;
+        }
+        AccountOp::Joining { link } => {
+            out.push(25);
+            let domains = link.as_ref().map(|link| link.domains.as_slice()).unwrap_or_default();
+            out.push(u8::try_from(domains.len()).ok().filter(|count| usize::from(*count) <= MAX_DOMAINS).ok_or(CodecError::FieldLength)?);
+            for domain in domains {
+                put_str(&mut out, domain)?;
+            }
+            if let Some(JoiningLink { bootstrap_pub, made_ms, expires_ms, .. }) = link {
+                out.extend_from_slice(bootstrap_pub);
+                out.extend_from_slice(&made_ms.to_be_bytes());
+                out.extend_from_slice(&expires_ms.to_be_bytes());
+            }
         }
         AccountOp::PersonReset { email } => {
             out.push(19);
@@ -627,6 +649,18 @@ pub fn decode_account_op(bytes: &[u8]) -> Result<AccountOp, CodecError> {
             }
         }
         21 => AccountOp::PersonExpected { email: r.str()? },
+        25 => {
+            let count = r.u8()?;
+            if usize::from(count) > MAX_DOMAINS {
+                return Err(CodecError::FieldLength);
+            }
+            let domains = (0..count).map(|_| r.str()).collect::<Result<Vec<_>, _>>()?;
+            let link = match count {
+                0 => None,
+                _ => Some(JoiningLink { domains, bootstrap_pub: r.array()?, made_ms: r.u64()?, expires_ms: r.u64()? }),
+            };
+            AccountOp::Joining { link }
+        }
         8 => AccountOp::SessionCreated { token_sha256: r.array()?, email: r.str()?, device_id: r.u64()?, created_ms: r.u64()? },
         9 => AccountOp::SessionRevoked { token_sha256: r.array()? },
         10 => AccountOp::SignedIn { email: r.str()?, device_id: r.u64()?, counter: r.u64()?, token_sha256: r.array()?, created_ms: r.u64()? },

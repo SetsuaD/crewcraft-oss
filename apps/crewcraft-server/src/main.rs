@@ -41,6 +41,7 @@ use crewcraft_server::guest_lab;
 #[cfg(unix)]
 use crewcraft_server::health::{self, Report};
 use crewcraft_server::identity_config;
+use crewcraft_server::joining_admin;
 use crewcraft_server::keeping_admin;
 use crewcraft_server::lab_admin::{self, DisplayFailed, IssuedCode, ProtectedDisplay};
 use crewcraft_server::lab_installation::LabInstallation;
@@ -92,6 +93,13 @@ crewcraft-server export <data-directory> <new-directory> --room <room> [--from <
 crewcraft-server invite <data-directory> <email> [--invitation-file <new-file>]
     Invite a person; shows the code and link in a private interactive terminal, or writes them to a new owner-only
     file.
+crewcraft-server joining-link <data-directory> make <domain>... [--days <days>] [--invitation-file <new-file>]
+    Make one link for everybody at your organization, in place of an invitation for each: whoever opens it and signs in
+    at your identity provider with an address at one of the domains gets an account. Shown as invite shows one. It works
+    for 30 days, or up to 365; a new one ends the one before. Only for a server with an identity provider (identity.toml).
+crewcraft-server joining-link <data-directory> show
+crewcraft-server joining-link <data-directory> end
+    Say until when there is such a link and for whom, or end it. People who joined with it stay.
 crewcraft-server person-add <data-directory> <email>
     Add a person before they sign in for the first time: others can write to them and put them in rooms, and they find
     all of it when they come. They still need an invitation (invite). person-reset takes this back.
@@ -288,6 +296,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [command, data, email, flag, path] if command == "invite" && flag == "--invitation-file" => {
             invite(Path::new(data), text_arg(email)?, Some(Path::new(path)))?
         }
+        [command, data, what, rest @ ..] if command == "joining-link" => joining_link(Path::new(data), text_arg(what)?, rest)?,
         [command, data, email] if command == "person-add" => person_add(Path::new(data), &lab_email(email)?)?,
         [command, data, email] if command == "person-devices" => person_devices(Path::new(data), &lab_email(email)?)?,
         [command, data, email, device] if command == "person-revoke" => person_revoke(Path::new(data), &lab_email(email)?, text_arg(device)?)?,
@@ -1049,6 +1058,61 @@ fn invite(data: &Path, email: &str, invitation_file: Option<&Path>) -> io::Resul
     person_admin::code_shown(now_in(&Audit::open(data)), &address).map_err(io::Error::other)?;
     if let Some(path) = invitation_file {
         println!("Invitation for {email} written to {} (readable by its owner only)", path.display());
+    }
+    Ok(())
+}
+
+/// `joining-link` (task T637): make the one link an organization's people join with, say what there is, or end it.
+fn joining_link(data: &Path, what: &str, rest: &[OsString]) -> io::Result<()> {
+    match (what, rest) {
+        ("show", []) => {
+            let says = ask_or_open!(data, running => running.joining_show()?, {
+                let (installation, _) = open_offline(data)?;
+                joining_admin::show(&installation.accounts, now_ms())
+            });
+            println!("{says}");
+            Ok(())
+        }
+        ("end", []) => {
+            let ended = ask_or_open!(data, running => running.joining_end()?, {
+                let (mut installation, _) = open_offline(data)?;
+                joining_admin::end(&mut installation.accounts, now_in(&Audit::open(data))).map_err(io::Error::other)?
+            });
+            println!("{}", if ended { "The joining link no longer works." } else { "There was no joining link." });
+            Ok(())
+        }
+        ("make", rest) => make_joining_link(data, rest),
+        _ => Err(usage("joining-link is followed by make, show or end")),
+    }
+}
+
+fn make_joining_link(data: &Path, rest: &[OsString]) -> io::Result<()> {
+    let (mut domains, mut days, mut file) = (Vec::new(), joining_admin::DAYS, None);
+    let mut words = rest.iter();
+    while let Some(word) = words.next() {
+        match text_arg(word)? {
+            "--days" => {
+                let given = words.next().ok_or_else(|| usage("--days is followed by a number"))?;
+                days = text_arg(given)?.parse().map_err(|_| usage("--days is followed by a number"))?;
+            }
+            "--invitation-file" => file = Some(Path::new(words.next().ok_or_else(|| usage("--invitation-file is followed by a new file"))?)),
+            option if option.starts_with("--") => return Err(usage_owned(format!("unknown joining-link option {option:?}"))),
+            domain => domains.push(domain),
+        }
+    }
+    let mut display = link_display(data, invitation_out(file)?)?;
+    if display.signin.is_none() {
+        return Err(usage("a joining link needs an identity provider that says who somebody is (identity.toml); use invite"));
+    }
+    let made = ask_or_open!(data, running => running.joining_make(days, &domains, |who, code| display.show_text(who, code).is_ok()), {
+        let (mut installation, _) = open_offline(data)?;
+        joining_admin::make(&mut installation.accounts, &domains, days, now_ms(), &mut display)
+            .and_then(|_| joining_admin::shown(now_in(&Audit::open(data)), &domains, days))
+            .map_err(io::Error::other)
+    });
+    made?;
+    if let Some(path) = file {
+        println!("The joining link is written to {} (readable by its owner only)", path.display());
     }
     Ok(())
 }

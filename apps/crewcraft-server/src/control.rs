@@ -41,6 +41,9 @@
 //! - `[VERSION, "invite", email]` is answered `["code", email, code]`; the command shows or writes the code and
 //!   answers `["shown"]` (anything else, or silence, withdraws the invitation, as a failed display does offline),
 //!   and the server ends with `["ok"]`;
+//! - `[VERSION, "joining-make", days, domains with a space between]` is answered as `invite` is, with whom the link is for
+//!   in place of the email; `[VERSION, "joining-show"]` is answered `["ok", sentence]`, and `[VERSION, "joining-end"]`
+//!   `["ok", "changed"]` or `["ok", "already so"]` (task T637);
 //! - `[VERSION, "service-create", name]` is answered `["ok"]` (task T620c), and `[VERSION, "service-remove", name]`
 //!   `["ok", rooms]`, the number of rooms the service was taken out of (task T620i);
 //! - `[VERSION, "service-code", name]` is answered as `invite` is, with the service's address in place of the email;
@@ -88,6 +91,7 @@ use crate::erase;
 use crate::export;
 use crate::group_admin;
 use crate::health::{HealthProbe, Report};
+use crate::joining_admin;
 use crate::keeping_admin;
 use crate::lab_admin::{self, AdminError, DisplayFailed, InviteReceipt, IssuedCode, ProtectedDisplay};
 use crate::person_admin::{self, Farewell};
@@ -224,6 +228,18 @@ fn answer(
             // The address the store has: `invite` canonicalises it too.
             return invite(&mut peer, accounts, issue, || person_admin::code_shown(record, &canonical(email)?));
         }
+        [VERSION, "joining-make", days, domains] => {
+            let domains: Vec<&str> = domains.split_whitespace().collect();
+            let days = days.parse().unwrap_or(0);
+            let issue = |accounts: &mut AccountStore, display: &mut dyn ProtectedDisplay| {
+                joining_admin::make(accounts, &domains, days, record.now_ms, display)
+            };
+            return invite(&mut peer, accounts, issue, || joining_admin::shown(record, &domains, days));
+        }
+        [VERSION, "joining-show"] => {
+            accounts_change(accounts, |accounts| Ok(joining_admin::show(accounts, record.now_ms))).map(|says| vec!["ok".to_owned(), says])
+        }
+        [VERSION, "joining-end"] => accounts_change(accounts, |accounts| joining_admin::end(accounts, record)).map(changed_reply),
         [VERSION, "service-code", name] => {
             let issue = |accounts: &mut AccountStore, display: &mut dyn ProtectedDisplay| {
                 lab_admin::invite_service(accounts, name, None, record.now_ms, display).map_err(|error| service_admin::explain_invite(name, &error))
@@ -507,7 +523,7 @@ fn invite(
         };
     }
     // Nobody saw the code: take the invitation back, as the offline command does when its display fails.
-    let withdrawn = accounts.lock().is_ok_and(|mut accounts| matches!(accounts.revoke_invite(&receipt.bootstrap_pub), Ok(true)));
+    let withdrawn = accounts.lock().is_ok_and(|mut accounts| lab_admin::withdraw(&mut accounts, &receipt.bootstrap_pub));
     write_message(peer, &["error", &debug_text(AdminError::DisplayFailed { withdrawn })])
 }
 
@@ -602,6 +618,26 @@ impl ControlClient {
     /// says so, as offline.
     pub fn invite(self, email: &str, show: impl FnOnce(&str, &str) -> bool) -> io::Result<()> {
         self.code_exchange(&[VERSION, "invite", email], show)
+    }
+
+    /// Make the joining link (task T637), as `invite` does an invitation; `show` gets whom it is for.
+    pub fn joining_make(self, days: u64, domains: &[&str], show: impl FnOnce(&str, &str) -> bool) -> io::Result<()> {
+        self.code_exchange(&[VERSION, "joining-make", &days.to_string(), &domains.join(" ")], show)
+    }
+
+    /// What `joining_admin::show` says.
+    pub fn joining_show(mut self) -> io::Result<String> {
+        write_message(&mut self.0, &[VERSION, "joining-show"])?;
+        let reply = read_message(&mut self.0)?;
+        match reply.as_slice() {
+            [ok, says] if ok == "ok" => Ok(says.clone()),
+            other => Err(refused(other)),
+        }
+    }
+
+    /// End the joining link; `false` when there was none.
+    pub fn joining_end(self) -> io::Result<bool> {
+        self.changed(&[VERSION, "joining-end"])
     }
 
     /// Make the service account `name` (task T620c).

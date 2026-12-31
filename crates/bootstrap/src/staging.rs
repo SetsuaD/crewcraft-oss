@@ -24,12 +24,18 @@ pub(crate) enum StageError {
     Totp,
 }
 
+/// How long a setup begun with a joining link is kept (task T637). A connection lasts less than six minutes, and unlike an
+/// invitation, of which there is one setup at a time, a link has as many as people use it at once.
+const JOINING_MS: u64 = 10 * 60 * 1000;
+
 /// What `begin` stages: the invitation's person, the device's name and stable key identity, the drawn secret.
 pub(crate) struct Candidate<'a> {
     pub email: &'a str,
     pub device_name: &'a str,
     pub key_id: [u8; 32],
     pub secret: Zeroizing<[u8; 20]>,
+    /// The joining link the setup was begun with (task T637).
+    pub link: Option<[u8; 32]>,
 }
 
 pub(crate) struct Begun {
@@ -53,6 +59,8 @@ struct Pending {
     key_id: [u8; 32],
     secret: Zeroizing<[u8; 20]>,
     wrong_codes: u32,
+    /// The joining link, and until when the setup is kept.
+    link: Option<([u8; 32], u64)>,
 }
 
 pub(crate) struct Staging {
@@ -87,22 +95,33 @@ impl Staging {
         Ok(())
     }
 
-    /// Forget staged setups whose invitation is no longer live.
-    pub fn retain_live(&mut self, mut live: impl FnMut(&[u8; 32]) -> bool) {
-        self.pending.retain(|key, _| live(key));
+    /// Forget staged setups whose invitation or joining link is no longer live.
+    pub fn retain_live(&mut self, now_ms: u64, mut live: impl FnMut(&[u8; 32]) -> bool) {
+        self.pending.retain(|key, pending| match &pending.link {
+            None => live(key),
+            Some((link, until_ms)) => now_ms < *until_ms && live(link),
+        });
     }
 
     /// Stage a setup for `bootstrap_pub`, replacing (and so invalidating) any earlier attempt. Takes the limits first.
     pub fn begin(&mut self, source: &str, bootstrap_pub: &[u8; 32], candidate: Candidate<'_>, now_ms: u64) -> Result<Begun, StageError> {
         self.take_call(source, now_ms)?;
-        let Candidate { email, device_name, key_id, secret } = candidate;
+        let Candidate { email, device_name, key_id, secret, link } = candidate;
         let totp = Totp::with_defaults(secret.to_vec()).map_err(|_| StageError::Totp)?;
         let otpauth_uri = totp.otpauth_uri(ISSUER, email);
         let attempt = self.next_attempt;
         self.next_attempt = self.next_attempt.saturating_add(1);
         self.pending.insert(
             *bootstrap_pub,
-            Pending { attempt, email: email.to_string(), device_name: device_name.to_string(), key_id, secret, wrong_codes: 0 },
+            Pending {
+                attempt,
+                email: email.to_string(),
+                device_name: device_name.to_string(),
+                key_id,
+                secret,
+                wrong_codes: 0,
+                link: link.map(|link| (link, now_ms.saturating_add(JOINING_MS))),
+            },
         );
         Ok(Begun { attempt, otpauth_uri })
     }

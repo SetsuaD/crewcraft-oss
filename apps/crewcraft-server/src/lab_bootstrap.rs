@@ -53,7 +53,8 @@ pub fn bootstrap_handler_sharing(
     handler(Enroller::new(authority, StoreServices::new_shared(accounts, environment).with_throttle(throttle)), external)
 }
 
-/// As `bootstrap_handler_sharing`, and record each service device enrolled in `audit` (task T620k), as done by the service.
+/// As `bootstrap_handler_sharing`, and record in `audit` each service device enrolled (task T620k), as done by the service,
+/// and each person who made their account with the joining link (task T637), as done by them.
 /// The device's own name is not in the line: the enrolling program chose it, and `service-devices` lists it.
 pub fn bootstrap_handler_audited(
     accounts: Arc<Mutex<AccountStore>>,
@@ -64,10 +65,14 @@ pub fn bootstrap_handler_audited(
     audit: Arc<Audit>,
 ) -> impl Fn([u8; 32], &mut BootstrapStream) + Send + Sync + 'static {
     // The device is enrolled by now and nobody is at a terminal: what cannot be recorded is counted and shown by `health`.
+    let joins = Arc::clone(&audit);
+    let joined = move |email: &str, now_ms: u64| {
+        let _ = joins.record(email, &["person.join", email], now_ms);
+    };
     let enrolled = move |name: &str, device: u64, now_ms: u64| {
         let _ = audit.record(&service::address(name), &["service.enroll", name, "device", &device.to_string()], now_ms);
     };
-    let services = StoreServices::new_shared(accounts, environment).with_throttle(throttle).on_service_enrolled(enrolled);
+    let services = StoreServices::new_shared(accounts, environment).with_throttle(throttle).on_service_enrolled(enrolled).on_person_joined(joined);
     handler(Enroller::new(authority, services), external)
 }
 

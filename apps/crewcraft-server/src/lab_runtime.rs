@@ -343,6 +343,6 @@ impl Admission for InstalledAdmission {
 
     fn bootstrap_key_live(&self, public_key: &[u8; 32]) -> bool {
         let now_ms = (self.now_ms)();
-        self.accounts.lock().is_ok_and(|accounts| accounts.is_invite_pending(public_key, now_ms))
+        self.accounts.lock().is_ok_and(|accounts| accounts.bootstrap_key_live(public_key, now_ms))
     }
 }

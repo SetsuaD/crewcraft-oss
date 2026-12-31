@@ -37,6 +37,7 @@ use crate::account_journal::{AccountJournal, AppendError, OpenError};
 use crate::account_op::{AccountOp, FORMAT, MAX_CERT, MAX_STR, NewPerson, decode_account_op, encode_account_op};
 use crate::devices::{Device, DeviceError, Devices};
 use crate::invites::{Invite, InviteBook, InviteError};
+use crate::joining::JoiningLink;
 use crate::seal::{SealError, Sealed, ServiceKey};
 use crate::service;
 
@@ -220,6 +221,8 @@ pub struct AccountStore<L: AppendLog = AccountJournal> {
     key: ServiceKey,
     people: BTreeMap<String, Person>,
     invites: InviteBook,
+    /// The link an organization's people join with (`joining`, task T637), also when it is over.
+    pub(crate) joining: Option<JoiningLink>,
     devices: Devices,
     /// Device id by SPKI SHA-256, every device ever registered (revoked ones too).
     keys: BTreeMap<[u8; 32], u64>,
@@ -299,6 +302,7 @@ impl<L: AppendLog> AccountStore<L> {
             key,
             people: BTreeMap::new(),
             invites: InviteBook::new(),
+            joining: None,
             devices: Devices::new(),
             keys: BTreeMap::new(),
             certificates: BTreeMap::new(),
@@ -356,7 +360,7 @@ impl<L: AppendLog> AccountStore<L> {
     }
 
     /// Validate, append, apply. The caller gets `Ok` only once the record is durable and applied.
-    fn commit(&mut self, op: AccountOp) -> Result<(), StoreError> {
+    pub(crate) fn commit(&mut self, op: AccountOp) -> Result<(), StoreError> {
         if self.poisoned {
             return Err(StoreError::Poisoned);
         }
@@ -471,6 +475,13 @@ impl<L: AppendLog> AccountStore<L> {
             AccountOp::PersonReset { email } => {
                 canonical(email)?;
                 if self.knows(email) || self.invites.holds_for(email) { Ok(()) } else { Err(StoreError::NoSuchPerson) }
+            }
+            AccountOp::Joining { link } => {
+                if link.as_ref().is_none_or(JoiningLink::valid) {
+                    Ok(())
+                } else {
+                    Err(StoreError::BadField)
+                }
             }
             AccountOp::PersonExpected { email } => {
                 canonical(email)?;
@@ -646,6 +657,10 @@ impl<L: AppendLog> AccountStore<L> {
                 } else {
                     role.remove(email)
                 };
+                Ok(())
+            }
+            AccountOp::Joining { link } => {
+                self.joining = link.clone();
                 Ok(())
             }
             AccountOp::PersonExpected { email } => {

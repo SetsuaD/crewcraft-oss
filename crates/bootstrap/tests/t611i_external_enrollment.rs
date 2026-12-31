@@ -40,7 +40,12 @@ impl FakeProvider {
     fn new(email: Option<&str>) -> Arc<Self> {
         Arc::new(Self {
             begin_fails: false,
-            identity: Mutex::new(Some(VerifiedIdentity { issuer: ISSUER.into(), subject: "sub-alice".into(), email: email.map(str::to_owned) })),
+            identity: Mutex::new(Some(VerifiedIdentity {
+                issuer: ISSUER.into(),
+                subject: "sub-alice".into(),
+                email: email.map(str::to_owned),
+                email_verified: false,
+            })),
             begins: AtomicUsize::new(0),
             verified: Mutex::new(Vec::new()),
             shared: OnceLock::new(),

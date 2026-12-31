@@ -47,6 +47,11 @@
 //!    provider identity must be the one they are bound to. A refused check closes with `ERR_EXTERNAL_REFUSED` and
 //!    nothing durable; the nonce was used, so the person starts again on a new connection.
 //!
+//! With the joining link (task T637) the same two requests make an account for whoever the provider signs in, at one of
+//! the link's domains, who has none. Everybody has the same key then, so the attempt is staged, and its nonce bound,
+//! under a key of its own; once the provider vouches for the person's address, `Services::join` makes the invitation
+//! that key stands for, and everything goes on as with an invitation somebody was sent.
+//!
 //! A service account's device (task T620b) enrolls with ONE request, `EnrollService`: a service has no password and no
 //! authenticator, so there is nothing to stage. Whether a connection enrolls a person's device or a service's is
 //! decided by the invitation the store holds for its bootstrap key, never by which request arrives: `EnrollService`
@@ -77,8 +82,10 @@ use crewcraft_pki::{Authority, Claims, csr_key_id};
 use crewcraft_proto::bootstrap::{BootstrapRequest, BootstrapResponse, decode_bootstrap_request, encode_bootstrap_response};
 use crewcraft_proto::frame::{Decoder, encode};
 use crewcraft_server_core::devices::MAX_NAME_CHARS;
+use crewcraft_server_core::joining::JoinRefusal;
 use crewcraft_server_core::service;
 use rand_core::{OsRng, RngCore};
+use sha2::{Digest, Sha256};
 
 use staging::{Candidate, Confirmed, StageError, Staging};
 
@@ -101,6 +108,8 @@ pub const ERR_EXTERNAL_REFUSED: u16 = 7;
 /// Another device: the password or the code is not the account's, or too many wrong ones were tried (task T418b). The
 /// answer does not say which. The connection is closed; the invitation stays live for a new one.
 pub const ERR_NOT_CONFIRMED: u16 = 8;
+/// A joining link, and the provider signed in somebody who has an account (task T637). The connection is closed.
+pub const ERR_HAS_ACCOUNT: u16 = 9;
 
 /// Everything that becomes durable together before the device is given its certificate.
 #[derive(Clone)]
@@ -173,6 +182,8 @@ pub struct VerifiedIdentity {
     pub subject: String,
     /// The token's `email` claim; it must be the invitation's address.
     pub email: Option<String>,
+    /// The token's `email_verified` claim. A joining link needs it: there the address says who the account is for.
+    pub email_verified: bool,
 }
 
 /// The server's identity provider, for enrollment through it (task T611i). `crewcraft-server` implements it over its
@@ -286,6 +297,17 @@ pub trait Services {
     /// The live invitation with this bootstrap key, as the store holds it (`None`: unknown, expired, consumed, revoked,
     /// or the store is poisoned).
     fn preview(&self, bootstrap_pub: &[u8; 32], now_ms: u64) -> Option<Preview>;
+
+    /// Whether this is the key of a joining link that works now (task T637).
+    fn joins(&self, _bootstrap_pub: &[u8; 32], _now_ms: u64) -> bool {
+        false
+    }
+
+    /// Make the invitation `place` for `email`, whom the provider signed in as `identity`, on a connection that came with
+    /// the joining link `link` (task T637).
+    fn join(&mut self, _link: &[u8; 32], _place: [u8; 32], _email: &str, _identity: &ExternalBinding, _now_ms: u64) -> Result<(), JoinRefusal> {
+        Err(JoinRefusal::NotAllowed)
+    }
 
     /// Whether this person already has an account, so that this enrollment is another device of theirs.
     fn has_person(&self, email: &str) -> bool;
@@ -570,8 +592,10 @@ pub fn receive_shared<S: Services>(
 
 /// One bootstrap connection, from its first admitted byte.
 pub struct BootstrapConnection {
-    /// The bootstrap key the peer was admitted with.
+    /// The bootstrap key the peer was admitted with; with a joining link, the key of this attempt.
     key: [u8; 32],
+    /// The joining link the peer was admitted with (task T637).
+    link: Option<[u8; 32]>,
     /// The peer's address, for the per-source limit.
     source: String,
     decoder: Decoder,
@@ -590,7 +614,7 @@ impl std::fmt::Debug for BootstrapConnection {
 impl BootstrapConnection {
     /// A connection for the peer admitted as `Class::Bootstrap(bootstrap_pub)` from `source`.
     pub fn new(bootstrap_pub: [u8; 32], source: &str) -> Self {
-        Self { key: bootstrap_pub, source: source.to_string(), decoder: Decoder::new(), state: State::Start, closed: false, job: None }
+        Self { key: bootstrap_pub, link: None, source: source.to_string(), decoder: Decoder::new(), state: State::Start, closed: false, job: None }
     }
 
     pub fn is_closed(&self) -> bool {
@@ -777,7 +801,15 @@ impl BootstrapConnection {
     /// `RedeemExternal`: the checks and limits of `redeem`, with no password, then a provider call to begin.
     fn redeem_external<S: Services>(&mut self, e: &mut Enroller<S>, id: u32, device_name: &str, csr: Vec<u8>) -> Step {
         let now = e.services.now_ms();
-        let Some(Preview { email, .. }) = e.services.preview(&self.key, now) else { return Step::Close };
+        let email = match e.services.preview(&self.key, now) {
+            Some(preview) => preview.email,
+            // Who it is, the provider says later.
+            None if e.services.joins(&self.key, now) => {
+                self.link = Some(self.key);
+                String::new()
+            }
+            None => return Step::Close,
+        };
         let name = device_name.trim();
         if name.is_empty() || name.chars().count() > MAX_NAME_CHARS || name.chars().any(char::is_control) {
             return error_close(id, ERR_BAD_REQUEST);
@@ -791,9 +823,13 @@ impl BootstrapConnection {
         let Some(mut drawn) = e.services.new_totp_secret() else { return error_close(id, ERR_UNAVAILABLE) };
         let secret = Zeroizing::new(drawn);
         drawn.zeroize();
+        if let Some(link) = &self.link {
+            self.key =
+                Sha256::new_with_prefix(b"crewcraft joining").chain_update(link).chain_update(key_id).chain_update(&secret[..]).finalize().into();
+        }
         let services = &e.services;
-        e.staging.retain_live(|key| services.preview(key, now).is_some());
-        let candidate = Candidate { email: &email, device_name: name, key_id, secret };
+        e.staging.retain_live(now, |key| services.preview(key, now).is_some() || services.joins(key, now));
+        let candidate = Candidate { email: &email, device_name: name, key_id, secret, link: self.link };
         let begun = match e.staging.begin(&self.source, &self.key, candidate, now) {
             Ok(begun) => begun,
             Err(StageError::RateLimited) => return error_close(id, ERR_RATE_LIMITED),
@@ -815,7 +851,8 @@ impl BootstrapConnection {
     ) -> Step {
         let State::StagedExternal(staged) = std::mem::replace(&mut self.state, State::Done) else { return Step::Close };
         let now = e.services.now_ms();
-        if e.services.preview(&self.key, now).is_none() {
+        // `join` asks about a joining link, after the provider answered.
+        if self.link.is_none() && e.services.preview(&self.key, now).is_none() {
             return Step::Close;
         }
         match e.staging.take_attempt(&self.source, &self.key, staged.attempt, now) {
@@ -833,6 +870,12 @@ impl BootstrapConnection {
     fn activate_external<S: Services>(&mut self, e: &mut Enroller<S>, awaiting: AwaitingExternal, identity: Option<VerifiedIdentity>) -> Step {
         let AwaitingExternal { attempt, csr, request_id: id } = awaiting;
         let now = e.services.now_ms();
+        if let Some(link) = self.link
+            && let Err(code) = self.join(e, &link, identity.as_ref(), now)
+        {
+            e.staging.finish(&self.key);
+            return error_close(id, code);
+        }
         let Some(Preview { email, next_device_id }) = e.services.preview(&self.key, now) else { return Step::Close };
         let same_person = |claimed: &str| normalize_email(claimed).is_ok_and(|claimed| claimed == email);
         let Some(identity) = identity.filter(|identity| identity.email.as_deref().is_some_and(same_person)) else {
@@ -841,7 +884,7 @@ impl BootstrapConnection {
             return error_close(id, ERR_EXTERNAL_REFUSED);
         };
         let confirmed = match e.staging.confirmed_elsewhere(&self.key, attempt) {
-            Some(confirmed) if confirmed.email == email => confirmed,
+            Some(confirmed) if self.link.is_some() || confirmed.email == email => confirmed,
             _ => return Step::Close,
         };
         let binding = ExternalBinding { issuer: identity.issuer, subject: identity.subject };
@@ -853,6 +896,18 @@ impl BootstrapConnection {
             Committed::Done(step) => step,
             Committed::NotWritten => error_close(id, ERR_UNAVAILABLE),
         }
+    }
+
+    /// Whoever the provider signed in gets an invitation, which this attempt's key stands for, or the code that says why not.
+    fn join<S: Services>(&self, e: &mut Enroller<S>, link: &[u8; 32], identity: Option<&VerifiedIdentity>, now: u64) -> Result<(), u16> {
+        let identity = identity.filter(|identity| identity.email_verified).ok_or(ERR_EXTERNAL_REFUSED)?;
+        let email = identity.email.as_deref().and_then(|email| normalize_email(email).ok()).ok_or(ERR_EXTERNAL_REFUSED)?;
+        let binding = ExternalBinding { issuer: identity.issuer.clone(), subject: identity.subject.clone() };
+        e.services.join(link, self.key, &email, &binding, now).map_err(|refusal| match refusal {
+            JoinRefusal::HasAccount => ERR_HAS_ACCOUNT,
+            JoinRefusal::NotAllowed => ERR_EXTERNAL_REFUSED,
+            JoinRefusal::Store(_) => ERR_UNAVAILABLE,
+        })
     }
 
     fn redeem<S: Services>(&mut self, e: &mut Enroller<S>, id: u32, device_name: &str, csr: Vec<u8>, password: &str) -> Step {
@@ -886,9 +941,9 @@ impl BootstrapConnection {
         let secret = Zeroizing::new(drawn);
         drawn.zeroize();
         let services = &e.services;
-        e.staging.retain_live(|key| services.preview(key, now).is_some());
+        e.staging.retain_live(now, |key| services.preview(key, now).is_some() || services.joins(key, now));
         // The limits are taken inside `begin`, before any password hashing.
-        let candidate = Candidate { email: &email, device_name: name, key_id, secret };
+        let candidate = Candidate { email: &email, device_name: name, key_id, secret, link: None };
         let begun = match e.staging.begin(&self.source, &self.key, candidate, now) {
             Ok(begun) => begun,
             Err(StageError::RateLimited) => return error_close(id, ERR_RATE_LIMITED),

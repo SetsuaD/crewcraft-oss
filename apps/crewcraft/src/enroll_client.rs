@@ -40,6 +40,9 @@ pub const ERR_RATE_LIMITED: u16 = 3;
 /// The server's code for "that is not this account's password and code", answering `ConfirmTotp` for someone who has an
 /// account (`crewcraft_bootstrap::ERR_NOT_CONFIRMED`, task T418b).
 pub const ERR_NOT_CONFIRMED: u16 = 8;
+/// The server's code for "you have an account already", answering `ConfirmExternal` on a joining link
+/// (`crewcraft_bootstrap::ERR_HAS_ACCOUNT`, task T637).
+pub const ERR_HAS_ACCOUNT: u16 = 9;
 
 /// A device's signing request for enrolling through the server's identity provider: no password (task T611i).
 pub struct ExternalEnrollmentRequest<'a> {
