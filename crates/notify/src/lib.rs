@@ -13,6 +13,7 @@
 //! A key names what a notification is about (the app uses the room). There is one notification a key: showing a key
 //! again takes the place of what is up for it.
 
+use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -33,6 +34,8 @@ pub struct App {
     /// Windows: the application user model id toasts are sent under. It is registered for the signed-in person, so a
     /// toast carries the app's name without an installer having to say so.
     pub id: String,
+    /// Windows: the picture file beside that name. Without one Windows shows a picture of its own.
+    pub icon: Option<PathBuf>,
     /// Linux: the name of the app's desktop entry and of its icon, without `.desktop`.
     pub desktop_entry: String,
 }

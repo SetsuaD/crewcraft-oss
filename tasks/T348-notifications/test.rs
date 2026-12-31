@@ -253,3 +253,13 @@ fn no_notifications_is_said_in_the_status_line_and_a_log_has_no_label_and_no_wor
     let logged = format!("{:?}", told("plans", 9, BO, "<p>the secret plan</p>"));
     assert!(logged.contains("plans") && !logged.contains("secret") && !logged.contains(BO), "{logged}");
 }
+
+#[test]
+fn a_service_is_named_in_a_notification_as_in_the_room() {
+    let mut h = chat();
+    newest(&mut h, "plans", 2, "service:monitor", "<p>the disk is full</p>");
+    assert_eq!(asked(&mut h), [show("plans", "plans", "monitor (service): the disk is full")]);
+    // Words that only start like a service's address are not one.
+    newest(&mut h, "plans", 3, "service: monitor", "<p>hello</p>");
+    assert_eq!(asked(&mut h), [show("plans", "plans", "service: monitor: hello")]);
+}

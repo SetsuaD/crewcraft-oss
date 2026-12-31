@@ -5,8 +5,8 @@
 //! wrappers of Microsoft's `windows` and `windows-registry` crates.
 //!
 //! An app without a package is known to the toast system by an application user model id. The id is registered for
-//! the signed-in person (`HKCU\Software\Classes\AppUserModelId\<id>`, value `DisplayName`), which is what puts the
-//! app's name on the toast; nothing else is written. A toast is heard only while the app runs, so the app takes its
+//! the signed-in person (`HKCU\Software\Classes\AppUserModelId\<id>`, values `DisplayName` and `IconUri`), which is what puts
+//! the app's name and icon on the toast; nothing else is written. A toast is heard only while the app runs, so the app takes its
 //! toasts down as it closes, and at start takes down any an earlier run left.
 
 use std::collections::HashMap;
@@ -44,6 +44,10 @@ impl Toasts {
             .map_err(|error| format!("the app's name for notifications could not be registered: {error}"))?;
         key.set_string("DisplayName", app.name.as_str())
             .map_err(|error| format!("the app's name for notifications could not be registered: {error}"))?;
+        // The name stays without its picture when that cannot be said: a notification without one is still a notification.
+        if let Some(icon) = &app.icon {
+            let _ = key.set_string("IconUri", icon.to_string_lossy().as_ref());
+        }
         let id = HSTRING::from(app.id.as_str());
         let notifier = ToastNotificationManager::CreateToastNotifierWithId(&id).map_err(said("Windows gave no notifier"))?;
         // Toasts left by an earlier run cannot be chosen any more (nothing listens for them): take them down.
