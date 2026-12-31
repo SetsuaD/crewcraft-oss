@@ -128,7 +128,9 @@ impl Window {
         egui::Panel::top("crewcraft-files-page-header").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.heading("Files");
-                if ui.button("Refresh files").clicked() {
+                let again = ui.button("Refresh files");
+                crate::focus_if(&mut self.focus_to, crate::Return::Area, &again);
+                if again.clicked() {
                     self.find_files(Ask { after: None, ..self.files_page.ask.clone() });
                 }
                 // Storage use against the quota (T332b).
@@ -312,6 +314,9 @@ impl Window {
         if older.is_some() || again {
             self.files_page.failed = None;
             self.ask_files();
+        }
+        if again {
+            self.focus_to = Some(crate::Return::Area);
         }
     }
 }

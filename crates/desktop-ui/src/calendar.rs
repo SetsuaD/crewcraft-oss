@@ -350,7 +350,9 @@ impl Window {
                 let page =
                     self.attendance.shown.is_some() || self.notes.page.is_some() || self.meeting_roles.page.is_some() || self.answers.page.is_some();
                 if self.guest_lobby.panel.is_none() && !page {
-                    if ui.button("Previous week").clicked() {
+                    let previous = ui.button("Previous week");
+                    crate::focus_if(&mut self.focus_to, crate::Return::Area, &previous);
+                    if previous.clicked() {
                         weeks = Some(self.calendar.weeks - 1);
                     }
                     if ui.button("This week").clicked() {

@@ -132,6 +132,7 @@ impl Window {
         for (label, scope, room) in choices {
             let is = now.scope == scope && now.room == room;
             let button = ui.add(Button::selectable(is, label).truncate().min_size(vec2(0.0, TOUCH_TARGET)));
+            crate::focus_if(&mut self.focus_to, crate::Return::Area, &button);
             if button.clicked() && !is {
                 chosen = Some(Ask { query: now.query.clone(), scope, room, after: None });
             }
@@ -194,6 +195,9 @@ impl Window {
         if older.is_some() || again {
             self.find.failed = None;
             self.actions.push(Action::Room(Command::Find(self.find.ask.clone())));
+        }
+        if again {
+            self.focus_to = Some(crate::Return::Area);
         }
     }
 }

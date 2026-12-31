@@ -1505,6 +1505,10 @@ enum Return {
     Calls,
     Files,
     Saved,
+    /// The first control in the area that is open: one of those panes, the Calendar or what a search found (T596).
+    Area,
+    /// Remove from saved, in this row of the Saved pane.
+    Unsave(usize),
     /// The message search box, or its Search button.
     SearchBox,
     SearchButton,
@@ -2914,6 +2918,9 @@ impl Window {
                 self.about_button(ui, false);
             })
         });
+        if self.area_open() {
+            self.go_to.beside = Some(ui.available_rect_before_wrap());
+        }
         if self.activity_filter.is_some() {
             self.activity_ui(ui);
             return;
@@ -2951,6 +2958,7 @@ impl Window {
             }
         });
         if self.find.open {
+            self.go_to.beside = Some(ui.available_rect_before_wrap());
             self.find_page_ui(ui, false);
             return;
         }
@@ -3751,6 +3759,7 @@ impl Window {
         self.focus = Some((room.to_owned(), parent.unwrap_or(cursor)));
         self.focus_scrolled = false;
         self.phone_pane = PhonePane::Conversation;
+        self.go_to.in_composer = false;
         self.opening = Some((room.to_owned(), cursor, false));
         self.continue_opening(room);
     }
@@ -3783,6 +3792,10 @@ impl Window {
         if self.focus.as_ref().is_none_or(|(_, focus)| *focus != on) {
             self.focus = Some((room.to_owned(), on));
             self.focus_scrolled = false;
+        }
+        // Unless it had to be loaded and the person began to write meanwhile.
+        if !self.go_to.in_composer {
+            self.focus_to = Some(Return::Message(cursor));
         }
     }
 
@@ -4016,8 +4029,9 @@ impl Window {
                     (ActivityFilter::Mentions, "Mentions"),
                     (ActivityFilter::Saved, "Saved activity"),
                 ] {
-                    if ui.add(egui::Button::selectable(filter == choice, label).min_size(egui::vec2(0.0, TOUCH_TARGET))).clicked() && filter != choice
-                    {
+                    let button = ui.add(egui::Button::selectable(filter == choice, label).min_size(egui::vec2(0.0, TOUCH_TARGET)));
+                    focus_if(&mut self.focus_to, Return::Area, &button);
+                    if button.clicked() && filter != choice {
                         selection = Some(choice);
                     }
                 }
@@ -4042,6 +4056,8 @@ impl Window {
         }
         if let Some(through) = mark {
             self.activity_marking = Some(through);
+            // The button cannot be pressed twice.
+            self.focus_to = Some(Return::Area);
             self.actions.push(Action::Room(Command::MarkActivitySeen { through }));
         }
         let mut destination = None;
@@ -4117,6 +4133,11 @@ impl Window {
         self.thread_opener = None;
         self.focus = None;
         self.phone_pane = PhonePane::Conversation;
+        if thread && self.message_cursors(&item.room).contains(&item.target) {
+            self.focus_to = Some(Return::Message(item.target));
+        } else {
+            self.back_to_box();
+        }
     }
 
     /// Whether the person's Saved area is open (T343).
@@ -4227,7 +4248,9 @@ impl Window {
         egui::Panel::top("crewcraft-saved-header").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.heading("Saved messages");
-                if ui.button("Refresh saved messages").clicked() {
+                let refresh = ui.button("Refresh saved messages");
+                focus_if(&mut self.focus_to, Return::Area, &refresh);
+                if refresh.clicked() {
                     self.actions.push(Action::Room(Command::ListSaved));
                 }
                 if ui.button("Close saved messages").clicked() {
@@ -4247,9 +4270,12 @@ impl Window {
                 ui.label("No saved messages yet.");
             }
             Some(messages) => {
+                let messages = &messages;
                 ScrollArea::vertical().id_salt("saved").auto_shrink(false).show(ui, |ui| {
-                    for message in &messages {
-                        ui.push_id((&message.room, message.cursor), |ui| {
+                    for (index, message) in messages.iter().enumerate() {
+                        // Its own id: the keyboard stays in this row when one above it goes away.
+                        let row = egui::UiBuilder::new().scope_id(egui::Id::unique(("crewcraft-saved", &message.room, message.cursor)));
+                        ui.scope_builder(row, |ui| {
                             let room = format!("in {}", self.rooms.label(&message.room));
                             row_or_lines(ui, &format!("{} {room} Edited", message.author), |ui| {
                                 self.faces.draw(ui, &message.author, &message.author, pictures::SMALL);
@@ -4264,8 +4290,16 @@ impl Window {
                                 if ui.button("Open message").clicked() {
                                     open = Some((message.room.clone(), message.cursor));
                                 }
-                                if ui.button("Remove from saved").clicked() {
+                                let button = ui.button("Remove from saved");
+                                focus_if(&mut self.focus_to, Return::Unsave(index), &button);
+                                if button.gained_focus() {
+                                    button.scroll_to_me(None);
+                                }
+                                if button.clicked() {
                                     remove = Some((message.room.clone(), message.cursor));
+                                    // The row goes away once the server has done it: on to the one after it, or before it.
+                                    let next = if index + 1 < messages.len() { Some(index + 1) } else { index.checked_sub(1) };
+                                    self.focus_to = Some(next.map_or(Return::Area, Return::Unsave));
                                 }
                             });
                             ui.separator();
@@ -4344,7 +4378,9 @@ impl Window {
         egui::Panel::top("crewcraft-files-header").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("Files");
-                if ui.button("Refresh files").clicked() {
+                let again = ui.button("Refresh files");
+                focus_if(&mut self.focus_to, Return::Area, &again);
+                if again.clicked() {
                     refresh = true;
                 }
                 // Storage use against the quota (T332b).
@@ -4539,7 +4575,8 @@ impl Window {
         ScrollArea::vertical().id_salt(("thread", room, parent)).max_height(ui.available_height() - below).auto_shrink(false).show(ui, |ui| {
             // The message is in the conversation too, and there it takes the returning focus unless it was chosen here.
             let mut elsewhere = None;
-            let focus_to = if self.selected_thread.is_some() { &mut self.focus_to } else { &mut elsewhere };
+            let answer = matches!(&self.focus_to, Some(Return::Message(at)) if self.parent_of(room, *at) == Some(parent));
+            let focus_to = if answer || self.selected_thread.is_some() { &mut self.focus_to } else { &mut elsewhere };
             for row in &rows {
                 if look.posts {
                     posts::head_ui(ui, row, &look);

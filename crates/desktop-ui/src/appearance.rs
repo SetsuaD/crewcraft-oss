@@ -304,6 +304,10 @@ pub(crate) fn color(theme: &Theme, variant: Variant, token: &str) -> Color32 {
     theme.palette(variant).get(token).map_or(Color32::MAGENTA, |c| Color32::from_rgb(c.r, c.g, c.b))
 }
 
+/// The line around what has the keyboard, which egui draws like a pressed control, or like a selection for a box to write in.
+/// Wider than the 1 of every other line: in a high contrast theme both may have the same color.
+const FOCUS_WIDTH: f32 = 2.5;
+
 /// The egui style for a theme in one variant. A theme without a dark palette draws its light one in both, as
 /// `Theme::palette` does. The window's font stays the bundled Inter; the theme's type sizes and radii apply.
 pub fn style(theme: &Theme, variant: Variant) -> Style {
@@ -327,7 +331,7 @@ pub fn style(theme: &Theme, variant: Variant) -> Style {
     visuals.warn_fg_color = c("warning");
     visuals.error_fg_color = c("danger");
     visuals.selection.bg_fill = c("accent-soft");
-    visuals.selection.stroke = Stroke::new(1.0, c("accent"));
+    visuals.selection.stroke = Stroke::new(FOCUS_WIDTH, c("accent"));
     visuals.window_corner_radius = large;
     visuals.menu_corner_radius = medium;
     visuals.text_cursor.stroke = Stroke::new(2.0, c("accent"));
@@ -350,7 +354,7 @@ pub fn style(theme: &Theme, variant: Variant) -> Style {
     // (T415): `accent-pressed` with `on-accent` does neither.
     widgets.active.bg_fill = c("accent-soft");
     widgets.active.weak_bg_fill = c("accent-soft");
-    widgets.active.bg_stroke = Stroke::new(1.0, c("focus-ring"));
+    widgets.active.bg_stroke = Stroke::new(FOCUS_WIDTH, c("focus-ring"));
     widgets.active.fg_stroke = Stroke::new(2.0, c("text"));
     widgets.open.bg_fill = c("accent-soft");
     widgets.open.weak_bg_fill = c("accent-soft");

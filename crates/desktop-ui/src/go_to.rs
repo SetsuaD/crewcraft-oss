@@ -154,7 +154,7 @@ impl Do {
             Self::PreviousRoom => "Go to the previous room",
             Self::NextRoom => "Go to the next room",
             Self::NextUnread => "Go to the next unread room",
-            Self::NextPart => "Go between the rooms, the message box and what is open beside them",
+            Self::NextPart => "Go to the next part of the window",
             Self::Attach => "Attach a file",
             Self::Format => "Show or hide the buttons that format a message",
             Self::Members => "Show or hide the members of this room",
@@ -329,6 +329,9 @@ impl Window {
         if self.sections.offered {
             can.push(Do::Sections);
         }
+        if self.area_open() || self.find.open {
+            can.extend((!self.go_to.narrow).then_some(Do::NextPart));
+        }
         if let Some(room) = self.room_shown() {
             let settings = self.rooms.settings(room);
             let writes = self.has_message_box(room);
@@ -412,10 +415,16 @@ impl Window {
         can
     }
 
+    /// Whether an area of the title bar is open, which is there instead of the rooms and the conversation.
+    pub(crate) fn area_open(&self) -> bool {
+        self.activity_filter.is_some() || self.calendar.open || self.saved_view || self.files_view.is_some() || self.calls_page.open
+    }
+
     /// Do it, as its button does. True when it says where the focus goes.
     fn run(&mut self, ctx: &Context, what: Do) -> bool {
         let wide = !self.go_to.narrow;
         let shown = self.room_shown().map(str::to_owned);
+        let area = wide && (self.area_open() || self.find.open);
         let mut in_room = |command: fn(String) -> Command| {
             self.actions.extend(shown.clone().map(|room| Action::Room(command(room))));
             false
@@ -469,6 +478,23 @@ impl Window {
             Do::PreviousRoom | Do::NextRoom | Do::NextUnread => {
                 self.step_room(what);
                 return false;
+            }
+            Do::NextPart if area => {
+                if !self.go_to.in_beside(ctx) {
+                    self.focus_to = Some(Return::Area);
+                } else if self.find.open {
+                    self.focus_room = self.rooms.selected().map(str::to_owned);
+                } else if self.calendar.open {
+                    self.calendar.focus_button = true;
+                } else {
+                    let areas = [
+                        (self.activity_filter.is_some(), Return::Activity),
+                        (self.saved_view, Return::Saved),
+                        (self.files_view.is_some(), Return::Files),
+                        (self.calls_page.open, Return::Calls),
+                    ];
+                    self.focus_to = areas.into_iter().find_map(|(open, button)| open.then_some(button));
+                }
             }
             Do::NextPart => {
                 let writes = shown.as_ref().is_none_or(|room| self.has_message_box(room));

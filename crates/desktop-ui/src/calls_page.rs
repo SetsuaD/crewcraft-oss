@@ -118,7 +118,9 @@ impl Window {
             ui.horizontal_wrapped(|ui| {
                 for (choice, label) in [(Show::All, "All calls"), (Show::Missed, "Missed"), (Show::People, "People")] {
                     let chosen = self.calls_page.show == choice;
-                    if ui.add(Button::selectable(chosen, label).min_size(vec2(0.0, TOUCH_TARGET))).clicked() && !chosen {
+                    let button = ui.add(Button::selectable(chosen, label).min_size(vec2(0.0, TOUCH_TARGET)));
+                    crate::focus_if(&mut self.focus_to, Return::Area, &button);
+                    if button.clicked() && !chosen {
                         show = Some(choice);
                     }
                 }
@@ -139,6 +141,7 @@ impl Window {
             .show(ui, |ui| if self.calls_page.show == Show::People { self.people_ui(ui, &mut picked) } else { self.past_calls_ui(ui, &mut picked) });
         let Some((room, pick)) = picked else { return };
         self.go_to_room(&room);
+        self.back_to_box();
         match pick {
             Pick::Open => {}
             Pick::Join(call) => self.actions.push(Action::Room(Command::CallJoin { room, call })),
@@ -168,6 +171,7 @@ impl Window {
         }
         if page.failed.is_some() && ui.add(Button::new("Try again").min_size(vec2(0.0, TOUCH_TARGET))).clicked() {
             self.calls_page.failed = None;
+            self.focus_to = Some(Return::Area);
             self.read_calls(0);
         }
         let oldest = self.calls_page.calls.first_key_value().map(|(call, _)| *call);
