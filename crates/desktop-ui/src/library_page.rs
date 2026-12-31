@@ -19,6 +19,7 @@ use crewcraft_ui_model::Command;
 use crewcraft_ui_model::library::{Ask, News, NotPut, Put};
 use egui::{Button, Key, RichText, Role, ScrollArea, TextEdit, Ui, WidgetInfo};
 
+use crate::attach::{FilesFor, FilesFrom};
 use crate::forward::What;
 use crate::new_room::part;
 use crate::{Action, Clock, FileChip, PhonePane, Window, attach_path, focus_if, live_label, short_size, shown_time};
@@ -160,6 +161,7 @@ struct Look {
     changes: bool,
     /// Whether files come from a phone's own pickers.
     picks: bool,
+    from: FilesFrom,
     /// Whether the folder can be opened in a file manager.
     outside: bool,
     /// Who is signed in, and where: a link names the server.
@@ -182,6 +184,8 @@ enum Did {
     Change(Change),
     Put(Put, PathBuf),
     Pick(Put, bool),
+    /// Show the computer's file chooser for this.
+    Choose(Put),
     Save {
         file: [u8; 16],
         size: u64,
@@ -523,6 +527,7 @@ impl Window {
             stacked: phone || ui.available_width() < SIDE_BY_SIDE,
             changes: self.takes_posts(room),
             picks: self.phone_files.offered,
+            from: self.files_from(),
             outside: !self.phone_files.offered && !self.archived.contains(room),
             email: self.email.clone(),
             server: self.server.clone(),
@@ -551,6 +556,13 @@ impl Window {
         did.extend(
             dropped.iter().map(|file| file.path().to_path_buf()).filter(|path| path.is_absolute()).map(|path| Did::Put(Put::New { folder }, path)),
         );
+    }
+
+    /// There is no chooser for `put`: its path is typed, if the person is still there.
+    pub(crate) fn type_library_path(&mut self, room: &str, put: Put) {
+        if self.library.room.as_deref() == Some(room) {
+            self.library_did(room, path_form(put));
+        }
     }
 
     fn library_did(&mut self, room: &str, did: Did) {
@@ -608,6 +620,7 @@ impl Window {
                 }
                 self.ask_library(Ask::Put { room, put, path });
             }
+            Did::Choose(put) => self.actions.push(Action::ChooseFiles(FilesFor::Library { room, put })),
             Did::Pick(put, photos) => self.actions.push(Action::PickForLibrary { room, put, photos }),
             Did::Save { file, size, name } => self.actions.push(Action::Room(Command::Save { file, size, name, to: None })),
             Did::More(by_keyboard) => {
@@ -790,7 +803,7 @@ fn folder_ui(ui: &mut Ui, pane: &mut LibraryPane, look: &Look, did: &mut Vec<Did
                         let add = ui.button("Add file");
                         focus_if(&mut pane.focus_to, Focus::AddFile, &add);
                         if add.clicked() {
-                            did.push(if look.picks { Did::Pick(Put::New { folder }, false) } else { Did::Form(Form::AddFile(String::new()), None) });
+                            did.push(look.file(Put::New { folder }));
                         }
                     }
                     if at != Where::Bin && ui.button("Bin").clicked() {
@@ -823,6 +836,25 @@ fn folder_ui(ui: &mut Ui, pane: &mut LibraryPane, look: &Look, did: &mut Vec<Did
                 ui.weak("Files dropped onto the window are added here.");
             }
         }
+    }
+}
+
+impl Look {
+    /// Ask for a file for `put`, the way this device gives them.
+    fn file(&self, put: Put) -> Did {
+        match self.from {
+            FilesFrom::Phone => Did::Pick(put, false),
+            FilesFrom::Chooser => Did::Choose(put),
+            FilesFrom::Path => path_form(put),
+        }
+    }
+}
+
+/// The form for a typed path.
+fn path_form(put: Put) -> Did {
+    match put {
+        Put::Version { entry, .. } => Did::Form(Form::NewVersion(String::new()), Some(entry)),
+        _ => Did::Form(Form::AddFile(String::new()), None),
     }
 }
 
@@ -1022,7 +1054,7 @@ fn options_ui(ui: &mut Ui, pane: &mut LibraryPane, entry: &Entry, look: &Look, d
                     }
                     if ui.button("New version").clicked() {
                         let put = Put::Version { entry: number, seen: document.version };
-                        did.push(if look.picks { Did::Pick(put, false) } else { Did::Form(Form::NewVersion(String::new()), Some(number)) });
+                        did.push(look.file(put));
                     }
                     if ui.button("Copy").clicked() {
                         did.push(Did::TakeUp(Carried::Copy(file, Some(number))));

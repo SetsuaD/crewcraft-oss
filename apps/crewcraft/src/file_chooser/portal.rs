@@ -34,14 +34,14 @@ pub(super) fn window_name(window: &impl HasWindowHandle) -> String {
 }
 
 /// Show the chooser and wait until the person is done with it.
-pub(super) fn choose(bus: &Connection, over: &str, title: &str) -> zbus::Result<Chosen> {
+pub(super) fn choose(bus: &Connection, over: &str, title: &str, several: bool) -> zbus::Result<Chosen> {
     // The request's name is random, so another program cannot answer it before the portal does.
     let token = format!("crewcraft_{:016x}{:016x}", OsRng.next_u64(), OsRng.next_u64());
     // Listening starts before the call: the answer may come at once.
     let answers = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).interface(REQUEST)?.member("Response")?;
     let answers = if bus.inner().is_bus() { answers.sender(NAME)? } else { answers };
     let answers = MessageIterator::for_match_rule(answers.build(), bus, Some(64))?;
-    let options = HashMap::from([("handle_token", Value::from(token.as_str())), ("multiple", Value::from(true))]);
+    let options = HashMap::from([("handle_token", Value::from(token.as_str())), ("multiple", Value::from(several))]);
     let taken = bus.call_method(Some(NAME), PATH, Some(CHOOSER), "OpenFile", &(over, title, options))?;
     let request: OwnedObjectPath = taken.body().deserialize()?;
     let taken = taken.header();
@@ -99,9 +99,9 @@ mod tests {
                 if header.member().is_none_or(|member| member.as_str() != "OpenFile") {
                     continue;
                 }
-                let (over, _, options): (String, String, HashMap<String, OwnedValue>) = message.body().deserialize().unwrap();
+                let (over, title, options): (String, String, HashMap<String, OwnedValue>) = message.body().deserialize().unwrap();
                 assert_eq!(over, "x11:2a");
-                assert!(bool::try_from(options.get("multiple").unwrap()).unwrap(), "several files at once");
+                assert_eq!(bool::try_from(options.get("multiple").unwrap()).unwrap(), title == "Attach files", "several files at once");
                 let request = |name: &str| OwnedObjectPath::try_from(format!("{PATH}/request/app/{name}")).unwrap();
                 let ours = request(<&str>::try_from(options.get("handle_token").unwrap()).unwrap());
                 desktop.reply(&header, &ours).unwrap();
@@ -119,13 +119,13 @@ mod tests {
     fn the_chosen_files_are_those_of_this_request() {
         let bus = portal(vec![(false, 0, vec!["file:///etc/other"]), (true, 0, vec!["file:///home/ana/a%20b%C3%A9.txt", "file:///home/ana/c.png"])]);
         let files = vec![PathBuf::from("/home/ana/a bé.txt"), PathBuf::from("/home/ana/c.png")];
-        assert_eq!(choose(&bus, "x11:2a", "Attach files").unwrap(), Chosen::Files(files));
+        assert_eq!(choose(&bus, "x11:2a", "Attach files", true).unwrap(), Chosen::Files(files));
     }
 
     #[test]
     fn closing_the_chooser_is_not_the_same_as_having_none() {
-        assert_eq!(choose(&portal(vec![(true, 1, vec![])]), "x11:2a", "Attach files").unwrap(), Chosen::Nothing);
-        assert_eq!(choose(&portal(vec![(true, 2, vec![])]), "x11:2a", "Attach files").unwrap(), Chosen::Nothing, "Esc");
-        assert_eq!(choose(&portal(vec![(true, 0, vec!["https://example.org/a"])]), "x11:2a", "Attach files").unwrap(), Chosen::Unavailable);
+        assert_eq!(choose(&portal(vec![(true, 1, vec![])]), "x11:2a", "Add a version", false).unwrap(), Chosen::Nothing);
+        assert_eq!(choose(&portal(vec![(true, 2, vec![])]), "x11:2a", "Add a version", false).unwrap(), Chosen::Nothing, "Esc");
+        assert_eq!(choose(&portal(vec![(true, 0, vec!["https://example.org/a"])]), "x11:2a", "Add a version", false).unwrap(), Chosen::Unavailable);
     }
 }

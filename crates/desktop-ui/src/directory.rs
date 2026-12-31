@@ -393,7 +393,7 @@ impl Window {
         let works = self.working.of(&person, &self.email).map(|hours| format!("Works {}", crate::hours_words(self.clock, hours)));
         let directs = self.direct.offered();
         let card = self.directory.shown().cloned();
-        let phone = self.phone_files.offered;
+        let from = self.files_from();
         let (dialog, faces, actions) = (&mut self.directory, &self.faces, &mut self.actions);
         let title = match &card {
             Some(Ok(card)) => card.person.called().to_owned(),
@@ -456,7 +456,7 @@ impl Window {
             };
             part(ui, ("directory-does", &person), |ui| ui.horizontal_wrapped(does));
             if own {
-                part(ui, ("directory-picture", ""), |ui| Self::own_picture_ui(ui, dialog, actions, (faces, &person), phone));
+                part(ui, ("directory-picture", ""), |ui| Self::own_picture_ui(ui, dialog, actions, (faces, &person), from));
             }
             if let Some(manager) = &card.manager {
                 ui.add_space(8.0);

@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use crewcraft_desktop_ui::{Action, FileChip, Update, Window, fonts};
+use crewcraft_desktop_ui::{Action, FileChip, FilesFor, Update, Window, fonts};
 use crewcraft_ui_model::Command;
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
@@ -31,6 +31,10 @@ fn apply(h: &mut Harness<'_, Window>, update: Update) {
     h.run();
 }
 
+fn message() -> FilesFor {
+    FilesFor::Message { room: ROOM.to_owned() }
+}
+
 fn files(count: usize) -> Vec<PathBuf> {
     (0..count).map(|n| std::env::temp_dir().join(format!("{n}.txt"))).collect()
 }
@@ -44,13 +48,13 @@ fn the_button_and_the_command_ask_for_the_chooser() {
     let mut h = conversation();
     h.get_by_label("Attach file").click();
     h.run();
-    assert_eq!(h.state_mut().take_actions(), vec![Action::ChooseFiles { room: ROOM.to_owned() }]);
+    assert_eq!(h.state_mut().take_actions(), vec![Action::ChooseFiles(message())]);
     assert!(h.query_by_label(ENTRY).is_none(), "no path to type");
     assert!(h.get_by_label("Attach file").is_focused(), "the keyboard is lost when the chooser closes");
 
     h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::O);
     h.run();
-    assert_eq!(h.state_mut().take_actions(), vec![Action::ChooseFiles { room: ROOM.to_owned() }]);
+    assert_eq!(h.state_mut().take_actions(), vec![Action::ChooseFiles(message())]);
 }
 
 #[test]
@@ -60,7 +64,7 @@ fn what_is_chosen_is_uploaded_for_the_message() {
     h.run();
     let _ = h.state_mut().take_actions();
     let chosen = files(2);
-    apply(&mut h, Update::FilesChosen { room: ROOM.to_owned(), files: chosen.clone() });
+    apply(&mut h, Update::FilesChosen { wanted: message(), files: chosen.clone() });
     let uploads: Vec<Action> = chosen.into_iter().map(|path| Action::Room(Command::Attach { room: ROOM.to_owned(), path })).collect();
     assert_eq!(h.state_mut().take_actions(), uploads);
     h.get_by_label("Adding 2 files…");
@@ -73,10 +77,10 @@ fn what_is_chosen_is_uploaded_for_the_message() {
 fn a_message_takes_no_more_files_than_it_can_carry() {
     let mut h = conversation();
     apply(&mut h, Update::Uploaded { room: ROOM.to_owned(), file: FileChip { file: [1; 16], name: "one.txt".to_owned(), size: 10 } });
-    apply(&mut h, Update::FilesChosen { room: ROOM.to_owned(), files: files(12) });
+    apply(&mut h, Update::FilesChosen { wanted: message(), files: files(12) });
     assert_eq!(attached(&mut h), 9, "ten with the one that is there");
     assert!(h.state().notice().is_some_and(|notice| notice.contains("at most 10 files")), "the person is not told");
-    apply(&mut h, Update::FilesChosen { room: ROOM.to_owned(), files: files(1) });
+    apply(&mut h, Update::FilesChosen { wanted: message(), files: files(1) });
     assert_eq!(attached(&mut h), 0);
 }
 
@@ -86,7 +90,7 @@ fn without_a_chooser_a_path_is_typed() {
     h.get_by_label("Attach file").click();
     h.run();
     let _ = h.state_mut().take_actions();
-    apply(&mut h, Update::NoFileChooser);
+    apply(&mut h, Update::NoFileChooser(message()));
     assert!(h.get_by_label(ENTRY).is_focused(), "the path is asked for at once");
     h.get_by_label("Cancel").click();
     h.run();

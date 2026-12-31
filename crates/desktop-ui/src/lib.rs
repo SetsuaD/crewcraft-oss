@@ -17,8 +17,8 @@ mod access;
 mod administration;
 mod app_update;
 pub mod appearance;
-mod attendance;
 mod attach;
+mod attendance;
 mod calendar;
 mod call_acts;
 mod call_bar;
@@ -93,6 +93,7 @@ mod writing;
 pub use absence::away_words;
 pub use access::AccessEnds;
 pub use app_update::NewerApp;
+pub use attach::FilesFor;
 pub use attendance::{attendance_csv, attendance_file_name, attendance_words, attended_name, attended_words};
 pub use calendar::{parse_start, read_start};
 pub use call_bar::{GOOD_AGAIN, camera_problem, no_room_problem, poor_connection, problems as call_problems};
@@ -178,11 +179,9 @@ pub enum Action {
         feedback: crewcraft_client_core::feedback::Feedback,
         picture: Option<std::sync::Arc<egui::ColorImage>>,
     },
-    /// Show the computer's own file chooser, for files to add to the next message in `room` (task T585);
-    /// `Update::FilesChosen` or `Update::NoFileChooser` answers, or nothing when the person chose none.
-    ChooseFiles {
-        room: String,
-    },
+    /// Show the computer's own file chooser (task T585); `Update::FilesChosen` or `Update::NoFileChooser` answers, or
+    /// nothing when the person chose none.
+    ChooseFiles(FilesFor),
     /// Show the phone's own picker for photos and videos, or for any file, for at most `most` files to add to the next
     /// message in `room` (task T429).
     PickFiles {
@@ -244,7 +243,7 @@ impl fmt::Debug for Action {
             Self::SendFeedback { feedback, picture } => {
                 f.debug_struct("SendFeedback").field("feedback", feedback).field("picture", &picture.is_some()).finish()
             }
-            Self::ChooseFiles { room } => f.debug_struct("ChooseFiles").field("room", room).finish(),
+            Self::ChooseFiles(wanted) => f.debug_tuple("ChooseFiles").field(wanted).finish(),
             Self::PickFiles { room, photos, most } => {
                 f.debug_struct("PickFiles").field("room", room).field("photos", photos).field("most", most).finish()
             }
@@ -351,13 +350,13 @@ pub enum Update {
     PicksFiles,
     /// The app can show the computer's own file chooser (task T585); sent once, at the start.
     ChoosesFiles,
-    /// The files chosen for `room` in it.
+    /// The files chosen in it.
     FilesChosen {
-        room: String,
+        wanted: FilesFor,
         files: Vec<std::path::PathBuf>,
     },
-    /// The computer could show no file chooser after all: the message box asks for a path instead.
-    NoFileChooser,
+    /// The computer could show no file chooser after all: the window asks for a path instead.
+    NoFileChooser(FilesFor),
     /// `files` picked on the phone for `room` are on their way to the server: an `Uploaded` or a `NotAdded` follows for
     /// each (task T429).
     Adding {
@@ -970,8 +969,8 @@ impl fmt::Debug for Update {
             Self::OrganizationSignIn(on) => f.debug_tuple("OrganizationSignIn").field(on).finish(),
             Self::PicksFiles => f.write_str("PicksFiles"),
             Self::ChoosesFiles => f.write_str("ChoosesFiles"),
-            Self::FilesChosen { room, files } => f.debug_struct("FilesChosen").field("room", room).field("files", &files.len()).finish(),
-            Self::NoFileChooser => f.write_str("NoFileChooser"),
+            Self::FilesChosen { wanted, files } => f.debug_struct("FilesChosen").field("wanted", wanted).field("files", &files.len()).finish(),
+            Self::NoFileChooser(wanted) => f.debug_tuple("NoFileChooser").field(wanted).finish(),
             Self::Adding { room, files } => f.debug_struct("Adding").field("room", room).field("files", files).finish(),
             Self::SearchResults { query, results } => f.debug_struct("SearchResults").field("query", query).field("results", &results.len()).finish(),
             Self::Uploaded { room, file } => f.debug_struct("Uploaded").field("room", room).field("name", &file.name).finish(),
@@ -2029,8 +2028,8 @@ impl Window {
             Update::Transfers(transfers) => self.transfers = transfers,
             Update::PicksFiles => self.phone_files.offered = true,
             Update::ChoosesFiles => self.chooses_files = true,
-            Update::FilesChosen { room, files } => self.add_files(&room, files),
-            Update::NoFileChooser => self.no_file_chooser(),
+            Update::FilesChosen { wanted, files } => self.files_chosen(wanted, files),
+            Update::NoFileChooser(wanted) => self.no_file_chooser(wanted),
             Update::Adding { room, files } => self.phone_files.adding(room, files),
             Update::Attachments { room, files } => {
                 self.message_files.insert(room, files.into_iter().collect());

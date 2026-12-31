@@ -15,6 +15,7 @@ use crewcraft_ui_model::library::{Ask as LibraryAsk, LinkAnswer, Put};
 use egui::{Align2, Button, Id, Key, Modifiers, RichText, Role, TextEdit, Ui, WidgetInfo, vec2};
 
 use super::{Did, Focus, Form, LibraryPane, Look, field_ui};
+use crate::attach::{FilesFor, FilesFrom};
 use crate::new_room::part;
 use crate::{Action, Clock, Command, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, attach_path, focus_if, live_label, short_size, shown_time};
 
@@ -267,11 +268,27 @@ impl Window {
         rooms().find(|room| self.is_notes(room)).or_else(|| rooms().find(|room| self.takes_posts(room)))
     }
 
+    /// There is no chooser for the version of the shared document: its path is typed, if it is still open.
+    pub(crate) fn type_shared_path(&mut self, share: ShareId) {
+        let dialog = &mut self.opened_link;
+        if dialog.share == Some(share) {
+            (dialog.path, dialog.said, dialog.focus_to) = (Some(String::new()), None, Some(Focus::Field));
+        }
+    }
+
+    /// The person's version of the shared document is on its way.
+    pub(crate) fn sending_shared(&mut self, share: ShareId) {
+        let dialog = &mut self.opened_link;
+        if dialog.share == Some(share) {
+            (dialog.sending, dialog.said) = (true, None);
+        }
+    }
+
     pub(crate) fn opened_link_ui(&mut self, ui: &mut Ui) {
         let Some(share) = self.opened_link.share else { return };
         // The dialog is the innermost thing open: what is behind it does not hear this key too.
         let escape = ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
-        let (clock, picks) = (self.clock, self.phone_files.offered);
+        let (clock, from) = (self.clock, self.files_from());
         let dialog = &mut self.opened_link;
         let opener = *dialog.opener.get_or_insert_with(|| ui.memory(|memory| memory.focused()));
         let mut pressed = None;
@@ -283,7 +300,7 @@ impl Window {
             if screen.x < PHONE_MAX_WIDTH {
                 ui.spacing_mut().interact_size.y = TOUCH_TARGET;
             }
-            dialog_ui(ui, dialog, clock, picks, &mut pressed);
+            dialog_ui(ui, dialog, clock, from == FilesFrom::Phone, &mut pressed);
         });
         let Some(did) = pressed.or_else(|| (escape || shown.should_close()).then_some(Pressed::Close)) else { return };
         let there = dialog.shared.as_ref().and_then(|shared| shared.as_ref().ok()).map(|shared| (shared.document, shared.name.clone()));
@@ -305,7 +322,7 @@ impl Window {
                 self.give_focus_back(opener);
                 self.actions.push(Action::Room(Command::Save { file: document.file, size: document.size, name, to: None }));
             }
-            (Pressed::Version, _) if !picks => {
+            (Pressed::Version, _) if from == FilesFrom::Path => {
                 (dialog.path, dialog.said, dialog.focus_to) = (Some(String::new()), None, Some(Focus::Field));
             }
             (did @ (Pressed::Version | Pressed::Send(_)), Some((document, _))) => {
@@ -319,6 +336,7 @@ impl Window {
                         (self.opened_link.sending, self.opened_link.said) = (true, None);
                         Action::Room(Command::Library(LibraryAsk::Put { room, put, path }))
                     }
+                    _ if from == FilesFrom::Chooser => Action::ChooseFiles(FilesFor::Library { room, put }),
                     _ => Action::PickForLibrary { room, put, photos: false },
                 });
             }

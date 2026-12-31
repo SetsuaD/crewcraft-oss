@@ -1,0 +1,33 @@
+{
+  "id": "T587-choose-more",
+  "title": "The computer's file chooser for a library, a shared document and the person's picture",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/file_chooser.rs",
+    "apps/crewcraft/src/file_chooser/portal.rs",
+    "apps/crewcraft/src/lib.rs",
+    "crates/desktop-ui/src/attach.rs",
+    "crates/desktop-ui/src/directory.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/library_page.rs",
+    "crates/desktop-ui/src/library_page/links.rs",
+    "crates/desktop-ui/src/pictures.rs",
+    "crates/desktop-ui/tests/t585_choose_files.rs",
+    "docs/ACCESSIBILITY.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t587_choose_more.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t587_choose_more",
+  "depends_on": [
+    "T585-choose-files",
+    "T542-library-window",
+    "T547-links-in-window",
+    "T561-pictures"
+  ],
+  "spec": "Add file and New version in a room's library, Save a new version in the dialog of a shared document, and Add or Change your picture asked a person at a computer for a typed path. They show the system's file chooser, as Attach file does: for several files at once where several can be added, else for one. The files go the way a typed path went, and the library says how many are on their way. The keyboard stays on the button. Where a desktop has no chooser each asks for the path instead, then and from then on, unless the person has left that place meanwhile. Phones keep their own pickers.",
+  "status": "done",
+  "context": [
+    "docs/REQUIREMENTS.md",
+    "docs/ACCESSIBILITY.md"
+  ]
+}

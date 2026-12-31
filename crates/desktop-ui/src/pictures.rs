@@ -18,6 +18,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ExtendedColorType, ImageEncoder as _, Rgba};
 
+use crate::attach::{FilesFor, FilesFrom};
 use crate::directory::Directory;
 use crate::{Action, Window, attach_path, decode_image, decode_preview};
 
@@ -198,12 +199,16 @@ impl OwnPicture {
         open
     }
 
-    fn give(&mut self, path: Option<std::path::PathBuf>) -> Did {
+    pub(crate) fn give(&mut self, path: Option<std::path::PathBuf>) -> Action {
         self.sent = Some(if path.is_some() { "Your picture is saved." } else { "Your picture is gone." });
-        Did::Ask(Action::Room(Command::SetPicture { path }))
+        Action::Room(Command::SetPicture { path })
     }
 
-    pub(crate) fn ui(&mut self, ui: &mut Ui, has: bool, phone: bool) -> Option<Did> {
+    pub(crate) fn type_a_path(&mut self) {
+        (self.path, self.focus) = (Some(String::new()), Some(Focus::Path));
+    }
+
+    pub(crate) fn ui(&mut self, ui: &mut Ui, has: bool, from: FilesFrom) -> Option<Did> {
         let mut did = None;
         let free = self.sent.is_none();
         if let Some(mut path) = self.path.take() {
@@ -223,7 +228,7 @@ impl OwnPicture {
                 if used || enter {
                     match attach_path(&path) {
                         Ok(file) => {
-                            did = Some(self.give(Some(file)));
+                            did = Some(Did::Ask(self.give(Some(file))));
                             self.focus = Some(Focus::Change);
                             return;
                         }
@@ -241,14 +246,14 @@ impl OwnPicture {
                 change.request_focus();
             }
             if change.clicked() && free {
-                if phone {
-                    did = Some(Did::Ask(Action::PickPicture));
-                } else {
-                    (self.path, self.focus) = (Some(String::new()), Some(Focus::Path));
+                match from {
+                    FilesFrom::Phone => did = Some(Did::Ask(Action::PickPicture)),
+                    FilesFrom::Chooser => did = Some(Did::Ask(Action::ChooseFiles(FilesFor::Picture))),
+                    FilesFrom::Path => self.type_a_path(),
                 }
             }
             if has && ui.button("Remove your picture").clicked() && free {
-                did = Some(self.give(None));
+                did = Some(Did::Ask(self.give(None)));
                 self.focus = Some(Focus::Change);
             }
         });
@@ -270,11 +275,11 @@ impl Window {
         if self.directory.open { self.directory.says = said } else { self.notice = Some(said) }
     }
 
-    pub(crate) fn own_picture_ui(ui: &mut Ui, dialog: &mut Directory, actions: &mut Vec<Action>, (faces, me): (&Faces, &str), phone: bool) {
+    pub(crate) fn own_picture_ui(ui: &mut Ui, dialog: &mut Directory, actions: &mut Vec<Action>, (faces, me): (&Faces, &str), from: FilesFrom) {
         if !faces.are_offered() {
             return;
         }
-        match dialog.picture.ui(ui, faces.has(me), phone) {
+        match dialog.picture.ui(ui, faces.has(me), from) {
             None => {}
             Some(Did::Say(why)) => why.clone_into(&mut dialog.says),
             Some(Did::Ask(action)) => {

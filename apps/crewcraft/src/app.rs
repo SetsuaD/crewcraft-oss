@@ -708,7 +708,7 @@ impl Controller {
                 }
             }
             // `DesktopApp` shows the chooser itself, over its window.
-            Action::ChooseFiles { .. } => vec![Update::NoFileChooser],
+            Action::ChooseFiles(wanted) => vec![Update::NoFileChooser(wanted)],
             Action::PickFiles { room, photos, most } => {
                 let step = self.files.as_mut().and_then(|files| files.pick(room, None, photos, most));
                 self.take_file_steps(step)
@@ -1571,11 +1571,11 @@ impl DesktopApp {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn take_chosen_files(&mut self) {
         use crate::file_chooser::Chosen;
-        for (room, chosen) in self.chooser.answers() {
+        for (wanted, chosen) in self.chooser.answers() {
             match chosen {
-                Chosen::Files(files) => self.apply(Update::FilesChosen { room, files }),
+                Chosen::Files(files) => self.apply(Update::FilesChosen { wanted, files }),
                 Chosen::Nothing => {}
-                Chosen::Unavailable => self.apply(Update::NoFileChooser),
+                Chosen::Unavailable => self.apply(Update::NoFileChooser(wanted)),
             }
         }
     }
@@ -1681,8 +1681,8 @@ impl DesktopApp {
     fn act_on_window(&mut self, context: &eframe::egui::Context, frame: &mut eframe::Frame, leaving: bool) {
         for action in self.window.take_actions() {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            if let Action::ChooseFiles { room } = action {
-                self.chooser.show(room, frame, context);
+            if let Action::ChooseFiles(wanted) = action {
+                self.chooser.show(wanted, frame, context);
                 continue;
             }
             for update in self.controller.act(action) {
