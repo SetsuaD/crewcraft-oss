@@ -440,6 +440,14 @@ fn selection(ctx: &Context, id: Id, text: &str) -> Range<usize> {
 }
 
 impl Window {
+    /// Forget where the text cursor of the box `id` was, if a message was just put into it: without a place it is at the
+    /// end. Call before the box is drawn.
+    pub(crate) fn cursor_to_end(&mut self, ctx: &Context, field: Field, id: Id) {
+        if self.write_after.take_if(|at| *at == field).is_some() {
+            TextEditState::default().store(ctx, id);
+        }
+    }
+
     /// Remember what is selected in the message box, `id`. Call after it is drawn.
     pub(crate) fn keep_selection(&mut self, ctx: &Context, id: Id) {
         if ctx.memory(|memory| memory.has_focus(id)) {

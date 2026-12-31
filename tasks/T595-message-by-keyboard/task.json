@@ -1,0 +1,22 @@
+{
+  "id": "T595-message-by-keyboard",
+  "title": "The keyboard stays with the message",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "crates/desktop-ui/src/format_bar.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/thread.rs",
+    "docs/ACCESSIBILITY.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t595_message_by_keyboard.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t595_message_by_keyboard",
+  "depends_on": [
+    "T407-keyboard-panels",
+    "T516-thread-actions"
+  ],
+  "spec": "In the conversation a button that goes away with what it did leaves the keyboard on something: a reaction, a pin and a saved message on the message; the last reaction taken back on its message; Unpin on the message that was pinned; Edit, Cancel editing, Send, and Remove for an attached file in the message box; Reply in the box for a reply. In the phone layout nothing puts the keyboard in a box to write in by itself, because that shows the phone's keyboard. Words that are edited have the text cursor after them, in the thread's box too.",
+  "status": "done",
+  "context": [
+    "docs/ACCESSIBILITY.md"
+  ]
+}

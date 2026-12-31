@@ -1335,6 +1335,8 @@ pub struct Window {
     about: about::About,
     /// Asking "Delete this message?" for this selected message (T316).
     confirm_delete: bool,
+    /// The box that a message is put into to get other words: what is typed next goes after them (T595).
+    write_after: Option<mentions::Field>,
     /// The composer is replacing the text of this message, `(room, cursor)` (T316).
     editing: Option<(String, u64)>,
     /// New wordings that were not saved, by room, with the message each belongs to: edited on when the room is opened (T437).
@@ -4211,6 +4213,13 @@ impl Window {
         }
         if unpin {
             self.actions.push(Action::Room(Command::Pin { room: room.to_owned(), target: pin.target, on: false }));
+            // The bar goes away: to the message it was for, a reply's in its thread, if it is loaded.
+            let shown = self.parent_of(room, pin.target).unwrap_or(pin.target);
+            if self.message_cursors(room).contains(&shown) {
+                self.focus_to = Some(Return::Message(shown));
+            } else {
+                self.back_to_box();
+            }
         }
     }
 
@@ -4564,6 +4573,7 @@ impl Window {
             ui.label("Reply in thread")
         };
         let id = ui.make_persistent_id("crewcraft-thread-reply");
+        self.cursor_to_end(ui.ctx(), mentions::Field::Thread, id);
         self.format_keys(ui, mentions::Field::Thread, id);
         self.mention_ui(ui, room, mentions::Field::Thread, id, phone);
         let edit = TextEdit::multiline(&mut self.thread_draft).id(id).desired_rows(2).desired_width(f32::INFINITY);
@@ -4626,6 +4636,22 @@ impl Window {
         before.or_else(|| present.range(cursor + 1..).find(in_feed)).map_or(Return::Composer, |at| Return::Message(*at))
     }
 
+    /// The choice of the message at `cursor` ends with what was done to it, and its buttons go: the keyboard is on the
+    /// message then (T595).
+    fn done_with(&mut self, cursor: u64) {
+        if self.selected_message.take() == Some(cursor) {
+            self.focus_to = Some(Return::Message(cursor));
+        }
+    }
+
+    /// The button that was pressed goes away, and the keyboard is in the box to write in (T595). On a phone that would
+    /// bring its keyboard up.
+    fn back_to_box(&mut self) {
+        if !self.go_to.narrow {
+            self.focus_to = Some(Return::Composer);
+        }
+    }
+
     /// Apply what the person did to a message (T316).
     fn message_action(&mut self, room: &str, action: Option<MessageAction>) {
         match action {
@@ -4642,7 +4668,9 @@ impl Window {
                 self.quotes.writing.remove(room);
                 self.editing = Some((room.to_owned(), cursor));
                 self.draft = text;
+                self.write_after = Some(mentions::Field::Composer);
                 self.selected_message = None;
+                self.back_to_box();
             }
             // The confirmation opens with focus on its safe answer, Keep; Keep (or Esc) puts focus back on Delete (T407).
             Some(MessageAction::AskDelete) => {
@@ -4660,15 +4688,15 @@ impl Window {
                 self.focus_to = self.selected_message.map(Return::Delete);
             }
             Some(MessageAction::React(target, reaction, on)) => {
-                self.selected_message = None;
+                self.done_with(target);
                 self.actions.push(Action::Room(Command::React { room: room.to_owned(), target, reaction, on }));
             }
             Some(MessageAction::Pin(target, on)) => {
-                self.selected_message = None;
+                self.done_with(target);
                 self.actions.push(Action::Room(Command::Pin { room: room.to_owned(), target, on }));
             }
             Some(MessageAction::SaveMessage(target, on)) => {
-                self.selected_message = None;
+                self.done_with(target);
                 self.actions.push(Action::Room(Command::SaveMessage { room: room.to_owned(), target, on }));
             }
             Some(MessageAction::MarkUnread(target)) => {
@@ -4680,7 +4708,10 @@ impl Window {
                 self.put_members_away();
                 self.open_thread = Some((room.to_owned(), parent));
                 self.thread_opener = Some(opener);
-                self.selected_message = None;
+                // The Reply button goes away with the choice, and the box for a reply is what it is pressed for.
+                if self.selected_message.take().is_some() && !self.go_to.narrow {
+                    self.focus_to = Some(Return::ThreadReply);
+                }
             }
             Some(MessageAction::Quote(cursor)) => self.start_quote(room, cursor),
             Some(
@@ -4778,6 +4809,7 @@ impl Window {
                 if ui.button("Cancel editing").clicked() {
                     self.editing = None;
                     self.back_to_draft(room);
+                    self.back_to_box();
                 }
                 self.format_bar.button_ui(ui);
             });
@@ -4790,7 +4822,7 @@ impl Window {
         // Files to attach to this post (T330e): each with a way to take it off again.
         let pending = self.pending_files(room).to_vec();
         if !pending.is_empty() {
-            let mut play = None;
+            let (mut play, mut taken_off) = (None, false);
             ui.horizontal_wrapped(|ui| {
                 for chip in &pending {
                     ui.label(chip.label());
@@ -4804,11 +4836,15 @@ impl Window {
                         && let Some(files) = self.pending_files.get_mut(room)
                     {
                         files.retain(|file| file.file != chip.file);
+                        taken_off = true;
                     }
                 }
             });
             if let Some(chip) = play {
                 self.play(chip);
+            }
+            if taken_off {
+                self.back_to_box();
             }
         }
         self.unanswered_ui(ui, room);
@@ -4838,6 +4874,7 @@ impl Window {
         let id = ui.make_persistent_id("crewcraft-composer");
         self.take_pasted_pictures(ui, room, id, editing.is_none());
         self.format_ui(ui, id, phone);
+        self.cursor_to_end(ui.ctx(), mentions::Field::Composer, id);
         self.format_keys(ui, mentions::Field::Composer, id);
         self.mention_ui(ui, room, mentions::Field::Composer, id, phone);
         // Files on their way belong to the message being written, so it waits for them (T429).
@@ -4877,7 +4914,12 @@ impl Window {
                 }
             }
             let send = if editing.is_some() { "Save" } else { "Send" };
-            if ui.add_enabled(ready, egui::Button::new(send)).clicked() || (enter && ready) {
+            let pressed = ui.add_enabled(ready, egui::Button::new(send)).clicked();
+            if pressed {
+                // With nothing to send it takes no keys.
+                self.back_to_box();
+            }
+            if pressed || (enter && ready) {
                 self.writing.sent();
                 // A post with files may have no text (T330e).
                 let files: Vec<[u8; 16]> = self.pending_files(room).iter().map(|chip| chip.file).collect();
@@ -5403,6 +5445,10 @@ fn own_bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut 
                 let chip = ui.add(chip);
                 if chip.on_hover_text(people.join(", ")).clicked() && !look.read_only {
                     action = Some(MessageAction::React(*cursor, *code, !yours));
+                    // Without anybody's it goes away.
+                    if yours && people.len() == 1 {
+                        *focus_to = Some(Return::Message(*cursor));
+                    }
                 }
             }
         });

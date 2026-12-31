@@ -206,9 +206,10 @@ Each gap names the standard's rule it falls under. The "Known failures" items of
    sign-in, opening a room and sending (`t406_keyboard_route`), the calendar form (`t370b2_calendar_keyboard`) and its
    panels and the guest lobby (`t406_keyboard_route`, `t407_keyboard_panels`), attaching a file
    (`a11y_attach_keyboard`), focus after an unread action and the search focus, and opening and closing a message's
-   Delete confirmation, the thread pane, Files, Saved, Activity and the search results (`t407_keyboard_panels`). Still
-   untested: reactions, editing, pins and writing a reply by Tab; what is inside Saved and Activity; the
-   organization sign-in buttons; the phone layout; and focus visibility in both themes.
+   Delete confirmation, the thread pane, Files, Saved, Activity and the search results (`t407_keyboard_panels`);
+   reactions, pins, saving, editing, a reply in a thread, Send, and taking a file off again (T595,
+   `t595_message_by_keyboard`). Still untested: what is inside Saved and Activity; the organization sign-in buttons;
+   the phone layout but for Esc; and focus visibility in both themes.
 8. **The keyboard focus indicator is not checked as such** (rule 2). The theme's `focus-ring` colour passes 3:1, but it
    is drawn as the pressed-state outline. Whether egui's keyboard focus outline uses a checked colour in every theme
    has not been verified.

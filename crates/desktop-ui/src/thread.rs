@@ -4,6 +4,7 @@
 //! of a reply in the thread's own box. The pane is drawn by `thread_ui` in `lib.rs`, and each action itself is made by
 //! `message_action` there, as for the conversation.
 
+use crate::mentions::Field;
 use crate::{MessageAction, Return, Window};
 
 /// A message that gets other words in the thread's box.
@@ -63,6 +64,7 @@ impl Window {
         self.end_thread_edit();
         let waiting = std::mem::replace(&mut self.thread_draft, text);
         self.thread_edit = Some(Edit { cursor, thread, waiting });
+        self.write_after = Some(Field::Thread);
         self.selected_message = None;
         self.focus_to = Some(Return::ThreadReply);
     }
