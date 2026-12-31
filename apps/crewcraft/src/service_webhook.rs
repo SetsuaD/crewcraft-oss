@@ -2,8 +2,8 @@
 //! such as a monitor or a form, posts into a room of a service with it.
 //!
 //! Owns: the webhooks a service has (`webhooks.json` in its store folder), listening for the requests, and what is
-//! answered. Called by `main`. Calls `service_cli` (posting over the service's own connection) and `crewcraft_dav::http`
-//! (reading a request).
+//! answered. Called by `main`. Calls `service_desk` (the connections, and what is noted), `service_cli` (posting over the
+//! service's own connection) and `crewcraft_dav::http` (reading a request).
 //!
 //! The chat server has no part in it: it goes on answering only devices it enrolled. This runs where the service is
 //! enrolled, listens on that computer alone unless it is told otherwise, and can do only what the service can: post in the
@@ -20,15 +20,15 @@ use std::fmt;
 use std::io::{self, BufReader, BufWriter, Read};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crewcraft_dav::http::{Answer, Body, read_head};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::service_cli::{self, Certificate, E_BAD_TEXT, E_CONFLICT, E_RATE_LIMITED, Posted, ServiceError};
+use crate::service_cli::{self, E_BAD_TEXT, E_CONFLICT, E_RATE_LIMITED, ServiceError};
+pub use crate::service_desk::Note;
+use crate::service_desk::{Desk, Timed};
 use crate::service_link::LinkError;
 use crate::unsent_file;
 
@@ -45,9 +45,6 @@ const MAX_PLACES: usize = 8;
 const MAX_BODY: u64 = 256 * 1024;
 /// How long one request may take to arrive.
 const ARRIVES: Duration = Duration::from_secs(10);
-/// How often the service shows itself to the chat server, so that its certificate is renewed also when nothing is sent;
-/// and how soon again after that failed.
-const SHOWS: (Duration, Duration) = (Duration::from_secs(24 * 60 * 60), Duration::from_secs(60 * 60));
 /// The most requests at one time. Others are closed at once.
 const MAX_AT_ONCE: usize = 16;
 
@@ -179,20 +176,6 @@ fn hash(end: &str) -> String {
     Sha256::digest(end.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// What a log should have. Never what a message says, nor an address.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Note {
-    /// The webhook of this name was used: the message, or why there is none.
-    Used(String, Result<Posted, String>),
-    /// The webhooks could not be read, so a request was closed.
-    Unread(WebhookError),
-    /// The chat server answered this service: asked at the start, and once a day.
-    Admitted,
-    /// It did not, so what is sent now would not be posted.
-    NotAdmitted(ServiceError),
-    Certificate(Certificate),
-}
-
 /// Whether `address` may be listened on: only this computer reaches it, or `behind_proxy`.
 pub fn listen(address: SocketAddr, behind_proxy: bool) -> Result<TcpListener, WebhookError> {
     if !address.ip().is_loopback() && !behind_proxy {
@@ -204,98 +187,29 @@ pub fn listen(address: SocketAddr, behind_proxy: bool) -> Result<TcpListener, We
 /// Post what comes in on `listener` for the webhooks of the service whose record is in `store_dir`, until the program is
 /// stopped. `timeout` bounds each answer of the chat server.
 pub fn serve(listener: &TcpListener, store_dir: &Path, timeout: Duration, note: impl Fn(Note) + Send + Sync + 'static) {
-    let desk = Arc::new(Desk { store: store_dir.to_owned(), timeout, posting: Mutex::new(()), note: Box::new(note) });
-    let shown = Arc::clone(&desk);
-    let _ = std::thread::Builder::new().name("webhook-service".to_owned()).spawn(move || {
-        loop {
-            std::thread::sleep(if shown.show() { SHOWS.0 } else { SHOWS.1 });
-        }
-    });
-    let open = Arc::new(AtomicUsize::new(0));
-    for stream in listener.incoming() {
-        let Ok(stream) = stream else {
-            // Such as no more files open: not again at once.
-            std::thread::sleep(Duration::from_millis(50));
-            continue;
-        };
-        if open.fetch_add(1, Ordering::SeqCst) >= MAX_AT_ONCE {
-            open.fetch_sub(1, Ordering::SeqCst);
-            continue;
-        }
-        let (desk, open_there) = (Arc::clone(&desk), Arc::clone(&open));
-        let started = std::thread::Builder::new().name("webhook".to_owned()).spawn(move || {
-            let _ = desk.one(&stream);
-            let _ = stream.shutdown(std::net::Shutdown::Both);
-            open_there.fetch_sub(1, Ordering::SeqCst);
-        });
-        if started.is_err() {
-            open.fetch_sub(1, Ordering::SeqCst);
-        }
-    }
+    Desk::new(store_dir, timeout, note).serve(listener, MAX_AT_ONCE, |desk, stream| drop(Hooks { desk }.one(stream)));
 }
 
-struct Desk {
-    store: std::path::PathBuf,
-    timeout: Duration,
-    /// One at a time: a service has one connection's worth of posts a second, and one certificate to renew.
-    posting: Mutex<()>,
-    note: Box<dyn Fn(Note) + Send + Sync>,
+/// Webhooks, answered at this desk.
+struct Hooks<'a> {
+    desk: &'a Desk,
 }
 
-/// A connection that gives nothing more after `until`, however slowly it goes on sending.
-struct Timed<'a> {
-    stream: &'a TcpStream,
-    until: Instant,
-}
-
-impl Read for Timed<'_> {
-    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-        let left = self.until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()).ok_or(io::ErrorKind::TimedOut)?;
-        self.stream.set_read_timeout(Some(left))?;
-        self.stream.read(into)
-    }
-}
-
-impl Desk {
-    /// Whether the chat server answers the service. Its certificate is renewed when that is due.
-    fn show(&self) -> bool {
-        let shown = {
-            let _one = self.posting.lock().unwrap_or_else(PoisonError::into_inner);
-            service_cli::check_keeping(&self.store, self.timeout)
-        };
-        match shown {
-            Ok((_, certificate)) => {
-                (self.note)(Note::Admitted);
-                self.note_certificate(certificate);
-                true
-            }
-            Err(error) => {
-                (self.note)(Note::NotAdmitted(error));
-                false
-            }
-        }
-    }
-
-    fn note_certificate(&self, certificate: Certificate) {
-        if certificate != Certificate::NotDue {
-            (self.note)(Note::Certificate(certificate));
-        }
-    }
-
+impl Hooks<'_> {
     /// Read the one request of `stream` and answer it, or close it without a word.
     fn one(&self, stream: &TcpStream) -> io::Result<()> {
         stream.set_write_timeout(Some(ARRIVES))?;
-        let mut from = BufReader::new(Timed { stream, until: Instant::now() + ARRIVES });
+        let mut from = BufReader::new(Timed::new(stream, ARRIVES));
         let Ok(Some(head)) = read_head(&mut from)? else { return Ok(()) };
         // A browser says for which page it asks; no program that sends a webhook does.
         if head.has("Origin") || head.has("Sec-Fetch-") {
             return Ok(());
         }
         let asked = hash(head.target.split('?').next().unwrap_or_default().trim_start_matches('/'));
-        let webhook = match list(&self.store) {
+        let webhook = match list(&self.desk.store) {
             Ok(webhooks) => webhooks.into_iter().find(|webhook| webhook.hash == asked),
             Err(error) => {
-                (self.note)(Note::Unread(error));
+                self.desk.note(Note::Unread(error.to_string()));
                 None
             }
         };
@@ -348,13 +262,13 @@ impl Desk {
             },
         };
         let posted = {
-            let _one = self.posting.lock().unwrap_or_else(PoisonError::into_inner);
-            service_cli::post_keeping(&self.store, &webhook.room, &key, &text, self.timeout)
+            let _one = self.desk.alone();
+            service_cli::post_keeping(&self.desk.store, &webhook.room, &key, &text, self.desk.timeout)
         };
         match posted {
             Ok((posted, certificate)) => {
-                (self.note)(Note::Used(webhook.name.clone(), Ok(posted)));
-                self.note_certificate(certificate);
+                self.desk.note(Note::Used(webhook.name.clone(), Ok(posted)));
+                self.desk.note_certificate(certificate);
                 Answer::json(200, json!({ "message": posted.cursor, "found": posted.found }).to_string())
             }
             Err(error) => {
@@ -367,14 +281,14 @@ impl Desk {
                     ServiceError::Link(LinkError::Unsendable) => (400, "the text is too long for one message"),
                     _ => (503, "the message may not be there; send it again, with the same Idempotency-Key if it has one"),
                 };
-                (self.note)(Note::Used(webhook.name.clone(), Err(error.to_string())));
+                self.desk.note(Note::Used(webhook.name.clone(), Err(error.to_string())));
                 wrong(status, says)
             }
         }
     }
 
     fn refuse(&self, webhook: &Webhook, status: u16, why: &str) -> Answer {
-        (self.note)(Note::Used(webhook.name.clone(), Err(why.to_owned())));
+        self.desk.note(Note::Used(webhook.name.clone(), Err(why.to_owned())));
         wrong(status, why)
     }
 }

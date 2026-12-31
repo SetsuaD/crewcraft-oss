@@ -56,6 +56,7 @@ pub mod second_start;
 pub mod selftest;
 pub mod server_endpoint;
 pub mod service_cli;
+pub(crate) mod service_desk;
 pub mod service_link;
 pub mod service_news;
 pub mod service_read_json;
