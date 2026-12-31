@@ -215,7 +215,7 @@ impl Window {
         self.ask_voice(VoiceAsk::Stop { keep });
     }
 
-    /// After a frame: a microphone nobody sees is on is switched off, and what was said is kept.
+    /// After a frame, and in place of one while the window is out of sight: a microphone nobody sees is on is switched off, and what was said is kept.
     pub(crate) fn watch_recording(&mut self) {
         let Some(recording) = &mut self.voice.recording else { return };
         if !std::mem::replace(&mut recording.drawn, false) || self.in_call.is_some() {

@@ -334,7 +334,8 @@ fn only_a_services_connection_may_ask_and_the_answers_are_these() {
     assert_eq!(code(f.ask(service(), &ask)), E_NOT_ALLOWED);
     f.allow(BILLING, true);
     let line = f.post(ANA, "2h");
-    for request in [read(0, &f), reply(line, "Billed", &f), Request::ServiceRooms { after: String::new() }] {
+    let direct = Request::ServiceDirect { person: ANA.into(), key: "k".into(), text: "Hello".into() };
+    for request in [read(0, &f), reply(line, "Billed", &f), Request::ServiceRooms { after: String::new() }, direct] {
         assert_eq!(code(f.ask(Connection::new(ANA), &request)), E_NOT_ALLOWED, "a person's connection, the room's owner's included");
     }
     let ask = read(0, &f);

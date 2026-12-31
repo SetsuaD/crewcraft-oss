@@ -422,6 +422,7 @@ impl Window {
         if self.screen() == Screen::Chat && !self.must_update() {
             self.rings_end(context, now);
             self.ask_attention(context, now);
+            self.watch_recording();
             self.say_looking();
         }
     }

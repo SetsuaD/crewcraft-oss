@@ -151,6 +151,21 @@ fn the_microphone_is_never_on_unseen() {
 }
 
 #[test]
+fn a_window_out_of_sight_switches_the_microphone_off_and_keeps_what_was_said() {
+    let mut h = wide();
+    recording(&mut h);
+    let context = h.ctx.clone();
+    // The app looks each time it hears how long the recording is.
+    for seconds in [3, 4] {
+        let window = h.state_mut();
+        window.out_of_sight();
+        window.apply(Update::Voice(VoiceNews::Recording { seconds }));
+        window.undrawn(&context, 5.0);
+    }
+    assert_eq!(asked(&mut h), [VoiceAsk::Stop { keep: true }]);
+}
+
+#[test]
 fn it_ends_by_itself_or_never_begins_and_the_person_hears_why() {
     let mut h = wide();
     recording(&mut h);
