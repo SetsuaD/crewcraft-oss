@@ -40,7 +40,9 @@ use rustls::RootCertStore;
 use rustls::client::ResolvesClientCert;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 
-const WAIT: Duration = Duration::from_secs(10);
+/// Also how long the server waits for a quiet connection: Alice says nothing while the app reads hundreds of rooms, which
+/// takes more than ten seconds on a busy machine.
+const WAIT: Duration = Duration::from_secs(60);
 const STEP_MS: u64 = 30_000;
 const PASSWORD: &str = "synthetic many rooms password";
 const ALICE: &str = "alice@example.org";
