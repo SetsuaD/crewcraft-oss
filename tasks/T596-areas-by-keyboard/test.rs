@@ -19,6 +19,8 @@ use egui_kittest::kittest::{NodeT, Queryable};
 const ME: &str = "ana@example.org";
 const BO: &str = "bo@example.org";
 const ROOM: &str = "design";
+/// The button of the saved message `older`.
+const OPEN: &str = "Open message: bo@example.org in design: older";
 
 type Harnessed = Harness<'static, Window>;
 
@@ -130,7 +132,7 @@ fn a_saved_message_opens_with_the_keyboard_on_it() {
     h.run();
     key(&mut h, COMMAND, Key::Num5);
     tell(&mut h, Update::SavedMessages { messages: vec![saved(7, "last")] });
-    enter(&mut h, "Open message");
+    enter(&mut h, &OPEN.replace("older", "last"));
     is_at(&h, "last");
 }
 
@@ -139,7 +141,7 @@ fn a_message_that_comes_later_does_not_take_the_keyboard_from_the_box() {
     let mut h = window(WIDE);
     key(&mut h, COMMAND, Key::Num5);
     tell(&mut h, Update::SavedMessages { messages: vec![saved(3, "older")] });
-    enter(&mut h, "Open message");
+    enter(&mut h, OPEN);
     h.get_by_label("Message").focus();
     h.run();
     let line = |cursor, text: &str| Shown::Line(Line { cursor, author: BO.into(), html: format!("<p>{text}</p>"), edited: false });
@@ -156,7 +158,7 @@ fn removing_saved_messages_goes_on_with_the_next() {
     let all = [saved(5, "first"), saved(6, "an answer"), saved(7, "last")];
     tell(&mut h, Update::SavedMessages { messages: all.to_vec() });
     let remove = |h: &mut Harnessed, nth: usize| {
-        h.get_all_by_label("Remove from saved").nth(nth).unwrap().focus();
+        h.get_all_by_label_contains("Remove from saved").nth(nth).unwrap().focus();
         h.run();
         key(h, Modifiers::NONE, Key::Enter);
         let asked = h.state_mut().take_actions().into_iter().find_map(|action| match action {
@@ -167,7 +169,7 @@ fn removing_saved_messages_goes_on_with_the_next() {
     };
     assert_eq!(remove(&mut h, 1), 6);
     tell(&mut h, Update::SavedMessages { messages: vec![all[0].clone(), all[2].clone()] });
-    assert!(h.get_all_by_label("Remove from saved").nth(1).unwrap().is_focused(), "the one after it");
+    assert!(h.get_all_by_label_contains("Remove from saved").nth(1).unwrap().is_focused(), "the one after it");
     assert_eq!(remove(&mut h, 1), 7);
     tell(&mut h, Update::SavedMessages { messages: vec![all[0].clone()] });
     is_at(&h, "Remove from saved");

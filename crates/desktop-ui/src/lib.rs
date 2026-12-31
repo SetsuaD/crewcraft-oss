@@ -3003,8 +3003,14 @@ impl Window {
             self.topic_line(ui, &room);
             self.status_line(ui, &room);
             self.pin_bar(ui, &room);
-            self.read_controls(ui, &room);
-            self.room_settings_controls(ui, &room);
+            ui.horizontal_wrapped(|ui| {
+                self.room_parts(ui, &room);
+                self.options_button(ui);
+            });
+            if self.room_options {
+                self.read_controls(ui, &room);
+                self.room_settings_controls(ui, &room, false);
+            }
             self.gap_ui(ui, &room);
         });
         let place = ui.unique_id();
@@ -3292,7 +3298,7 @@ impl Window {
                         ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
                         ScrollArea::vertical().id_salt("crewcraft-room-options").max_height(most).min_scrolled_height(most).show(ui, |ui| {
                             self.read_controls(ui, &room);
-                            self.room_settings_controls(ui, &room);
+                            self.room_settings_controls(ui, &room, true);
                         });
                     }
                     self.pin_bar(ui, &room);
@@ -4153,7 +4159,7 @@ impl Window {
 
     /// The room's own menu of personal settings (T346): each button says what it will do, so the state never rests on
     /// colour alone. The list changes when the server confirms, through `Update::RoomSettings`.
-    fn room_settings_controls(&mut self, ui: &mut Ui, room: &str) {
+    fn room_settings_controls(&mut self, ui: &mut Ui, room: &str, parts: bool) {
         use crewcraft_client_core::room_view::RoomSetting;
         let settings = self.rooms.settings(room);
         // In a direct message everything is for the person, so there is no choice between everything and mentions.
@@ -4173,20 +4179,28 @@ impl Window {
                 }
             }
             self.section_button(ui, room);
-            self.members_button(ui, room);
-            if let Some(person) = self.room_labels.get(room).filter(|label| self.directory.offered && label.contains('@'))
-                && let Some((person, button)) = Self::card_button(ui, person)
-            {
-                self.open_card(&person, Some(button));
+            if parts {
+                self.room_parts(ui, room);
             }
-            self.library_button(ui, room);
         });
         if choice {
             self.notify_choice(ui, room, settings);
         }
     }
 
-    /// Shows and hides what can be done with the room, which on a phone would take the conversation's space (T427).
+    /// What opens a part of the room: its people, the card of the one it is with, its library.
+    fn room_parts(&mut self, ui: &mut Ui, room: &str) {
+        self.members_button(ui, room);
+        if let Some(person) = self.room_labels.get(room).filter(|label| self.directory.offered && label.contains('@'))
+            && let Some((person, button)) = Self::card_button(ui, person)
+        {
+            self.open_card(&person, Some(button));
+        }
+        self.library_button(ui, room);
+    }
+
+    /// Shows and hides what else can be done with the room, which would take the conversation's space: on a phone all of it
+    /// (T427), in a wide window what does not open a part of the room (T597).
     fn options_button(&mut self, ui: &mut Ui) {
         let button = ui.button("Options");
         ui.ctx().accesskit_node_builder(button.id, |node| node.set_expanded(self.room_options));

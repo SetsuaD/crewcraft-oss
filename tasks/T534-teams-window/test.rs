@@ -276,7 +276,7 @@ fn a_channel_leads_to_its_teams_people_and_general_names_the_team() {
     for gone in ["Leave room", "Change bo@example.org", "Find people by email address"] {
         assert!(h.query_by_label(gone).is_none(), "{gone}");
     }
-    assert!(h.query_by_role_and_label(Role::TextInput, "Room name").is_some(), "a channel can be renamed");
+    assert!(h.query_by_role_and_label(Role::TextInput, "Channel name").is_some(), "a channel can be renamed");
     activate(&mut h, "Show the members of Crew");
     members(&mut h, GENERAL, MemberRole::Owner, Changes::Any);
     assert_eq!(h.state().selected_room(), Some(GENERAL));

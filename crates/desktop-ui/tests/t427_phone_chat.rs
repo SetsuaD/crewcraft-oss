@@ -117,6 +117,4 @@ fn the_composer_speaks_of_what_a_phone_has() {
 
     let wide = conversation(1000.0);
     wide.get_by_label_contains("Drop a file");
-    assert_eq!(shown(&wide), OPTIONS, "a wide window has the space");
-    assert!(wide.query_by_label("Options").is_none());
 }

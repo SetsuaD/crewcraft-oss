@@ -61,6 +61,8 @@ fn settings_known_at_sign_in_lead_with_the_pinned_room_mark_muted_rooms_and_hide
     set(&mut h, "beta", RoomSettings { hidden: true, ..RoomSettings::default() });
     h.run();
     assert_eq!(h.state().selected_room(), Some("beta"));
+    h.get_by_label("Options").click();
+    h.run();
     h.get_by_label("Show in list");
 }
 
@@ -71,6 +73,8 @@ fn the_room_menu_asks_the_worker_and_the_list_follows_only_the_confirmed_setting
     assert_eq!(h.state().selected_room(), Some("alpha"));
     h.state_mut().take_actions();
 
+    h.get_by_label("Options").click();
+    h.run();
     h.get_by_label("Pin to top").click();
     h.run();
     h.get_by_label("Mute").click();

@@ -110,6 +110,10 @@ fn long_names(width: f32) -> Harness<'static, Window> {
         h.state_mut().apply(update);
     }
     h.run_steps(4);
+    if width >= NARROWEST {
+        h.get_by_label("Options").click();
+        h.run_steps(4);
+    }
     h
 }
 

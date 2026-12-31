@@ -1,0 +1,25 @@
+{
+  "id": "T597-room-options",
+  "title": "A room's settings behind its Options button in a wide window too",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/members.rs",
+    "crates/desktop-ui/tests/t344_mark_unread_window.rs",
+    "crates/desktop-ui/tests/t346_room_settings_window.rs",
+    "crates/desktop-ui/tests/t427_phone_chat.rs",
+    "crates/desktop-ui/tests/t447_sections_window.rs",
+    "crates/desktop-ui/tests/t498_message_links.rs",
+    "crates/desktop-ui/tests/window_fits.rs"
+  ],
+  "test_path": "crates/desktop-ui/tests/t597_room_options.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t597_room_options",
+  "depends_on": [
+    "T596-areas-by-keyboard"
+  ],
+  "spec": "In a wide window the header of a room has one row of buttons: what opens a part of the room (Members, the card of the person a direct message is with, Library) and Options, which says whether it is open. Behind it, as on a phone: Mark as unread, Mark as read, Copy link to room, Pin to top, Mute or what to be notified of, Hide from list and the room's section. The rows open below Options, which stays where it is with the keyboard on it. Another room starts with them put away. Go to offers all of it as commands, as before.",
+  "status": "done",
+  "context": [
+    "docs/ACCESSIBILITY.md"
+  ]
+}

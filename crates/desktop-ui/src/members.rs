@@ -345,7 +345,7 @@ impl Window {
             return;
         }
         let open = self.members.shows(room);
-        let button = ui.add(Button::selectable(open, "Members"));
+        let button = ui.add(Button::selectable(open, "Members").frame_when_inactive(true));
         take_focus(&mut self.members.focus_to, &Return::Open, &button);
         if button.clicked() {
             self.toggle_members(room);

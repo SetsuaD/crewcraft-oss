@@ -154,6 +154,7 @@ fn the_dialog_puts_the_room_in_sections_and_changes_them_with_the_keyboard() {
     let mut now = Vec::new();
     let mut h = chat(WIDE, Vec::new());
     click(&mut h, "plans");
+    click(&mut h, "Options");
     click(&mut h, "Put in a section");
     assert_focused(&h, "No section");
     type_in(&mut h, NEW, "Clients");
@@ -215,6 +216,7 @@ fn a_room_moves_within_its_section_and_out_of_it() {
     let mut now = vec![section("Clients", &["site", "plans"])];
     let mut h = chat(WIDE, now.clone());
     click(&mut h, "plans");
+    click(&mut h, "Options");
     click(&mut h, "Section: Clients");
     assert_focused(&h, "Clients");
     click(&mut h, "Move room up");

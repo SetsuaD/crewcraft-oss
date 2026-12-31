@@ -72,6 +72,8 @@ fn a_remote_rewind_stays_visible_in_the_selected_room_until_read_back_as_read() 
     h.get_by_label("general  (2)");
     assert!(h.state_mut().take_actions().is_empty());
 
+    h.get_by_label("Options").click();
+    h.run();
     h.get_by_label("Mark as read").click();
     h.run();
     assert_eq!(h.state_mut().take_actions(), vec![Action::Room(Command::Read { room: ROOM.into() })]);

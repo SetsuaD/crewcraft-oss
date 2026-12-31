@@ -77,6 +77,8 @@ fn a_link_to_a_message_or_a_room_is_copied() {
     assert_eq!(copied(&h), [MESSAGE]);
     h.run();
     assert_eq!(h.state().announcement(), Some("Link copied."));
+    press(&mut h, "Options");
+    h.run();
     press(&mut h, "Copy link to room");
     assert_eq!(copied(&h), [ROOM]);
     assert_eq!(h.state_mut().take_actions().iter().filter(|action| matches!(action, Action::OpenLink { .. })).count(), 0);
