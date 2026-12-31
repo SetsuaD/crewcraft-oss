@@ -92,8 +92,10 @@ mod tests {
             std::thread::spawn(move || zbus::blocking::connection::Builder::async_io_unix_stream(a).server(guid).unwrap().p2p().build().unwrap());
         let app = zbus::blocking::connection::Builder::async_io_unix_stream(b).p2p().method_timeout(Duration::from_secs(10)).build().unwrap();
         let desktop = serving.join().unwrap();
+        // Listening starts here: what comes before anybody listens is lost.
+        let calls = MessageIterator::from(&desktop);
         std::thread::spawn(move || {
-            for message in MessageIterator::from(&desktop) {
+            for message in calls {
                 let message = message.unwrap();
                 let header = message.header();
                 if header.member().is_none_or(|member| member.as_str() != "OpenFile") {
