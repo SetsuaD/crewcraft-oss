@@ -105,6 +105,10 @@ security-framework = { version = "3.7", default-features = false }
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { version = "0.30.1", default-features = false, features = ["signal", "term"] }
 
+# The computer's file chooser (src/file_chooser.rs, T585) needs to know the window it belongs to.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies.raw-window-handle]
+version = "0.6"
+
 # How long the computer has lain unused (src/computer_use.rs, T482). On Linux it asks through x11rb and zbus, which winit
 # and the key store use already; it links no C library there.
 [target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
@@ -129,13 +133,19 @@ apple-native-keyring-store = { version = "1.0.2", default-features = false, feat
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
 zbus-secret-service-keyring-store = { version = "1.0.1", default-features = false, features = ["rt-async-io-crypto-rust"] }
 # The tray icon on Linux (src/tray.rs): StatusNotifierItem and dbusmenu served over D-Bus in Rust, the same zbus as
-# the key store above.
+# the key store above. The desktop's file chooser (src/file_chooser/portal.rs, T585) answers over it too, with addresses to
+# decode.
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
+percent-encoding = "2.3"
 
 # The tray icon on Windows and macOS (src/tray.rs). Default features off: they add GTK and libappindicator, which
 # are for Linux and link C; Linux uses its own StatusNotifierItem instead.
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tray-icon = { version = "0.27", default-features = false }
+# The file chooser there (src/file_chooser.rs, T585). Not on Linux, where it loads the C library libdbus: there the app asks
+# the desktop's portal through zbus.
+rfd = { version = "0.18", default-features = false }
+pollster = "1.0"
 
 [dev-dependencies]
 # T611g: the PKCE challenge recomputed in the test.

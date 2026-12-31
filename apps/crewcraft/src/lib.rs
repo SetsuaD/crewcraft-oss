@@ -20,6 +20,8 @@ pub mod enroll_client;
 pub mod enrollment;
 pub mod external_flow;
 pub mod file_manager;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod file_chooser;
 pub mod hardware_key;
 pub mod ios;
 #[cfg(target_os = "ios")]

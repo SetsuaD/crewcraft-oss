@@ -106,7 +106,7 @@ standard egui widgets that should work this way, with no test that proves it. "N
 | Calendar: whether people come to a meeting | The button is named with the meeting's title ("Answers for Weekly review"), and the row says "You have not answered. 3 yes, 1 no." in words. The answers are radio buttons under "Do you come?", and people are listed under the words Yes, Maybe, No and No answer. That it is being read, the counts and a refusal are a polite live region, and an answer that arrived is announced with the meeting's title or how many meetings it is for (`t570_answers_window`) | The page opens with focus on Back to the calendar. Space chooses an answer, and focus stays on it when the lists change; Esc or that button closes the page, with focus back on the button that opened it (tested) | Not verified | Standard widgets and text |
 | Calendar: a time that suits everybody | Each time offered is a button named with its day, date and time and who cannot come ("Friday 2026-11-27 12:00: everybody can come"). That it is being looked for, how it stands at the time in the form, and a refusal are a polite live region (`t571_free_times_window`) | Find a time and the times come after Length in minutes, reached by Tab. Choosing one with Enter or Space writes it into the form, and focus stays on it (tested) | Not verified | Standard buttons that wrap on a narrow screen; nothing is told by color |
 | Calendar guest lobby | Guest controls name their actions and relevant visitor or meeting. A waiting-count increase is announced through the polite status region (tested by `t370d_guest_lobby_window`). | Native controls take keyboard focus. Waiting notices leave focus where it is. The lobby opens with focus on Back to calendar; Esc leaves it and focus goes back to its Lobby button. Its confirmations (direct entry, closing the link, removing a guest) open with focus on the answer that changes nothing; Esc or that answer dismisses them and focus goes back to the control that asked (tested by keyboard: `t406_keyboard_route`). After a confirmed removal or closing of the link, focus goes to Back to calendar, the lobby's first control, and stays there when the lobby reports the change (tested by keyboard: `t407_keyboard_panels`) | Not verified | As above |
-| Attach a file | The Attach file button and the path entry are named from their labels (tested) | Attach file opens a path entry that takes focus; Enter attaches, Esc closes, and focus returns to the button (tested by keyboard: `a11y_attach_keyboard`). There is no file browser: the full path is typed or pasted. On a phone, Attach photo and Attach file open the system's own pickers, which bring their own accessibility; a live region says how many files are being added, and Send is disabled until they are there (T429, T431) | Not verified | As above |
+| Attach a file | The Attach file button and the path entry are named from their labels (tested) | Attach file shows the system's own file chooser, which brings its own accessibility, and focus is on the button again afterwards, also once the files are there (T585). On a Linux desktop without a chooser it opens a path entry that takes focus; Enter attaches, Esc closes, and focus returns to the button (tested by keyboard: `t585_choose_files`, `a11y_attach_keyboard`). On a phone, Attach photo and Attach file open the system's own pickers, which bring their own accessibility; a live region says how many files are being added, and Send is disabled until they are there (T429, T431) | Not verified | As above |
 
 ## What the apps do today
 
@@ -166,9 +166,8 @@ Each gap names the standard's rule it falls under. The "Known failures" items of
    (`a11y_announcements` reads the tree and checks focus stays put). Still not announced: a new message in the open
    room, a finished upload, a search result count and "sent".
 2. **Closed: drag-only file attachment** (rule 7, KF "an action that only works by dragging"). The composer has an
-   Attach file button that opens a path entry; Enter attaches the file through the same command a dropped file uses.
-   What remains: there is no file browser, so the person types or pastes the file's full path. A browser drawn in
-   egui would need the window to list folders, which it does not do today (it touches no disk).
+   Attach file button that shows the system's file chooser (T585); the files go up through the same command a dropped file
+   uses. Where a Linux desktop has no chooser, the person types or pastes the file's full path.
 3. **Closed: image previews are named** (rule 5). The previews under messages (T333) are image nodes whose name is
    their file name, read back from the tree in `a11y_image_names`. The name is the file name only: CrewCraft has no
    way yet for the sender to write a description of the picture.
@@ -217,7 +216,7 @@ Each gap names the standard's rule it falls under. The "Known failures" items of
 
 ## Next steps, in order
 
-1. Done: a button that attaches a file without dragging (gap 2). A file browser drawn in egui could follow.
+1. Done: a button that attaches files without dragging, chosen in the system's file chooser (gap 2).
 2. Done: names for image previews, from the file name (gap 3).
 3. Announce new messages in the open room, sent messages, upload results and search result counts through the
    status line's live region (the rest of gap 1).

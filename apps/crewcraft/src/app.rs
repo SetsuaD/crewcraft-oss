@@ -707,6 +707,8 @@ impl Controller {
                     _ => vec![Update::SignedOut],
                 }
             }
+            // `DesktopApp` shows the chooser itself, over its window.
+            Action::ChooseFiles { .. } => vec![Update::NoFileChooser],
             Action::PickFiles { room, photos, most } => {
                 let step = self.files.as_mut().and_then(|files| files.pick(room, None, photos, most));
                 self.take_file_steps(step)
@@ -1392,6 +1394,9 @@ pub struct DesktopApp {
     later_starts: Option<Receiver<String>>,
     /// When the window was last drawn, by egui's clock and by the computer's.
     drawn: (f64, Instant),
+    /// The computer's file chooser (T585).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    chooser: crate::file_chooser::FileChooser,
 }
 
 /// The tray, started on the first frame (its event loop must already run on Windows and macOS).
@@ -1452,6 +1457,8 @@ impl DesktopApp {
         let folder = dir.clone();
         let quiet_dir = dir.clone().filter(|_| cfg!(not(any(target_os = "android", target_os = "ios"))));
         let mut app = Self::with_controller(context, folder, |wake| Controller::start(dir, join, wake, WorkerConfig::default()));
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        app.apply(Update::ChoosesFiles);
         if let Some(dir) = quiet_dir {
             if let Err(problem) = crate::quiet_file::start(&mut app.window, &dir) {
                 app.apply(Update::Failed(problem));
@@ -1531,6 +1538,8 @@ impl DesktopApp {
             focused: None,
             later_starts: None,
             drawn: (0.0, Instant::now()),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            chooser: crate::file_chooser::FileChooser::default(),
         };
         app.window.set_title(appearance.title());
         let (stage, has_camera) = app.controller.call_stage();
@@ -1556,6 +1565,19 @@ impl DesktopApp {
             app.apply(Update::Failed(problems.join(" ")));
         }
         app
+    }
+
+    /// Attach what the person chose in the computer's file chooser (T585).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn take_chosen_files(&mut self) {
+        use crate::file_chooser::Chosen;
+        for (room, chosen) in self.chooser.answers() {
+            match chosen {
+                Chosen::Files(files) => self.apply(Update::FilesChosen { room, files }),
+                Chosen::Nothing => {}
+                Chosen::Unavailable => self.apply(Update::NoFileChooser),
+            }
+        }
     }
 
     /// Show `update` in the window, and in the tray's status.
@@ -1651,11 +1673,18 @@ impl DesktopApp {
             self.apply(update);
         }
         self.run_later_starts(context);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        self.take_chosen_files();
     }
 
     /// Do what the window asks for, and show what it says outside it. `leaving` when the app may be ended next.
     fn act_on_window(&mut self, context: &eframe::egui::Context, frame: &mut eframe::Frame, leaving: bool) {
         for action in self.window.take_actions() {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if let Action::ChooseFiles { room } = action {
+                self.chooser.show(room, frame, context);
+                continue;
+            }
             for update in self.controller.act(action) {
                 self.apply(update);
             }
