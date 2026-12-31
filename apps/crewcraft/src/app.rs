@@ -1260,6 +1260,8 @@ pub struct DesktopApp {
     colors_dir: Option<PathBuf>,
     /// What later starts of CrewCraft were opened with (T499); `None` on a phone, which starts an app once.
     later_starts: Option<Receiver<String>>,
+    /// When the window was last drawn, by egui's clock and by the computer's.
+    drawn: (f64, Instant),
 }
 
 /// The tray, started on the first frame (its event loop must already run on Windows and macOS).
@@ -1380,6 +1382,7 @@ impl DesktopApp {
             quiet_dir: None,
             colors_dir: dir,
             later_starts: None,
+            drawn: (0.0, Instant::now()),
         };
         app.window.set_title(appearance.title());
         let (stage, has_camera) = app.controller.call_stage();
@@ -1489,36 +1492,25 @@ impl DesktopApp {
             }
         }
     }
-}
 
-/// Bring the window back from the tray or the taskbar and give it the keyboard.
-fn show_window(context: &eframe::egui::Context) {
-    context.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
-    context.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(false));
-    context.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
-}
-
-/// How often to look whether the person is done with the phone's picker.
-const LOOK_FOR_FILES: std::time::Duration = std::time::Duration::from_millis(250);
-
-impl eframe::App for DesktopApp {
-    fn ui(&mut self, ui: &mut eframe::egui::Ui, frame: &mut eframe::Frame) {
+    /// Tell the window what the worker, the enrollment and later starts of the app have.
+    fn take_news(&mut self, context: &eframe::egui::Context) {
         for update in self.controller.poll() {
             self.apply(update);
         }
-        self.run_later_starts(&ui.ctx().clone());
-        self.window.ui(ui);
+        self.run_later_starts(context);
+    }
+
+    /// Do what the window asks for, and show what it says outside it. `leaving` when the app may be ended next.
+    fn act_on_window(&mut self, context: &eframe::egui::Context, frame: &mut eframe::Frame, leaving: bool) {
         for action in self.window.take_actions() {
             for update in self.controller.act(action) {
                 self.apply(update);
             }
         }
-        let context = ui.ctx().clone();
         if self.controller.waiting_for_files() {
             context.request_repaint_after(LOOK_FOR_FILES);
         }
-        // An app nobody looks at may be ended by the phone, or closed.
-        let leaving = context.input(|input| !input.focused || input.viewport().close_requested());
         if let Some(wait) = self.controller.keep_unsent(&self.window, leaving) {
             context.request_repaint_after(wait);
         }
@@ -1535,11 +1527,47 @@ impl eframe::App for DesktopApp {
         let unread = self.window.unread();
         self.status.set_unread(unread);
         // A phone has no title, and puts a count on its icon only through the system's notifications.
-        if cfg!(not(any(target_os = "android", target_os = "ios"))) && self.badge.show(&context, unread) {
+        if cfg!(not(any(target_os = "android", target_os = "ios"))) && self.badge.show(context, unread) {
             crate::badge::on_taskbar(frame, unread);
         }
-        self.run_tray(&context);
-        self.run_notices(&context);
+        self.run_tray(context);
+        self.run_notices(context);
         self.controller.ring(self.window.ringing());
+    }
+}
+
+/// Bring the window back from the tray or the taskbar and give it the keyboard.
+fn show_window(context: &eframe::egui::Context) {
+    context.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
+    context.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(false));
+    context.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+}
+
+/// How often to look whether the person is done with the phone's picker.
+const LOOK_FOR_FILES: std::time::Duration = std::time::Duration::from_millis(250);
+
+impl eframe::App for DesktopApp {
+    /// eframe calls this before each frame, and alone while the window is not to be seen (minimized, or behind another
+    /// one): nothing is drawn then, and the app goes on with everything else.
+    fn logic(&mut self, context: &eframe::egui::Context, frame: &mut eframe::Frame) {
+        // A frame has a time of its own, which its later passes share; without one the time is that of the last frame.
+        let time = context.input(|input| input.time);
+        if time != self.drawn.0 || context.current_pass_index() > 0 {
+            return;
+        }
+        self.window.out_of_sight();
+        self.take_news(context);
+        self.window.undrawn(context, time + self.drawn.1.elapsed().as_secs_f64());
+        self.act_on_window(context, frame, true);
+    }
+
+    fn ui(&mut self, ui: &mut eframe::egui::Ui, frame: &mut eframe::Frame) {
+        let context = ui.ctx().clone();
+        self.drawn = (context.input(|input| input.time), Instant::now());
+        self.take_news(&context);
+        self.window.ui(ui);
+        // An app nobody looks at may be ended by the phone, or closed.
+        let leaving = context.input(|input| !input.focused || input.viewport().close_requested());
+        self.act_on_window(&context, frame, leaving);
     }
 }

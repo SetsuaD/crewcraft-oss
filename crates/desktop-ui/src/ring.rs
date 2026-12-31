@@ -78,15 +78,20 @@ impl Window {
         }
     }
 
-    pub(crate) fn ring_ui(&mut self, ui: &mut Ui) {
-        let now = ui.input(|input| input.time);
+    /// The calls that have rung for `RING_FOR`, or need no answer any more, stop.
+    pub(crate) fn rings_end(&mut self, context: &egui::Context, now: f64) {
         let mut rings = std::mem::take(&mut self.rings);
         rings.retain_mut(|ring| {
             let left = *ring.until.get_or_insert(now + RING_FOR) - now;
-            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left.max(0.0)));
+            context.request_repaint_after(std::time::Duration::from_secs_f64(left.max(0.0)));
             left > 0.0 && self.rung(ring).is_some()
         });
         self.rings = rings;
+    }
+
+    pub(crate) fn ring_ui(&mut self, ui: &mut Ui) {
+        let now = ui.input(|input| input.time);
+        self.rings_end(ui.ctx(), now);
         let Some(ring) = self.newest_ring() else { return };
         let (text, call) = (self.says(ring), ring.call);
         let height = if ui.available_width() < PHONE_MAX_WIDTH { TOUCH_TARGET } else { 0.0 };
