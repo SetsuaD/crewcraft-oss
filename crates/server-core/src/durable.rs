@@ -759,6 +759,10 @@ impl DurableServer {
     /// see, is answered exactly like one that does not exist.
     pub fn download(&self, user: &str, file: &[u8; 16], offset: u64, length: usize) -> Result<Vec<u8>, DownloadError> {
         let Some(store) = &self.store else { return Err(DownloadError::NoStorage) };
+        // Everybody can see a sticker (task T641).
+        if let Some(sha256) = self.server.stickers.sha256(file) {
+            return store.read(sha256, offset, length).map_err(|_| DownloadError::Storage);
+        }
         let Some(record) = self.files.get(file).filter(|_| !self.detached.contains(file)) else { return Err(DownloadError::NotFound) };
         if !self.server.room(&record.room).is_ok_and(|room| room.role(user).is_some()) {
             return Err(DownloadError::NotFound);
@@ -993,9 +997,9 @@ impl DurableServer {
         self.files.get(file)
     }
 
-    /// The SHA-256 of every recorded file's and picture's bytes: what `FileStore::sweep` must keep.
+    /// The SHA-256 of every recorded file's, picture's and sticker's bytes: what `FileStore::sweep` must keep.
     pub fn referenced_hashes(&self) -> HashSet<[u8; 32]> {
-        self.files.values().map(|file| &file.sha256).chain(self.server.pictures.hashes()).copied().collect()
+        self.files.values().map(|file| &file.sha256).chain(self.server.pictures.hashes()).chain(self.server.stickers.hashes()).copied().collect()
     }
 
     /// `search`, with each hit's author and the start of its current plain text (task T320b): what a hits frame
@@ -1378,6 +1382,10 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         }
         Op::Picture { person, sha256 } => {
             server.pictures.keep(&person, sha256);
+            Ok(0)
+        }
+        Op::Sticker { file, kept, .. } => {
+            server.stickers.keep(file, kept);
             Ok(0)
         }
         Op::Absence { user, absence } => {

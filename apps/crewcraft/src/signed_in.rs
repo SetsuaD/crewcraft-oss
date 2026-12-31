@@ -50,6 +50,7 @@ use crewcraft_proto::request::{
 };
 use crewcraft_proto::series::{Occurrence, SeriesAct};
 use crewcraft_proto::signin::{CODE_LEN, MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES, SignIn, TOKEN_LEN};
+use crewcraft_proto::stickers::Sticker;
 use crewcraft_proto::versions::EarlierVersion;
 use crewcraft_proto::work_hours::{AllHours, Hours};
 use crewcraft_ui_model::administration::Administered;
@@ -594,6 +595,25 @@ impl SignedInSession {
             return Err(LabError::Usage);
         }
         self.chat.find_files(ask, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether the server has stickers (task T641).
+    pub fn stickers_offered(&self) -> bool {
+        self.chat.stickers_offered()
+    }
+
+    /// The server's stickers, by name.
+    pub fn stickers(&mut self) -> Result<Vec<Sticker>, LabError> {
+        self.chat.stickers(Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Make a sticker called `name` of a picture the person can read in a message or library.
+    pub fn add_sticker(&mut self, file: [u8; 16], name: &str) -> Result<(), LabError> {
+        self.chat.add_sticker(file, name, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    pub fn remove_sticker(&mut self, file: [u8; 16]) -> Result<(), LabError> {
+        self.chat.remove_sticker(file, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether each room has a library (task T541).

@@ -142,6 +142,9 @@ pub const GUEST_LINKS: u64 = 70_368_744_177_664;
 /// How long a room keeps its messages, and an administrator says so: `keeping` (task T639).
 pub const KEEPING: u64 = 140_737_488_355_328;
 
+/// The server's stickers, `stickers` (task T641).
+pub const STICKERS: u64 = 281_474_976_710_656;
+
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
     | SECTIONS
@@ -189,4 +192,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | DEVICE_CODES
     | CALL_GUESTS
     | GUEST_LINKS
-    | KEEPING;
+    | KEEPING
+    | STICKERS;

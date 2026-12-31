@@ -79,6 +79,7 @@ use crewcraft_proto::work_hours::{AllHours, Hours};
 use crewcraft_ui_model::administration::{Administered, Invited, NotInvited};
 use crewcraft_ui_model::guest::{GuestCommand, GuestMeetingChange, GuestUpdate};
 use crewcraft_ui_model::library::{self, News, NotPut, Put};
+use crewcraft_ui_model::stickers;
 use crewcraft_ui_model::{CallPicturesState, CallSoundState, Command, DeviceTrouble, ScreensOffered, SoundLink, Transfer};
 use rand_core::{OsRng, RngCore};
 use rustls::client::ResolvesClientCert;
@@ -387,6 +388,8 @@ pub enum Event {
     },
     /// What came of a `Command::Library`; `News::Offered` before every `SignedIn` (task T542).
     Library(News),
+    /// What came of a `Command::Stickers`; `News::Offered` before every `SignedIn` (task T641).
+    Stickers(stickers::News),
     /// Whether the server lists files page after page, before every `SignedIn` (task T493).
     FilePagesOffered(bool),
     /// The page `Command::FindFiles` asked for and whether there are more; or why there is none.
@@ -2131,6 +2134,7 @@ impl Run {
                 Some(Input::Command(Command::LookInto(ask))) => self.look_into(ask),
                 Some(Input::Command(Command::FindFiles(ask))) => self.find_files(ask),
                 Some(Input::Command(Command::Library(ask))) => self.library(ask),
+                Some(Input::Command(Command::Stickers(ask))) => self.stickers(ask),
                 Some(Input::Command(Command::PostPoll { room, poll })) => self.post_poll(room, poll),
                 Some(Input::Command(Command::Vote { room, cursor, choices })) => {
                     self.change_poll(|session| session.vote(&room, cursor, choices));
@@ -2539,6 +2543,7 @@ impl Run {
         let pictures_offered = session.pictures_offered();
         let writing_offered = session.writing_offered();
         let libraries_offered = session.libraries_offered();
+        let stickers_offered = session.stickers_offered();
         let receipts_offered = session.receipts_offered();
         self.receipts_sent = None;
         let (reports_offered, later_offered) = (session.reports_offered(), session.later_offered());
@@ -2628,6 +2633,7 @@ impl Run {
         self.emit(Event::TeamsLike(teams_like));
         self.emit(Event::FilePagesOffered(pages_files));
         self.emit(Event::Library(News::Offered(libraries_offered)));
+        self.emit(Event::Stickers(stickers::News::Offered(stickers_offered)));
         self.presence_known = 0;
         self.hours_known = 0;
         self.pictures_known = 0;
@@ -4671,6 +4677,33 @@ impl Run {
             }
             Some(_) => Event::Library(News::Put { room, name, answer: Err(why) }),
         });
+    }
+
+    /// What the window asked about the stickers (task T641).
+    fn stickers(&mut self, ask: stickers::Ask) {
+        let (added, answer) = match ask {
+            stickers::Ask::List => return self.list_stickers(),
+            stickers::Ask::Add { file, name } => (true, self.ask_stickers(|session| session.add_sticker(file, &name))),
+            stickers::Ask::Remove { file } => (false, self.ask_stickers(|session| session.remove_sticker(file))),
+        };
+        self.emit(Event::Stickers(if added { stickers::News::Added(answer) } else { stickers::News::Removed(answer) }));
+        if !added {
+            self.list_stickers();
+        }
+    }
+
+    fn list_stickers(&mut self) {
+        let all = self.ask_stickers(SignedInSession::stickers);
+        self.emit(Event::Stickers(stickers::News::All(all)));
+    }
+
+    fn ask_stickers<T>(&mut self, ask: impl FnOnce(&mut SignedInSession) -> Result<T, LabError>) -> Result<T, String> {
+        match self.session.as_mut().map(ask) {
+            None => Err(NOT_CONNECTED.to_owned()),
+            Some(Ok(answer)) => Ok(answer),
+            Some(Err(error @ LabError::Chat(ChatError::Rejected(_)))) => Err(crate::sticker_commands::why(&error)),
+            Some(Err(error)) => Err(self.request_failed(error).to_string()),
+        }
     }
 
     /// What the window asked of a library (task T542).

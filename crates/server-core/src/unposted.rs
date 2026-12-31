@@ -68,10 +68,10 @@ impl DurableServer {
         Ok(())
     }
 
-    /// The SHA-256 of the bytes messages and pictures need: `referenced_hashes` without those only unposted files have. A backup made
-    /// while the server removes such a file is whole without its bytes.
+    /// The SHA-256 of the bytes messages, pictures and stickers need: `referenced_hashes` without those only unposted files have. A
+    /// backup made while the server removes such a file is whole without its bytes.
     pub fn needed_hashes(&self) -> HashSet<[u8; 32]> {
         let needed = self.files.iter().filter(|(file, _)| !self.is_unposted(file)).map(|(_, record)| &record.sha256);
-        needed.chain(self.server().pictures.hashes()).copied().collect()
+        needed.chain(self.server().pictures.hashes()).chain(self.server().stickers.hashes()).copied().collect()
     }
 }

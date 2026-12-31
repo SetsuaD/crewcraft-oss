@@ -11,7 +11,7 @@ REQUIREMENTS section is fully met.
 
 | Area | What people do | CrewCraft | Milestone | Status |
 |---|---|---|---|---|
-| Chat | One-to-one and group chats, formatting, emoji, reactions, replies, edit and delete, pin | 2.1, 2.2 | M1, M3 | partial |
+| Chat | One-to-one and group chats, formatting, emoji, reactions, replies, edit and delete, pin | 2.1, 2.2 | M1, M3 | partial (GIFs and other moving pictures play where they stand; no pictures to pick from an outside service, but stickers the people of the server make from pictures they have) |
 | Chat | Mentions of people, teams, channels and groups | 2.1, 2.12 | M1, M4 | partial (people, named groups that the operator makes, and everyone in a room, offered while one types; a team or a channel has no name of its own to mention yet: `@everyone` in its General channel reaches a team) |
 | Chat | Priority and urgent messages, scheduled send, read receipts | 2.1, 2.3 | M3 | partial (important and urgent messages, urgent ones told again until read while the app runs; read receipts in rooms of up to 20 people, with one switch for showing and seeing them; messages the server sends at a time their writer chooses, once or again and again) |
 | Chat | Forward, share to another chat, save for later | 2.1 | M3 | partial (forwarding with files, pinned messages and a Saved list; no words of one's own with a forward, and no share from another app yet) |

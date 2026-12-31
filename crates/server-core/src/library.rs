@@ -490,12 +490,21 @@ impl DurableServer {
         self.copy_of(user, source).map(|(file, _)| file)
     }
 
-    /// The number of a new copy for `user` of a file they can read in a message or a library, and that file.
-    fn copy_of(&self, user: &str, source: &[u8; 16]) -> Result<([u8; 16], &StoredFile), LibraryError> {
+    /// A file `user` can read in a message or a library.
+    pub(crate) fn readable_file(&self, user: &str, source: &[u8; 16]) -> Result<&StoredFile, LibraryError> {
         let stored = self.files.get(source).filter(|_| !self.detached.contains(source)).ok_or(LibraryError::NoSuchFile)?;
         if !self.server.room(&stored.room).is_ok_and(|room| room.role(user).is_some()) || self.is_unposted(source) {
             return Err(LibraryError::NoSuchFile);
         }
+        Ok(stored)
+    }
+
+    /// The number of a new copy for `user` of a file they can read or of a sticker (task T641), and that file.
+    fn copy_of(&self, user: &str, source: &[u8; 16]) -> Result<([u8; 16], StoredFile), LibraryError> {
+        let stored = match self.server.stickers.as_file(source) {
+            Some(sticker) => sticker,
+            None => self.readable_file(user, source)?.clone(),
+        };
         if self.storage_used(user).saturating_add(stored.size) > self.quota() {
             return Err(LibraryError::OverQuota);
         }
@@ -509,7 +518,7 @@ impl DurableServer {
     pub fn take_file(&mut self, user: &str, room: &str, source: &[u8; 16], name: &str, now_ms: u64) -> Result<[u8; 16], LibraryError> {
         self.check_alive().map_err(LibraryError::Durable)?;
         let (file, stored) = self.copy_of(user, source)?;
-        let copy = StoredFile { room: room.to_owned(), uploader: user.to_owned(), name: name.to_owned(), ..stored.clone() };
+        let copy = StoredFile { room: room.to_owned(), uploader: user.to_owned(), name: name.to_owned(), ..stored };
         if !self.server.take_token(user, now_ms) {
             return Err(LibraryError::RateLimited);
         }
@@ -521,11 +530,12 @@ impl DurableServer {
         })
     }
 
-    /// Remove these bytes, but for those a file or a person's picture still has.
+    /// Remove these bytes, but for those a file, a person's picture or a sticker still has.
     pub(crate) fn remove_bytes(&self, gone: &[[u8; 32]]) {
         for sha256 in gone {
             if !self.files.values().any(|file| file.sha256 == *sha256)
                 && !self.server().pictures.hashes().any(|picture| picture == sha256)
+                && !self.server().stickers.hashes().any(|sticker| sticker == sha256)
                 && let Some(store) = self.file_store()
             {
                 store.remove(sha256);

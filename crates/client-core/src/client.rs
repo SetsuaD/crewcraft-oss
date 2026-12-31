@@ -115,6 +115,8 @@ pub enum ClientEvent {
     Directory { id: u32, answer: crewcraft_proto::directory::DirectoryAnswer },
     /// Who has a picture or one of them, answering `Picture` request `id` (T561).
     Picture { id: u32, answer: crewcraft_proto::pictures::PictureAnswer },
+    /// The server's stickers, for `Stickers` request `id` (T641).
+    Stickers { id: u32, stickers: Vec<crewcraft_proto::stickers::Sticker> },
     /// The notes of the meeting that `MeetingNotes` request `id` asked about (T558).
     Notes { id: u32, notes: crewcraft_proto::meeting_notes::Notes },
     /// The roles of the meeting that `MeetingRoles` request `id` is about (T566).
@@ -429,6 +431,9 @@ impl Client {
             } else if first == crewcraft_proto::pictures::PICTURE_TAG {
                 let (id, answer) = crewcraft_proto::pictures::decode_picture(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Picture { id, answer });
+            } else if first == crewcraft_proto::stickers::STICKERS_TAG {
+                let (id, stickers) = crewcraft_proto::stickers::decode_stickers(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Stickers { id, stickers });
             } else if first == crewcraft_proto::meeting_notes::NOTES_TAG {
                 let (id, notes) = crewcraft_proto::meeting_notes::decode_notes(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Notes { id, notes });

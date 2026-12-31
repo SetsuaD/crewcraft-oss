@@ -300,6 +300,7 @@ fn in_the_first_window(action: &MessageAction) -> bool {
             | MessageAction::Edit(..)
             | MessageAction::Forward(_)
             | MessageAction::KeepFile(..)
+            | MessageAction::MakeSticker(..)
             | MessageAction::Report(..)
             | MessageAction::Versions(..)
             | MessageAction::OpenQuoted(_)

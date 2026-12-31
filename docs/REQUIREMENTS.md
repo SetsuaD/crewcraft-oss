@@ -127,6 +127,9 @@ organization plug in its own identity provider and authorization service instead
   and not cacheable. A file on a redacted message, or one the person can no longer reach, is not found.
 - **Moving pictures.** A GIF, animated WebP or animated PNG plays where its preview stands, and can be paused and played. It
   stops by itself after a while, moves only where it can be seen, and waits to be asked on a device set to less motion.
+- **Stickers.** A server has named pictures of its own that everybody with an account finds by name and puts in a message.
+  Anybody makes one from a picture in a message they can read, and who made it or a moderator takes it away; messages that
+  have it keep it. No outside service is asked for pictures.
 - **File browser.** Per room and across all of a person's rooms: substring search over file name, room name and
   uploader, a type filter (all, images, documents), and cursor paging in which each cursor is tied to the same person,
   room and query and access is re-checked on every page. Counts show rows loaded so far, never an implied total.

@@ -97,6 +97,22 @@ is turned.
 
 One part (256 KiB) may take 30 seconds each way, so files get through a connection of about 70 kbit/s (T525).
 
+## Stickers (T641)
+
+A sticker is a picture with a name that everybody with an account can put in a message. It is made from a PNG, JPEG, GIF or
+WebP picture of at most 2 MiB in a message or library that the person can read, and is a file of its own from then on: it has
+its own number, so that reading it gives no way to the message or room it came from, and it stays when that message goes.
+A server has at most 500, and one person adds at most 100. Two cannot have the same name, or the same bytes.
+
+- `crates/server-core/src/stickers.rs`; journal: `Op::Sticker` (92). The bytes are in the file store with all others and count
+  for nobody's storage. A sticker is read with `Download` and put in a message with `library::Ask::Take`, whose copy counts
+  for who sends it. Who made it, and a moderator, can remove it: the copies in messages stay.
+- Wire: `crates/proto/src/stickers.rs`, announced by `more::STICKERS`. Command line: `stickers`, and `sticker` with `add`,
+  `send` and `remove`.
+- In the app (`stickers.rs` in `crates/desktop-ui`) they are behind the Stickers button by the message box, and "Make a
+  sticker of" is under a chosen message with a picture. Only the pictures on the screen are read, and one moves only while
+  the pointer or the keyboard is on it.
+
 ## Libraries (T541)
 
 Every room has a library (REQUIREMENTS 2.14): folders, and documents with their versions. The library of a direct message

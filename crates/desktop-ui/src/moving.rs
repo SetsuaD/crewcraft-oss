@@ -133,6 +133,10 @@ impl Moving {
         }
     }
 
+    pub(crate) fn forget(&mut self, file: &[u8; 16]) {
+        self.0.remove(file);
+    }
+
     pub(crate) fn clear(&mut self) {
         self.0.clear();
     }

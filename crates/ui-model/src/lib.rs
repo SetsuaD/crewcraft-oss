@@ -16,6 +16,7 @@ pub mod library;
 pub mod notes;
 pub mod pictures;
 pub mod room_list;
+pub mod stickers;
 
 pub use pictures::{
     CallPicture, CallPicturesState, CallStage, PictureImage, PictureOf, ScreenChoice, ScreenSource, ScreensOffered, StageOfCall, StagePicture,
@@ -185,6 +186,8 @@ pub enum Command {
     FindFiles(crewcraft_client_core::file_pages::Ask),
     /// Show, read or change a room's library (task T542).
     Library(library::Ask),
+    /// List or change the server's stickers (task T641).
+    Stickers(stickers::Ask),
     /// The server's rooms, or what is written in one, for a moderator (task T495).
     LookInto(crewcraft_client_core::look_into::Ask),
     /// Look after the people of the server, as an administrator (task T572).

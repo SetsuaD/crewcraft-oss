@@ -415,6 +415,7 @@ impl Connection {
                 .or_else(|| call_report(s, user, request, now))
                 .or_else(|| directory(s, people, user, request, now))
                 .or_else(|| picture(s, people, user, request, now))
+                .or_else(|| stickers(s, people, user, request, now))
                 .or_else(|| writing(s, user, request, now))
                 .or_else(|| receipts(s, user, request, now))
                 .or_else(|| reports(s, people, user, request, now))
@@ -608,6 +609,7 @@ impl Connection {
                 || (matches!(request, Request::WorkHours(_)) && !hours_on)
                 || (matches!(request, Request::Directory(_)) && !directory_on)
                 || (matches!(request, Request::Picture(_)) && !pictures_on)
+                || (matches!(request, Request::Stickers(_)) && self.more & crewcraft_proto::more::STICKERS == 0)
                 || (matches!(request, Request::CallAct { .. }) && !call_acts_on)
                 || (matches!(&request, Request::CallAct { act, .. } if act.is_about_roles()) && !call_roles_on)
                 || (matches!(request, Request::Find(_)) && !find_on)
@@ -828,6 +830,10 @@ impl Connection {
                 }
                 Some(Follow::Picture(answer)) => {
                     let frame = crewcraft_proto::pictures::encode_picture(id, &answer).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::Stickers(stickers)) => {
+                    let frame = crewcraft_proto::stickers::encode_stickers(id, &stickers).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Notes(notes)) => {
@@ -1759,6 +1765,36 @@ fn picture(s: &mut DurableServer, people: &dyn People, user: &str, request: &Req
     })
 }
 
+/// Answer `Stickers` (task T641): `None` for any other request.
+fn stickers(s: &mut DurableServer, people: &dyn People, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+    use crate::dispatch as code;
+    use crate::stickers::StickerError;
+    use crewcraft_proto::stickers::StickerAsk;
+    let Request::Stickers(ask) = request else { return None };
+    let changed = match ask {
+        StickerAsk::List => {
+            let stickers = s.stickers(user, people);
+            return Some(Ok((Response::Ok { cursor: stickers.len() as u64 }, Some(Follow::Stickers(stickers)))));
+        }
+        StickerAsk::Add { file, name } => s.add_sticker(user, file, name, now_ms),
+        StickerAsk::Remove { file } => s.remove_sticker(user, file, people, now_ms),
+    };
+    let code = match changed {
+        Ok(()) => return Some(Ok((Response::Ok { cursor: 0 }, None))),
+        Err(StickerError::NotFound) => code::E_NO_SUCH_FILE,
+        Err(StickerError::BadPicture) => code::E_BAD_FILE,
+        Err(StickerError::BadName) => code::E_BAD_NAME,
+        Err(StickerError::NameTaken) => code::E_NAME_TAKEN,
+        Err(StickerError::Same) => code::E_CONFLICT,
+        Err(StickerError::Full) => code::E_LIBRARY_FULL,
+        Err(StickerError::NotAllowed) => code::E_NOT_ALLOWED,
+        Err(StickerError::NoStorage) => code::E_NO_STORAGE,
+        Err(StickerError::Durable(DurableError::Server(error))) => code::error_code(error),
+        Err(StickerError::Durable(error)) => return Some(Err(DurableConnError::Storage(error))),
+    };
+    Some(Ok((refusal_of(code), None)))
+}
+
 /// Answer `Directory` (task T560): `None` for any other request.
 fn directory(s: &mut DurableServer, people: &dyn People, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
     use crate::directory::CardError;
@@ -2339,6 +2375,8 @@ enum Follow {
     Directory(crewcraft_proto::directory::DirectoryAnswer),
     /// The frame after `Picture` (task T561).
     Picture(crewcraft_proto::pictures::PictureAnswer),
+    /// The server's stickers (task T641).
+    Stickers(Vec<crewcraft_proto::stickers::Sticker>),
     /// The notes frame after `MeetingNotes` (task T558).
     Notes(crewcraft_proto::meeting_notes::Notes),
     /// The meeting roles frame answering `MeetingRoles` (task T566).

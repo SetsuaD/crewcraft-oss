@@ -105,6 +105,8 @@
 //!   one of its people, as in `crewcraft_proto::call_report`. Not who, and not which call
 //! - tag 91 `ServicePostFiles` (T635): `str slug | str author | str key | str text | u64 now_ms | u8 count | count x 16 file`: a
 //!   service account's post with files, and the key it was made for, in one record
+//! - tag 92 `Sticker` (T641): `u64 now_ms | str actor | 16 file | u8 kept`, and with 1 `str by | str name | u8 kind | 32 sha256 |
+//!   u32 size | u32 width | u32 height`: the server has this sticker from now on; with 0 no longer
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -592,6 +594,13 @@ pub enum Op {
         person: String,
         sha256: Option<[u8; 32]>,
     },
+    /// The server has this sticker from now on, or no longer (task T641, `stickers`).
+    Sticker {
+        file: [u8; 16],
+        actor: String,
+        now_ms: u64,
+        kept: Option<crate::stickers::Kept>,
+    },
     /// A person is in a named group, or no longer (task T520).
     PeopleGroup {
         name: String,
@@ -785,6 +794,22 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             encode_str(&mut out, person)?;
             out.push(u8::from(*by_operator));
             crewcraft_proto::directory::write_details(&mut out, details)?;
+        }
+        Op::Sticker { file, actor, now_ms, kept } => {
+            out.push(STICKER);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            encode_str(&mut out, actor)?;
+            out.extend_from_slice(file);
+            out.push(u8::from(kept.is_some()));
+            if let Some(kept) = kept {
+                encode_str(&mut out, &kept.by)?;
+                encode_str(&mut out, &kept.name)?;
+                out.push(kept.kind as u8);
+                out.extend_from_slice(&kept.sha256);
+                for number in [kept.size, kept.width, kept.height] {
+                    out.extend_from_slice(&number.to_be_bytes());
+                }
+            }
         }
         Op::Picture { person, sha256 } => {
             out.push(PICTURE);
@@ -2080,6 +2105,29 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(Op::ServicePostFiles { slug, author, key, text, now_ms, files })
         }
+        STICKER => {
+            let now_ms = decode_u64(bytes, &mut pos)?;
+            let actor = decode_str(bytes, &mut pos)?;
+            let file = decode_array(bytes, &mut pos)?;
+            let kept = match decode_array(bytes, &mut pos)? {
+                [0] => None,
+                [1] => {
+                    let by = decode_str(bytes, &mut pos)?;
+                    let name = decode_str(bytes, &mut pos)?;
+                    let [kind] = decode_array(bytes, &mut pos)?;
+                    let kind = crewcraft_proto::stickers::Kind::from_number(kind).ok_or(CodecError::BadKind(kind))?;
+                    let sha256 = decode_array(bytes, &mut pos)?;
+                    let mut number = || Ok(u32::from_be_bytes(decode_array(bytes, &mut pos)?));
+                    let (size, width, height) = (number()?, number()?, number()?);
+                    Some(crate::stickers::Kept { by, name, kind, sha256, size, width, height })
+                }
+                [other] => return Err(CodecError::BadKind(other)),
+            };
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Sticker { file, actor, now_ms, kept })
+        }
         NOTICE_ROOM => {
             let service = decode_str(bytes, &mut pos)?;
             let person = decode_str(bytes, &mut pos)?;
@@ -2247,6 +2295,8 @@ const OLD: u8 = 89;
 const CALL_REPORT: u8 = 90;
 /// The tag of `Op::ServicePostFiles` (task T635).
 const SERVICE_POST_FILES: u8 = 91;
+/// The tag of `Op::Sticker` (task T641).
+const STICKER: u8 = 92;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 
@@ -2834,6 +2884,20 @@ mod new_room_tests {
         let mut details = crewcraft_proto::directory::Details::default();
         details.set(crewcraft_proto::directory::Field::Title, "Dispatcher");
         let card = |by_operator| Op::Card { person: "ana@example.org".into(), by_operator, details: details.clone() };
+        let sticker = |kept: bool| Op::Sticker {
+            file: [3; 16],
+            actor: "ana@example.org".into(),
+            now_ms: 7,
+            kept: kept.then(|| crate::stickers::Kept {
+                by: "ana@example.org".into(),
+                name: "Party".into(),
+                kind: crewcraft_proto::stickers::Kind::Gif,
+                sha256: [7; 32],
+                size: 9,
+                width: 8,
+                height: 6,
+            }),
+        };
         let suggested = Op::Suggest { number: 4, by: "service:helper".into(), suggest: suggestion(), now_ms: 7 };
         let named = Op::TeamName { team: "crew".into(), actor: "ana@example.org".into(), name: "Field crew".into(), now_ms: 7 };
         let direct = Op::Direct { actor: "bo@example.org".into(), person: "ana@example.org".into(), now_ms: 7 };
@@ -2919,6 +2983,8 @@ mod new_room_tests {
             works(None),
             card(true),
             card(false),
+            sticker(true),
+            sticker(false),
             Op::Picture { person: "ana@example.org".into(), sha256: Some([7; 32]) },
             Op::Picture { person: "ana@example.org".into(), sha256: None },
         ] {

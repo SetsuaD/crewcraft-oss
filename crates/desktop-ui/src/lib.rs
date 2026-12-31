@@ -85,6 +85,7 @@ mod share_channel;
 mod sound;
 mod status;
 mod status_line;
+mod stickers;
 mod teams;
 pub mod text;
 mod thread;
@@ -373,6 +374,8 @@ pub enum Update {
     },
     /// What came of a `Command::Library` (task T542).
     Library(crewcraft_ui_model::library::News),
+    /// What came of a `Command::Stickers` (task T641).
+    Stickers(crewcraft_ui_model::stickers::News),
     /// What a message search found (task T320c), newest first.
     SearchResults {
         query: String,
@@ -1002,6 +1005,7 @@ impl fmt::Debug for Update {
             Self::SearchResults { query, results } => f.debug_struct("SearchResults").field("query", query).field("results", &results.len()).finish(),
             Self::Uploaded { room, file } => f.debug_struct("Uploaded").field("room", room).field("name", &file.name).finish(),
             Self::Library(news) => f.debug_tuple("Library").field(news).finish(),
+            Self::Stickers(news) => f.debug_tuple("Stickers").field(news).finish(),
             Self::NotAdded { room } => f.debug_struct("NotAdded").field("room", room).finish(),
             Self::Transfers(transfers) => f.debug_tuple("Transfers").field(transfers).finish(),
             Self::Attachments { room, files } => f.debug_struct("Attachments").field("room", room).field("messages", &files.len()).finish(),
@@ -1404,6 +1408,7 @@ pub struct Window {
     forward: forward::ForwardForm,
     /// The library in the conversation's place (T542).
     library: library_page::LibraryPane,
+    stickers: stickers::Stickers,
     origins: HashMap<String, std::collections::BTreeMap<u64, crewcraft_client_core::room_view::Origin>>,
     /// The thread shown beside the conversation: `(room, parent)` (T340b).
     open_thread: Option<(String, u64)>,
@@ -1585,6 +1590,8 @@ enum Return {
     /// The Send later button by it (T487), and the Poll button (T488).
     SendLater,
     NewPoll,
+    /// The Stickers button by the composer (T641).
+    Stickers,
     Record,
     StopRecording,
     /// A poll's Close poll button, and the Keep open answer of its question.
@@ -1748,6 +1755,8 @@ struct Bubbles<'a> {
     can_forward: bool,
     /// Whether there are libraries to keep a file in (T543).
     can_keep: bool,
+    /// Its pictures can become stickers (T641).
+    can_stick: bool,
     /// Whether the person may delete what others wrote here (T477).
     moderates: bool,
     /// Whether the server tells what a message said before it was edited (T479).
@@ -1829,6 +1838,8 @@ enum MessageAction {
     Forward(u64),
     /// Ask in which library the file of the message at this cursor is kept (T543).
     KeepFile(FileChip, u64),
+    /// Ask how the sticker made from the picture of the message at this cursor is called (T641).
+    MakeSticker(FileChip, u64),
     /// Add (`true`) or take back a reaction on the message at this cursor (T341b).
     React(u64, u8, bool),
     Pin(u64, bool),
@@ -2140,6 +2151,7 @@ impl Window {
                 self.pending_files.entry(room).or_default().push(file);
             }
             Update::Library(news) => self.library_told(news),
+            Update::Stickers(news) => self.stickers_told(news),
             Update::NotAdded { room } => self.phone_files.one_done(&room),
             Update::Transfers(transfers) => self.transfers = transfers,
             Update::PicksFiles => self.phone_files.offered = true,
@@ -2527,6 +2539,7 @@ impl Window {
                 self.quotes = quote::Quotes::default();
                 self.forward = forward::ForwardForm::default();
                 self.library = library_page::LibraryPane::default();
+                self.stickers = stickers::Stickers::default();
                 self.opened_link = library_page::links::OpenedLink::default();
                 self.origins.clear();
                 self.marks = importance::Marks::default();
@@ -2652,6 +2665,7 @@ impl Window {
             self.look_into_ui(ui);
             self.later_ui(ui);
             self.polls_ui(ui);
+            self.stickers_ui(ui);
             self.colors_ui(ui);
             self.about_ui(ui);
             self.sound_ui(ui);
@@ -3261,6 +3275,7 @@ impl Window {
             origins: &origins,
             can_forward: self.forward.offered,
             can_keep: self.library.offered,
+            can_stick: self.stickers.offered,
             moderates: self.moderates.contains(room),
             versions: self.versions.offered,
             can_link: !self.server.is_empty(),
@@ -3711,6 +3726,7 @@ impl Window {
             || self.look_into.open
             || self.later.dialog_open()
             || self.polls.dialog_open()
+            || self.stickers.dialog_open()
             || self.opened_link.open()
     }
 
@@ -4660,6 +4676,7 @@ impl Window {
             origins: &origins,
             can_forward: self.forward.offered,
             can_keep: self.library.offered,
+            can_stick: self.stickers.offered,
             moderates: self.moderates.contains(room),
             versions: self.versions.offered,
             can_link: !self.server.is_empty(),
@@ -4872,6 +4889,7 @@ impl Window {
             ) => self.poll_action(room, action),
             Some(MessageAction::OpenQuoted(cursor)) => self.open_quoted(room, cursor),
             Some(MessageAction::Forward(cursor)) => self.start_forward(room, cursor),
+            Some(MessageAction::MakeSticker(chip, cursor)) => self.name_sticker(chip, cursor),
             Some(MessageAction::KeepFile(chip, cursor)) => self.start_file(room, forward::What::Keep(chip, Some(cursor))),
             Some(MessageAction::Load(range, oldest, control)) => {
                 self.loading.insert(room.to_owned(), (range, oldest, control));
@@ -5014,13 +5032,14 @@ impl Window {
         let mut record = false;
         if editing.is_none() && self.phone_files.offered {
             let (marks, focus_to, format_bar) = (&mut self.marks, &mut self.focus_to, &mut self.format_bar);
-            let (later, polls, voice) = (&mut self.later, &mut self.polls, &self.voice);
+            let (later, polls, stickers, voice) = (&mut self.later, &mut self.polls, &mut self.stickers, &self.voice);
             let asked = self.phone_files.ui(ui, room, pending.len(), |ui| {
                 record = voice.button_ui(ui, focus_to);
                 marks.button_ui(ui, room, focus_to);
                 format_bar.button_ui(ui);
                 later.button_ui(ui, can_wait, focus_to);
                 polls.button_ui(ui, focus_to);
+                stickers.button_ui(ui, focus_to);
             });
             self.actions.extend(asked);
         } else if editing.is_none() {
@@ -5159,6 +5178,7 @@ impl Window {
                 self.format_bar.button_ui(ui);
                 self.later.button_ui(ui, can_wait, &mut self.focus_to);
                 self.polls.button_ui(ui, &mut self.focus_to);
+                self.stickers.button_ui(ui, &mut self.focus_to);
                 if hint {
                     ui.add(egui::Label::new(RichText::new("Drop a file onto the window, or paste a picture, to attach it.").weak()).truncate());
                 }
@@ -5673,6 +5693,11 @@ fn own_bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut 
                 for chip in chips.iter().filter(|chip| look.can_keep && chip.file != [0; 16]) {
                     if ui.add(small(ui, format!("Keep {} in a library", chip.name)).wrap()).clicked() {
                         action = Some(MessageAction::KeepFile(chip.clone(), cursor));
+                    }
+                }
+                for chip in chips.iter().filter(|chip| look.can_stick && stickers::can_be(chip)) {
+                    if ui.add(small(ui, format!("Make a sticker of {}", chip.name)).wrap()).clicked() {
+                        action = Some(MessageAction::MakeSticker(chip.clone(), cursor));
                     }
                 }
                 // Its author may read what it said before, and whoever may delete it (T479).

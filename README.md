@@ -109,6 +109,9 @@ under `tasks/`.
   on the server open it, or save new versions of it, until a day you choose. "Open in file
   manager" shows all your libraries in your computer's file manager until you sign out, so any program opens documents there
   and saves into them; on the command line it is `library open`.
+- GIFs and other moving pictures play in the conversation, with a button that pauses them. Stickers: make one from any picture
+  in a message you can read, and everybody on the server finds it by name behind the Stickers button and puts it in a message;
+  on the command line `stickers` and `sticker send <name>`.
 - Every room you are in, hundreds if need be, with unread counts kept across your devices, and recovery of the
   current state after a gap in history.
 - Every message says when it was sent, in your own time zone: the time today, with the date on any other day.

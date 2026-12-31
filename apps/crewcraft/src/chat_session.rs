@@ -46,6 +46,7 @@ use crewcraft_proto::request::{
 use crewcraft_proto::sections::Section;
 use crewcraft_proto::series::{Occurrence, SeriesAct};
 use crewcraft_proto::signin::{self, Opening, SignIn};
+use crewcraft_proto::stickers::{Sticker, StickerAsk};
 use crewcraft_proto::versions::EarlierVersion;
 use crewcraft_proto::work_hours::{AllHours, Hours, HoursAsk};
 use crewcraft_ui_model::administration::{Administered, Invited};
@@ -1440,6 +1441,44 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     return Ok((cursor, Some(answer)));
                 }
             }
+        }
+    }
+
+    /// Whether the server has stickers (`more::STICKERS`, task T641).
+    pub fn stickers_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::STICKERS != 0
+    }
+
+    /// The server's stickers, by name.
+    pub fn stickers(&mut self, deadline: Instant) -> Result<Vec<Sticker>, ChatError> {
+        let asked = self.ask_stickers(StickerAsk::List, deadline)?;
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Stickers { id, stickers } = event
+                    && id == asked
+                {
+                    return Ok(stickers);
+                }
+            }
+        }
+    }
+
+    /// Make a sticker called `name` of a picture the person can read in a message or library.
+    pub fn add_sticker(&mut self, file: [u8; 16], name: &str, deadline: Instant) -> Result<(), ChatError> {
+        self.ask_stickers(StickerAsk::Add { file, name: name.to_owned() }, deadline).map(drop)
+    }
+
+    pub fn remove_sticker(&mut self, file: [u8; 16], deadline: Instant) -> Result<(), ChatError> {
+        self.ask_stickers(StickerAsk::Remove { file }, deadline).map(drop)
+    }
+
+    fn ask_stickers(&mut self, ask: StickerAsk, deadline: Instant) -> Result<u32, ChatError> {
+        if !self.stickers_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        match self.exchange(Request::Stickers(ask), 0, 0, deadline)? {
+            (id, Response::Ok { .. }) => Ok(id),
+            (_, Response::Error { code, .. }) => Err(ChatError::Rejected(code)),
         }
     }
 

@@ -65,6 +65,7 @@ pub mod service_post;
 pub mod service_read;
 pub mod service_rooms;
 pub mod signin;
+pub mod stickers;
 pub mod suggestions;
 pub mod teams;
 pub mod versions;

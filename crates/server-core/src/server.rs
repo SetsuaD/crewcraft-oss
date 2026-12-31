@@ -63,6 +63,8 @@ pub struct Server {
     pub(crate) cards: crate::directory::Cards,
     /// Whose profile picture is which (task T561, `pictures`).
     pub(crate) pictures: crate::pictures::Pictures,
+    /// The server's stickers (task T641).
+    pub(crate) stickers: crate::stickers::Stickers,
     /// Who writes a message now, and where (task T483, `writing`).
     pub(crate) writers: crate::writing::Writers,
     /// Who shows nobody what they read (task T485, `receipts`).
@@ -112,6 +114,7 @@ impl Server {
             statuses: Default::default(),
             cards: Default::default(),
             pictures: Default::default(),
+            stickers: Default::default(),
             writers: Default::default(),
             receipts_off: Default::default(),
             reports: Default::default(),

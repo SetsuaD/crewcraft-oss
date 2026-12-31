@@ -263,7 +263,7 @@ and its files, unless another message or a document has the same file. Imported 
 importing the same history again does not bring them back.
 
 What stays, however old: a pinned message; a reported one until a moderator has seen to it; one whose time the server does not
-know; people's own notes; documents in libraries; meetings and the list of calls; and what a legal case needs:
+know; people's own notes; documents in libraries; stickers; meetings and the list of calls; and what a legal case needs:
 
 ```sh
 sudo -u crewcraft crewcraft-server hold /var/lib/crewcraft case-2026-7 --person person@example.org
@@ -308,8 +308,8 @@ What stays:
   keeps its number, so that nothing else changes.
 - What a message that is there said before an edit: people can look at that.
 - **Backups and exports made before.** Remove those yourself, or keep them only as long as the words may be kept.
-- Other things than messages: rooms' names and topics, meetings, calls, libraries' lists of documents, what people say of
-  themselves.
+- Other things than messages: rooms' names and topics, meetings, calls, libraries' lists of documents, stickers, what people
+  say of themselves.
 - Perhaps traces on the disk itself: deleting a file does not overwrite it. Encrypt the server's disk.
 
 A service that posted a message which was erased, and asks after a restart of the server to post the same again under the same
