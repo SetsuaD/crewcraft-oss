@@ -38,7 +38,7 @@ enum Do {
     PreviousRoom,
     NextRoom,
     NextUnread,
-    RoomsOrMessage,
+    NextPart,
     Attach,
     Format,
     Members,
@@ -111,7 +111,7 @@ const KEYS: [(Modifiers, Key, Do); 24] = [
     (Modifiers::ALT, Key::ArrowUp, Do::PreviousRoom),
     (Modifiers::ALT, Key::ArrowDown, Do::NextRoom),
     (ALT_SHIFT, Key::ArrowDown, Do::NextUnread),
-    (Modifiers::NONE, Key::F6, Do::RoomsOrMessage),
+    (Modifiers::NONE, Key::F6, Do::NextPart),
     (Modifiers::COMMAND, Key::O, Do::Attach),
     (COMMAND_SHIFT, Key::M, Do::Members),
     (Modifiers::COMMAND, Key::D, Do::Mute),
@@ -154,7 +154,7 @@ impl Do {
             Self::PreviousRoom => "Go to the previous room",
             Self::NextRoom => "Go to the next room",
             Self::NextUnread => "Go to the next unread room",
-            Self::RoomsOrMessage => "Switch between the rooms and the message box",
+            Self::NextPart => "Go between the rooms, the message box and what is open beside them",
             Self::Attach => "Attach a file",
             Self::Format => "Show or hide the buttons that format a message",
             Self::Members => "Show or hide the members of this room",
@@ -252,8 +252,22 @@ pub(crate) struct GoTo {
     give_back: Option<Id>,
     /// The message box had focus when it was last drawn.
     pub(crate) in_composer: bool,
+    /// Where the thread or the Members pane is, while one is beside the conversation.
+    pub(crate) beside: Option<egui::Rect>,
     /// The window has the phone's layout.
     pub(crate) narrow: bool,
+}
+
+impl GoTo {
+    /// What has the keyboard is in the pane beside the conversation.
+    fn in_beside(&self, ctx: &Context) -> bool {
+        let focused = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id));
+        let within = |control: egui::Response| {
+            // Not what lies over the window, such as the box for commands.
+            control.layer_id.order == egui::Order::Background && self.beside.is_some_and(|pane| pane.contains(control.rect.center()))
+        };
+        focused.is_some_and(within)
+    }
 }
 
 /// How well `label` fits what was typed, best first; `None` when a typed word is not in it.
@@ -318,7 +332,7 @@ impl Window {
         if let Some(room) = self.room_shown() {
             let settings = self.rooms.settings(room);
             let writes = self.has_message_box(room);
-            can.push(Do::RoomsOrMessage);
+            can.push(Do::NextPart);
             if writes && self.editing.is_none() && !self.phone_files.offered {
                 can.push(Do::Attach);
             }
@@ -456,9 +470,16 @@ impl Window {
                 self.step_room(what);
                 return false;
             }
-            Do::RoomsOrMessage => {
+            Do::NextPart => {
                 let writes = shown.as_ref().is_none_or(|room| self.has_message_box(room));
-                if wide && (self.go_to.in_composer || !writes) {
+                let on_from_box = self.go_to.in_composer || !writes;
+                if wide && on_from_box && self.go_to.beside.is_some() && !self.go_to.in_beside(ctx) {
+                    if shown.is_some_and(|room| self.members.shows(&room)) {
+                        self.members.focus();
+                    } else {
+                        self.focus_to = Some(Return::ThreadReply);
+                    }
+                } else if wide && (on_from_box || self.go_to.in_beside(ctx)) {
                     self.focus_room = shown;
                 } else if writes {
                     self.focus_to = Some(Return::Composer);

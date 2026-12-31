@@ -92,6 +92,11 @@ enum Answer {
 }
 
 impl MembersPane {
+    /// The keyboard goes to the pane (T594).
+    pub(crate) fn focus(&mut self) {
+        self.focus_to = Some(Return::Close);
+    }
+
     /// Whether the pane is open on `room`.
     pub(crate) fn shows(&self, room: &str) -> bool {
         self.room.as_deref() == Some(room)

@@ -1,0 +1,21 @@
+{
+  "id": "T594-parts-by-key",
+  "title": "F6 reaches the thread and the Members pane",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/members.rs",
+    "docs/ACCESSIBILITY.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t594_parts_by_key.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t594_parts_by_key",
+  "depends_on": [
+    "T445-go-to"
+  ],
+  "spec": "In the wide window F6 goes from the open room in the list to the message box, from there to what is open beside the conversation, and back to the room: in a thread to the box for a reply, or to Close thread where nobody replies, in Members to Close members. With nothing open there it goes between the room and the message box as before. Where the person cannot write it leaves the message box out. In the phone layout nothing changes.",
+  "status": "done",
+  "context": [
+    "docs/ACCESSIBILITY.md"
+  ]
+}

@@ -189,8 +189,9 @@ Each gap names the standard's rule it falls under. The "Known failures" items of
    14; only its highest step counts. macOS has no text size for all programs. On Linux no setting but light or dark is asked
    for: size and theme are chosen in the app, and egui's short fades and glides stay.
 5. **Mostly closed: keyboard shortcuts** (rule 1). F1 lists them, and the arrows scroll the list where the window is
-   short; what has no shortcut is found by name with Ctrl+K. F6 goes between the open room in the list and the message
-   box (`t445_go_to_window`). It does not reach the thread or the Members pane yet, and the shortcuts cannot be changed.
+   short; what has no shortcut is found by name with Ctrl+K. F6 goes from the open room in the list to the message
+   box, on to the thread or the Members pane when one is open beside them, and back (`t445_go_to_window`,
+   `t594_parts_by_key`). The shortcuts cannot be changed.
 6. **Mostly closed: Esc** (rule 1). Esc closes the attach path entry (`a11y_attach_keyboard`) and, in the Calendar,
    the guest lobby's confirmations, the lobby, who came to a meeting, a meeting's notes, who will present in it, the meeting form, the Cancel confirmation and the area itself, innermost
    first, with focus back on the control that opened what closed (`t406_keyboard_route`). In the wide chat window it
@@ -231,8 +232,8 @@ Each gap names the standard's rule it falls under. The "Known failures" items of
 3. Done: new messages in the open room, sent messages, finished uploads and the number of messages found are announced
    (T592). The counts of the other searches are left (gap 1).
 4. Partly done: keyboard tests for join, sign-in, send and the Calendar's panels, with Esc there (T406), and Esc with
-   focus return for the chat's panes and confirmations, and announcing a new screen (T407). Esc works in the phone layout too (T593). Still to
-   do: F6 (gap 5), the rest of gaps 6 and 7, and checking the screen announcements with a real screen
+   focus return for the chat's panes and confirmations, and announcing a new screen (T407). Esc works in the phone layout too (T593). F6 reaches
+   every part of the window (T594). Still to do: the rest of gaps 6 and 7, and checking the screen announcements with a real screen
    reader (gaps 10 and 11).
 5. Ask Linux desktops for their text size, high contrast and reduced motion settings (gap 4).
 6. A first manual pass with NVDA on Windows and Orca on Linux over the core tasks, recorded in this file (gap 10).

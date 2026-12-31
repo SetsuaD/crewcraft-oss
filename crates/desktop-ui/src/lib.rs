@@ -3004,17 +3004,21 @@ impl Window {
         });
         // Who is in the room shows beside the conversation, where a thread does (T319b); a thread opens beside it
         // (T340b).
-        if self.members.shows(&room) {
-            egui::Panel::right("crewcraft-members").resizable(true).default_size(340.0).show(ui, |ui| {
+        self.go_to.beside = if self.members.shows(&room) {
+            let pane = egui::Panel::right("crewcraft-members").resizable(true).default_size(340.0).show(ui, |ui| {
                 reading::read_last(ui, place);
                 self.members_ui(ui, &room);
             });
+            Some(pane.response.rect)
         } else if let Some(parent) = self.open_thread.as_ref().filter(|(thread_room, _)| *thread_room == room).map(|(_, parent)| *parent) {
-            egui::Panel::right("crewcraft-thread").resizable(true).default_size(340.0).show(ui, |ui| {
+            let pane = egui::Panel::right("crewcraft-thread").resizable(true).default_size(340.0).show(ui, |ui| {
                 reading::read_last(ui, place);
                 self.thread_ui(ui, &room, parent, false);
             });
-        }
+            Some(pane.response.rect)
+        } else {
+            None
+        };
         let me = self.email.clone();
         let mut action = None;
         let files = self.message_files.get(&room).cloned().unwrap_or_default();
@@ -4537,14 +4541,11 @@ impl Window {
             }
         });
         self.thread_action(room, parent, action);
-        if self.archived.contains(room) {
-            ui.weak(self.archive_words(room));
-            return;
-        }
+        let archived = self.archived.contains(room);
         // Other words for a reply they wrote before are still theirs to give (T521).
-        if !self.takes_replies(room) && self.thread_edit.is_none() {
-            ui.weak("Only admins can write in this room.");
-            // The box went with the end of an edit.
+        if archived || (!self.takes_replies(room) && self.thread_edit.is_none()) {
+            ui.weak(if archived { self.archive_words(room) } else { "Only admins can write in this room." });
+            // There is no box, or it went with the end of an edit.
             if self.focus_to.take_if(|to| *to == Return::ThreadReply).is_some() {
                 close.request_focus();
             }
