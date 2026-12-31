@@ -1311,6 +1311,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::Continuations { room, lines } => vec![Update::Continuations { room, lines }],
         Event::Ring { room, call } => vec![Update::Ring { room, call }],
         Event::Calls { room, open, lines } => vec![Update::Calls { room, open, lines }],
+        Event::CallGuests { room, guests } => vec![Update::CallGuests { room, guests }],
         Event::Files { files } => vec![Update::Files { files }],
         Event::Storage { used, quota } => vec![Update::Storage { used, quota }],
         Event::Preview { file, bytes } => vec![Update::Preview { file, bytes }],

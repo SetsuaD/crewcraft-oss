@@ -29,9 +29,14 @@ impl Default for ShareForm {
 }
 
 /// What a person has to know about the screen they share, or tried to.
-pub fn screen_problem(pictures: &CallPicturesState) -> Option<String> {
+/// `named` says what somebody in the call is called.
+pub fn screen_problem(pictures: &CallPicturesState, named: &dyn Fn(&str) -> String) -> Option<String> {
     let waits = pictures.screen_waits.as_ref();
-    pictures.screen.as_ref().map(trouble).or_else(|| waits.map(|who| format!("{who} is sharing a screen already. Yours is seen when they stop.")))
+    pictures
+        .screen
+        .as_ref()
+        .map(trouble)
+        .or_else(|| waits.map(|who| format!("{} is sharing a screen already. Yours is seen when they stop.", named(who))))
 }
 
 fn trouble(trouble: &DeviceTrouble) -> String {

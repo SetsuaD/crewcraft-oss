@@ -128,6 +128,16 @@ impl Window {
         }
     }
 
+    /// What `person` in the call this app is in is called: a guest by the name they gave (task T370k2).
+    pub(crate) fn in_call_as<'a>(&'a self, person: &'a str) -> &'a str {
+        let guests = self.in_call.as_ref().and_then(|(room, _)| self.call_guests.get(room));
+        match guests.and_then(|guests| guests.get(person)) {
+            Some(name) => name,
+            None if crewcraft_proto::guest::is_guest(person) => "A guest",
+            None => person,
+        }
+    }
+
     /// Where the call is, what the others get of this person, and who speaks.
     pub(crate) fn call_text(&self, room: &str) -> String {
         let mut text = format!("In a call in {}.", self.rooms.label(room));
@@ -137,7 +147,8 @@ impl Window {
         if self.pictures.state.screen_on {
             text.push_str(" You are sharing your screen.");
         }
-        let speaking = self.call_sound.as_ref().map(|sound| sound.speaking.join(", ")).unwrap_or_default();
+        let speaking = self.call_sound.as_ref().map(|sound| sound.speaking.iter().map(|who| self.in_call_as(who)).collect::<Vec<_>>().join(", "));
+        let speaking = speaking.unwrap_or_default();
         if !speaking.is_empty() {
             text = format!("{text} Speaking: {speaking}");
         }
@@ -181,7 +192,7 @@ impl Window {
     pub(crate) fn call_problems(&self, ui: &mut Ui) {
         let mut problems = self.call_sound.as_ref().map(problems).unwrap_or_default();
         problems.extend(camera_problem(&self.pictures.state));
-        problems.extend(screen_problem(&self.pictures.state));
+        problems.extend(screen_problem(&self.pictures.state, &|who| self.in_call_as(who).to_owned()));
         problems.extend(no_room_problem(&self.pictures.state));
         let problems = problems.join(" ");
         if !problems.is_empty() {

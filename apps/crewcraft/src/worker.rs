@@ -762,6 +762,12 @@ pub enum Event {
         open: Option<crewcraft_client_core::room_view::OpenCall>,
         lines: Vec<(u64, String)>,
     },
+    /// What the guests in `room`'s open call are called, by who they are in it, whenever that changes (task T370k2). It comes
+    /// after that call's `Calls`.
+    CallGuests {
+        room: String,
+        guests: BTreeMap<String, String>,
+    },
     /// This app is now in call `call` of `room` (task T360a2).
     InCall {
         room: String,
@@ -1673,6 +1679,7 @@ impl Worker {
             crypto: None,
             security_sent: None,
             calls_sent: BTreeMap::new(),
+            guests_sent: BTreeMap::new(),
             call_now: None,
             next_poll: Instant::now(),
             polls: 0,
@@ -1899,6 +1906,8 @@ struct Run {
     call_now: Option<CallNow>,
     /// The last calls state sent, per room (task T360a2).
     calls_sent: BTreeMap<String, RoomCalls>,
+    /// The last `Event::CallGuests` by room, when somebody was in it.
+    guests_sent: BTreeMap<String, BTreeMap<String, String>>,
     /// The last archive times sent, per archive room (task T350d2).
     archive_sent: BTreeMap<String, Vec<(u64, u64)>>,
     /// The message times last sent to the window for each other room (task T439).
@@ -2924,6 +2933,7 @@ impl Run {
         self.files_sent.remove(room);
         self.threads_sent.remove(room);
         self.calls_sent.remove(room);
+        self.guests_sent.remove(room);
         self.archive_sent.remove(room);
         self.times_sent.remove(room);
         self.continued_sent.remove(room);
@@ -5656,6 +5666,7 @@ impl Run {
         // The room's open call and its history lines, when they change (task T360a2).
         if let Some(session) = self.session.as_mut() {
             let calls = session.calls(room);
+            let guests = session.call_guests(room);
             let describes = session.describes_rooms();
             let changed = recovered
                 || match self.calls_sent.get(room) {
@@ -5679,6 +5690,10 @@ impl Run {
                 if describes {
                     self.polls = LIST_EVERY;
                 }
+            }
+            if recovered || self.guests_sent.get(room).map_or(!guests.is_empty(), |last| *last != guests) {
+                self.guests_sent.insert(room.to_owned(), guests.clone());
+                self.emit(Event::CallGuests { room: room.to_owned(), guests });
             }
         }
         // The lines that link back to the archives the room continues, when they change (task T352).

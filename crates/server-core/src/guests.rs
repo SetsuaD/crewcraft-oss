@@ -705,6 +705,12 @@ impl DurableServer {
         visitors.iter().find(|(id, _)| guest_person(**id) == person).map(|(_, visitor)| visitor.name.as_str())
     }
 
+    /// Everybody who asked to come to the meeting that `call` is for, with the names they gave.
+    pub(crate) fn guest_names(&self, call: u64) -> Option<impl Iterator<Item = (u64, &str)>> {
+        let link = self.guests.links.get(&self.guests.bound_to(call)?)?;
+        Some(link.visitors.iter().map(|(id, visitor)| (*id, visitor.name.as_str())))
+    }
+
     fn guest_media_admission(&self, proof: &GuestProof, now_ms: u64) -> Result<GuestMediaAdmission<'_>, GuestError> {
         let (call, expires_ms) = self.guest_call(proof, now_ms)?;
         let address = self.media_address().ok_or(GuestError::MediaUnavailable)?;

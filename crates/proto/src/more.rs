@@ -133,6 +133,9 @@ pub const APP_PACKAGES: u64 = 8_796_093_022_208;
 /// A person gets an invitation for another device of theirs: `devices::AuthenticatorCode` (task T630).
 pub const DEVICE_CODES: u64 = 17_592_186_044_416;
 
+/// The names of the guests in a call: `push::Push::CallGuests` (task T370k2).
+pub const CALL_GUESTS: u64 = 35_184_372_088_832;
+
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
     | SECTIONS
@@ -177,4 +180,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | LINK_PREVIEWS
     | CALL_REPORTS
     | APP_PACKAGES
-    | DEVICE_CODES;
+    | DEVICE_CODES
+    | CALL_GUESTS;

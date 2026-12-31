@@ -77,7 +77,8 @@ fn fitted(area: Rect, inner: egui::Vec2) -> Rect {
     Rect::from_center_size(area.center(), inner * scale)
 }
 
-fn name((person, picture): &PictureOf) -> String {
+/// `person` is what they are called.
+fn name(person: Option<&str>, picture: CallPicture) -> String {
     match (person, picture) {
         (None, CallPicture::Camera) => "Your camera".to_owned(),
         (None, CallPicture::Screen) => "Your screen".to_owned(),
@@ -149,7 +150,7 @@ impl Window {
         }
         for (person, picture) in now.shown.iter().filter(|shown| !before.shown.contains(shown)) {
             let does = if *picture == CallPicture::Camera { "turned the camera on" } else { "shares a screen" };
-            says.push(format!("{person} {does}."));
+            says.push(format!("{} {does}.", self.in_call_as(person)));
         }
         if !says.is_empty() {
             self.announce_of_call(says.join(" "));
@@ -173,7 +174,7 @@ impl Window {
                     *number = picture.number;
                 }
                 None => {
-                    let texture = ctx.load_texture(name(&of), image, TextureOptions::LINEAR);
+                    let texture = ctx.load_texture("crewcraft-call-picture", image, TextureOptions::LINEAR);
                     self.pictures.textures.insert(of, (picture.number, texture));
                 }
             }
@@ -268,7 +269,7 @@ impl Window {
         let Some((_, texture)) = self.pictures.textures.get(of) else { return };
         let speaking = of.1 == CallPicture::Camera
             && self.call_sound.as_ref().is_some_and(|sound| of.0.as_ref().is_some_and(|who| sound.speaking.contains(who)));
-        let mut text = name(of);
+        let mut text = name(of.0.as_deref().map(|person| self.in_call_as(person)), of.1);
         if speaking {
             text.push_str(", speaking");
         }

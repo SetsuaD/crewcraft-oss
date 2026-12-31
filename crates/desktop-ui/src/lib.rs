@@ -714,6 +714,11 @@ pub enum Update {
         open: Option<crewcraft_client_core::room_view::OpenCall>,
         lines: Vec<(u64, String)>,
     },
+    /// What the guests in `room`'s open call are called, by who they are in it (task T370k2).
+    CallGuests {
+        room: String,
+        guests: std::collections::BTreeMap<String, String>,
+    },
     /// This app joined call `call` of `room` (`Some`), or left its call there (`None`), with why when it did not choose
     /// to (task T360a2).
     InCall {
@@ -1098,6 +1103,7 @@ impl fmt::Debug for Update {
             Self::Calls { room, open, lines } => {
                 f.debug_struct("Calls").field("room", room).field("open", &open.as_ref().map(|c| c.call)).field("lines", &lines.len()).finish()
             }
+            Self::CallGuests { room, guests } => f.debug_struct("CallGuests").field("room", room).field("guests", &guests.len()).finish(),
             Self::CallSecurity { room, call, kid, from } => {
                 f.debug_struct("CallSecurity").field("room", room).field("call", call).field("kid", kid).field("from", &from.len()).finish()
             }
@@ -1449,6 +1455,8 @@ pub struct Window {
     open_calls: HashMap<String, crewcraft_client_core::room_view::OpenCall>,
     /// Each room's call history lines by cursor (T360a2).
     call_lines: HashMap<String, std::collections::BTreeMap<u64, String>>,
+    /// What the guests in each room's open call are called, by who they are in it (task T370k2).
+    call_guests: HashMap<String, std::collections::BTreeMap<String, String>>,
     /// The call this app is in: `(room, call)` (T360a2).
     in_call: Option<(String, u64)>,
     /// The calls that ring (T476).
@@ -2020,6 +2028,7 @@ impl Window {
                 self.sent_times.remove(&room);
                 self.link_cards.remove(&room);
                 self.open_calls.remove(&room);
+                self.call_guests.remove(&room);
                 self.call_lines.remove(&room);
                 self.continued.remove(&room);
                 if self.rooms.selected() == Some(room.as_str()) {
@@ -2251,11 +2260,15 @@ impl Window {
                     }
                     None => {
                         self.open_calls.remove(&room);
+                        self.call_guests.remove(&room);
                     }
                 }
                 self.call_lines.insert(room, lines.into_iter().collect());
                 self.calls_changed();
                 self.call_told();
+            }
+            Update::CallGuests { room, guests } => {
+                self.call_guests.insert(room, guests);
             }
             Update::CallSecurity { room, call, from, .. } => {
                 if self.in_call.as_ref().is_some_and(|(r, c)| *r == room && *c == call) {
@@ -2473,6 +2486,7 @@ impl Window {
                 self.moderates.clear();
                 self.sent_times.clear();
                 self.open_calls.clear();
+                self.call_guests.clear();
                 self.files_view = None;
                 self.pins.clear();
                 self.saved_messages = None;
@@ -4545,10 +4559,11 @@ impl Window {
                 if ui.button("Leave call").clicked() {
                     self.actions.push(Action::Room(Command::CallLeave { room: room.to_owned(), call: open.call }));
                 }
-                ui.label(format!("In call ({})", open.participants.len()));
+                let count = open.participants.len() + self.call_guests.get(room).map_or(0, |guests| guests.len());
+                ui.label(format!("In call ({count})"));
                 // End-to-end encryption (T360d3): whose keys have arrived, of the others in the call.
                 if let Some((_, from)) = self.call_security.as_ref().filter(|(c, _)| *c == open.call) {
-                    let others = open.participants.len().saturating_sub(1);
+                    let others = count.saturating_sub(1);
                     let text = RichText::new(format!("End-to-end encrypted: keys from {} of {others}", from.len().min(others)));
                     ui.add(egui::Label::new(text.weak()).truncate());
                 }
@@ -4558,7 +4573,8 @@ impl Window {
                     self.actions.push(Action::Room(Command::CallJoin { room: room.to_owned(), call: open.call }));
                     begins = true;
                 }
-                ui.label(format!("Call in progress ({})", open.participants.len()));
+                let count = open.participants.len() + self.call_guests.get(room).map_or(0, |guests| guests.len());
+                ui.label(format!("Call in progress ({count})"));
             }
             None if self.nobody_answers(room) => {}
             None => {

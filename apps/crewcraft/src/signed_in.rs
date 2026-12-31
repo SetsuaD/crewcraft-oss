@@ -1199,6 +1199,11 @@ impl SignedInSession {
         (view.call_keys(call).cloned().unwrap_or_default(), view.sealed(call).cloned().unwrap_or_default())
     }
 
+    /// What the guests in the room's open call are called, by who they are in it (task T370k2).
+    pub fn call_guests(&mut self, room: &str) -> BTreeMap<String, String> {
+        self.chat.view(room).map(|view| view.call_guests()).unwrap_or_default()
+    }
+
     /// The room's open call and its call history lines by cursor, as the server pushed them (task T360a2).
     /// Meeting lines (task T370b2), the lines for changes to who is in the room (task T319a) and one in the place of each
     /// deleted message (task T478) are among the history lines, in cursor order.

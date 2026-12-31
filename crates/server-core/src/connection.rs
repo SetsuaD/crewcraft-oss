@@ -859,7 +859,11 @@ impl Connection {
                 let long_addresses = self.features & crewcraft_proto::request::FEATURE_LONG_ADDRESSES != 0;
                 // The room's open call, before its events (task T360a1).
                 if calls_on {
+                    let names = self.more & crewcraft_proto::more::CALL_GUESTS != 0;
                     for mut state in server.call_state(room, &self.user, guests_on) {
+                        if !names && matches!(state, Push::CallGuests { .. }) {
+                            continue;
+                        }
                         if !long_addresses {
                             shorten_addresses(&mut state);
                         }
@@ -2086,7 +2090,7 @@ fn media_follow(server: &DurableServer, room: &str, user: &str, call: u64, devic
     Some(Follow::Media { address, credential })
 }
 
-/// The open call of `room` for `user`: its `CallState`, the participants' call keys, and the sender keys sealed to
+/// The open call of `room` for `user`: its `CallState`, the guests in it, the participants' call keys, and the sender keys sealed to
 /// `user` (tasks T360a1, T360d2).
 fn call_state(server: &DurableServer, room: &str, user: &str, guests_on: bool) -> Vec<Push> {
     let Some(call) = server.open_call(room).filter(|call| guests_on || !server.is_guest_call(call.id)) else { return Vec::new() };
@@ -2099,6 +2103,9 @@ fn call_state(server: &DurableServer, room: &str, user: &str, guests_on: bool) -
         started_ms: call.started_ms,
         participants: call.present.keys().take(crewcraft_proto::push::MAX_PARTICIPANTS).cloned().collect(),
     }];
+    if let Some(guests) = server.guests_in(call) {
+        pushes.push(Push::CallGuests { room: room.to_owned(), cursor: 0, call: call.id, guests });
+    }
     if !call.keys.is_empty() {
         let keys = call.keys.iter().take(crewcraft_proto::push::MAX_PARTICIPANTS).map(|(person, key)| (person.clone(), *key)).collect();
         pushes.push(Push::CallKeys { room: room.to_owned(), cursor: 0, call: call.id, keys });

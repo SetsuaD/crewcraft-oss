@@ -4,14 +4,16 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::io;
-use std::net::SocketAddr;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use crewcraft::call_command;
 use crewcraft::enroll_client::{EnrollmentRequest, FirstTotpCode};
 use crewcraft::local_clock::clock;
@@ -24,22 +26,24 @@ use crewcraft_client_core::calendar::week_here;
 use crewcraft_desktop_ui::dated_time;
 use crewcraft_enroll::EnrollmentCode;
 use crewcraft_enroll::server_trust::RootFingerprint;
+use crewcraft_pki::Authority;
 use crewcraft_proto::handshake::ServerSide;
 use crewcraft_proto::request::{
     FEATURE_CALLS, FEATURE_CREATE_ROOMS, FEATURE_GUEST_MEETINGS, FEATURE_LIST_ROOMS, FEATURE_MEETINGS, FEATURE_MORE, FEATURE_READ_STATE,
 };
+use crewcraft_server::guest_lab::GuestLab;
 use crewcraft_server::lab_bootstrap::bootstrap_handler;
 use crewcraft_server::lab_installation::LabInstallation;
 use crewcraft_server::lab_runtime::LabRuntime;
 use crewcraft_server::lab_server::{LabOptions, Timeouts};
 use crewcraft_server_core::guests::GuestEntrance;
 use crewcraft_server_core::invites::Invite;
-use crewcraft_tls::client_config;
+use crewcraft_tls::{DeadlineSocket, client_config, connect};
 use crewcraft_totp::Totp;
 use rcgen::{CertificateParams, KeyPair, PublicKeyData};
-use rustls::RootCertStore;
 use rustls::client::ResolvesClientCert;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+use rustls::{RootCertStore, StreamOwned};
 
 const WAIT: Duration = Duration::from_secs(10);
 const STEP_MS: u64 = 30_000;
@@ -123,6 +127,11 @@ fn start(state: LabInstallation, now_ms: u64, features: u32, secrets: Vec<[u8; 2
 
 /// As `start`, listening where a server that stopped was listening.
 fn start_at(address: &str, state: LabInstallation, now_ms: u64, features: u32, secrets: Vec<[u8; 20]>) -> Running {
+    start_with(address, state, now_ms, features, secrets, None)
+}
+
+/// As `start_at`, with an entrance for guests.
+fn start_with(address: &str, state: LabInstallation, now_ms: u64, features: u32, secrets: Vec<[u8; 20]>, guests: Option<GuestLab>) -> Running {
     let options = LabOptions {
         address: address.parse().unwrap(),
         capacity: NonZeroUsize::new(8).unwrap(),
@@ -131,7 +140,10 @@ fn start_at(address: &str, state: LabInstallation, now_ms: u64, features: u32, s
     };
     let clock = Arc::new(AtomicU64::new(wall_ms()));
     let server_clock = clock.clone();
-    let server = LabRuntime::bind(state, options, move || clock_now(&server_clock)).unwrap();
+    let mut server = LabRuntime::bind(state, options, move || clock_now(&server_clock)).unwrap();
+    if let Some(guests) = guests {
+        server = server.with_guest_lab(guests);
+    }
     let address = server.local_addr().unwrap();
     clock.store(now_ms, Ordering::SeqCst);
     let environment = TestEnvironment { clock: clock.clone(), secrets: VecDeque::from(secrets) };
@@ -355,6 +367,72 @@ fn the_lobby_is_run_from_the_command_line() {
         assert!(said.starts_with(why), "{command}: {said}");
     }
     drop(alice);
+    running.stop();
+}
+
+/// T370k2: whoever is in the call from the command line reads the names of the guests in it.
+#[test]
+fn a_guest_in_the_call_goes_by_their_name() {
+    let (fixture, running) = Fixture::new(OFFERED);
+    let mut alice = fixture.sign_in(&running, 0);
+    let room = alice.create_room("Plans", &[BOB.to_owned()]).unwrap();
+    let made = done(&mut alice, &room, &format!("meeting guests {} 30 9 Alice A. | Visit", next_wednesday()));
+    let code = made.split_once("shown again: ").unwrap().1.lines().next().unwrap().to_owned();
+    drop(alice);
+    let now = clock_now(&running.clock) + STEP_MS;
+    running.stop();
+    let mut state = fixture.reopen();
+    let proof = state.rooms.guest_entrance(|| now).knock([198, 51, 100, 1].into(), &code, "Vera").unwrap().proof;
+    let proof = [proof.meeting.to_be_bytes().as_slice(), &proof.guest.to_be_bytes(), &proof.bearer.0].concat();
+    let ca = Authority::create_root("Entrance CA", wall_ms()).unwrap();
+    let certificate = ca.server_certificate("localhost", wall_ms()).unwrap();
+    let identity = (certificate.chain.into_iter().map(CertificateDer::from).collect(), PrivatePkcs8KeyDer::from(certificate.key_pkcs8).into());
+    let entrance = GuestLab::bind("127.0.0.1:0".parse().unwrap(), "localhost", identity).unwrap();
+    let door = entrance.local_addr().unwrap();
+    let running = start_with("127.0.0.1:0", state, now, OFFERED, Vec::new(), Some(entrance));
+    let mut alice = fixture.sign_in(&running, 0);
+    done(&mut alice, &room, "lobby 1 admit 1");
+    drop(alice);
+
+    let installed = Installed::kept_nowhere();
+    let worker = Worker::start_installed(fixture.endpoint(&running), fixture.devices[0].clone(), WorkerConfig::default(), installed, || {}).unwrap();
+    let credentials = fixture.credentials(&running, 0);
+    let (lines, typed) = mpsc::channel();
+    let said: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (log, at) = (said.clone(), room.clone());
+    let call =
+        thread::spawn(move || call_command::join(&worker, credentials, &at, Some(1), &typed, &mut |line| log.lock().unwrap().push(line.to_owned())));
+    // Ask who is there until it is as `wanted`.
+    let reads = |wanted: &str| {
+        let end = SystemTime::now() + 4 * WAIT;
+        while said.lock().unwrap().last().is_none_or(|line| line != wanted) {
+            assert!(!call.is_finished() && SystemTime::now() < end, "{:?}", said.lock().unwrap());
+            lines.send("who".into()).unwrap();
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    reads(&format!("In the call: {ALICE}."));
+    let mut roots = RootCertStore::empty();
+    roots.add(CertificateDer::from(ca.certificate().to_vec())).unwrap();
+    let tls = client_config(roots, None).unwrap();
+    let post = |route: &str, body: &str| {
+        let stream = connect(TcpStream::connect(door).unwrap(), tls.clone(), "localhost".try_into().unwrap()).unwrap();
+        let mut stream = StreamOwned::new(stream.conn, DeadlineSocket::new(stream.sock, Instant::now() + WAIT));
+        let (host, proof) = (format!("localhost:{}", door.port()), URL_SAFE_NO_PAD.encode(&proof));
+        let head = format!("POST /v1/guest/{route} HTTP/1.1\r\nHost: {host}\r\nOrigin: https://{host}\r\nContent-Type: application/json\r\n");
+        let ask = format!("{head}Content-Length: {}\r\nAuthorization: Bearer {proof}\r\n\r\n{body}", body.len());
+        stream.write_all(ask.as_bytes()).unwrap();
+        let mut answer = Vec::new();
+        // The end of the stream may come as an error; what counts is what was read.
+        let _ = stream.read_to_end(&mut answer);
+        assert!(answer.starts_with(b"HTTP/1.1 204"), "{}", String::from_utf8_lossy(&answer));
+    };
+    post("key", &format!("{{\"key\":\"{}\"}}", URL_SAFE_NO_PAD.encode([9; 32])));
+    reads(&format!("In the call: {ALICE}, Guest Vera."));
+    post("leave", "{}");
+    reads(&format!("In the call: {ALICE}."));
+    lines.send("leave".into()).unwrap();
+    call.join().unwrap().unwrap();
     running.stop();
 }
 

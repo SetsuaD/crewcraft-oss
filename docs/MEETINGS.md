@@ -264,6 +264,13 @@ publishes theirs, also after a restart of the server.
 and that name stands for the sender in what a key is sealed to a guest under. As a name the guest sees what the meeting
 says of its host, and for others what stands before the @ in their address, as words: Ana Van Dijk.
 
+Colleagues see a guest by the name they gave after the word "Guest", which stays when a long name is cut short, so
+that no guest passes for one of them: in the number of people in the call, in the list of the call's window, on
+pictures, in who speaks and shares a screen, and in `who` of `crewcraft lab call` (task T370k2). The app gets the
+names with `Push::CallGuests`, which follows `CallState` in a guest meeting's call. An app from before counts
+colleagues only. Raised hands, reactions, the spotlight and who may present are for colleagues; the server knows no
+guest in them.
+
 A guest never keeps a call open: it ends when the last colleague leaves. One who has not asked for 75 seconds is out of
 the call and may come back. Whoever leaves, is removed or falls silent, or whose link closes, loses their key and every
 key sealed to them at once, and the media server drops them.

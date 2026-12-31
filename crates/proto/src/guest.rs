@@ -26,6 +26,12 @@ pub fn is_guest(person: &str) -> bool {
     person.strip_prefix("guest:").is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
+/// What others see a guest called. It begins with the word, which stays when a long name is cut short, so that no guest
+/// passes for a colleague.
+pub fn shown(name: &str) -> String {
+    format!("Guest {name}")
+}
+
 /// The name of a call key: what a guest knows a colleague by instead of their address, and what a sender key that is
 /// sealed to a guest names its sender by (docs/CALLS.md, T370k).
 pub fn key_name(key: &[u8; 32]) -> String {

@@ -46,6 +46,7 @@ impl Window {
         self.unloaded.remove(room);
         self.loading.remove(room);
         self.open_calls.remove(room);
+        self.call_guests.remove(room);
         self.call_lines.remove(room);
         self.archived.remove(room);
         self.moderates.remove(room);

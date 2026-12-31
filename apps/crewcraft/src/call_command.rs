@@ -3,6 +3,7 @@
 //! there is, and reads `mute`, `unmute`, `camera on`, `camera off`, `screen on`, `screen off`, `hand up`, `react` and the rest of
 //! `COMMANDS` until the call is over. The call itself is the worker's, the same as in the window. `main.rs` reads the lines and prints; here is everything between, so a test can drive it.
 
+use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -31,6 +32,8 @@ struct Now {
     meeting: Option<u64>,
     call: Option<u64>,
     people: Vec<String>,
+    /// What the guests in it are called, by who they are in the call (task T370k2).
+    guests: BTreeMap<String, String>,
     /// Somebody else was in the call at some time.
     met: bool,
     sound: Option<CallSoundState>,
@@ -40,6 +43,17 @@ struct Now {
     leaving: Option<Instant>,
     /// Raised hands and the like, once the server told of them.
     acts: Option<CallNow>,
+}
+
+impl Now {
+    /// What `person` in the call is called.
+    fn called(&self, person: &str) -> String {
+        match self.guests.get(person) {
+            Some(name) => printable(name),
+            None if crewcraft_proto::guest::is_guest(person) => "A guest".to_owned(),
+            None => printable(person),
+        }
+    }
 }
 
 /// Be in `room`'s call until the person leaves it (or `lines` ends), and tell what happens with `say`, a line each. The
@@ -117,7 +131,7 @@ fn typed(worker: &Worker, now: &mut Now, room: &str, call: u64, line: &str, say:
                 say(if screens.is_empty() { "There is nothing to share." } else { "Type screen on and the number of what everybody shall see." });
                 now.screens = screens;
             }
-            Err(trouble) => say(&screen_problem(&CallPicturesState { screen: Some(trouble), ..Default::default() }).unwrap_or_default()),
+            Err(trouble) => say(&screen_problem(&CallPicturesState { screen: Some(trouble), ..Default::default() }, &printable).unwrap_or_default()),
         },
         "leave" | "quit" => {
             now.leaving = Some(Instant::now());
@@ -125,7 +139,7 @@ fn typed(worker: &Worker, now: &mut Now, room: &str, call: u64, line: &str, say:
         }
         "who" => {
             let speaking = now.sound.as_ref().map(|sound| sound.speaking.clone()).unwrap_or_default();
-            let people = now.people.iter().map(|person| {
+            let people = now.people.iter().chain(now.guests.keys()).map(|person| {
                 let is = |shows| now.pictures.shown.contains(&(person.clone(), shows));
                 let acts = now.acts.as_ref();
                 let says = [
@@ -137,7 +151,7 @@ fn typed(worker: &Worker, now: &mut Now, room: &str, call: u64, line: &str, say:
                     (acts.and_then(|acts| acts.roles.as_ref()).is_some_and(|roles| roles.presenters.contains(person)), "presenter"),
                 ];
                 let says: Vec<_> = says.into_iter().filter_map(|(so, says)| so.then_some(says)).collect();
-                printable(person) + &if says.is_empty() { String::new() } else { format!(" ({})", says.join(", ")) }
+                now.called(person) + &if says.is_empty() { String::new() } else { format!(" ({})", says.join(", ")) }
             });
             say(&format!("In the call: {}.", people.collect::<Vec<_>>().join(", ")));
         }
@@ -222,6 +236,10 @@ fn happened(worker: &Worker, now: &mut Now, room: &str, event: Event, say: &mut 
             now.met |= open.participants.len() > 1;
             now.people = open.participants;
         }
+        Event::CallGuests { room: at, guests } if at == room => {
+            now.met |= !guests.is_empty();
+            now.guests = guests;
+        }
         Event::CallSound(sound) => sounds(now, sound, say),
         Event::CallPictures(pictures) => shows(now, pictures, say),
         Event::CallNow(acts) => acted(now, acts, say),
@@ -304,7 +322,9 @@ fn shows(now: &mut Now, pictures: CallPicturesState, say: &mut dyn FnMut(&str)) 
     if is.screen_on != before.screen_on {
         say(if is.screen_on { "You are sharing your screen." } else { "Your screen is not shared any more." });
     }
-    if let Some(problem) = screen_problem(is).filter(|_| (&is.screen, &is.screen_waits) != (&before.screen, &before.screen_waits)) {
+    if let Some(problem) =
+        screen_problem(is, &|who| now.called(who)).filter(|_| (&is.screen, &is.screen_waits) != (&before.screen, &before.screen_waits))
+    {
         say(&problem);
     }
     if let Some(problem) = no_room_problem(is).filter(|_| is.no_room != before.no_room) {
@@ -318,7 +338,7 @@ fn shows(now: &mut Now, pictures: CallPicturesState, say: &mut dyn FnMut(&str)) 
     {
         for (person, picture) in these.shown.iter().filter(|shown| !those.shown.contains(shown)) {
             let does = if *picture == CallPicture::Camera { camera } else { screen };
-            say(&format!("{} {does}.", printable(person)));
+            say(&format!("{} {does}.", now.called(person)));
         }
     }
 }

@@ -10,7 +10,7 @@
 
 use std::net::IpAddr;
 
-use crewcraft_proto::guest::{GuestState, key_name, person};
+use crewcraft_proto::guest::{GuestState, key_name, person, shown};
 use crewcraft_proto::request::MAX_SEALED;
 
 use crate::calls::Call;
@@ -80,6 +80,12 @@ fn id(person: &str, key: &[u8; 32]) -> String {
 }
 
 impl DurableServer {
+    /// The guests in `call` with the names they gave; `None` for a call that is not of a guest meeting (task T370k2).
+    pub(crate) fn guests_in(&self, call: &Call) -> Option<Vec<(u64, String)>> {
+        let visitors = self.guest_names(call.id)?;
+        Some(visitors.filter(|(id, _)| call.guests.contains_key(&person(*id))).map(|(id, name)| (id, name.to_owned())).collect())
+    }
+
     /// What the guest of `proof` is told now. Asking says that they are still there, so the listener asks on while they wait.
     pub fn guest_view(&mut self, proof: &GuestProof, now_ms: u64) -> Result<GuestView, GuestError> {
         self.sweep_calls(now_ms).map_err(GuestError::Durable)?;
@@ -99,7 +105,7 @@ impl DurableServer {
         });
         let boxes = boxes.collect();
         let named = |person: &str| match (&host, self.guest_name(proof.meeting, person)) {
-            (_, Some(guest)) => format!("{guest} (guest)"),
+            (_, Some(guest)) => shown(guest),
             (Some((owner, name)), None) if owner == person => name.clone(),
             _ => spoken(person),
         };

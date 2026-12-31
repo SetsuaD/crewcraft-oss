@@ -265,10 +265,10 @@ fn a_guest_and_colleagues_get_each_others_sender_keys_and_no_address() {
     assert_eq!(told["me"], json!(gus.me()));
     let named: BTreeMap<&str, &str> =
         told["call"]["people"].as_array().unwrap().iter().map(|one| (one["name"].as_str().unwrap(), one["id"].as_str().unwrap())).collect();
-    assert_eq!(named.keys().copied().collect::<Vec<_>>(), ["Ana Van Dijk", "Guy (guest)", "Your host"]);
+    assert_eq!(named.keys().copied().collect::<Vec<_>>(), ["Ana Van Dijk", "Guest Guy", "Your host"]);
 
     // By the names each side knows the others by, each has the others' keys.
-    for (id, theirs) in [(named["Your host"], &host), (named["Ana Van Dijk"], &ana), (named["Guy (guest)"], &guy_keys)] {
+    for (id, theirs) in [(named["Your host"], &host), (named["Ana Van Dijk"], &ana), (named["Guest Guy"], &guy_keys)] {
         assert_eq!(gus_keys.received_key(id, theirs.sending_kid()), Some(theirs.sender_key()));
     }
     for colleague in [&host, &ana, &guy_keys] {

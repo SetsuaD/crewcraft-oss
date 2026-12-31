@@ -134,7 +134,7 @@ impl Window {
             .auto_shrink([false, true])
             .show(ui, |ui| self.act_rows(ui, 0.0));
         ui.add(Label::new(self.call_text(room)).truncate());
-        let people = self.open_calls.get(room).filter(|open| open.call == call).map(|open| self.in_the_call(open)).unwrap_or_default();
+        let people = self.open_calls.get(room).filter(|open| open.call == call).map(|open| self.in_the_call(room, open)).unwrap_or_default();
         ui.add(Label::new(people).truncate());
         self.call_problems(ui);
         // The first window says it too. A screen reader reads what the window in front says.
@@ -143,9 +143,10 @@ impl Window {
         }
     }
 
-    fn in_the_call(&self, open: &OpenCall) -> String {
+    fn in_the_call(&self, room: &str, open: &OpenCall) -> String {
         let named = |who: &String| if who.eq_ignore_ascii_case(&self.email) { "you".to_owned() } else { who.clone() };
-        format!("In the call: {}.", open.participants.iter().map(named).collect::<Vec<_>>().join(", "))
+        let guests = self.call_guests.get(room).into_iter().flat_map(|guests| guests.values().cloned());
+        format!("In the call: {}.", open.participants.iter().map(named).chain(guests).collect::<Vec<_>>().join(", "))
     }
 
     fn call_window_stage(&mut self, ui: &mut Ui) {

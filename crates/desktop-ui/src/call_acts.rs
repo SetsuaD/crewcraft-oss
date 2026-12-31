@@ -200,7 +200,9 @@ impl Window {
             if now.spotlight.is_some() {
                 acts.push(("End the spotlight".to_owned(), CallAct::EndSpotlight));
             }
-            let shown = self.people_shown().into_iter().filter(|person| now.spotlight.as_ref() != Some(person));
+            // The server knows no guest in what people do in a call.
+            let staff = |person: &String| !crewcraft_proto::guest::is_guest(person);
+            let shown = self.people_shown().into_iter().filter(|person| now.spotlight.as_ref() != Some(person) && staff(person));
             let named = |who: &String| if *who == self.email { "yourself".to_owned() } else { who.clone() };
             acts.extend(shown.map(|who| (format!("Spotlight {}", named(&who)), CallAct::Spotlight(who))));
         }

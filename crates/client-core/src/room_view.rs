@@ -415,6 +415,8 @@ pub struct RoomView {
     from: u64,
     /// The open call's participants' call keys, for the call they belong to (task T360d2).
     call_keys: Option<(u64, BTreeMap<String, [u8; 32]>)>,
+    /// What the guests in the last call are called, by who they are in it (task T370k2).
+    call_guests: Option<(u64, BTreeMap<String, String>)>,
     /// Sender keys sealed to me, by call, then (sender, kid) (task T360d2).
     sealed: BTreeMap<u64, BTreeMap<(String, u64), Vec<u8>>>,
     /// Authoritative pin state and the room-head revision that supplied it (T343).
@@ -465,6 +467,7 @@ impl RoomView {
             deleted: BTreeMap::new(),
             from: 0,
             call_keys: None,
+            call_guests: None,
             sealed: BTreeMap::new(),
             pinned: None,
             pin_revision: None,
@@ -673,6 +676,18 @@ impl RoomView {
     /// The participants' call keys, when they are for `call`.
     pub fn call_keys(&self, call: u64) -> Option<&BTreeMap<String, [u8; 32]>> {
         self.call_keys.as_ref().filter(|(of, _)| *of == call).map(|(_, keys)| keys)
+    }
+
+    /// Keep who the guests in `call` are (task T370k2).
+    pub fn set_call_guests(&mut self, call: u64, guests: Vec<(u64, String)>) {
+        let named = |(guest, name): (u64, String)| (crewcraft_proto::guest::person(guest), crewcraft_proto::guest::shown(&name));
+        self.call_guests = Some((call, guests.into_iter().map(named).collect()));
+    }
+
+    /// What the guests in the room's open call are called, by who they are in it (`guest:<id>`).
+    pub fn call_guests(&self) -> BTreeMap<String, String> {
+        let guests = self.call_guests.as_ref().filter(|(of, _)| self.call.as_ref().is_some_and(|open| open.call == *of));
+        guests.map(|(_, guests)| guests.clone()).unwrap_or_default()
     }
 
     /// Keep `from`'s key `kid` for `call`, sealed to me (task T360d2).

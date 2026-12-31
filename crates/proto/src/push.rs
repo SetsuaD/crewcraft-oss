@@ -28,6 +28,9 @@
 //!   keys of the open call's participants; and tag 78 `CallSealed`: `u64 call | str from | u64 kid | u16 length | bytes`,
 //!   a sender key sealed to the person syncing. Both follow `CallState` (cursor 0, advance nothing), only with
 //!   `request::FEATURE_CALLS`.
+//! - tag 92 `CallGuests` (task T370k2): `u64 call | u8 count | count × (u64 guest | str name (1 to MAX_GUEST_NAME_BYTES))`,
+//!   the guests in the open call of a guest meeting, none of them too. After `CallState` (cursor 0, advances nothing), only
+//!   with `more::CALL_GUESTS`.
 //! - tag 72 `Reacted` (task T341a): `u64 target | str author | u8 reaction (1 to REACTIONS.len()) | u8 on (0 or 1)`.
 //!   An event of its own: it advances the cursor like `Other`. A client that did not agree to
 //!   `request::FEATURE_REACTIONS` is sent `Other` in its place.
@@ -72,6 +75,7 @@
 //! `request::MAX_AUTHOR` bytes; `html` is 0 to `MAX_HTML` bytes; at most `MAX_MENTIONS` mentions. A client that did not
 //! agree to `request::FEATURE_LONG_ADDRESSES` refuses an address over `MAX_NAME` bytes: `shorten_addresses` first.
 
+use crate::guest::{MAX_GUEST_ENTRIES, MAX_GUEST_NAME_BYTES};
 use crate::message::{CodecError, MAX_NAME};
 use crate::request::MAX_AUTHOR;
 
@@ -114,6 +118,8 @@ pub const QUOTED: u8 = 89;
 pub const FORWARDED: u8 = 90;
 /// The tag of `Push::Marked` (task T441).
 pub const MARKED: u8 = 91;
+/// The tag of `Push::CallGuests` (task T370k2).
+pub const CALL_GUESTS: u8 = 92;
 /// The most participants a `CallState` lists.
 pub const MAX_PARTICIPANTS: usize = 255;
 /// The tag of `Push::Reacted` (task T341a).
@@ -290,6 +296,13 @@ pub enum Push {
         call: u64,
         keys: Vec<(String, [u8; 32])>,
     },
+    /// The guests in the open call, by number, with the names they gave (task T370k2). `cursor` is 0.
+    CallGuests {
+        room: String,
+        cursor: u64,
+        call: u64,
+        guests: Vec<(u64, String)>,
+    },
     /// `from`'s key `kid` for the call, sealed to the person syncing (task T360d2). `cursor` is 0.
     CallSealed {
         room: String,
@@ -402,6 +415,7 @@ pub fn shorten_addresses(push: &mut Push) {
         | Push::Other { .. }
         | Push::Archived { .. }
         | Push::GuestLobbyState { .. }
+        | Push::CallGuests { .. }
         | Push::Sent { .. }
         | Push::Threaded { .. }
         | Push::Marked { .. }
@@ -542,6 +556,20 @@ pub fn encode_push(push: &Push) -> Result<Vec<u8>, CodecError> {
                 out.extend_from_slice(key);
             }
         }
+        Push::CallGuests { room, cursor, call, guests } => {
+            if guests.len() > MAX_GUEST_ENTRIES {
+                return Err(CodecError::FieldLength);
+            }
+            out.push(CALL_GUESTS);
+            write_str(&mut out, room, 1, MAX_NAME)?;
+            out.extend_from_slice(&cursor.to_be_bytes());
+            out.extend_from_slice(&call.to_be_bytes());
+            out.push(guests.len() as u8);
+            for (guest, name) in guests {
+                out.extend_from_slice(&guest.to_be_bytes());
+                write_str(&mut out, name, 1, MAX_GUEST_NAME_BYTES)?;
+            }
+        }
         Push::CallSealed { room, cursor, call, from, kid, sealed } => {
             if sealed.is_empty() || sealed.len() > crate::request::MAX_SEALED {
                 return Err(CodecError::FieldLength);
@@ -674,6 +702,7 @@ pub fn decode_push(bytes: &[u8]) -> Result<Push, CodecError> {
         && tag != QUOTED
         && tag != FORWARDED
         && tag != MARKED
+        && tag != CALL_GUESTS
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -799,6 +828,18 @@ pub fn decode_push(bytes: &[u8]) -> Result<Push, CodecError> {
                 keys.push((person, key));
             }
             Push::CallKeys { room, cursor, call, keys }
+        }
+        CALL_GUESTS => {
+            let call = read_u64(bytes, &mut pos)?;
+            let count = usize::from(read_u8(bytes, &mut pos)?);
+            if count > MAX_GUEST_ENTRIES {
+                return Err(CodecError::FieldLength);
+            }
+            let mut guests = Vec::with_capacity(count);
+            for _ in 0..count {
+                guests.push((read_u64(bytes, &mut pos)?, read_string(bytes, &mut pos, 1, MAX_GUEST_NAME_BYTES)?));
+            }
+            Push::CallGuests { room, cursor, call, guests }
         }
         CALL_SEALED => {
             let call = read_u64(bytes, &mut pos)?;
