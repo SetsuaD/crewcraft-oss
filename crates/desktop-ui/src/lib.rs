@@ -64,6 +64,7 @@ pub mod polls;
 mod posts;
 pub mod quiet;
 mod quote;
+mod reading;
 mod receipts;
 mod reports;
 mod rich_text;
@@ -2446,6 +2447,7 @@ impl Window {
     /// Draw the current screen. Call once per frame.
     /// The app hands over the whole window area; each screen paints its own panels.
     pub fn ui(&mut self, ui: &mut Ui) {
+        reading::install(ui.ctx());
         self.prepare_previews(ui.ctx());
         self.size_keys(ui);
         // What is drawn now has been said: rooms that go later are a new announcement.
@@ -2977,13 +2979,23 @@ impl Window {
             self.room_settings_controls(ui, &room);
             self.gap_ui(ui, &room);
         });
-        egui::Panel::bottom("crewcraft-composer").show(ui, |ui| self.composer_ui(ui, &room, false));
+        let place = ui.unique_id();
+        egui::Panel::bottom("crewcraft-composer").show(ui, |ui| {
+            reading::read_last(ui, place);
+            self.composer_ui(ui, &room, false);
+        });
         // Who is in the room shows beside the conversation, where a thread does (T319b); a thread opens beside it
         // (T340b).
         if self.members.shows(&room) {
-            egui::Panel::right("crewcraft-members").resizable(true).default_size(340.0).show(ui, |ui| self.members_ui(ui, &room));
+            egui::Panel::right("crewcraft-members").resizable(true).default_size(340.0).show(ui, |ui| {
+                reading::read_last(ui, place);
+                self.members_ui(ui, &room);
+            });
         } else if let Some(parent) = self.open_thread.as_ref().filter(|(thread_room, _)| *thread_room == room).map(|(_, parent)| *parent) {
-            egui::Panel::right("crewcraft-thread").resizable(true).default_size(340.0).show(ui, |ui| self.thread_ui(ui, &room, parent, false));
+            egui::Panel::right("crewcraft-thread").resizable(true).default_size(340.0).show(ui, |ui| {
+                reading::read_last(ui, place);
+                self.thread_ui(ui, &room, parent, false);
+            });
         }
         let me = self.email.clone();
         let mut action = None;
@@ -3134,7 +3146,9 @@ impl Window {
         self.search_opener = None;
         let in_conversation = self.activity_filter.is_none() && self.phone_pane == PhonePane::Conversation && self.rooms.selected().is_some();
         if !in_conversation {
+            let place = ui.unique_id();
             egui::Panel::bottom("crewcraft-tabs").show(ui, |ui| {
+                reading::read_last(ui, place);
                 if ui.available_width() < TABS_WIDTH {
                     // So that no name of a tab is broken inside a word.
                     (ui.spacing_mut().item_spacing.x, ui.spacing_mut().button_padding.x) = (2.0, 1.0);
@@ -3278,7 +3292,11 @@ impl Window {
                     // Esc puts the options away once nothing else on the screen takes it.
                     self.close_options();
                 }
-                let composer = egui::Panel::bottom("crewcraft-composer").show(ui, |ui| self.composer_ui(ui, &room, true));
+                let place = ui.unique_id();
+                let composer = egui::Panel::bottom("crewcraft-composer").show(ui, |ui| {
+                    reading::read_last(ui, place);
+                    self.composer_ui(ui, &room, true);
+                });
                 self.composer_height = composer.response.rect.height();
                 // On a phone an open thread takes the conversation's place (T340b).
                 if let Some(parent) = self.open_thread.as_ref().filter(|(thread_room, _)| *thread_room == room).map(|(_, parent)| *parent) {

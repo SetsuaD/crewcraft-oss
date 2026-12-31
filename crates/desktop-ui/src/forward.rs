@@ -194,7 +194,9 @@ impl Window {
         let form = &mut self.forward;
         let (mut cancel, mut send) = (false, false);
         // The answer is always in sight, however many rooms there are.
+        let place = ui.unique_id();
         egui::Panel::bottom("crewcraft-forward-answer").show(ui, |ui| {
+            crate::reading::read_last(ui, place);
             ui.add_space(4.0);
             if let Some(error) = &form.error {
                 live_label(ui, "crewcraft-forward-error", RichText::new(error).color(ui.visuals().warn_fg_color));

@@ -129,6 +129,11 @@ standard egui widgets that should work this way, with no test that proves it. "N
   contrast rule table; REQUIREMENTS 2.19). A theme that fails is refused and the default applies (`t314_themes`).
 - **Themes.** Light, dark, follow the system's light or dark choice, and a built-in high-contrast theme
   (`crewcraft-high-contrast`), chosen in the app under Display (T470).
+- **What is read, and in which order** (T590). The messages come before the box for the next one, the thread or the Members
+  pane after the conversation it stands beside, the tabs of a phone after what they switch. While a dialog is open nothing
+  behind it can be read, but what is announced still is; the dialog is one for the system too, with its heading as its name.
+  `crates/desktop-ui/src/reading.rs` does this for every dialog and every system, when a frame is drawn. The Tab key goes
+  as before: the message box, then the messages (tested: `t590_reading_order`).
 - **Announcements.** Changes away from focus go to the status line, a polite AccessKit live region: new messages in
   another room, a call someone starts, the connection lost and back, errors and hints, and arriving in the chat after
   signing in. That last line goes once focus lands on a control. The others go after ten seconds in which the window was
@@ -205,9 +210,8 @@ Each gap names the standard's rule it falls under. The "Known failures" items of
    NSAccessibility. The Craft suite runs such checks in its hosted CI, which CrewCraft does not use.
 10. **Not checked on phones or with real assistive technology.** No TalkBack, VoiceOver, NVDA, Narrator or Orca run
     has been recorded: what a native screen reader says is not yet observed on a real desktop or phone. Seen in the
-    iPhone's accessibility tree (T582): the message box and its buttons come before the messages in reading order,
-    text fields have a name and a value but not the kind "text field" (AccessKit's part for iOS does not say it), and
-    controls behind an open dialog are still there to be read.
+    iPhone's accessibility tree (T582): text fields have a name and a value but not the kind "text field" (AccessKit's part
+    for iOS does not say it).
 11. **Partly closed: a new screen is announced** (rule 4). Focus still stays on nothing after a screen changes, so no
     field raises a phone's keyboard unasked (`t421_ios_window` keeps that off). The joining, authenticator and sign-in
     screens share one heading that is a polite live region, so moving from one to the next changes its text; after

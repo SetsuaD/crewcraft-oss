@@ -1,0 +1,24 @@
+{
+  "id": "T590-reading-order",
+  "title": "What a screen reader finds, and in which order",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "crates/desktop-ui/src/call_window.rs",
+    "crates/desktop-ui/src/forward.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/reading.rs",
+    "crates/desktop-ui/tests/t495_look_into_window.rs",
+    "docs/ACCESSIBILITY.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t590_reading_order.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t590_reading_order",
+  "depends_on": [
+    "T582-iphone-screen-reader",
+    "T586-status-line"
+  ],
+  "spec": "egui puts everything into the accessibility tree in the order in which it was drawn, so a screen reader came to the box for a message before the messages, to a phone's tabs before the rooms, and to everything behind an open dialog. Once a frame is drawn, before the system gets the tree: a panel that says so is read after everything else in the same place; while a dialog is open what is behind it is hidden, but for live regions; the dialog is modal, has its place, and its heading is its name. The order of the Tab key does not change.",
+  "status": "done",
+  "context": [
+    "docs/ACCESSIBILITY.md"
+  ]
+}

@@ -89,7 +89,11 @@ impl Window {
         context.show_viewport_immediate(ViewportId::from_hash_of("crewcraft-call"), window, |ui, class| {
             self.call_keys(ui);
             let acts = ui.available_height() * ACTS;
-            Panel::bottom("crewcraft-call-window-bar").show(ui, |ui| self.call_window_bar(ui, &room, call, acts));
+            let place = ui.unique_id();
+            Panel::bottom("crewcraft-call-window-bar").show(ui, |ui| {
+                crate::reading::read_last(ui, place);
+                self.call_window_bar(ui, &room, call, acts);
+            });
             CentralPanel::default_margins().show(ui, |ui| self.call_window_stage(ui));
             // Closing it ends nothing: the call goes back to the first window.
             let closed = class != egui::ViewportClass::EmbeddedWindow && ui.input(|input| input.viewport().close_requested());
