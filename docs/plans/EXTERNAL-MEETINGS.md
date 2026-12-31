@@ -315,7 +315,7 @@ gate does not compile them and stays green without stubs in the source (a `todo!
 Later tasks, written as test-defined tasks once the G1 tasks land: T370k (guest offer, key and event routes), T370l
 (guest web client), T370m (SFrame in the browser and guest keys), T370n (the lab with real browsers), T370p (public guest
 listener), T363d (ICE over TCP), T370r (Invite guests in the app), T370s (the join window
-that D5 chose), and the helper's T380 series only if D2 is reopened.
+that D5 chose, which a running call keeps open), and the helper's T380 series only if D2 is reopened.
 
 **T370q (the host link and Join in browser, section 3.4) is put off.** Decision D1 chose it because staff had no other way to
 take part. Since then the desktop app got its own call stage, with cameras and screen sharing, and guests are in it by name
@@ -371,7 +371,7 @@ A decision is reopened only by the owner.
 | D2 | The Windows and macOS helper | **A. Defer; build it only for a gap the browser lab measures, as a portable build of the native call stage.** B. Build it now (it then needs the native call stage first, so it delays go-live). C. Drop it |
 | D3 | A guest's browser has no encoded-transform interface | **A. Refuse with a clear message naming browsers that work** (end-to-end encryption is never silently off). B. Allow the guest in with a visible "not end-to-end encrypted" notice that the host must accept for that meeting |
 | D4 | Sending invitations | **A. The app saves the message and calendar file and opens the organizer's mail program; the organizer sends it.** B. The server sends through an SMTP relay (M4 work; one more credential on the server) |
-| D5 | When can a guest link be used? | **A. From 15 minutes before the start until 60 minutes after the scheduled end, inside the link's lifetime.** B. Any time until the link expires (today's behaviour) |
+| D5 | When can a guest link be used? | **A. From 15 minutes before the start until 60 minutes after the scheduled end, inside the link's lifetime.** B. Any time until the link expires (the behaviour before T370s) |
 | D6 | The guest listener's certificate | **A. Operator-supplied files, reloaded when they change.** B. A built-in ACME client (more code on the internet-facing path) |
 | D7 | Meeting size for the first version | **A. Up to 8, one screen share at a time.** B. Larger, which needs simulcast and renegotiation first |
 | D8 | Guest page contact line | **A. A line of text the operator sets ("Questions? Call ..."), and no feedback form**, because guests are not signed in and anonymous forms attract abuse. B. No contact line |

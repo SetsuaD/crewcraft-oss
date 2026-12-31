@@ -252,6 +252,9 @@ impl Panel {
             return None;
         };
         ui.label(format!("Link expires {}", dated_time(clock, snapshot.expires_ms)));
+        if !snapshot.closed {
+            ui.label("Guests can come in from 15 minutes before the start until 60 minutes after the end, and while the call runs.");
+        }
         if snapshot.closed {
             ui.label("Guest link closed");
         } else if snapshot.lobby {

@@ -133,10 +133,15 @@ impl Lab {
 
     /// A meeting with a link: its number, when the link ends, and its code.
     fn meeting(&self) -> (u64, u64, String) {
-        let expires_ms = self.now() + MIN_LINK_MS;
+        self.meeting_in(0, MIN_LINK_MS)
+    }
+
+    /// The same for one that starts in so long.
+    fn meeting_in(&self, start_ms: u64, life_ms: u64) -> (u64, u64, String) {
+        let expires_ms = self.now() + life_ms;
         let draft = GuestMeetingDraft {
             room: self.room.clone(),
-            start_ms: self.now(),
+            start_ms: self.now() + start_ms,
             duration: 30,
             title: "Planning".into(),
             agenda: String::new(),
@@ -261,6 +266,25 @@ fn only_a_gate_of_a_live_link_gets_an_answer() {
     nothing("a closed link", open.get(&lab, &format!("/m/{gate}")));
     nothing("a closed link", open.post(&lab, &format!("/m/{gate}/v1/guest/lookup"), &format!("{{\"code\":\"{code}\"}}")));
     assert!(open.get(&lab, &format!("/m/{}", open.entrance.gate(other, ends))).starts_with("HTTP/1.1 200"), "the other link still works");
+}
+
+/// Task T370s.
+#[test]
+fn a_guest_who_is_early_is_told_when_and_one_who_is_late_nothing() {
+    let lab = Lab::new();
+    let open = lab.open();
+    let (meeting, expires, code) = lab.meeting_in(120 * MINUTE, 24 * 60 * MINUTE);
+    let gate = open.entrance.gate(meeting, expires);
+    let look = || open.post(&lab, &format!("/m/{gate}/v1/guest/lookup"), &format!("{{\"code\":\"{code}\"}}"));
+    let early = look();
+    assert!(early.starts_with("HTTP/1.1 200") && early.contains("\"opens\":{\"atMs\":") && early.contains("\"inMs\":"), "{early}");
+    assert!(open.get(&lab, &format!("/m/{gate}")).starts_with("HTTP/1.1 200"), "the page says so");
+    lab.later(120 * MINUTE);
+    let now = look();
+    assert!(now.starts_with("HTTP/1.1 200") && !now.contains("opens"), "{now}");
+    lab.later(120 * MINUTE);
+    assert_eq!(look(), "");
+    assert_eq!(open.get(&lab, &format!("/m/{gate}")), "");
 }
 
 #[test]

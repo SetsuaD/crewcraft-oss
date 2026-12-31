@@ -29,7 +29,7 @@ use crate::{Action, Clock, Update, Window, dated_time};
 const DEFAULT_MINUTES: u16 = 30;
 const HOUR_MS: u64 = 60 * 60 * 1000;
 const DAY_MS: u64 = 24 * HOUR_MS;
-const GUEST_EXPIRY_DAYS: [u64; 3] = [1, 7, 14];
+const GUEST_EXPIRY_DAYS: [u64; 4] = [1, 7, 14, 30];
 
 /// The Calendar area's state.
 #[derive(Default)]
@@ -774,6 +774,11 @@ impl Window {
                                 form.error = Some("Reload the calendar to calculate the link expiry.".to_owned());
                                 return;
                             };
+                            if expires_ms < start_ms.saturating_add(u64::from(duration) * 60_000) {
+                                form.error =
+                                    Some("The guests' link expires before the meeting ends. Let it work for more days, up to 30.".to_owned());
+                                return;
+                            }
                             let draft = GuestMeetingDraft {
                                 room,
                                 start_ms,

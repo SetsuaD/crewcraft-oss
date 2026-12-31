@@ -19,6 +19,8 @@ const AGAIN_MS: u32 = 1_000;
 const AGAIN_AT_MOST_MS: u32 = 15_000;
 /// After "too many requests".
 const LATER_MS: u32 = 5_000;
+/// How often a meeting that is not open yet is looked at: it may open sooner than planned.
+const SOON_MS: u64 = 60_000;
 /// How often a goodbye is tried.
 const GOODBYES: u32 = 4;
 
@@ -29,6 +31,8 @@ pub enum Stage {
     NoCode,
     /// The meeting is being looked for.
     Looking,
+    /// It is there, and guests may come later: `Meeting::opens`.
+    Soon,
     /// It is there, and the guest may ask to be let in.
     Door,
     /// The guest is asking.
@@ -171,6 +175,16 @@ pub enum Do {
 pub struct Meeting {
     pub title: String,
     pub host_name: String,
+    /// While it is not open.
+    pub opens: Option<Opens>,
+}
+
+/// When guests may come in, and how long that was from the answer: the clock here may be wrong.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Opens {
+    pub at_ms: u64,
+    in_ms: u64,
 }
 
 #[derive(Deserialize)]
@@ -392,8 +406,14 @@ impl Visit {
             (Ask::Offer, _) if request.connection != self.connection => Vec::new(),
             (Ask::Lookup, 200) => {
                 self.meeting = serde_json::from_str(body).ok();
-                self.at(Stage::Door, None);
-                Vec::new()
+                let Some(opens) = self.meeting.as_ref().and_then(|meeting| meeting.opens) else {
+                    self.at(Stage::Door, None);
+                    return Vec::new();
+                };
+                self.at(Stage::Soon, None);
+                request.tries = 0;
+                request.after_ms = u32::try_from(opens.in_ms.clamp(1_000, SOON_MS)).unwrap_or(LATER_MS);
+                vec![Do::Send(request)]
             }
             (Ask::Lookup, 400 | 404) => {
                 self.code.zeroize();

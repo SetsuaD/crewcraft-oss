@@ -25,7 +25,7 @@ use crewcraft_call_media::{CallMedia, Datagram, Seen};
 use crewcraft_media::{Config, MediaServer};
 use crewcraft_media_auth::Issuer;
 use crewcraft_pki::Authority;
-use crewcraft_proto::guest::{GuestDecision, GuestMeetingChange, GuestMeetingDraft, GuestReply, GuestState};
+use crewcraft_proto::guest::{GuestDecision, GuestMeetingChange, GuestMeetingDraft, GuestReply, GuestState, JOIN_BEFORE_MS};
 use crewcraft_server::device_session::RelayRefusal;
 use crewcraft_server::guest_lab::{self, GuestLab, GuestRelay};
 use crewcraft_server_core::calls::SealedKey;
@@ -245,10 +245,31 @@ fn setup(folder: &Path) -> (DurableServer, String, u64, String) {
         lobby: true,
         confirm_direct: false,
     };
+    let (meeting, code) = scheduled(&mut rooms, draft);
+    (rooms, room, meeting, code)
+}
+
+fn scheduled(rooms: &mut DurableServer, draft: GuestMeetingDraft) -> (u64, String) {
     let GuestReply::Created { lobby, code } = rooms.guest_meeting_save(HOST, &GuestMeetingChange::Create(draft), now_ms()).unwrap() else {
         panic!("expected a new meeting");
     };
-    (rooms, room, lobby.meeting, code.0.clone())
+    (lobby.meeting, code.0.clone())
+}
+
+/// Another meeting, which opens to its guests so soon (task T370s).
+fn soon(rooms: &mut DurableServer, room: &str, opens_in_ms: u64) -> (u64, String) {
+    let draft = GuestMeetingDraft {
+        room: room.to_owned(),
+        start_ms: now_ms() + opens_in_ms + JOIN_BEFORE_MS,
+        duration: 30,
+        title: "Review".into(),
+        agenda: String::new(),
+        host_name: "Ana Lee".into(),
+        expires_ms: now_ms() + MIN_LINK_MS,
+        lobby: true,
+        confirm_direct: false,
+    };
+    scheduled(rooms, draft)
 }
 
 fn main() {
@@ -269,7 +290,8 @@ fn main() {
 
     let entrance = entrance(&folder, &page).with_media(media.clone());
     let gate = entrance.entrance().unwrap().gate(meeting, now_ms() + MIN_LINK_MS);
-    let url = format!("https://{}/m/{gate}#{code}", entrance.authority());
+    let (authority, gates) = (entrance.authority().to_owned(), entrance.entrance().unwrap());
+    let url = format!("https://{authority}/m/{gate}#{code}");
     let stop = Arc::new(AtomicBool::new(false));
     let got = Arc::new(Mutex::new(Got::default()));
     let entrance: thread::JoinHandle<io::Result<()>> = {
@@ -280,9 +302,13 @@ fn main() {
         let (stop, media) = (stop.clone(), media.clone());
         thread::spawn(move || media.run(&stop));
     }
+    let early = || {
+        let (meeting, code) = soon(&mut rooms.lock().unwrap(), &room, 12_000);
+        format!("https://{authority}/m/{}#{code}", gates.gate(meeting, now_ms() + MIN_LINK_MS))
+    };
     let failed = visit(
         &names,
-        &url,
+        (&url, &early),
         &folder,
         &rooms,
         meeting,
@@ -309,7 +335,15 @@ fn decide(rooms: &Rooms, meeting: u64, name: &str, decision: GuestDecision) {
     rooms.guest_lobby_decide(HOST, meeting, guest, lobby.revision, decision, now_ms()).unwrap();
 }
 
-fn visit(names: &[String], url: &str, folder: &Path, rooms: &Rooms, meeting: u64, start_call: &dyn Fn(), got: &Mutex<Got>) -> usize {
+fn visit(
+    names: &[String],
+    (url, early): (&str, &dyn Fn() -> String),
+    folder: &Path,
+    rooms: &Rooms,
+    meeting: u64,
+    start_call: &dyn Fn(),
+    got: &Mutex<Got>,
+) -> usize {
     let mut failed = 0;
     let mut check = |good: bool| failed += usize::from(!good);
     let mut browsers: Vec<Browser> = names.iter().map(|name| Browser::start(name, folder)).collect();
@@ -413,6 +447,12 @@ fn visit(names: &[String], url: &str, folder: &Path, rooms: &Rooms, meeting: u64
         browser.click("#code-form button");
         check(until(&format!("{name}: a wrong code is refused"), || browser.text("#trouble").starts_with("There is no open meeting")));
         shot(browser, "code-phone");
+        browser.open("about:blank");
+        browser.open(&early());
+        check(until(&format!("{name}: a meeting that is not open yet"), || browser.text("#waiting-title") == "The meeting is not open yet"));
+        println!("   {}", browser.text("#waiting-text"));
+        shot(browser, "soon-phone");
+        check(until(&format!("{name}: opens by itself"), || browser.text("#door-title") == "Join Review"));
     }
     check(until("the colleague sees nobody", || got.lock().unwrap().pictures.is_empty()));
     failed

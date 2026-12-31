@@ -56,6 +56,11 @@ struct Lab {
 
 impl Lab {
     fn start() -> Self {
+        Self::starting_in(0)
+    }
+
+    /// The meeting starts in so long.
+    fn starting_in(start_ms: u64) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let now = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis()).unwrap();
         let folder = std::env::temp_dir().join(format!("crewcraft-t370l-{}-{now}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
@@ -68,7 +73,7 @@ impl Lab {
         let room = rooms.create_room(HOST, "Planning").unwrap();
         let draft = GuestMeetingDraft {
             room: room.clone(),
-            start_ms: now,
+            start_ms: now + start_ms,
             duration: 30,
             title: "Planning".into(),
             agenda: String::new(),
@@ -167,7 +172,7 @@ struct Page<'a> {
     lab: &'a Lab,
     visit: Visit,
     todo: VecDeque<Do>,
-    /// The request for news, which the entrance holds until there are some.
+    /// The request for news, which the entrance holds until there are some, or whether the meeting is open by now.
     news: Option<Request>,
     offers: u32,
     accepted: Vec<String>,
@@ -195,7 +200,7 @@ impl<'a> Page<'a> {
         self.todo.extend(self.visit.on(event));
         while let Some(next) = self.todo.pop_front() {
             let event = match next {
-                Do::Send(request) if request.ask == Ask::Events => {
+                Do::Send(request) if request.ask == Ask::Events || request.ask == Ask::Lookup && request.after_ms > 0 => {
                     self.news = Some(request);
                     continue;
                 }
@@ -283,6 +288,32 @@ fn a_guest_comes_from_the_link_into_the_call_and_out_again() {
     assert_eq!(page.state(), (Stage::Over(Ending::Left), None));
     assert_eq!((&page.keys, page.accepted.len()), (&Keys::default(), 0), "nothing of the call is kept");
     assert!(lab.rooms().open_call(&lab.room).unwrap().guests.is_empty(), "the others see that they left");
+}
+
+/// Task T370s.
+#[test]
+fn who_comes_too_early_is_told_when_and_comes_in_then() {
+    let lab = Lab::starting_in(60 * 60_000);
+    let mut page = Page::open(&lab, &lab.code);
+    assert_eq!(page.state(), (Stage::Soon, None));
+    let opens = |page: &Page<'_>| page.visit.meeting().unwrap().opens;
+    assert!((lab.now()..lab.now() + 60 * 60_000).contains(&opens(&page).unwrap().at_ms), "before it starts");
+    let first = page.news.as_ref().unwrap().after_ms;
+    page.news();
+    assert_eq!(page.state(), (Stage::Soon, None));
+
+    // Each request takes some time off as well.
+    lab.clock.fetch_add(44 * 60_000 + 45_000, Ordering::AcqRel);
+    page.news();
+    let last = page.news.as_ref().unwrap().after_ms;
+    let there = lab.now() + u64::from(last);
+    assert!(
+        page.state().0 == Stage::Soon && last < first && there < opens(&page).unwrap().at_ms + 1_500,
+        "it is there when the meeting opens: {last}"
+    );
+    lab.clock.fetch_add(u64::from(last), Ordering::AcqRel);
+    page.news();
+    assert_eq!((page.state(), opens(&page), page.news.is_none()), ((Stage::Door, None), None, true));
 }
 
 #[test]

@@ -228,7 +228,7 @@ fn draft(room: &str) -> GuestMeetingDraft {
     GuestMeetingDraft {
         room: room.into(),
         start_ms: NOW,
-        duration: 30,
+        duration: 120,
         title: "Planning".into(),
         agenda: "Private notes".into(),
         host_name: "Ana".into(),

@@ -645,7 +645,7 @@ impl Page {
             Stage::NoCode => "no-code",
             Stage::Looking => "loading",
             Stage::Door | Stage::Knocking => "door",
-            Stage::Waiting | Stage::Early => "waiting",
+            Stage::Soon | Stage::Waiting | Stage::Early => "waiting",
             Stage::Call => "call",
             Stage::Over(_) => "over",
         };
@@ -681,6 +681,16 @@ impl Page {
         self.parts.show("own", own.is_some());
     }
 
+    /// A time as the guest's own computer shows it, in English like the rest of the page.
+    fn date(&self, ms: u64) -> String {
+        let own = self.window.navigator().language().filter(|language| language.starts_with("en"));
+        let parts =
+            [("weekday", "long"), ("day", "numeric"), ("month", "long"), ("hour", "numeric"), ("minute", "2-digit"), ("timeZoneName", "short")];
+        let style = js::object(&parts.map(|(part, how)| (part, how.into())));
+        let date = js_sys::Date::new(&JsValue::from_f64(ms as f64));
+        String::from(date.to_locale_string(own.as_deref().unwrap_or("en-GB"), &style))
+    }
+
     fn words(&self, stage: Stage) {
         let (title, host) = self.visit.meeting().map(|of| (of.title.as_str(), of.host_name.as_str())).unwrap_or_default();
         self.parts.text("meeting", if title.is_empty() { "Meeting" } else { title });
@@ -689,6 +699,13 @@ impl Page {
             Stage::Door | Stage::Knocking => {
                 self.parts.text("door-title", &format!("Join {title}"));
                 self.parts.text("door-host", &format!("{host} invited you."));
+            }
+            Stage::Soon => {
+                let opens = self.visit.meeting().and_then(|meeting| meeting.opens);
+                let when = opens.map(|opens| self.date(opens.at_ms)).unwrap_or_default();
+                self.parts.text("waiting-title", "The meeting is not open yet");
+                self.parts
+                    .text("waiting-text", &format!("{host} invited you to {title}. You can join from {when}. This page goes on by itself then."));
             }
             Stage::Waiting => {
                 self.parts.text("waiting-title", "Waiting to be let in");
@@ -780,6 +797,7 @@ impl Page {
         self.parts.show("level", self.microphone.is_some());
         self.parts.show("level-label", self.microphone.is_some());
         self.parts.show("screen", js::get(&js::get(&self.window.navigator(), "mediaDevices"), "getDisplayMedia").is_function());
+        self.parts.show("waiting-leave", self.visit.stage() != Stage::Soon);
         self.parts.enable("knock", self.visit.stage() == Stage::Door);
     }
 

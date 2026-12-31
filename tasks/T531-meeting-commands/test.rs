@@ -332,6 +332,8 @@ fn the_lobby_is_run_from_the_command_line() {
     let mut alice = fixture.sign_in(&running, 0);
     let room = alice.create_room("Plans", &[BOB.to_owned()]).unwrap();
     let start = next_wednesday();
+    let short = refused(&mut alice, &room, &format!("meeting guests {start} 30 1 Alice A. | Visit"));
+    assert!(short.contains("before the meeting does"), "{short}");
     let made = done(&mut alice, &room, &format!("meeting guests {start} 30 9 Alice A. | Visit | bring the plan"));
     let code = made.split_once("shown again: ").unwrap().1.lines().next().unwrap().to_owned();
     assert!(made.ends_with("No guests have asked to join."), "{made}");
@@ -339,12 +341,13 @@ fn the_lobby_is_run_from_the_command_line() {
     assert!(!done(&mut alice, &room, "lobby 1").contains(&code), "the code is said once");
     drop(alice);
 
-    // Two guests ask at the entrance, which has no way in from outside yet.
+    // Two guests ask at the entrance when the meeting starts.
     let now = clock_now(&running.clock) + STEP_MS;
     running.stop();
     let mut state = fixture.reopen();
     for name in ["Vera", "Walt"] {
-        state.rooms.guest_entrance(|| now).knock([198, 51, 100, 1].into(), &code, name).unwrap();
+        let start = state.rooms.meeting(1).unwrap().start_ms;
+        state.rooms.guest_entrance(|| start).knock([198, 51, 100, 1].into(), &code, name).unwrap();
     }
     let running = start_at("127.0.0.1:0", state, now, OFFERED, Vec::new());
     let mut alice = fixture.sign_in(&running, 0);
@@ -382,7 +385,8 @@ fn a_guest_in_the_call_goes_by_their_name() {
     let (fixture, running) = Fixture::new(OFFERED);
     let mut alice = fixture.sign_in(&running, 0);
     let room = alice.create_room("Plans", &[BOB.to_owned()]).unwrap();
-    let made = done(&mut alice, &room, &format!("meeting guests {} 30 9 Alice A. | Visit", next_wednesday()));
+    let start = dated_time(Some(clock()), wall_ms());
+    let made = done(&mut alice, &room, &format!("meeting guests {start} 30 9 Alice A. | Visit"));
     let code = made.split_once("shown again: ").unwrap().1.lines().next().unwrap().to_owned();
     drop(alice);
     let now = clock_now(&running.clock) + STEP_MS;

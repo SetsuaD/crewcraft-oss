@@ -207,6 +207,28 @@ fn creation_uses_the_expiring_guest_form_and_its_code_is_not_retained_on_reopen(
     assert!(h.query_by_label("Copy guest code").is_none());
 }
 
+/// Task T370s: guests come in until an hour after the end, on a link that lasts.
+#[test]
+fn a_guest_link_that_ends_before_its_meeting_is_not_made() {
+    let mut h = calendar(true);
+    click(&mut h, "Schedule guest meeting");
+    for (field, text) in [("Start (UTC, YYYY-MM-DD HH:MM)", "2026-12-20 10:00"), ("Title", "External review"), ("Host name", "Host")] {
+        click(&mut h, field);
+        h.key_press_modifiers(egui::Modifiers::CTRL | egui::Modifiers::COMMAND, egui::Key::A);
+        h.get_by_label(field).type_text(text);
+        h.run();
+    }
+    click(&mut h, "Save");
+    assert!(h.state_mut().take_actions().is_empty());
+    h.get_by_label_contains("link expires before the meeting ends");
+    click(&mut h, "Link expires after");
+    click(&mut h, "30 days");
+    click(&mut h, "Save");
+    let actions = h.state_mut().take_actions();
+    let [Action::Room(Command::GuestLobby(GuestCommand::Create(draft)))] = actions.as_slice() else { panic!("not made: {actions:?}") };
+    assert!(draft.start_ms > NOW + 14 * DAY && draft.expires_ms > draft.start_ms);
+}
+
 #[test]
 fn a_creation_completed_after_discard_announces_without_showing_the_code() {
     let mut h = calendar(true);

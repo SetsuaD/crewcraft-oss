@@ -90,9 +90,9 @@ fn who_came_is_told_over_all_calls_of_a_meeting_and_after_a_restart() {
 #[test]
 fn guests_are_listed_from_when_they_were_let_in() {
     let (path, mut server, room) = project("guests");
-    let draft = |lobby| GuestMeetingDraft {
+    let draft = |lobby, start| GuestMeetingDraft {
         room: room.clone(),
-        start_ms: at(60),
+        start_ms: at(start),
         duration: 30,
         title: "Visit".into(),
         agenda: String::new(),
@@ -101,7 +101,9 @@ fn guests_are_listed_from_when_they_were_let_in() {
         lobby,
         confirm_direct: !lobby,
     };
-    let GuestReply::Created { lobby, code } = server.guest_meeting_save(ANA, &GuestMeetingChange::Create(draft(true)), T0).unwrap() else { panic!() };
+    let GuestReply::Created { lobby, code } = server.guest_meeting_save(ANA, &GuestMeetingChange::Create(draft(true, 5)), T0).unwrap() else {
+        panic!()
+    };
     let meeting = lobby.meeting;
     let mut proofs = Vec::new();
     for (minute, name) in [(1, "Early"), (1, "Vera"), (1, "Walt"), (1, "Xena"), (1, "Yuri")] {
@@ -143,7 +145,7 @@ fn guests_are_listed_from_when_they_were_let_in() {
     }
 
     // Without a lobby a guest is let in at once.
-    let GuestReply::Created { lobby, code } = server.guest_meeting_save(ANA, &GuestMeetingChange::Create(draft(false)), at(50)).unwrap() else {
+    let GuestReply::Created { lobby, code } = server.guest_meeting_save(ANA, &GuestMeetingChange::Create(draft(false, 50)), at(50)).unwrap() else {
         panic!()
     };
     server.join_meeting(ANA, lobby.meeting, at(51)).unwrap();

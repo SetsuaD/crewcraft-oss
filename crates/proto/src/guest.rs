@@ -47,6 +47,16 @@ pub fn key_name(key: &[u8; 32]) -> String {
     key.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// How long before the start of a meeting its guests may come in, and how long after its end.
+pub const JOIN_BEFORE_MS: u64 = 15 * 60_000;
+pub const JOIN_AFTER_MS: u64 = 60 * 60_000;
+
+/// When guests may come to a meeting of so many minutes (task T370s): from the first time until the second.
+pub fn join_window(start_ms: u64, minutes: u16) -> (u64, u64) {
+    let end = start_ms.saturating_add(u64::from(minutes) * 60_000);
+    (start_ms.saturating_sub(JOIN_BEFORE_MS), end.saturating_add(JOIN_AFTER_MS))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuestMeetingDraft {
     pub room: String,

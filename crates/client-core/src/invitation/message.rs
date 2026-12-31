@@ -35,7 +35,10 @@ pub fn text(invitation: &Invitation, method: Method) -> Result<String, Invitatio
     };
     let (first, last) = match method {
         Method::Request => {
-            let join = format!("Join in a browser, no account needed:\n{}\n\nPlease do not pass this link on.", invitation.link);
+            let join = format!(
+                "Join in a browser, no account needed:\n{}\n\nThe meeting opens 15 minutes before it starts. Please do not pass this link on.",
+                invitation.link
+            );
             ("You are invited to a meeting.", join)
         }
         Method::Cancel => ("This meeting is cancelled.", String::new()),

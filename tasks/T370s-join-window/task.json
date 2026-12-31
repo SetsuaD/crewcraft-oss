@@ -1,0 +1,39 @@
+{
+  "id": "T370s-join-window",
+  "title": "Guests come in around their meeting",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "apps/crewcraft-guest-web/examples/meet_lab/main.rs",
+    "apps/crewcraft-guest-web/src/page.rs",
+    "apps/crewcraft-guest-web/src/visit.rs",
+    "apps/crewcraft-guest-web/tests/t370l_guest_page.rs",
+    "apps/crewcraft-server/src/guest_lab/http.rs",
+    "apps/crewcraft-server/tests/t370c_guest_meetings.rs",
+    "apps/crewcraft-server/tests/t370p_public_guest_listener.rs",
+    "apps/crewcraft-server/tests/t531_meeting_commands.rs",
+    "apps/crewcraft/src/meeting_commands.rs",
+    "crates/client-core/src/invitation/message.rs",
+    "crates/desktop-ui/src/calendar.rs",
+    "crates/desktop-ui/src/guest_lobby.rs",
+    "crates/desktop-ui/tests/t370d_guest_lobby_window.rs",
+    "crates/proto/src/guest.rs",
+    "crates/server-core/src/guests.rs",
+    "crates/server-core/tests/t557_attendance.rs",
+    "docs/MEETINGS.md",
+    "docs/plans/EXTERNAL-MEETINGS.md"
+  ],
+  "test_path": "crates/server-core/tests/t370s_join_window.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t370s_join_window",
+  "depends_on": [
+    "T370r-invite-guests",
+    "T370l-guest-page",
+    "T370p-public-guest-listener"
+  ],
+  "spec": "A guest link works from 15 minutes before the start of its meeting until 60 minutes after the scheduled end (decision D5 of docs/plans/EXTERNAL-MEETINGS.md), and while the call of that meeting runs, but never after the link expires. `join_window` in crewcraft-proto holds the times. `DurableServer::guest_doors` says for a live link whether guests may come in now, when they may, or that it is over. Lookup answers an early guest with the time and how long that is from now (`opens: {atMs, inMs}` on the wire); knock refuses them. After the window lookup, knock, status, news and media refuse, a valid gate gets no answer from the public entrance, and the entrance is dark once every link leads nowhere. The guest page says when the meeting opens, in the guest's own time, looks again once a minute and at that time, and goes on to the door by itself. Colleagues are not held to the window and still see to the lobby. The app and the command line refuse a guest meeting that ends after its link expires, offer links for 30 days, and say in the lobby when guests come in; the invitation says when the meeting opens.",
+  "status": "done",
+  "context": [
+    "docs/plans/EXTERNAL-MEETINGS.md",
+    "docs/MEETINGS.md",
+    "docs/SERVER.md"
+  ]
+}

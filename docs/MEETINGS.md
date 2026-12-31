@@ -123,6 +123,7 @@ link code from 15 random bytes (120 bits), encodes it as 24 unpadded Base32 char
 creator once. It stores only a domain-separated digest. Creation also records the first name the creator
 chooses to show guests. The name uses the same normalization and limits as a guest name. The creator chooses
 an expiry 3 hours to 30 days after creation. The link is closed at that instant. The lobby defaults on.
+Inside that time guests come in only around the meeting ([when guests can come in](#when-guests-can-come-in)).
 The meeting owner or a room
 admin or owner can change the lobby setting or close the link. Turning the lobby off requires confirmation of the
 warning that new guests will enter directly. Existing waiting guests still need a decision.
@@ -189,7 +190,7 @@ Codes and proofs stay out of URLs, cookies, browser storage, logs and telemetry.
 
 | JSON request | Body and authentication | Successful response |
 |---|---|---|
-| `POST /v1/guest/lookup` | `{code}` using the existing 24-character Base32 invite | `200 {title, hostName}` |
+| `POST /v1/guest/lookup` | `{code}` using the existing 24-character Base32 invite | `200 {title, hostName}`, and while the meeting is not open yet `opens: {atMs, inMs}`: the time, and how long that is from now |
 | `POST /v1/guest/knock` | `{code, name}` using the existing typed name rules | `201 {proof, state}` |
 | `POST /v1/guest/status` | `{}` and `Authorization: Bearer <proof>` | `200 {state}` for this guest |
 | `POST /v1/guest/leave` | `{}` and `Authorization: Bearer <proof>` | `204` after recording a leave, including a repeated authenticated leave on a live link |
@@ -251,7 +252,7 @@ and `/m/<gate>/v1/guest/lookup` and the others are the routes above.
 - **Without a gate there is no answer.** A gate is made by this server for one meeting and says when the link ends. A
   request whose first line has none, a made-up one, or one of a link that is closed, cancelled or over ends the connection
   with no byte. Only behind a good gate is there an error message.
-- **Dark when idle.** While no guest link of the server is live, a connection ends after the TLS handshake, before it can
+- **Dark when idle.** While no guest link of the server leads to a meeting that is open or still to come, a connection ends after the TLS handshake, before it can
   ask anything.
 - **The certificate** is shown only to a client that names the host. The server looks at its files once a minute and takes
   a new certificate without a restart. One that does not fit its key or the host is not taken, and the one before stays.
@@ -259,6 +260,18 @@ and `/m/<gate>/v1/guest/lookup` and the others are the routes above.
 - **Nothing is kept.** Every answer is `no-store`, also the page's files, because their addresses have the gate in them.
 - `guest-gate.key`, made at the first start, makes the gates. Without it, or with another, every link sent out so far is
   turned away.
+
+### When guests can come in
+
+**Built (T370s, decision D5 of the [plan](plans/EXTERNAL-MEETINGS.md)).** From 15 minutes before the start of the meeting until
+60 minutes after its scheduled end, and while its call runs, however early or late that is. Never after the link expires.
+
+- Who opens the link earlier sees the meeting's title, the host's name and when it opens, in their own time. The page looks
+  again once a minute and when it is time, and goes on by itself. Asking to be let in earlier is refused.
+- Afterwards the link leads nowhere: the entrance that faces the internet does not answer at all, and a guest who still
+  waits is told that the meeting is closed, or that it cannot be reached. A guest in a running call stays in it.
+- Colleagues join as before, at any time, and still see and end the lobby. If one starts the call early, guests can come in.
+- The app and the command line do not make a guest meeting that ends after its link expires.
 
 ### Inviting guests
 
@@ -559,8 +572,8 @@ Starts are written and shown as `YYYY-MM-DD HH:MM` in the time zone of the compu
 ## Open questions for the owner
 
 1. Who may edit or cancel: this design says the owner, room admins and room owners. Should any member who may post?
-2. A meeting can be joined any time before it is cancelled, days early or long after its end. Should joining open only
-   near the start (for example 15 minutes before) and close some time after the end?
+2. A colleague can join a meeting any time before it is cancelled, days early or long after its end. Should joining open
+   only near the start and close some time after the end, as it does for guests (T370s)?
 3. System lines are written in UTC, because the server has no time zone database. The app puts the start in the
    person's own zone when it shows the line (T511, `local_clock::meeting_line`). Should lines carry the time as data
    instead?

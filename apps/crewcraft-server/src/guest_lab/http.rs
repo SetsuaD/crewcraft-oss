@@ -451,6 +451,16 @@ fn state_name(state: GuestState) -> &'static str {
 struct PreviewReply<'a> {
     title: &'a str,
     host_name: &'a str,
+    /// Only while the meeting is not open yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    opens: Option<OpensReply>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpensReply {
+    at_ms: u64,
+    in_ms: u64,
 }
 
 #[derive(Serialize)]
@@ -522,7 +532,10 @@ impl Told {
 
 fn write_reply(stream: &mut impl Write, reply: Reply) -> io::Result<()> {
     match reply {
-        Reply::Preview(preview) => write_json(stream, "200 OK", &PreviewReply { title: &preview.title, host_name: &preview.host_name }, MAX_REPLY),
+        Reply::Preview(preview) => {
+            let opens = preview.opens.map(|opens| OpensReply { at_ms: opens.at_ms, in_ms: opens.in_ms });
+            write_json(stream, "200 OK", &PreviewReply { title: &preview.title, host_name: &preview.host_name, opens }, MAX_REPLY)
+        }
         Reply::Knock(knock) => {
             let mut raw = Zeroizing::new([0; 48]);
             raw[..8].copy_from_slice(&knock.proof.meeting.to_be_bytes());

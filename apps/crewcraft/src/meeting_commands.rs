@@ -484,6 +484,9 @@ fn with_guests(session: &mut SignedInSession, room: &str, rest: &str) -> Result<
     let (host, rest) = rest.split_once('|').ok_or("Write the name guests see, then | and the title.")?;
     let (title, agenda) = about(rest);
     let expires_ms = days.checked_mul(DAY_MS).and_then(|days| (clock().now_ms)().checked_add(days)).ok_or(guest_refusal(4))?;
+    if expires_ms < start_ms.saturating_add(u64::from(duration) * 60_000) {
+        return Err("The guests' link would end before the meeting does. Let it work for more days, up to 30.".into());
+    }
     let (room, host_name) = (room.to_owned(), host.trim().to_owned());
     let draft = GuestMeetingDraft { room, start_ms, duration, title, agenda, host_name, expires_ms, lobby: true, confirm_direct: false };
     match session.guest_save(GuestMeetingChange::Create(draft)).map_err(|error| failed(error, guest_refusal))? {
@@ -544,6 +547,9 @@ fn guests(lobby: &GuestLobby) -> String {
         (false, true) => format!("Guests wait in the lobby until somebody admits them. Their link works until {until}."),
         (false, false) => format!("Guests enter directly. Their link works until {until}."),
     }];
+    if !lobby.closed {
+        lines.push("They can come in from 15 minutes before the start until 60 minutes after the end, and while the call runs.".to_owned());
+    }
     lines.extend(lobby.entries.iter().map(|entry| {
         let state = match entry.state {
             GuestState::Waiting => "waiting",

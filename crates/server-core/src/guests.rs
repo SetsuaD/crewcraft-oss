@@ -7,7 +7,7 @@ use std::fmt;
 use std::net::IpAddr;
 
 use crewcraft_proto::guest::{
-    GuestCode, GuestDecision, GuestEntry, GuestLobby, GuestMeetingChange, GuestMeetingDraft, GuestPlace, GuestReply, GuestState,
+    GuestCode, GuestDecision, GuestEntry, GuestLobby, GuestMeetingChange, GuestMeetingDraft, GuestPlace, GuestReply, GuestState, join_window,
     person as guest_person,
 };
 use crewcraft_proto::meeting::{Audience, MeetingChange};
@@ -71,6 +71,15 @@ pub struct GuestProof {
 pub struct GuestPreview {
     pub title: String,
     pub host_name: String,
+    /// `None` when guests may come in now.
+    pub opens: Option<GuestOpens>,
+}
+
+/// When a meeting opens to its guests: the time, and how long that is from now. A guest's own clock may be wrong.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuestOpens {
+    pub at_ms: u64,
+    pub in_ms: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -679,14 +688,27 @@ impl DurableServer {
         Ok(())
     }
 
-    /// Whether the link to `meeting` lets anybody in now.
+    /// When guests may come to `meeting`, on its live link: `None` for now. An error once that is over (task T370s). While its
+    /// call runs they may, however early or late it is.
+    fn guest_doors(&self, meeting: u64, now_ms: u64) -> Result<Option<GuestOpens>, GuestError> {
+        self.guests.live(meeting, now_ms)?;
+        let record = self.meeting(meeting).ok_or(GuestError::LinkClosed)?;
+        let (from, until) = join_window(record.start_ms, record.duration);
+        if (from..until).contains(&now_ms) || self.open_call(&record.room).is_some_and(|call| self.guests.bound_to(call.id) == Some(meeting)) {
+            return Ok(None);
+        }
+        let in_ms = from.checked_sub(now_ms).ok_or(GuestError::LinkClosed)?;
+        Ok(Some(GuestOpens { at_ms: from, in_ms }))
+    }
+
+    /// Whether the link to `meeting` leads anywhere now: to the meeting, or before it opens to when it does.
     pub fn guest_link_live(&self, meeting: u64, now_ms: u64) -> bool {
-        self.guests.live(meeting, now_ms).is_ok()
+        self.guest_doors(meeting, now_ms).is_ok()
     }
 
     /// Whether any link does.
     pub fn any_guest_link_live(&self, now_ms: u64) -> bool {
-        self.guests.deadlines.last().is_some_and(|(at, _)| now_ms < *at)
+        self.guests.deadlines.iter().rev().take_while(|(at, _)| now_ms < *at).any(|(_, meeting)| self.guest_link_live(*meeting, now_ms))
     }
 
     pub fn guest_lobby_state(&self, room: &str, user: &str) -> Option<(u64, u32)> {
@@ -711,10 +733,10 @@ impl DurableServer {
         Ok(self.guest_media_admission(proof, now_ms)?.call)
     }
 
-    /// The state of the guest of `proof`, on a live link.
+    /// The state of the guest of `proof`, on a link that still leads somewhere.
     pub(crate) fn guest_state(&self, proof: &GuestProof, now_ms: u64) -> Result<GuestState, GuestError> {
         let state = self.guests.authenticate(proof)?.state;
-        self.guests.live(proof.meeting, now_ms).map(|_| state)
+        self.guest_doors(proof.meeting, now_ms).map(|_| state)
     }
 
     /// The open call an admitted guest may be in, and when their link ends.
@@ -845,28 +867,31 @@ impl<C: Fn() -> u64> GuestAccess<'_, C> {
         Ok(now)
     }
 
-    fn meeting(&self, code: &str, now_ms: u64) -> Result<u64, GuestError> {
+    /// The meeting `code` leads to, and when it opens, if it is not open.
+    fn meeting(&self, code: &str, now_ms: u64) -> Result<(u64, Option<GuestOpens>), GuestError> {
         if code.len() != 24 || !code.bytes().all(|byte| ALPHABET.contains(&byte)) {
             return Err(GuestError::LinkClosed);
         }
         let id = *self.server.guests.codes.get(&digest(b"crewcraft.guest.link.v1\0", code.as_bytes())).ok_or(GuestError::LinkClosed)?;
-        self.server.guests.live(id, now_ms)?;
-        Ok(id)
+        Ok((id, self.server.guest_doors(id, now_ms)?))
     }
 }
 
 impl<C: Fn() -> u64> GuestEntrance for GuestAccess<'_, C> {
     fn lookup(&mut self, peer: IpAddr, code: &str) -> Result<GuestPreview, GuestError> {
         let now = self.begin(peer)?;
-        let id = self.meeting(code, now)?;
+        let (id, opens) = self.meeting(code, now)?;
         let meeting = self.server.meeting(id).ok_or(GuestError::LinkClosed)?;
         let link = self.server.guests.live(id, now)?;
-        Ok(GuestPreview { title: meeting.title.to_string(), host_name: link.host_name.clone() })
+        Ok(GuestPreview { title: meeting.title.to_string(), host_name: link.host_name.clone(), opens })
     }
 
     fn knock(&mut self, peer: IpAddr, code: &str, display: &str) -> Result<GuestKnock, GuestError> {
         let now_ms = self.begin(peer)?;
-        let meeting = self.meeting(code, now_ms)?;
+        let (meeting, opens) = self.meeting(code, now_ms)?;
+        if opens.is_some() {
+            return Err(GuestError::NotAllowed);
+        }
         let display = name(display)?;
         let link = self.server.guests.live(meeting, now_ms)?;
         if link.visitors.len() >= MAX_GUESTS
@@ -886,7 +911,7 @@ impl<C: Fn() -> u64> GuestEntrance for GuestAccess<'_, C> {
     fn status(&mut self, peer: IpAddr, proof: &GuestProof) -> Result<GuestStatus, GuestError> {
         let now = self.begin(peer)?;
         let visitor = self.server.guests.authenticate(proof)?;
-        self.server.guests.live(proof.meeting, now)?;
+        self.server.guest_doors(proof.meeting, now)?;
         Ok(GuestStatus { meeting: proof.meeting, guest: proof.guest, name: visitor.name.clone(), state: visitor.state, revision: visitor.revision })
     }
 
@@ -938,7 +963,7 @@ mod tests {
         let draft = GuestMeetingDraft {
             room: room.to_owned(),
             start_ms: NOW + 60_000,
-            duration: 30,
+            duration: 120,
             title: "A meeting".into(),
             agenda: String::new(),
             host_name: "Host".into(),
