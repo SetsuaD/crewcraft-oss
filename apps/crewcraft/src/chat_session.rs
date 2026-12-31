@@ -124,6 +124,8 @@ pub struct ChatSession<S, D> {
     archived_rooms: std::collections::BTreeSet<String>,
     /// The rooms last listed where not everyone can write (task T521).
     posting: std::collections::BTreeMap<String, crewcraft_proto::posting::Rule>,
+    /// The rooms of the last room list that keep their messages for some days only (task T639).
+    kept_rooms: std::collections::BTreeMap<String, u32>,
     /// `posters` of the room whose members were listed last (task T540).
     posters: Vec<String>,
     /// The person's teams (task T533).
@@ -198,6 +200,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
             room_details: std::collections::BTreeMap::new(),
             archived_rooms: std::collections::BTreeSet::new(),
             posting: std::collections::BTreeMap::new(),
+            kept_rooms: std::collections::BTreeMap::new(),
             posters: Vec::new(),
             teams: Vec::new(),
             shared: Vec::new(),
@@ -253,7 +256,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     /// another length is `UnexpectedResponse` and closes the session. Where direct messages were agreed on, which of them
     /// are such rooms follows, and `direct_people` has it (task T318). Where room details were agreed on, each room's
     /// name and topic follow, and `room_details` has them (task T319c); `archived_rooms` (task T509) and
-    /// `posting` (task T521) and `teams` (task T533), with `shared_channels` (task T539), likewise.
+    /// `posting` (task T521), `kept_rooms` (task T639) and `teams` (task T533), with `shared_channels` (task T539), likewise.
     pub fn list_rooms(&mut self, now_ms: u64, deadline: Instant) -> Result<Vec<String>, ChatError> {
         if !self.lists_rooms() {
             return Err(ChatError::Unsupported);
@@ -267,6 +270,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         let mut details = (!self.describes_rooms()).then(Vec::new);
         let mut archived = (!self.archives_rooms()).then(Vec::new);
         let mut posting = (!self.sets_posting()).then(Vec::new);
+        let mut kept = (!self.says_how_long()).then(Vec::new);
         let mut teams = (!self.has_teams()).then(Vec::new);
         let mut shared = (!self.shares_channels()).then(Vec::new);
         loop {
@@ -283,16 +287,19 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     ClientEvent::RoomDetails { id: answered, rooms } if answered == id => details = Some(rooms),
                     ClientEvent::ArchivedRooms { id: answered, rooms } if answered == id => archived = Some(rooms),
                     ClientEvent::Posting { id: answered, rooms } if answered == id => posting = Some(rooms),
+                    ClientEvent::KeptRooms { id: answered, rooms } if answered == id => kept = Some(rooms),
                     ClientEvent::Teams { id: answered, teams: listed } if answered == id => teams = Some(listed),
                     ClientEvent::SharedChannels { id: answered, channels } if answered == id => shared = Some(channels),
                     _ => {}
                 }
             }
             let teams_known = teams.is_some() && shared.is_some();
-            if listed.is_some() && among.is_some() && details.is_some() && archived.is_some() && posting.is_some() && teams_known {
+            let rules_known = archived.is_some() && posting.is_some() && kept.is_some();
+            if listed.is_some() && among.is_some() && details.is_some() && rules_known && teams_known {
                 self.teams = teams.unwrap_or_default();
                 self.shared = shared.unwrap_or_default();
                 self.posting = posting.unwrap_or_default().into_iter().collect();
+                self.kept_rooms = kept.unwrap_or_default().into_iter().collect();
                 self.archived_rooms = archived.unwrap_or_default().into_iter().collect();
                 self.direct_people = among.unwrap_or_default().into_iter().map(|direct| (direct.room, direct.person)).collect();
                 self.room_details = details.unwrap_or_default().into_iter().map(|detail| (detail.room, (detail.name, detail.topic))).collect();
@@ -946,6 +953,16 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         &self.posting
     }
 
+    /// Whether the server says how long rooms keep their messages, and lets an administrator set it (`more::KEEPING`, task T639).
+    pub fn says_how_long(&self) -> bool {
+        self.describes_rooms() && self.more & crewcraft_proto::more::KEEPING != 0
+    }
+
+    /// The rooms of the last room list that keep their messages for some days only, and for how many.
+    pub fn kept_rooms(&self) -> &std::collections::BTreeMap<String, u32> {
+        &self.kept_rooms
+    }
+
     /// Whether the server has teams (`more::TEAMS`, task T533). Making one is answered like making a room.
     pub fn has_teams(&self) -> bool {
         self.more & crewcraft_proto::more::TEAMS != 0
@@ -1469,9 +1486,10 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.more & crewcraft_proto::more::ADMINISTRATION != 0
     }
 
-    /// Look after the people and rooms of the server (tasks T572 to T574). `endpoint` is what an invitation is made for.
+    /// Look after the people and rooms of the server (tasks T572 to T574), and how long messages are kept (task T639). `endpoint` is what an invitation is made for.
     pub fn administer(&mut self, endpoint: &ServerEndpoint, act: AdminAct, deadline: Instant) -> Result<Administered, ChatError> {
-        if !self.administers() {
+        let about_keeping = matches!(act, AdminAct::Kept { .. } | AdminAct::KeepFor { .. });
+        if !self.administers() || about_keeping && !self.says_how_long() {
             return Err(ChatError::Unsupported);
         }
         let changes = matches!(act, AdminAct::Add { .. } | AdminAct::RemoveDevice { .. } | AdminAct::StartOver { .. } | AdminAct::RoomMember { .. });
@@ -1490,6 +1508,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                             AdminAnswer::Farewell(farewell) => Ok(Administered::Farewell(farewell)),
                             AdminAnswer::Rooms { rooms, more } => Ok(Administered::Rooms { rooms, more }),
                             AdminAnswer::RoomPeople { people, more } => Ok(Administered::RoomPeople { people, more }),
+                            AdminAnswer::Kept(kept) => Ok(Administered::Kept(kept)),
                             AdminAnswer::Invitation(invitation) => invited(endpoint, &invitation).map(Administered::Invited),
                         };
                     }

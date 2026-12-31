@@ -485,6 +485,7 @@ impl Connection {
             let call_acts_on = self.more & crewcraft_proto::more::CALL_ACTS != 0;
             let call_roles_on = call_acts_on && self.more & crewcraft_proto::more::CALL_ROLES != 0;
             let posting_on = self.more & crewcraft_proto::more::POSTING != 0;
+            let keeping_on = details_on && self.more & crewcraft_proto::more::KEEPING != 0;
             let archiving_on = self.more & crewcraft_proto::more::ARCHIVING != 0;
             let sections_on = self.more & crewcraft_proto::more::SECTIONS != 0;
             let versions_on = self.more & crewcraft_proto::more::VERSIONS != 0;
@@ -988,6 +989,7 @@ impl Connection {
                 let shared = shared_on.then(|| crate::teams::shared(server.server(), &listed));
                 let archived = (details_on && archiving_on).then(|| crate::room_details::archived(server.server(), &listed));
                 let posting = (details_on && posting_on).then(|| crate::room_details::posting(server.server(), &listed, &self.user));
+                let kept = keeping_on.then(|| server.kept_rooms(&listed));
                 if directs {
                     let among = crate::direct::among(server.server(), &self.user, listed);
                     let frame = crewcraft_proto::direct::encode_directs(id, &among).map_err(ConnError::Request)?;
@@ -1003,6 +1005,10 @@ impl Connection {
                 }
                 if let Some(posting) = posting {
                     let frame = crewcraft_proto::posting::encode_posting(id, &posting).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                if let Some(kept) = kept {
+                    let frame = crewcraft_proto::keeping::encode_kept_rooms(id, &kept).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 if let Some(shared) = shared {
@@ -1126,6 +1132,10 @@ trait Reads {
     fn importance_of(&self, _room: &str, _cursor: u64) -> Option<crewcraft_proto::importance::Importance> {
         None
     }
+    /// `DurableServer::kept_rooms`: the rules in memory alone do not have it.
+    fn kept_rooms(&self, _listed: &[String]) -> Vec<(String, u32)> {
+        Vec::new()
+    }
     /// When the message at `cursor` was sent: only an imported message's original time, or, with `every`, any message's.
     fn sent_of(&self, room: &str, cursor: u64, every: bool) -> Option<u64>;
     fn call_state(&self, room: &str, user: &str, guests_on: bool) -> Vec<Push>;
@@ -1170,6 +1180,10 @@ impl Reads for Server {
 }
 
 impl Reads for DurableServer {
+    fn kept_rooms(&self, listed: &[String]) -> Vec<(String, u32)> {
+        DurableServer::kept_rooms(self, listed)
+    }
+
     fn server(&self) -> &Server {
         DurableServer::server(self)
     }

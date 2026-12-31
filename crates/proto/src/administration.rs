@@ -1,4 +1,4 @@
-//! Looking after the people and rooms of a server from the app (docs/SERVER.md, tasks T572 to T574), announced by `more::ADMINISTRATION` to the
+//! Looking after the people and rooms of a server from the app (docs/SERVER.md, tasks T572 to T574 and T639), announced by `more::ADMINISTRATION` to the
 //! administrators of the server and to nobody else.
 //!
 //! Owns: `AdminAct`, `Listed`, `Standing`, `Invitation`, `AdminAnswer` and their codec. Used by: `request` (the request), the
@@ -13,6 +13,9 @@
 //!   those after the short name `after`
 //!   9 who is in a room: `str room`
 //!   10 change somebody in a room: `str room | str person | u8 change | u8 seen`, as `members` has them; only 2 to 5
+//!   11 how long messages are kept (task T639, only with `more::KEEPING`): `str room (empty: the whole server)`
+//!   12 keep them for another time (likewise): `str room (empty: the whole server) | u32 period | u8 do`, the period as
+//!   `keeping` has it, 0 to only say what would be so
 //! - answered `Ok { cursor }`: for 3, 5, 6 and 10 how much changed. For 2 a devices frame follows (`devices`, tag 157). For the
 //!   others the administration frame follows: `u8 197 | u32 id | u8 what`, then
 //!   1 people, by address: `u8 more | u16 n | n x (str address | u8 standing | u16 devices | u8 roles)`, standing 1 to 3 as
@@ -20,10 +23,12 @@
 //!   4 an invitation: `str code | u64 expires_ms | u8 organization`
 //!   7 what it means: `u32 devices | u32 rooms | u32 conversations | u8 more | u16 n | n x (str room | str owner) | u16 k | k x str
 //!   room`, as `Farewell` has them
+//!   11 how long messages are kept: `u32 the server's period | u32 the room's | u32 messages older than that`, as `Kept` has them
 //!   8 rooms, by short name: `u8 more | u16 n | n x (str short name | str name | u32 people | u8 archived | str owner)`, the
 //!   owner empty when nobody who can sign in owns it
 //!   9 who is in it, by address: `u8 more | u16 n | n x (str address | u8 role)`
 
+use crate::keeping::{Keep, Kept, read_keep, write_keep};
 use crate::members::{MAX_LISTED_MEMBERS, MemberChange, MemberRole};
 use crate::message::{CodecError, MAX_NAME};
 use crate::new_room::MAX_ROOM_NAME;
@@ -69,6 +74,10 @@ pub enum AdminAct {
     RoomPeople { room: String },
     /// Take `person` out of a room, or give them another role there, when they still have the role `seen`.
     RoomMember { room: String, person: String, change: MemberChange, seen: MemberRole },
+    /// How long messages are kept: in a room of that list, or with an empty `room` on the whole server.
+    Kept { room: String },
+    /// Keep them that long. Unless `now`, nothing changes and the answer says what would be so.
+    KeepFor { room: String, keep: Keep, now: bool },
 }
 
 /// How far somebody is.
@@ -145,6 +154,7 @@ pub enum AdminAnswer {
     Farewell(Farewell),
     Rooms { rooms: Vec<ListedRoom>, more: bool },
     RoomPeople { people: Vec<(String, MemberRole)>, more: bool },
+    Kept(Kept),
 }
 
 pub(crate) fn write_act(out: &mut Vec<u8>, act: &AdminAct) -> Result<(), CodecError> {
@@ -177,6 +187,17 @@ pub(crate) fn write_act(out: &mut Vec<u8>, act: &AdminAct) -> Result<(), CodecEr
             write_str(out, room, 1, MAX_NAME)?;
             write_str(out, person, 1, MAX_AUTHOR)?;
             out.extend_from_slice(&[change.code(), seen.code()]);
+            return Ok(());
+        }
+        AdminAct::Kept { room } => {
+            out.push(11);
+            return write_str(out, room, 0, MAX_NAME);
+        }
+        AdminAct::KeepFor { room, keep, now } => {
+            out.push(12);
+            write_str(out, room, 0, MAX_NAME)?;
+            write_keep(out, *keep)?;
+            out.push(u8::from(*now));
             return Ok(());
         }
     };
@@ -217,6 +238,11 @@ pub(crate) fn read_act(bytes: &[u8], pos: &mut usize) -> Result<AdminAct, CodecE
             let [code] = read_array::<1>(bytes, pos)?;
             let change = MemberChange::from_code(code).filter(|change| changes_somebody(*change)).ok_or(CodecError::BadKind(code))?;
             return Ok(AdminAct::RoomMember { room, person, change, seen: read_role(bytes, pos)? });
+        }
+        11 => return Ok(AdminAct::Kept { room: read_string(bytes, pos, 0, MAX_NAME)? }),
+        12 => {
+            let room = read_string(bytes, pos, 0, MAX_NAME)?;
+            return Ok(AdminAct::KeepFor { room, keep: read_keep(bytes, pos)?, now: read_bool(bytes, pos)? });
         }
         _ => return Err(CodecError::BadKind(what)),
     }
@@ -291,6 +317,15 @@ pub fn encode_administration(id: u32, answer: &AdminAnswer) -> Result<Vec<u8>, C
                 write_str(&mut out, person, 1, MAX_AUTHOR)?;
                 out.push(role.code());
             }
+        }
+        AdminAnswer::Kept(kept) => {
+            if kept.server == Keep::AsServer {
+                return Err(CodecError::FieldLength);
+            }
+            out.push(11);
+            write_keep(&mut out, kept.server)?;
+            write_keep(&mut out, kept.room)?;
+            out.extend_from_slice(&kept.older.to_be_bytes());
         }
     }
     Ok(out)
@@ -377,6 +412,10 @@ pub fn decode_administration(bytes: &[u8]) -> Result<(u32, AdminAnswer), CodecEr
             let one = |pos: &mut usize| Ok((read_string(bytes, pos, 1, MAX_AUTHOR)?, read_role(bytes, pos)?));
             AdminAnswer::RoomPeople { people: read_named(bytes, &mut pos, MAX_LISTED_MEMBERS, one)?, more }
         }
+        [11] => {
+            let server = Some(read_keep(bytes, &mut pos)?).filter(|keep| *keep != Keep::AsServer).ok_or(CodecError::FieldLength)?;
+            AdminAnswer::Kept(Kept { server, room: read_keep(bytes, &mut pos)?, older: read_u32(bytes, &mut pos)? })
+        }
         [other] => return Err(CodecError::BadKind(other)),
     };
     if pos == bytes.len() { Ok((id, answer)) } else { Err(CodecError::TrailingBytes) }
@@ -403,6 +442,9 @@ mod tests {
             AdminAct::Rooms { contains: "gate".into(), after: "gate-2".into() },
             AdminAct::RoomPeople { room: "gate".into() },
             AdminAct::RoomMember { room: "gate".into(), person: person(), change: MemberChange::MakeOwner, seen: MemberRole::Member },
+            AdminAct::Kept { room: String::new() },
+            AdminAct::KeepFor { room: "gate".into(), keep: Keep::AsServer, now: false },
+            AdminAct::KeepFor { room: String::new(), keep: Keep::Days(90), now: true },
         ];
         for act in acts {
             let bytes = encode_request(5, &Request::Administer(act.clone())).unwrap();
@@ -411,7 +453,7 @@ mod tests {
                 assert!(decode_request(&bytes[..cut]).is_err(), "{cut}");
             }
         }
-        for what in [0, 11] {
+        for what in [0, 13] {
             let mut bytes = encode_request(5, &Request::Administer(AdminAct::Add { person: person() })).unwrap();
             bytes[5] = what;
             assert_eq!(decode_request(&bytes), Err(CodecError::BadKind(what)));
@@ -459,6 +501,7 @@ mod tests {
             AdminAnswer::Farewell(farewell),
             AdminAnswer::Rooms { rooms: vec![room(""), room("ana@example.org")], more: true },
             AdminAnswer::RoomPeople { people: members, more: false },
+            AdminAnswer::Kept(Kept { server: Keep::Forever, room: Keep::Days(30), older: 7 }),
         ];
         for answer in answers {
             let bytes = encode_administration(9, &answer).unwrap();

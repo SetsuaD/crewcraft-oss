@@ -29,6 +29,7 @@ pub mod free_times;
 pub mod guest;
 pub mod handshake;
 pub mod importance;
+pub mod keeping;
 pub mod later;
 pub mod library;
 pub mod library_shares;

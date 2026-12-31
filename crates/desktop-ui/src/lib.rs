@@ -77,6 +77,7 @@ mod room_list;
 mod saved_file;
 mod section_drag;
 mod sections;
+pub mod server_keeping;
 pub mod server_rooms;
 mod share;
 mod share_channel;
@@ -862,6 +863,12 @@ pub enum Update {
         offered: bool,
         rules: std::collections::BTreeMap<String, crewcraft_proto::posting::Rule>,
     },
+    /// Whether the server says how long rooms keep their messages, and the person's rooms that do for some days only, with
+    /// how many (task T639).
+    KeptRooms {
+        offered: bool,
+        rooms: std::collections::BTreeMap<String, u32>,
+    },
     /// The room's name or topic was changed as the person asked; `RoomDetails` came first with it (task T319c), or
     /// `ArchivedRooms` with a room that was archived or restored, or `Posting` with who can write in it.
     RoomDescribed {
@@ -1127,6 +1134,7 @@ impl fmt::Debug for Update {
             Self::Directs { offered, labels } => f.debug_struct("Directs").field("offered", offered).field("labels", &labels.len()).finish(),
             Self::Teams { offered, teams } => f.debug_struct("Teams").field("offered", offered).field("teams", &teams.len()).finish(),
             Self::RoomDetails { offered, details } => f.debug_struct("RoomDetails").field("offered", offered).field("rooms", &details.len()).finish(),
+            Self::KeptRooms { offered, rooms } => f.debug_struct("KeptRooms").field("offered", offered).field("rooms", &rooms.len()).finish(),
             Self::Posting { offered, rules } => f.debug_struct("Posting").field("offered", offered).field("rules", &rules.len()).finish(),
             Self::ArchivedRooms { offered, rooms } => f.debug_struct("ArchivedRooms").field("offered", offered).field("rooms", &rooms.len()).finish(),
             Self::SharedChannels { offered, channels } => {
@@ -2376,6 +2384,7 @@ impl Window {
             Update::RoomDetails { offered, details } => self.room_details(offered, details),
             Update::ArchivedRooms { offered, rooms } => self.archived_rooms(offered, rooms),
             Update::Posting { offered, rules } => self.posting(offered, rules),
+            Update::KeptRooms { offered, rooms } => (self.details.says_how_long, self.details.kept) = (offered, rooms),
             Update::RoomDescribed { room, what } => self.room_described(&room, what),
             Update::RoomNotDescribed { room, what, reason } => self.room_not_described(&room, what, reason),
             Update::DirectOpened { room } => self.direct_opened(&room),
@@ -4228,6 +4237,9 @@ impl Window {
         });
         if choice {
             self.notify_choice(ui, room, settings);
+        }
+        if let Some(days) = self.details.kept.get(room) {
+            ui.add(egui::Label::new(server_keeping::room_words(*days)).wrap());
         }
     }
 

@@ -1496,6 +1496,16 @@ impl SignedInSession {
         self.chat.posting()
     }
 
+    /// Whether the server says how long rooms keep their messages (task T639).
+    pub fn says_how_long(&self) -> bool {
+        self.chat.says_how_long()
+    }
+
+    /// The rooms of the last room list that keep their messages for some days only, and for how many (task T639).
+    pub fn kept_rooms(&self) -> &std::collections::BTreeMap<String, u32> {
+        self.chat.kept_rooms()
+    }
+
     /// Whether the server has teams (task T533).
     pub fn teams_offered(&self) -> bool {
         self.chat.has_teams()

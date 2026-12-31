@@ -1,4 +1,4 @@
-//! What an administrator of the server does from the app about its people (task T572) and rooms (task T574).
+//! What an administrator of the server does from the app about its people (task T572) and rooms (task T574), and how long messages are kept (task T639).
 //!
 //! Owns: `administer`, who may do it to whom, and the frames that answer it. Called by: `stored_device_auth`, with the account
 //! store held after the session was checked, and `device_session`. Does not own: the rules of accounts (`account_store`), or
@@ -16,11 +16,15 @@
 //!
 //! Of a room they see what it is called and who is in it, and nothing that is written there. They can give somebody in it
 //! another role or take them out, and put nobody in (`looked_after`). Looking is written to the audit log too.
+//!
+//! How long messages are kept is the same as with the command `retention`, in the same words in the audit log, for the server and
+//! for the rooms they look after. They are not told of a hold.
 
 use crewcraft_accounts::identity::normalize_email;
 use crewcraft_proto::administration::{AdminAct, AdminAnswer, Farewell, Invitation, Listed, MAX_LISTED, MAX_NAMED, Standing, encode_administration};
 use crewcraft_proto::devices::{OwnDevice, encode_devices};
 use crewcraft_proto::frame;
+use crewcraft_proto::keeping::Keep;
 use crewcraft_proto::members::MemberChange;
 use crewcraft_proto::message::CodecError;
 use crewcraft_proto::request::{Response, encode_response};
@@ -29,6 +33,7 @@ use crewcraft_server_core::dispatch::{
     E_BAD_TEXT, E_CONFLICT, E_LAST_OWNER, E_NO_SUCH_DEVICE, E_NO_SUCH_PERSON, E_NO_SUCH_ROOM, E_NOT_ALLOWED, E_OTHER,
 };
 use crewcraft_server_core::durable::DurableServer;
+use crewcraft_server_core::keeping::Period;
 use crewcraft_server_core::members::{Asked, MemberError};
 use crewcraft_server_core::new_room::Accounts;
 use crewcraft_server_core::service;
@@ -36,6 +41,7 @@ use crewcraft_server_core::service;
 use std::sync::Mutex;
 
 use crate::audit_file::Audit;
+use crate::keeping_admin::AS_SERVER;
 use crate::lab_admin::{self, DisplayFailed, IssuedCode, ProtectedDisplay};
 
 /// What came of it.
@@ -205,6 +211,27 @@ fn carry_out<L: AppendLog>(accounts: &mut AccountStore<L>, asking: &Asking<'_>, 
             rooms.look_after(asking.user, &asked, &known, false, asking.now_ms).map_err(refused)?;
             Ok(Administered::Done(1))
         }
+        AdminAct::Kept { room } => {
+            let kept = asking.rooms.lock().map_err(|_| E_OTHER)?.kept(room, None, asking.now_ms).map_err(refused)?;
+            Ok(Administered::Answer(AdminAnswer::Kept(kept)))
+        }
+        AdminAct::KeepFor { room, keep, now } => {
+            let which = Some(room.as_str()).filter(|room| !room.is_empty());
+            let (period, words) = match keep {
+                Keep::AsServer if which.is_none() => return Err(E_BAD_TEXT),
+                Keep::AsServer => (None, AS_SERVER.to_owned()),
+                Keep::Forever => (Some(Period::Forever), "forever".to_owned()),
+                Keep::Days(days) => (Some(Period::Days(*days)), days.to_string()),
+            };
+            let mut rooms = asking.rooms.lock().map_err(|_| E_OTHER)?;
+            let before = rooms.kept(room, None, asking.now_ms).map_err(refused)?;
+            let kept = rooms.kept(room, Some(*keep), asking.now_ms).map_err(refused)?;
+            if *now && (before.server, before.room) != (kept.server, kept.room) {
+                record(&["retention.set", which.unwrap_or(AS_SERVER), &words])?;
+                rooms.keep_for(which, period, asking.now_ms).map_err(|_| E_OTHER)?;
+            }
+            Ok(Administered::Answer(AdminAnswer::Kept(kept)))
+        }
     }
 }
 
@@ -276,7 +303,7 @@ pub fn frames(id: u32, done: &Administered) -> Result<Vec<u8>, CodecError> {
                 AdminAnswer::People { people, .. } => people.len(),
                 AdminAnswer::Rooms { rooms, .. } => rooms.len(),
                 AdminAnswer::RoomPeople { people, .. } => people.len(),
-                AdminAnswer::Invitation(_) | AdminAnswer::Farewell(_) => 1,
+                AdminAnswer::Invitation(_) | AdminAnswer::Farewell(_) | AdminAnswer::Kept(_) => 1,
             };
             (Response::Ok { cursor: count as u64 }, Some(encode_administration(id, answer)?))
         }

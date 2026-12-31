@@ -3,7 +3,8 @@
 //!
 //! Owns: these operations on open stores, their lines in the audit log, the sentence an operator reads when one is refused, and
 //! removing what is old while the server runs (`remove_old`, called by `later`). Called by: the commands in `main` when no server
-//! runs, and by `control` for a running server, so both answer alike. Does not own: the rules
+//! runs, and by `control` for a running server, so both answer alike. An administrator who sets a period in the app is in
+//! `administration`. Does not own: the rules
 //! (`crewcraft_server_core::keeping`).
 //!
 //! Lines in the audit log, none for a refusal or for what was so already:

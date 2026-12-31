@@ -3,19 +3,21 @@
 //!
 //! Owns: the dialog, and the words the command line says too. The server decides what an administrator may do, writes it to its
 //! audit log and to the room. Nobody can be put in a room here, and nothing that is written in one is shown. `administration`
-//! is the same for the people.
+//! is the same for the people, and `server_keeping` has the page about how long messages are kept.
 
 use crewcraft_client_core::administration::{AdminAct, ListedRoom, MAX_CONTAINS};
+use crewcraft_client_core::keeping::Keep;
 use crewcraft_proto::members::{MemberChange, MemberRole};
 use crewcraft_ui_model::Command;
 use crewcraft_ui_model::administration::Administered;
 use egui::{Align2, Button, Id, Key, Label, RichText, ScrollArea, Ui, vec2};
 
 use crate::new_room::part;
+use crate::server_keeping::{Page, bad_days};
 use crate::{Action, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, author_text, focus_if, live_label, members};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Focus {
+pub(crate) enum Focus {
     Words,
     /// This room in the list.
     Room(String),
@@ -24,6 +26,10 @@ enum Focus {
     Change(String),
     /// The first of what can be done with them, or the answer that changes nothing.
     Choice,
+    /// The button that opens the page about how long messages are kept, and that page's field and button.
+    Keeping,
+    Days,
+    Save,
 }
 
 /// What is being done with somebody in the room.
@@ -54,14 +60,18 @@ pub(crate) struct ServerRooms {
     rooms: Vec<ListedRoom>,
     more: bool,
     looking: Option<Looking>,
+    /// The page about how long messages are kept, in the room that is looked at or on the whole server.
+    keeping: Option<Page>,
     /// What the last change did, or why something was not done.
     says: String,
     focus_to: Option<Focus>,
 }
 
 /// What the administrator pressed.
-enum Did {
-    List { older: bool },
+pub(crate) enum Did {
+    List {
+        older: bool,
+    },
     Open(ListedRoom),
     Back,
     Close,
@@ -69,6 +79,14 @@ enum Did {
     Ask(MemberChange),
     Keep,
     Make(MemberChange),
+    /// Open the page about how long messages are kept.
+    Keeping,
+    /// Keep them that long, or ask first what would go.
+    KeepFor {
+        keep: Keep,
+        now: bool,
+    },
+    BadDays,
 }
 
 pub fn role_word(role: MemberRole) -> &'static str {
@@ -166,6 +184,16 @@ impl Window {
                 let action = form.ask(AdminAct::RoomPeople { room: room.clone() });
                 self.actions.push(action);
             }
+            (AdminAct::Kept { .. } | AdminAct::KeepFor { .. }, Err(why)) => {
+                form.says = why;
+                form.focus_to = Some(match &mut form.keeping {
+                    Some(page) if page.is_known() => {
+                        page.unask();
+                        Focus::Save
+                    }
+                    _ => Focus::Back,
+                });
+            }
             (_, Err(why)) => {
                 form.says = why;
                 form.focus_to = Some(if form.looking.is_some() { Focus::Back } else { Focus::Words });
@@ -192,6 +220,26 @@ impl Window {
                 form.says = changed_line(person, *change);
                 form.is_changed(person, *change);
             }
+            (AdminAct::Kept { .. }, Ok(Administered::Kept(kept))) => {
+                if let Some(page) = &mut form.keeping {
+                    page.is(kept);
+                }
+            }
+            (AdminAct::KeepFor { keep, now, .. }, Ok(Administered::Kept(kept))) => {
+                let Some(page) = &mut form.keeping else { return };
+                if *now {
+                    page.is(kept);
+                    form.says = format!("Saved. {}", page.line().unwrap_or_default());
+                    form.focus_to = Some(Focus::Save);
+                } else if kept.older > 0 {
+                    page.ask(*keep, kept);
+                    form.focus_to = Some(Focus::Choice);
+                } else {
+                    let act = page.act(*keep, true);
+                    let action = form.ask(act);
+                    self.actions.push(action);
+                }
+            }
             _ => form.says = "The server's answer was not understood.".to_owned(),
         }
     }
@@ -202,6 +250,7 @@ impl Window {
         if !self.server_rooms.open {
             return;
         }
+        let says_how_long = self.details.says_how_long;
         let form = &mut self.server_rooms;
         let mut did = None;
         let screen = ui.ctx().content_rect().size();
@@ -212,10 +261,21 @@ impl Window {
             if screen.x < PHONE_MAX_WIDTH {
                 ui.spacing_mut().interact_size.y = TOUCH_TARGET;
             }
-            did = if form.looking.is_some() { room_ui(ui, form, screen.y) } else { rooms_ui(ui, form, screen.y) };
+            did = match &mut form.keeping {
+                Some(page) => crate::scrolled(ui, |ui| page.ui(ui, &form.says, form.asked.is_some(), &mut form.focus_to)),
+                None if form.looking.is_some() => room_ui(ui, form, says_how_long, screen.y),
+                None => rooms_ui(ui, form, says_how_long, screen.y),
+            };
         });
         if dialog.should_close() || ui.input(|input| input.key_pressed(Key::Escape)) {
             did = Some(match &form.looking {
+                _ if form.keeping.is_some() => {
+                    if form.keeping.as_ref().is_some_and(Page::asks) {
+                        Did::Keep
+                    } else {
+                        Did::Back
+                    }
+                }
                 Some(Looking { changing: Some(_), .. }) => Did::Keep,
                 Some(_) => Did::Back,
                 None => Did::Close,
@@ -238,6 +298,10 @@ impl Window {
                 // What is still on its way belongs to the page that is closed.
                 form.asked = None;
                 form.says.clear();
+                if form.keeping.take().is_some() {
+                    form.focus_to = Some(Focus::Keeping);
+                    return;
+                }
                 form.focus_to = form.looking.take().map(|looking| Focus::Room(looking.room.room));
             }
             Did::List { older } => {
@@ -269,6 +333,31 @@ impl Window {
                     changing.question = Some(change);
                 }
             }
+            Did::Keeping => {
+                form.says.clear();
+                form.focus_to = Some(Focus::Back);
+                let page = Page::new(form.looking.as_ref().map(|looking| (looking.room.room.clone(), looking.room.name.clone())));
+                let look = page.look();
+                form.keeping = Some(page);
+                let action = form.ask(look);
+                self.actions.push(action);
+            }
+            Did::KeepFor { keep, now } => {
+                let Some(act) = form.keeping.as_ref().map(|page| page.act(keep, now)) else { return };
+                form.says.clear();
+                let action = form.ask(act);
+                self.actions.push(action);
+            }
+            Did::BadDays => {
+                form.says = bad_days();
+                form.focus_to = Some(Focus::Days);
+            }
+            Did::Keep if form.keeping.is_some() => {
+                if let Some(page) = &mut form.keeping {
+                    page.unask();
+                }
+                form.focus_to = Some(Focus::Save);
+            }
             Did::Keep => {
                 let changing = form.looking.as_mut().and_then(|looking| looking.changing.take());
                 form.focus_to = changing.map(|changing| Focus::Change(changing.person));
@@ -286,7 +375,7 @@ impl Window {
 }
 
 /// A button that can be given the focus and is scrolled to when it has it. Whether it was pressed.
-fn button(ui: &mut Ui, text: &str, named: Option<&str>, enabled: bool, focus: Option<(&mut Option<Focus>, Focus)>) -> bool {
+pub(crate) fn button(ui: &mut Ui, text: &str, named: Option<&str>, enabled: bool, focus: Option<(&mut Option<Focus>, Focus)>) -> bool {
     let button = ui.add_enabled(enabled, Button::new(text).wrap());
     if let Some(named) = named {
         ui.ctx().accesskit_node_builder(button.id, |node| node.set_label(format!("{text}: {named}")));
@@ -300,7 +389,7 @@ fn button(ui: &mut Ui, text: &str, named: Option<&str>, enabled: bool, focus: Op
     button.clicked()
 }
 
-fn rooms_ui(ui: &mut Ui, form: &mut ServerRooms, height: f32) -> Option<Did> {
+fn rooms_ui(ui: &mut Ui, form: &mut ServerRooms, says_how_long: bool, height: f32) -> Option<Did> {
     let mut did = None;
     let waits = form.asked.is_some();
     ui.heading("Rooms of this server");
@@ -327,7 +416,7 @@ fn rooms_ui(ui: &mut Ui, form: &mut ServerRooms, height: f32) -> Option<Did> {
         (Some(_), count) => format!("{count} rooms."),
     };
     live_label(ui, "crewcraft-server-rooms-says", RichText::new(says));
-    let height = (height - 330.0).max(80.0);
+    let height = (height - 330.0 - if says_how_long { ui.spacing().interact_size.y } else { 0.0 }).max(80.0);
     let list = ScrollArea::vertical().id_salt("server-rooms").max_height(height).min_scrolled_height(height).auto_shrink([false, true]);
     list.show(ui, |ui| {
         for room in &form.rooms {
@@ -347,13 +436,16 @@ fn rooms_ui(ui: &mut Ui, form: &mut ServerRooms, height: f32) -> Option<Did> {
         }
     });
     ui.add_space(8.0);
+    if says_how_long && button(ui, "How long messages are kept", None, !waits, Some((&mut form.focus_to, Focus::Keeping))) {
+        did = Some(Did::Keeping);
+    }
     if ui.button("Done").clicked() {
         did = Some(Did::Close);
     }
     did
 }
 
-fn room_ui(ui: &mut Ui, form: &mut ServerRooms, height: f32) -> Option<Did> {
+fn room_ui(ui: &mut Ui, form: &mut ServerRooms, says_how_long: bool, height: f32) -> Option<Did> {
     let mut did = None;
     let waits = form.asked.is_some();
     let Some(Looking { room, people, more, changing }) = &form.looking else { return None };
@@ -372,7 +464,7 @@ fn room_ui(ui: &mut Ui, form: &mut ServerRooms, height: f32) -> Option<Did> {
         None => String::new(),
     };
     live_label(ui, "crewcraft-server-rooms-says", RichText::new(says));
-    let height = (height - 230.0).max(80.0);
+    let height = (height - 230.0 - if says_how_long { ui.spacing().interact_size.y } else { 0.0 }).max(80.0);
     let list = ScrollArea::vertical().id_salt(("server-room-people", &room.room)).max_height(height).min_scrolled_height(height);
     list.auto_shrink([false, true]).show(ui, |ui| {
         for (person, role) in people.iter().flatten() {
@@ -383,6 +475,9 @@ fn room_ui(ui: &mut Ui, form: &mut ServerRooms, height: f32) -> Option<Did> {
         }
     });
     ui.add_space(8.0);
+    if says_how_long && button(ui, "How long messages are kept", None, !waits, Some((&mut form.focus_to, Focus::Keeping))) {
+        did = Some(Did::Keeping);
+    }
     ui.horizontal(|ui| {
         if button(ui, "Back to the rooms", None, true, Some((&mut form.focus_to, Focus::Back))) {
             did = Some(Did::Back);

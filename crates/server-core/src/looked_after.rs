@@ -43,7 +43,7 @@ pub(crate) fn apply(server: &mut Server, slug: &str, admin: &str, person: &str, 
 
 impl DurableServer {
     /// The room `slug`, when it is one that administrators look after.
-    fn looked_after(&self, slug: &str) -> Result<&RoomService, MemberError> {
+    pub(crate) fn looked_after(&self, slug: &str) -> Result<&RoomService, MemberError> {
         let room = self.server().room(slug).map_err(|_| MemberError::NoSuchRoom)?;
         if changes_of(self.server(), slug) == Changes::Any { Ok(room) } else { Err(MemberError::NoSuchRoom) }
     }

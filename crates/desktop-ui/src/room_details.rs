@@ -59,6 +59,9 @@ pub(crate) struct RoomDetails {
     archived: BTreeSet<String>,
     /// A room can say who writes in it (T521).
     pub(crate) sets_posting: bool,
+    /// The server says how long rooms keep their messages (T639), and the rooms that do for some days only.
+    pub(crate) says_how_long: bool,
+    pub(crate) kept: BTreeMap<String, u32>,
     /// A single member can be let post where only admins may (T540).
     pub(crate) lets_post: bool,
     /// The rooms where not everyone can write.

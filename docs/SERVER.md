@@ -246,8 +246,17 @@ sudo -u crewcraft crewcraft-server retention /var/lib/crewcraft                 
 
 A room's own period goes before the server's, whether it is longer or shorter. The last command also says how many messages
 are older than they are kept. They go **for good**, but not within a day of your last change, so look at that number and put a
-slip right in time. A running server looks every hour. The apps do not show people how long a room keeps its messages, so
-tell them.
+slip right in time. A running server looks every hour.
+
+An administrator does the same in the app: "How long messages are kept" in "Rooms of this server", for the whole server or on
+a room's page, or `server-keep [<days>|forever [now]]` and `server-room <short name> keep [<days>|forever|server [now]]` on the
+command line. When messages would go, the app first says how many, and the commands change nothing without `now`. That number
+is of all messages that are too old, also those that stay. Nothing there says that something is held for a case; that is seen
+and set only here, and so is the period of a single direct message.
+
+People read it in the app under Options in a room, and with the command `room`: "Messages here are deleted after 90 days,
+unless they are pinned or have to be kept." It says nothing where messages are kept forever. An app hears of a change with its
+next list of rooms, at the latest when it connects again, and apps from before this say nothing: tell people when you change it.
 
 What goes: the message with its earlier versions, its reactions and its poll, what search and people's activity have of it,
 and its files, unless another message or a document has the same file. Imported messages go by when they were written, and
@@ -456,15 +465,17 @@ nothing that is written there. They cannot put anybody in a room, themselves nei
 people is looked after in the team's General channel. The room keeps an owner who can sign in, and gets a line that names the
 administrator.
 
+An administrator also says there how long messages are kept (below).
+
 An administrator cannot change themselves, another administrator or a moderator: do that with the commands here. The app shows
 an invitation link once and does not keep it. It names the server as you named it at `first-run`, so people must reach it by
 that name and port.
 
 Each change is in the audit log (`crewcraft-server audit`) with the administrator's name: `person.add`, `person.invite`,
 `device.revoke`, `person.reset`, `person.left`, `room.role <room> <role> <person>` and `room.remove <room> <person>`. Looking
-at rooms is there too: `room.list <words>` and `room.people <room>`. The entry is written first; when it cannot be written,
-nothing is changed or shown. Name as
-administrators only people you trust with every account that has no role: whoever may let somebody start over and invite them
+at rooms is there too: `room.list <words>` and `room.people <room>`; and a change to how long
+messages are kept is `retention.set`, as below. The entry is written first; when it cannot be written, nothing is changed or
+shown. Name as administrators only people you trust with every account that has no role: whoever may let somebody start over and invite them
 again could take their place, and only the audit log would show it.
 
 Someone who starts over is no administrator afterwards, and nobody is one at first, also not the person named with `--admin` at

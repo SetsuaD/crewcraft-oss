@@ -220,10 +220,10 @@ fn an_app_that_knows_of_it_reads_the_rules_after_the_archived_rooms() {
     };
     let refusal = |id, code| answer(id, &Response::Error { code, detail: String::new() });
     let ask = |room: &str, text: &str| Request::DescribeRoom { room: room.to_owned(), what: Detail::Posting, text: text.to_owned() };
-    let mut ana = connection(&mut server, ANA, more::ALL & !more::TEAMS);
-    let mut bo = connection(&mut server, BO, more::ALL & !more::TEAMS);
-    let mut old = connection(&mut server, BO, more::ALL & !more::TEAMS & !more::POSTING);
-    let mut old_ana = connection(&mut server, ANA, more::ALL & !more::TEAMS & !more::POSTING);
+    let mut ana = connection(&mut server, ANA, more::ALL & !more::TEAMS & !more::KEEPING);
+    let mut bo = connection(&mut server, BO, more::ALL & !more::TEAMS & !more::KEEPING);
+    let mut old = connection(&mut server, BO, more::ALL & !more::TEAMS & !more::KEEPING & !more::POSTING);
+    let mut old_ana = connection(&mut server, ANA, more::ALL & !more::TEAMS & !more::KEEPING & !more::POSTING);
 
     assert_eq!(asked(&mut old_ana, &mut server, 2, &ask(&room, "admins")), refusal(2, E_NOT_ALLOWED));
     assert_eq!(asked(&mut ana, &mut server, 2, &ask(&room, "nobody")), refusal(2, E_BAD_NAME));

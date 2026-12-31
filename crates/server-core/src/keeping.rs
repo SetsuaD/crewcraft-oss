@@ -13,10 +13,13 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use crewcraft_proto::keeping::{Keep, Kept};
+
 use crate::durable::{DurableError, DurableServer, StoredFile};
 use crate::forward::Forwards;
 use crate::import::{CurrentMessages, Imports};
 use crate::library::Library;
+use crate::members::MemberError;
 use crate::op::Op;
 use crate::retention::{DAY_MS, Msg, Policy, removed_by};
 use crate::room_search::RoomSearch;
@@ -27,8 +30,7 @@ use crate::service_reads::ServiceReads;
 pub const LOOK_MS: u64 = 60 * 60 * 1000;
 /// How long after a change of the rules nothing goes.
 pub const WAIT_MS: u64 = DAY_MS;
-/// The longest period, in days.
-pub const MAX_DAYS: u32 = 36_500;
+pub use crewcraft_proto::keeping::MAX_DAYS;
 /// The most messages that go at once. More go at the next look, which is then at once.
 pub const MAX_AT_ONCE: usize = 1000;
 /// The longest name of a case, in bytes, and the most things held together.
@@ -42,6 +44,15 @@ pub enum Period {
     Forever,
     /// From 1 to `MAX_DAYS`.
     Days(u32),
+}
+
+impl From<Period> for Keep {
+    fn from(period: Period) -> Self {
+        match period {
+            Period::Forever => Self::Forever,
+            Period::Days(days) => Self::Days(days),
+        }
+    }
 }
 
 /// What a case holds.
@@ -121,6 +132,11 @@ impl Keeping {
             }
             _ => {}
         }
+    }
+
+    /// How long `room` keeps its messages: its own period goes before the server's.
+    fn period_of(&self, room: &str) -> Period {
+        self.rooms.get(room).copied().unwrap_or(self.server)
     }
 
     fn held(&self) -> impl Iterator<Item = &Held> {
@@ -212,6 +228,42 @@ impl DurableServer {
         Ok(true)
     }
 
+    /// Which of the `listed` rooms do not keep their messages forever, in their order, and for how many days they do.
+    pub fn kept_rooms(&self, listed: &[String]) -> Vec<(String, u32)> {
+        let days = |slug: &String| match self.keeping.period_of(slug) {
+            Period::Days(days) if !crate::direct::is_notes(&self.server, slug) => Some((slug.clone(), days)),
+            _ => None,
+        };
+        listed.iter().filter_map(days).collect()
+    }
+
+    /// How long messages are kept in `room`, one that administrators look after, or without a name on the whole server: as it
+    /// is, or as it would be with `keep`.
+    ///
+    /// Every message that is older counts, also one that stays. An administrator learns neither from this number nor in any
+    /// other way that something is held for a case, which can be about themselves.
+    pub fn kept(&self, room: &str, keep: Option<Keep>, now_ms: u64) -> Result<Kept, MemberError> {
+        if !room.is_empty() {
+            self.looked_after(room)?;
+        }
+        let own = self.keeping.rooms.get(room).map_or(Keep::AsServer, |period| Keep::from(*period));
+        let mut kept = Kept { server: self.keeping.server.into(), room: own, older: 0 };
+        match keep {
+            Some(keep) if room.is_empty() => kept.server = keep,
+            Some(keep) => kept.room = keep,
+            None => {}
+        }
+        if let Keep::Days(days) = kept.period() {
+            let before = now_ms.saturating_sub(u64::from(days) * DAY_MS);
+            let is_meant = |slug: &str| if room.is_empty() { !self.keeping.rooms.contains_key(slug) } else { slug == room };
+            let meant = self.previews.iter().filter(|(slug, _)| is_meant(slug) && !crate::direct::is_notes(&self.server, slug));
+            let old =
+                meant.flat_map(|(slug, messages)| messages.keys().filter(|cursor| self.sent_ms(slug, **cursor).is_some_and(|sent| sent <= before)));
+            kept.older = u32::try_from(old.count()).unwrap_or(u32::MAX);
+        }
+        Ok(kept)
+    }
+
     /// Hold `what` for the case `case`, or with none end that case. `Ok(false)` when it was so already.
     pub fn hold(&mut self, case: &str, what: Option<Held>, now_ms: u64) -> Result<bool, KeepError> {
         self.check_alive()?;
@@ -258,8 +310,7 @@ impl DurableServer {
         let mut found: Vec<Old> = Vec::new();
         let mut left = most;
         for (slug, messages) in &self.previews {
-            let period = self.keeping.rooms.get(slug).copied().unwrap_or(self.keeping.server);
-            let Period::Days(days) = period else { continue };
+            let Period::Days(days) = self.keeping.period_of(slug) else { continue };
             let Ok(room) = self.server.room(slug) else { continue };
             if self.is_held(slug) || crate::direct::is_notes(&self.server, slug) {
                 continue;

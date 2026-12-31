@@ -1,10 +1,12 @@
-//! Looking after the people and rooms of the server as one of its administrators (tasks T572 to T574): the commands of the command-line chat, and
+//! Looking after the people and rooms of the server as one of its administrators (tasks T572 to T574), and how long messages are kept (task T639): the commands of the command-line chat, and
 //! what a refusal means, which the worker says too. `main.rs` reads the line and prints the answer.
 
 use crewcraft_desktop_ui::farewell::farewell_lines;
+use crewcraft_desktop_ui::server_keeping::{bad_days, kept_line, older_line, typed_days};
 use crewcraft_desktop_ui::server_rooms::{changed_line, role_word, room_line};
 use crewcraft_desktop_ui::shown_time;
 use crewcraft_proto::administration::{AdminAct, Farewell, Listed, Standing};
+use crewcraft_proto::keeping::{Keep, Kept};
 use crewcraft_proto::members::{MemberChange, MemberRole};
 use crewcraft_ui_model::administration::{Administered, Invited};
 
@@ -15,7 +17,7 @@ use crate::server_endpoint::ServerEndpoint;
 use crate::signed_in::SignedInSession;
 
 /// The commands, for the chat's help.
-pub const COMMANDS: &str = "server-people [<part of an address>], server-person <address>, server-person add|invite|start-over <address>, server-person remove-device <address> <number>, server-person left-dry-run|left <address> [<colleague who gets their rooms>], server-rooms [<part of a name or an address>], server-room <short name>, server-room <short name> member|admin|owner|remove <address>";
+pub const COMMANDS: &str = "server-people [<part of an address>], server-person <address>, server-person add|invite|start-over <address>, server-person remove-device <address> <number>, server-person left-dry-run|left <address> [<colleague who gets their rooms>], server-rooms [<part of a name or an address>], server-room <short name>, server-room <short name> member|admin|owner|remove <address>, server-keep [<days>|forever [now]], server-room <short name> keep [<days>|forever|server [now]]";
 
 /// Why the server refused `act` with `code`.
 pub(crate) fn refusal(act: &AdminAct, code: u16) -> &'static str {
@@ -27,6 +29,14 @@ pub(crate) fn refusal(act: &AdminAct, code: u16) -> &'static str {
             13 => "They have another role by now. Look at the room again.",
             20 => "They are not in the room, or have never signed in and so cannot own it.",
             24 => "A room keeps an owner who can sign in. Make somebody else an owner first.",
+            _ => "The server could not do it. Its health check says what is wrong.",
+        };
+    }
+    if let AdminAct::Kept { .. } | AdminAct::KeepFor { .. } = act {
+        return match code {
+            1 => "There is no such room to look after. Direct messages and archives are not among them.",
+            3 => "That is not allowed. You must be an administrator.",
+            4 => "That is not a time messages can be kept.",
             _ => "The server could not do it. Its health check says what is wrong.",
         };
     }
@@ -65,6 +75,8 @@ pub fn run(session: &mut SignedInSession, endpoint: &ServerEndpoint, command: &s
         ["server-person", person] if person.contains('@') => AdminAct::Devices { person: to(person) },
         ["server-rooms"] => return Some(rooms(session, endpoint, "")),
         ["server-rooms", ..] => return Some(rooms(session, endpoint, command.trim_start().trim_start_matches("server-rooms").trim())),
+        ["server-keep", ref how @ ..] => return Some(keep(session, endpoint, "", how)),
+        ["server-room", room, "keep", ref how @ ..] => return Some(keep(session, endpoint, room, how)),
         ["server-room", room] => AdminAct::RoomPeople { room: to(room) },
         ["server-room", room, what @ ("member" | "admin" | "owner" | "remove"), person] => {
             let change = match what {
@@ -118,6 +130,35 @@ fn rooms(session: &mut SignedInSession, endpoint: &ServerEndpoint, contains: &st
             _ => return Ok(if lines.is_empty() { "No rooms.".into() } else { lines.join("\n") }),
         }
     }
+}
+
+/// Say how long messages are kept, in `room` or on the whole server, or change it as `how` says. When messages would go for good,
+/// that is only said, unless `how` ends with `now`.
+fn keep(session: &mut SignedInSession, endpoint: &ServerEndpoint, room: &str, how: &[&str]) -> Result<String, String> {
+    let mut ask = |act: AdminAct| -> Result<Kept, String> {
+        match session.administer(endpoint, act.clone()).map_err(|error| failed(&act, error))? {
+            Administered::Kept(kept) => Ok(kept),
+            _ => Err("The server's answer was not understood.".into()),
+        }
+    };
+    let line = |kept: &Kept| printable(&kept_line(Some(room).filter(|room| !room.is_empty()), kept));
+    let (how, now) = match how {
+        [] => return ask(AdminAct::Kept { room: room.to_owned() }).map(|kept| line(&kept)),
+        [how] => (*how, false),
+        [how, "now"] => (*how, true),
+        _ => return Err(format!("Use {COMMANDS}.")),
+    };
+    let keep = match how {
+        "forever" => Keep::Forever,
+        "server" if !room.is_empty() => Keep::AsServer,
+        days => Keep::Days(typed_days(days).ok_or_else(bad_days)?),
+    };
+    let act = |now| AdminAct::KeepFor { room: room.to_owned(), keep, now };
+    let would = ask(act(false))?;
+    if would.older > 0 && !now {
+        return Ok(format!("Nothing is changed yet. {} Say it with \"now\" at the end to do it.", older_line(&would)));
+    }
+    ask(act(true)).map(|kept| format!("Saved. {}", line(&kept)))
 }
 
 /// Change somebody in a room. The role they have now is read first, as with `member`.
@@ -180,6 +221,7 @@ fn said(act: &AdminAct, done: Administered) -> String {
             format!("{}{end}", lines.join("\n"))
         }
         (_, Administered::Rooms { rooms, .. }) => rooms.iter().map(|room| printable(&room_line(room))).collect::<Vec<_>>().join("\n"),
+        (_, Administered::Kept(kept)) => kept_line(None, &kept),
         (_, Administered::People { people, .. }) => people.iter().map(line).collect::<Vec<_>>().join("\n"),
         (AdminAct::Add { .. }, Administered::Done(0)) => "They were added already.".into(),
         (AdminAct::Add { .. }, Administered::Done(_)) => "Added. Others can write to them now; an invitation lets them in.".into(),

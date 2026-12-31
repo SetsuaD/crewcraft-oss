@@ -1,0 +1,50 @@
+{
+  "id": "T639-keeping-in-app",
+  "title": "How long messages are kept, in the app",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft-server/src/administration.rs",
+    "apps/crewcraft-server/src/keeping_admin.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/chat_session.rs",
+    "apps/crewcraft/src/main.rs",
+    "apps/crewcraft/src/people_commands.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/client-core/src/lib.rs",
+    "crates/desktop-ui/src/administration.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/room_details.rs",
+    "crates/desktop-ui/src/server_keeping.rs",
+    "crates/desktop-ui/src/server_rooms.rs",
+    "crates/desktop-ui/tests/t639_keeping_window.rs",
+    "crates/proto/src/administration.rs",
+    "crates/proto/src/keeping.rs",
+    "crates/proto/src/lib.rs",
+    "crates/proto/src/more.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/keeping.rs",
+    "crates/server-core/src/looked_after.rs",
+    "crates/server-core/tests/t509_archive_room.rs",
+    "crates/server-core/tests/t521_who_can_write.rs",
+    "crates/ui-model/src/administration.rs",
+    "docs/PARITY.md",
+    "docs/SERVER.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t639_keeping_in_app.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t639_keeping_in_app",
+  "depends_on": [
+    "T577-retention-rules",
+    "T574-room-administration",
+    "T521-who-can-write"
+  ],
+  "spec": "How long messages are kept (T577, REQUIREMENTS 2.6 and 2.12, docs/SERVER.md) is shown and set in the app. Everybody in a room that keeps its messages for some days only reads it under Options in the room and with the command `room`; nothing is said where they are kept forever. The server tells an app that agreed to `more::KEEPING` with a frame (199) after each room list: the listed rooms with a period and their days, whether it is the room's own or the server's, never somebody's own notes. An administrator (T572) sees and sets the period of the whole server, or of a room they look after (T574), in \"Rooms of this server\" and with `server-keep` and `server-room <room> keep`: kept forever, for 1 to 36500 days, or for a room as the server has it. Before messages would go, the app says how many are too old and asks, with changing nothing as the focused answer; the commands need `now`. The change is in the audit log as `retention.set` with the administrator's name, in the words of the command `retention`; what cannot be recorded is not done, and what is so already writes nothing. The administrator is told of no hold, here or in the number. Holds, and the period of one direct message, stay commands on the server.",
+  "status": "done",
+  "context": [
+    "crates/proto/src/keeping.rs",
+    "crates/server-core/src/keeping.rs",
+    "crates/desktop-ui/src/server_keeping.rs",
+    "docs/SERVER.md"
+  ]
+}

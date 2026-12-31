@@ -1309,6 +1309,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::ChannelNotShared { room, team, on, reason } => vec![Update::ChannelNotShared { room, team, on, reason }],
         Event::RoomDetails { offered, details } => vec![Update::RoomDetails { offered, details }],
         Event::ArchivedRooms { offered, rooms } => vec![Update::ArchivedRooms { offered, rooms }],
+        Event::KeptRooms { offered, rooms } => vec![Update::KeptRooms { offered, rooms }],
         Event::Posting { offered, rules } => vec![Update::Posting { offered, rules }],
         Event::RoomDescribed { room, what } => vec![Update::RoomDescribed { room, what }],
         Event::RoomNotDescribed { room, what, reason } => vec![Update::RoomNotDescribed { room, what, reason }],

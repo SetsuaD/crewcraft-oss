@@ -694,6 +694,12 @@ pub enum Event {
         offered: bool,
         rules: BTreeMap<String, crewcraft_proto::posting::Rule>,
     },
+    /// Whether the server says how long rooms keep their messages, and the followed rooms that do for some days only, with how
+    /// many. Before every `SignedIn`, and whenever a room list has it changed (task T639).
+    KeptRooms {
+        offered: bool,
+        rooms: BTreeMap<String, u32>,
+    },
     /// The room's name or topic was changed as the person asked (task T319c). `RoomDetails` has it already, and
     /// `ArchivedRooms` that it was archived or restored, or `Posting` who can write in it.
     RoomDescribed {
@@ -1656,6 +1662,7 @@ impl Worker {
             shared_sent: None,
             archived_sent: None,
             posting_sent: None,
+            kept_sent: None,
             saved_sent: None,
             saved_requested: false,
             activity_filter: None,
@@ -1984,6 +1991,8 @@ struct Run {
     archived_sent: Option<BTreeSet<String>>,
     /// What the last `Posting` said, on this connection (task T521).
     posting_sent: Option<BTreeMap<String, crewcraft_proto::posting::Rule>>,
+    /// What the last `KeptRooms` said, on this connection (task T639).
+    kept_sent: Option<BTreeMap<String, u32>>,
     saved_sent: Option<Vec<crewcraft_proto::request::SavedMessage>>,
     /// Refresh personal bookmarks after the window first opens or changes the saved list (T343).
     saved_requested: bool,
@@ -2449,6 +2458,7 @@ impl Run {
         self.shared_sent = None;
         self.archived_sent = None;
         self.posting_sent = None;
+        self.kept_sent = None;
         self.read_states_sent.clear();
         self.caught_up.clear();
         self.gaps_sent.clear();
@@ -3634,14 +3644,17 @@ impl Run {
         }
     }
 
-    /// Say the person's teams, and each followed room's name and topic, which are archived and who can write in them, as
-    /// the last room list had them, if that changed (tasks T319c, T509, T521, T534).
+    /// Say the person's teams, and each followed room's name and topic, which are archived, who can write in them and how long
+    /// they keep their messages, as the last room list had them, if that changed (tasks T319c, T509, T521, T534, T639).
     fn publish_details(&mut self) {
         let Some(session) = self.session.as_ref() else { return };
         let (offered, archives) = (session.describes_rooms(), session.archives_rooms());
         let sets_posting = session.sets_posting();
         let mut rules = session.posting().clone();
         rules.retain(|room, _| self.followed.contains(room));
+        let says_how_long = session.says_how_long();
+        let mut kept = session.kept_rooms().clone();
+        kept.retain(|room, _| self.followed.contains(room));
         let archived: BTreeSet<String> = session.archived_rooms().intersection(&self.followed).cloned().collect();
         let details: BTreeMap<String, (String, String)> = session
             .room_details()
@@ -3670,6 +3683,10 @@ impl Run {
         if self.posting_sent.as_ref() != Some(&rules) {
             self.posting_sent = Some(rules.clone());
             self.emit(Event::Posting { offered: sets_posting, rules });
+        }
+        if self.kept_sent.as_ref() != Some(&kept) {
+            self.kept_sent = Some(kept.clone());
+            self.emit(Event::KeptRooms { offered: says_how_long, rooms: kept });
         }
     }
 
@@ -3929,7 +3946,10 @@ impl Run {
                 | AdminAct::Leaves { now: false, .. }
                 | AdminAct::Rooms { .. }
                 | AdminAct::RoomPeople { .. }
+                | AdminAct::Kept { .. }
+                | AdminAct::KeepFor { now: false, .. }
         );
+        let kept_anew = matches!(act, AdminAct::KeepFor { now: true, .. });
         let answer = match self.session.as_mut().map(|session| session.administer(&self.endpoint, act.clone())) {
             None => Err(NOT_CONNECTED.to_owned()),
             Some(Ok(done)) => Ok(done),
@@ -3945,6 +3965,10 @@ impl Run {
                 })
             }
         };
+        // The person's own rooms say it from now on, without waiting for the next room list.
+        if kept_anew && answer.is_ok() {
+            self.follow_new_rooms();
+        }
         self.emit(Event::Administered { act, answer });
     }
 

@@ -958,9 +958,10 @@ fn room_command(active: &mut LabSession, room: &str) {
     let archived = if active.archived_rooms().contains(room) { " The room is archived." } else { "" };
     let posting = active.posting().get(room).map_or(Posting::Everyone, |rule| rule.posting);
     let writes = POSTING.iter().find(|(_, rule, _)| *rule == posting).map_or("", |(_, _, says)| says);
+    let kept = active.kept_rooms().get(room).map(|days| format!(" {}", crewcraft_desktop_ui::server_keeping::room_words(*days))).unwrap_or_default();
     match active.room_details().get(room) {
-        Some((name, topic)) if topic.is_empty() => println!("Name: {}. No topic.{archived}{writes}", printable(name)),
-        Some((name, topic)) => println!("Name: {}. Topic: {}{archived}{writes}", printable(name), printable(topic)),
+        Some((name, topic)) if topic.is_empty() => println!("Name: {}. No topic.{archived}{writes}{kept}", printable(name)),
+        Some((name, topic)) => println!("Name: {}. Topic: {}{archived}{writes}{kept}", printable(name), printable(topic)),
         None => eprintln!("You are not in {room}."),
     }
 }

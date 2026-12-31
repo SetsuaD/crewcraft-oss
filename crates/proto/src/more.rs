@@ -139,6 +139,9 @@ pub const CALL_GUESTS: u64 = 35_184_372_088_832;
 /// The server has an entrance for guests, and says where a link leads: `guest::GuestReply::Place` (task T370r).
 pub const GUEST_LINKS: u64 = 70_368_744_177_664;
 
+/// How long a room keeps its messages, and an administrator says so: `keeping` (task T639).
+pub const KEEPING: u64 = 140_737_488_355_328;
+
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
     | SECTIONS
@@ -185,4 +188,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | APP_PACKAGES
     | DEVICE_CODES
     | CALL_GUESTS
-    | GUEST_LINKS;
+    | GUEST_LINKS
+    | KEEPING;
