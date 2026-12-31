@@ -6,16 +6,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::IpAddr;
 
-use crewcraft_proto::guest::{GuestCode, GuestDecision, GuestEntry, GuestLobby, GuestMeetingChange, GuestMeetingDraft, GuestReply, GuestState};
+use crewcraft_proto::guest::{
+    GuestCode, GuestDecision, GuestEntry, GuestLobby, GuestMeetingChange, GuestMeetingDraft, GuestReply, GuestState, person as guest_person,
+};
 use crewcraft_proto::meeting::{Audience, MeetingChange};
 use rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
 
-use crate::calls::{CallError, Calls};
+use crate::calls::{Call, CallError, Calls};
 use crate::durable::{DurableError, DurableServer};
-use crate::media::MediaEvent;
 use crate::meetings::{Draft, Meeting, MeetingError, Meetings};
 use crate::rate_limit::{Limiter, TokenBucket};
 use crate::room::Role;
@@ -116,7 +117,7 @@ pub trait GuestEntrance {
 }
 
 pub struct GuestAccess<'a, C> {
-    server: &'a mut DurableServer,
+    pub(crate) server: &'a mut DurableServer,
     clock: C,
 }
 
@@ -677,16 +678,38 @@ impl DurableServer {
         Ok(self.guest_media_admission(proof, now_ms)?.call)
     }
 
-    fn guest_media_admission(&self, proof: &GuestProof, now_ms: u64) -> Result<GuestMediaAdmission<'_>, GuestError> {
-        let visitor = self.guests.authenticate(proof)?;
-        let link = self.guests.live(proof.meeting, now_ms)?;
-        if visitor.state != GuestState::Admitted {
+    /// The state of the guest of `proof`, on a live link.
+    pub(crate) fn guest_state(&self, proof: &GuestProof, now_ms: u64) -> Result<GuestState, GuestError> {
+        let state = self.guests.authenticate(proof)?.state;
+        self.guests.live(proof.meeting, now_ms).map(|_| state)
+    }
+
+    /// The open call an admitted guest may be in, and when their link ends.
+    pub(crate) fn guest_call(&self, proof: &GuestProof, now_ms: u64) -> Result<(&Call, u64), GuestError> {
+        if self.guest_state(proof, now_ms)? != GuestState::Admitted {
             return Err(GuestError::NotAllowed);
         }
         let meeting = self.meeting(proof.meeting).ok_or(GuestError::NoSuchGuest)?;
         let call = self.open_call(&meeting.room).filter(|call| self.guests.bound_to(call.id) == Some(proof.meeting)).ok_or(GuestError::LinkClosed)?;
+        Ok((call, self.guests.live(proof.meeting, now_ms)?.expires_ms))
+    }
+
+    /// Who called the meeting, and the name they chose to show guests.
+    pub(crate) fn guest_host(&self, meeting: u64) -> Option<(String, String)> {
+        Some((self.meeting(meeting)?.owner.clone(), self.guests.links.get(&meeting)?.host_name.clone()))
+    }
+
+    /// The name `person` gave themself, when they are a guest of `meeting`.
+    pub(crate) fn guest_name(&self, meeting: u64, person: &str) -> Option<&str> {
+        let visitors = &self.guests.links.get(&meeting)?.visitors;
+        visitors.iter().find(|(id, _)| guest_person(**id) == person).map(|(_, visitor)| visitor.name.as_str())
+    }
+
+    fn guest_media_admission(&self, proof: &GuestProof, now_ms: u64) -> Result<GuestMediaAdmission<'_>, GuestError> {
+        let (call, expires_ms) = self.guest_call(proof, now_ms)?;
         let address = self.media_address().ok_or(GuestError::MediaUnavailable)?;
-        Ok(GuestMediaAdmission { call: call.id, room: &meeting.room, name: &visitor.name, address, expires_ms: link.expires_ms })
+        let name = &self.guests.authenticate(proof)?.name;
+        Ok(GuestMediaAdmission { call: call.id, room: &call.room, name, address, expires_ms })
     }
 
     pub(crate) fn cancel_guest_schedule(&mut self, actor: &str, meeting: u64, now_ms: u64) -> Result<u64, GuestError> {
@@ -740,7 +763,7 @@ impl DurableServer {
         let Some(record) = self.meeting(meeting) else { return };
         let Some(call) = self.open_call(&record.room).filter(|call| record.calls.contains(&call.id)).map(|call| call.id) else { return };
         for id in ids {
-            self.media.push(MediaEvent::DropPerson { call, person: format!("guest:{id}") });
+            self.drop_guest(call, guest_person(*id));
         }
     }
 
@@ -775,7 +798,7 @@ impl<C: Fn() -> u64> GuestAccess<'_, C> {
         Ok(())
     }
 
-    fn begin(&mut self, peer: IpAddr) -> Result<u64, GuestError> {
+    pub(crate) fn begin(&mut self, peer: IpAddr) -> Result<u64, GuestError> {
         self.server.check_alive().map_err(GuestError::Durable)?;
         let now = (self.clock)();
         self.server.guests.limit(peer, now)?;
@@ -831,7 +854,7 @@ impl<C: Fn() -> u64> GuestEntrance for GuestAccess<'_, C> {
     fn media(&mut self, peer: IpAddr, proof: &GuestProof) -> Result<GuestMedia, GuestError> {
         let now = self.begin(peer)?;
         let admission = self.server.guest_media_admission(proof, now)?;
-        let person = format!("guest:{}", proof.guest);
+        let person = guest_person(proof.guest);
         let credential = self.server.guest_media_credential(admission.call, admission.room, &person, proof.guest, now, admission.expires_ms)?;
         Ok(GuestMedia {
             call: admission.call,
@@ -850,7 +873,7 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    use crate::media::MediaIssuer;
+    use crate::media::{MediaEvent, MediaIssuer};
     use crewcraft_media_auth::Issuer;
 
     const NOW: u64 = 1_800_000_000_000;

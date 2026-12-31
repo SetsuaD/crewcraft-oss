@@ -25,11 +25,11 @@ call keys (T360c, T360d1 to T360d3) and Opus audio (T360e2). [MEETINGS.md](../ME
 | Piece | State on `main` | Missing for a guest meeting |
 |---|---|---|
 | Guest meeting record, link code, lobby, admit, decline, remove, close | done (T370c, T370d) | nothing |
-| Guest entrance over HTTPS: lookup, knock, status, leave | done, loopback lab only (T370f) | a public mode that stays dark (section 3), media signalling, an event stream |
+| Guest entrance over HTTPS: lookup, knock, status, leave | done, loopback lab only (T370f) | a public mode that stays dark (section 3); media signalling and events are there (T370k) |
 | Media server: admission by credential, forwarding, drops | done: audio (T363a), camera and screen share (T363c) | TCP for networks that block UDP |
 | Gate tokens for guest links | made and checked (T370g) | the key kept on disk and the listener that asks for a gate (T370p) |
-| Guest media credential and offer relay check | done (T370e) | an HTTP route to it |
-| SFrame and sealed sender keys | done for enrolled devices (T360c, T360d) | a guest key, and SFrame inside the browser |
+| Guest media credential and offer relay check | done (T370e), with its route (T370k) | nothing |
+| SFrame and sealed sender keys | done for enrolled devices (T360c, T360d) and for a guest's keys (T370k) | SFrame inside the browser |
 | A guest page that does anything | static status page only | the whole browser client (Rust compiled to WebAssembly) |
 | The staff side of a call in the desktop app | call records and buttons; audio not yet connected to speakers and microphone; no video | either the browser stage for staff (decision D1) or the native stage (the rest of M7) |
 | Invitations | the join link, the iCalendar file and the email message (T370j, T370h, T370i) | the app's Invite guests, which makes and saves them (T370r) |
@@ -41,7 +41,7 @@ call keys (T360c, T360d1 to T360d3) and Opus audio (T360e2). [MEETINGS.md](../ME
 | Crate or app | Owns, for this plan |
 |---|---|
 | `crates/proto` | the guest HTTP request and reply shapes that are not already typed, the gate token's wire form |
-| `crates/server-core` | `guest_gate` (minting and checking gate tokens, section 3), guest keys and the guest event queue, the join window |
+| `crates/server-core` | `guest_gate` (minting and checking gate tokens, section 3), guests in the call (`guest_calls`), the join window |
 | `crates/client-core` | `invitation` (iCalendar, the email message, the join link), the host's "join in browser" request |
 | `crates/sframe` | unchanged; compiled to WebAssembly as well, so the browser uses the same SFrame code as the apps |
 | `apps/crewcraft-server` | the public guest listener (from the T370f lab), its budgets and certificate reload, the offer and event routes |
@@ -68,7 +68,7 @@ receives the other participants' media from it. Nothing goes through an outside 
   server sees RTP headers and ciphertext only, exactly as for the apps. Browsers differ in which form of the encoded
   transform they offer; T370m measures each one instead of assuming, and decision D3 says what happens on a browser that
   has none.
-- **Keys:** a guest makes a fresh P-256 key pair in memory for each visit and publishes the public half through the
+- **Keys:** a guest makes a fresh X25519 key pair in memory for each visit and publishes the public half through the
   guest entrance once admitted. Staff seal their sender keys to it as they do to an enrolled device (T360d1), and the
   guest seals its sender key to each participant's published key. Every departure rotates keys (T360d2), so a removed
   guest gets nothing sent after the removal. The honest limit: a guest has no enrolled device, so the guest's key is
@@ -96,7 +96,11 @@ guest's proof in `Authorization` and the gate token in the path (section 3):
 |---|---|
 | `POST /m/<gate>/v1/guest/offer` | an admitted guest's WebRTC offer, through the T370e relay check, answered with the media server's answer |
 | `POST /m/<gate>/v1/guest/key` | the guest's public key, once per visit |
-| `POST /m/<gate>/v1/guest/events` | a long poll (held at most 25 seconds) that answers the guest's state changes, the roster (which section carries whom) and sealed sender keys, in order, from a cursor |
+| `POST /m/<gate>/v1/guest/seal` | the guest's sender keys, sealed to the others |
+| `POST /m/<gate>/v1/guest/events` | a long poll (held at most 25 seconds) that answers how things are now: the guest's state, who is in the call and the sender keys sealed to the guest |
+
+Built on the loopback lab (T370k, [MEETINGS.md](../MEETINGS.md#guests-in-the-call)). Which section carries whom is not told: the
+key id in each frame says it.
 
 The existing four routes move under `/m/<gate>/` in the public mode. The proof keeps its T370f form and rules: never in
 a URL, a cookie or browser storage, held in memory, cleared on leave.

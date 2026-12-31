@@ -16,6 +16,22 @@ pub const MAX_GUEST_NAME: usize = 60;
 pub const MAX_GUEST_NAME_BYTES: usize = MAX_GUEST_NAME * 4;
 pub const MAX_GUEST_ENTRIES: usize = 64;
 
+/// Who the guest with this number is in a call (T370c, T370k).
+pub fn person(guest: u64) -> String {
+    format!("guest:{guest}")
+}
+
+/// Whether `person` in a call is a guest. No address of a person or a service looks like one.
+pub fn is_guest(person: &str) -> bool {
+    person.strip_prefix("guest:").is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+/// The name of a call key: what a guest knows a colleague by instead of their address, and what a sender key that is
+/// sealed to a guest names its sender by (docs/CALLS.md, T370k).
+pub fn key_name(key: &[u8; 32]) -> String {
+    key.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuestMeetingDraft {
     pub room: String,

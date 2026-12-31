@@ -1,20 +1,36 @@
-//! One bounded HTTP/1.1 exchange on the lab listener's deadline-limited HTTPS stream.
+//! One bounded HTTP/1.1 exchange on the lab listener's deadline-limited HTTPS stream. `events` holds its answer until there
+//! is news (task T370k); every other route answers at once.
 
 use std::io::{self, Read, Write};
 use std::net::IpAddr;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, Instant};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use crewcraft_proto::guest::GuestState;
 use crewcraft_server_core::durable::DurableServer;
+use crewcraft_server_core::guest_calls::{GuestSeal, GuestView, MAX_SEALS};
 use crewcraft_server_core::guests::{GuestBearer, GuestEntrance, GuestError, GuestKnock, GuestPreview, GuestProof};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
+
+use super::{DEADLINE, GuestRelay, Stream};
+use crate::device_session::RelayRefusal;
 
 const MAX_HEAD: usize = 8 * 1024;
 const MAX_FIELDS: usize = 32;
 const MAX_BODY: usize = 4 * 1024;
+/// A WebRTC offer is the longest thing a guest sends; sender keys for a full call come next.
+const MAX_OFFER_BODY: usize = 64 * 1024;
+const MAX_SEAL_BODY: usize = 16 * 1024;
 const MAX_REPLY: usize = 2 * 1024;
+/// The answer to an offer, and what a guest is told of a full call.
+const MAX_LONG_REPLY: usize = 256 * 1024;
+/// How long `events` waits for news before it answers with none.
+const HOLD: Duration = Duration::from_secs(25);
+/// How long a request waits for the rooms while others use them.
+const ROOMS_WAIT: Duration = Duration::from_secs(1);
 const JSON: &str = "application/json";
 const PAGE: &str = include_str!("lobby.html");
 const CSP: &str = "default-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
@@ -25,6 +41,7 @@ enum Problem {
     Refused,
     LargeBody,
     LargeHead,
+    CallFull,
     RateLimited,
     Unavailable,
 }
@@ -40,6 +57,18 @@ impl From<GuestError> for Problem {
     }
 }
 
+impl From<RelayRefusal> for Problem {
+    fn from(refusal: RelayRefusal) -> Self {
+        use crewcraft_proto::media_control::{REFUSED_CALL_FULL, REFUSED_CREDENTIAL, REFUSED_OFFER, REFUSED_WRONG_CALL};
+        match refusal {
+            RelayRefusal::Refused(REFUSED_OFFER) => Self::Malformed,
+            RelayRefusal::Refused(REFUSED_CALL_FULL) => Self::CallFull,
+            RelayRefusal::Refused(REFUSED_CREDENTIAL | REFUSED_WRONG_CALL) => Self::Refused,
+            RelayRefusal::Refused(_) | RelayRefusal::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
 enum Route {
     Page,
     Api(ApiRoute),
@@ -50,6 +79,20 @@ enum ApiRoute {
     Knock,
     Status(Option<GuestProof>),
     Leave(Option<GuestProof>),
+    Offer(Option<GuestProof>),
+    Key(Option<GuestProof>),
+    Seal(Option<GuestProof>),
+    Events(Option<GuestProof>),
+}
+
+impl Route {
+    fn body_limit(&self) -> usize {
+        match self {
+            Self::Api(ApiRoute::Offer(_)) => MAX_OFFER_BODY,
+            Self::Api(ApiRoute::Seal(_)) => MAX_SEAL_BODY,
+            _ => MAX_BODY,
+        }
+    }
 }
 
 struct Head {
@@ -68,8 +111,7 @@ fn content_length(value: &[u8]) -> Result<usize, Problem> {
         return Err(Problem::Malformed);
     }
     let value = std::str::from_utf8(value).map_err(|_| Problem::Malformed)?;
-    let length = value.parse::<usize>().map_err(|_| Problem::LargeBody)?;
-    if length > MAX_BODY { Err(Problem::LargeBody) } else { Ok(length) }
+    value.parse::<usize>().map_err(|_| Problem::LargeBody)
 }
 
 fn decode_proof(authorization: Option<&[u8]>) -> Option<GuestProof> {
@@ -137,12 +179,20 @@ fn parse_head(bytes: &[u8], authority: &str, origin: &str) -> Result<Option<(Hea
                 Some("/v1/guest/knock") => ApiRoute::Knock,
                 Some("/v1/guest/status") => ApiRoute::Status(decode_proof(authorization)),
                 Some("/v1/guest/leave") => ApiRoute::Leave(decode_proof(authorization)),
+                Some("/v1/guest/offer") => ApiRoute::Offer(decode_proof(authorization)),
+                Some("/v1/guest/key") => ApiRoute::Key(decode_proof(authorization)),
+                Some("/v1/guest/seal") => ApiRoute::Seal(decode_proof(authorization)),
+                Some("/v1/guest/events") => ApiRoute::Events(decode_proof(authorization)),
                 _ => return Err(Problem::Refused),
             })
         }
         _ => return Err(Problem::Refused),
     };
-    Ok(Some((Head { route, body_len: length.unwrap_or_default() }, head_len)))
+    let body_len = length.unwrap_or_default();
+    if body_len > route.body_limit() {
+        return Err(Problem::LargeBody);
+    }
+    Ok(Some((Head { route, body_len }, head_len)))
 }
 
 #[derive(Deserialize)]
@@ -172,11 +222,48 @@ struct Knock {
 #[serde(deny_unknown_fields)]
 struct Empty {}
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Offer {
+    offer: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Key {
+    key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Seals {
+    keys: Vec<Sealed>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sealed {
+    to: String,
+    kid: u64,
+    sealed: String,
+}
+
+/// `cursor` is the one of the last answer, or empty at first.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Events {
+    cursor: String,
+}
+
 enum Request {
     Lookup(Lookup),
     Knock(Knock),
     Status(GuestProof),
     Leave(GuestProof),
+    Offer(GuestProof, String),
+    Key(GuestProof, [u8; 32]),
+    Seal(GuestProof, Vec<GuestSeal>),
+    Events(GuestProof, String),
 }
 
 fn json<T: for<'de> Deserialize<'de>>(body: &[u8]) -> Result<T, Problem> {
@@ -200,6 +287,28 @@ impl ApiRoute {
                 let Empty {} = json(body)?;
                 Ok(Request::Leave(proof.ok_or(Problem::Refused)?))
             }
+            Self::Offer(proof) => {
+                let Offer { offer } = json(body)?;
+                Ok(Request::Offer(proof.ok_or(Problem::Refused)?, offer))
+            }
+            Self::Key(proof) => {
+                let Key { key } = json(body)?;
+                let key = URL_SAFE_NO_PAD.decode(key).ok().and_then(|key| key.try_into().ok()).ok_or(Problem::Malformed)?;
+                Ok(Request::Key(proof.ok_or(Problem::Refused)?, key))
+            }
+            Self::Seal(proof) => {
+                let Seals { keys } = json(body)?;
+                if keys.len() > MAX_SEALS {
+                    return Err(Problem::Malformed);
+                }
+                let seal = |Sealed { to, kid, sealed }| Some(GuestSeal { to, kid, sealed: URL_SAFE_NO_PAD.decode(sealed).ok()? });
+                let seals = keys.into_iter().map(seal).collect::<Option<_>>().ok_or(Problem::Malformed)?;
+                Ok(Request::Seal(proof.ok_or(Problem::Refused)?, seals))
+            }
+            Self::Events(proof) => {
+                let Events { cursor } = json(body)?;
+                Ok(Request::Events(proof.ok_or(Problem::Refused)?, cursor))
+            }
         }
     }
 }
@@ -208,21 +317,78 @@ enum Reply {
     Preview(GuestPreview),
     Knock(GuestKnock),
     Status(GuestState),
-    Left,
+    /// Done, with nothing to say.
+    Done,
+    Answer(String),
+    Events(Told),
 }
 
-fn apply(request: Request, rooms: &Mutex<DurableServer>, peer: IpAddr, now: &dyn Fn() -> u64) -> Result<Reply, Problem> {
-    let mut rooms = rooms.try_lock().map_err(|_| Problem::Unavailable)?;
-    let mut entrance = rooms.guest_entrance(now);
-    Ok(match request {
+/// The rooms, when they come free soon. A guest never queues behind them for longer.
+fn soon(rooms: &Mutex<DurableServer>) -> Result<MutexGuard<'_, DurableServer>, Problem> {
+    let until = Instant::now() + ROOMS_WAIT;
+    loop {
+        match rooms.try_lock() {
+            Ok(rooms) => return Ok(rooms),
+            Err(TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(5)),
+            Err(_) => return Err(Problem::Unavailable),
+        }
+    }
+}
+
+/// What a request is answered from.
+pub(super) struct Desk<'a> {
+    pub rooms: &'a Mutex<DurableServer>,
+    pub relay: Option<&'a dyn GuestRelay>,
+    pub now: &'a dyn Fn() -> u64,
+}
+
+/// What the guest is told once it is something else than `cursor` stands for, or after `HOLD`. `None` when nobody waits for
+/// it any more: `wait` lets a moment pass and says whether somebody does.
+fn events(desk: &Desk<'_>, peer: IpAddr, proof: &GuestProof, cursor: &str, wait: &dyn Fn() -> bool) -> Result<Option<Told>, Problem> {
+    let until = Instant::now() + HOLD;
+    let mut told = Told::of(soon(desk.rooms)?.guest_entrance(desk.now).view(peer, proof)?);
+    while told.cursor == cursor && Instant::now() < until {
+        if !wait() {
+            return Ok(None);
+        }
+        // Whoever has the rooms now may be making the news.
+        if let Ok(mut rooms) = desk.rooms.try_lock() {
+            told = Told::of(rooms.guest_view(proof, (desk.now)())?);
+        }
+    }
+    Ok(Some(told))
+}
+
+fn apply(request: Request, desk: &Desk<'_>, peer: IpAddr, wait: &dyn Fn() -> bool) -> Result<Option<Reply>, Problem> {
+    let request = match request {
+        // The media server answers an offer, and events wait for news: neither while holding the rooms.
+        Request::Offer(proof, offer) => {
+            let answer = desk.relay.ok_or(Problem::Unavailable)?.join_guest(peer, &proof, &offer)?;
+            return Ok(Some(Reply::Answer(answer)));
+        }
+        Request::Events(proof, cursor) => return Ok(events(desk, peer, &proof, &cursor, wait)?.map(Reply::Events)),
+        request => request,
+    };
+    let mut rooms = soon(desk.rooms)?;
+    let mut entrance = rooms.guest_entrance(desk.now);
+    Ok(Some(match request {
         Request::Lookup(input) => Reply::Preview(entrance.lookup(peer, &input.code.0)?),
         Request::Knock(input) => Reply::Knock(entrance.knock(peer, &input.code.0, &input.name)?),
         Request::Status(proof) => Reply::Status(entrance.status(peer, &proof)?.state),
         Request::Leave(proof) => {
             entrance.leave(peer, &proof)?;
-            Reply::Left
+            Reply::Done
         }
-    })
+        Request::Key(proof, key) => {
+            entrance.publish_key(peer, &proof, key)?;
+            Reply::Done
+        }
+        Request::Seal(proof, seals) => {
+            entrance.seal_keys(peer, &proof, seals)?;
+            Reply::Done
+        }
+        Request::Offer(..) | Request::Events(..) => return Err(Problem::Unavailable),
+    }))
 }
 
 fn state_name(state: GuestState) -> &'static str {
@@ -252,26 +418,84 @@ struct StatusReply {
     state: &'static str,
 }
 
+#[derive(Serialize)]
+struct AnswerReply<'a> {
+    answer: &'a str,
+}
+
+/// What `events` answers: everything the guest is to know now, so a lost answer loses nothing.
+#[derive(Serialize)]
+struct Told {
+    /// Stands for the rest. The next request gives it back and is answered when it no longer fits.
+    cursor: String,
+    state: &'static str,
+    me: String,
+    call: Option<ToldCall>,
+}
+
+#[derive(Serialize)]
+struct ToldCall {
+    id: u64,
+    video: bool,
+    key: Option<String>,
+    people: Vec<ToldPerson>,
+    keys: Vec<ToldKey>,
+}
+
+#[derive(Serialize)]
+struct ToldPerson {
+    id: String,
+    name: String,
+    key: String,
+}
+
+#[derive(Serialize)]
+struct ToldKey {
+    from: String,
+    kid: u64,
+    sealed: String,
+}
+
+impl Told {
+    fn of(view: GuestView) -> Self {
+        let call = view.call.map(|call| ToldCall {
+            id: call.call,
+            video: call.video,
+            key: call.mine.map(|key| URL_SAFE_NO_PAD.encode(key)),
+            people: call.people.into_iter().map(|of| ToldPerson { id: of.id, name: of.name, key: URL_SAFE_NO_PAD.encode(of.key) }).collect(),
+            keys: call.boxes.into_iter().map(|of| ToldKey { from: of.from, kid: of.kid, sealed: URL_SAFE_NO_PAD.encode(of.sealed) }).collect(),
+        });
+        let mut told = Self { cursor: String::new(), state: state_name(view.state), me: view.me, call };
+        // A failure would leave the cursor empty: the guest asks again at once, and is told all the same.
+        if let Ok(all) = serde_json::to_vec(&told) {
+            told.cursor = URL_SAFE_NO_PAD.encode(Sha256::digest(all));
+        }
+        told
+    }
+}
+
 fn write_reply(stream: &mut impl Write, reply: Reply) -> io::Result<()> {
     match reply {
-        Reply::Preview(preview) => write_json(stream, "200 OK", &PreviewReply { title: &preview.title, host_name: &preview.host_name }),
+        Reply::Preview(preview) => write_json(stream, "200 OK", &PreviewReply { title: &preview.title, host_name: &preview.host_name }, MAX_REPLY),
         Reply::Knock(knock) => {
             let mut raw = Zeroizing::new([0; 48]);
             raw[..8].copy_from_slice(&knock.proof.meeting.to_be_bytes());
             raw[8..16].copy_from_slice(&knock.proof.guest.to_be_bytes());
             raw[16..].copy_from_slice(&knock.proof.bearer.0);
             let proof = Zeroizing::new(URL_SAFE_NO_PAD.encode(&raw[..]));
-            write_json(stream, "201 Created", &KnockReply { proof: &proof, state: state_name(knock.state) })
+            write_json(stream, "201 Created", &KnockReply { proof: &proof, state: state_name(knock.state) }, MAX_REPLY)
         }
-        Reply::Status(state) => write_json(stream, "200 OK", &StatusReply { state: state_name(state) }),
-        Reply::Left => respond(stream, "204 No Content", None, b"", false),
+        Reply::Status(state) => write_json(stream, "200 OK", &StatusReply { state: state_name(state) }, MAX_REPLY),
+        Reply::Answer(answer) => write_json(stream, "200 OK", &AnswerReply { answer: &answer }, MAX_LONG_REPLY),
+        Reply::Events(told) => write_json(stream, "200 OK", &told, MAX_LONG_REPLY),
+        Reply::Done => respond(stream, "204 No Content", None, b"", false),
     }
 }
 
-fn write_json(stream: &mut impl Write, status: &str, value: &impl Serialize) -> io::Result<()> {
+fn write_json(stream: &mut impl Write, status: &str, value: &impl Serialize, limit: usize) -> io::Result<()> {
     if let Ok(bytes) = serde_json::to_vec(value) {
         let bytes = Zeroizing::new(bytes);
-        if bytes.len() <= MAX_REPLY {
+        if bytes.len() <= limit {
             return respond(stream, status, Some(JSON), &bytes, false);
         }
     }
@@ -284,6 +508,7 @@ fn write_problem(stream: &mut impl Write, problem: Problem) -> io::Result<()> {
         Problem::Refused => ("404 Not Found", br#"{"error":"unavailable"}"#.as_slice()),
         Problem::LargeBody => ("413 Content Too Large", br#"{"error":"body too large"}"#.as_slice()),
         Problem::LargeHead => ("431 Request Header Fields Too Large", br#"{"error":"headers too large"}"#.as_slice()),
+        Problem::CallFull => ("409 Conflict", br#"{"error":"the call is full"}"#.as_slice()),
         Problem::RateLimited => ("429 Too Many Requests", br#"{"error":"try again later"}"#.as_slice()),
         Problem::Unavailable => ("503 Service Unavailable", br#"{"error":"try again later"}"#.as_slice()),
     };
@@ -308,14 +533,13 @@ fn respond(stream: &mut impl Write, status: &str, content_type: Option<&str>, bo
 }
 
 pub(super) fn serve(
-    stream: &mut (impl Read + Write),
-    authority: &str,
-    origin: &str,
-    rooms: &Mutex<DurableServer>,
+    stream: &mut Stream,
+    (authority, origin): (&str, &str),
+    desk: &Desk<'_>,
     peer: IpAddr,
-    now: &dyn Fn() -> u64,
+    wait: &dyn Fn() -> bool,
 ) -> io::Result<()> {
-    let mut bytes = Zeroizing::new([0; MAX_HEAD + MAX_BODY + 1]);
+    let mut bytes = Zeroizing::new(vec![0; MAX_HEAD]);
     let mut used = 0;
     let (head, head_len) = loop {
         let count = stream.read(&mut bytes[used..MAX_HEAD])?;
@@ -330,6 +554,10 @@ pub(super) fn serve(
         }
     };
     let end = head_len + head.body_len;
+    // One more than may come, to see that nothing does. A new buffer, so that a longer one leaves no copy behind.
+    let mut whole = Zeroizing::new(vec![0; end.max(used) + 1]);
+    whole[..used].copy_from_slice(&bytes[..used]);
+    let mut bytes = whole;
     while used < end {
         let count = stream.read(&mut bytes[used..=end])?;
         if count == 0 {
@@ -343,9 +571,15 @@ pub(super) fn serve(
 
     match head.route {
         Route::Page => respond(stream, "200 OK", Some("text/html; charset=utf-8"), PAGE.as_bytes(), false),
-        Route::Api(route) => match route.request(&bytes[head_len..end]).and_then(|request| apply(request, rooms, peer, now)) {
-            Ok(reply) => write_reply(stream, reply),
-            Err(problem) => write_problem(stream, problem),
-        },
+        Route::Api(route) => {
+            let reply = route.request(&bytes[head_len..end]).and_then(|request| apply(request, desk, peer, wait));
+            // The answer has a time of its own: an offer and events take longer than a request may.
+            stream.sock.set_deadline(Instant::now() + DEADLINE);
+            match reply {
+                Ok(Some(reply)) => write_reply(stream, reply),
+                Ok(None) => Ok(()),
+                Err(problem) => write_problem(stream, problem),
+            }
+        }
     }
 }

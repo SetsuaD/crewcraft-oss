@@ -246,6 +246,10 @@ impl LabRuntime {
             };
             let guest_side = match guest_lab {
                 Some(guest) => {
+                    let guest = match &media {
+                        Some(link) => guest.with_media(Arc::new(link.relay())),
+                        None => guest,
+                    };
                     let (rooms, clock, finished) = (rooms.clone(), now_ms.clone(), &finished);
                     let launched = thread::Builder::new().name("guest-lab".into()).spawn_scoped(scope, move || {
                         let result = guest.serve(finished, rooms, move || clock());

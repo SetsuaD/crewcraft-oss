@@ -1,0 +1,31 @@
+{
+  "id": "T370k-guest-call",
+  "title": "Let an admitted guest into the call over the guest entrance",
+  "crate": "crewcraft-server",
+  "files": [
+    "apps/crewcraft-server/src/guest_lab.rs",
+    "apps/crewcraft-server/src/guest_lab/http.rs",
+    "apps/crewcraft-server/src/lab_runtime.rs",
+    "apps/crewcraft/src/call_crypto.rs",
+    "crates/proto/src/guest.rs",
+    "crates/server-core/src/calls.rs",
+    "crates/server-core/src/guest_calls.rs",
+    "crates/server-core/src/guests.rs",
+    "crates/server-core/src/lib.rs",
+    "docs/MEETINGS.md",
+    "docs/SECURITY-DESIGN.md",
+    "docs/plans/EXTERNAL-MEETINGS.md"
+  ],
+  "test_path": "apps/crewcraft-server/tests/t370k_guest_call.rs",
+  "test_cmd": "cargo test -p crewcraft-server --test t370k_guest_call",
+  "depends_on": [
+    "T370e-guest-offer-relay",
+    "T370f-guest-browser-lab"
+  ],
+  "spec": "Add offer, key, seal and events to the lab guest entrance, as docs/MEETINGS.md 'Guests in the call' says. An admitted guest publishes a call key and exchanges sealed sender keys with colleagues and other guests; events is a long poll that answers everything the guest is to know and waits for news. No address of a colleague reaches a guest: a colleague goes by their call key, also in the context of what is sealed to a guest. A guest keeps no call open and is out of it after 75 seconds of silence, on leave, removal and closure of the link, with their key and everything sealed to them. The browser client and public exposure remain separate work.",
+  "status": "done",
+  "context": [
+    "docs/MEETINGS.md",
+    "docs/CALLS.md"
+  ]
+}

@@ -198,12 +198,16 @@ The client will render meeting and guest strings as text.
 | `POST /v1/guest/knock` | `{code, name}` using the existing typed name rules | `201 {proof, state}` |
 | `POST /v1/guest/status` | `{}` and `Authorization: Bearer <proof>` | `200 {state}` for this guest |
 | `POST /v1/guest/leave` | `{}` and `Authorization: Bearer <proof>` | `204` after recording a leave, including a repeated authenticated leave on a live link |
+| `POST /v1/guest/offer` | `{offer}`, a WebRTC offer, and the proof | `200 {answer}` from the media server ([below](#guests-in-the-call)) |
+| `POST /v1/guest/key` | `{key}`, 32 bytes, and the proof | `204`; the guest is in the call |
+| `POST /v1/guest/seal` | `{keys: [{to, kid, sealed}]}`, at most 64, and the proof | `204` |
+| `POST /v1/guest/events` | `{cursor}`, the last answer's or empty, and the proof | `200 {cursor, state, me, call}` when there is news, or after 25 seconds |
 
 `proof` encodes the big-endian 64-bit meeting ID, the 64-bit guest ID, and the existing 32-byte
 bearer in unpadded Base64url. Its 64-character encoding is canonical. The typed authority verifies
 the proof against the exact meeting and guest, compares the bearer digest in constant time, and
 expires authority at link closure. Status returns `waiting`, `admitted`, `declined` or `removed`.
-An admitted status authorizes no staff features. Media, relay credentials and SDP have no HTTP route.
+An admitted status authorizes no staff features. Media credentials never reach the guest: the server uses them for the offer.
 
 Leave is a guest-authorized, durable transition for that guest alone. Waiting becomes declined and
 admitted becomes removed. A terminal guest remains terminal. A successful write updates the staff
@@ -217,15 +221,16 @@ unknown and avoids an automatic duplicate request.
 Every request checks the configured HTTP host. The JSON POSTs also require the configured origin.
 They use `application/json`, exact paths, and a fixed set of fields with no duplicates. The
 listener omits CORS response headers. Apply a direct-address and global connection budget before
-TLS and allow at most 16 concurrent connections. Give the handshake and the following HTTP
-exchange separate absolute five-second deadlines. The HTTP header budget is 8 KiB and 32 fields.
-Require one decimal Content-Length on POST and at most 4 KiB of JSON. Reject repeated Host,
+TLS and allow at most 64 concurrent connections. Give the handshake, the HTTP request and its answer
+separate absolute five-second deadlines. The HTTP header budget is 8 KiB and 32 fields.
+Require one decimal Content-Length on POST and at most 4 KiB of JSON, 64 KiB for an offer and 16 KiB for
+sealed keys. Reject repeated Host,
 Origin, Authorization or Content-Type, ambiguous framing, transfer codings, Expect, upgrades
 and already-buffered trailing request bytes. Close after the first response.
 
-Keep API replies within 2 KiB and static assets bounded. The existing typed per-address and
-global limits use the direct socket address. Browser polling runs at intervals of at least five
-seconds and backs off after rate limits. Ignore forwarding headers.
+Keep API replies within 2 KiB, or 256 KiB for `offer` and `events`, and static assets bounded. The existing typed per-address and
+global limits use the direct socket address. Browser polling of `status` runs at intervals of at
+least five seconds and backs off after rate limits; `events` replaces it once the call is wanted. Ignore forwarding headers.
 
 A fixed error body accompanies each status. Use `404` for unknown, invalid, expired or closed
 invites and missing, mismatched or expired proof. Malformed request framing or JSON uses `400`.
@@ -240,6 +245,30 @@ optional request-head parser is [httparse 1.10.1](https://github.com/seanmonstar
 MIT OR Apache-2.0. Check the pinned release and locked graph with the repository dependency audit
 before implementation. Framing follows the fixed-length subset described in
 [RFC 9112 section 6](https://www.rfc-editor.org/rfc/rfc9112.html#section-6).
+
+### Guests in the call
+
+A guest who was let in may be in the call that a colleague started for the meeting (task T370k). They publish a call key
+of their own, made for this visit, and from then on both sides do what two apps do: seal the sender key to everybody who
+published one, and change it when somebody goes (CALLS.md "Audio and video"). `events` tells a guest all they need for it:
+
+- `state`, as `status` gives it, and `me`, who they are in the call;
+- `call`, once there is one: its `id`, whether it has `video`, the guest's own `key` as the server has it, the other
+  `people` (`{id, name, key}`) and the sender `keys` sealed to the guest (`{from, kid, sealed}`).
+
+An answer always holds everything, so a lost one loses nothing. `cursor` stands for what was told: the server answers at
+once when that is no longer how things are, and otherwise waits up to 25 seconds for news. A guest who has `key: null`
+publishes theirs, also after a restart of the server.
+
+**No address of a colleague reaches a guest.** In `id`, `from` and `to` a colleague goes by their call key in hexadecimal,
+and that name stands for the sender in what a key is sealed to a guest under. As a name the guest sees what the meeting
+says of its host, and for others what stands before the @ in their address, as words: Ana Van Dijk.
+
+A guest never keeps a call open: it ends when the last colleague leaves. One who has not asked for 75 seconds is out of
+the call and may come back. Whoever leaves, is removed or falls silent, or whose link closes, loses their key and every
+key sealed to them at once, and the media server drops them.
+
+An offer that the media server cannot take answers `400`, a full call `409`, and a server without media `503`.
 
 Lab acceptance runs the actual server on isolated listeners with synthetic state. It proves lookup,
 knock, scoped status and leave, with durable replay and unchanged staff authorization. It also

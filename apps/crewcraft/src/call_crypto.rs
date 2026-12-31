@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crewcraft_proto::guest::{is_guest, key_name};
 use crewcraft_sframe::Error;
 use crewcraft_sframe::seal::{CallKeyPair, open, seal};
 use rand_core::{OsRng, RngCore};
@@ -87,6 +88,15 @@ impl CallCrypto {
         self.call
     }
 
+    /// What a key from `from`, whose call key is `key`, is sealed to `to` under. A guest is told no address of anybody in
+    /// the organization, so what is sealed to one names its sender by the call key (task T370k).
+    fn context_for(&self, to: &str, from: &str, key: Option<&[u8; 32]>, kid: u64) -> String {
+        match key.filter(|_| is_guest(to)) {
+            Some(key) => context(self.call, &key_name(key), kid),
+            None => context(self.call, from, kid),
+        }
+    }
+
     /// One step from the server's view of the call: `keys`, every participant's call key; `boxes`, the sender keys
     /// sealed to me by (sender, kid). Returns what to send, in order.
     pub fn step(&mut self, keys: &BTreeMap<String, [u8; 32]>, boxes: &BTreeMap<(String, u64), Vec<u8>>) -> Result<Vec<Send>, Error> {
@@ -122,7 +132,8 @@ impl CallCrypto {
             }
             let Some(public) = keys.get(person) else { continue };
             // A participant's key that cannot be sealed to (a low-order point) is skipped, not fatal.
-            if let Ok(sealed) = seal(public, context(self.call, &self.me, self.kid).as_bytes(), &self.sender_key[..]) {
+            let under = self.context_for(person, &self.me, Some(&self.pair.public_key()), self.kid);
+            if let Ok(sealed) = seal(public, under.as_bytes(), &self.sender_key[..]) {
                 out.push(Send::Seal { to: person.clone(), kid: self.kid, sealed });
                 self.sealed_to.insert(person.clone());
             }
@@ -133,7 +144,7 @@ impl CallCrypto {
                 continue;
             }
             // One that does not open was sealed to an old key, or changed on its way.
-            if let Ok(key) = open(&self.pair, context(self.call, from, *kid).as_bytes(), sealed) {
+            if let Ok(key) = open(&self.pair, self.context_for(&self.me, from, keys.get(from), *kid).as_bytes(), sealed) {
                 self.received.insert(id, key);
             }
         }

@@ -4,7 +4,7 @@ mod http;
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -12,12 +12,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crewcraft_server_core::durable::DurableServer;
+use crewcraft_server_core::guests::GuestProof;
 use crewcraft_strict_toml as toml;
 use crewcraft_tls::{DeadlineSocket, Identity};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use zeroize::Zeroizing;
 
+use crate::device_session::RelayRefusal;
 use crate::listener::Listener;
+use crate::media_link::MediaRelayHandle;
 use crate::server_install::read_file;
 
 pub const CONFIG_FILE: &str = "guest-lab.toml";
@@ -25,8 +28,34 @@ const CERTIFICATE_FILE: &str = "guest-lab.pem";
 const PRIVATE_KEY_FILE: &str = "guest-lab-key.pem";
 const SETTINGS_LIMIT: u64 = 4 * 1024;
 const PEM_LIMIT: u64 = 64 * 1024;
-const CONNECTION_LIMIT: usize = 16;
+/// Everybody in a meeting holds a connection while they wait for news.
+const CONNECTION_LIMIT: usize = 64;
 const DEADLINE: Duration = Duration::from_secs(5);
+/// How long a request that waits for news sleeps before it looks again.
+const LOOK_AGAIN: Duration = Duration::from_millis(200);
+
+type Stream = StreamOwned<ServerConnection, DeadlineSocket>;
+
+/// Where a guest's WebRTC offer goes: the media server, once the guest's proof is good (task T370e).
+pub trait GuestRelay: Send + Sync {
+    /// The media server's answer to `offer`, or why there is none.
+    fn join_guest(&self, peer: IpAddr, proof: &GuestProof, offer: &str) -> Result<String, RelayRefusal>;
+}
+
+impl GuestRelay for MediaRelayHandle {
+    fn join_guest(&self, peer: IpAddr, proof: &GuestProof, offer: &str) -> Result<String, RelayRefusal> {
+        MediaRelayHandle::join_guest(self, peer, proof, offer)
+    }
+}
+
+/// Let a moment pass, and say whether the peer still waits. It sends nothing after its request: what comes is its goodbye, and
+/// the end of the stream also when the listener stops.
+fn still_waits(peer: &TcpStream) -> bool {
+    if peer.set_read_timeout(Some(LOOK_AGAIN)).is_err() {
+        return false;
+    }
+    peer.peek(&mut [0]).is_err_and(|error| matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted))
+}
 
 struct ConnectionBudget {
     expires: Instant,
@@ -59,6 +88,7 @@ pub struct GuestLab {
     listener: Listener,
     authority: String,
     config: Arc<ServerConfig>,
+    relay: Option<Arc<dyn GuestRelay>>,
 }
 
 impl GuestLab {
@@ -83,7 +113,13 @@ impl GuestLab {
             .with_no_client_auth()
             .with_single_cert(identity.0, identity.1)
             .map_err(io::Error::other)?;
-        Ok(Self { listener, authority, config: Arc::new(tls) })
+        Ok(Self { listener, authority, config: Arc::new(tls), relay: None })
+    }
+
+    /// Send guests' offers to `relay`. Without one, the call goes on without them.
+    pub fn with_media(mut self, relay: Arc<dyn GuestRelay>) -> Self {
+        self.relay = Some(relay);
+        self
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -92,7 +128,7 @@ impl GuestLab {
 
     /// Run until shutdown with separate TLS and HTTP I/O deadlines and a budget before either.
     pub fn serve(self, shutdown: &AtomicBool, rooms: Arc<Mutex<DurableServer>>, now_ms: impl Fn() -> u64 + Send + Sync + 'static) -> io::Result<()> {
-        let Self { listener, authority, config } = self;
+        let Self { listener, authority, config, relay } = self;
         let origin = format!("https://{authority}");
         let budget = Mutex::new(ConnectionBudget { expires: Instant::now(), total: 0, per_source: BTreeMap::new() });
         listener.serve(shutdown, move |tcp| {
@@ -101,7 +137,7 @@ impl GuestLab {
             if !peer.is_loopback() || !budget.lock().is_ok_and(|mut state| state.take(peer, Instant::now())) {
                 return;
             }
-            let Ok(connection) = ServerConnection::new(config.clone()) else { return };
+            let (Ok(connection), Ok(watched)) = (ServerConnection::new(config.clone()), tcp.try_clone()) else { return };
             let mut stream = StreamOwned::new(connection, DeadlineSocket::new(tcp, Instant::now() + DEADLINE));
             while stream.conn.is_handshaking() {
                 if stream.conn.complete_io(&mut stream.sock).is_err() {
@@ -109,7 +145,8 @@ impl GuestLab {
                 }
             }
             stream.sock.set_deadline(Instant::now() + DEADLINE);
-            let _ = http::serve(&mut stream, &authority, &origin, &rooms, peer, &now_ms);
+            let desk = http::Desk { rooms: &rooms, relay: relay.as_deref(), now: &now_ms };
+            let _ = http::serve(&mut stream, (&authority, &origin), &desk, peer, &|| still_waits(&watched));
             stream.conn.send_close_notify();
             let _ = stream.flush();
         })

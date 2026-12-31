@@ -39,7 +39,9 @@ pub struct Call {
     pub stays: Vec<Stay>,
     /// Who is in it now, with their last heartbeat.
     pub present: BTreeMap<String, u64>,
-    /// The call key each present person published (task T360d2). Not journaled: after a restart clients publish again.
+    /// The guests who are in it now, with when they last asked (task T370k). They keep no call open. Not journaled.
+    pub guests: BTreeMap<String, u64>,
+    /// The call key each present person and guest published (task T360d2). Not journaled: after a restart clients publish again.
     pub keys: BTreeMap<String, [u8; 32]>,
     /// Sealed sender keys waiting for their recipient, by (recipient, sender, kid) (task T360d2).
     pub sealed: BTreeMap<(String, String, u64), Vec<u8>>,
@@ -130,6 +132,7 @@ impl Calls {
             joined: BTreeSet::from([actor.to_owned()]),
             stays: vec![Stay { person: actor.to_owned(), from_ms: now_ms, until_ms: None }],
             present: BTreeMap::from([(actor.to_owned(), now_ms)]),
+            guests: BTreeMap::new(),
             keys: BTreeMap::new(),
             sealed: BTreeMap::new(),
             acts: Default::default(),
@@ -157,6 +160,7 @@ impl Calls {
         if let Some(record) = self.calls.get_mut(&call) {
             record.ended_ms = Some(ended_ms);
             record.present.clear();
+            record.guests.clear();
             record.keys.clear();
             record.sealed.clear();
             record.acts = Default::default();
@@ -189,9 +193,29 @@ fn enter(call: &mut Call, person: String, now_ms: u64) {
     call.present.insert(person, now_ms);
 }
 
+impl Call {
+    /// `person` has the call key `key`. Another one than before means another device, or the same one again after it left:
+    /// sealed keys to and from the one before are of no more use, and the key ids start again.
+    pub(crate) fn publish(&mut self, person: &str, key: [u8; 32]) {
+        if self.keys.insert(person.to_owned(), key).is_some_and(|before| before != key) {
+            self.sealed.retain(|(to, from, _), _| to != person && from != person);
+        }
+    }
+
+    /// Keep `from`'s sealed key for `to`, and at most `MAX_KIDS_PER_PAIR` of them, the oldest dropped first.
+    pub(crate) fn leave_sealed(&mut self, to: &str, from: &str, kid: u64, sealed: Vec<u8>) {
+        self.sealed.insert((to.to_owned(), from.to_owned(), kid), sealed);
+        let kept: Vec<u64> = self.sealed.keys().filter(|(t, f, _)| t == to && f == from).map(|(_, _, k)| *k).collect();
+        for old in kept.iter().take(kept.len().saturating_sub(MAX_KIDS_PER_PAIR)) {
+            self.sealed.remove(&(to.to_owned(), from.to_owned(), *old));
+        }
+    }
+}
+
 /// Take `person` out of `call` at `at_ms`, with their key and every sealed key to or from them (task T360d2).
 fn forget(call: &mut Call, person: &str, at_ms: u64) {
     call.present.remove(person);
+    call.guests.remove(person);
     if let Some(stay) = call.stays.iter_mut().rev().find(|stay| stay.person == person) {
         stay.until_ms.get_or_insert(at_ms);
     }
@@ -346,7 +370,24 @@ impl DurableServer {
         for (slug, person, call, seen) in gone {
             self.leave_at(&slug, &person, call, seen)?;
         }
+        // A guest who no longer asks is out of the call, and still let in: they can come back (task T370k).
+        let open = self.calls.calls.values().filter(|call| call.ended_ms.is_none());
+        let away = |seen: &u64| now_ms.saturating_sub(*seen) > HEARTBEAT_TIMEOUT_MS;
+        let silent: Vec<(u64, String)> =
+            open.flat_map(|call| call.guests.iter().filter(|(_, seen)| away(seen)).map(|(guest, _)| (call.id, guest.clone()))).collect();
+        for (call, guest) in silent {
+            self.drop_guest(call, guest);
+        }
         Ok(())
+    }
+
+    /// Take a guest out of `call` and its media, and everybody's sender keys for them with it (task T370k).
+    pub(crate) fn drop_guest(&mut self, call: u64, guest: String) {
+        if let Some(record) = self.calls.calls.get_mut(&call) {
+            // A guest has no stay here, so there is no time to say: `guests` knows when they came and went.
+            forget(record, &guest, 0);
+        }
+        self.media.push(MediaEvent::DropPerson { call, person: guest });
     }
 
     /// Take `person` out of every open call now (task T360b2): they lost the right to be in any, such as when their
@@ -366,33 +407,25 @@ impl DurableServer {
         Ok(calls.len())
     }
 
-    /// Publish `actor`'s call key for `call` (task T360d2): only someone in the call. Another key than before means another
-    /// device, or the same one again after it left: sealed keys to and from the one before are of no more use, and the
-    /// key ids start again.
+    /// Publish `actor`'s call key for `call` (task T360d2): only someone in the call.
     pub fn call_key(&mut self, slug: &str, actor: &str, call: u64, public: [u8; 32], now_ms: u64) -> Result<(), CallError> {
         self.call_heartbeat(slug, actor, call, now_ms)?;
-        if let Some(record) = self.calls.open_in_mut(slug, call)
-            && record.keys.insert(actor.to_owned(), public).is_some_and(|before| before != public)
-        {
-            record.sealed.retain(|(to, from, _), _| to != actor && from != actor);
+        if let Some(record) = self.calls.open_in_mut(slug, call) {
+            record.publish(actor, public);
         }
         Ok(())
     }
 
-    /// Leave `actor`'s sealed key for its recipient to collect (task T360d2). Both must be in the call; a sender keeps
-    /// at most `MAX_KIDS_PER_PAIR` keys for one recipient, the oldest dropped first.
+    /// Leave `actor`'s sealed key for its recipient to collect (task T360d2). Both must be in the call; the recipient may
+    /// be a guest (task T370k).
     pub fn call_seal(&mut self, slug: &str, actor: &str, call: u64, key: SealedKey<'_>, now_ms: u64) -> Result<(), CallError> {
         let SealedKey { to, kid, sealed } = key;
         self.call_heartbeat(slug, actor, call, now_ms)?;
         let record = self.calls.open_in_mut(slug, call).ok_or(CallError::NoSuchCall)?;
-        if !record.present.contains_key(to) || to == actor {
+        if !(record.present.contains_key(to) || record.guests.contains_key(to)) || to == actor {
             return Err(CallError::NoSuchCall);
         }
-        record.sealed.insert((to.to_owned(), actor.to_owned(), kid), sealed);
-        let mine: Vec<u64> = record.sealed.keys().filter(|(t, f, _)| t == to && f == actor).map(|(_, _, k)| *k).collect();
-        for old in mine.iter().take(mine.len().saturating_sub(MAX_KIDS_PER_PAIR)) {
-            record.sealed.remove(&(to.to_owned(), actor.to_owned(), *old));
-        }
+        record.leave_sealed(to, actor, kid, sealed);
         Ok(())
     }
 

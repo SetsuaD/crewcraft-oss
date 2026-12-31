@@ -348,14 +348,15 @@ reachable only from the server machine itself; the wizard closes once the first 
 
 The [lab guest lobby](MEETINGS.md#browser-guest-lobby-planned-lab-contract) uses its own HTTPS
 listener and server identity. It starts only when a loopback address and matching origin are
-explicitly configured. It exposes the guest page and the four guest API operations. The staff
+explicitly configured. It exposes the guest page and the guest API operations of that table. The staff
 listener still requires a client certificate before sending application data. Guest proof confers
 authority over a single visitor record and never grants a staff session.
 
 The browser uses same-origin JSON requests. The listener checks the configured host on every
 request and the origin on JSON POSTs. It uses the direct socket address for rate limits.
 Credentials remain in request bodies or authorization headers and the page keeps them in
-memory. Response and error bodies have fixed bounds. The lab accepts synthetic state only.
+memory. Response and error bodies have fixed bounds. A guest in the call is told a colleague's call key and a
+name, never their address (task T370k). The lab accepts synthetic state only.
 A public listener needs its own review and deployment decision.
 
 ## 7. Status codes and existence
