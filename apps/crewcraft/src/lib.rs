@@ -15,6 +15,7 @@ mod connect;
 pub mod device;
 pub mod device_commands;
 pub mod device_store;
+mod device_text;
 pub mod enroll_client;
 pub mod enrollment;
 pub mod external_flow;

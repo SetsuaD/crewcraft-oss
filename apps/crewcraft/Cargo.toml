@@ -84,6 +84,7 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "std",
     "objc2-core-foundation",
     "UIApplication",
+    "UIFontMetrics",
     "UIGeometry",
     "UIKeyboardLayoutGuide",
     "UILayoutGuide",
@@ -112,6 +113,8 @@ system-idle-time = "1.0.4"
 # (pure Rust, with RustCrypto for the session encryption; not the libdbus backend, which links C).
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = { version = "1.1.0", default-features = false }
+# How large Windows is set to show text (src/device_text.rs, T583): the crate crewcraft-autostart already uses.
+winreg = { version = "0.56", default-features = false }
 # The window eframe opens, for the taskbar's icon (src/badge.rs, T490): the version eframe uses.
 winit = { version = "0.30", default-features = false }
 

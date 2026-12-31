@@ -95,16 +95,28 @@ pub fn turned(app: &AndroidApp) -> Option<u32> {
     Some(360 - 90 * u32::try_from(quarters.rem_euclid(4)).ok()?)
 }
 
-/// Whether the phone is set to dark colors (`getResources().getConfiguration().uiMode`). `AndroidApp::config` says only what
-/// it was when the app started: it reads the activity's first assets, which Android replaces when the setting changes.
+/// What the phone is set to, as far as the window follows it.
 #[cfg(not(feature = "selftest"))]
-pub fn night(app: &AndroidApp) -> Option<bool> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// Dark colors.
+    pub night: bool,
+    /// How large text is shown, in percent of its usual size (T583).
+    pub text_size: u16,
+}
+
+/// The phone's settings (`getResources().getConfiguration()`). `AndroidApp::config` says only what they were when the app
+/// started: it reads the activity's first assets, which Android replaces when a setting changes.
+#[cfg(not(feature = "selftest"))]
+pub fn settings(app: &AndroidApp) -> Option<Settings> {
     const NIGHT_MASK: i32 = 0x30;
     const NIGHT_YES: i32 = 0x20;
-    with_activity(app, "read the light or dark setting", |env, activity| {
+    with_activity(app, "read the phone's settings", |env, activity| {
         let resources = env.call_method(activity, jni_str!("getResources"), jni_sig!("()Landroid/content/res/Resources;"), &[])?.l()?;
         let set = env.call_method(&resources, jni_str!("getConfiguration"), jni_sig!("()Landroid/content/res/Configuration;"), &[])?.l()?;
-        Ok(Some(env.get_field(&set, jni_str!("uiMode"), jni_sig!("I"))?.i()? & NIGHT_MASK == NIGHT_YES))
+        let night = env.get_field(&set, jni_str!("uiMode"), jni_sig!("I"))?.i()? & NIGHT_MASK == NIGHT_YES;
+        let scale = env.get_field(&set, jni_str!("fontScale"), jni_sig!("F"))?.f()?;
+        Ok(Some(Settings { night, text_size: (scale * 100.0).round() as u16 }))
     })
 }
 

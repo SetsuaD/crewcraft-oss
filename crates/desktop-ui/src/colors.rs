@@ -15,12 +15,33 @@ pub(crate) struct Colors {
     /// What this device or its organization set, and the themes there are; `None` until the app offers a choice.
     given: Option<Appearance>,
     choice: Choice,
+    /// The size in `given` is the one this device is set to (T583).
+    device_says_size: bool,
     /// The person chose something the app has not taken yet.
     changed: bool,
     pub(crate) open: bool,
     /// The control that opened the dialog.
     opener: Option<Id>,
     focus_first: bool,
+}
+
+impl Colors {
+    /// How large everything is drawn, in percent: what the person chose, or what this device is set to.
+    fn size(&self) -> u16 {
+        self.choice.size.or(self.given.as_ref().map(|given| given.size)).unwrap_or(USUAL_SIZE)
+    }
+
+    /// The size in words, also that it goes no further and that it is the device's.
+    fn size_said(&self) -> String {
+        let size = self.size();
+        let end = match size {
+            _ if size == SIZES[SIZES.len() - 1] => ", the largest",
+            _ if size == SIZES[0] => ", the smallest",
+            _ => "",
+        };
+        let device = if self.device_says_size && self.choice.size.is_none() { ", as this device is set" } else { "" };
+        format!("Size of text and buttons: {size} %{end}{device}.")
+    }
 }
 
 /// What a person does to the size.
@@ -32,14 +53,14 @@ pub(crate) enum Sizing {
 }
 
 impl Sizing {
-    /// The size it makes of `now`: the next one of `SIZES`, or `now` at the end of them.
-    fn of(self, now: u16) -> u16 {
-        let next = match self {
-            Self::Larger => SIZES.into_iter().find(|size| *size > now),
-            Self::Smaller => SIZES.into_iter().rev().find(|size| *size < now),
-            Self::Usual => Some(USUAL_SIZE),
-        };
-        next.unwrap_or(now)
+    /// The choice it makes while everything is drawn `now` large and `chosen` is the choice: the next one of `SIZES`, the
+    /// same choice at the end of them, or none.
+    fn of(self, now: u16, chosen: Option<u16>) -> Option<u16> {
+        match self {
+            Self::Larger => SIZES.into_iter().find(|size| *size > now).or(chosen),
+            Self::Smaller => SIZES.into_iter().rev().find(|size| *size < now).or(chosen),
+            Self::Usual => None,
+        }
     }
 
     /// The key pressed with Ctrl, or Command on a Mac. Plus is on another key, or needs Shift, on many keyboards.
@@ -53,22 +74,21 @@ impl Sizing {
     }
 }
 
-/// The size in words, also that it goes no further.
-fn size_said(size: u16) -> String {
-    let end = match size {
-        _ if size == SIZES[SIZES.len() - 1] => ", the largest",
-        _ if size == SIZES[0] => ", the smallest",
-        _ => "",
-    };
-    format!("Size of text and buttons: {size} %{end}.")
-}
-
 impl Window {
     /// Let the person choose, starting from `given` with the `choice` they made before. The app installs that look itself.
     pub fn offer_colors(&mut self, given: Appearance, choice: Choice) {
         self.bubbles = given.chosen(&choice).bubble_colors();
         self.status.colors = given.chosen(&choice).mark_colors();
         self.colors = Colors { given: Some(given), choice, ..Colors::default() };
+    }
+
+    /// Draw everything `percent` large, as this device is set to show text, unless the person chose a size here (T583). What
+    /// is beyond the sizes that can be chosen counts as the nearest of them.
+    pub fn set_device_size(&mut self, ctx: &egui::Context, percent: u16) {
+        let Some(given) = &mut self.colors.given else { return };
+        given.size = percent.clamp(SIZES[0], SIZES[SIZES.len() - 1]);
+        self.colors.device_says_size = true;
+        ctx.set_zoom_factor(f32::from(self.colors.size()) / 100.0);
     }
 
     /// What the person chose since the last call, for the app to keep.
@@ -121,16 +141,15 @@ impl Window {
     }
 
     pub(crate) fn change_size(&mut self, ctx: &egui::Context, sizing: Sizing) {
-        let now = self.colors.choice.size.unwrap_or(USUAL_SIZE);
-        let size = sizing.of(now);
-        if size != now {
-            self.colors.choice.size = Some(size);
+        let choice = sizing.of(self.colors.size(), self.colors.choice.size);
+        if choice != self.colors.choice.size {
+            self.colors.choice.size = choice;
             self.colors.changed = true;
-            ctx.set_zoom_factor(f32::from(size) / 100.0);
+            ctx.set_zoom_factor(f32::from(self.colors.size()) / 100.0);
         }
         // The dialog says it itself.
         if !self.colors.open {
-            self.announce(size_said(size));
+            self.announce(self.colors.size_said());
         }
     }
 
@@ -140,6 +159,7 @@ impl Window {
         let (true, Some(given)) = (form.open, &form.given) else { return };
         let shown = given.chosen(&form.choice);
         let before = form.choice.clone();
+        let size_said = form.size_said();
         let mut close = false;
         let mut sizing = None;
         let dialog = egui::Modal::new(Id::unique("crewcraft-colors")).show(ui.ctx(), |ui| {
@@ -173,7 +193,7 @@ impl Window {
                     }
                 }
                 ui.add_space(8.0);
-                live_label(ui, "crewcraft-size", RichText::new(size_said(form.choice.size.unwrap_or(USUAL_SIZE))));
+                live_label(ui, "crewcraft-size", RichText::new(&size_said));
                 ui.horizontal_wrapped(|ui| {
                     for (label, what) in [("Smaller", Sizing::Smaller), ("Larger", Sizing::Larger), ("Usual size", Sizing::Usual)] {
                         if ui.button(label).clicked() {

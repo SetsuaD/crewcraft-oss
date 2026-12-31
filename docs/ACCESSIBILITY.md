@@ -169,9 +169,10 @@ Each gap names the standard's rule it falls under. The "Known failures" items of
 3. **Closed: image previews are named** (rule 5). The previews under messages (T333) are image nodes whose name is
    their file name, read back from the tree in `a11y_image_names`. The name is the file name only: CrewCraft has no
    way yet for the sender to write a description of the picture.
-4. **System settings are not followed** (rule 6). The app follows the system's light or dark choice, but not its high
-   contrast mode, text size or reduced motion setting. High contrast is a theme the person chooses, and so is the size of
-   text and buttons, from 80 to 200 % (T575). Someone whose phone or computer is set to large text chooses it here again.
+4. **Not every system setting is followed** (rule 6). The app follows the system's light or dark choice, and on phones and
+   Windows the size its text is set to, up to 200 % (T583); a size chosen in the app (T575) goes before it. On macOS, which
+   has no such setting for all programs, and on Linux the size is chosen in the app. The high contrast mode and the reduced
+   motion setting are not followed: high contrast is a theme the person chooses.
 5. **Mostly closed: keyboard shortcuts** (rule 1). F1 lists them, and the arrows scroll the list where the window is
    short; what has no shortcut is found by name with Ctrl+K. F6 goes between the open room in the list and the message
    box (`t445_go_to_window`). It does not reach the thread or the Members pane yet, and the shortcuts cannot be changed.
@@ -219,5 +220,5 @@ Each gap names the standard's rule it falls under. The "Known failures" items of
    focus return for the chat's panes and confirmations, and announcing a new screen (T407). Still to do: F6 (gap 5),
    Esc in the phone layout and the rest of gaps 6 and 7, and checking the screen announcements with a real screen
    reader (gaps 10 and 11).
-5. Follow the system's high contrast and text size settings (gap 4); the size can be chosen in the app (T575).
+5. Follow the system's high contrast setting (gap 4); the text size is followed on phones and Windows (T583).
 6. A first manual pass with NVDA on Windows and Orca on Linux over the core tasks, recorded in this file (gap 10).

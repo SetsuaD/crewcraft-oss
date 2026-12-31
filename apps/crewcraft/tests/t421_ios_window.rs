@@ -31,6 +31,7 @@ fn screen(keyboard_shown: bool) -> Screen {
         keyboard_top: HEIGHT - keyboard_height,
         keyboard_height,
         dark: None,
+        text_size: None,
     }
 }
 
@@ -98,6 +99,31 @@ fn the_insets_keep_their_size_on_the_screen_while_everything_is_drawn_larger() {
     }
 }
 
+/// 130 % at the first two looks, then 80 %.
+static TEXT_LOOKS: AtomicU8 = AtomicU8::new(0);
+
+fn text_changes() -> Option<Screen> {
+    let size = if TEXT_LOOKS.fetch_add(1, Ordering::Relaxed) < 2 { 130 } else { 80 };
+    Some(Screen { text_size: Some(size), ..screen(false) })
+}
+
+#[test]
+fn the_app_is_told_the_phones_text_size_once_and_when_it_changes() {
+    let mut app = PhoneApp::with_reader(Told(Vec::new()), false, text_changes).with_text_size(|app, _, size| app.0.push(size));
+    let ctx = egui::Context::default();
+    for _ in 0..4 {
+        app.raw_input_hook(&ctx, &mut phone_input());
+    }
+    assert_eq!(app.inner().0, [130, 80]);
+}
+
+/// The text sizes an app was told.
+struct Told(Vec<u16>);
+
+impl eframe::App for Told {
+    fn ui(&mut self, _ui: &mut egui::Ui, _frame: &mut eframe::Frame) {}
+}
+
 #[test]
 fn nonsense_from_the_system_never_becomes_a_negative_or_endless_inset() {
     let odd = Screen {
@@ -109,6 +135,7 @@ fn nonsense_from_the_system_never_becomes_a_negative_or_endless_inset() {
         keyboard_top: -400.0,
         keyboard_height: 2000.0,
         dark: None,
+        text_size: None,
     };
     let insets = ios::insets(&odd).0;
     assert_eq!((insets.top, insets.left, insets.right), (0.0, 0.0, 0.0));

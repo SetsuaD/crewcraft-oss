@@ -54,6 +54,11 @@ fn kept(h: &mut Harness<'_, Window>) -> Option<u16> {
     h.state_mut().take_colors().and_then(|choice| choice.size)
 }
 
+/// The app is told that the person has no size of their own any more (T583).
+fn usual_again(h: &mut Harness<'_, Window>) -> bool {
+    h.state_mut().take_colors().is_some_and(|choice| choice.size.is_none())
+}
+
 fn drawn(h: &Harness<'_, Window>) -> f32 {
     h.ctx.zoom_factor()
 }
@@ -85,7 +90,7 @@ fn the_keys_change_the_size_say_it_and_stop_at_both_ends() {
     press(&mut h, COMMAND.plus(Modifiers::ALT), Key::Num0);
     assert_eq!(kept(&mut h), None);
     press(&mut h, COMMAND, Key::Num0);
-    assert_eq!((kept(&mut h), drawn(&h)), (Some(100), 1.0));
+    assert_eq!((usual_again(&mut h), drawn(&h)), (true, 1.0));
 }
 
 #[test]
@@ -111,7 +116,9 @@ fn the_dialog_changes_it_with_the_focus_on_the_button() {
         assert!(kept(&mut h).unwrap() < percent && h.state().announcement().is_none_or(|said| !said.contains('%')));
         h.get_by_role_and_label(Role::Button, "Usual size").click();
         settle(&mut h);
-        assert_eq!((kept(&mut h), drawn(&h)), (Some(100), 1.0));
+        assert_eq!((usual_again(&mut h), drawn(&h)), (true, 1.0));
+        // Nothing said how large this device is set to show text.
+        h.get_by_label("Size of text and buttons: 100 %.");
     }
 }
 

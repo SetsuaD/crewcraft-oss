@@ -1185,6 +1185,7 @@ dependencies = [
  "tray-icon",
  "windows-native-keyring-store",
  "winit",
+ "winreg",
  "x509-parser",
  "zbus",
  "zbus-secret-service-keyring-store",

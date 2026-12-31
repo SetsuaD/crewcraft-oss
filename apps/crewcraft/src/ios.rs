@@ -71,6 +71,8 @@ pub struct Screen {
     pub keyboard_height: f32,
     /// Whether the phone is set to dark colors, if it says. winit reports this on neither kind of phone.
     pub dark: Option<bool>,
+    /// How large the phone is set to show text, in percent of its usual size, if it says (T583).
+    pub text_size: Option<u16>,
 }
 
 fn points(value: f32) -> f32 {
@@ -97,6 +99,9 @@ pub type ReadScreen = fn() -> Option<Screen>;
 /// Tells the phone whether the app is dark behind the phone's own bars, so that their icons can be read there; false when
 /// it cannot be told yet.
 pub type SetBars = fn(dark: bool) -> bool;
+
+/// Tells the app how large the phone is set to show text, in percent (`DesktopApp::device_text_size`).
+pub type TellTextSize<A> = fn(&mut A, &egui::Context, u16);
 
 /// Hands a link the app was opened with to the app; true when it was an invitation link (`DesktopApp::open_link`).
 pub type OpenLink<A> = fn(&mut A, &str) -> bool;
@@ -172,6 +177,9 @@ pub struct PhoneApp<A> {
     /// How the phone is told what is behind its bars (`with_bars`), and whether that was dark when it was last told.
     bars: Option<SetBars>,
     bars_dark: Option<bool>,
+    /// How the app is told how large text is (`with_text_size`), and what it was told last.
+    tell_text_size: Option<TellTextSize<A>>,
+    text_size: Option<u16>,
     /// Whether a text field had the keyboard focus in the last frame.
     typing: bool,
     /// Frames left to keep reading the insets after the keyboard or the insets moved.
@@ -201,6 +209,8 @@ impl<A: eframe::App> PhoneApp<A> {
             system: None,
             bars: None,
             bars_dark: None,
+            tell_text_size: None,
+            text_size: None,
             typing: false,
             settle: 0,
             focus_tries: if focus_first_field { FOCUS_TRIES } else { 0 },
@@ -217,6 +227,12 @@ impl<A: eframe::App> PhoneApp<A> {
     /// Keep the phone's own bars readable over the app's colors with `set`.
     pub fn with_bars(mut self, set: SetBars) -> Self {
         self.bars = Some(set);
+        self
+    }
+
+    /// Have the app follow the size of text the phone is set to: `tell` it at the start and at each change.
+    pub fn with_text_size(mut self, tell: TellTextSize<A>) -> Self {
+        self.tell_text_size = Some(tell);
         self
     }
 
@@ -289,6 +305,12 @@ impl<A: eframe::App> eframe::App for PhoneApp<A> {
             raw_input.safe_area_insets = Some(insets);
             if let Some(dark) = screen.dark {
                 self.system = Some(if dark { egui::Theme::Dark } else { egui::Theme::Light });
+            }
+            if let (Some(tell), Some(size)) = (self.tell_text_size, screen.text_size)
+                && self.text_size != Some(size)
+            {
+                self.text_size = Some(size);
+                tell(&mut self.inner, ctx, size);
             }
             if self.last != Some(insets) {
                 self.last = Some(insets);
@@ -451,6 +473,8 @@ fn read_uikit() -> Option<Screen> {
             keyboard_top: keyboard.origin.y as f32,
             keyboard_height: keyboard.size.height as f32,
             dark: crewcraft_ios_links::phone_is_dark(),
+            // What iOS makes of 100 points of ordinary text; the cast keeps to what fits.
+            text_size: Some(objc2_ui_kit::UIFontMetrics::defaultMetrics().scaledValueForValue(100.0).round() as u16),
         });
     }
     None
@@ -661,7 +685,8 @@ pub fn run(focus_first_field: bool) -> std::io::Result<()> {
             let phone = PhoneApp::new(app, focus_first_field)
                 .with_links(crewcraft_ios_links::inbox(), crate::app::DesktopApp::open_link)
                 .with_pages(request, OVER_THE_APP)
-                .with_bars(crewcraft_ios_links::set_dark);
+                .with_bars(crewcraft_ios_links::set_dark)
+                .with_text_size(crate::app::DesktopApp::device_text_size);
             #[cfg(feature = "selftest")]
             let phone = OpensLinkAfterTest { inner: phone, opened: false };
             Ok(Box::new(phone))

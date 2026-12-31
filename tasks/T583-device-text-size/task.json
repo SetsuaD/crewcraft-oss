@@ -1,0 +1,34 @@
+{
+  "id": "T583-device-text-size",
+  "title": "Text as large as the device is set to show it",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "Cargo.lock",
+    "README.md",
+    "apps/crewcraft-android/src/jvm.rs",
+    "apps/crewcraft-android/src/shell.rs",
+    "apps/crewcraft/Cargo.toml",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/device_text.rs",
+    "apps/crewcraft/src/ios.rs",
+    "apps/crewcraft/src/lib.rs",
+    "apps/crewcraft/tests/t421_ios_window.rs",
+    "crates/desktop-ui/src/appearance.rs",
+    "crates/desktop-ui/src/colors.rs",
+    "crates/desktop-ui/tests/t575_text_size.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/MOBILE.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t583_device_text_size.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t583_device_text_size",
+  "depends_on": [
+    "T575-text-size"
+  ],
+  "spec": "Until a person chooses a size of text and buttons in the app, everything is drawn as large as their phone or Windows is set to show text: Android's font size, the iPhone's text size, Windows' \"Text size\". What is beyond 80 to 200 % counts as the nearest of them. A change of the setting shows without a restart: on phones at the next look, on Windows when the app's window gets or loses the focus. The Display dialog says that the size is the device's. Smaller and Larger go to the next size from there and make it the person's own choice, which stays when the device's setting changes; Usual size (also Ctrl+0) gives up that choice, so nothing is kept in my-colors.toml, where it kept 100 before. macOS has no such setting for all programs, and Linux desktops are not asked: there the usual size is 100 %.",
+  "status": "done",
+  "context": [
+    "crates/desktop-ui/src/colors.rs",
+    "apps/crewcraft/src/device_text.rs",
+    "apps/crewcraft/src/ios.rs"
+  ]
+}

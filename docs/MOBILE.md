@@ -80,6 +80,11 @@ and a new layout.
   dark, so that the icons there can be read. On Android only the main thread may do that, so the activity's own class
   does (`run` in `xtask/src/dex.rs`). To check it: `adb shell cmd uimode night yes`, or
   `xcrun simctl ui booted appearance dark`.
+- The size the phone's text is set to is read in the same place (T583): `fontScale` on Android, and what `UIFontMetrics`
+  makes of 100 points on iPhone. The window draws everything that large, from 80 to 200 %, until the person chooses a size
+  in the app. For a new text size Android builds its bars again, and says for about half a second that nothing is covered
+  below; the app looks again when that changes. To check it: `adb shell settings put system font_scale 1.3`, or
+  `xcrun simctl ui booted content_size accessibility-medium`.
 - To check it on an emulator: change the text size while the app is open (`adb shell settings put system font_scale
   1.3`); start the app on an emulator with wiped data right after it boots, when Android sets its theme colours; and,
   with `adb shell settings put global always_finish_activities 1` and a reboot, leave the app and open it again. It

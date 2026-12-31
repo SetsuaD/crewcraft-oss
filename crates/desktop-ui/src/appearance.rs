@@ -22,7 +22,7 @@ pub const MAX_ORGANIZATION_CHARS: usize = 64;
 
 /// How large the window can be drawn, in percent: what Smaller and Larger go through (T575).
 pub const SIZES: [u16; 8] = [80, 90, 100, 110, 125, 150, 175, 200];
-/// The size a window has until the person chooses another.
+/// The size a window has until the person chooses another, where the device does not say one (T583).
 pub const USUAL_SIZE: u16 = 100;
 
 /// Light, dark, or whatever the operating system uses.
