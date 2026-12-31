@@ -26,7 +26,7 @@ use str0m::bwe::BweKind;
 use str0m::change::{SdpAnswer, SdpPendingOffer};
 use str0m::format::Codec;
 use str0m::media::{Direction, Frequency, KeyframeRequestKind, MediaKind, MediaTime, Mid};
-use str0m::net::{Protocol, Receive};
+use str0m::net::{Protocol, Receive, TcpType, Transmit};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 use zeroize::Zeroizing;
 
@@ -54,11 +54,19 @@ const IDLE: Duration = Duration::from_millis(100);
 /// Outputs taken from the session in one poll; the rest wait for the next.
 const MAX_OUTPUTS: usize = 4096;
 
-/// A datagram for the caller to send from its socket.
+/// A datagram for the caller to send from its socket, or through its TCP connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Datagram {
     pub to: SocketAddr,
+    /// Whether it goes through the connection of [`CallMedia::stream_opened`].
+    pub stream: bool,
     pub bytes: Vec<u8>,
+}
+
+impl Datagram {
+    fn of(sent: &Transmit) -> Self {
+        Self { to: sent.destination, stream: sent.proto == Protocol::Tcp, bytes: sent.contents.to_vec() }
+    }
 }
 
 /// Where the session with the media server stands.
@@ -118,6 +126,10 @@ pub struct Carried {
 /// One session with the media server.
 struct Link {
     address: SocketAddr,
+    /// This end of the TCP connection, when there is one.
+    stream: Option<SocketAddr>,
+    /// Where the server takes a TCP connection.
+    server_stream: Option<SocketAddr>,
     rtc: Rtc,
     /// The section this person's voice goes out on.
     voice: Mid,
@@ -213,6 +225,8 @@ impl CallMedia {
         self.pictures.want(None);
         self.link = Some(Link {
             address,
+            stream: None,
+            server_stream: None,
             rtc,
             voice,
             camera,
@@ -229,9 +243,25 @@ impl CallMedia {
     /// The media server's answer to the last offer.
     pub fn accept(&mut self, answer: &str) -> Result<(), Error> {
         let link = self.link.as_mut().ok_or(Error::Answer)?;
+        link.server_stream = answer.lines().find_map(stream_address);
         let answer = SdpAnswer::from_sdp_string(answer).map_err(|_| Error::Answer)?;
         let pending = link.pending.take().ok_or(Error::Answer)?;
         link.rtc.sdp_api().accept_answer(pending, answer).map_err(|_| Error::Answer)
+    }
+
+    /// Where the media server takes a TCP connection (ICE over TCP, RFC 6544), if its answer says so: for a network that
+    /// lets no UDP through (task T363d).
+    pub fn server_stream(&self) -> Option<SocketAddr> {
+        self.link.as_ref()?.server_stream
+    }
+
+    /// There is a TCP connection to [`Self::server_stream`] now, from this device's `address`: the session tries it too.
+    pub fn stream_opened(&mut self, address: SocketAddr) -> Result<(), Error> {
+        let link = self.link.as_mut().ok_or(Error::Address)?;
+        let candidate = Candidate::builder().tcp().host(address).tcptype(TcpType::Active).build().map_err(|_| Error::Address)?;
+        link.rtc.add_local_candidate(candidate);
+        link.stream = Some(address);
+        Ok(())
     }
 
     pub fn state(&self) -> State {
@@ -270,9 +300,20 @@ impl CallMedia {
 
     /// A datagram that arrived from `source`. Returns whether it was the session's.
     pub fn receive(&mut self, now: Instant, source: SocketAddr, bytes: &[u8]) -> bool {
+        let address = self.link.as_ref().map(|link| link.address);
+        self.take(now, Protocol::Udp, source, address, bytes)
+    }
+
+    /// The same for one that came through the TCP connection to `source`.
+    pub fn receive_stream(&mut self, now: Instant, source: SocketAddr, bytes: &[u8]) -> bool {
+        let address = self.link.as_ref().and_then(|link| link.stream);
+        self.take(now, Protocol::Tcp, source, address, bytes)
+    }
+
+    fn take(&mut self, now: Instant, proto: Protocol, source: SocketAddr, destination: Option<SocketAddr>, bytes: &[u8]) -> bool {
         let Some(link) = self.link.as_mut().filter(|link| link.alive) else { return false };
-        let Ok(contents) = bytes.try_into() else { return false };
-        let input = Input::Receive(now, Receive { proto: Protocol::Udp, source, destination: link.address, contents });
+        let (Some(destination), Ok(contents)) = (destination, bytes.try_into()) else { return false };
+        let input = Input::Receive(now, Receive { proto, source, destination, contents });
         if !link.rtc.accepts(&input) {
             return false;
         }
@@ -308,7 +349,7 @@ impl CallMedia {
                     break;
                 }
                 Ok(Output::Transmit(sent)) => {
-                    let datagram = Datagram { to: sent.destination, bytes: sent.contents.to_vec() };
+                    let datagram = Datagram::of(&sent);
                     if !is_picture(&datagram.bytes, voice) {
                         out.push(datagram);
                     } else if is_again(&datagram.bytes, again) {
@@ -459,12 +500,18 @@ impl CallMedia {
         }
         for _ in 0..MAX_OUTPUTS {
             match link.rtc.poll_output() {
-                Ok(Output::Transmit(sent)) => out.push(Datagram { to: sent.destination, bytes: sent.contents.to_vec() }),
+                Ok(Output::Transmit(sent)) => out.push(Datagram::of(&sent)),
                 Ok(Output::Event(_)) => {}
                 Ok(Output::Timeout(_)) | Err(_) => return,
             }
         }
     }
+}
+
+/// The address of a TCP candidate that waits for connections, if `line` of an SDP is one.
+fn stream_address(line: &str) -> Option<SocketAddr> {
+    let candidate = Candidate::from_sdp_string(line.strip_prefix("a=")?).ok()?;
+    (candidate.proto() == Protocol::Tcp && candidate.tcptype() == Some(TcpType::Passive)).then(|| candidate.addr())
 }
 
 const _: () = assert!(SAMPLE_RATE == 48_000);

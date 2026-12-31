@@ -1,5 +1,5 @@
 //! The sound of the call this app is in (docs/CALLS.md, task T451): one thread that owns the call's media session
-//! (`crewcraft-call-media`), its UDP socket, and the microphone and speaker. The call's pictures go through the same
+//! (`crewcraft-call-media`), its UDP socket (and in `call_stream` its TCP connection), and the microphone and speaker. The call's pictures go through the same
 //! session (`call_pictures`, task T458).
 //!
 //! The worker (`worker.rs`) owns the call itself and talks to the chat server. It hands orders in with
@@ -28,6 +28,7 @@ use zeroize::Zeroizing;
 
 use crate::call_pictures::{CallCamera, CallScreen, Pictures};
 use crate::call_report::Stay;
+use crate::call_stream::Stream;
 
 /// The length of one frame.
 const FRAME: Duration = Duration::from_millis(20);
@@ -280,6 +281,7 @@ impl CallSound {
             media,
             stay: stay.clone(),
             socket: None,
+            stream: None,
             pictures: Pictures::new(desk.clone()),
             told_pictures: CallPicturesState::default(),
             desk,
@@ -405,6 +407,8 @@ struct Run {
     media: CallMedia,
     stay: Arc<Mutex<Stay>>,
     socket: Option<UdpSocket>,
+    /// The way for when UDP does not get through, if the media server has one.
+    stream: Option<Stream>,
     pictures: Pictures,
     told_pictures: CallPicturesState,
     desk: Arc<CallDesk>,
@@ -446,6 +450,9 @@ impl Run {
                 self.use_key(kid, &key);
             }
             self.receive(now);
+            if let Some(stream) = &mut self.stream {
+                stream.turn(now, &mut self.media);
+            }
             self.sound(now);
             self.pictures.turn(now, &mut self.media);
             let next = self.media.poll(now, &mut out);
@@ -469,6 +476,8 @@ impl Run {
                 if self.media.accept(&answer).is_err() {
                     self.lost();
                 } else {
+                    let server = self.socket.as_ref().and_then(|socket| socket.peer_addr().ok());
+                    self.stream = server.zip(self.media.server_stream()).map(|(server, named)| Stream::new(Instant::now(), server.ip(), named));
                     self.stay.lock().unwrap_or_else(PoisonError::into_inner).answered();
                 }
             }
@@ -519,12 +528,14 @@ impl Run {
         socket.set_nonblocking(true).ok()?;
         let offer = self.media.offer(socket.local_addr().ok()?, Instant::now()).ok()?;
         self.socket = Some(socket);
+        self.stream = None;
         Some(offer)
     }
 
     fn lost(&mut self) {
         if !std::mem::replace(&mut self.lost_told, true) {
             self.socket = None;
+            self.stream = None;
             (self.report)(Report::Lost);
         }
     }
@@ -545,9 +556,13 @@ impl Run {
         }
     }
 
-    fn send(&self, out: &mut Vec<crewcraft_call_media::Datagram>) {
+    fn send(&mut self, out: &mut Vec<crewcraft_call_media::Datagram>) {
         for datagram in out.drain(..) {
-            if let Some(socket) = &self.socket {
+            if datagram.stream {
+                if let Some(stream) = &mut self.stream {
+                    stream.send(&datagram);
+                }
+            } else if let Some(socket) = &self.socket {
                 let _ = socket.send(&datagram.bytes);
             }
         }

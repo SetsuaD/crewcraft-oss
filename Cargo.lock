@@ -1149,6 +1149,7 @@ dependencies = [
  "crewcraft-desktop-ui",
  "crewcraft-enroll",
  "crewcraft-ios-links",
+ "crewcraft-media-pace",
  "crewcraft-notify",
  "crewcraft-oidc",
  "crewcraft-pki",

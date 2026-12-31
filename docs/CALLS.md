@@ -521,6 +521,34 @@ the call's own window say it, and `crewcraft call`; a screen reader hears it too
 way to the server is the bad one, the people who hear them are told that they do not hear everything: their app cannot
 know where it was lost.
 
+## Networks without UDP (T363d)
+
+**Built.** Some networks let no UDP out. The media server can take a call's media over TCP as well, as ICE over TCP (RFC 6544)
+does it, which browsers know too: each datagram has its length before it (RFC 4571), and everything in it is encrypted as on UDP.
+It is off until `media.toml` says where to listen, because an open TCP port can be seen by whoever scans for one, and the UDP
+socket cannot:
+
+```toml
+[media]
+tcp-listen = "0.0.0.0:3478"
+tcp-public-address = "203.0.113.10:443"   # optional: where people reach it, when it is not the IP of public-address
+                                          # with the port of tcp-listen
+```
+
+Port 443 gets through most often. The answer to whoever joins then names the address. An app that is not through on UDP after
+1.5 seconds connects there, at the IP address of the media server it already has, and ICE takes the way that works, UDP first.
+The next session of the call tries UDP first again. Apps from before this ignore the address.
+
+Nobody gets a byte from that port before a session of this server took their first datagram, which needs the password that the
+chat server handed out with the answer. Whoever sends anything else is cut off at once, whoever says nothing after 5 seconds. At
+most 64 such connections wait, 16 from one address; the oldest makes room. A connection from which no session takes anything any
+more is closed after 30 seconds.
+
+What a connection has no room for is lost, a whole datagram at a time, as on UDP: a voice that is late is worth nothing. Still, TCP
+holds back what comes after a lost packet, so on a bad network a call over TCP has more gaps than one over UDP.
+
+A network that lets out nothing but TLS, or only through a proxy, is not helped by this.
+
 ## The app (T360g)
 
 **Ringing, built (T476).** A call that someone else starts while the app is signed in rings for 30 seconds: the window
@@ -538,7 +566,8 @@ device choice; in-call chat in the side pane. Missed calls in Activity.
 
 ## Later
 
-- The TCP 443 relay for restricted networks (a TLS-wrapped TURN-style relay answering only to its own server name).
+- A relay inside TLS on TCP 443, answering only to its own server name, for networks that let only TLS through: if ICE over TCP
+  (T363d) turns out not to be enough.
 - Guest meetings with the lobby, and staff-only meetings (REQUIREMENTS 2.5); the calendar: designed in [MEETINGS.md](MEETINGS.md).
 - Background blur without any outside service; picture-in-picture.
 - Recording and transcription, with consent and, for encrypted calls, a visible per-call opt-in.

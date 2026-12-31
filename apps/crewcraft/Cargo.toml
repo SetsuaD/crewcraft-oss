@@ -34,6 +34,8 @@ crewcraft-proto.workspace = true
 crewcraft-audio.workspace = true
 # The sound of a call: its session with the media server (T449, T451).
 crewcraft-call-media.workspace = true
+# A call's datagrams over a TCP connection (T363d).
+crewcraft-media-pace.workspace = true
 # Its microphone and speaker (T450); a phone asks the person first (T455).
 crewcraft-sound.workspace = true
 # Its camera and the video codec (T458).

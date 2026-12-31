@@ -32,6 +32,7 @@ crewcraft-ui-model = { path = "crates/ui-model" }
 crewcraft-desktop-ui = { path = "crates/desktop-ui" }
 crewcraft-audio = { path = "crates/audio" }
 crewcraft-call-media = { path = "crates/call-media" }
+crewcraft-media-pace = { path = "crates/media-pace" }
 crewcraft-sound = { path = "crates/sound" }
 crewcraft-video = { path = "crates/video" }
 crewcraft-ios-links = { path = "crates/ios-links" }

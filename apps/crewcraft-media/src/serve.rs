@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::config::MediaConfig;
 use crate::intake::{Intake, Request};
+use crate::streams::Streams;
 use crate::{Config, Datagram, MediaServer};
 
 /// The longest the loop waits on its socket, so requests and a stop are seen promptly while it is idle.
@@ -60,8 +61,14 @@ fn handle(server: &mut MediaServer, request: Request, now: Instant) {
     }
 }
 
-fn send(socket: &UdpSocket, out: &mut Vec<Datagram>) {
+fn send(socket: &UdpSocket, streams: &mut Option<Streams>, out: &mut Vec<Datagram>) {
     for datagram in out.drain(..) {
+        if datagram.stream {
+            if let Some(streams) = streams {
+                streams.send(datagram.to, &datagram.bytes);
+            }
+            continue;
+        }
         // A datagram that cannot be sent (an address gone unreachable) is lost like any other on UDP; the session's
         // own timeouts deal with a participant who is gone.
         let _ = socket.send_to(&datagram.bytes, datagram.to);
@@ -70,7 +77,18 @@ fn send(socket: &UdpSocket, out: &mut Vec<Datagram>) {
 
 /// Serve on `socket` until `stop` is set, taking requests from `intake`. On stop every session is closed and its
 /// goodbye sent before this returns. Fails only if the socket fails.
-pub fn run(socket: &UdpSocket, mut server: MediaServer, intake: &mut dyn Intake, stop: &AtomicBool) -> io::Result<()> {
+pub fn run(socket: &UdpSocket, server: MediaServer, intake: &mut dyn Intake, stop: &AtomicBool) -> io::Result<()> {
+    run_with(socket, None, server, intake, stop)
+}
+
+/// [`run`], with TCP connections beside the socket.
+pub fn run_with(
+    socket: &UdpSocket,
+    mut streams: Option<Streams>,
+    mut server: MediaServer,
+    intake: &mut dyn Intake,
+    stop: &AtomicBool,
+) -> io::Result<()> {
     let mut buffer = vec![0u8; BUFFER];
     let mut requests = Vec::new();
     let mut out = Vec::new();
@@ -83,12 +101,18 @@ pub fn run(socket: &UdpSocket, mut server: MediaServer, intake: &mut dyn Intake,
         if stop.load(Ordering::Acquire) {
             server.close_all();
             server.poll(Instant::now(), &mut out);
-            send(socket, &mut out);
+            send(socket, &mut streams, &mut out);
             return Ok(());
         }
 
-        let next = server.poll(now, &mut out);
-        send(socket, &mut out);
+        if let Some(streams) = &mut streams {
+            streams.turn(now, &mut server);
+        }
+        let mut next = server.poll(now, &mut out);
+        send(socket, &mut streams, &mut out);
+        if let Some(streams) = streams.as_ref().and_then(Streams::next) {
+            next = next.min(streams);
+        }
 
         let wait = next.saturating_duration_since(Instant::now()).clamp(MIN_WAIT, MAX_WAIT);
         socket.set_read_timeout(Some(wait))?;

@@ -8,6 +8,7 @@ pub mod call_crypto;
 pub mod call_pictures;
 mod call_report;
 pub mod call_sound;
+mod call_stream;
 pub mod chat_session;
 pub mod colors_file;
 pub mod computer_use;

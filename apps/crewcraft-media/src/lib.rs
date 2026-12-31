@@ -23,7 +23,7 @@
 //! so that nobody can make another person's camera send nothing else.
 //!
 //! Around this core (T363b): [`config`] reads `media.toml` and the chat server's key, [`serve`] drives the core from a
-//! UDP socket until told to stop, and [`intake`] is the seam requests come in through (joins, drops, ended calls). The
+//! UDP socket until told to stop ([`streams`] adds TCP connections, T363d), and [`intake`] is the seam requests come in through (joins, drops, ended calls). The
 //! binary, `apps/crewcraft-media-server` (T360b3), adds the chat server's control connection (mutual TLS), which feeds
 //! [`intake`]; it lives apart so this crate, the media path, stays pure Rust.
 
@@ -31,6 +31,7 @@ pub mod config;
 pub mod intake;
 pub mod serve;
 mod share;
+pub mod streams;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -42,7 +43,7 @@ use crewcraft_media_pace::{Flow, Pace, Report, is_again, is_picture};
 use str0m::change::SdpOffer;
 use str0m::format::Codec;
 use str0m::media::{KeyframeRequestKind, MediaAdded, MediaData, MediaKind, Mid};
-use str0m::net::{Protocol, Receive};
+use str0m::net::{Protocol, Receive, TcpType, Transmit};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 
 use share::{Needs, share};
@@ -95,10 +96,12 @@ pub struct Config {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ParticipantId(u64);
 
-/// A datagram for the caller to send from the server's socket.
+/// A datagram for the caller to send from the server's socket, or through a connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Datagram {
     pub to: SocketAddr,
+    /// Whether it goes through the TCP connection from there.
+    pub stream: bool,
     pub bytes: Vec<u8>,
 }
 
@@ -270,7 +273,7 @@ impl Participant {
                     return (self.pace.take(now, out).map_or(at, |next| next.min(at)), changed);
                 }
                 Ok(Output::Transmit(sent)) => {
-                    let datagram = Datagram { to: sent.destination, bytes: sent.contents.to_vec() };
+                    let datagram = Datagram::of(&sent);
                     if !is_picture(&datagram.bytes, voice) {
                         out.push(datagram);
                     } else if is_again(&datagram.bytes, again) {
@@ -325,6 +328,8 @@ pub struct MediaServer {
     /// Goodbyes (DTLS close_notify) of removed participants, sent on the next `poll`.
     outbox: Vec<Datagram>,
     max_call_size: usize,
+    /// Where people without UDP connect to.
+    stream_address: Option<SocketAddr>,
     /// The calls in which not everybody may send everything (task T565).
     limits: BTreeMap<u64, Limits>,
 }
@@ -350,6 +355,12 @@ impl Limits {
     }
 }
 
+impl Datagram {
+    fn of(sent: &Transmit) -> Self {
+        Self { to: sent.destination, stream: sent.proto == Protocol::Tcp, bytes: sent.contents.to_vec() }
+    }
+}
+
 impl MediaServer {
     pub fn new(config: Config) -> Self {
         let verifier = Verifier::new(config.trusted_key, &config.server_name);
@@ -362,6 +373,7 @@ impl MediaServer {
             next_id: 1,
             outbox: Vec::new(),
             max_call_size: MAX_CALL_SIZE,
+            stream_address: None,
             limits: BTreeMap::new(),
         }
     }
@@ -370,6 +382,16 @@ impl MediaServer {
     /// keep who they have; only new joins are refused.
     pub fn set_max_call_size(&mut self, size: usize) {
         self.max_call_size = size.clamp(1, MAX_CALL_SIZE);
+    }
+
+    /// Name this address to everybody who joins from now on, for a TCP connection where UDP does not get through.
+    pub fn set_stream_address(&mut self, address: Option<SocketAddr>) {
+        self.stream_address = address;
+    }
+
+    /// The address for TCP connections.
+    pub fn stream_address(&self) -> Option<SocketAddr> {
+        self.stream_address
     }
 
     /// The address the server gives participants as its ICE candidate.
@@ -404,6 +426,10 @@ impl MediaServer {
         let mut rtc = rtc.clear_codecs().enable_opus(true, false).enable_vp8(true).build(now);
         let candidate = Candidate::host(self.config.address, "udp").map_err(|_| JoinError::Offer)?;
         rtc.add_local_candidate(candidate);
+        if let Some(address) = self.stream_address {
+            let candidate = Candidate::builder().tcp().host(address).tcptype(TcpType::Passive).build().map_err(|_| JoinError::Offer)?;
+            rtc.add_local_candidate(candidate);
+        }
         let answer = rtc.sdp_api().accept_offer(offer).map_err(|_| JoinError::Offer)?;
 
         if let Some(old) = replaced {
@@ -431,10 +457,19 @@ impl MediaServer {
 
     /// A datagram that arrived on the server's socket from `source`. Returns whether a participant took it.
     pub fn receive(&mut self, now: Instant, source: SocketAddr, bytes: &[u8]) -> bool {
+        self.take(now, Protocol::Udp, source, self.config.address, bytes)
+    }
+
+    /// The same for one that came through a TCP connection from `source`.
+    pub fn receive_stream(&mut self, now: Instant, source: SocketAddr, bytes: &[u8]) -> bool {
+        self.stream_address.is_some_and(|address| self.take(now, Protocol::Tcp, source, address, bytes))
+    }
+
+    fn take(&mut self, now: Instant, proto: Protocol, source: SocketAddr, destination: SocketAddr, bytes: &[u8]) -> bool {
         let Ok(contents) = bytes.try_into() else {
             return false;
         };
-        let input = Input::Receive(now, Receive { proto: Protocol::Udp, source, destination: self.config.address, contents });
+        let input = Input::Receive(now, Receive { proto, source, destination, contents });
         for participant in self.participants.values_mut() {
             if participant.alive && participant.rtc.accepts(&input) {
                 if participant.rtc.handle_input(input).is_err() {
@@ -500,7 +535,7 @@ impl MediaServer {
         if participant.alive && participant.rtc.close().is_ok() {
             for _ in 0..MAX_OUTPUTS {
                 match participant.rtc.poll_output() {
-                    Ok(Output::Transmit(sent)) => self.outbox.push(Datagram { to: sent.destination, bytes: sent.contents.to_vec() }),
+                    Ok(Output::Transmit(sent)) => self.outbox.push(Datagram::of(&sent)),
                     Ok(Output::Event(_)) => {}
                     Ok(Output::Timeout(_)) | Err(_) => break,
                 }

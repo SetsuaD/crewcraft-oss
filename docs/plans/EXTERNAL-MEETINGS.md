@@ -79,7 +79,7 @@ receives the other participants' media from it. Nothing goes through an outside 
   Each participant's offer carries fixed receiving sections (7 for cameras, 7 for audio, 1 for the screen share), which
   is the model T363a already uses, so nobody renegotiates when someone joins. Larger meetings need simulcast and
   renegotiation, which are M12 work.
-- **Networks that block UDP:** the media server also listens for ICE over TCP (T363d), so a guest behind a firewall that
+- **Networks that block UDP:** the media server also listens for ICE over TCP (T363d, built: [CALLS.md](../CALLS.md)), so a guest behind a firewall that
   allows only outgoing TCP still connects, with no relay service. A TURN-style relay over TLS on port 443 (CALLS.md
   "Later") is built only if the lab shows networks that ICE over TCP does not get through.
 - **Bandwidth** is the host's own: each participant's video is sent once to the server and once from the server to
