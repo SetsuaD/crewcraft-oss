@@ -127,6 +127,12 @@ fn start(state: LabInstallation, address: SocketAddr, now_ms: u64, secrets: Vec<
         timeouts: Timeouts { handshake: WAIT, sign_in: WAIT, signed_in_frame: WAIT, bootstrap: WAIT },
         protocol: ServerSide { min_version: 1, max_version: 1, features, name: "call sound test".into() },
     };
+    // A server that starts again wants the port it had, which another test's connection can have for a while.
+    let mut tries = 0;
+    while address.port() != 0 && tries < 200 && std::net::TcpListener::bind(address).is_err() {
+        thread::sleep(Duration::from_millis(100));
+        tries += 1;
+    }
     let clock = Arc::new(AtomicU64::new(wall_ms()));
     let server_clock = clock.clone();
     let server = LabRuntime::bind(state, options, move || clock_now(&server_clock)).unwrap();
