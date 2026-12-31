@@ -331,12 +331,14 @@ fn open_window(renderer: eframe::Renderer, link: Option<&str>, running: Option<&
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("CrewCraft")
         .with_app_id("crewcraft")
-        .with_inner_size([960.0, 640.0])
+        .with_inner_size([960.0, 600.0])
         .with_min_inner_size([520.0, 360.0]);
     if let Some(icon) = icon() {
         viewport = viewport.with_icon(icon);
     }
-    let options = eframe::NativeOptions { viewport, renderer, ..Default::default() };
+    // In the middle of the screen, and short enough for a small laptop's (1366 by 768): where Windows puts a window by itself, its
+    // lower part, with the message box, can be behind the taskbar.
+    let options = eframe::NativeOptions { viewport, renderer, centered: true, ..Default::default() };
     let join = crewcraft::app::join_from_link(crewcraft::app::JOIN_TIMEOUT);
     let (link, running) = (link.map(str::to_owned), running.cloned());
     let app = move |creation: &eframe::CreationContext<'_>| {
