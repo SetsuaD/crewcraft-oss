@@ -40,10 +40,12 @@ use crewcraft_ui_model::Command;
 use egui::Ui;
 
 use crate::text::html_to_text;
-use crate::{Action, PhonePane, Screen, Window, author_text};
+use crate::{Action, PhonePane, Screen, Window, author_text, message_text};
 
 /// The most characters of a message a notification carries.
 const MAX_BODY_CHARS: usize = 120;
+/// The most of a message that a screen reader is given as it comes; all of it is there to be read.
+const MAX_HEARD: usize = 400;
 
 /// How long until an urgent message is told again, in seconds, and how often it is told again (T441).
 const URGENT_EVERY: f64 = 120.0;
@@ -173,6 +175,21 @@ impl Window {
             self.looking.clone_from(&at);
             self.actions.push(Action::Room(Command::Looking { at }));
         }
+    }
+
+    /// A message came into the conversation in front of the person: who sees it reads it, who listens is told (T592).
+    pub(crate) fn hear_newest(&mut self, room: &str, line: &Line) {
+        let known = self.watch.newest.get(room).is_some_and(|told| *told >= line.cursor);
+        if known || !self.in_front(room) {
+            return;
+        }
+        if line.author.eq_ignore_ascii_case(&self.email) {
+            return self.hear("Sent.".to_owned());
+        }
+        let text = message_text(&line.html);
+        let start: String = text.chars().take(MAX_HEARD).collect();
+        let more = if start.len() < text.len() { "..." } else { "" };
+        self.hear(format!("{}: {start}{more}", author_text(&line.author)));
     }
 
     /// `line` is the newest message of `room` and arrived since the person signed in: ask for a notification when

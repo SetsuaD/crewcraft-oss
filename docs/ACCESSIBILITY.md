@@ -168,11 +168,13 @@ standard egui widgets that should work this way, with no test that proves it. "N
 
 Each gap names the standard's rule it falls under. The "Known failures" items of the standard are marked (KF).
 
-1. **Partly closed: live-region announcements** (rule 4, KF "a state change nobody hears"). The status line of
+1. **Mostly closed: live-region announcements** (rule 4, KF "a state change nobody hears"). The status line of
    the window is a polite live region: a new message in another room, a call someone starts, a lost
    connection, the connection coming back and every error or hint shown there are announced without moving focus
-   (`a11y_announcements` reads the tree and checks focus stays put). Still not announced: a new message in the open
-   room, a finished upload, a search result count and "sent".
+   (`a11y_announcements` reads the tree and checks focus stays put). What others see is said too, without being written a
+   second time: a new message in the open conversation, with who wrote it, that one's own was sent, a file that is ready
+   to be sent, and how many messages a search found (T592, `t592_heard`). Still not announced: how many files, people or
+   rooms the other searches found, but in Go to.
 2. **Closed: drag-only file attachment** (rule 7, KF "an action that only works by dragging"). The composer has an
    Attach file button that shows the system's file chooser (T585); the files go up through the same command a dropped file
    uses. A room's library, a shared document and the person's picture ask the same way (T587). Where a Linux desktop has
@@ -226,8 +228,8 @@ Each gap names the standard's rule it falls under. The "Known failures" items of
 
 1. Done: a button that attaches files without dragging, chosen in the system's file chooser (gap 2).
 2. Done: names for image previews, from the file name (gap 3).
-3. Announce new messages in the open room, sent messages, upload results and search result counts through the
-   status line's live region (the rest of gap 1).
+3. Done: new messages in the open room, sent messages, finished uploads and the number of messages found are announced
+   (T592). The counts of the other searches are left (gap 1).
 4. Partly done: keyboard tests for join, sign-in, send and the Calendar's panels, with Esc there (T406), and Esc with
    focus return for the chat's panes and confirmations, and announcing a new screen (T407). Still to do: F6 (gap 5),
    Esc in the phone layout and the rest of gaps 6 and 7, and checking the screen announcements with a real screen

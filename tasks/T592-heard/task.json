@@ -1,0 +1,21 @@
+{
+  "id": "T592-heard",
+  "title": "A screen reader says what others see happen",
+  "crate": "crewcraft-desktop-ui",
+  "files": [
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/notifications.rs",
+    "crates/desktop-ui/src/reading.rs",
+    "docs/ACCESSIBILITY.md"
+  ],
+  "test_path": "crates/desktop-ui/tests/t592_heard.rs",
+  "test_cmd": "cargo test -p crewcraft-desktop-ui --test t592_heard",
+  "depends_on": [
+    "T590-reading-order"
+  ],
+  "spec": "Through a polite live region of its own in the accessibility tree, and not on the screen: a message that comes into the open conversation while the window has the keyboard, with who wrote it and at most 400 characters; Sent, when the newest one is the person's own; the name of a file that is ready to be sent; how many messages a search found. The same words are said again. What was said goes after 10 seconds. Nothing moves the focus, and it is said over an open dialog.",
+  "status": "done",
+  "context": [
+    "docs/ACCESSIBILITY.md"
+  ]
+}

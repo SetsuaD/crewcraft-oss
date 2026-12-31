@@ -3,8 +3,8 @@
 //! message is drawn before the messages, because they get the room that is left. And what lies behind an open dialog is
 //! in the tree although nobody can use it.
 //!
-//! Owns: [`Reading`], which puts both right once a frame is drawn, before the system gets the tree. The keyboard's order
-//! is egui's own and stays.
+//! Owns: [`Reading`], which puts both right once a frame is drawn, before the system gets the tree, and which says what is
+//! not written anywhere, or only where nobody listens ([`say`], task T592). The keyboard's order is egui's own and stays.
 
 use std::collections::{HashMap, HashSet};
 
@@ -21,7 +21,15 @@ struct Reading {
     drawn: Vec<(NodeId, NodeId)>,
     /// Where that window's layers are, dialogs among them.
     areas: HashMap<NodeId, egui::Rect>,
+    /// What was said last, in which window and when, and how often something was.
+    said: Option<(ViewportId, f64, String)>,
+    times: u64,
+    /// `said`, for the window that was just drawn.
+    saying: Option<String>,
 }
+
+/// So long what was said can be read again, in seconds.
+const SAID_STAYS: f64 = 10.0;
 
 /// Prepare this window for [`read_last`]. For every frame; only the first one does something.
 pub(crate) fn install(ctx: &Context) {
@@ -37,6 +45,16 @@ pub(crate) fn read_last(ui: &Ui, place: Id) {
     }
 }
 
+/// Have a screen reader say `text`, without showing it: for what others see.
+pub(crate) fn say(ctx: &Context, text: String) {
+    let now = ctx.input(|input| input.time);
+    if let Some(reading) = ctx.plugin_opt::<Reading>() {
+        let mut reading = reading.lock();
+        reading.times += 1;
+        reading.said = Some((ctx.viewport_id(), now, text));
+    }
+}
+
 impl egui::Plugin for Reading {
     fn debug_name(&self) -> &'static str {
         "crewcraft-reading"
@@ -45,6 +63,9 @@ impl egui::Plugin for Reading {
     fn on_end_pass(&mut self, ui: &mut Ui) {
         let here = ui.ctx().viewport_id();
         self.drawn = self.last.extract_if(.., |(window, ..)| *window == here).map(|(_, place, within)| (place, within)).collect();
+        let now = ui.input(|input| input.time);
+        let said = self.said.as_ref().filter(|(window, at, _)| *window == here && now - at < SAID_STAYS);
+        self.saying = said.map(|(.., text)| text.clone());
         self.areas = ui.memory(|memory| {
             let layers = memory.areas().visible_layer_ids().into_iter();
             layers.filter_map(|layer| Some((layer.id.accesskit_id(), memory.area_rect(layer.id)?))).collect()
@@ -54,8 +75,24 @@ impl egui::Plugin for Reading {
     fn output_hook(&mut self, _ctx: &Context, output: &mut FullOutput) {
         let Some(update) = &mut output.platform_output.accesskit_update else { return };
         move_last(&mut update.nodes, &self.drawn);
+        if let Some(text) = self.saying.take() {
+            add_said(update, self.times, text);
+        }
         only_dialog(update, &self.areas);
     }
+}
+
+/// A new node each time, so that the same words are said again.
+fn add_said(update: &mut TreeUpdate, times: u64, text: String) {
+    let id = Id::unique(("crewcraft-said", times)).accesskit_id();
+    let root = update.tree.as_ref().map(|tree| tree.root);
+    let Some((_, window)) = update.nodes.iter_mut().find(|(id, _)| Some(*id) == root) else { return };
+    window.push_child(id);
+    let mut node = Node::new(Role::Label);
+    node.set_value(text);
+    node.set_live(Live::Polite);
+    node.set_bounds(Rect::new(0.0, 0.0, 1.0, 1.0));
+    update.nodes.push((id, node));
 }
 
 fn move_last(nodes: &mut [(NodeId, Node)], last: &[(NodeId, NodeId)]) {

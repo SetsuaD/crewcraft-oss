@@ -1252,6 +1252,8 @@ pub struct Window {
     /// A change that happened away from focus (a new message in another room, the connection coming back), shown in
     /// the status line and announced by screen readers through a live region.
     announcement: Option<String>,
+    /// What a screen reader says when the window is drawn next: it is written elsewhere, or seen (T592).
+    heard: Vec<String>,
     /// How long it has been there to read (`status_line`).
     said: status_line::Shown,
     /// What the call this app is in announced last (`announce_of_call`).
@@ -1989,7 +1991,10 @@ impl Window {
                 }
                 self.watch_read(&room, u64::from(unread));
             }
-            Update::Newest { room, line } => self.watch_newest(&room, &line),
+            Update::Newest { room, line } => {
+                self.hear_newest(&room, &line);
+                self.watch_newest(&room, &line);
+            }
             Update::Ring { room, call } => self.call_rings(room, call),
             Update::Mention { room, line } => self.watch_mention(&room, &line),
             Update::ReadState { room, unread } => {
@@ -2020,11 +2025,17 @@ impl Window {
                 }
             }
             Update::SearchResults { query, results } => {
+                self.hear(match results.len() {
+                    0 => "No messages found.".to_owned(),
+                    1 => "1 message found.".to_owned(),
+                    count => format!("{count} messages found."),
+                });
                 self.results = Some((query, results));
                 self.show_chat();
             }
             Update::Uploaded { room, file } => {
                 self.phone_files.one_done(&room);
+                self.hear(format!("{} is ready to be sent.", file.name));
                 self.pending_files.entry(room).or_default().push(file);
             }
             Update::Library(news) => self.library_told(news),
@@ -2461,6 +2472,9 @@ impl Window {
             ui.memory_mut(|memory| memory.stop_text_input());
         }
         self.drawn = Some((screen, gate));
+        if !self.heard.is_empty() {
+            reading::say(ui.ctx(), std::mem::take(&mut self.heard).join(" "));
+        }
         self.threads_end();
         if back_pressed(ui) && !self.go_back(ui) {
             self.leaving = true;
@@ -2578,6 +2592,10 @@ impl Window {
     }
 
     /// Say `text` through the status line's live region (rule 4 of the Craft accessibility standard).
+    fn hear(&mut self, text: String) {
+        self.heard.push(text);
+    }
+
     fn announce(&mut self, text: String) {
         self.announcement = Some(text);
         self.arrival = false;
