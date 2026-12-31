@@ -7,16 +7,15 @@
 
 use egui::{Button, Event, Id, Key, RichText, Ui};
 
-use crate::appearance::{Appearance, Choice, Mode, SIZES, USUAL_SIZE};
+use crate::appearance::{Appearance, Choice, Device, Mode, SIZES, USUAL_SIZE};
 use crate::{PHONE_MAX_WIDTH, TOUCH_TARGET, Window, app_bar_button, live_label, scrolled};
 
 #[derive(Default)]
 pub(crate) struct Colors {
-    /// What this device or its organization set, and the themes there are; `None` until the app offers a choice.
+    /// What the organization set for this device, and the themes there are; `None` until the app offers a choice.
     given: Option<Appearance>,
     choice: Choice,
-    /// The size in `given` is the one this device is set to (T583).
-    device_says_size: bool,
+    device: Device,
     /// The person chose something the app has not taken yet.
     changed: bool,
     pub(crate) open: bool,
@@ -28,7 +27,12 @@ pub(crate) struct Colors {
 impl Colors {
     /// How large everything is drawn, in percent: what the person chose, or what this device is set to.
     fn size(&self) -> u16 {
-        self.choice.size.or(self.given.as_ref().map(|given| given.size)).unwrap_or(USUAL_SIZE)
+        self.look().map_or(USUAL_SIZE, |look| look.size)
+    }
+
+    /// What is drawn: what the organization set, on this device, with what the person chose.
+    fn look(&self) -> Option<Appearance> {
+        Some(self.given.as_ref()?.on(self.device).chosen(&self.choice))
     }
 
     /// The size in words, also that it goes no further and that it is the device's.
@@ -39,7 +43,7 @@ impl Colors {
             _ if size == SIZES[0] => ", the smallest",
             _ => "",
         };
-        let device = if self.device_says_size && self.choice.size.is_none() { ", as this device is set" } else { "" };
+        let device = if self.device.text_size.is_some() && self.choice.size.is_none() { ", as this device is set" } else { "" };
         format!("Size of text and buttons: {size} %{end}{device}.")
     }
 }
@@ -82,13 +86,17 @@ impl Window {
         self.colors = Colors { given: Some(given), choice, ..Colors::default() };
     }
 
-    /// Draw everything `percent` large, as this device is set to show text, unless the person chose a size here (T583). What
-    /// is beyond the sizes that can be chosen counts as the nearest of them.
-    pub fn set_device_size(&mut self, ctx: &egui::Context, percent: u16) {
-        let Some(given) = &mut self.colors.given else { return };
-        given.size = percent.clamp(SIZES[0], SIZES[SIZES.len() - 1]);
-        self.colors.device_says_size = true;
-        ctx.set_zoom_factor(f32::from(self.colors.size()) / 100.0);
+    /// Draw everything as this device is set to show programs, except what the person chose here (T583, T584).
+    pub fn set_device(&mut self, ctx: &egui::Context, device: Device) {
+        self.colors.device = device;
+        self.install_look(ctx);
+    }
+
+    fn install_look(&mut self, ctx: &egui::Context) {
+        let Some(look) = self.colors.look() else { return };
+        look.install(ctx);
+        self.bubbles = look.bubble_colors();
+        self.status.colors = look.mark_colors();
     }
 
     /// What the person chose since the last call, for the app to keep.
@@ -157,7 +165,8 @@ impl Window {
     pub(crate) fn colors_ui(&mut self, ui: &mut Ui) {
         let form = &mut self.colors;
         let (true, Some(given)) = (form.open, &form.given) else { return };
-        let shown = given.chosen(&form.choice);
+        let shown = given.on(form.device).chosen(&form.choice);
+        let contrast_of_device = form.device.high_contrast && !given.themes.iter().any(|theme| Some(&theme.id) == form.choice.theme.as_ref());
         let before = form.choice.clone();
         let size_said = form.size_said();
         let mut close = false;
@@ -191,6 +200,9 @@ impl Window {
                             form.choice.theme = Some(theme.id.clone());
                         }
                     }
+                    if contrast_of_device {
+                        ui.label("High contrast, as this device is set.");
+                    }
                 }
                 ui.add_space(8.0);
                 live_label(ui, "crewcraft-size", RichText::new(&size_said));
@@ -208,10 +220,7 @@ impl Window {
         let looks = |choice: &Choice| (choice.mode, choice.theme.clone());
         if looks(&form.choice) != looks(&before) {
             form.changed = true;
-            let chosen = given.chosen(&form.choice);
-            chosen.install(ui.ctx());
-            self.bubbles = chosen.bubble_colors();
-            self.status.colors = chosen.mark_colors();
+            self.install_look(ui.ctx());
         }
         if let Some(sizing) = sizing {
             self.change_size(ui.ctx(), sizing);

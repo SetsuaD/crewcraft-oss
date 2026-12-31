@@ -11,6 +11,7 @@
 
 use crewcraft_strict_toml as toml;
 use crewcraft_theme::{Density, Theme, Variant};
+use egui::style::ScrollAnimation;
 use egui::{Color32, CornerRadius, FontFamily, FontId, Stroke, Style, TextStyle, ThemePreference, Visuals};
 
 /// The largest `appearance.toml` accepted.
@@ -22,6 +23,9 @@ pub const MAX_ORGANIZATION_CHARS: usize = 64;
 
 /// How large the window can be drawn, in percent: what Smaller and Larger go through (T575).
 pub const SIZES: [u16; 8] = [80, 90, 100, 110, 125, 150, 175, 200];
+/// The built-in theme for a device that is set to high contrast.
+const HIGH_CONTRAST_THEME_ID: &str = "crewcraft-high-contrast";
+
 /// The size a window has until the person chooses another, where the device does not say one (T583).
 pub const USUAL_SIZE: u16 = 100;
 
@@ -146,11 +150,29 @@ pub struct Appearance {
     pub organization: Option<String>,
     /// The themes a person may choose from: the built-in ones, and the addon.
     pub themes: Vec<Theme>,
+    /// Nothing fades or glides: it is there at once (T584).
+    pub still: bool,
+}
+
+/// How this device is set to show programs, as far as it says (T583, T584).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Device {
+    /// How large text is, in percent of its usual size.
+    pub text_size: Option<u16>,
+    pub high_contrast: bool,
+    pub less_motion: bool,
 }
 
 impl Default for Appearance {
     fn default() -> Self {
-        Self { theme: default_theme(), mode: Mode::System, size: USUAL_SIZE, organization: None, themes: crewcraft_theme::builtin_themes() }
+        Self {
+            theme: default_theme(),
+            mode: Mode::System,
+            size: USUAL_SIZE,
+            organization: None,
+            themes: crewcraft_theme::builtin_themes(),
+            still: false,
+        }
     }
 }
 
@@ -190,7 +212,20 @@ impl Appearance {
             }
         };
         let theme = theme.or_else(default_theme);
-        (Self { theme, mode: settings.mode, size: USUAL_SIZE, organization: settings.organization, themes }, problems)
+        (Self { theme, mode: settings.mode, size: USUAL_SIZE, organization: settings.organization, themes, still: false }, problems)
+    }
+
+    /// This appearance on a `device` set up like that. High contrast goes before the organization's theme, and a size beyond
+    /// those that can be chosen counts as the nearest of them.
+    #[must_use]
+    pub fn on(&self, device: Device) -> Self {
+        let contrast = || self.themes.iter().find(|theme| theme.id == HIGH_CONTRAST_THEME_ID).cloned();
+        Self {
+            theme: device.high_contrast.then(contrast).flatten().or_else(|| self.theme.clone()),
+            size: device.text_size.map_or(self.size, |size| size.clamp(SIZES[0], SIZES[SIZES.len() - 1])),
+            still: device.less_motion,
+            ..self.clone()
+        }
     }
 
     /// This appearance with what a person chose. A theme that is not there any more changes nothing.
@@ -215,6 +250,9 @@ impl Appearance {
         if let Some(theme) = &self.theme {
             ctx.set_style_of(egui::Theme::Light, style(theme, Variant::Light));
             ctx.set_style_of(egui::Theme::Dark, style(theme, Variant::Dark));
+        }
+        if self.still {
+            ctx.all_styles_mut(|style| (style.animation_time, style.scroll_animation) = (0.0, ScrollAnimation::none()));
         }
         ctx.set_theme(match self.mode {
             Mode::System => ThemePreference::System,

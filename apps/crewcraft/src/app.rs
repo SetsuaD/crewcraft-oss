@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crewcraft_desktop_ui::appearance::Appearance;
+use crewcraft_desktop_ui::appearance::{Appearance, Device};
 use crewcraft_desktop_ui::{AccessEnds, Action, CallWindowOffer, Update, Window};
 use crewcraft_enroll::{EnrollmentCode, InvitationLink};
 use crewcraft_ui_model::library::{self, News, Put};
@@ -1386,7 +1386,7 @@ pub struct DesktopApp {
     quiet_dir: Option<PathBuf>,
     /// The data folder, where the colors the person chose are kept (T470).
     colors_dir: Option<PathBuf>,
-    /// Whether the window had the focus at the last look (`follow_text_size`).
+    /// Whether the window had the focus at the last look (`follow_device`).
     focused: Option<bool>,
     /// What later starts of CrewCraft were opened with (T499); `None` on a phone, which starts an app once.
     later_starts: Option<Receiver<String>>,
@@ -1478,18 +1478,19 @@ impl DesktopApp {
         Self::with_controller(context, folder, |wake| Controller::start_phone(dir, phone, join, wake, WorkerConfig::default()))
     }
 
-    /// Draw everything as large as the phone or computer is set to show text, unless the person chose a size here (T583).
-    pub fn device_text_size(&mut self, context: &eframe::egui::Context, percent: u16) {
-        self.window.set_device_size(context, percent);
+    /// Draw everything as the phone or computer is set to show programs, except what the person chose here (T583, T584).
+    pub fn device_is(&mut self, context: &eframe::egui::Context, device: Device) {
+        self.window.set_device(context, device);
     }
 
-    /// The setting can only have changed while the person was in another window.
-    fn follow_text_size(&mut self, context: &eframe::egui::Context) {
+    /// The settings can only have changed while the person was in another window.
+    fn follow_device(&mut self, context: &eframe::egui::Context) {
         let focused = context.input(|input| input.focused);
         if self.focused != Some(focused) {
             self.focused = Some(focused);
-            if let Some(percent) = crate::device_text::size() {
-                self.device_text_size(context, percent);
+            // On a phone the shell does this.
+            if let Some(device) = crate::device_look::read() {
+                self.device_is(context, device);
             }
         }
     }
@@ -1667,7 +1668,7 @@ impl eframe::App for DesktopApp {
             self.apply(update);
         }
         self.run_later_starts(&ui.ctx().clone());
-        self.follow_text_size(ui.ctx());
+        self.follow_device(ui.ctx());
         self.window.ui(ui);
         for action in self.window.take_actions() {
             for update in self.controller.act(action) {

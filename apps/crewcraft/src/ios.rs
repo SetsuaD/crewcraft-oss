@@ -33,6 +33,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+pub use crewcraft_desktop_ui::appearance::Device;
 use crewcraft_ios_links::LinkInbox;
 use eframe::egui::{self, SafeAreaInsets, epaint::MarginF32};
 
@@ -71,8 +72,8 @@ pub struct Screen {
     pub keyboard_height: f32,
     /// Whether the phone is set to dark colors, if it says. winit reports this on neither kind of phone.
     pub dark: Option<bool>,
-    /// How large the phone is set to show text, in percent of its usual size, if it says (T583).
-    pub text_size: Option<u16>,
+    /// The phone's other settings that the window follows, if it says (T583, T584).
+    pub device: Option<Device>,
 }
 
 fn points(value: f32) -> f32 {
@@ -100,8 +101,8 @@ pub type ReadScreen = fn() -> Option<Screen>;
 /// it cannot be told yet.
 pub type SetBars = fn(dark: bool) -> bool;
 
-/// Tells the app how large the phone is set to show text, in percent (`DesktopApp::device_text_size`).
-pub type TellTextSize<A> = fn(&mut A, &egui::Context, u16);
+/// Tells the app how the phone is set to show programs (`DesktopApp::device_is`).
+pub type TellDevice<A> = fn(&mut A, &egui::Context, Device);
 
 /// Hands a link the app was opened with to the app; true when it was an invitation link (`DesktopApp::open_link`).
 pub type OpenLink<A> = fn(&mut A, &str) -> bool;
@@ -177,9 +178,9 @@ pub struct PhoneApp<A> {
     /// How the phone is told what is behind its bars (`with_bars`), and whether that was dark when it was last told.
     bars: Option<SetBars>,
     bars_dark: Option<bool>,
-    /// How the app is told how large text is (`with_text_size`), and what it was told last.
-    tell_text_size: Option<TellTextSize<A>>,
-    text_size: Option<u16>,
+    /// How the app is told the phone's settings (`with_device`), and what it was told last.
+    tell_device: Option<TellDevice<A>>,
+    device: Option<Device>,
     /// Whether a text field had the keyboard focus in the last frame.
     typing: bool,
     /// Frames left to keep reading the insets after the keyboard or the insets moved.
@@ -209,8 +210,8 @@ impl<A: eframe::App> PhoneApp<A> {
             system: None,
             bars: None,
             bars_dark: None,
-            tell_text_size: None,
-            text_size: None,
+            tell_device: None,
+            device: None,
             typing: false,
             settle: 0,
             focus_tries: if focus_first_field { FOCUS_TRIES } else { 0 },
@@ -230,9 +231,9 @@ impl<A: eframe::App> PhoneApp<A> {
         self
     }
 
-    /// Have the app follow the size of text the phone is set to: `tell` it at the start and at each change.
-    pub fn with_text_size(mut self, tell: TellTextSize<A>) -> Self {
-        self.tell_text_size = Some(tell);
+    /// Have the app follow the phone's settings: `tell` it at the start and at each change.
+    pub fn with_device(mut self, tell: TellDevice<A>) -> Self {
+        self.tell_device = Some(tell);
         self
     }
 
@@ -306,11 +307,11 @@ impl<A: eframe::App> eframe::App for PhoneApp<A> {
             if let Some(dark) = screen.dark {
                 self.system = Some(if dark { egui::Theme::Dark } else { egui::Theme::Light });
             }
-            if let (Some(tell), Some(size)) = (self.tell_text_size, screen.text_size)
-                && self.text_size != Some(size)
+            if let (Some(tell), Some(device)) = (self.tell_device, screen.device)
+                && self.device != Some(device)
             {
-                self.text_size = Some(size);
-                tell(&mut self.inner, ctx, size);
+                self.device = Some(device);
+                tell(&mut self.inner, ctx, device);
             }
             if self.last != Some(insets) {
                 self.last = Some(insets);
@@ -473,8 +474,12 @@ fn read_uikit() -> Option<Screen> {
             keyboard_top: keyboard.origin.y as f32,
             keyboard_height: keyboard.size.height as f32,
             dark: crewcraft_ios_links::phone_is_dark(),
-            // What iOS makes of 100 points of ordinary text; the cast keeps to what fits.
-            text_size: Some(objc2_ui_kit::UIFontMetrics::defaultMetrics().scaledValueForValue(100.0).round() as u16),
+            device: Some(Device {
+                // What iOS makes of 100 points of ordinary text; the cast keeps to what fits.
+                text_size: Some(objc2_ui_kit::UIFontMetrics::defaultMetrics().scaledValueForValue(100.0).round() as u16),
+                high_contrast: objc2_ui_kit::UIAccessibilityDarkerSystemColorsEnabled(),
+                less_motion: objc2_ui_kit::UIAccessibilityIsReduceMotionEnabled(),
+            }),
         });
     }
     None
@@ -686,7 +691,7 @@ pub fn run(focus_first_field: bool) -> std::io::Result<()> {
                 .with_links(crewcraft_ios_links::inbox(), crate::app::DesktopApp::open_link)
                 .with_pages(request, OVER_THE_APP)
                 .with_bars(crewcraft_ios_links::set_dark)
-                .with_text_size(crate::app::DesktopApp::device_text_size);
+                .with_device(crate::app::DesktopApp::device_is);
             #[cfg(feature = "selftest")]
             let phone = OpensLinkAfterTest { inner: phone, opened: false };
             Ok(Box::new(phone))

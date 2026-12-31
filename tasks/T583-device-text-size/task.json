@@ -9,7 +9,7 @@
     "apps/crewcraft-android/src/shell.rs",
     "apps/crewcraft/Cargo.toml",
     "apps/crewcraft/src/app.rs",
-    "apps/crewcraft/src/device_text.rs",
+    "apps/crewcraft/src/device_look.rs",
     "apps/crewcraft/src/ios.rs",
     "apps/crewcraft/src/lib.rs",
     "apps/crewcraft/tests/t421_ios_window.rs",
@@ -28,7 +28,7 @@
   "status": "done",
   "context": [
     "crates/desktop-ui/src/colors.rs",
-    "apps/crewcraft/src/device_text.rs",
+    "apps/crewcraft/src/device_look.rs",
     "apps/crewcraft/src/ios.rs"
   ]
 }

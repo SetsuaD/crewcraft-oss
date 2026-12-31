@@ -83,6 +83,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "std",
     "objc2-core-foundation",
+    "UIAccessibility",
     "UIApplication",
     "UIFontMetrics",
     "UIGeometry",
@@ -113,15 +114,15 @@ system-idle-time = "1.0.4"
 # (pure Rust, with RustCrypto for the session encryption; not the libdbus backend, which links C).
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = { version = "1.1.0", default-features = false }
-# How large Windows is set to show text (src/device_text.rs, T583): the crate crewcraft-autostart already uses.
+# How Windows is set to show programs (src/device_look.rs, T583): the crate crewcraft-autostart already uses.
 winreg = { version = "0.56", default-features = false }
 # The window eframe opens, for the taskbar's icon (src/badge.rs, T490): the version eframe uses.
 winit = { version = "0.30", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# The Dock's badge (src/badge.rs, T490), through the bindings eframe and tray-icon use.
+# The Dock's badge (src/badge.rs, T490) and how macOS is set to show programs (src/device_look.rs, T584), through the bindings eframe and tray-icon use.
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSDockTile", "NSResponder", "NSWorkspace"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
 apple-native-keyring-store = { version = "1.0.2", default-features = false, features = ["keychain"] }
 

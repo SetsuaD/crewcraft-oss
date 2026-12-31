@@ -95,14 +95,18 @@ pub fn turned(app: &AndroidApp) -> Option<u32> {
     Some(360 - 90 * u32::try_from(quarters.rem_euclid(4)).ok()?)
 }
 
+/// The Android version in which a person can choose the contrast of colors.
+#[cfg(not(feature = "selftest"))]
+const CONTRAST_SDK: i32 = 34;
+
 /// What the phone is set to, as far as the window follows it.
 #[cfg(not(feature = "selftest"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
     /// Dark colors.
     pub night: bool,
-    /// How large text is shown, in percent of its usual size (T583).
-    pub text_size: u16,
+    /// The size of text (`fontScale`), the contrast and the animations.
+    pub device: crewcraft::ios::Device,
 }
 
 /// The phone's settings (`getResources().getConfiguration()`). `AndroidApp::config` says only what they were when the app
@@ -116,7 +120,20 @@ pub fn settings(app: &AndroidApp) -> Option<Settings> {
         let set = env.call_method(&resources, jni_str!("getConfiguration"), jni_sig!("()Landroid/content/res/Configuration;"), &[])?.l()?;
         let night = env.get_field(&set, jni_str!("uiMode"), jni_sig!("I"))?.i()? & NIGHT_MASK == NIGHT_YES;
         let scale = env.get_field(&set, jni_str!("fontScale"), jni_sig!("F"))?.f()?;
-        Ok(Some(Settings { night, text_size: (scale * 100.0).round() as u16 }))
+        // Whether Android moves anything: "Remove animations" says no.
+        let moves =
+            env.call_static_method(jni_str!("android/animation/ValueAnimator"), jni_str!("areAnimatorsEnabled"), jni_sig!("()Z"), &[])?.z()?;
+        let high_contrast = AndroidApp::sdk_version() >= CONTRAST_SDK && {
+            let name = env.new_string("uimode")?;
+            let look = env
+                .call_method(activity, jni_str!("getSystemService"), jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"), &[(&name).into()])?
+                .l()?;
+            // 0 is the usual contrast, 0.5 medium and 1 high.
+            env.call_method(&look, jni_str!("getContrast"), jni_sig!("()F"), &[])?.f()? > 0.75
+        };
+        let text_size = Some((scale * 100.0).round() as u16);
+        let device = crewcraft::ios::Device { text_size, high_contrast, less_motion: !moves };
+        Ok(Some(Settings { night, device }))
     })
 }
 

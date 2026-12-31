@@ -2,7 +2,7 @@
 //! again once they want the usual one.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use crewcraft_desktop_ui::appearance::{Appearance, Choice, SIZES};
+use crewcraft_desktop_ui::appearance::{Appearance, Choice, Device, SIZES};
 use crewcraft_desktop_ui::{Update, Window, fonts};
 use egui::accesskit::Role;
 use egui::{Context, vec2};
@@ -29,7 +29,7 @@ fn dialog(percent: u16) -> Harness<'static, Window> {
 
 fn set(h: &mut Harness<'_, Window>, percent: u16) {
     let ctx = h.ctx.clone();
-    h.state_mut().set_device_size(&ctx, percent);
+    h.state_mut().set_device(&ctx, Device { text_size: Some(percent), ..Device::default() });
     h.run_steps(3);
 }
 

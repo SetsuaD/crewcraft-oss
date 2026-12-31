@@ -85,6 +85,11 @@ and a new layout.
   in the app. For a new text size Android builds its bars again, and says for about half a second that nothing is covered
   below; the app looks again when that changes. To check it: `adb shell settings put system font_scale 1.3`, or
   `xcrun simctl ui booted content_size accessibility-medium`.
+- High contrast and less motion are read there too (T584): `UiModeManager.getContrast` (Android 14 and later) and
+  `ValueAnimator.areAnimatorsEnabled` on Android, `UIAccessibilityDarkerSystemColorsEnabled` and
+  `UIAccessibilityIsReduceMotionEnabled` on iPhone. To check it: `adb shell settings put secure contrast_level 1.0`,
+  `adb shell settings put global animator_duration_scale 0`, or `xcrun simctl ui booted increase_contrast enabled`. Android
+  may say so only when the app is opened again.
 - To check it on an emulator: change the text size while the app is open (`adb shell settings put system font_scale
   1.3`); start the app on an emulator with wiped data right after it boots, when Android sets its theme colours; and,
   with `adb shell settings put global always_finish_activities 1` and a reboot, leave the app and open it again. It

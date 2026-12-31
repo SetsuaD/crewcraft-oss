@@ -99,7 +99,7 @@ fn screen() -> Option<Screen> {
         safe_right: crate::points(covered.right, density),
         safe_bottom: crate::points(bottom, density),
         dark: settings.map(|settings| settings.night),
-        text_size: settings.map(|settings| settings.text_size),
+        device: settings.map(|settings| settings.device),
         ..Screen::default()
     })
 }
@@ -166,7 +166,7 @@ fn window(app: AndroidApp, dir: Option<std::path::PathBuf>) {
                 open_link(&mut inner, &link);
             }
             Ok(Box::new(PhoneApp {
-                inner: ios::PhoneApp::with_reader(inner, false, screen).with_bars(bars).with_text_size(DesktopApp::device_text_size),
+                inner: ios::PhoneApp::with_reader(inner, false, screen).with_bars(bars).with_device(DesktopApp::device_is),
                 app,
                 keyboard: crate::Keyboard::default(),
                 recheck: crate::Recheck::default(),
