@@ -37,26 +37,26 @@ fn a_selected_message_offers_the_reactions() {
     }
     h.get_by_label("Heart").click();
     h.run();
-    assert_eq!(h.state_mut().take_actions(), vec![Action::Room(Command::React { room: ROOM.into(), target: 5, reaction: 2, on: true })]);
+    assert_eq!(h.state_mut().take_actions(), vec![Action::Room(Command::React { room: ROOM.into(), target: 5, reaction: 2.into(), on: true })]);
     assert!(h.query_by_label("Heart").is_none(), "choosing one closes the choice");
 }
 
 #[test]
 fn chips_show_who_reacted_and_toggle_yours() {
     let mut h = chat();
-    let reactions = vec![(5, vec![(1, vec![ME.to_owned(), "cy@example.org".to_owned()]), (3, vec!["cy@example.org".to_owned()])])];
+    let reactions = vec![(5, vec![(1.into(), vec![ME.to_owned(), "cy@example.org".to_owned()]), (3.into(), vec!["cy@example.org".to_owned()])])];
     h.state_mut().apply(Update::Reactions { room: ROOM.into(), reactions });
     h.run();
     h.get_by_label("Like 2").click();
     h.run();
     assert_eq!(
         h.state_mut().take_actions(),
-        vec![Action::Room(Command::React { room: ROOM.into(), target: 5, reaction: 1, on: false })],
+        vec![Action::Room(Command::React { room: ROOM.into(), target: 5, reaction: 1.into(), on: false })],
         "yours is in it: take it back"
     );
     h.get_by_label("Laugh 1").click();
     h.run();
-    assert_eq!(h.state_mut().take_actions(), vec![Action::Room(Command::React { room: ROOM.into(), target: 5, reaction: 3, on: true })]);
+    assert_eq!(h.state_mut().take_actions(), vec![Action::Room(Command::React { room: ROOM.into(), target: 5, reaction: 3.into(), on: true })]);
     // The last reaction gone, the chips go too.
     h.state_mut().apply(Update::Reactions { room: ROOM.into(), reactions: Vec::new() });
     h.run();

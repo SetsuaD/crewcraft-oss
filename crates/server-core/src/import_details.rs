@@ -7,6 +7,7 @@
 //!
 //! Nobody can react in an archive room, so its reactions are only ever what the last import said.
 
+use crewcraft_proto::reaction::Reaction;
 use std::collections::BTreeSet;
 
 use crate::durable::{DurableError, DurableServer};
@@ -24,8 +25,7 @@ pub const MAX_EARLIER: usize = 100;
 /// One person's reaction to a message.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct BundleReaction {
-    /// The reaction's code (`crewcraft_proto::push::REACTIONS`).
-    pub reaction: u8,
+    pub reaction: Reaction,
     /// An email address; the person need not have an account.
     pub author: String,
 }
@@ -49,8 +49,8 @@ pub(crate) fn check(message: &BundleMessage) -> Option<&'static str> {
     if reactions.len() > MAX_IMPORTED_REACTIONS {
         return Some("more than 500 reactions");
     }
-    if reactions.iter().any(|r| !valid_email(&r.author) || crewcraft_proto::push::reaction_name(r.reaction).is_none()) {
-        return Some("a reaction is not one of the six, or not by an email address");
+    if reactions.iter().any(|r| !valid_email(&r.author) || !r.reaction.is_valid()) {
+        return Some("a reaction is not one there is, or not by an email address");
     }
     if message.earlier.len() > MAX_EARLIER {
         return Some("more than 100 earlier texts");
@@ -83,7 +83,7 @@ pub(crate) fn apply(
     slug: &str,
     cursor: u64,
     quoted: u64,
-    reactions: &BTreeSet<(u8, String)>,
+    reactions: &BTreeSet<(Reaction, String)>,
 ) -> Result<(), ServerError> {
     let now = current(server, slug, cursor)?;
     for (reaction, person) in now.difference(reactions) {
@@ -98,7 +98,7 @@ pub(crate) fn apply(
     Ok(())
 }
 
-fn current(server: &Server, slug: &str, cursor: u64) -> Result<BTreeSet<(u8, String)>, ServerError> {
+fn current(server: &Server, slug: &str, cursor: u64) -> Result<BTreeSet<(Reaction, String)>, ServerError> {
     Ok(server.room(slug)?.reaction_edges(cursor).map(|(reaction, person)| (reaction, person.to_owned())).collect())
 }
 

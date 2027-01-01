@@ -9,6 +9,7 @@ use crewcraft_proto::guest::{GuestReply, encode_guest};
 use crewcraft_proto::meeting::MeetingChange;
 use crewcraft_proto::message::CodecError;
 use crewcraft_proto::push::{MAX_MENTIONS, Push, encode_push, shorten_addresses};
+use crewcraft_proto::reaction::Reaction;
 use crewcraft_proto::request::{Request, Response, SearchHit, decode_request, encode_bytes, encode_hits, encode_id, encode_response, encode_rooms};
 use crewcraft_proto::room_settings::RoomSetting;
 
@@ -383,12 +384,13 @@ impl Connection {
             origins: self.features & crewcraft_proto::request::FEATURE_FORWARD != 0,
             marks: self.features & crewcraft_proto::request::FEATURE_IMPORTANCE != 0,
             times: self.features & crewcraft_proto::request::FEATURE_MESSAGE_TIMES != 0,
+            any_reaction: self.more & crewcraft_proto::more::ANY_REACTION != 0,
         };
         let not_yet = self.more & crewcraft_proto::more::NOT_YET != 0;
         let absences = self.more & crewcraft_proto::more::ABSENCE != 0;
         self.receive_with(server, bytes, now_ms, |s, user, id, request, now| {
             let expected = if not_yet { people.expected() } else { Vec::new() };
-            match activity_answer(s, user, request, quotes)
+            match activity_answer(s, user, request, (quotes, agreed.any_reaction))
                 .or_else(|| current_answer(s, user, id, request, agreed))
                 .or_else(|| marked(s, user, request, now))
                 .or_else(|| shared_download(s, people, user, request, now))
@@ -610,6 +612,7 @@ impl Connection {
                 || (matches!(request, Request::Directory(_)) && !directory_on)
                 || (matches!(request, Request::Picture(_)) && !pictures_on)
                 || (matches!(request, Request::Stickers(_)) && self.more & crewcraft_proto::more::STICKERS == 0)
+                || (matches!(request, Request::React { reaction: Reaction::Emoji(_), .. }) && self.more & crewcraft_proto::more::ANY_REACTION == 0)
                 || (matches!(request, Request::CallAct { .. }) && !call_acts_on)
                 || (matches!(&request, Request::CallAct { act, .. } if act.is_about_roles()) && !call_roles_on)
                 || (matches!(request, Request::Find(_)) && !find_on)
@@ -897,8 +900,12 @@ impl Connection {
                 for (ev_cursor, ev) in events {
                     let mut push = to_push(room, ev_cursor, &ev);
                     name_reader(&mut push, &ev, &self.user);
-                    // A client that did not agree to reactions only advances past them (task T341a).
-                    if matches!(push, Push::Reacted { .. }) && self.features & crewcraft_proto::request::FEATURE_REACTIONS == 0 {
+                    // A client that did not agree to reactions only advances past them (task T341a), nor one that knows only
+                    // the six past any other emoji (task T643).
+                    if let Push::Reacted { reaction, .. } = &push
+                        && (self.features & crewcraft_proto::request::FEATURE_REACTIONS == 0
+                            || (matches!(reaction, Reaction::Emoji(_)) && self.more & crewcraft_proto::more::ANY_REACTION == 0))
+                    {
                         push = Push::Other { room: room.clone(), cursor: ev_cursor };
                     }
                     // Nor to calls, past their history lines (task T360a1).
@@ -1296,11 +1303,11 @@ fn current_answer(
 }
 
 /// Activity identity comes only from the authenticated connection; no request can name another person.
-fn activity_answer(server: &mut DurableServer, user: &str, request: &Request, quotes: bool) -> Option<Result<Answered, DurableConnError>> {
+fn activity_answer(server: &mut DurableServer, user: &str, request: &Request, rows: (bool, bool)) -> Option<Result<Answered, DurableConnError>> {
     use crate::activity::ActivityError;
     Some(match request {
         Request::ListActivity { filter } => {
-            let snapshot = server.activity_for(user, *filter, quotes);
+            let snapshot = server.activity_for(user, *filter, rows);
             Ok((Response::Ok { cursor: snapshot.head }, Some(Follow::Activity(snapshot))))
         }
         Request::MarkActivitySeen { through } => match server.mark_activity_seen(user, *through) {

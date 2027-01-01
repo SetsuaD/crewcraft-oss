@@ -18,6 +18,7 @@ pub mod pictures;
 pub mod room_list;
 pub mod stickers;
 
+pub use crewcraft_client_core::reaction::Reaction;
 pub use pictures::{
     CallPicture, CallPicturesState, CallStage, PictureImage, PictureOf, ScreenChoice, ScreenSource, ScreensOffered, StageOfCall, StagePicture,
 };
@@ -236,9 +237,9 @@ pub enum Command {
     CallScreen { share: Option<ScreenChoice> },
     /// Raise a hand, react and the like in the call this app is in (task T510).
     CallAct { act: crewcraft_client_core::call_acts::CallAct },
-    /// Add (`on`) or take back the reaction with code `reaction` (see `crewcraft_proto::push::REACTIONS`) on the message
+    /// Add (`on`) or take back `reaction` (see `crewcraft_proto::reaction`) on the message
     /// at `target` in `room` (task T341b).
-    React { room: String, target: u64, reaction: u8, on: bool },
+    React { room: String, target: u64, reaction: Reaction, on: bool },
     /// Pin a message, or conditionally unpin this same message (T343).
     Pin { room: String, target: u64, on: bool },
     /// Add or remove a personal saved message (T343).
@@ -367,8 +368,8 @@ pub struct RoomRow {
     pub selected: bool,
 }
 
-/// Who reacted to one message (task T341b): each reaction code, in order, with the people, sorted.
-pub type MessageReactions = Vec<(u8, Vec<String>)>;
+/// Who reacted to one message (task T341b): each reaction, in order, with the people, sorted.
+pub type MessageReactions = Vec<(Reaction, Vec<String>)>;
 
 /// Who reacted to the messages of a room (task T341b), by cursor.
 pub type RoomReactions = Vec<(u64, MessageReactions)>;

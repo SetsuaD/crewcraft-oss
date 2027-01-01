@@ -390,6 +390,8 @@ pub enum Event {
     Library(News),
     /// What came of a `Command::Stickers`; `News::Offered` before every `SignedIn` (task T641).
     Stickers(stickers::News),
+    /// Whether a message can get any emoji as a reaction (task T643).
+    AnyReaction(bool),
     /// Whether the server lists files page after page, before every `SignedIn` (task T493).
     FilePagesOffered(bool),
     /// The page `Command::FindFiles` asked for and whether there are more; or why there is none.
@@ -1005,6 +1007,8 @@ pub enum Problem {
     /// The server does not mark messages, or the person sent all the urgent ones they can for now (task T441).
     MarksNotOffered,
     TooManyUrgent,
+    /// The message has as many different reactions as one can have (task T643).
+    TooManyReactions,
     /// The message to quote was deleted meanwhile (task T342b).
     QuotedGone,
     /// The server does not offer meetings (task T370b).
@@ -1070,6 +1074,7 @@ impl std::fmt::Display for Problem {
             Self::CallActsNotOffered => "This server does not know raised hands and reactions in a call.",
             Self::CallRolesNotOffered => "This server does not know presenters in a call.",
             Self::MarksNotOffered => "This server does not offer important and urgent messages.",
+            Self::TooManyReactions => crate::reaction_commands::TOO_MANY,
             Self::TooManyUrgent => "You have sent as many urgent messages as you can in an hour. Mark it important instead, or send it later.",
             Self::MeetingsNotOffered => "This server does not offer meetings.",
             Self::RoomSettingsNotOffered => "This server does not keep pinned, muted or hidden rooms.",
@@ -1115,6 +1120,7 @@ impl Problem {
                 | Self::OnlyPresenters(_)
                 | Self::MarksNotOffered
                 | Self::TooManyUrgent
+                | Self::TooManyReactions
                 | Self::MeetingsNotOffered
                 | Self::RoomSettingsNotOffered
                 | Self::MentionsOnlyNotOffered
@@ -1393,6 +1399,7 @@ fn problem(error: LabError) -> Problem {
             ChatError::Closed => Problem::Lost(io::ErrorKind::NotConnected),
             ChatError::SignInRefused => Problem::SignInRefused,
             ChatError::Request(_) => Problem::InvalidRequest,
+            ChatError::Rejected(crate::reaction_commands::E_TOO_MANY_REACTIONS) => Problem::TooManyReactions,
             ChatError::Rejected(E_TOO_MANY_URGENT) => Problem::TooManyUrgent,
             ChatError::Rejected(code) => Problem::Refused(code),
             ChatError::SignInProtocol
@@ -2544,6 +2551,7 @@ impl Run {
         let writing_offered = session.writing_offered();
         let libraries_offered = session.libraries_offered();
         let stickers_offered = session.stickers_offered();
+        let any_reaction = session.any_reaction();
         let receipts_offered = session.receipts_offered();
         self.receipts_sent = None;
         let (reports_offered, later_offered) = (session.reports_offered(), session.later_offered());
@@ -2634,6 +2642,7 @@ impl Run {
         self.emit(Event::FilePagesOffered(pages_files));
         self.emit(Event::Library(News::Offered(libraries_offered)));
         self.emit(Event::Stickers(stickers::News::Offered(stickers_offered)));
+        self.emit(Event::AnyReaction(any_reaction));
         self.presence_known = 0;
         self.hours_known = 0;
         self.pictures_known = 0;

@@ -84,6 +84,8 @@ pub const E_LIBRARY_FULL: u16 = 34;
 pub const E_CODE_NEEDED: u16 = 35;
 /// The authenticator's code was not accepted, or was used before (task T630).
 pub const E_CODE_WRONG: u16 = 36;
+/// The message has as many different reactions as one can have (task T643).
+pub const E_TOO_MANY_REACTIONS: u16 = 37;
 /// Anything else (`AlreadyMember`, `LastOwner`, `BadName`).
 pub const E_OTHER: u16 = 99;
 
@@ -134,6 +136,7 @@ pub fn error_code(error: ServerError) -> u16 {
             ServiceError::EmptyText | ServiceError::TooLong => E_BAD_TEXT,
             ServiceError::NoSuchMessage => E_NO_SUCH_MESSAGE,
             ServiceError::BadReaction => E_OTHER,
+            ServiceError::TooManyReactions => E_TOO_MANY_REACTIONS,
         },
     }
 }

@@ -26,7 +26,7 @@ A bundle is a directory:
     plain text); `reply_to` an optional message `key` in the same room; `edited_ms` optional; `earlier` optional, the
     texts the message had before its edits, oldest first (at most 100); `quotes` an optional `key` of an earlier message
     in the same room; `reactions` an optional list of `{ author, reaction }`, where `reaction` is `like`, `heart`,
-    `laugh`, `surprised`, `sad` or `angry` (at most 500 a message; a reader turns any other into the nearest); `deleted`
+    `laugh`, `surprised`, `sad` or `angry`, or any one emoji (at most 500 a message); `deleted`
     true for a message the source deleted (it is kept as redacted, with no text); `files` a list of `{ name, size,
     sha256, path }`, where `path` is optional: a file the export captured lives at `files/<path>` inside the bundle, and
     one it did not capture has no path. No folder on that path may be a link: the bundle is refused.

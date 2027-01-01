@@ -126,7 +126,7 @@ use crewcraft_ui_model::composer::Composer;
 use crewcraft_ui_model::feed::feed_rows;
 use crewcraft_ui_model::guest::GuestUpdate;
 use crewcraft_ui_model::room_list::RoomList;
-use crewcraft_ui_model::{Command, DraftError, FeedRow, RoomRow};
+use crewcraft_ui_model::{Command, DraftError, FeedRow, Reaction, RoomRow};
 use egui::{Align, FontData, FontDefinitions, FontFamily, Key, Layout, Modifiers, RichText, ScrollArea, TextEdit, Ui};
 use zeroize::Zeroizing;
 
@@ -378,6 +378,8 @@ pub enum Update {
     Library(crewcraft_ui_model::library::News),
     /// What came of a `Command::Stickers` (task T641).
     Stickers(crewcraft_ui_model::stickers::News),
+    /// Whether the server takes any emoji as a reaction to a message (T643).
+    AnyReaction(bool),
     /// What a message search found (task T320c), newest first.
     SearchResults {
         query: String,
@@ -928,7 +930,7 @@ pub enum Update {
     },
     /// Guest-lobby availability, counts and confirmed results (T370d).
     GuestLobby(GuestUpdate),
-    /// Who reacted to each message of `room` with what (task T341b): by cursor, each reaction code with the people.
+    /// Who reacted to each message of `room` with what (task T341b): by cursor, each reaction with the people.
     Reactions {
         room: String,
         reactions: crewcraft_ui_model::RoomReactions,
@@ -1195,6 +1197,7 @@ impl fmt::Debug for Update {
                 f.debug_struct("MeetingRefused").field("meeting", meeting).field("conflict", conflict).finish()
             }
             Self::GuestLobby(_) => f.write_str("GuestLobby(..)"),
+            Self::AnyReaction(offered) => f.debug_tuple("AnyReaction").field(offered).finish(),
             Self::Reactions { room, reactions } => f.debug_struct("Reactions").field("room", room).field("messages", &reactions.len()).finish(),
             Self::RoomSettings { room, settings } => f.debug_struct("RoomSettings").field("room", room).field("settings", settings).finish(),
             Self::Pin { room, pinned } => f.debug_struct("Pin").field("room", room).field("target", &pinned.as_ref().map(|pin| pin.target)).finish(),
@@ -1595,8 +1598,9 @@ enum Return {
     NewPoll,
     /// The Stickers button by the composer (T641).
     Stickers,
-    /// The Emoji button by the composer (T642).
+    /// The Emoji button by the composer (T642), and More reactions under a message (T643).
     Emoji,
+    MoreReactions(u64),
     Record,
     StopRecording,
     /// A poll's Close poll button, and the Keep open answer of its question.
@@ -1758,6 +1762,8 @@ struct Bubbles<'a> {
     /// Where the room's forwarded messages come from (T440), and whether a message can be forwarded.
     origins: &'a std::collections::BTreeMap<u64, crewcraft_client_core::room_view::Origin>,
     can_forward: bool,
+    /// Any emoji can be a reaction, not only the six with a name (T643).
+    any_reaction: bool,
     /// Whether there are libraries to keep a file in (T543).
     can_keep: bool,
     /// Its pictures can become stickers (T641).
@@ -1846,7 +1852,9 @@ enum MessageAction {
     /// Ask how the sticker made from the picture of the message at this cursor is called (T641).
     MakeSticker(FileChip, u64),
     /// Add (`true`) or take back a reaction on the message at this cursor (T341b).
-    React(u64, u8, bool),
+    React(u64, Reaction, bool),
+    /// Choose any emoji as a reaction to the message at this cursor (T643).
+    MoreReactions(u64),
     Pin(u64, bool),
     SaveMessage(u64, bool),
     MarkUnread(u64),
@@ -2419,6 +2427,7 @@ impl Window {
             Update::Continuations { room, lines } => {
                 self.continued.insert(room, lines.into_iter().map(|(cursor, archive, text)| (cursor, (archive, text))).collect());
             }
+            Update::AnyReaction(offered) => self.emojis.any_reaction = offered,
             Update::Reactions { room, reactions } => {
                 self.reactions.insert(room, reactions.into_iter().collect());
             }
@@ -3281,6 +3290,7 @@ impl Window {
             marks: &marks,
             origins: &origins,
             can_forward: self.forward.offered,
+            any_reaction: self.emojis.any_reaction,
             can_keep: self.library.offered,
             can_stick: self.stickers.offered,
             moderates: self.moderates.contains(room),
@@ -4182,13 +4192,14 @@ impl Window {
                                 ActivityKind::Message { mentioned: true, .. } => "Mention".to_owned(),
                                 ActivityKind::Message { .. } => "Reply to your message".to_owned(),
                                 ActivityKind::Reaction { reaction } => {
-                                    format!("Reaction: {}", crewcraft_proto::push::reaction_name(*reaction).unwrap_or("Reaction"))
+                                    format!("Reaction: {}", emoji::shown(ui, reaction))
                                 }
                                 ActivityKind::MissedCall => "Missed call".to_owned(),
                                 ActivityKind::Quote { mentioned: true } => "Mention and quote".to_owned(),
                                 ActivityKind::Quote { .. } => "Quoted your message".to_owned(),
                             };
-                            ui.strong(kind);
+                            let kind = emoji::laid_out(ui, &kind, ui.visuals().strong_text_color());
+                            ui.label(kind);
                             ui.label(format!("{} in {}", author_text(&item.actor), self.rooms.label(&item.room)));
                             ui.weak(shown_time(self.clock, item.at_ms));
                             if item.id > seen {
@@ -4683,6 +4694,7 @@ impl Window {
             marks: &marks,
             origins: &origins,
             can_forward: self.forward.offered,
+            any_reaction: self.emojis.any_reaction,
             can_keep: self.library.offered,
             can_stick: self.stickers.offered,
             moderates: self.moderates.contains(room),
@@ -4865,6 +4877,7 @@ impl Window {
                 self.done_with(target);
                 self.actions.push(Action::Room(Command::React { room: room.to_owned(), target, reaction, on }));
             }
+            Some(MessageAction::MoreReactions(target)) => self.emojis.open_for((room.to_owned(), target)),
             Some(MessageAction::Pin(target, on)) => {
                 self.done_with(target);
                 self.actions.push(Action::Room(Command::Pin { room: room.to_owned(), target, on }));
@@ -5651,18 +5664,16 @@ fn own_bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut 
         });
     }
     // Who reacted with what, under the message (T341b): one chip per reaction, highlighted when it includes you; a
-    // click adds yours or takes it back. Words, not emoji: the bundled font has none.
+    // click adds yours or takes it back.
     if let FeedRow::Message { cursor, .. } = row
-        && let Some(by_code) = look.reactions.get(cursor)
+        && let Some(kinds) = look.reactions.get(cursor)
     {
         under(ui, layout, |ui| {
-            for (code, people) in by_code {
-                let Some(name) = crewcraft_proto::push::reaction_name(*code) else { continue };
+            for (reaction, people) in kinds {
                 let yours = people.iter().any(|person| person == me);
-                let chip = small(ui, format!("{name} {}", people.len())).selected(yours).frame_when_inactive(yours);
-                let chip = ui.add(chip);
-                if chip.on_hover_text(people.join(", ")).clicked() && !look.read_only {
-                    action = Some(MessageAction::React(*cursor, *code, !yours));
+                let chip = emoji::reaction_ui(ui, *reaction, Some(people.len()), yours);
+                if chip.on_hover_text(format!("{}: {}", emoji::name_of(reaction), people.join(", "))).clicked() && !look.read_only {
+                    action = Some(MessageAction::React(*cursor, *reaction, !yours));
                     // Without anybody's it goes away.
                     if yours && people.len() == 1 {
                         *focus_to = Some(Return::Message(*cursor));
@@ -5673,17 +5684,18 @@ fn own_bubble_ui(ui: &mut Ui, row: &FeedRow, look: &Bubbles<'_>, focus_to: &mut 
     }
     // The reactions to choose from, for a selected message (T341b).
     if let Some(cursor) = selectable.filter(|cursor| Some(*cursor) == selected && !look.read_only) {
-        let yours = |code: u8| {
-            look.reactions
-                .get(&cursor)
-                .and_then(|by_code| by_code.iter().find(|(c, _)| *c == code))
-                .is_some_and(|(_, people)| people.iter().any(|p| p == me))
-        };
+        let yours = |reaction| emoji::reacts(look.reactions.get(&cursor), reaction, me);
         under(ui, layout, |ui| {
-            for (index, name) in crewcraft_proto::push::REACTIONS.iter().enumerate() {
-                let code = index as u8 + 1;
-                if ui.add(small(ui, *name)).clicked() {
-                    action = Some(MessageAction::React(cursor, code, !yours(code)));
+            for reaction in (1..=crewcraft_proto::push::REACTIONS.len() as u8).map(Reaction::Named) {
+                if emoji::reaction_ui(ui, reaction, None, false).clicked() {
+                    action = Some(MessageAction::React(cursor, reaction, !yours(reaction)));
+                }
+            }
+            if look.any_reaction {
+                let more = ui.add(small(ui, "More reactions"));
+                focus_if(focus_to, Return::MoreReactions(cursor), &more);
+                if more.clicked() {
+                    action = Some(MessageAction::MoreReactions(cursor));
                 }
             }
         });

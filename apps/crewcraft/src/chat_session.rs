@@ -36,6 +36,7 @@ use crewcraft_proto::people_groups::Group;
 use crewcraft_proto::pictures::{PictureAnswer, PictureAsk};
 use crewcraft_proto::polls::{Answer, NewPoll};
 use crewcraft_proto::presence::{Absence, Choice, MAX_STATUS_MINUTES, Presence, valid_text};
+use crewcraft_proto::reaction::Reaction;
 use crewcraft_proto::receipts::Receipts;
 use crewcraft_proto::reports::{Handle, Reports};
 use crewcraft_proto::request::{
@@ -532,10 +533,15 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.features() & FEATURE_REACTIONS != 0
     }
 
+    /// Whether the server takes any emoji as a reaction, not only the six with a name (`more::ANY_REACTION`, task T643).
+    pub fn any_reaction(&self) -> bool {
+        self.reactions() && self.more & crewcraft_proto::more::ANY_REACTION != 0
+    }
+
     /// Add (`on`) or take back a reaction on the message at `target` (task T341b); returns the reaction's cursor.
     /// `Unsupported` without the feature.
-    pub fn react(&mut self, room: &str, target: u64, reaction: u8, on: bool, now_ms: u64, deadline: Instant) -> Result<u64, ChatError> {
-        if !self.reactions() {
+    pub fn react(&mut self, room: &str, target: u64, reaction: Reaction, on: bool, now_ms: u64, deadline: Instant) -> Result<u64, ChatError> {
+        if !self.reactions() || (matches!(reaction, Reaction::Emoji(_)) && !self.any_reaction()) {
             return Err(ChatError::Unsupported);
         }
         self.request(Request::React { room: room.to_owned(), target, reaction, on }, now_ms, 0, deadline)

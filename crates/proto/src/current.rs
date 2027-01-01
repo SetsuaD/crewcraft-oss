@@ -4,7 +4,7 @@
 //! Wire: tag139 | u32 id | str room | u64 head | u32 index | bool last | bool older | bool archived | u8 count |
 //! records. A record starts with kind0/1/2/3 and u64 message cursor. Message: str author | str html | bool edited |
 //! u64 parent (zero for none) | bool has_time | [u64 time]. File: u8 index | 16 id | str name | u64 size |
-//! bool has_image | [u32 width | u32 height]. Reaction: u8 code | str author. Quote (kind 3, T342a, only for a client
+//! bool has_image | [u32 width | u32 height]. Reaction: reaction (see `reaction`) | str author. Quote (kind 3, T342a, only for a client
 //! that agreed to `request::FEATURE_QUOTES`): `quote::Quote`, of an older message in the room. Origin (kind 4,
 //! T440, only for a client that agreed to `request::FEATURE_FORWARD`): `forward::Origin`. Importance (kind 5, T441,
 //! only for a client that agreed to `request::FEATURE_IMPORTANCE`): u8 importance. Strings have u16 byte lengths;
@@ -14,8 +14,9 @@
 use crate::forward::Origin;
 use crate::frame::MAX_FRAME;
 use crate::message::{CodecError, MAX_NAME};
-use crate::push::{AttachedFile, MAX_ATTACHMENT_NAME, MAX_ATTACHMENTS, MAX_HTML, reaction_name};
+use crate::push::{AttachedFile, MAX_ATTACHMENT_NAME, MAX_ATTACHMENTS, MAX_HTML};
 use crate::quote::Quote;
+use crate::reaction::Reaction;
 use crate::request::MAX_AUTHOR;
 
 pub const CURRENT_TAG: u8 = 139;
@@ -53,7 +54,7 @@ pub enum CurrentRecord {
     },
     Reaction {
         cursor: u64,
-        reaction: u8,
+        reaction: Reaction,
         author: String,
     },
     Quote {
@@ -73,15 +74,15 @@ pub enum CurrentRecord {
 }
 
 impl CurrentRecord {
-    /// Strict stream order: message cursor, kind, file index or reaction code, and reaction author.
-    pub fn key(&self) -> (u64, u8, u8, &str) {
+    /// Strict stream order: message cursor, kind, file index or reaction, and reaction author.
+    pub fn key(&self) -> (u64, u8, u8, Option<Reaction>, &str) {
         match self {
-            Self::Message { cursor, .. } => (*cursor, 0, 0, ""),
-            Self::File { cursor, index, .. } => (*cursor, 1, *index, ""),
-            Self::Reaction { cursor, reaction, author } => (*cursor, 2, *reaction, author),
-            Self::Quote { cursor, .. } => (*cursor, 3, 0, ""),
-            Self::Origin { cursor, .. } => (*cursor, 4, 0, ""),
-            Self::Importance { cursor, .. } => (*cursor, 5, 0, ""),
+            Self::Message { cursor, .. } => (*cursor, 0, 0, None, ""),
+            Self::File { cursor, index, .. } => (*cursor, 1, *index, None, ""),
+            Self::Reaction { cursor, reaction, author } => (*cursor, 2, 0, Some(*reaction), author),
+            Self::Quote { cursor, .. } => (*cursor, 3, 0, None, ""),
+            Self::Origin { cursor, .. } => (*cursor, 4, 0, None, ""),
+            Self::Importance { cursor, .. } => (*cursor, 5, 0, None, ""),
         }
     }
 }
@@ -187,8 +188,8 @@ fn check_page(page: &CurrentPage) -> Result<(), CodecError> {
             }
             CurrentRecord::Reaction { reaction, author, .. } => {
                 check_string(author, 1, MAX_AUTHOR)?;
-                if reaction_name(*reaction).is_none() {
-                    return Err(CodecError::BadKind(*reaction));
+                if !reaction.is_valid() {
+                    return Err(CodecError::FieldLength);
                 }
             }
             CurrentRecord::Quote { cursor, quote } => {
@@ -205,7 +206,7 @@ fn check_page(page: &CurrentPage) -> Result<(), CodecError> {
 }
 
 fn encode_record(out: &mut Vec<u8>, record: &CurrentRecord) -> Result<(), CodecError> {
-    let (cursor, kind, _, _) = record.key();
+    let (cursor, kind, ..) = record.key();
     out.push(kind);
     out.extend_from_slice(&cursor.to_be_bytes());
     match record {
@@ -231,7 +232,7 @@ fn encode_record(out: &mut Vec<u8>, record: &CurrentRecord) -> Result<(), CodecE
             }
         }
         CurrentRecord::Reaction { reaction, author, .. } => {
-            out.push(*reaction);
+            reaction.write(out)?;
             write_string(out, author, 1, MAX_AUTHOR)?;
         }
         CurrentRecord::Quote { quote, .. } => crate::quote::write(out, quote)?,
@@ -313,10 +314,7 @@ impl Reader<'_> {
                 Ok(CurrentRecord::File { cursor, index, file: AttachedFile { file, name, size, image } })
             }
             2 => {
-                let reaction = self.byte()?;
-                if reaction_name(reaction).is_none() {
-                    return Err(CodecError::BadKind(reaction));
-                }
+                let reaction = Reaction::read(self.bytes, &mut self.position)?;
                 let author = self.string(1, MAX_AUTHOR)?;
                 Ok(CurrentRecord::Reaction { cursor, reaction, author })
             }
@@ -342,7 +340,7 @@ mod tests {
 
     #[test]
     fn current_pages_refuse_hostile_lengths_booleans_kinds_order_and_partial_frames() -> Result<(), CodecError> {
-        let original = page(vec![message(3, String::new()), CurrentRecord::Reaction { cursor: 3, reaction: 1, author: "reader".into() }]);
+        let original = page(vec![message(3, String::new()), CurrentRecord::Reaction { cursor: 3, reaction: 1.into(), author: "reader".into() }]);
         let bytes = encode_page(7, &original)?;
         assert_eq!(decode_page(&bytes)?, (7, original.clone()));
         for end in 0..bytes.len() {
@@ -368,8 +366,8 @@ mod tests {
         assert_eq!(decode_page(&hostile), Err(CodecError::TrailingBytes));
         assert!(encode_page(7, &page(vec![message(3, "old".into()), message(3, "duplicate".into())])).is_err());
         assert!(encode_page(7, &page(vec![message(21, "future".into())])).is_err());
-        assert!(encode_page(7, &page(vec![CurrentRecord::Reaction { cursor: 3, reaction: 1, author: "reader".into() }])).is_err());
-        let mut continuation = page(vec![CurrentRecord::Reaction { cursor: 3, reaction: 1, author: "reader".into() }]);
+        assert!(encode_page(7, &page(vec![CurrentRecord::Reaction { cursor: 3, reaction: 1.into(), author: "reader".into() }])).is_err());
+        let mut continuation = page(vec![CurrentRecord::Reaction { cursor: 3, reaction: 1.into(), author: "reader".into() }]);
         continuation.index = 1;
         assert_eq!(decode_page(&encode_page(7, &continuation)?)?, (7, continuation));
         Ok(())

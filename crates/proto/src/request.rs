@@ -31,7 +31,7 @@
 //! - tag 25 `StorageUse` (task T332a): no fields; behind `FEATURE_FILES`. Answered `Ok { cursor }` with the bytes the
 //!   person's files take, then by an id frame whose 16 bytes are that number and the person's quota, each a big-endian
 //!   u64 (`storage_of`)
-//! - tag 17 `React` (task T341a): `str room | u64 target | u8 reaction (1 to push::REACTIONS.len()) | u8 on (0 or 1)`,
+//! - tag 17 `React` (task T341a): `str room | u64 target | reaction (see `reaction`) | u8 on (0 or 1)`,
 //!   answered `Ok { cursor }` of the reaction's event; announced by `FEATURE_REACTIONS`
 //! - tags 26 to 28 (task T343), announced by `FEATURE_PINS_SAVED`: 26 `Pin` and 27 `SaveMessage` each carry
 //!   `str room | u64 target | u8 on (0 or 1)`. Pin replaces the room's pin, or clears only the matching target, and
@@ -761,7 +761,7 @@ pub enum Request {
     React {
         room: String,
         target: u64,
-        reaction: u8,
+        reaction: crate::reaction::Reaction,
         on: bool,
     },
     /// Start a call in `room`, or join its open one (task T360a1).
@@ -1683,14 +1683,11 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             files.iter().for_each(|file| out.extend_from_slice(file));
         }
         Request::React { room, target, reaction, on } => {
-            if crate::push::reaction_name(*reaction).is_none() {
-                return Err(CodecError::BadKind(*reaction));
-            }
             out.push(REACT);
             out.extend_from_slice(&id.to_be_bytes());
             write_str(&mut out, room, 1, MAX_NAME)?;
             out.extend_from_slice(&target.to_be_bytes());
-            out.push(*reaction);
+            reaction.write(&mut out)?;
             out.push(u8::from(*on));
         }
         Request::Pin { room, target, on } | Request::SaveMessage { room, target, on } => {
@@ -2285,10 +2282,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         REACT => {
             let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
             let target = read_u64(bytes, &mut pos)?;
-            let [reaction] = read_array::<1>(bytes, &mut pos)?;
-            if crate::push::reaction_name(reaction).is_none() {
-                return Err(CodecError::BadKind(reaction));
-            }
+            let reaction = crate::reaction::Reaction::read(bytes, &mut pos)?;
             let on = match read_array::<1>(bytes, &mut pos)? {
                 [0] => false,
                 [1] => true,

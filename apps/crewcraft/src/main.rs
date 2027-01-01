@@ -29,6 +29,7 @@ use crewcraft::library_tree::{self, Shown};
 use crewcraft::meeting_commands;
 use crewcraft::people_commands;
 use crewcraft::place_commands::{self, COMMANDS as PLACE_COMMANDS};
+use crewcraft::reaction_commands::{self, COMMANDS as REACTION_COMMANDS};
 use crewcraft::room_commands::{self, printable};
 use crewcraft::second_start;
 #[cfg(not(target_os = "ios"))]
@@ -786,7 +787,7 @@ fn chat_loop(device: &LabDevice<'_>, endpoint: &ServerEndpoint, email: &str, roo
                     session = Some(open);
                     println!("Signed in.");
                     println!(
-                        "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {PLACE_COMMANDS}, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {TEAM_COMMANDS}, {LIBRARY_COMMANDS}, {STICKER_COMMANDS}, {SHARE_COMMANDS}, {}, {}, quit.",
+                        "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {PLACE_COMMANDS}, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {TEAM_COMMANDS}, {LIBRARY_COMMANDS}, {STICKER_COMMANDS}, {REACTION_COMMANDS}, {SHARE_COMMANDS}, {}, {}, quit.",
                         room_commands::COMMANDS,
                         meeting_commands::COMMANDS
                     );
@@ -874,6 +875,7 @@ fn chat_loop(device: &LabDevice<'_>, endpoint: &ServerEndpoint, email: &str, roo
                 .or_else(|| team_commands::run(active, room, command))
                 .or_else(|| library_commands::run(active, room, command))
                 .or_else(|| sticker_commands::run(active, room, command))
+                .or_else(|| reaction_commands::run(active, room, command))
                 .or_else(|| share_commands::run(active, server, room, command))
                 .or_else(|| meeting_commands::run_file(active, server, command))
                 .or_else(|| meeting_commands::run(active, room, command))
@@ -887,7 +889,7 @@ fn chat_loop(device: &LabDevice<'_>, endpoint: &ServerEndpoint, email: &str, roo
                 }
             } else {
                 println!(
-                    "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {PLACE_COMMANDS}, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {TEAM_COMMANDS}, {LIBRARY_COMMANDS}, {STICKER_COMMANDS}, {SHARE_COMMANDS}, {}, {}, {}, {}, signin, quit.",
+                    "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {PLACE_COMMANDS}, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {TEAM_COMMANDS}, {LIBRARY_COMMANDS}, {STICKER_COMMANDS}, {REACTION_COMMANDS}, {SHARE_COMMANDS}, {}, {}, {}, {}, signin, quit.",
                     room_commands::COMMANDS,
                     meeting_commands::COMMANDS,
                     device_commands::COMMANDS,

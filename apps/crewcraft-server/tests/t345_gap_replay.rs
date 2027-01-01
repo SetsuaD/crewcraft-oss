@@ -323,9 +323,9 @@ fn an_enrolled_reconnect_recovers_current_window_and_metadata_then_resumes_incre
     assert_eq!(bob.parents(room).get(&reply), Some(&outside), "the real parent relation survives an omitted parent");
     assert_eq!(bob.attachments(room).get(&with_file).unwrap()[0].file, upload.file);
     assert!(
-        bob.reactions(room)
-            .iter()
-            .any(|(at, reactions)| *at == with_file && reactions.iter().any(|(code, people)| *code == 1 && people.iter().any(|who| who == BOB)))
+        bob.reactions(room).iter().any(
+            |(at, reactions)| *at == with_file && reactions.iter().any(|(code, people)| *code == 1.into() && people.iter().any(|who| who == BOB))
+        )
     );
     let notice = bob.gap_notice(room).unwrap();
     assert!(notice.recovered && notice.older);
@@ -578,7 +578,7 @@ fn script_prefix_with_features(features: u32) -> Vec<Vec<u8>> {
         replies.push(encode_push(&Push::Threaded { room: SCRIPT_ROOM.into(), cursor: 2, parent: 1 }).unwrap());
     }
     let last = if features & FEATURE_REACTIONS != 0 {
-        Push::Reacted { room: SCRIPT_ROOM.into(), cursor: 3, target: 1, author: ALICE.into(), reaction: 1, on: true }
+        Push::Reacted { room: SCRIPT_ROOM.into(), cursor: 3, target: 1, author: ALICE.into(), reaction: 1.into(), on: true }
     } else {
         Push::Other { room: SCRIPT_ROOM.into(), cursor: 3 }
     };

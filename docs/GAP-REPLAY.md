@@ -58,7 +58,7 @@ Reaction. Messages are unique, have cursors in `1 ..= captured_head`, and preced
   body is borrowed as current content.
 - A **File** has its message cursor, contiguous file index and the existing bounded AttachedFile fields. Only
   current attachments are included.
-- A **Reaction** has its message cursor, supported reaction code and actor. Individual sorted edges avoid an
+- A **Reaction** has its message cursor, reaction (one of the six, or any other emoji for a client that knows them) and actor. Individual sorted edges avoid an
   unbounded nested reactor vector.
 
 The codec validates all string, boolean, kind, index, reaction, ordering and trailing-byte limits. Metadata without

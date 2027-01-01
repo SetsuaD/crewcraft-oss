@@ -65,7 +65,7 @@ fn a_reaction_a_pin_and_a_saved_message_leave_the_keyboard_on_the_message() {
     let mut h = chat([1100.0, 760.0]);
     let room = || ROOM.to_owned();
     for (button, command) in [
-        ("Like", Command::React { room: room(), target: 5, reaction: 1, on: true }),
+        ("Like", Command::React { room: room(), target: 5, reaction: 1.into(), on: true }),
         ("Pin message", Command::Pin { room: room(), target: 5, on: true }),
         ("Save message", Command::SaveMessage { room: room(), target: 5, on: true }),
     ] {
@@ -79,11 +79,11 @@ fn a_reaction_a_pin_and_a_saved_message_leave_the_keyboard_on_the_message() {
 #[test]
 fn one_s_own_reaction_is_taken_back() {
     let mut h = chat([1100.0, 760.0]);
-    let reactions = |who: &str| vec![(5, vec![(1, vec![who.to_owned()])])];
+    let reactions = |who: &str| vec![(5, vec![(1.into(), vec![who.to_owned()])])];
     h.state_mut().apply(Update::Reactions { room: ROOM.into(), reactions: reactions(ME) });
     h.run();
     enter(&mut h, "Like 1", false);
-    assert_eq!(sent(&mut h), Command::React { room: ROOM.into(), target: 5, reaction: 1, on: false });
+    assert_eq!(sent(&mut h), Command::React { room: ROOM.into(), target: 5, reaction: 1.into(), on: false });
     h.state_mut().apply(Update::Reactions { room: ROOM.into(), reactions: Vec::new() });
     h.run();
     assert_focused(&h, "the plan");

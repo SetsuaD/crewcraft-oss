@@ -94,6 +94,9 @@ CrewCraft implements REQUIREMENTS.md sections 2.1 to 2.7 and 2.9 to 2.21 as writ
   once, under the first of them that the person is in, and a client that agreed to `more::SHARED` gets a frame before that
   one with the teams that share it. A client that agreed to `more::LIKE_TEAMS` can ask for a new team with the channels of
   another of the person's teams (tag 115). Wire details: `crates/proto/src/teams.rs`.
+- **Reactions.** One of six with a name, or any other emoji, told apart from text by the blocks Unicode keeps for them; a
+  message has at most 20 different ones. A client that did not agree to `more::ANY_REACTION` gets only the six, and passes
+  over the others. Wire details: `crates/proto/src/reaction.rs`.
 - **Stickers.** A client that agreed to `more::STICKERS` lists the server's stickers, makes one from a picture the person can
   read, and removes one (FILES.md, "Stickers"). Wire details: `crates/proto/src/stickers.rs`.
 - **A room's library.** A client that agreed to `more::LIBRARIES` reads and changes the folders and documents of a room

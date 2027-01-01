@@ -28,6 +28,7 @@ pub use crewcraft_proto::members;
 pub use crewcraft_proto::pictures;
 pub use crewcraft_proto::polls;
 pub use crewcraft_proto::presence;
+pub use crewcraft_proto::reaction;
 pub use crewcraft_proto::receipts;
 pub use crewcraft_proto::reports;
 pub use crewcraft_proto::series;

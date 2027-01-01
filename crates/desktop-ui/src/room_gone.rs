@@ -35,6 +35,7 @@ impl Window {
         self.message_files.remove(room);
         self.threads.remove(room);
         self.reactions.remove(room);
+        self.emojis.room_gone(room);
         self.quotes.forget(room);
         self.origins.remove(room);
         self.marks.forget(room);

@@ -49,6 +49,7 @@ pub mod phone_sound;
 mod pictures;
 pub mod place_commands;
 pub mod quiet_file;
+pub mod reaction_commands;
 pub mod renewal;
 pub mod ringer;
 pub mod room_commands;

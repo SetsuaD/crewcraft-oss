@@ -11,6 +11,7 @@ use std::path::Path;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crewcraft_proto::message::MAX_NAME;
+use crewcraft_proto::reaction::Reaction;
 use crewcraft_proto::request::{MAX_AUTHOR, MAX_HITS, MAX_SAVED_PAGE, MAX_SNIPPET, SavedMessage, SavedPage, SearchHit};
 use crewcraft_proto::room_settings::RoomSetting;
 use crewcraft_proto::sections::Section;
@@ -1103,8 +1104,9 @@ impl DurableServer {
     }
 
     /// `Server::react`, recorded (task T341a).
-    pub fn react(&mut self, slug: &str, actor: &str, target: u64, reaction: u8, on: bool, now_ms: u64) -> Result<u64, DurableError> {
+    pub fn react(&mut self, slug: &str, actor: &str, target: u64, reaction: impl Into<Reaction>, on: bool, now_ms: u64) -> Result<u64, DurableError> {
         self.check_alive()?;
+        let reaction = reaction.into();
         let op = Op::React { slug: slug.to_string(), actor: actor.to_string(), target, reaction, on, now_ms };
         let was_reacting = crate::activity::was_reacting(&self.server, &op);
         let live_target = self.previews.get(slug).is_some_and(|messages| messages.contains_key(&target)).then_some(target);
