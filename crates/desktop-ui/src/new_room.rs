@@ -331,7 +331,7 @@ impl Window {
             (Some(ChannelKind::General), Some(team)) => format!("Made the team {}.", team.name),
             (Some(ChannelKind::Whole), _) => format!("Made the channel {}.", self.label(room)),
             (Some(ChannelKind::Private), _) => format!("Made the private channel {}. Only you are in it.", self.label(room)),
-            _ => format!("Made the room {room}."),
+            _ => format!("Made the room {}.", self.label(room)),
         });
     }
 

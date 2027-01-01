@@ -135,7 +135,7 @@ use crewcraft_ui_model::{Command, DraftError, FeedRow, Reaction, RoomRow};
 use egui::{Align, FontData, FontDefinitions, FontFamily, Key, Layout, Modifiers, RichText, ScrollArea, Sense, TextEdit, Ui};
 use zeroize::Zeroizing;
 
-pub use emoji::add_emoji_font;
+pub use emoji::add_emoji_fonts;
 use room_list::Show;
 
 /// The width of the enrollment and sign-in forms, or the window's width when that is narrower (a phone).
