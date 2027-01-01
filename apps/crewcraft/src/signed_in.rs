@@ -41,6 +41,7 @@ use crewcraft_proto::pictures::{PictureAnswer, PictureAsk};
 use crewcraft_proto::polls::{Answer, NewPoll};
 use crewcraft_proto::presence::{Absence, Choice, Presence};
 use crewcraft_proto::push::AttachedFile;
+use crewcraft_proto::reaction::Reaction;
 use crewcraft_proto::receipts::Receipts;
 use crewcraft_proto::reports::{Handle, MAX_REASON, Reports};
 use crewcraft_proto::request::{
@@ -957,9 +958,15 @@ impl SignedInSession {
         self.chat.view(room).map(|view| view.origins().iter().map(|(cursor, origin)| (*cursor, origin.clone())).collect()).unwrap_or_default()
     }
 
+    /// Whether the server takes any emoji as a reaction (task T643).
+    pub fn any_reaction(&self) -> bool {
+        self.chat.any_reaction()
+    }
+
     /// Add (`on`) or take back `reaction` on the message at `target` in `room` (task T341b).
-    pub fn react(&mut self, room: &str, target: u64, reaction: u8, on: bool) -> Result<u64, LabError> {
-        if !valid_room(room) || target == 0 || crewcraft_proto::push::reaction_name(reaction).is_none() {
+    pub fn react(&mut self, room: &str, target: u64, reaction: impl Into<Reaction>, on: bool) -> Result<u64, LabError> {
+        let reaction = reaction.into();
+        if !valid_room(room) || target == 0 || !reaction.is_valid() {
             return Err(LabError::Usage);
         }
         self.chat.react(room, target, reaction, on, 0, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)

@@ -1282,6 +1282,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::AppVersion(_) | Event::AppPackage(_) | Event::CertificateEnds { .. } => Vec::new(),
         Event::Quotes { room, quotes } => vec![Update::Quotes { room, quotes }],
         Event::Threads { room, parents } => vec![Update::Threads { room, parents }],
+        Event::AnyReaction(offered) => vec![Update::AnyReaction(offered)],
         Event::Reactions { room, reactions } => vec![Update::Reactions { room, reactions }],
         Event::Pin { room, pinned } => vec![Update::Pin { room, pinned }],
         Event::RoomSettings { room, settings } => vec![Update::RoomSettings { room, settings }],

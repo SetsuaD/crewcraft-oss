@@ -10,6 +10,7 @@ use crewcraft_proto::current::{
 };
 use crewcraft_proto::frame::encode;
 use crewcraft_proto::push::MAX_HTML;
+use crewcraft_proto::reaction::Reaction;
 use crewcraft_proto::request::{MAX_AUTHOR, WindowFrom};
 
 use crate::durable::{CurrentMessage, DurableError, DurableServer};
@@ -37,6 +38,8 @@ pub(crate) struct Agreed {
     pub(crate) marks: bool,
     /// When every message was sent, not only imported ones (`FEATURE_MESSAGE_TIMES`, T439).
     pub(crate) times: bool,
+    /// Reactions with any emoji (`more::ANY_REACTION`, T643).
+    pub(crate) any_reaction: bool,
 }
 
 impl DurableServer {
@@ -136,6 +139,9 @@ impl DurableServer {
                 capture.push(CurrentRecord::File { cursor, index: u8::try_from(index).map_err(|_| CurrentError::TooLarge)?, file })?;
             }
             for (reaction, author) in room.reaction_edges(cursor) {
+                if matches!(reaction, Reaction::Emoji(_)) && !agreed.any_reaction {
+                    continue;
+                }
                 capture.check_record()?;
                 if author.is_empty() || author.len() > MAX_AUTHOR {
                     return Err(CurrentError::TooLarge);
@@ -251,7 +257,7 @@ mod tests {
             let mut refused_at = None;
             for index in 0..=MAX_CURRENT_RECORDS {
                 let author = format!("{index:05}{}", "x".repeat(author_length - 5));
-                if capture.push(CurrentRecord::Reaction { cursor: 1, reaction: 1, author }) == Err(CurrentError::TooLarge) {
+                if capture.push(CurrentRecord::Reaction { cursor: 1, reaction: 1.into(), author }) == Err(CurrentError::TooLarge) {
                     refused_at = Some(index);
                     break;
                 }

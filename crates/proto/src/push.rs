@@ -31,9 +31,9 @@
 //! - tag 92 `CallGuests` (task T370k2): `u64 call | u8 count | count × (u64 guest | str name (1 to MAX_GUEST_NAME_BYTES))`,
 //!   the guests in the open call of a guest meeting, none of them too. After `CallState` (cursor 0, advances nothing), only
 //!   with `more::CALL_GUESTS`.
-//! - tag 72 `Reacted` (task T341a): `u64 target | str author | u8 reaction (1 to REACTIONS.len()) | u8 on (0 or 1)`.
+//! - tag 72 `Reacted` (task T341a): `u64 target | str author | reaction (see `reaction`) | u8 on (0 or 1)`.
 //!   An event of its own: it advances the cursor like `Other`. A client that did not agree to
-//!   `request::FEATURE_REACTIONS` is sent `Other` in its place.
+//!   `request::FEATURE_REACTIONS`, or with any other emoji to `more::ANY_REACTION`, is sent `Other` in its place.
 //! - tag 79 `Pinned` (task T343): `u64 target | str author | str html | u8 edited (0 or 1)`. The room's current pin
 //!   follows every successful Sync when `request::FEATURE_PINS_SAVED` was agreed, including a sync whose event tail
 //!   has a gap. Its cursor is the room-head revision and advances no timeline. A zero target with empty fields and
@@ -77,6 +77,7 @@
 
 use crate::guest::{MAX_GUEST_ENTRIES, MAX_GUEST_NAME_BYTES};
 use crate::message::{CodecError, MAX_NAME};
+use crate::reaction::Reaction;
 use crate::request::MAX_AUTHOR;
 
 /// Below `u16::MAX`, the largest length a `str` prefix can carry. A rendered 4,000-character message is at most about
@@ -124,8 +125,8 @@ pub const CALL_GUESTS: u8 = 92;
 pub const MAX_PARTICIPANTS: usize = 255;
 /// The tag of `Push::Reacted` (task T341a).
 pub const REACTED: u8 = 72;
-/// The reactions, by code: code `n` is `REACTIONS[n - 1]` (task T341a). A fixed set, as Teams has, named in words: the
-/// bundled font has no emoji, and a fixed set keeps imported reactions and every client in step.
+/// The reactions with a name, by code: code `n` is `REACTIONS[n - 1]` (task T341a). Any other emoji is one too
+/// (`reaction::Reaction`, task T643).
 pub const REACTIONS: [&str; 6] = ["Like", "Heart", "Laugh", "Surprised", "Sad", "Angry"];
 
 /// The name of reaction `code`, or `None` for a code outside `REACTIONS`.
@@ -240,7 +241,7 @@ pub enum Push {
         cursor: u64,
         target: u64,
         author: String,
-        reaction: u8,
+        reaction: Reaction,
         on: bool,
     },
     /// `room` is an archive room: read-only, imported from another system (task T350d1). `cursor` is 0.
@@ -503,15 +504,12 @@ pub fn encode_push(push: &Push) -> Result<Vec<u8>, CodecError> {
             out.extend_from_slice(&cursor.to_be_bytes());
         }
         Push::Reacted { room, cursor, target, author, reaction, on } => {
-            if reaction_name(*reaction).is_none() {
-                return Err(CodecError::BadKind(*reaction));
-            }
             out.push(REACTED);
             write_str(&mut out, room, 1, MAX_NAME)?;
             out.extend_from_slice(&cursor.to_be_bytes());
             out.extend_from_slice(&target.to_be_bytes());
             write_str(&mut out, author, 1, MAX_AUTHOR)?;
-            out.push(*reaction);
+            reaction.write(&mut out)?;
             out.push(u8::from(*on));
         }
         Push::Archived { room, cursor } => {
@@ -873,10 +871,7 @@ pub fn decode_push(bytes: &[u8]) -> Result<Push, CodecError> {
         REACTED => {
             let target = read_u64(bytes, &mut pos)?;
             let author = read_string(bytes, &mut pos, 1, MAX_AUTHOR)?;
-            let reaction = read_u8(bytes, &mut pos)?;
-            if reaction_name(reaction).is_none() {
-                return Err(CodecError::BadKind(reaction));
-            }
+            let reaction = Reaction::read(bytes, &mut pos)?;
             let on = match read_u8(bytes, &mut pos)? {
                 0 => false,
                 1 => true,

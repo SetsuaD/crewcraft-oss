@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use crewcraft_proto::activity::{ActivityFilter, ActivityItem, ActivityKind, ActivitySnapshot, MAX_ACTIVITY_HISTORY, MAX_ACTIVITY_ITEMS};
 use crewcraft_proto::members::MemberChange;
 use crewcraft_proto::mention::resolve_in;
+use crewcraft_proto::reaction::Reaction;
 use crewcraft_proto::request::{MAX_AUTHOR, MAX_SNIPPET};
 
 use crate::calls::Calls;
@@ -284,12 +285,12 @@ impl Activity {
     }
 
     /// With `quotes`, the client reads quote rows; without, a quote with a mention is a mention and a plain one is left
-    /// out (task T342c).
+    /// out (task T342c). Without `any_reaction`, so is a reaction with an emoji that has no code (task T643).
     pub(crate) fn snapshot(
         &self,
         user: &str,
         filter: ActivityFilter,
-        quotes: bool,
+        (quotes, any_reaction): (bool, bool),
         view: ActivityView<'_>,
         saved: impl Fn(&str, u64) -> bool,
     ) -> ActivitySnapshot {
@@ -301,6 +302,7 @@ impl Activity {
             let kind = match item.kind {
                 ActivityKind::Quote { mentioned: false } if !quotes => continue,
                 ActivityKind::Quote { mentioned: true } if !quotes => ActivityKind::Message { mentioned: true, replied: false },
+                ActivityKind::Reaction { reaction: Reaction::Emoji(_) } if !any_reaction => continue,
                 kind => kind,
             };
             if item.id > person.seen {
@@ -413,15 +415,16 @@ fn clip(text: &str, limit: usize) -> String {
 
 impl DurableServer {
     pub fn activity(&self, user: &str, filter: ActivityFilter) -> ActivitySnapshot {
-        self.activity_for(user, filter, true)
+        self.activity_for(user, filter, (true, true))
     }
 
-    /// As `activity`, for a client that reads quote rows only if `quotes` (task T342c).
-    pub(crate) fn activity_for(&self, user: &str, filter: ActivityFilter, quotes: bool) -> ActivitySnapshot {
+    /// As `activity`, for a client that reads quote rows (task T342c) and rows of reactions with any emoji (task T643) only if
+    /// `rows` says so.
+    pub(crate) fn activity_for(&self, user: &str, filter: ActivityFilter, rows: (bool, bool)) -> ActivitySnapshot {
         self.activity.snapshot(
             user,
             filter,
-            quotes,
+            rows,
             ActivityView { server: &self.server, messages: &self.previews, parents: &self.parents, calls: &self.calls, guests: &self.guests },
             |room, target| self.has_saved(user, room, target),
         )

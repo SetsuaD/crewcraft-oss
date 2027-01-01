@@ -51,6 +51,7 @@ pub mod posting;
 pub mod presence;
 pub mod push;
 pub mod quote;
+pub mod reaction;
 pub mod receipts;
 pub mod renewal;
 pub mod reports;

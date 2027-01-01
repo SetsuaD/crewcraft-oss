@@ -113,7 +113,7 @@ fn a_reply_has_the_buttons_of_a_message_and_the_keyboard_stays_in_the_thread() {
             assert!(h.query_by_label(not).is_none(), "{not}");
         }
         enter(&mut h, "Like");
-        assert_eq!(commands(&mut h), [Command::React { room: ROOM.into(), target: 3, reaction: 1, on: true }]);
+        assert_eq!(commands(&mut h), [Command::React { room: ROOM.into(), target: 3, reaction: 1.into(), on: true }]);
         assert_focused(&h, "his reply");
 
         h.key_press(Key::Enter);

@@ -8,6 +8,7 @@ pub use crewcraft_proto::forward::Origin;
 pub use crewcraft_proto::importance::Importance;
 use crewcraft_proto::message::CodecError;
 use crewcraft_proto::quote::Quote;
+use crewcraft_proto::reaction::Reaction;
 
 use crate::outbox::{Outbox, State};
 use crate::timeline::{Apply, Change, Line, Timeline};
@@ -91,7 +92,7 @@ mod current_window_tests {
                         index: 0,
                         file: AttachedFile { file: [2; 16], name: "current.txt".into(), size: 6, image: None }
                     },
-                    CurrentRecord::Reaction { cursor: 30, reaction: 1, author: "reader@example.org".into() },
+                    CurrentRecord::Reaction { cursor: 30, reaction: 1.into(), author: "reader@example.org".into() },
                 ]
             )
         )?);
@@ -240,7 +241,7 @@ pub struct CurrentWindow {
     bytes: usize,
     records: usize,
     flags: Option<(bool, bool)>,
-    last_key: Option<(u64, u8, u8, String)>,
+    last_key: Option<(u64, u8, u8, Option<Reaction>, String)>,
     complete: bool,
     lines: Vec<Line>,
     attachments: BTreeMap<u64, Vec<crewcraft_proto::push::AttachedFile>>,
@@ -250,7 +251,7 @@ pub struct CurrentWindow {
     origins: BTreeMap<u64, Origin>,
     /// The important and urgent messages, by cursor (task T441).
     marks: BTreeMap<u64, Importance>,
-    reactions: BTreeMap<u64, BTreeMap<u8, BTreeSet<String>>>,
+    reactions: BTreeMap<u64, BTreeMap<Reaction, BTreeSet<String>>>,
     sent: BTreeMap<u64, u64>,
 }
 
@@ -294,8 +295,8 @@ impl CurrentWindow {
         }
         self.flags = Some((page.older, page.archived));
         for record in page.records {
-            let (cursor, kind, index, actor) = record.key();
-            let key = (cursor, kind, index, actor.to_owned());
+            let (cursor, kind, index, reaction, actor) = record.key();
+            let key = (cursor, kind, index, reaction, actor.to_owned());
             if cursor == 0 || cursor > self.head || self.last_key.as_ref().is_some_and(|last| &key <= last) {
                 return Err(CodecError::FieldLength);
             }
@@ -394,8 +395,8 @@ pub struct RoomView {
     marks: BTreeMap<u64, Importance>,
     /// The newest message the server said mentions the person (task T443).
     pub(crate) last_mention: Option<u64>,
-    /// Who reacted to each message, by its cursor, then by reaction code (task T341a).
-    reactions: BTreeMap<u64, BTreeMap<u8, BTreeSet<String>>>,
+    /// Who reacted to each message, by its cursor, then by reaction (task T341a).
+    reactions: BTreeMap<u64, BTreeMap<Reaction, BTreeSet<String>>>,
     /// An archive room: read-only, imported (task T350d1).
     archived: bool,
     /// Imported messages' original times, by cursor (task T350d1).
@@ -584,7 +585,8 @@ impl RoomView {
     }
 
     /// Keep that `author` added (`on`) or took back `reaction` on the message at `target` (task T341a).
-    pub fn react(&mut self, target: u64, author: &str, reaction: u8, on: bool) {
+    pub fn react(&mut self, target: u64, author: &str, reaction: impl Into<Reaction>, on: bool) {
+        let reaction = reaction.into();
         let people = self.reactions.entry(target).or_default();
         if on {
             people.entry(reaction).or_default().insert(author.to_owned());
@@ -700,8 +702,8 @@ impl RoomView {
         self.sealed.get(&call)
     }
 
-    /// Who reacted to each message that has reactions, by cursor, then by reaction code (task T341a).
-    pub fn reactions(&self) -> &BTreeMap<u64, BTreeMap<u8, BTreeSet<String>>> {
+    /// Who reacted to each message that has reactions, by cursor, then by reaction (task T341a).
+    pub fn reactions(&self) -> &BTreeMap<u64, BTreeMap<Reaction, BTreeSet<String>>> {
         &self.reactions
     }
 

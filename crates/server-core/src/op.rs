@@ -10,7 +10,8 @@
 //! - tag 5 `Edit`: `str slug | str actor | u64 target | str text | u64 now_ms`
 //! - tag 6 `Delete`: `str slug | str actor | u64 target`
 //! - tag 7 `MarkRead`: `str slug | str user | u64 cursor`
-//! - tag 19 `React` (task T341a): `str slug | str actor | u64 target | u8 reaction | u8 on (0 or 1) | u64 now_ms`
+//! - tag 19 `React` (task T341a): `str slug | str actor | u64 target | reaction | u8 on (0 or 1) | u64 now_ms`,
+//!   the reaction as `crewcraft_proto::reaction` writes it
 //! - tag 29 `Pin` (task T343): `str slug | str actor | u64 target | u8 on (0 or 1) | u64 now_ms`
 //! - tag 30 `SaveMessage` (task T343): `str slug | str actor | u64 target | u8 on (0 or 1)`; a personal reference only
 //! - tag 31 `MarkUnread` (task T344): `str slug | str user | u64 target`; the concrete live target selected at acceptance
@@ -129,7 +130,7 @@
 //! - tag 24 `ImportFiles` (task T350e): `str slug | str key | u8 count | count × (str name | u64 size | u8 stored (0 or
 //!   1) | [16 file id when stored])`, the message's whole file list
 //! - tag 52 `ImportDetails` (task T350g): `str slug | str key | u64 quoted (0 for none, or as it was) | u16 count | count
-//!   × (u8 reaction | str person)`, the message an imported one quotes and everyone who reacted to it
+//!   × (reaction | str person)`, the message an imported one quotes and everyone who reacted to it
 //! - tag 34, continuing archives (task T352), then `u8 kind`: kind 1 `ArchiveDirect`: `str slug`, an archive room that
 //!   was a one-to-one conversation in its source; kind 2 `Continue`: `str archive | str actor | u8 direct (0 or 1) |
 //!   u32 count | count × str person | u64 now_ms`, the archive continued by `actor` and who it makes sure are members;
@@ -138,6 +139,7 @@
 use crewcraft_proto::answers::Answer;
 use crewcraft_proto::later::Every;
 use crewcraft_proto::message::CodecError;
+use crewcraft_proto::reaction::Reaction;
 use crewcraft_proto::series::About;
 
 use crate::keeping::{Held, Period};
@@ -468,7 +470,7 @@ pub enum Op {
         slug: String,
         key: String,
         quoted: u64,
-        reactions: Vec<(u8, String)>,
+        reactions: Vec<(Reaction, String)>,
     },
     /// A call started (task T360a1).
     CallStart {
@@ -510,7 +512,7 @@ pub enum Op {
         slug: String,
         actor: String,
         target: u64,
-        reaction: u8,
+        reaction: Reaction,
         on: bool,
         now_ms: u64,
     },
@@ -1030,7 +1032,7 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             out.extend_from_slice(&quoted.to_be_bytes());
             out.extend_from_slice(&u16::try_from(reactions.len()).map_err(|_| CodecError::FieldLength)?.to_be_bytes());
             for (reaction, person) in reactions {
-                out.push(*reaction);
+                reaction.write(&mut out)?;
                 encode_str(&mut out, person)?;
             }
         }
@@ -1039,7 +1041,7 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             encode_str(&mut out, slug)?;
             encode_str(&mut out, actor)?;
             out.extend_from_slice(&target.to_be_bytes());
-            out.push(*reaction);
+            reaction.write(&mut out)?;
             out.push(u8::from(*on));
             out.extend_from_slice(&now_ms.to_be_bytes());
         }
@@ -1716,7 +1718,8 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             let slug = decode_str(bytes, &mut pos)?;
             let actor = decode_str(bytes, &mut pos)?;
             let target = decode_u64(bytes, &mut pos)?;
-            let [reaction, on] = decode_array::<2>(bytes, &mut pos)?;
+            let reaction = Reaction::read(bytes, &mut pos)?;
+            let [on] = decode_array::<1>(bytes, &mut pos)?;
             let on = match on {
                 0 => false,
                 1 => true,
@@ -1862,7 +1865,7 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             let count = u16::from_be_bytes(decode_array::<2>(bytes, &mut pos)?);
             let mut reactions = Vec::new();
             for _ in 0..count {
-                let [reaction] = decode_array::<1>(bytes, &mut pos)?;
+                let reaction = Reaction::read(bytes, &mut pos)?;
                 reactions.push((reaction, decode_str(bytes, &mut pos)?));
             }
             if pos != bytes.len() {

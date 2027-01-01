@@ -145,6 +145,9 @@ pub const KEEPING: u64 = 140_737_488_355_328;
 /// The server's stickers, `stickers` (task T641).
 pub const STICKERS: u64 = 281_474_976_710_656;
 
+/// Reactions with any emoji, not only the six with a name, `reaction` (task T643).
+pub const ANY_REACTION: u64 = 562_949_953_421_312;
+
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
     | SECTIONS
@@ -193,4 +196,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | CALL_GUESTS
     | GUEST_LINKS
     | KEEPING
-    | STICKERS;
+    | STICKERS
+    | ANY_REACTION;

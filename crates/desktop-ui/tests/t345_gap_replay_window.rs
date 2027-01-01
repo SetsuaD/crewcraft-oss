@@ -39,7 +39,7 @@ fn recovery_clears_stale_sidecars_and_the_history_notice_survives_later_snapshot
     h.state_mut().apply(Update::Threads { room: ROOM.into(), parents: vec![(5, 1)] });
     h.state_mut()
         .apply(Update::Attachments { room: ROOM.into(), files: vec![(5, vec![FileChip { file: [1; 16], name: "old.txt".into(), size: 3 }])] });
-    h.state_mut().apply(Update::Reactions { room: ROOM.into(), reactions: vec![(5, vec![(1, vec!["reader@example.org".into()])])] });
+    h.state_mut().apply(Update::Reactions { room: ROOM.into(), reactions: vec![(5, vec![(1.into(), vec!["reader@example.org".into()])])] });
     h.state_mut().apply(Update::Calls {
         room: ROOM.into(),
         open: Some(OpenCall { call: 9, video: false, started_by: "writer@example.org".into(), started_ms: 0, participants: Vec::new() }),

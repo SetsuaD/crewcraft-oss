@@ -26,7 +26,7 @@ fn chat(width: f32) -> Harness<'static, Window> {
         shown: vec![line(5, ME, "<p>my first try</p>"), line(6, "bo@example.org", "<p>from Bo</p>")],
     });
     h.state_mut().apply(Update::Moderates { room: ROOM.to_owned(), may: true });
-    h.state_mut().apply(Update::Reactions { room: ROOM.to_owned(), reactions: vec![(6, vec![(1, vec![ME.to_owned()])])] });
+    h.state_mut().apply(Update::Reactions { room: ROOM.to_owned(), reactions: vec![(6, vec![(1.into(), vec![ME.to_owned()])])] });
     h.state_mut().apply(Update::Threads { room: ROOM.to_owned(), parents: vec![(7, 6)] });
     h.run();
     h

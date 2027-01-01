@@ -310,11 +310,11 @@ fn a_reply_is_reacted_to_edited_and_deleted_like_a_message() {
 
     // Alice likes it, and Bob's app hears so.
     poll_until(&mut alice, "the thread", |update| matches!(update, Update::Threads { parents, .. } if parents.contains(&(reply, plan))));
-    assert!(alice.act(Action::Room(Command::React { room: room.clone(), target: reply, reaction: 1, on: true })).is_empty());
+    assert!(alice.act(Action::Room(Command::React { room: room.clone(), target: reply, reaction: 1.into(), on: true })).is_empty());
     poll_until(
         &mut bob,
         "her reaction",
-        |update| matches!(update, Update::Reactions { reactions, .. } if reactions.iter().any(|(at, by)| *at == reply && by.iter().any(|(code, who)| *code == 1 && who.iter().any(|who| who == ALICE)))),
+        |update| matches!(update, Update::Reactions { reactions, .. } if reactions.iter().any(|(at, by)| *at == reply && by.iter().any(|(code, who)| *code == 1.into() && who.iter().any(|who| who == ALICE)))),
     );
 
     // Bob gives it other words: it is the same reply, in the same thread.

@@ -10,6 +10,7 @@ use crate::room::Role;
 use crate::room::RoomError;
 use crate::room_name::{self, NameError};
 use crate::room_service::{RoomService, ServiceError};
+use crewcraft_proto::reaction::Reaction;
 use crewcraft_proto::room_settings::RoomSetting;
 
 /// Events each room's log keeps.
@@ -231,7 +232,7 @@ impl Server {
     }
 
     /// `RoomService::import_react` in the room (task T350g).
-    pub(crate) fn import_react(&mut self, slug: &str, person: &str, target: u64, reaction: u8, on: bool) -> Result<u64, ServerError> {
+    pub(crate) fn import_react(&mut self, slug: &str, person: &str, target: u64, reaction: Reaction, on: bool) -> Result<u64, ServerError> {
         let service = self.rooms.get_mut(slug).ok_or(ServerError::NoSuchRoom)?;
         service.import_react(person, target, reaction, on).map_err(ServerError::Service)
     }
@@ -445,7 +446,7 @@ impl Server {
 
     /// `RoomService::delete` in the room. `NoSuchRoom` first. No rate limit.
     /// `RoomService::react` in the room (task T341a), rate limited as `edit` is. `NoSuchRoom` first.
-    pub fn react(&mut self, slug: &str, actor: &str, target: u64, reaction: u8, on: bool, now_ms: u64) -> Result<u64, ServerError> {
+    pub fn react(&mut self, slug: &str, actor: &str, target: u64, reaction: Reaction, on: bool, now_ms: u64) -> Result<u64, ServerError> {
         self.require_member(slug, actor)?;
         if !self.limiter.check(&actor.to_string(), now_ms) {
             return Err(ServerError::RateLimited);
@@ -460,7 +461,7 @@ impl Server {
         slug: &str,
         actor: &str,
         target: Option<u64>,
-        reaction: u8,
+        reaction: Reaction,
         on: bool,
         now_ms: u64,
     ) -> Result<u64, ServerError> {

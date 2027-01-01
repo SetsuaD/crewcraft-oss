@@ -10,6 +10,7 @@ use crewcraft_desktop_ui::{Clock, FileChip, PHONE_MAX_WIDTH, SearchResult, Updat
 use crewcraft_proto::activity::{ActivityFilter, ActivityItem, ActivityKind, ActivitySnapshot};
 use crewcraft_proto::meeting::{Audience, Meeting, MeetingState};
 use crewcraft_proto::members::{Changes, MemberRole, Members};
+use crewcraft_proto::reaction::Reaction;
 use crewcraft_proto::request::{ListedFile, SavedMessage};
 use egui::accesskit::Role;
 use egui::{Key, Rect};
@@ -105,7 +106,7 @@ fn long_names(width: f32) -> Harness<'static, Window> {
         Update::Times { room: room(), times: (1..=5).map(|cursor| (cursor, 1_795_695_600_000)).collect() },
         Update::Quotes { room: room(), quotes: vec![(2, quote()), (3, quote())] },
         Update::Attachments { room: room(), files: vec![(3, file()), (4, file())] },
-        Update::Reactions { room: room(), reactions: vec![(4, (1..=6).map(|code| (code, vec![bo.to_owned()])).collect())] },
+        Update::Reactions { room: room(), reactions: vec![(4, (1..=6).map(|code| (Reaction::Named(code), vec![bo.to_owned()])).collect())] },
     ] {
         h.state_mut().apply(update);
     }
@@ -266,8 +267,10 @@ fn every_area_form_and_dialog_fits() {
                         kind,
                         snippet: WORDS.into(),
                     };
-                    let items =
-                        vec![item(2, ActivityKind::Message { mentioned: true, replied: true }), item(1, ActivityKind::Reaction { reaction: 1 })];
+                    let items = vec![
+                        item(2, ActivityKind::Message { mentioned: true, replied: true }),
+                        item(1, ActivityKind::Reaction { reaction: 1.into() }),
+                    ];
                     Some(Update::Activity {
                         filter: ActivityFilter::All,
                         snapshot: ActivitySnapshot { head: 2, seen: 0, unread: 2, more: true, items },

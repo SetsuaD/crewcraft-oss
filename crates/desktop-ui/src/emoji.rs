@@ -1,18 +1,23 @@
-//! The emoji to choose from (task T642).
+//! The emoji to choose from (task T642), and how reactions show (task T643).
 //!
 //! Owns: the Emoji button by the message box and its dialog: groups, finding one by its name, skin tones, and those used
-//! lately. Called by the composer and `go_to`; what is chosen goes into the message box through `format_bar`.
+//! lately. Called by the composer and `go_to`, where what is chosen goes into the message box through `format_bar`, and by
+//! a message's More reactions, where it is a reaction to that message.
 //!
 //! They are drawn with the device's own emoji font, which the app finds and `add_emoji_font` takes: Inter has none. A device
 //! without one shows boxes, which the dialog says; the names, and what is sent, are right all the same. Inter does have a few
 //! signs that are also emoji, such as the heart, so `runs` tells which parts of a text are drawn with `family()`.
 
-use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
-use egui::{Align2, Button, Context, FontData, FontFamily, FontId, Id, Key, Label, Response, Role, ScrollArea, Sense, Ui, WidgetInfo, vec2};
+use crewcraft_ui_model::{Command, MessageReactions, Reaction};
+use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily, LayoutJob, TextFormat};
+use egui::{
+    Align2, Button, Color32, Context, FontData, FontFamily, FontId, Id, Key, Label, Response, Role, ScrollArea, Sense, TextStyle, Ui, WidgetInfo,
+    vec2,
+};
 use emojis::{Emoji, Group, SkinTone};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{PHONE_MAX_WIDTH, Return, Window, focus_if, list_height, one_line, scrolled, small, touch_sized};
+use crate::{Action, PHONE_MAX_WIDTH, Return, Window, focus_if, list_height, one_line, scrolled, small, touch_sized};
 
 const CELL: f32 = 44.0;
 const LARGE: f32 = 26.0;
@@ -78,6 +83,8 @@ pub(crate) fn any(text: &str) -> bool {
 }
 
 struct Picker {
+    /// The room and the message it is a reaction to; `None` for the message box.
+    reaction_to: Option<(String, u64)>,
     find: String,
     /// `None` shows those used lately.
     group: Option<Group>,
@@ -85,6 +92,8 @@ struct Picker {
 }
 
 pub(crate) struct Emojis {
+    /// The server takes any emoji as a reaction.
+    pub(crate) any_reaction: bool,
     /// The button was pressed.
     asked: bool,
     picker: Option<Picker>,
@@ -95,7 +104,7 @@ pub(crate) struct Emojis {
 
 impl Default for Emojis {
     fn default() -> Self {
-        Self { asked: false, picker: None, lately: Vec::new(), tone: SkinTone::Default }
+        Self { any_reaction: false, asked: false, picker: None, lately: Vec::new(), tone: SkinTone::Default }
     }
 }
 
@@ -123,8 +132,21 @@ impl Emojis {
     }
 
     pub(crate) fn open(&mut self) {
+        self.open_with(None);
+    }
+
+    /// For a reaction to the message at this cursor of this room.
+    pub(crate) fn open_for(&mut self, message: (String, u64)) {
+        self.open_with(Some(message));
+    }
+
+    pub(crate) fn room_gone(&mut self, room: &str) {
+        self.picker.take_if(|picker| picker.reaction_to.as_ref().is_some_and(|(of, _)| of == room));
+    }
+
+    fn open_with(&mut self, reaction_to: Option<(String, u64)>) {
         let group = if self.lately.is_empty() { Some(Group::SmileysAndEmotion) } else { None };
-        self.picker = Some(Picker { find: String::new(), group, focus_find: true });
+        self.picker = Some(Picker { reaction_to, find: String::new(), group, focus_find: true });
     }
 
     fn used(&mut self, emoji: &'static Emoji) {
@@ -208,6 +230,51 @@ fn cell(ui: &mut Ui, emoji: &Emoji, name: &str, selected: bool) -> Response {
     button
 }
 
+/// What a reaction is called: one of the six by its name, any other as its emoji is.
+pub(crate) fn name_of(reaction: &Reaction) -> &str {
+    reaction.name().unwrap_or_else(|| emojis::get(reaction.emoji()).map_or(reaction.emoji(), Emoji::name))
+}
+
+/// A reaction in a line of text: its name, and its emoji where the device can draw it.
+pub(crate) fn shown(ui: &Ui, reaction: &Reaction) -> String {
+    let (name, emoji) = (name_of(reaction), reaction.emoji());
+    if has(ui, emoji) { format!("{name} {emoji}") } else { name.to_owned() }
+}
+
+/// `text` in the size of a button's, its emoji in the device's emoji font.
+pub(crate) fn laid_out(ui: &Ui, text: &str, color: Color32) -> LayoutJob {
+    let plain = TextFormat::simple(TextStyle::Button.resolve(ui.style()), color);
+    let row = ui.fonts_mut(|fonts| fonts.row_height(&plain.font_id));
+    let mut job = LayoutJob::default();
+    for (is_emoji, part) in runs(text) {
+        let mut format = plain.clone();
+        if is_emoji {
+            format.font_id.family = family();
+            format.line_height = Some(row);
+        }
+        job.append(part, 0.0, format);
+    }
+    job
+}
+
+/// A button for a reaction, with how many people it has: the emoji, or its name where the device cannot draw it. It is
+/// called by its name either way.
+pub(crate) fn reaction_ui(ui: &mut Ui, reaction: Reaction, people: Option<usize>, yours: bool) -> Response {
+    let with_count = |what: &str| people.map_or_else(|| what.to_owned(), |people| format!("{what} {people}"));
+    let name = with_count(name_of(&reaction));
+    let shown = if has(ui, reaction.emoji()) { with_count(reaction.emoji()) } else { name.clone() };
+    let text = laid_out(ui, &shown, Color32::PLACEHOLDER);
+    let button = ui.add(small(ui, text).selected(yours).frame_when_inactive(yours || people.is_none()));
+    ui.ctx().accesskit_node_builder(button.id, |node| node.set_label(name));
+    button
+}
+
+/// Whether `me` is among those of `reaction`.
+pub(crate) fn reacts(reactions: Option<&MessageReactions>, reaction: Reaction, me: &str) -> bool {
+    let people = reactions.and_then(|all| all.iter().find(|(kind, _)| *kind == reaction));
+    people.is_some_and(|(_, people)| people.iter().any(|person| person == me))
+}
+
 /// Whether the device's fonts have `emoji`: an older device lacks the newer ones. What only joins or changes the others is
 /// not looked for.
 fn has(ui: &Ui, emoji: &str) -> bool {
@@ -237,7 +304,7 @@ impl Window {
             ui.set_width((screen.x - 60.0).min(560.0));
             touch_sized(ui);
             scrolled(ui, |ui| {
-                ui.heading("Emoji");
+                ui.heading(if picker.reaction_to.is_some() { "Choose a reaction" } else { "Emoji" });
                 ui.horizontal_wrapped(|ui| {
                     let label = ui.label("Find");
                     let width = if screen.x < PHONE_MAX_WIDTH { ui.available_width() } else { 260.0 };
@@ -277,9 +344,16 @@ impl Window {
         });
         if let Some(emoji) = chosen {
             self.emojis.used(emoji);
-            self.format_bar.put(emoji.as_str().to_owned());
+            match (picker.reaction_to, Reaction::of_emoji(emoji.as_str())) {
+                (Some((room, target)), Some(reaction)) => {
+                    let on = !reacts(self.reactions.get(&room).and_then(|messages| messages.get(&target)), reaction, &self.email);
+                    self.actions.push(Action::Room(Command::React { room, target, reaction, on }));
+                    self.done_with(target);
+                }
+                _ => self.format_bar.put(emoji.as_str().to_owned()),
+            }
         } else if close || dialog.should_close() || ui.input(|input| input.key_pressed(Key::Escape)) {
-            self.focus_to = Some(Return::Emoji);
+            self.focus_to = Some(picker.reaction_to.map_or(Return::Emoji, |(_, message)| Return::MoreReactions(message)));
         } else {
             self.emojis.picker = Some(picker);
         }
@@ -300,6 +374,15 @@ mod tests {
         assert!(names("tada").contains(&"party popper"), "as it is written elsewhere: :tada:");
         assert_eq!(names(":tada:"), names("tada"));
         assert!(names("no such thing").is_empty());
+    }
+
+    /// The server takes each that can be chosen, also by an older app's list of blocks.
+    #[test]
+    fn every_one_can_be_a_reaction() {
+        let toned = |emoji: &'static Emoji| emoji.skin_tones().into_iter().flatten();
+        let all = emojis::iter().flat_map(|emoji| std::iter::once(emoji).chain(toned(emoji)));
+        let refused: Vec<&str> = all.map(Emoji::as_str).filter(|emoji| Reaction::of_emoji(emoji).is_none()).collect();
+        assert!(refused.is_empty(), "{refused:?}");
     }
 
     #[test]

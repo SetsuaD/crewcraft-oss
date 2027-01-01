@@ -11,6 +11,7 @@ use crate::unread::ReadMarkers;
 use crewcraft_proto::members::MemberChange;
 use crewcraft_proto::mention::{EVERYONE, Groups, resolve_in};
 use crewcraft_proto::posting::{Posting, Rule};
+use crewcraft_proto::reaction::{MAX_KINDS, Reaction};
 use crewcraft_proto::room_settings::{RoomSetting, RoomSettings};
 
 /// Longest message, in chars after trimming.
@@ -36,7 +37,7 @@ pub enum EventKind {
     /// (task T341a).
     Reacted {
         target: u64,
-        reaction: u8,
+        reaction: Reaction,
         on: bool,
     },
     /// The room's pin after a change; zero means unpinned. Its snapshot is sent separately (task T343).
@@ -66,7 +67,7 @@ pub enum EventKind {
 }
 
 /// Who reacted to one message: by reaction code, the people, sorted (task T341a).
-pub type Reactions = BTreeMap<u8, BTreeSet<String>>;
+pub type Reactions = BTreeMap<Reaction, BTreeSet<String>>;
 
 /// One entry of the room's log. Every successful change appends exactly one event; its cursor is the log's.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +100,8 @@ pub enum ServiceError {
     NoSuchMessage,
     /// A reaction code outside `push::REACTIONS` (task T341a).
     BadReaction,
+    /// One more kind of reaction on a message that has `reaction::MAX_KINDS` (task T643).
+    TooManyReactions,
 }
 
 const ROOM_ID: &str = "room";
@@ -376,11 +379,11 @@ impl RoomService {
 
     /// Add or take back `person`'s reaction to the imported message at `target` (task T350g); the person need not be a
     /// member. Only in an archive room, whose people cannot react themselves; the message must not be a deleted one.
-    pub(crate) fn import_react(&mut self, person: &str, target: u64, reaction: u8, on: bool) -> Result<u64, ServiceError> {
+    pub(crate) fn import_react(&mut self, person: &str, target: u64, reaction: Reaction, on: bool) -> Result<u64, ServiceError> {
         if !self.read_only {
             return Err(ServiceError::NotAllowed);
         }
-        if crewcraft_proto::push::reaction_name(reaction).is_none() {
+        if !reaction.is_valid() {
             return Err(ServiceError::BadReaction);
         }
         if self.is_deleted(target) {
@@ -517,36 +520,44 @@ impl RoomService {
 
     /// Add (`on`) or take back the actor's `reaction` on the message posted at `target` (task T341a). Checks, in order: a
     /// non-member is `Room(NotMember)`; a member who cannot post (a Guest) is `NotAllowed`; a code outside
-    /// `push::REACTIONS` is `BadReaction`; the target must be a live `Posted` event (`NoSuchMessage`). Appends
+    /// `push::REACTIONS` is `BadReaction`; the target must be a live `Posted` event (`NoSuchMessage`); a message has at most
+    /// `reaction::MAX_KINDS` different reactions (`TooManyReactions`). Appends
     /// `Reacted { target, reaction, on }` even when it changes nothing (adding a reaction twice), so every request is
     /// answered with an event of its own.
-    pub fn react(&mut self, actor: &str, target: u64, reaction: u8, on: bool) -> Result<u64, ServiceError> {
+    pub fn react(&mut self, actor: &str, target: u64, reaction: Reaction, on: bool) -> Result<u64, ServiceError> {
         self.check_reaction_access(actor, reaction)?;
         self.find_posted(target).ok_or(ServiceError::NoSuchMessage)?;
+        self.check_kinds(target, reaction, on)?;
         Ok(self.append_reaction(actor, target, reaction, on))
     }
 
     /// The durable caller resolved the optional live target from the complete current-message projection (T345).
-    pub(crate) fn react_validated(&mut self, actor: &str, target: Option<u64>, reaction: u8, on: bool) -> Result<u64, ServiceError> {
+    pub(crate) fn react_validated(&mut self, actor: &str, target: Option<u64>, reaction: Reaction, on: bool) -> Result<u64, ServiceError> {
         self.check_reaction_access(actor, reaction)?;
         let target = target.ok_or(ServiceError::NoSuchMessage)?;
+        self.check_kinds(target, reaction, on)?;
         Ok(self.append_reaction(actor, target, reaction, on))
     }
 
-    fn check_reaction_access(&self, actor: &str, reaction: u8) -> Result<(), ServiceError> {
+    fn check_kinds(&self, target: u64, reaction: Reaction, on: bool) -> Result<(), ServiceError> {
+        let full = self.reactions.get(&target).is_some_and(|kinds| kinds.len() >= MAX_KINDS && !kinds.contains_key(&reaction));
+        if on && full { Err(ServiceError::TooManyReactions) } else { Ok(()) }
+    }
+
+    fn check_reaction_access(&self, actor: &str, reaction: Reaction) -> Result<(), ServiceError> {
         if self.room.role(actor).is_none() {
             return Err(ServiceError::Room(RoomError::NotMember));
         }
         if !self.room.can_post(actor) || self.is_read_only() {
             return Err(ServiceError::NotAllowed);
         }
-        if crewcraft_proto::push::reaction_name(reaction).is_none() {
+        if !reaction.is_valid() {
             return Err(ServiceError::BadReaction);
         }
         Ok(())
     }
 
-    fn append_reaction(&mut self, actor: &str, target: u64, reaction: u8, on: bool) -> u64 {
+    fn append_reaction(&mut self, actor: &str, target: u64, reaction: Reaction, on: bool) -> u64 {
         let people = self.reactions.entry(target).or_default();
         if on {
             people.entry(reaction).or_default().insert(actor.to_string());
@@ -722,7 +733,7 @@ impl RoomService {
     }
 
     /// Borrow individual sorted reaction edges so bounded recovery never clones an unbounded reactor set (T345).
-    pub(crate) fn reaction_edges(&self, target: u64) -> impl Iterator<Item = (u8, &str)> {
+    pub(crate) fn reaction_edges(&self, target: u64) -> impl Iterator<Item = (Reaction, &str)> {
         self.reactions
             .get(&target)
             .into_iter()
@@ -993,16 +1004,16 @@ mod pins_saved_tests {
         let old = room.post("owner", "old").unwrap();
         room.add_member("owner", "member", Role::Member).unwrap();
         room.add_member("owner", "guest", Role::Guest).unwrap();
-        assert_eq!(room.react("member", old, 1, true), Err(ServiceError::NoSuchMessage));
-        room.react_validated("member", Some(old), 1, true).unwrap();
-        assert!(room.reactions(old).get(&1).is_some_and(|people| people.contains("member")));
-        assert_eq!(room.react_validated("outsider", None, 0, true), Err(ServiceError::Room(RoomError::NotMember)));
-        assert_eq!(room.react_validated("guest", None, 0, true), Err(ServiceError::NotAllowed));
-        assert_eq!(room.react_validated("member", None, 0, true), Err(ServiceError::BadReaction));
-        assert_eq!(room.react_validated("member", None, 1, true), Err(ServiceError::NoSuchMessage));
+        assert_eq!(room.react("member", old, 1.into(), true), Err(ServiceError::NoSuchMessage));
+        room.react_validated("member", Some(old), 1.into(), true).unwrap();
+        assert!(room.reactions(old).get(&1.into()).is_some_and(|people| people.contains("member")));
+        assert_eq!(room.react_validated("outsider", None, 0.into(), true), Err(ServiceError::Room(RoomError::NotMember)));
+        assert_eq!(room.react_validated("guest", None, 0.into(), true), Err(ServiceError::NotAllowed));
+        assert_eq!(room.react_validated("member", None, 0.into(), true), Err(ServiceError::BadReaction));
+        assert_eq!(room.react_validated("member", None, 1.into(), true), Err(ServiceError::NoSuchMessage));
         room.set_read_only();
-        assert_eq!(room.react_validated("member", Some(old), 1, false), Err(ServiceError::NotAllowed));
-        assert!(room.reactions(old).get(&1).is_some_and(|people| people.contains("member")));
+        assert_eq!(room.react_validated("member", Some(old), 1.into(), false), Err(ServiceError::NotAllowed));
+        assert!(room.reactions(old).get(&1.into()).is_some_and(|people| people.contains("member")));
     }
 
     #[test]

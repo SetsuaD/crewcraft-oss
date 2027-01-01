@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crewcraft_proto::current::{CurrentRecord, decode_page};
 use crewcraft_proto::frame::Decoder;
+use crewcraft_proto::reaction::Reaction;
 use crewcraft_server::import_bundle::{read_bundle, report_json};
 use crewcraft_server_core::cursor_log::Since;
 use crewcraft_server_core::durable::DurableServer;
@@ -46,7 +47,8 @@ fn messages() -> Vec<Value> {
             1,
             "launch on Monday",
             json!({"edited_ms": 1_700_000_900_000u64, "earlier": ["launch on Friday", "launch on Sunday"],
-                "reactions": [{"author": BO, "reaction": "like"}, {"author": "CY@Example.com", "reaction": "Heart"}]}),
+                "reactions": [{"author": BO, "reaction": "like"}, {"author": "CY@Example.com", "reaction": "Heart"},
+                {"author": ANA, "reaction": "\u{1F389}"}]}),
         ),
         message("yes", BO, 2, "agreed", json!({"quotes": "plan", "edited_ms": 1_700_000_900_000u64})),
         message("gone", CY, 3, "", json!({"deleted": true, "quotes": "plan", "reactions": [{"author": ANA, "reaction": "sad"}]})),
@@ -82,14 +84,15 @@ fn shown(server: &DurableServer) -> Vec<(u64, String, bool)> {
     records(server).into_iter().filter_map(one).collect()
 }
 
-/// Every reaction, as the message's place in `shown`, the reaction's code and the person.
-fn reactions(server: &DurableServer) -> Vec<(usize, u8, String)> {
-    let places: Vec<u64> = shown(server).into_iter().map(|(cursor, _, _)| cursor).collect();
-    let one = |record| match record {
-        CurrentRecord::Reaction { cursor, reaction, author } => Some((places.iter().position(|c| *c == cursor).unwrap(), reaction, author)),
-        _ => None,
+/// Every reaction, as the message's place in `shown`, the reaction and the person.
+fn reactions(server: &DurableServer) -> Vec<(usize, Reaction, String)> {
+    let room = server.server().room(server.archive_room("test", "r").unwrap()).unwrap();
+    let of = |(place, cursor)| {
+        let people =
+            move |(reaction, people): (Reaction, std::collections::BTreeSet<String>)| people.into_iter().map(move |who| (place, reaction, who));
+        room.reactions(cursor).into_iter().flat_map(people)
     };
-    records(server).into_iter().filter_map(one).collect()
+    shown(server).into_iter().map(|(cursor, _, _)| cursor).enumerate().flat_map(of).collect()
 }
 
 #[test]
@@ -102,16 +105,19 @@ fn an_import_keeps_quotes_reactions_and_edits() {
     let report = import(&mut server, &dir, &bundle(&messages()), false);
     assert_eq!(dry, report, "a dry run says what a real one does");
     assert!(report.ok(), "{:?}", report.refusals);
-    assert_eq!((report.messages_added, report.reactions_added, report.reactions_taken_back), (5, 2, 0));
+    assert_eq!((report.messages_added, report.reactions_added, report.reactions_taken_back), (5, 3, 0));
     assert_eq!(report.quotes_left_out, ["lost", "thread"], "a message not in the room, and a reply in a thread");
     let written: Value = serde_json::from_str(&report_json(&report, false)).unwrap();
-    assert_eq!((&written["reactions_added"], &written["quotes_left_out"]), (&json!(2), &json!(["lost", "thread"])));
+    assert_eq!((&written["reactions_added"], &written["quotes_left_out"]), (&json!(3), &json!(["lost", "thread"])));
 
     let check = |server: &DurableServer| {
         let shown = shown(server);
         let texts: Vec<(&str, bool)> = shown.iter().map(|(_, text, edited)| (text.as_str(), *edited)).collect();
         assert_eq!(texts, [("launch on Monday", true), ("agreed", true), ("and this?", false), ("in the thread", false)]);
-        assert_eq!(reactions(server), [(0, 1, BO.to_owned()), (0, 2, CY.to_owned())]);
+        assert_eq!(
+            reactions(server),
+            [(0, 1.into(), BO.to_owned()), (0, 2.into(), CY.to_owned()), (0, Reaction::of_emoji("\u{1F389}").unwrap(), ANA.to_owned())]
+        );
         let room = server.archive_room("test", "r").unwrap();
         let quote = server.quote_of(room, shown[1].0).unwrap();
         assert_eq!((quote.of, quote.said.unwrap().text.as_str()), (shown[0].0, "launch on Monday"));
@@ -145,12 +151,12 @@ fn a_later_import_brings_reactions_and_quotes_up_to_date() {
     later[0]["reactions"] = json!([{"author": CY, "reaction": "heart"}, {"author": ANA, "reaction": "like"}]);
     later[3]["quotes"] = json!("yes");
     let report = import(&mut server, &dir, &bundle(&later), false);
-    assert_eq!((report.messages_updated, report.reactions_added, report.reactions_taken_back), (2, 1, 1));
+    assert_eq!((report.messages_updated, report.reactions_added, report.reactions_taken_back), (2, 1, 2));
     later[0].as_object_mut().unwrap().remove("reactions");
     assert_eq!(import(&mut server, &dir, &bundle(&later), false).messages_updated, 0);
 
     let check = |server: &DurableServer| {
-        assert_eq!(reactions(server), [(0, 1, ANA.to_owned()), (0, 2, CY.to_owned())]);
+        assert_eq!(reactions(server), [(0, 1.into(), ANA.to_owned()), (0, 2.into(), CY.to_owned())]);
         let (room, shown) = (server.archive_room("test", "r").unwrap(), shown(server));
         assert_eq!(server.quote_of(room, shown[2].0).unwrap().of, shown[1].0);
     };

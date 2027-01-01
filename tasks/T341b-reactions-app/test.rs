@@ -28,7 +28,7 @@ use crewcraft_enroll::EnrollmentCode;
 use crewcraft_enroll::server_trust::RootFingerprint;
 use crewcraft_oidc::{Key, parse_jwks};
 use crewcraft_proto::handshake::ServerSide;
-use crewcraft_proto::request::{FEATURE_FILES, FEATURE_LIST_ROOMS, FEATURE_REACTIONS, FEATURE_SEARCH, FEATURE_THREADS};
+use crewcraft_proto::request::{FEATURE_FILES, FEATURE_LIST_ROOMS, FEATURE_MORE, FEATURE_REACTIONS, FEATURE_SEARCH, FEATURE_THREADS};
 use crewcraft_server::external_signin::{ExternalSignIn, Provider};
 use crewcraft_server::lab_bootstrap::bootstrap_handler_with;
 use crewcraft_server::lab_installation::LabInstallation;
@@ -186,7 +186,7 @@ fn start(state: LabInstallation, clock: &Arc<AtomicU64>, secrets: Vec<[u8; 20]>,
         protocol: ServerSide {
             min_version: 1,
             max_version: 1,
-            features: FEATURE_LIST_ROOMS | FEATURE_SEARCH | FEATURE_FILES | FEATURE_THREADS | FEATURE_REACTIONS,
+            features: FEATURE_LIST_ROOMS | FEATURE_SEARCH | FEATURE_FILES | FEATURE_THREADS | FEATURE_REACTIONS | FEATURE_MORE,
             name: "reactions test server".into(),
         },
     };
@@ -297,16 +297,22 @@ fn a_reaction_reaches_the_other_person_and_can_be_taken_back() {
     let post = cursor_of(&updates, "lunch").unwrap();
 
     // Bob likes it; Alice's app learns who reacted with what.
-    assert!(bob.act(Action::Room(Command::React { room: room.clone(), target: post, reaction: 1, on: true })).is_empty());
-    let liked = vec![(post, vec![(1, vec![BOB.to_owned()])])];
+    assert!(bob.act(Action::Room(Command::React { room: room.clone(), target: post, reaction: 1.into(), on: true })).is_empty());
+    let liked = vec![(post, vec![(1.into(), vec![BOB.to_owned()])])];
     poll_until(&mut alice, "the reaction", |update| matches!(update, Update::Reactions { reactions, .. } if *reactions == liked));
 
     // Bob takes it back; it goes from Alice's app too.
-    assert!(bob.act(Action::Room(Command::React { room: room.clone(), target: post, reaction: 1, on: false })).is_empty());
+    assert!(bob.act(Action::Room(Command::React { room: room.clone(), target: post, reaction: 1.into(), on: false })).is_empty());
     poll_until(&mut alice, "the reaction taken back", |update| matches!(update, Update::Reactions { reactions, .. } if reactions.is_empty()));
 
+    // Any other emoji is one too (task T643).
+    let party = crewcraft_ui_model::Reaction::of_emoji("\u{1F389}").unwrap();
+    assert!(alice.act(Action::Room(Command::React { room: room.clone(), target: post, reaction: party, on: true })).is_empty());
+    let cheered = vec![(post, vec![(party, vec![ALICE.to_owned()])])];
+    poll_until(&mut bob, "the other emoji", |update| matches!(update, Update::Reactions { reactions, .. } if *reactions == cheered));
+
     // A reaction on a message that is not there is refused, and says so.
-    assert!(bob.act(Action::Room(Command::React { room: room.clone(), target: 999, reaction: 2, on: true })).is_empty());
+    assert!(bob.act(Action::Room(Command::React { room: room.clone(), target: 999, reaction: 2.into(), on: true })).is_empty());
     poll_until(&mut bob, "the refused reaction", |update| matches!(update, Update::Failed(_)));
     drop(alice);
     drop(bob);
