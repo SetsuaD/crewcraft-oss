@@ -84,6 +84,7 @@ mod saved_file;
 mod section_drag;
 mod sections;
 pub mod server_keeping;
+pub mod server_look;
 pub mod server_rooms;
 mod share;
 mod share_channel;
@@ -440,6 +441,10 @@ pub enum Update {
     TeamsLike(bool),
     /// Whether the person was an administrator of the server when they signed in (task T572).
     AdministrationOffered(bool),
+    /// Whether the server says how the apps look, so that an administrator can set it (task T654).
+    LookOffered(bool),
+    /// The theme file that `Command::ReadTheme` named, or why it is none.
+    ThemeRead(Result<Vec<u8>, String>),
     /// The answer to `act`, after `Command::Administer`, or why it was not done.
     Administered {
         act: crewcraft_client_core::administration::AdminAct,
@@ -1066,6 +1071,8 @@ impl fmt::Debug for Update {
             Self::ServiceLooks(looks) => f.debug_tuple("ServiceLooks").field(looks).finish(),
             Self::TeamsLike(offered) => f.debug_tuple("TeamsLike").field(offered).finish(),
             Self::LookIntoOffered(offered) => f.debug_tuple("LookIntoOffered").field(offered).finish(),
+            Self::LookOffered(offered) => f.debug_tuple("LookOffered").field(offered).finish(),
+            Self::ThemeRead(read) => f.debug_tuple("ThemeRead").field(&read.as_ref().map(Vec::len)).finish(),
             Self::AdministrationOffered(offered) => f.debug_tuple("AdministrationOffered").field(offered).finish(),
             Self::Administered { answer, .. } => f.debug_struct("Administered").field("done", &answer.is_ok()).finish_non_exhaustive(),
             // What people wrote is not for a log.
@@ -1415,6 +1422,7 @@ pub struct Window {
     feedback: feedback::Feedback,
     administration: administration::Administration,
     server_rooms: server_rooms::ServerRooms,
+    server_look: server_look::ServerLook,
     look_into: look_into::LookInto,
     later: later::Later,
     polls: polls::Polls,
@@ -2280,9 +2288,12 @@ impl Window {
                 if self.administration.offered && !offered {
                     self.administration = administration::Administration::default();
                     self.server_rooms = server_rooms::ServerRooms::default();
+                    self.server_look = server_look::ServerLook::default();
                 }
                 self.administration.offered = offered;
             }
+            Update::LookOffered(offered) => self.server_look.offered = offered,
+            Update::ThemeRead(read) => self.theme_read(read),
             Update::Administered { act, answer } => self.administered(&act, answer),
             Update::ServiceLooks(looks) => self.look_into.service_looks = looks,
             Update::TeamsLike(offered) => self.new_room.likes_offered = offered,
@@ -2611,6 +2622,7 @@ impl Window {
                 self.feedback = feedback::Feedback::default();
                 self.administration = administration::Administration::default();
                 self.server_rooms = server_rooms::ServerRooms::default();
+                self.server_look = server_look::ServerLook::default();
                 self.look_into = look_into::LookInto::default();
                 self.later = later::Later::default();
                 self.polls = polls::Polls::default();
@@ -2698,6 +2710,7 @@ impl Window {
         reading::install(ui.ctx());
         self.prepare_previews(ui.ctx());
         self.size_keys(ui);
+        self.show_tried(ui.ctx());
         // What is drawn now has been said: rooms that go later are a new announcement.
         self.gone.clear();
         self.members.drawn = false;
@@ -2768,6 +2781,7 @@ impl Window {
             self.feedback_ui(ui);
             self.administration_ui(ui);
             self.server_rooms_ui(ui);
+            self.server_look_ui(ui);
             self.look_into_ui(ui);
             self.later_ui(ui);
             self.polls_ui(ui);
@@ -3650,6 +3664,7 @@ impl Window {
                     self.own_devices_button(ui, true);
                     self.administration_button(ui);
                     self.server_rooms_button(ui);
+                    self.server_look_button(ui);
                     self.feedback_button(ui, true);
                     self.about_button(ui, true);
                     if ui.add_sized([ui.available_width(), TOUCH_TARGET], egui::Button::new("Sign out")).clicked() {
@@ -3846,6 +3861,7 @@ impl Window {
             || self.feedback.open
             || self.administration.open
             || self.server_rooms.open
+            || self.server_look.open
             || self.look_into.open
             || self.later.dialog_open()
             || self.polls.dialog_open()

@@ -202,6 +202,8 @@ under `tasks/`.
   They look after rooms they are not in, too: who is there, who owns it, and taking somebody out. They read nothing that is
   written there. `server-rooms [<part of a name or an address>]`, `server-room <short name>`,
   `server-room <short name> member|admin|owner|remove <address>`.
+  And they set how the app looks for everybody: the organization's name, the theme and the colors to begin with, and themes of
+  its own, which they see in their own window before the server gets them (`server-look`).
 - Say what does not work or what would be better with the Feedback button: it goes to the service whoever runs the server
   has named, with a picture of the window only if you want that, and you get the number it was given there.
 - Whoever runs the server sees how much it is used, day by day (`crewcraft-server usage`): people, messages, files and

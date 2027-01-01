@@ -564,7 +564,7 @@ fn pem(label: &str, der: &[u8]) -> String {
 }
 
 /// Write `bytes` to `dir/name`, owner-only, replacing what is there in one step (a new file, then a rename).
-fn replace(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn replace(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let fresh = dir.join(format!("{name}.new"));
     let _ = std::fs::remove_file(&fresh);
     write_new(&fresh, bytes)?;

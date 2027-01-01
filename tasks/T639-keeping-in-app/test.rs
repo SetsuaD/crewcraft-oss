@@ -347,7 +347,7 @@ fn the_app_hears_it_with_the_change_and_nothing_is_changed_that_cannot_be_record
     let direct = state.rooms.open_direct(CY, BOB, &Accounts { store: &state.accounts, authorizer: false }, wall_ms()).unwrap();
     assert_eq!(state.rooms.kept_rooms(&[direct.clone(), notes.clone()]), [(direct.clone(), 7)], "nobody's own notes go");
     let rooms = Mutex::new(state.rooms);
-    let asking = |user| Asking { user, authorizer: false, organization: false, audit: None, rooms: &rooms, now_ms: wall_ms() };
+    let asking = |user| Asking { user, authorizer: false, organization: false, audit: None, rooms: &rooms, look: None, now_ms: wall_ms() };
     let periods = |rooms: &Mutex<DurableServer>| {
         let rooms = rooms.lock().unwrap();
         (rooms.keeping().server(), rooms.keeping().rooms().clone())

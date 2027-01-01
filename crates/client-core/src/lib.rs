@@ -33,6 +33,7 @@ pub use crewcraft_proto::reaction;
 pub use crewcraft_proto::receipts;
 pub use crewcraft_proto::reports;
 pub use crewcraft_proto::series;
+pub use crewcraft_proto::server_look;
 pub use crewcraft_proto::stickers;
 pub use crewcraft_proto::suggestions;
 pub use crewcraft_proto::tabs;

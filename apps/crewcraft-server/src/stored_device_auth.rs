@@ -395,7 +395,7 @@ impl DeviceAuth for StoredDeviceAuth {
         now_ms: u64,
     ) -> Result<Option<Administered>, AuthError> {
         let (authorizer, organization) = (self.asks_authorizer(), self.external.is_some());
-        let asking = Asking { user: &self.user, authorizer, organization, audit: self.audit.as_deref(), rooms, now_ms };
+        let asking = Asking { user: &self.user, authorizer, organization, audit: self.audit.as_deref(), rooms, look: self.look.as_deref(), now_ms };
         self.with_live_store(session, now_ms, |store| administration::administer(store, &asking, act))
     }
 

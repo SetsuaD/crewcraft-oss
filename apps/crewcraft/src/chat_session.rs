@@ -1579,7 +1579,8 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     /// Look after the people and rooms of the server (tasks T572 to T574), and how long messages are kept (task T639). `endpoint` is what an invitation is made for.
     pub fn administer(&mut self, endpoint: &ServerEndpoint, act: AdminAct, deadline: Instant) -> Result<Administered, ChatError> {
         let about_keeping = matches!(act, AdminAct::Kept { .. } | AdminAct::KeepFor { .. });
-        if !self.administers() || about_keeping && !self.says_how_long() {
+        let about_look = matches!(act, AdminAct::Look(_));
+        if !self.administers() || about_keeping && !self.says_how_long() || about_look && !self.server_look_offered() {
             return Err(ChatError::Unsupported);
         }
         let changes = matches!(act, AdminAct::Add { .. } | AdminAct::RemoveDevice { .. } | AdminAct::StartOver { .. } | AdminAct::RoomMember { .. });
@@ -1599,6 +1600,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                             AdminAnswer::Rooms { rooms, more } => Ok(Administered::Rooms { rooms, more }),
                             AdminAnswer::RoomPeople { people, more } => Ok(Administered::RoomPeople { people, more }),
                             AdminAnswer::Kept(kept) => Ok(Administered::Kept(kept)),
+                            AdminAnswer::Look(now) => Ok(Administered::Look(now)),
                             AdminAnswer::Invitation(invitation) => invited(endpoint, &invitation).map(Administered::Invited),
                         };
                     }

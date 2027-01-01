@@ -475,7 +475,8 @@ that name and port.
 Each change is in the audit log (`crewcraft-server audit`) with the administrator's name: `person.add`, `person.invite`,
 `device.revoke`, `person.reset`, `person.left`, `room.role <room> <role> <person>` and `room.remove <room> <person>`. Looking
 at rooms is there too: `room.list <words>` and `room.people <room>`; and a change to how long
-messages are kept is `retention.set`, as below. The entry is written first; when it cannot be written, nothing is changed or
+messages are kept is `retention.set`, as below, and what an administrator does to the look of the app is there as well
+([How the app looks](#how-the-app-looks-for-your-organization)). The entry is written first; when it cannot be written, nothing is changed or
 shown. Name as administrators only people you trust with every account that has no role: whoever may let somebody start over and invite them
 again could take their place, and only the audit log would show it.
 
@@ -913,6 +914,16 @@ mode = "system"                    # as the device is set ("system"), "light" or
 [theme-groups]                     # optional: a theme that is not named here is for everybody
 example-org-night = "night-shift"  # groups of people with commas between them
 ```
+
+An administrator sets all of this in the app instead (Ctrl+K, "Set the look of the app for everybody", or on a phone under
+Account): the name, the theme and the colors to begin with, and who may use a theme. "Add a theme" takes a theme file on
+their computer and shows it in their own window first; the server gets it when they say so, and a file with the id of a theme
+that is there takes its place. A phone adds no theme. In the command-line chat it is `server-look`, which says how it is now,
+`server-look name <name>|none`, `server-look theme <id>|none`, `server-look colors device|light|dark`, `server-look add <theme
+file> [| <group>, <group>]`, `server-look for <id> everybody|<group>, <group>` and `server-look remove <id>`. The app writes the
+same files, so both ways can be mixed, but comments in `appearance.toml` are gone afterwards. While the files do not check out,
+the app changes nothing. The audit log has `look.set <name> <theme> <colors>`, `theme.add <id> <groups>`, `theme.for <id>
+<groups>` and `theme.remove <id>`.
 
 `crewcraft-server look /var/lib/crewcraft` says what the files come to, or what is wrong with them. They count without a
 restart: an app asks when it connects and every ten minutes, and changes its look while it is open. It keeps what it got, so

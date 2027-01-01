@@ -19,6 +19,8 @@
 //!
 //! How long messages are kept is the same as with the command `retention`, in the same words in the audit log, for the server and
 //! for the rooms they look after. They are not told of a hold.
+//!
+//! How the apps look (task T654) is what `server_look` keeps in files, and this changes the same files.
 
 use crewcraft_accounts::identity::normalize_email;
 use crewcraft_proto::administration::{AdminAct, AdminAnswer, Farewell, Invitation, Listed, MAX_LISTED, MAX_NAMED, Standing, encode_administration};
@@ -28,9 +30,11 @@ use crewcraft_proto::keeping::Keep;
 use crewcraft_proto::members::MemberChange;
 use crewcraft_proto::message::CodecError;
 use crewcraft_proto::request::{Response, encode_response};
+use crewcraft_proto::server_look::{Colors, LookAct, LookSettings};
 use crewcraft_server_core::account_store::{AccountStore, AppendLog};
 use crewcraft_server_core::dispatch::{
-    E_BAD_TEXT, E_CONFLICT, E_LAST_OWNER, E_NO_SUCH_DEVICE, E_NO_SUCH_PERSON, E_NO_SUCH_ROOM, E_NOT_ALLOWED, E_OTHER,
+    E_BAD_FILE, E_BAD_TEXT, E_CONFLICT, E_LAST_OWNER, E_NO_SUCH_DEVICE, E_NO_SUCH_FILE, E_NO_SUCH_PERSON, E_NO_SUCH_ROOM, E_NOT_ALLOWED, E_OTHER,
+    E_ROOM_FULL,
 };
 use crewcraft_server_core::durable::DurableServer;
 use crewcraft_server_core::keeping::Period;
@@ -43,6 +47,7 @@ use std::sync::Mutex;
 use crate::audit_file::Audit;
 use crate::keeping_admin::AS_SERVER;
 use crate::lab_admin::{self, DisplayFailed, IssuedCode, ProtectedDisplay};
+use crate::server_look::{LookFiles, Unchanged};
 
 /// What came of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +69,8 @@ pub struct Asking<'a> {
     pub organization: bool,
     pub audit: Option<&'a Audit>,
     pub rooms: &'a Mutex<DurableServer>,
+    /// The files that say how the apps look (task T654).
+    pub look: Option<&'a LookFiles>,
     pub now_ms: u64,
 }
 
@@ -232,6 +239,49 @@ fn carry_out<L: AppendLog>(accounts: &mut AccountStore<L>, asking: &Asking<'_>, 
             }
             Ok(Administered::Answer(AdminAnswer::Kept(kept)))
         }
+        AdminAct::Look(act) => {
+            let files = asking.look.ok_or(E_OTHER)?;
+            let groups = asking.rooms.lock().map_err(|_| E_OTHER)?.group_names();
+            let words = look_words(act);
+            let recorded = || record(&words.iter().map(String::as_str).collect::<Vec<_>>()).is_ok();
+            files.change(act, groups, recorded).map(|now| Administered::Answer(AdminAnswer::Look(now))).map_err(|why| match why {
+                Unchanged::BadText => E_BAD_TEXT,
+                Unchanged::BadFile => E_BAD_FILE,
+                Unchanged::NoSuchTheme => E_NO_SUCH_FILE,
+                Unchanged::NoSuchGroup => E_NO_SUCH_PERSON,
+                Unchanged::Full => E_ROOM_FULL,
+                Unchanged::NotRecorded => E_OTHER,
+                Unchanged::BadFilesNow(error) => {
+                    eprintln!("crewcraft-server: the look cannot be changed from the app: {error}");
+                    E_CONFLICT
+                }
+                Unchanged::NotWritten(error) => {
+                    eprintln!("crewcraft-server: the look could not be written: {error}");
+                    E_OTHER
+                }
+            })
+        }
+    }
+}
+
+/// What the audit log says of a change to the look.
+fn look_words(act: &LookAct) -> Vec<String> {
+    let for_whom = |groups: &[String]| if groups.is_empty() { "everybody".to_owned() } else { groups.join(",") };
+    let id = |file: &[u8]| crewcraft_theme::load_addon(file).map_or("none".to_owned(), |addon| addon.theme.id);
+    match act {
+        LookAct::Read => Vec::new(),
+        LookAct::Set(LookSettings { colors, organization, theme }) => {
+            let colors = match colors {
+                Colors::AsDevice => "system",
+                Colors::Light => "light",
+                Colors::Dark => "dark",
+            };
+            let or_none = |text: &Option<String>| text.clone().unwrap_or("none".into());
+            vec!["look.set".into(), or_none(organization), or_none(theme), colors.into()]
+        }
+        LookAct::Add { file, groups } => vec!["theme.add".into(), id(file), for_whom(groups)],
+        LookAct::For { theme, groups } => vec!["theme.for".into(), theme.clone(), for_whom(groups)],
+        LookAct::Remove { theme } => vec!["theme.remove".into(), theme.clone()],
     }
 }
 
@@ -303,7 +353,7 @@ pub fn frames(id: u32, done: &Administered) -> Result<Vec<u8>, CodecError> {
                 AdminAnswer::People { people, .. } => people.len(),
                 AdminAnswer::Rooms { rooms, .. } => rooms.len(),
                 AdminAnswer::RoomPeople { people, .. } => people.len(),
-                AdminAnswer::Invitation(_) | AdminAnswer::Farewell(_) | AdminAnswer::Kept(_) => 1,
+                AdminAnswer::Invitation(_) | AdminAnswer::Farewell(_) | AdminAnswer::Kept(_) | AdminAnswer::Look(_) => 1,
             };
             (Response::Ok { cursor: count as u64 }, Some(encode_administration(id, answer)?))
         }

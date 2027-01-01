@@ -3,7 +3,7 @@
 //!
 //! Owns: the choice between the two, what becomes of the files chosen, and how many of those chosen for or dropped on a
 //! message still fit in it. Called by: the composer and the updates in `lib.rs`, `go_to.rs`, the library, a shared
-//! document and the person's card. The typed path's entry for a message is `Window::attach_ui`; a phone's pickers are
+//! document, the person's card and the look of the server. The typed path's entry for a message is `Window::attach_ui`; a phone's pickers are
 //! `phone_files.rs`.
 
 use std::path::PathBuf;
@@ -23,6 +23,8 @@ pub enum FilesFor {
     Library { room: String, put: Put },
     /// The person's profile picture.
     Picture,
+    /// A theme for the server (task T654).
+    Theme,
 }
 
 impl FilesFor {
@@ -71,6 +73,7 @@ impl Window {
             FilesFor::Library { put: Put::Share { share, .. }, .. } => self.type_shared_path(share),
             FilesFor::Library { room, put } => self.type_library_path(&room, put),
             FilesFor::Picture => self.directory.picture.type_a_path(),
+            FilesFor::Theme => self.type_theme_path(),
         }
     }
 
@@ -94,6 +97,7 @@ impl Window {
                 self.actions.extend(files.into_iter().map(put));
             }
             FilesFor::Picture => self.actions.extend(files.pop().map(|path| self.directory.picture.give(Some(path)))),
+            FilesFor::Theme => self.actions.extend(files.pop().map(|path| Action::Room(Command::ReadTheme { path }))),
         }
     }
 

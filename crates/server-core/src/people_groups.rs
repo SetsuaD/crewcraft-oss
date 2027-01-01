@@ -79,6 +79,11 @@ impl DurableServer {
         self.record(&Op::PeopleGroup { name: name.to_owned(), person: person.to_owned(), on })
     }
 
+    /// The names of all groups.
+    pub fn group_names(&self) -> Vec<String> {
+        self.server.groups().keys().cloned().collect()
+    }
+
     /// The names of the groups that `user` is in.
     pub fn groups_of(&self, user: &str) -> Vec<String> {
         self.server.groups().iter().filter(|(_, people)| people.contains(user)).map(|(name, _)| name.clone()).collect()

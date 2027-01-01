@@ -10,9 +10,19 @@
 //!   MAX_THEME_ID) | u8 n (0 to MAX_THEMES) | n × (u32 length (1 to MAX_THEME) | the theme file)`. An empty name or theme is
 //!   none. `theme` is one of the files or a theme every app has.
 //!
+//! An administrator sets all of it from the app (task T654): `administration` has the request and the answer, whose parts are
+//! here, in the order of [`LookAct`] and [`LookNow`]:
+//! - what to do: `u8 0` read; `1` the settings `u8 colors | str organization | str theme`, as above; `2` a theme file to add, or
+//!   to put in place of the one with its id: `u32 length | file | groups`; `3` who may use a theme: `str theme | groups`; `4`
+//!   remove a theme: `str theme`. Groups are `u8 n (0 to MAX_GROUPS) | n × str`, and none is everybody.
+//! - how it is now: the settings, then `u8 n | n × (str id | str name | str version | groups)`, then the names of all groups of
+//!   people there are: `u16 n (0 to people_groups::MAX_GROUPS) | n × str`.
+//!
 //! Only the files a person may use are sent to them. What a theme file says is `crewcraft-theme`'s.
 
+use crate::mention::MAX_NAME;
 use crate::message::CodecError;
+use crate::people_groups;
 use crate::request::{read_array, read_string, read_u32, write_str};
 
 /// The first byte of the frame.
@@ -32,6 +42,12 @@ pub type LookHash = [u8; 32];
 /// What an answer brings: nothing when the app has the look already, or the hash the server gives and the encoded look.
 pub type Brought = Option<(LookHash, Vec<u8>)>;
 
+/// The most groups of people a theme is for.
+pub const MAX_GROUPS: usize = 20;
+/// The longest name of a theme, in bytes: 64 characters of any script.
+const MAX_THEME_NAME: usize = 256;
+const MAX_VERSION: usize = 32;
+
 /// Light, dark, or as the device is set.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Colors {
@@ -39,6 +55,193 @@ pub enum Colors {
     AsDevice,
     Light,
     Dark,
+}
+
+impl Colors {
+    fn code(self) -> u8 {
+        match self {
+            Self::AsDevice => 0,
+            Self::Light => 1,
+            Self::Dark => 2,
+        }
+    }
+
+    fn read(bytes: &[u8], pos: &mut usize) -> Result<Self, CodecError> {
+        match read_array(bytes, pos)? {
+            [0] => Ok(Self::AsDevice),
+            [1] => Ok(Self::Light),
+            [2] => Ok(Self::Dark),
+            [other] => Err(CodecError::BadKind(other)),
+        }
+    }
+}
+
+/// What an administrator sets for everybody.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LookSettings {
+    pub colors: Colors,
+    pub organization: Option<String>,
+    /// The id of the theme to begin with.
+    pub theme: Option<String>,
+}
+
+impl LookSettings {
+    fn write(&self, out: &mut Vec<u8>) -> Result<(), CodecError> {
+        out.push(self.colors.code());
+        write_str(out, self.organization.as_deref().unwrap_or_default(), 0, MAX_ORGANIZATION)?;
+        write_str(out, self.theme.as_deref().unwrap_or_default(), 0, MAX_THEME_ID)
+    }
+
+    fn read(bytes: &[u8], pos: &mut usize) -> Result<Self, CodecError> {
+        Ok(Self {
+            colors: Colors::read(bytes, pos)?,
+            organization: Some(read_string(bytes, pos, 0, MAX_ORGANIZATION)?).filter(|name| !name.is_empty()),
+            theme: Some(read_string(bytes, pos, 0, MAX_THEME_ID)?).filter(|id| !id.is_empty()),
+        })
+    }
+}
+
+/// What an administrator does to the look of a server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LookAct {
+    /// Say how it is.
+    Read,
+    Set(LookSettings),
+    /// Add the theme of this file, or put it in place of the one with its id, for these groups of people or for everybody.
+    Add {
+        file: Vec<u8>,
+        groups: Vec<String>,
+    },
+    /// The theme with this id is for these groups, or for everybody.
+    For {
+        theme: String,
+        groups: Vec<String>,
+    },
+    Remove {
+        theme: String,
+    },
+}
+
+/// A theme of the server's own, as an administrator reads of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedTheme {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// Who may use it: the people of these groups, or everybody when there are none.
+    pub groups: Vec<String>,
+}
+
+/// How a server wants the apps to look now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LookNow {
+    pub settings: LookSettings,
+    pub themes: Vec<ListedTheme>,
+    /// The names of the server's groups of people, for choosing some.
+    pub groups: Vec<String>,
+}
+
+fn write_groups(out: &mut Vec<u8>, groups: &[String]) -> Result<(), CodecError> {
+    out.push(u8::try_from(groups.len()).ok().filter(|n| usize::from(*n) <= MAX_GROUPS).ok_or(CodecError::FieldLength)?);
+    groups.iter().try_for_each(|group| write_str(out, group, 1, MAX_NAME))
+}
+
+fn read_groups(bytes: &[u8], pos: &mut usize) -> Result<Vec<String>, CodecError> {
+    let [count] = read_array(bytes, pos)?;
+    if usize::from(count) > MAX_GROUPS {
+        return Err(CodecError::FieldLength);
+    }
+    (0..count).map(|_| read_string(bytes, pos, 1, MAX_NAME)).collect()
+}
+
+fn write_file(out: &mut Vec<u8>, file: &[u8]) -> Result<(), CodecError> {
+    let length = u32::try_from(file.len()).ok().filter(|_| is_size(file.len())).ok_or(CodecError::FieldLength)?;
+    out.extend_from_slice(&length.to_be_bytes());
+    out.extend_from_slice(file);
+    Ok(())
+}
+
+fn read_file(bytes: &[u8], pos: &mut usize) -> Result<Vec<u8>, CodecError> {
+    let length = read_u32(bytes, pos)? as usize;
+    if !is_size(length) {
+        return Err(CodecError::FieldLength);
+    }
+    let file = bytes.get(*pos..*pos + length).ok_or(CodecError::Truncated)?;
+    *pos += length;
+    Ok(file.to_vec())
+}
+
+pub(crate) fn write_look_act(out: &mut Vec<u8>, act: &LookAct) -> Result<(), CodecError> {
+    match act {
+        LookAct::Read => out.push(0),
+        LookAct::Set(settings) => {
+            out.push(1);
+            settings.write(out)?;
+        }
+        LookAct::Add { file, groups } => {
+            out.push(2);
+            write_file(out, file)?;
+            write_groups(out, groups)?;
+        }
+        LookAct::For { theme, groups } => {
+            out.push(3);
+            write_str(out, theme, 1, MAX_THEME_ID)?;
+            write_groups(out, groups)?;
+        }
+        LookAct::Remove { theme } => {
+            out.push(4);
+            write_str(out, theme, 1, MAX_THEME_ID)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn read_look_act(bytes: &[u8], pos: &mut usize) -> Result<LookAct, CodecError> {
+    Ok(match read_array(bytes, pos)? {
+        [0] => LookAct::Read,
+        [1] => LookAct::Set(LookSettings::read(bytes, pos)?),
+        [2] => LookAct::Add { file: read_file(bytes, pos)?, groups: read_groups(bytes, pos)? },
+        [3] => LookAct::For { theme: read_string(bytes, pos, 1, MAX_THEME_ID)?, groups: read_groups(bytes, pos)? },
+        [4] => LookAct::Remove { theme: read_string(bytes, pos, 1, MAX_THEME_ID)? },
+        [other] => return Err(CodecError::BadKind(other)),
+    })
+}
+
+pub(crate) fn write_look_now(out: &mut Vec<u8>, now: &LookNow) -> Result<(), CodecError> {
+    now.settings.write(out)?;
+    out.push(u8::try_from(now.themes.len()).ok().filter(|n| usize::from(*n) <= MAX_THEMES).ok_or(CodecError::FieldLength)?);
+    for theme in &now.themes {
+        write_str(out, &theme.id, 1, MAX_THEME_ID)?;
+        write_str(out, &theme.name, 1, MAX_THEME_NAME)?;
+        write_str(out, &theme.version, 1, MAX_VERSION)?;
+        write_groups(out, &theme.groups)?;
+    }
+    let count = u16::try_from(now.groups.len()).ok().filter(|_| now.groups.len() <= people_groups::MAX_GROUPS).ok_or(CodecError::FieldLength)?;
+    out.extend_from_slice(&count.to_be_bytes());
+    now.groups.iter().try_for_each(|group| write_str(out, group, 1, MAX_NAME))
+}
+
+pub(crate) fn read_look_now(bytes: &[u8], pos: &mut usize) -> Result<LookNow, CodecError> {
+    let settings = LookSettings::read(bytes, pos)?;
+    let [count] = read_array(bytes, pos)?;
+    if usize::from(count) > MAX_THEMES {
+        return Err(CodecError::FieldLength);
+    }
+    let mut themes = Vec::with_capacity(count.into());
+    for _ in 0..count {
+        themes.push(ListedTheme {
+            id: read_string(bytes, pos, 1, MAX_THEME_ID)?,
+            name: read_string(bytes, pos, 1, MAX_THEME_NAME)?,
+            version: read_string(bytes, pos, 1, MAX_VERSION)?,
+            groups: read_groups(bytes, pos)?,
+        });
+    }
+    let count = u16::from_be_bytes(read_array(bytes, pos)?);
+    if usize::from(count) > people_groups::MAX_GROUPS {
+        return Err(CodecError::FieldLength);
+    }
+    let groups = (0..count).map(|_| read_string(bytes, pos, 1, MAX_NAME)).collect::<Result<_, _>>()?;
+    Ok(LookNow { settings, themes, groups })
 }
 
 /// How the organization wants the app to look. Empty when it says nothing.
@@ -54,31 +257,19 @@ pub struct ServerLook {
 
 impl ServerLook {
     pub fn encode(&self) -> Result<Vec<u8>, CodecError> {
-        let mut out = vec![match self.colors {
-            Colors::AsDevice => 0,
-            Colors::Light => 1,
-            Colors::Dark => 2,
-        }];
+        let mut out = vec![self.colors.code()];
         write_str(&mut out, self.organization.as_deref().unwrap_or_default(), 0, MAX_ORGANIZATION)?;
         write_str(&mut out, self.theme.as_deref().unwrap_or_default(), 0, MAX_THEME_ID)?;
         out.push(u8::try_from(self.themes.len()).ok().filter(|n| usize::from(*n) <= MAX_THEMES).ok_or(CodecError::FieldLength)?);
         for theme in &self.themes {
-            let length = u32::try_from(theme.len()).ok().filter(|_| is_size(theme.len())).ok_or(CodecError::FieldLength)?;
-            out.extend_from_slice(&length.to_be_bytes());
-            out.extend_from_slice(theme);
+            write_file(&mut out, theme)?;
         }
         Ok(out)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
         let mut pos = 0;
-        let [colors] = read_array(bytes, &mut pos)?;
-        let colors = match colors {
-            0 => Colors::AsDevice,
-            1 => Colors::Light,
-            2 => Colors::Dark,
-            other => return Err(CodecError::BadKind(other)),
-        };
+        let colors = Colors::read(bytes, &mut pos)?;
         let organization = Some(read_string(bytes, &mut pos, 0, MAX_ORGANIZATION)?).filter(|name| !name.is_empty());
         let theme = Some(read_string(bytes, &mut pos, 0, MAX_THEME_ID)?).filter(|id| !id.is_empty());
         let [count] = read_array(bytes, &mut pos)?;
@@ -87,13 +278,7 @@ impl ServerLook {
         }
         let mut themes = Vec::with_capacity(count.into());
         for _ in 0..count {
-            let length = read_u32(bytes, &mut pos)? as usize;
-            if !is_size(length) {
-                return Err(CodecError::FieldLength);
-            }
-            let file = bytes.get(pos..pos + length).ok_or(CodecError::Truncated)?;
-            themes.push(file.to_vec());
-            pos += length;
+            themes.push(read_file(bytes, &mut pos)?);
         }
         if pos == bytes.len() { Ok(Self { colors, organization, theme, themes }) } else { Err(CodecError::TrailingBytes) }
     }

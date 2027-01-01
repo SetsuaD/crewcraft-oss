@@ -1,13 +1,15 @@
 //! How the organization wants the app to look (task T653), kept between runs: the file `server-look` in the app's data folder,
 //! so the sign-in page looks like that too, and so does the app without a connection.
 //!
-//! Owns: whether a look arrived whole, reading and writing that file, in the format of `crewcraft_proto::server_look`, and the command `look` of the text
-//! interface. Called by `app`, `chat_session` and `main`. The server the person signs in to says what is in it, and it holds nothing about
-//! anyone.
+//! Owns: whether a look arrived whole, reading and writing that file, in the format of `crewcraft_proto::server_look`, reading a
+//! theme file that an administrator gives (task T654), and the command `look` of the text interface. Called by `app`,
+//! `chat_session`, `worker`, `look_commands` and `main`. The server the person signs in to says what is in the file, and it holds
+//! nothing about anyone.
 
+use std::io::Read;
 use std::path::Path;
 
-use crewcraft_proto::server_look::{Colors, LookHash, ServerLook};
+use crewcraft_proto::server_look::{Colors, LookHash, MAX_THEME, ServerLook};
 use crewcraft_theme::load_addon;
 use sha2::{Digest, Sha256};
 
@@ -23,6 +25,15 @@ pub const COMMANDS: &str = "look";
 /// The look a server sent as `bytes` with its `hash`, if it arrived whole and this app can read it.
 pub fn arrived(hash: &LookHash, bytes: &[u8]) -> Option<ServerLook> {
     (Sha256::digest(bytes).as_slice() == hash).then(|| ServerLook::decode(bytes).ok()).flatten()
+}
+
+/// The theme file at `path`, or why it cannot be one of a server's.
+pub fn theme_at(path: &Path) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    let file = std::fs::File::open(path).map_err(|error| format!("The file was not read: {error}."))?;
+    // One more than is allowed, so that a larger one is refused as that.
+    file.take(MAX_THEME as u64 + 1).read_to_end(&mut bytes).map_err(|error| format!("The file was not read: {error}."))?;
+    load_addon(&bytes).map(|_| bytes).map_err(|error| format!("This theme cannot be used: {error}."))
 }
 
 /// What is kept in `dir`. Nothing of a file that is not there, or that does not check out: the server is asked again anyway.

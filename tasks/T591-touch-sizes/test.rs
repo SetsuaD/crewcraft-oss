@@ -84,6 +84,7 @@ fn phone() -> Harness<'static, Window> {
         Update::LookIntoOffered(true),
         Update::TeamsLike(true),
         Update::AdministrationOffered(true),
+        Update::LookOffered(true),
         Update::FindOffered(true),
         Update::NotesOffered(true),
         Update::MeetingRolesOffered(true),

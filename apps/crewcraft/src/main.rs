@@ -26,6 +26,7 @@ use crewcraft::lab_client::LabSession;
 use crewcraft::lab_device::{LabDevice, LabDeviceKey};
 use crewcraft::library_commands::{self, COMMANDS as LIBRARY_COMMANDS};
 use crewcraft::library_tree::{self, Shown};
+use crewcraft::look_commands::{self, COMMANDS as SERVER_LOOK_COMMANDS};
 use crewcraft::look_file::{self, COMMANDS as LOOK_COMMANDS};
 use crewcraft::meeting_commands;
 use crewcraft::people_commands;
@@ -789,7 +790,7 @@ fn chat_loop(device: &LabDevice<'_>, endpoint: &ServerEndpoint, email: &str, roo
                     session = Some(open);
                     println!("Signed in.");
                     println!(
-                        "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {PLACE_COMMANDS}, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {TEAM_COMMANDS}, {LIBRARY_COMMANDS}, {STICKER_COMMANDS}, {LOOK_COMMANDS}, {TAB_COMMANDS}, {REACTION_COMMANDS}, {SHARE_COMMANDS}, {}, {}, quit.",
+                        "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {PLACE_COMMANDS}, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {TEAM_COMMANDS}, {LIBRARY_COMMANDS}, {STICKER_COMMANDS}, {LOOK_COMMANDS}, {SERVER_LOOK_COMMANDS}, {TAB_COMMANDS}, {REACTION_COMMANDS}, {SHARE_COMMANDS}, {}, {}, quit.",
                         room_commands::COMMANDS,
                         meeting_commands::COMMANDS
                     );
@@ -886,6 +887,7 @@ fn chat_loop(device: &LabDevice<'_>, endpoint: &ServerEndpoint, email: &str, roo
                 .or_else(|| device_commands::invite(active, endpoint, command))
                 .or_else(|| device_commands::run(active, command))
                 .or_else(|| people_commands::run(active, endpoint, command))
+                .or_else(|| look_commands::run(active, endpoint, command))
             {
                 match answer {
                     Ok(said) => println!("{said}"),
@@ -893,7 +895,7 @@ fn chat_loop(device: &LabDevice<'_>, endpoint: &ServerEndpoint, email: &str, roo
                 }
             } else {
                 println!(
-                    "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {PLACE_COMMANDS}, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {TEAM_COMMANDS}, {LIBRARY_COMMANDS}, {STICKER_COMMANDS}, {LOOK_COMMANDS}, {TAB_COMMANDS}, {REACTION_COMMANDS}, {SHARE_COMMANDS}, {}, {}, {}, {}, signin, quit.",
+                    "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {PLACE_COMMANDS}, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {TEAM_COMMANDS}, {LIBRARY_COMMANDS}, {STICKER_COMMANDS}, {LOOK_COMMANDS}, {SERVER_LOOK_COMMANDS}, {TAB_COMMANDS}, {REACTION_COMMANDS}, {SHARE_COMMANDS}, {}, {}, {}, {}, signin, quit.",
                     room_commands::COMMANDS,
                     meeting_commands::COMMANDS,
                     device_commands::COMMANDS,

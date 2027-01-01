@@ -38,6 +38,7 @@ pub mod library_tree;
 pub mod license_files;
 pub mod link_previews;
 pub mod local_clock;
+pub mod look_commands;
 pub mod look_file;
 pub mod loopback;
 mod mail_text;

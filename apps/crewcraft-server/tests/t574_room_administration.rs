@@ -322,7 +322,7 @@ fn the_app_is_told_and_nothing_is_seen_or_done_that_cannot_be_recorded() {
 
     let mut state = fixture.reopen();
     let rooms = Mutex::new(state.rooms);
-    let asking = |user| Asking { user, authorizer: false, organization: false, audit: None, rooms: &rooms, now_ms: wall_ms() };
+    let asking = |user| Asking { user, authorizer: false, organization: false, audit: None, rooms: &rooms, look: None, now_ms: wall_ms() };
     let remove = make(BOB, MemberChange::Remove, MemberRole::Admin);
     for act in [&all, &look, &remove] {
         assert_eq!(administer(&mut state.accounts, &asking(ALICE), act), Done::Refused(99), "{act:?}");

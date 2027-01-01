@@ -313,7 +313,7 @@ fn the_app_is_told_and_nothing_is_done_that_cannot_be_recorded() {
 
     let mut state = fixture.reopen();
     let rooms = Mutex::new(state.rooms);
-    let asking = Asking { user: ALICE, authorizer: false, organization: false, audit: None, rooms: &rooms, now_ms: wall_ms() };
+    let asking = Asking { user: ALICE, authorizer: false, organization: false, audit: None, rooms: &rooms, look: None, now_ms: wall_ms() };
     assert_eq!(administer(&mut state.accounts, &asking, &leaves("", true)), Done::Refused(99));
     assert!(state.accounts.knows(CY));
     assert_eq!(rooms.lock().unwrap().server().room(&gate).unwrap().role(CY), Some(Role::Owner));

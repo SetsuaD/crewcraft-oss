@@ -73,7 +73,7 @@ use crewcraft_proto::polls::{NewPoll, Polls};
 use crewcraft_proto::receipts::Receipts;
 use crewcraft_proto::reports::{Handle, Reports};
 use crewcraft_proto::room_details::Detail;
-use crewcraft_proto::server_look::{LookHash, ServerLook};
+use crewcraft_proto::server_look::{LookAct, LookHash, ServerLook};
 use crewcraft_proto::suggestions::Suggested;
 use crewcraft_proto::teams::{ChannelKind, SharedChannel, Team, TeamAsk};
 use crewcraft_proto::work_hours::{AllHours, Hours};
@@ -369,6 +369,8 @@ pub enum Event {
         person: String,
         bytes: Vec<u8>,
     },
+    /// The theme file of `Command::ReadTheme`, which checked out, or what is wrong with it.
+    ThemeRead(Result<Vec<u8>, String>),
     /// What `Command::SetPicture` said holds, or why it does not.
     PictureSet(Result<(), String>),
     /// Whether the server says who writes a message, before every `SignedIn` (task T483).
@@ -381,6 +383,8 @@ pub enum Event {
     TeamsLike(bool),
     /// Whether the person was an administrator of the server when they signed in (task T572).
     AdministrationOffered(bool),
+    /// Whether the server says how the apps look (task T654).
+    LookOffered(bool),
     /// The answer to `act`, after `Command::Administer`, or why it was not done.
     Administered {
         act: AdminAct,
@@ -2290,6 +2294,7 @@ impl Run {
                 Some(Input::Command(Command::Directory(ask))) => self.directory(ask),
                 Some(Input::Command(Command::ShowPicture { person })) => self.show_picture(person),
                 Some(Input::Command(Command::SetPicture { path })) => self.set_picture(path.map_or(Ok(Vec::new()), |path| picture_at(&path))),
+                Some(Input::Command(Command::ReadTheme { path })) => self.emit(Event::ThemeRead(crate::look_file::theme_at(&path))),
                 Some(Input::PictureCopy(path)) => {
                     // The copy goes here, before the window hears what came of it.
                     let picture = picture_at(&OwnCopy(path).0);
@@ -2698,6 +2703,7 @@ impl Run {
         let polls_offered = session.polls_offered();
         let finds = session.finds();
         let administers = session.administers();
+        let says_look = session.server_look_offered();
         let looks_into = session.looks_into();
         let a_service_looks = session.a_service_looks();
         let teams_like = session.makes_teams_like();
@@ -2780,6 +2786,7 @@ impl Run {
         self.emit(Event::PollsOffered(polls_offered));
         self.emit(Event::FindOffered(finds));
         self.emit(Event::AdministrationOffered(administers));
+        self.emit(Event::LookOffered(says_look));
         self.emit(Event::LookIntoOffered(looks_into));
         self.emit(Event::ServiceLooks(a_service_looks));
         self.emit(Event::TeamsLike(teams_like));
@@ -4188,6 +4195,7 @@ impl Run {
                 | AdminAct::RoomPeople { .. }
                 | AdminAct::Kept { .. }
                 | AdminAct::KeepFor { now: false, .. }
+                | AdminAct::Look(LookAct::Read)
         );
         let kept_anew = matches!(act, AdminAct::KeepFor { now: true, .. });
         let answer = match self.session.as_mut().map(|session| session.administer(&self.endpoint, act.clone())) {
@@ -4205,6 +4213,10 @@ impl Run {
                 })
             }
         };
+        // Their own app looks like that at once.
+        if changes && matches!(act, AdminAct::Look(_)) {
+            self.next_look_check = Instant::now();
+        }
         // The person's own rooms say it from now on, without waiting for the next room list.
         if kept_anew && answer.is_ok() {
             self.follow_new_rooms();

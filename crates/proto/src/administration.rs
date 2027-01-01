@@ -1,4 +1,4 @@
-//! Looking after the people and rooms of a server from the app (docs/SERVER.md, tasks T572 to T574 and T639), announced by `more::ADMINISTRATION` to the
+//! Looking after the people and rooms of a server from the app (docs/SERVER.md, tasks T572 to T574, T639 and T654), announced by `more::ADMINISTRATION` to the
 //! administrators of the server and to nobody else.
 //!
 //! Owns: `AdminAct`, `Listed`, `Standing`, `Invitation`, `AdminAnswer` and their codec. Used by: `request` (the request), the
@@ -16,6 +16,7 @@
 //!   11 how long messages are kept (task T639, only with `more::KEEPING`): `str room (empty: the whole server)`
 //!   12 keep them for another time (likewise): `str room (empty: the whole server) | u32 period | u8 do`, the period as
 //!   `keeping` has it, 0 to only say what would be so
+//!   13 how the apps look (task T654, only with `more::SERVER_LOOK`): what to do, as `server_look` has it
 //! - answered `Ok { cursor }`: for 3, 5, 6 and 10 how much changed. For 2 a devices frame follows (`devices`, tag 157). For the
 //!   others the administration frame follows: `u8 197 | u32 id | u8 what`, then
 //!   1 people, by address: `u8 more | u16 n | n x (str address | u8 standing | u16 devices | u8 roles)`, standing 1 to 3 as
@@ -24,6 +25,7 @@
 //!   7 what it means: `u32 devices | u32 rooms | u32 conversations | u8 more | u16 n | n x (str room | str owner) | u16 k | k x str
 //!   room`, as `Farewell` has them
 //!   11 how long messages are kept: `u32 the server's period | u32 the room's | u32 messages older than that`, as `Kept` has them
+//!   13 how the apps look: as `server_look` has it
 //!   8 rooms, by short name: `u8 more | u16 n | n x (str short name | str name | u32 people | u8 archived | str owner)`, the
 //!   owner empty when nobody who can sign in owns it
 //!   9 who is in it, by address: `u8 more | u16 n | n x (str address | u8 role)`
@@ -33,6 +35,7 @@ use crate::members::{MAX_LISTED_MEMBERS, MemberChange, MemberRole};
 use crate::message::{CodecError, MAX_NAME};
 use crate::new_room::MAX_ROOM_NAME;
 use crate::request::{MAX_AUTHOR, read_array, read_bool, read_string, read_u32, read_u64, write_str};
+use crate::server_look::{LookAct, LookNow, read_look_act, read_look_now, write_look_act, write_look_now};
 
 /// The first byte of an administration frame.
 pub const ADMINISTRATION_TAG: u8 = 197;
@@ -78,6 +81,8 @@ pub enum AdminAct {
     Kept { room: String },
     /// Keep them that long. Unless `now`, nothing changes and the answer says what would be so.
     KeepFor { room: String, keep: Keep, now: bool },
+    /// How the apps of everybody look (task T654): how it is, or what to change. The answer says how it is then.
+    Look(LookAct),
 }
 
 /// How far somebody is.
@@ -155,10 +160,15 @@ pub enum AdminAnswer {
     Rooms { rooms: Vec<ListedRoom>, more: bool },
     RoomPeople { people: Vec<(String, MemberRole)>, more: bool },
     Kept(Kept),
+    Look(LookNow),
 }
 
 pub(crate) fn write_act(out: &mut Vec<u8>, act: &AdminAct) -> Result<(), CodecError> {
     let (what, person) = match act {
+        AdminAct::Look(look) => {
+            out.push(13);
+            return write_look_act(out, look);
+        }
         AdminAct::People { contains, after } => {
             out.push(1);
             write_str(out, contains, 0, MAX_CONTAINS)?;
@@ -244,6 +254,7 @@ pub(crate) fn read_act(bytes: &[u8], pos: &mut usize) -> Result<AdminAct, CodecE
             let room = read_string(bytes, pos, 0, MAX_NAME)?;
             return Ok(AdminAct::KeepFor { room, keep: read_keep(bytes, pos)?, now: read_bool(bytes, pos)? });
         }
+        13 => return read_look_act(bytes, pos).map(AdminAct::Look),
         _ => return Err(CodecError::BadKind(what)),
     }
     let person = read_string(bytes, pos, 1, MAX_AUTHOR)?;
@@ -326,6 +337,10 @@ pub fn encode_administration(id: u32, answer: &AdminAnswer) -> Result<Vec<u8>, C
             write_keep(&mut out, kept.server)?;
             write_keep(&mut out, kept.room)?;
             out.extend_from_slice(&kept.older.to_be_bytes());
+        }
+        AdminAnswer::Look(now) => {
+            out.push(13);
+            write_look_now(&mut out, now)?;
         }
     }
     Ok(out)
@@ -416,6 +431,7 @@ pub fn decode_administration(bytes: &[u8]) -> Result<(u32, AdminAnswer), CodecEr
             let server = Some(read_keep(bytes, &mut pos)?).filter(|keep| *keep != Keep::AsServer).ok_or(CodecError::FieldLength)?;
             AdminAnswer::Kept(Kept { server, room: read_keep(bytes, &mut pos)?, older: read_u32(bytes, &mut pos)? })
         }
+        [13] => AdminAnswer::Look(read_look_now(bytes, &mut pos)?),
         [other] => return Err(CodecError::BadKind(other)),
     };
     if pos == bytes.len() { Ok((id, answer)) } else { Err(CodecError::TrailingBytes) }
@@ -426,6 +442,11 @@ pub fn decode_administration(bytes: &[u8]) -> Result<(u32, AdminAnswer), CodecEr
 mod tests {
     use super::*;
     use crate::request::{Request, decode_request, encode_request};
+    use crate::server_look::{Colors, ListedTheme, LookSettings, MAX_THEMES};
+
+    fn settings() -> LookSettings {
+        LookSettings { colors: Colors::Dark, organization: Some("Example Org".into()), theme: Some("example-org".into()) }
+    }
 
     #[test]
     fn what_an_administrator_asks_survives_the_wire_and_is_not_read_when_cut() {
@@ -445,6 +466,12 @@ mod tests {
             AdminAct::Kept { room: String::new() },
             AdminAct::KeepFor { room: "gate".into(), keep: Keep::AsServer, now: false },
             AdminAct::KeepFor { room: String::new(), keep: Keep::Days(90), now: true },
+            AdminAct::Look(LookAct::Read),
+            AdminAct::Look(LookAct::Set(settings())),
+            AdminAct::Look(LookAct::Set(LookSettings::default())),
+            AdminAct::Look(LookAct::Add { file: vec![7; 300], groups: vec!["kitchen".into(), "night-shift".into()] }),
+            AdminAct::Look(LookAct::For { theme: "example-org".into(), groups: Vec::new() }),
+            AdminAct::Look(LookAct::Remove { theme: "example-org".into() }),
         ];
         for act in acts {
             let bytes = encode_request(5, &Request::Administer(act.clone())).unwrap();
@@ -453,7 +480,7 @@ mod tests {
                 assert!(decode_request(&bytes[..cut]).is_err(), "{cut}");
             }
         }
-        for what in [0, 13] {
+        for what in [0, 14] {
             let mut bytes = encode_request(5, &Request::Administer(AdminAct::Add { person: person() })).unwrap();
             bytes[5] = what;
             assert_eq!(decode_request(&bytes), Err(CodecError::BadKind(what)));
@@ -494,6 +521,9 @@ mod tests {
         let room = |owner: &str| ListedRoom { room: "gate".into(), name: "Site: Gate".into(), people: 4, archived: true, owner: owner.into() };
         let too_many = AdminAnswer::Rooms { rooms: vec![room(""); MAX_LISTED + 1], more: false };
         assert_eq!(encode_administration(1, &too_many), Err(CodecError::FieldLength));
+        let theme = ListedTheme { id: "example-org".into(), name: "Example".into(), version: "1.0.0".into(), groups: vec!["kitchen".into()] };
+        let too_many = AdminAnswer::Look(LookNow { themes: vec![theme.clone(); MAX_THEMES + 1], ..LookNow::default() });
+        assert_eq!(encode_administration(1, &too_many), Err(CodecError::FieldLength));
         let members = vec![("ana@example.org".to_owned(), MemberRole::Owner), ("bo@example.org".to_owned(), MemberRole::Guest)];
         let answers = [
             AdminAnswer::People { people: people.clone(), more: true },
@@ -502,6 +532,12 @@ mod tests {
             AdminAnswer::Rooms { rooms: vec![room(""), room("ana@example.org")], more: true },
             AdminAnswer::RoomPeople { people: members, more: false },
             AdminAnswer::Kept(Kept { server: Keep::Forever, room: Keep::Days(30), older: 7 }),
+            AdminAnswer::Look(LookNow::default()),
+            AdminAnswer::Look(LookNow {
+                settings: settings(),
+                themes: vec![theme; MAX_THEMES],
+                groups: vec!["kitchen".into(), "night-shift".into()],
+            }),
         ];
         for answer in answers {
             let bytes = encode_administration(9, &answer).unwrap();

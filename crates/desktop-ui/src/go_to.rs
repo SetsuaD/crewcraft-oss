@@ -84,6 +84,7 @@ enum Do {
     Reports,
     Administration,
     ServerRooms,
+    ServerLook,
     LookInto,
     Waiting,
     Poll,
@@ -232,6 +233,7 @@ impl Do {
             Self::Reports => "Show the messages people reported",
             Self::Administration => "Look after the people of this server",
             Self::ServerRooms => "Look after the rooms of this server",
+            Self::ServerLook => "Set the look of the app for everybody",
             Self::LookInto => "Look into any room as a moderator",
             Self::SignOut => "Sign out",
         }
@@ -427,6 +429,7 @@ impl Window {
         if self.administration.offered {
             can.extend([Do::Administration, Do::ServerRooms]);
         }
+        can.extend(self.sets_look().then_some(Do::ServerLook));
         can.extend(self.looks_into().then_some(Do::LookInto));
         can.extend(self.sends_later().then_some(Do::Waiting));
         let writes = self.rooms.selected().is_some_and(|room| self.takes_posts(room));
@@ -701,6 +704,10 @@ impl Window {
             Do::ServerRooms => {
                 let opener = self.go_to.before.take();
                 self.open_server_rooms(opener);
+            }
+            Do::ServerLook => {
+                let opener = self.go_to.before.take();
+                self.open_server_look(opener);
             }
             Do::LookInto => {
                 let opener = self.go_to.before.take();

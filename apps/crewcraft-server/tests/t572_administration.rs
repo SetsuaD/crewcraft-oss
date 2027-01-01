@@ -342,7 +342,7 @@ fn the_app_is_told_and_the_role_is_looked_up_each_time() {
     let mut state = fixture.reopen();
     let rooms = Mutex::new(state.rooms);
     let audit = crewcraft_server::audit_file::Audit::open(&fixture.directory.0.join("server"));
-    let asking = Asking { user: ALICE, authorizer: false, organization: true, audit: Some(&audit), rooms: &rooms, now_ms: wall_ms() };
+    let asking = Asking { user: ALICE, authorizer: false, organization: true, audit: Some(&audit), rooms: &rooms, look: None, now_ms: wall_ms() };
     let invite = AdminAct::Invite { person: CY.into() };
     let unrecorded = Asking { audit: None, ..asking };
     for act in [AdminAct::StartOver { person: CY.into() }, AdminAct::Add { person: EVE.into() }, invite.clone()] {

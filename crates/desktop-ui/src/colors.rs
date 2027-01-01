@@ -5,6 +5,7 @@
 //! and holds for this device only. Called by `lib.rs`. What a theme looks like, and the file format the choice is kept
 //! in, are `appearance`'s; the app reads and writes the file (`colors_file`).
 
+use crewcraft_theme::Theme;
 use egui::{Button, Event, Id, Key, RichText, Ui};
 
 use crate::appearance::{Appearance, Choice, Device, Mode, SIZES, USUAL_SIZE};
@@ -22,6 +23,8 @@ pub(crate) struct Colors {
     /// The control that opened the dialog.
     opener: Option<Id>,
     focus_first: bool,
+    /// A theme that an administrator tries before the server gets it (T654), and in which colors. This window shows it.
+    tried: Option<(Theme, Mode)>,
 }
 
 impl Colors {
@@ -32,7 +35,9 @@ impl Colors {
 
     /// What is drawn: what the organization set, on this device, with what the person chose.
     fn look(&self) -> Option<Appearance> {
-        Some(self.given.as_ref()?.on(self.device).chosen(&self.choice))
+        let look = self.given.as_ref()?.on(self.device).chosen(&self.choice);
+        let tried = self.tried.clone();
+        Some(tried.map(|(theme, mode)| Appearance { theme: Some(theme), mode, ..look.clone() }).unwrap_or(look))
     }
 
     /// The size in words, also that it goes no further and that it is the device's.
@@ -107,6 +112,15 @@ impl Window {
         look.install(ctx);
         self.bubbles = look.bubble_colors();
         self.status.colors = look.mark_colors();
+    }
+
+    /// Show the theme that an administrator tries, and nothing of it once they do not.
+    pub(crate) fn show_tried(&mut self, ctx: &egui::Context) {
+        let tried = self.server_look.tried();
+        if tried != self.colors.tried.as_ref().map(|(theme, mode)| (theme, *mode)) {
+            self.colors.tried = tried.map(|(theme, mode)| (theme.clone(), mode));
+            self.install_look(ctx);
+        }
     }
 
     /// Whether this device asks programs to move less (T584).

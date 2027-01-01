@@ -12,6 +12,7 @@ use crewcraft_ui_model::administration::{Administered, Invited};
 
 use crate::chat_session::ChatError;
 use crate::lab_client::LabError;
+use crate::look_commands::look_said;
 use crate::room_commands::printable;
 use crate::server_endpoint::ServerEndpoint;
 use crate::signed_in::SignedInSession;
@@ -37,6 +38,18 @@ pub(crate) fn refusal(act: &AdminAct, code: u16) -> &'static str {
             1 => "There is no such room to look after. Direct messages and archives are not among them.",
             3 => "That is not allowed. You must be an administrator.",
             4 => "That is not a time messages can be kept.",
+            _ => "The server could not do it. Its health check says what is wrong.",
+        };
+    }
+    if let AdminAct::Look(_) = act {
+        return match code {
+            3 => "That is not allowed. You must be an administrator.",
+            4 => "A name has up to 64 characters in one line, and a theme is for up to 20 groups.",
+            6 => "The server does not take this theme file.",
+            9 => "There is no such theme on the server.",
+            13 => "The files of the look on the server do not check out. Its log says what is wrong with them.",
+            20 => "One of these groups of people does not exist. The operator makes them on the server.",
+            25 => "The server has as many themes as it takes. Remove one first.",
             _ => "The server could not do it. Its health check says what is wrong.",
         };
     }
@@ -94,7 +107,8 @@ pub fn run(session: &mut SignedInSession, endpoint: &ServerEndpoint, command: &s
     Some(done.map(|done| said(&act, done)))
 }
 
-fn failed(act: &AdminAct, error: LabError) -> String {
+/// Why `act` was not done, for whoever reads the command line.
+pub(crate) fn failed(act: &AdminAct, error: LabError) -> String {
     match error {
         LabError::Chat(ChatError::Unsupported) => "You are no administrator of this server.".into(),
         LabError::Chat(ChatError::Rejected(code)) => refusal(act, code).into(),
@@ -222,6 +236,7 @@ fn said(act: &AdminAct, done: Administered) -> String {
         }
         (_, Administered::Rooms { rooms, .. }) => rooms.iter().map(|room| printable(&room_line(room))).collect::<Vec<_>>().join("\n"),
         (_, Administered::Kept(kept)) => kept_line(None, &kept),
+        (_, Administered::Look(now)) => look_said(&now),
         (_, Administered::People { people, .. }) => people.iter().map(line).collect::<Vec<_>>().join("\n"),
         (AdminAct::Add { .. }, Administered::Done(0)) => "They were added already.".into(),
         (AdminAct::Add { .. }, Administered::Done(_)) => "Added. Others can write to them now; an invitation lets them in.".into(),

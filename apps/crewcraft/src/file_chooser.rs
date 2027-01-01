@@ -25,6 +25,7 @@ fn title(wanted: &FilesFor) -> &'static str {
         FilesFor::Library { put: Put::New { .. }, .. } => "Add files",
         FilesFor::Library { .. } => "Add a version",
         FilesFor::Picture => "Choose a picture",
+        FilesFor::Theme => "Choose a theme file",
     }
 }
 
