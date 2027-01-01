@@ -68,6 +68,7 @@ pub mod service_rooms;
 pub mod signin;
 pub mod stickers;
 pub mod suggestions;
+pub mod tabs;
 pub mod teams;
 pub mod versions;
 pub mod work_hours;

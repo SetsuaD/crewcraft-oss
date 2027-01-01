@@ -1212,6 +1212,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::FilePagesOffered(offered) => vec![Update::FilePagesOffered(offered)],
         Event::Library(news) => vec![Update::Library(news)],
         Event::Stickers(news) => vec![Update::Stickers(news)],
+        Event::Tabs(news) => vec![Update::Tabs(news)],
         Event::FilePage { ask, answer } => vec![Update::FilePage { ask, answer }],
         Event::FindOffered(offered) => vec![Update::FindOffered(offered)],
         Event::Found { ask, answer } => vec![Update::Found { ask, answer }],

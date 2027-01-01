@@ -458,6 +458,13 @@ impl DurableServer {
         Ok(item.versions.iter().rev().map(|version| Version { by: clip(&version.by, MAX_AUTHOR), ..version.clone() }).collect())
     }
 
+    /// The folder, the name and the newest version of a document `user` finds in the library of `room`.
+    pub(crate) fn live_document(&self, user: &str, room: &str, entry: u32) -> Result<(u32, String, Version), LibraryError> {
+        let item = self.library(user, room)?.ok_or(LibraryError::NoSuchEntry)?.live(entry)?;
+        let version = item.versions.last().ok_or(LibraryError::NoSuchEntry)?;
+        Ok((item.folder, item.name.clone(), version.clone()))
+    }
+
     /// Make one change to the library of `room` as `user`, and return the number of the entry it is about.
     pub fn change_library(&mut self, user: &str, room: &str, change: &Change, now_ms: u64) -> Result<u32, LibraryError> {
         self.check_alive().map_err(LibraryError::Durable)?;

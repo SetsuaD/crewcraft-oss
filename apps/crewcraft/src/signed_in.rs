@@ -52,6 +52,7 @@ use crewcraft_proto::request::{
 use crewcraft_proto::series::{Occurrence, SeriesAct};
 use crewcraft_proto::signin::{CODE_LEN, MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES, SignIn, TOKEN_LEN};
 use crewcraft_proto::stickers::Sticker;
+use crewcraft_proto::tabs::{TabAsk, Tabs};
 use crewcraft_proto::versions::EarlierVersion;
 use crewcraft_proto::work_hours::{AllHours, Hours};
 use crewcraft_ui_model::administration::Administered;
@@ -596,6 +597,26 @@ impl SignedInSession {
             return Err(LabError::Usage);
         }
         self.chat.find_files(ask, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Whether rooms have tabs (task T645).
+    pub fn tabs_offered(&self) -> bool {
+        self.chat.tabs_offered()
+    }
+
+    /// The tabs of `room`, in their order.
+    pub fn tabs(&mut self, room: &str) -> Result<Tabs, LabError> {
+        self.chat.tabs(room, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// Change the tabs of `room`, or save the notes of one: the number of a new tab, or the version the notes have then.
+    pub fn change_tabs(&mut self, room: &str, change: TabAsk) -> Result<u64, LabError> {
+        self.chat.change_tabs(room, change, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
+    }
+
+    /// The notes of a tab of `room`; `None` when they are still at version `known`.
+    pub fn tab_notes(&mut self, room: &str, tab: u32, known: u64) -> Result<Option<Notes>, LabError> {
+        self.chat.tab_notes(room, tab, known, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Whether the server has stickers (task T641).

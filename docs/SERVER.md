@@ -263,7 +263,7 @@ and its files, unless another message or a document has the same file. Imported 
 importing the same history again does not bring them back.
 
 What stays, however old: a pinned message; a reported one until a moderator has seen to it; one whose time the server does not
-know; people's own notes; documents in libraries; stickers; meetings and the list of calls; and what a legal case needs:
+know; people's own notes; documents in libraries; stickers; the tabs of rooms and their notes; meetings and the list of calls; and what a legal case needs:
 
 ```sh
 sudo -u crewcraft crewcraft-server hold /var/lib/crewcraft case-2026-7 --person person@example.org
@@ -308,8 +308,8 @@ What stays:
   keeps its number, so that nothing else changes.
 - What a message that is there said before an edit: people can look at that.
 - **Backups and exports made before.** Remove those yourself, or keep them only as long as the words may be kept.
-- Other things than messages: rooms' names and topics, meetings, calls, libraries' lists of documents, stickers, what people
-  say of themselves.
+- Other things than messages: rooms' names and topics, meetings, calls, libraries' lists of documents, stickers, the
+  tabs of rooms and their notes, what people say of themselves.
 - Perhaps traces on the disk itself: deleting a file does not overwrite it. Encrypt the server's disk.
 
 A service that posted a message which was erased, and asks after a restart of the server to post the same again under the same
@@ -341,7 +341,8 @@ The new folder has:
 - `meetings.jsonl` and `calls.jsonl`. A meeting has its title, start and length, who called it, its agenda and notes, who
   answered what, the guests who were let in, and its calls. A call has who was in it, from when until when. Both count to the
   day they started, or are to start.
-- `manifest.json`: what was asked for, how much of it there is in each room, and what is not in it.
+- `manifest.json`: what was asked for, how much of it there is in each room, its tabs with the notes in them as they are now,
+  and what is not in it. The page of a room has the tabs too. An export about a person has those they added or saved last.
 - `SHA256SUMS`, the SHA-256 of every file here (`sha256sum -c SHA256SUMS`).
 
 What shows later that nothing was left out or changed: the command prints the SHA-256 of `SHA256SUMS`, and the audit log has it

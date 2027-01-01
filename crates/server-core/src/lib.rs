@@ -93,6 +93,7 @@ pub mod session;
 pub mod status;
 pub mod stickers;
 pub mod suggestions;
+pub mod tabs;
 pub mod teams;
 pub mod unposted;
 pub mod unread;

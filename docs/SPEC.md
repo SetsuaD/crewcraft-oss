@@ -99,6 +99,8 @@ CrewCraft implements REQUIREMENTS.md sections 2.1 to 2.7 and 2.9 to 2.21 as writ
   over the others. Wire details: `crates/proto/src/reaction.rs`.
 - **Stickers.** A client that agreed to `more::STICKERS` lists the server's stickers, makes one from a picture the person can
   read, and removes one (FILES.md, "Stickers"). Wire details: `crates/proto/src/stickers.rs`.
+- **Tabs of a room.** A client that agreed to `more::TABS` lists the tabs of a room, changes them and reads and saves their notes
+  (FILES.md, "Tabs"). Wire details: `crates/proto/src/tabs.rs`.
 - **A room's library.** A client that agreed to `more::LIBRARIES` reads and changes the folders and documents of a room
   (FILES.md, "Libraries"), and makes and opens links to its documents. Wire details: `crates/proto/src/library.rs` and
   `library_shares.rs`. The app shows them to the file manager of its computer over WebDAV (FILES.md, "In the file manager").

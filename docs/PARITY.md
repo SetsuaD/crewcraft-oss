@@ -20,7 +20,7 @@ REQUIREMENTS section is fully met.
 | Teams | Teams with owners and members, standard, private and shared channels, General channel | 2.2 | M1, M3 | partial (all of it is in the server, the app and the command line, proven by tests; not used on real devices yet) |
 | Teams | Posts with threaded replies, announcements, channel moderation | 2.2, 2.11 | M3 | partial (a channel shows posts with their latest replies, titles and announcements, and rooms where only admins and the members they allow start posts or write) |
 | Teams | Team templates, archive and restore a team | 2.2 | M4 | done (a new team starts with the channels of one you are in) |
-| Teams | Channel and chat tabs (files, documents, plugins) | 2.20, 2.18 | M3, M11 | planned |
+| Teams | Channel and chat tabs (files, documents, plugins) | 2.2, 2.20, 2.18 | M3, M11 | partial (web pages, documents of the library and shared notes; no tab made by a plugin yet) |
 | Teams | Shared channels with another organization | n/a | later | planned (federation, after 1.0) |
 | Activity | Activity feed with mentions, replies, reactions, missed calls | 2.7 | M3 | partial |
 | Activity | Notification settings per room; quiet hours | 2.7 | M3 | partial (all messages, mentions only or nothing per room; quiet hours and a pause, per computer) |

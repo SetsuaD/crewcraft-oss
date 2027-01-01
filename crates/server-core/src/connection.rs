@@ -418,6 +418,7 @@ impl Connection {
                 .or_else(|| directory(s, people, user, request, now))
                 .or_else(|| picture(s, people, user, request, now))
                 .or_else(|| stickers(s, people, user, request, now))
+                .or_else(|| tabs(s, user, request, now))
                 .or_else(|| writing(s, user, request, now))
                 .or_else(|| receipts(s, user, request, now))
                 .or_else(|| reports(s, people, user, request, now))
@@ -612,6 +613,7 @@ impl Connection {
                 || (matches!(request, Request::Directory(_)) && !directory_on)
                 || (matches!(request, Request::Picture(_)) && !pictures_on)
                 || (matches!(request, Request::Stickers(_)) && self.more & crewcraft_proto::more::STICKERS == 0)
+                || (matches!(request, Request::Tabs { .. }) && self.more & crewcraft_proto::more::TABS == 0)
                 || (matches!(request, Request::React { reaction: Reaction::Emoji(_), .. }) && self.more & crewcraft_proto::more::ANY_REACTION == 0)
                 || (matches!(request, Request::CallAct { .. }) && !call_acts_on)
                 || (matches!(&request, Request::CallAct { act, .. } if act.is_about_roles()) && !call_roles_on)
@@ -837,6 +839,10 @@ impl Connection {
                 }
                 Some(Follow::Stickers(stickers)) => {
                     let frame = crewcraft_proto::stickers::encode_stickers(id, &stickers).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::Tabs(tabs)) => {
+                    let frame = crewcraft_proto::tabs::encode_tabs(id, &tabs).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Notes(notes)) => {
@@ -1802,6 +1808,35 @@ fn stickers(s: &mut DurableServer, people: &dyn People, user: &str, request: &Re
     Some(Ok((refusal_of(code), None)))
 }
 
+/// Answer `Tabs` (task T645): `None` for any other request.
+fn tabs(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+    use crate::dispatch as code;
+    use crate::tabs::TabError;
+    use crewcraft_proto::tabs::TabAsk;
+    let Request::Tabs { room, ask } = request else { return None };
+    let answer = match ask {
+        TabAsk::List => s.tabs(user, room).map(|tabs| (tabs.tabs.len() as u64, Some(Follow::Tabs(tabs)))),
+        TabAsk::Read { tab, known } => s.tab_notes(user, room, *tab).map(|notes| {
+            let newer = notes.version != 0 && notes.version != *known;
+            (notes.version, newer.then(|| Follow::Notes(notes.clone())))
+        }),
+        ask => s.change_tabs(user, room, ask, now_ms).map(|cursor| (cursor, None)),
+    };
+    let code = match answer {
+        Ok((cursor, follow)) => return Some(Ok((Response::Ok { cursor }, follow))),
+        Err(TabError::NoSuchRoom) => code::E_NO_SUCH_ROOM,
+        Err(TabError::NoSuchTab | TabError::NoSuchDocument) => code::E_NO_SUCH_FILE,
+        Err(TabError::BadName) => code::E_BAD_NAME,
+        Err(TabError::BadAddress | TabError::BadText) => code::E_BAD_TEXT,
+        Err(TabError::Full) => code::E_LIBRARY_FULL,
+        Err(TabError::NotAllowed) => code::E_NOT_ALLOWED,
+        Err(TabError::Conflict) => code::E_CONFLICT,
+        Err(TabError::Durable(DurableError::Server(error))) => code::error_code(error),
+        Err(TabError::Durable(error)) => return Some(Err(DurableConnError::Storage(error))),
+    };
+    Some(Ok((refusal_of(code), None)))
+}
+
 /// Answer `Directory` (task T560): `None` for any other request.
 fn directory(s: &mut DurableServer, people: &dyn People, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
     use crate::directory::CardError;
@@ -2384,6 +2419,8 @@ enum Follow {
     Picture(crewcraft_proto::pictures::PictureAnswer),
     /// The server's stickers (task T641).
     Stickers(Vec<crewcraft_proto::stickers::Sticker>),
+    /// The tabs of a room (task T645).
+    Tabs(crewcraft_proto::tabs::Tabs),
     /// The notes frame after `MeetingNotes` (task T558).
     Notes(crewcraft_proto::meeting_notes::Notes),
     /// The meeting roles frame answering `MeetingRoles` (task T566).

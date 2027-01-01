@@ -69,6 +69,7 @@ pub mod share_commands;
 pub mod signed_in;
 pub mod sound_file;
 pub mod sticker_commands;
+pub mod tab_commands;
 pub mod team_commands;
 pub mod ticket_file;
 mod transfers;

@@ -17,6 +17,7 @@ pub mod notes;
 pub mod pictures;
 pub mod room_list;
 pub mod stickers;
+pub mod tabs;
 
 pub use crewcraft_client_core::reaction::Reaction;
 pub use pictures::{
@@ -189,6 +190,8 @@ pub enum Command {
     Library(library::Ask),
     /// List or change the server's stickers (task T641).
     Stickers(stickers::Ask),
+    /// Change the tabs of a room, or read or write the notes of one (task T645).
+    Tabs(tabs::Ask),
     /// The server's rooms, or what is written in one, for a moderator (task T495).
     LookInto(crewcraft_client_core::look_into::Ask),
     /// Look after the people of the server, as an administrator (task T572).

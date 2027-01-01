@@ -48,6 +48,7 @@ use crewcraft_proto::sections::Section;
 use crewcraft_proto::series::{Occurrence, SeriesAct};
 use crewcraft_proto::signin::{self, Opening, SignIn};
 use crewcraft_proto::stickers::{Sticker, StickerAsk};
+use crewcraft_proto::tabs::{TabAsk, Tabs};
 use crewcraft_proto::versions::EarlierVersion;
 use crewcraft_proto::work_hours::{AllHours, Hours, HoursAsk};
 use crewcraft_ui_model::administration::{Administered, Invited};
@@ -1488,6 +1489,47 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         }
     }
 
+    /// Whether rooms have tabs (`more::TABS`, task T645).
+    pub fn tabs_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::TABS != 0
+    }
+
+    /// The tabs of `room`, in their order.
+    pub fn tabs(&mut self, room: &str, deadline: Instant) -> Result<Tabs, ChatError> {
+        let (asked, _) = self.ask_tabs(room, TabAsk::List, deadline)?;
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Tabs { id, tabs } = event
+                    && id == asked
+                {
+                    return Ok(tabs);
+                }
+            }
+        }
+    }
+
+    /// Change the tabs of `room`, or save the notes of one: the number of a new tab, or the version the notes have then.
+    /// `Rejected(E_CONFLICT)` when somebody else saved them since.
+    pub fn change_tabs(&mut self, room: &str, change: TabAsk, deadline: Instant) -> Result<u64, ChatError> {
+        self.ask_tabs(room, change, deadline).map(|(_, answer)| answer)
+    }
+
+    /// The notes of a tab of `room`; `None` when they are still at version `known`.
+    pub fn tab_notes(&mut self, room: &str, tab: u32, known: u64, deadline: Instant) -> Result<Option<Notes>, ChatError> {
+        let (id, version) = self.ask_tabs(room, TabAsk::Read { tab, known }, deadline)?;
+        self.notes_answer(id, version, known, deadline)
+    }
+
+    fn ask_tabs(&mut self, room: &str, ask: TabAsk, deadline: Instant) -> Result<(u32, u64), ChatError> {
+        if !self.tabs_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        match self.exchange(Request::Tabs { room: room.to_owned(), ask }, 0, 0, deadline)? {
+            (id, Response::Ok { cursor }) => Ok((id, cursor)),
+            (_, Response::Error { code, .. }) => Err(ChatError::Rejected(code)),
+        }
+    }
+
     /// Whether the server has a directory of its people (`more::DIRECTORY`, task T560).
     pub fn directory_offered(&self) -> bool {
         self.more & crewcraft_proto::more::DIRECTORY != 0
@@ -2188,6 +2230,11 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
     /// The notes of meeting `meeting` (task T558); `None` when they are still at version `known`.
     pub fn notes(&mut self, meeting: u64, known: u64, deadline: Instant) -> Result<Option<Notes>, ChatError> {
         let (id, version) = self.ask_notes(NotesAsk::Read { meeting, known }, deadline)?;
+        self.notes_answer(id, version, known, deadline)
+    }
+
+    /// The notes that request `id` read, which the server has at `version`; `None` when that is the one that is known.
+    fn notes_answer(&mut self, id: u32, version: u64, known: u64, deadline: Instant) -> Result<Option<Notes>, ChatError> {
         if version == known {
             return Ok(None);
         }

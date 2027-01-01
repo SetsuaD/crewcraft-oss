@@ -82,6 +82,7 @@ enum Do {
     Waiting,
     Poll,
     Stickers,
+    EditTabs,
     Emoji,
     Record,
     Status,
@@ -212,6 +213,7 @@ impl Do {
             Self::ShowSaved => "Show the file you saved last in its folder",
             Self::Poll => "Ask a poll",
             Self::Stickers => "Put a sticker on the message",
+            Self::EditTabs => "Add or change a tab of this room",
             Self::Emoji => "Put an emoji in the message",
             Self::Record => "Record a voice message",
             Self::Waiting => "Show your messages waiting to be sent",
@@ -413,6 +415,7 @@ impl Window {
         can.extend(writes.then_some(Do::Emoji));
         can.extend((self.polls.offered && writes).then_some(Do::Poll));
         can.extend((self.stickers.offered && writes).then_some(Do::Stickers));
+        can.extend(self.rooms.selected().is_some_and(|room| self.tabs.may_change(room)).then_some(Do::EditTabs));
         if let Some(opens) = self.saved_file_offers() {
             can.extend(opens.then_some(Do::OpenSaved));
             can.push(Do::ShowSaved);
@@ -637,6 +640,11 @@ impl Window {
             }
             Do::Poll => self.new_poll(),
             Do::Stickers => self.open_stickers(),
+            Do::EditTabs => {
+                if let Some(room) = self.rooms.selected().map(str::to_owned) {
+                    self.edit_tabs(&room);
+                }
+            }
             Do::Emoji => self.open_emoji(),
             Do::Record => {
                 if let Some(room) = shown {

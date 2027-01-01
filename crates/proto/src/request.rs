@@ -164,6 +164,8 @@
 //!   `service_post`.
 //! - tag 133 `Stickers` (task T641), announced by `more::STICKERS`: list the server's stickers, add one, or take one away. See
 //!   `stickers` for its fields and its frame (200).
+//! - tag 134 `Tabs` (task T645), announced by `more::TABS`: list or change the tabs of a room, or read or save the notes of one.
+//!   See `tabs` for its fields and its frame (201).
 //! - tags 67 `ServiceRead` and 68 `ServiceReply` (task T622a): a service account reads a room it may read, and replies
 //!   to one message there, once for its key. See `service_read` for their fields and the read page (154).
 //! - tags 48 and 49 (T347), announced by `FEATURE_ACTIVITY`: `ListActivity` carries `u8 filter`; `Ok.cursor` is the
@@ -523,6 +525,8 @@ pub const GUEST_LINK_PLACE: u8 = 131;
 pub const SERVICE_POST_FILES: u8 = 132;
 /// `Stickers` (task T641).
 pub const STICKERS: u8 = 133;
+/// `Tabs` (task T645).
+pub const TABS: u8 = 134;
 /// The largest sealed sender key a `CallSeal` carries.
 pub const MAX_SEALED: usize = 256;
 /// The most files one `PostFiles` attaches (task T330c).
@@ -1014,6 +1018,11 @@ pub enum Request {
     Picture(crate::pictures::PictureAsk),
     /// The server's stickers: list them, add one, or take one away (task T641).
     Stickers(crate::stickers::StickerAsk),
+    /// The tabs of a room: list or change them, or read or save the notes of one (task T645).
+    Tabs {
+        room: String,
+        ask: crate::tabs::TabAsk,
+    },
     /// Explicitly create a guest meeting or update its lobby setting (T370c).
     GuestMeetingSave {
         change: GuestMeetingChange,
@@ -1820,6 +1829,12 @@ pub fn encode_request(id: u32, request: &Request) -> Result<Vec<u8>, CodecError>
             out.extend_from_slice(&id.to_be_bytes());
             crate::stickers::write_ask(&mut out, ask)?;
         }
+        Request::Tabs { room, ask } => {
+            out.push(TABS);
+            out.extend_from_slice(&id.to_be_bytes());
+            write_str(&mut out, room, 1, MAX_NAME)?;
+            crate::tabs::write_ask(&mut out, ask)?;
+        }
         Request::Picture(ask) => {
             out.push(PICTURE);
             out.extend_from_slice(&id.to_be_bytes());
@@ -1975,7 +1990,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
         && tag != CALL_ACT
         && tag != SET_ABSENCE
         && tag != LIST_GROUPS
-        && !(CREATE_TEAM..=STICKERS).contains(&tag)
+        && !(CREATE_TEAM..=TABS).contains(&tag)
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -2412,6 +2427,10 @@ pub fn decode_request(bytes: &[u8]) -> Result<(u32, Request), CodecError> {
             Request::Repeat { draft, repeat: crate::later::read_repeat(bytes, &mut pos)? }
         }
         STICKERS => Request::Stickers(crate::stickers::read_ask(bytes, &mut pos)?),
+        TABS => {
+            let room = read_string(bytes, &mut pos, 1, MAX_NAME)?;
+            Request::Tabs { room, ask: crate::tabs::read_ask(bytes, &mut pos)? }
+        }
         PICTURE => Request::Picture(crate::pictures::read_ask(bytes, &mut pos)?),
         MEETING_NOTES => {
             let [kind] = read_array(bytes, &mut pos)?;
@@ -3119,7 +3138,7 @@ mod pins_saved_tests {
             let request = Request::ListSaved { after_room, after_cursor };
             assert_eq!(decode_request(&encode_request(8, &request).unwrap()).unwrap(), (8, request));
         }
-        for tag in [0, 7, 13, 63, 134, SAVED_TAG, 255] {
+        for tag in [0, 7, 13, 63, 135, SAVED_TAG, 255] {
             assert_eq!(decode_request(&[tag]), Err(CodecError::BadKind(tag)));
         }
         assert_eq!(decode_request(&[GUEST_MEETING_SAVE]), Err(CodecError::Truncated));

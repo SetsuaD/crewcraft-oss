@@ -80,6 +80,7 @@ use crewcraft_ui_model::administration::{Administered, Invited, NotInvited};
 use crewcraft_ui_model::guest::{GuestCommand, GuestMeetingChange, GuestUpdate};
 use crewcraft_ui_model::library::{self, News, NotPut, Put};
 use crewcraft_ui_model::stickers;
+use crewcraft_ui_model::tabs;
 use crewcraft_ui_model::{CallPicturesState, CallSoundState, Command, DeviceTrouble, ScreensOffered, SoundLink, Transfer};
 use rand_core::{OsRng, RngCore};
 use rustls::client::ResolvesClientCert;
@@ -390,6 +391,8 @@ pub enum Event {
     Library(News),
     /// What came of a `Command::Stickers`; `News::Offered` before every `SignedIn` (task T641).
     Stickers(stickers::News),
+    /// The tabs of the open room, and what came of a `Command::Tabs`; `News::Offered` before every `SignedIn` (task T645).
+    Tabs(tabs::News),
     /// Whether a message can get any emoji as a reaction (task T643).
     AnyReaction(bool),
     /// Whether the server lists files page after page, before every `SignedIn` (task T493).
@@ -1359,6 +1362,15 @@ struct OpenNotes {
     asked: Instant,
 }
 
+/// The notes of a tab that the window shows (task T645).
+struct OpenTab {
+    room: String,
+    tab: u32,
+    /// As in `OpenNotes`.
+    known: Option<u64>,
+    asked: Instant,
+}
+
 /// Whether the unread messages of a room in front of the person only arrived there: nothing was unread at the same
 /// revision of their read position (`caught_up`), and they used the computer `idle` ago (T484).
 fn read_as_it_arrives(state: &ReadState, caught_up: Option<u64>, idle: Duration) -> bool {
@@ -1687,6 +1699,8 @@ impl Worker {
             guest_lobbies_seen: BTreeMap::new(),
             open_guest_lobby: None,
             open_notes: None,
+            open_tab: None,
+            tabs_sent: None,
             to_self: inputs.clone(),
             devices: sound,
             in_call: None,
@@ -1948,6 +1962,10 @@ struct Run {
     open_guest_lobby: Option<(String, u64)>,
     /// The notes the window shows (task T558).
     open_notes: Option<OpenNotes>,
+    /// The notes of a tab the window shows (task T645).
+    open_tab: Option<OpenTab>,
+    /// The tabs last sent, and of which room.
+    tabs_sent: Option<(String, crewcraft_proto::tabs::Tabs)>,
     /// The last reactions sent, per room (task T341b).
     reactions_sent: BTreeMap<String, crewcraft_ui_model::RoomReactions>,
     /// Pin metadata is sent even when the room's message snapshot stays unchanged (T343).
@@ -2142,6 +2160,7 @@ impl Run {
                 Some(Input::Command(Command::FindFiles(ask))) => self.find_files(ask),
                 Some(Input::Command(Command::Library(ask))) => self.library(ask),
                 Some(Input::Command(Command::Stickers(ask))) => self.stickers(ask),
+                Some(Input::Command(Command::Tabs(ask))) => self.tabs(ask),
                 Some(Input::Command(Command::PostPoll { room, poll })) => self.post_poll(room, poll),
                 Some(Input::Command(Command::Vote { room, cursor, choices })) => {
                     self.change_poll(|session| session.vote(&room, cursor, choices));
@@ -2475,6 +2494,7 @@ impl Run {
         self.gaps_sent.clear();
         self.unloaded_sent.clear();
         self.quotes_sent.clear();
+        self.tabs_sent = None;
         self.origins_sent.clear();
         self.marks_sent.clear();
         self.urgent_sent.clear();
@@ -2551,6 +2571,7 @@ impl Run {
         let writing_offered = session.writing_offered();
         let libraries_offered = session.libraries_offered();
         let stickers_offered = session.stickers_offered();
+        let tabs_offered = session.tabs_offered();
         let any_reaction = session.any_reaction();
         let receipts_offered = session.receipts_offered();
         self.receipts_sent = None;
@@ -2642,6 +2663,7 @@ impl Run {
         self.emit(Event::FilePagesOffered(pages_files));
         self.emit(Event::Library(News::Offered(libraries_offered)));
         self.emit(Event::Stickers(stickers::News::Offered(stickers_offered)));
+        self.emit(Event::Tabs(tabs::News::Offered(tabs_offered)));
         self.emit(Event::AnyReaction(any_reaction));
         self.presence_known = 0;
         self.hours_known = 0;
@@ -2964,6 +2986,7 @@ impl Run {
         if self.open.as_deref() == Some(room) {
             self.open = None;
         }
+        self.open_tab.take_if(|open| open.room == room);
         self.beside.remove(room);
         if self.members_open.as_ref().is_some_and(|(open, _)| open == room) {
             self.members_open = None;
@@ -3041,6 +3064,8 @@ impl Run {
         self.polls_known.clear();
         self.ask_polls();
         self.sync_room(&room, true);
+        self.tabs_sent = None;
+        self.read_tabs();
     }
 
     /// Whether the person sees the messages of `room`: it is the open room, or has a window of its own.
@@ -4715,6 +4740,87 @@ impl Run {
         }
     }
 
+    /// What the window asked about the tabs of a room (task T645).
+    fn tabs(&mut self, ask: tabs::Ask) {
+        match ask {
+            tabs::Ask::Change { room, change } => {
+                let answer = self.ask_tabs(|session| session.change_tabs(&room, change.clone())).map(drop);
+                if answer.is_ok() {
+                    self.read_tabs();
+                }
+                self.emit(Event::Tabs(tabs::News::Changed { room, change, answer }));
+            }
+            tabs::Ask::Notes { room, tab } => {
+                self.open_tab = Some(OpenTab { room, tab, known: None, asked: Instant::now() });
+                self.read_tab_notes();
+            }
+            tabs::Ask::SaveNotes { room, tab, version, text } => self.save_tab_notes(room, tab, version, text),
+            tabs::Ask::CloseNotes => self.open_tab = None,
+        }
+    }
+
+    fn ask_tabs<T>(&mut self, ask: impl FnOnce(&mut SignedInSession) -> Result<T, LabError>) -> Result<T, String> {
+        match self.session.as_mut().map(ask) {
+            None => Err(NOT_CONNECTED.to_owned()),
+            Some(Ok(answer)) => Ok(answer),
+            Some(Err(error @ LabError::Chat(ChatError::Rejected(_)))) => Err(crate::tab_commands::why(&error)),
+            Some(Err(error)) => Err(self.request_failed(error).to_string()),
+        }
+    }
+
+    /// Read the tabs of the open room, and say so when they are others than before.
+    fn read_tabs(&mut self) {
+        let Some(room) = self.open.clone().filter(|_| self.session.as_ref().is_some_and(SignedInSession::tabs_offered)) else { return };
+        // A room the person is no longer in is found out, and told of, when it is read.
+        let Ok(tabs) = self.ask_tabs(|session| session.tabs(&room)) else { return };
+        if self.tabs_sent.as_ref().is_none_or(|(of, sent)| *of != room || *sent != tabs) {
+            self.tabs_sent = Some((room.clone(), tabs.clone()));
+            self.emit(Event::Tabs(tabs::News::All { room, tabs }));
+        }
+    }
+
+    /// Read the notes of the tab on the screen again, and say so when they are others than before.
+    fn read_tab_notes(&mut self) {
+        let Some(open) = self.open_tab.as_mut() else { return };
+        open.asked = Instant::now();
+        let (room, tab, known) = (open.room.clone(), open.tab, open.known);
+        let answer = self.ask_tabs(|session| session.tab_notes(&room, tab, known.unwrap_or(0)));
+        let answer = match answer {
+            Ok(None) if known.is_some() => return,
+            Ok(notes) => Ok(notes.unwrap_or_default()),
+            // What was read once stays on the screen while the connection is away.
+            Err(_) if known.is_some() && self.session.is_none() => return,
+            Err(why) => {
+                self.open_tab = None;
+                Err(why)
+            }
+        };
+        if let (Ok(notes), Some(open)) = (&answer, self.open_tab.as_mut()) {
+            open.known = Some(notes.version);
+        }
+        self.emit(Event::Tabs(tabs::News::Notes { room, tab, answer }));
+    }
+
+    fn save_tab_notes(&mut self, room: String, tab: u32, version: u64, text: String) {
+        let save = crewcraft_proto::tabs::TabAsk::Save { tab, version, text: text.clone() };
+        let answer = match self.session.as_mut().map(|session| session.change_tabs(&room, save)) {
+            Some(Err(LabError::Chat(ChatError::Rejected(E_CONFLICT)))) => Err(None),
+            Some(Ok(version)) => Ok(Notes { version, by: self.me.clone(), at_ms: wall_ms(), text }),
+            Some(Err(error @ LabError::Chat(ChatError::Rejected(_)))) => Err(Some(crate::tab_commands::why(&error))),
+            Some(Err(error)) => Err(Some(self.request_failed(error).to_string())),
+            None => Err(Some(NOT_CONNECTED.to_owned())),
+        };
+        let conflict = answer == Err(None);
+        if let (Ok(notes), Some(open)) = (&answer, self.open_tab.as_mut().filter(|open| open.room == room && open.tab == tab)) {
+            open.known = Some(notes.version);
+        }
+        self.emit(Event::Tabs(tabs::News::NotesSaved { room: room.clone(), tab, answer }));
+        if conflict {
+            self.open_tab = Some(OpenTab { room, tab, known: Some(version), asked: Instant::now() });
+            self.read_tab_notes();
+        }
+    }
+
     /// What the window asked of a library (task T542).
     fn library(&mut self, ask: library::Ask) {
         match ask {
@@ -5618,12 +5724,13 @@ impl Run {
             // Not every change to who is in a room writes a line there (the operator's tool, a continued archive).
             self.list_members(false);
             self.read_library(false);
+            self.read_tabs();
             self.refresh_sections();
             self.refresh_reports();
             self.refresh_waiting();
             self.refresh_suggestions();
         }
-        if self.followed.is_empty() && self.open_guest_lobby.is_none() && self.open_notes.is_none() {
+        if self.followed.is_empty() && self.open_guest_lobby.is_none() && self.open_notes.is_none() && self.open_tab.is_none() {
             if let Some(session) = self.session.as_mut()
                 && let Err(error) = session.ping()
             {
@@ -5655,6 +5762,9 @@ impl Run {
         self.poll_open_guest_lobby();
         if self.session.is_some() && self.open_notes.as_ref().is_some_and(|open| open.asked.elapsed() >= NOTES_EVERY) {
             self.read_notes();
+        }
+        if self.session.is_some() && self.open_tab.as_ref().is_some_and(|open| open.asked.elapsed() >= NOTES_EVERY) {
+            self.read_tab_notes();
         }
         // After the room was read: who wrote and sent their message is not said to write.
         if self.session.is_some() && !self.gone {
@@ -5824,6 +5934,10 @@ impl Run {
                 self.moderates.remove(room);
                 if self.members_open.as_ref().is_some_and(|(open, _)| open == room) {
                     self.list_members(false);
+                }
+                // Or that the room has another tab.
+                if self.open.as_deref() == Some(room) {
+                    self.read_tabs();
                 }
                 // Or that the room has another name or topic: the next poll reads the list (task T319c).
                 if describes {

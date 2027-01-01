@@ -148,6 +148,9 @@ pub const STICKERS: u64 = 281_474_976_710_656;
 /// Reactions with any emoji, not only the six with a name, `reaction` (task T643).
 pub const ANY_REACTION: u64 = 562_949_953_421_312;
 
+/// The tabs of a room, `tabs` (task T645).
+pub const TABS: u64 = 1_125_899_906_842_624;
+
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
     | SECTIONS
@@ -197,4 +200,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | GUEST_LINKS
     | KEEPING
     | STICKERS
-    | ANY_REACTION;
+    | ANY_REACTION
+    | TABS;

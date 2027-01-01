@@ -108,6 +108,8 @@
 //!   service account's post with files, and the key it was made for, in one record
 //! - tag 92 `Sticker` (T641): `u64 now_ms | str actor | 16 file | u8 kept`, and with 1 `str by | str name | u8 kind | 32 sha256 |
 //!   u32 size | u32 width | u32 height`: the server has this sticker from now on; with 0 no longer
+//! - tag 93 `Tab` (T645): `u64 now_ms | str slug | str actor | change`: a tab of the room was added, renamed, moved or removed,
+//!   or its notes were saved, as `crewcraft_proto::tabs::write_ask` writes it
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -603,6 +605,13 @@ pub enum Op {
         now_ms: u64,
         kept: Option<crate::stickers::Kept>,
     },
+    /// A change of a room's tabs or of the notes of one (task T645, `tabs`).
+    Tab {
+        slug: String,
+        actor: String,
+        now_ms: u64,
+        change: crewcraft_proto::tabs::TabAsk,
+    },
     /// A person is in a named group, or no longer (task T520).
     PeopleGroup {
         name: String,
@@ -812,6 +821,13 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
                     out.extend_from_slice(&number.to_be_bytes());
                 }
             }
+        }
+        Op::Tab { slug, actor, now_ms, change } => {
+            out.push(TAB);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            encode_str(&mut out, slug)?;
+            encode_str(&mut out, actor)?;
+            crewcraft_proto::tabs::write_ask(&mut out, change)?;
         }
         Op::Picture { person, sha256 } => {
             out.push(PICTURE);
@@ -2131,6 +2147,16 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(Op::Sticker { file, actor, now_ms, kept })
         }
+        TAB => {
+            let now_ms = decode_u64(bytes, &mut pos)?;
+            let slug = decode_str(bytes, &mut pos)?;
+            let actor = decode_str(bytes, &mut pos)?;
+            let change = crewcraft_proto::tabs::read_ask(bytes, &mut pos)?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Tab { slug, actor, now_ms, change })
+        }
         NOTICE_ROOM => {
             let service = decode_str(bytes, &mut pos)?;
             let person = decode_str(bytes, &mut pos)?;
@@ -2300,6 +2326,8 @@ const CALL_REPORT: u8 = 90;
 const SERVICE_POST_FILES: u8 = 91;
 /// The tag of `Op::Sticker` (task T641).
 const STICKER: u8 = 92;
+/// The tag of `Op::Tab` (task T645).
+const TAB: u8 = 93;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 
@@ -2901,6 +2929,7 @@ mod new_room_tests {
                 height: 6,
             }),
         };
+        let tab = |change| Op::Tab { slug: "plans".into(), actor: "ana@example.org".into(), now_ms: 7, change };
         let suggested = Op::Suggest { number: 4, by: "service:helper".into(), suggest: suggestion(), now_ms: 7 };
         let named = Op::TeamName { team: "crew".into(), actor: "ana@example.org".into(), name: "Field crew".into(), now_ms: 7 };
         let direct = Op::Direct { actor: "bo@example.org".into(), person: "ana@example.org".into(), now_ms: 7 };
@@ -2987,6 +3016,7 @@ mod new_room_tests {
             card(true),
             card(false),
             sticker(true),
+            tab(crewcraft_proto::tabs::TabAsk::Save { tab: 3, version: 8, text: "Hinge".into() }),
             sticker(false),
             Op::Picture { person: "ana@example.org".into(), sha256: Some([7; 32]) },
             Op::Picture { person: "ana@example.org".into(), sha256: None },

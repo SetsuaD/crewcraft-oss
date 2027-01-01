@@ -34,6 +34,7 @@ pub use crewcraft_proto::reports;
 pub use crewcraft_proto::series;
 pub use crewcraft_proto::stickers;
 pub use crewcraft_proto::suggestions;
+pub use crewcraft_proto::tabs;
 pub use crewcraft_proto::versions;
 pub use crewcraft_proto::work_hours;
 pub mod calendar;

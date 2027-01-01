@@ -25,9 +25,12 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Days, NaiveDate, NaiveTime};
 use crewcraft_proto::answers::Answer;
+use crewcraft_proto::meeting_notes::Notes;
 use crewcraft_server_core::account_store::{AccountStore, AppendLog};
 use crewcraft_server_core::durable::DurableServer;
-use crewcraft_server_core::export::{Asked, ExportedCall, ExportedFile, ExportedMeeting, ExportedMessage, ExportedRoom, ExportedVersion, Span};
+use crewcraft_server_core::export::{
+    Asked, ExportedCall, ExportedFile, ExportedMeeting, ExportedMessage, ExportedRoom, ExportedTab, ExportedVersion, Span,
+};
 use crewcraft_server_core::file_store::hex;
 use crewcraft_server_core::html_text::html_text;
 use crewcraft_server_core::import::ARCHIVE_OWNER;
@@ -55,7 +58,7 @@ const NOT_IN_IT: [&str; 8] = [
     "Messages that wait for their time to be sent, and files no message carries.",
     "Reactions, answers to polls, and what somebody saved, pinned or read.",
     "What was said and shown in calls, which the server never has, and how good the connection was.",
-    "What a meeting or its notes said before they were changed, and who wrote which words of the notes.",
+    "What a meeting or notes said before they were changed, and who wrote which words of the notes.",
     "In the export of a person: whose the other meetings and calls were they came to, and who else was there.",
     "Files an import could not bring here. The messages name them.",
 ];
@@ -240,6 +243,12 @@ impl Folder<'_> {
             for call in &room.calls {
                 calls.json(&call_json(&room.about.slug, call))?;
                 page.put(&call_html(call))?;
+            }
+            if !room.tabs.is_empty() {
+                page.put("<h2>Tabs</h2>\n")?;
+            }
+            for tab in &room.tabs {
+                page.put(&tab_html(tab))?;
             }
             page.put(PAGE_END)?;
             self.add(page)?;
@@ -430,8 +439,24 @@ fn room_json(room: &ExportedRoom, page: &str) -> Value {
         "document_versions": room.versions.len(),
         "meetings": room.meetings.len(),
         "calls": room.calls.len(),
+        "tabs": room.tabs.iter().map(tab_json).collect::<Vec<_>>(),
         "deleted_in_room": room.deleted,
     })
+}
+
+fn tab_json(tab: &ExportedTab) -> Value {
+    json!({
+        "name": tab.name,
+        "added_by": tab.by,
+        "added": time(tab.at_ms),
+        "address": tab.page,
+        "document": tab.document,
+        "notes": tab.notes.as_ref().map(notes_json),
+    })
+}
+
+fn notes_json(notes: &Notes) -> Value {
+    json!({ "text": notes.text, "saved_by": notes.by, "saved": time(notes.at_ms) })
 }
 
 fn files_json(files: &[ExportedFile], paths: &[Option<String>]) -> Value {
@@ -491,7 +516,7 @@ fn meeting_json(room: &str, meeting: &ExportedMeeting) -> Value {
         "repeats": meeting.repeats,
         "for_guests": meeting.for_guests,
         "answers": meeting.answers.iter().map(answer).collect::<Vec<_>>(),
-        "notes": meeting.notes.as_ref().map(|notes| json!({ "text": notes.text, "saved_by": notes.by, "saved": time(notes.at_ms) })),
+        "notes": meeting.notes.as_ref().map(notes_json),
         "guests": meeting.guests.iter().map(|guest| json!({ "name": guest.name, "came": time(guest.came_ms), "left": guest.left_ms.and_then(time) })).collect::<Vec<_>>(),
         "calls": meeting.calls,
     })
@@ -590,6 +615,27 @@ fn version_html(version: &ExportedVersion, files: &[Option<String>]) -> String {
     html
 }
 
+fn push_notes(html: &mut String, notes: Option<&Notes>) {
+    if let Some(notes) = notes {
+        let (by, text) = (escape_html(&notes.by), escape_html(&notes.text));
+        let _ = writeln!(html, "<p>Notes, saved last by {by} {}:</p><pre>{text}</pre>", page_time(notes.at_ms));
+    }
+}
+
+fn tab_html(tab: &ExportedTab) -> String {
+    let (name, by) = (escape_html(&tab.name), escape_html(&tab.by));
+    let mut html = format!("<article><header><b>{name}</b> added by {by} {}</header>\n", page_time(tab.at_ms));
+    if let Some(address) = &tab.page {
+        let _ = writeln!(html, "<p>Web page: {}</p>", escape_html(address));
+    }
+    if let Some(document) = tab.document {
+        let _ = writeln!(html, "<p>Document {document} of the library</p>");
+    }
+    push_notes(&mut html, tab.notes.as_ref());
+    html.push_str("</article>\n");
+    html
+}
+
 fn meeting_html(meeting: &ExportedMeeting) -> String {
     let mut html = format!(
         "<article id=\"meeting{0}\"><header><b>{1}</b> meeting {0}, {2}, {3} minutes",
@@ -612,15 +658,7 @@ fn meeting_html(meeting: &ExportedMeeting) -> String {
     if let Some(agenda) = meeting.agenda.as_deref().filter(|agenda| !agenda.is_empty()) {
         let _ = writeln!(html, "<p>Agenda:</p><pre>{}</pre>", escape_html(agenda));
     }
-    if let Some(notes) = &meeting.notes {
-        let _ = writeln!(
-            html,
-            "<p>Notes, saved last by {} {}:</p><pre>{}</pre>",
-            escape_html(&notes.by),
-            page_time(notes.at_ms),
-            escape_html(&notes.text)
-        );
-    }
+    push_notes(&mut html, meeting.notes.as_ref());
     for (person, answer) in &meeting.answers {
         let _ = writeln!(html, "<p>{} answered: {}</p>", escape_html(person), answer_word(*answer));
     }

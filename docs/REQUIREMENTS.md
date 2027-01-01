@@ -92,9 +92,11 @@ organization plug in its own identity provider and authorization service instead
   if the person unpins it or leaves it, that choice stands.
 - **Linked rooms.** A room may carry an opaque reference to a record in another system. There is at most one room per
   referenced record. References are plain values, not foreign keys.
+- **Tabs.** A room has up to 20 tabs in an order of its own: a web page, a document of its library at its newest version, and
+  notes that the room writes together, where nobody's words are lost when two people save at once. Who may write in the room
+  adds, renames, moves and removes them, and the room is told; everybody in it opens them.
 - **Also in scope:** custom sections and favourites in the room list, filter chips, one combined list of chats and
-  channels, room tabs (shared files, links and media, shared notes, pinned files with an in-place viewer, a whiteboard,
-  a recap), a participant-count button, search within one conversation, and a shortcut to jump to a conversation.
+  channels, further room tabs (shared files, links and media, a whiteboard, a recap), a participant-count button, search within one conversation, and a shortcut to jump to a conversation.
 
 ### 2.3 Presence and status
 

@@ -16,6 +16,7 @@ use crewcraft_proto::attendance::Attended;
 use crewcraft_proto::forward::Origin;
 use crewcraft_proto::meeting::Audience;
 use crewcraft_proto::meeting_notes::Notes;
+use crewcraft_proto::tabs::Target;
 use crewcraft_proto::versions::EarlierVersion;
 
 use crate::calls::{Call, Stay};
@@ -126,6 +127,20 @@ pub struct ExportedCall {
     pub stays: Vec<Stay>,
 }
 
+/// A tab of a room, as it is now (task T645).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportedTab {
+    pub name: String,
+    pub by: String,
+    pub at_ms: u64,
+    /// The address, of a web page.
+    pub page: Option<String>,
+    /// Its number, of a document of the library.
+    pub document: Option<u32>,
+    /// The notes, and who saved them last.
+    pub notes: Option<Notes>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportedRoom {
     pub about: AboutRoom,
@@ -135,6 +150,8 @@ pub struct ExportedRoom {
     /// By number, which is the order they were made in.
     pub meetings: Vec<ExportedMeeting>,
     pub calls: Vec<ExportedCall>,
+    /// In their order.
+    pub tabs: Vec<ExportedTab>,
     /// The numbers of all messages that were deleted in the room, whoever wrote them and whenever that was.
     pub deleted: Vec<u64>,
 }
@@ -148,6 +165,7 @@ impl DurableServer {
             messages.map(|message| &message.author).any(|author| author == person)
                 || self.libraries.get(&about.slug).is_some_and(|library| library.exported().any(|(_, version, _)| version.by == person))
                 || self.calls_in(&about.slug).any(|call| had_to_do(call, person))
+                || !self.export_tabs(&about.slug, Asked::Person(person), Span { from_ms: 0, until_ms: u64::MAX }).is_empty()
                 || self.meetings_in(&about.slug).any(|meeting| self.export_meeting(meeting, Asked::Person(person)).is_some())
         })
     }
@@ -217,12 +235,32 @@ impl DurableServer {
                 stays: call.stays.iter().filter(|stay| is_asked(&stay.person)).cloned().collect(),
             })
             .collect();
-        let nothing = messages.is_empty() && versions.is_empty() && meetings.is_empty() && calls.is_empty();
+        let tabs = self.export_tabs(slug, asked, span);
+        let nothing = messages.is_empty() && versions.is_empty() && meetings.is_empty() && calls.is_empty() && tabs.is_empty();
         if matches!(asked, Asked::Person(_)) && nothing {
             return None;
         }
         let deleted = self.server.room(slug).map(|room| room.deleted_messages()).unwrap_or_default();
-        Some(ExportedRoom { about, messages, versions, meetings, calls, deleted })
+        Some(ExportedRoom { about, messages, versions, meetings, calls, tabs, deleted })
+    }
+
+    /// Those added in that time, and those with notes saved in it. In a person's export the ones they added or saved last, and no
+    /// notes that are not theirs.
+    fn export_tabs(&self, slug: &str, asked: Asked<'_>, span: Span) -> Vec<ExportedTab> {
+        let is_asked = |who: &str| !matches!(asked, Asked::Person(person) if person != who);
+        let of = |kept: &crate::tabs::Kept| {
+            let notes = Some(&kept.notes).filter(|notes| notes.version != 0 && is_asked(&notes.by) && span.has(Some(notes.at_ms))).cloned();
+            let added = is_asked(&kept.by) && span.has(Some(kept.at_ms));
+            (added || notes.is_some()).then(|| ExportedTab {
+                name: kept.name.clone(),
+                by: kept.by.clone(),
+                at_ms: kept.at_ms,
+                page: if let Target::Page(address) = &kept.target { Some(address.clone()) } else { None },
+                document: if let Target::Document(entry) = kept.target { Some(entry) } else { None },
+                notes,
+            })
+        };
+        self.tabs_to_export(slug).iter().filter_map(of).collect()
     }
 
     fn meetings_in<'a>(&'a self, slug: &'a str) -> impl Iterator<Item = &'a Meeting> {

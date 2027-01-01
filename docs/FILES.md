@@ -105,6 +105,25 @@ is turned.
 
 One part (256 KiB) may take 30 seconds each way, so files get through a connection of about 70 kbit/s (T525).
 
+## Tabs (T645)
+
+A tab is a name over a room that leads to a web page, to a document of the room's library, or to notes. Who may write in the
+room adds, renames, moves and removes tabs, at most 20; everybody in the room, guests too, sees and opens them.
+
+- `crates/server-core/src/tabs.rs`; journal: `Op::Tab` (93), one record for each change. Adding, renaming and removing one
+  puts a line in the room; another order and saved notes do not. What changes nothing is not recorded.
+- A tab for a document names its entry in the library, so it shows the newest version. When the document is deleted the tab
+  says so, and works again when it is restored. An address is `http` or `https`; nothing is fetched from it.
+- Notes work as those of a meeting do (MEETINGS.md): a save names the version it was made from and is refused with
+  `E_CONFLICT` when somebody else was faster, and the client puts the two together. Removing the tab deletes its notes, so the
+  app asks first. Notes are not messages: search does not find them, and no retention period takes them.
+- Wire: request 134 and frame 201 (`crates/proto/src/tabs.rs`), announced by `more::TABS`; notes come as frame 187. The app
+  asks for the tabs of the open room when it opens, when a line arrives and every few polls.
+- In the app (`room_tabs.rs` in `crates/desktop-ui`) the row is under the room's name, on a phone among its options. A picture
+  opens as large as the window, another document in the library, a web page in the browser, notes in place of the
+  conversation. A conversation in a window of its own has no tabs. Command line: `tabs`, and `tab` with `page`, `document`,
+  `notes`, `rename`, `move`, `remove`, `read`, `line` and `write`.
+
 ## Stickers (T641)
 
 A sticker is a picture with a name that everybody with an account can put in a message. It is made from a PNG, JPEG, GIF or

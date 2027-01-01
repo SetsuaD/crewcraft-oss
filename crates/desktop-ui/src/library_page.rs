@@ -159,6 +159,8 @@ struct Look {
     stacked: bool,
     /// Whether the person may change the library.
     changes: bool,
+    /// Whether a document can become a tab of the room (T645).
+    tabs: bool,
     /// Whether files come from a phone's own pickers.
     picks: bool,
     from: FilesFrom,
@@ -179,6 +181,8 @@ enum Did {
     TakeUp(Carried),
     /// Ask for the room this goes to.
     Elsewhere(What),
+    /// Make a tab of the room that shows this document (T645).
+    Tab(u32, String),
     PutDown,
     Leave,
     Change(Change),
@@ -526,6 +530,7 @@ impl Window {
             clock: self.clock,
             stacked: phone || ui.available_width() < SIDE_BY_SIDE,
             changes: self.takes_posts(room),
+            tabs: self.tabs.may_change(room),
             picks: self.phone_files.offered,
             from: self.files_from(),
             outside: !self.phone_files.offered && !self.archived.contains(room),
@@ -596,6 +601,7 @@ impl Window {
                 pane.focus_to = Some(Focus::Here);
             }
             Did::Elsewhere(what) => self.start_file(&room, what),
+            Did::Tab(entry, name) => self.tab_for_document(&room, entry, &name),
             Did::PutDown => {
                 if let (Some(carried), Where::Folder(folder)) = (&pane.carried, pane.at) {
                     let change = match carried {
@@ -1051,6 +1057,9 @@ fn options_ui(ui: &mut Ui, pane: &mut LibraryPane, entry: &Entry, look: &Look, d
                     }
                     if !look.changes {
                         return;
+                    }
+                    if look.tabs && ui.button("Make a tab").clicked() {
+                        did.push(Did::Tab(number, entry.name.clone()));
                     }
                     if ui.button("New version").clicked() {
                         let put = Put::Version { entry: number, seen: document.version };

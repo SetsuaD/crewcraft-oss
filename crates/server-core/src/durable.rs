@@ -1390,6 +1390,7 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
             server.stickers.keep(file, kept);
             Ok(0)
         }
+        Op::Tab { slug, actor, now_ms, change } => crate::tabs::replay(server, &slug, &actor, now_ms, &change),
         Op::Absence { user, absence } => {
             server.statuses.be_absent(&user, absence);
             Ok(0)

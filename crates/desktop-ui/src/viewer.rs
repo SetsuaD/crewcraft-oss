@@ -105,10 +105,15 @@ pub(crate) fn width(ui: &Ui, chip: &FileChip) -> f32 {
 impl Window {
     /// Show `file`, one of `pictures`, as large as the window.
     pub(crate) fn look_at(&mut self, pictures: impl Iterator<Item = FileChip>, file: [u8; 16]) {
+        self.look_at_from(pictures, file, Return::View(file));
+    }
+
+    /// The same, from another control than a View button: `back` gets the keyboard afterwards.
+    pub(crate) fn look_at_from(&mut self, pictures: impl Iterator<Item = FileChip>, file: [u8; 16], back: Return) {
         let pictures: Vec<FileChip> = pictures.filter(viewable).collect();
         if let Some(at) = pictures.iter().position(|chip| chip.file == file) {
             let (picture, focus) = (Picture::Coming, Some(Focus::Close));
-            self.viewer.0 = Some(Open { pictures, at, picture, look: WHOLE, focus, back: Return::View(file) });
+            self.viewer.0 = Some(Open { pictures, at, picture, look: WHOLE, focus, back });
             self.ask_for_the_picture();
         }
     }

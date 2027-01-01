@@ -76,6 +76,7 @@ mod ring;
 mod room_details;
 mod room_gone;
 mod room_list;
+mod room_tabs;
 mod saved_file;
 mod section_drag;
 mod sections;
@@ -83,6 +84,7 @@ pub mod server_keeping;
 pub mod server_rooms;
 mod share;
 mod share_channel;
+mod shared_notes;
 mod sound;
 mod status;
 mod status_line;
@@ -379,6 +381,8 @@ pub enum Update {
     Library(crewcraft_ui_model::library::News),
     /// What came of a `Command::Stickers` (task T641).
     Stickers(crewcraft_ui_model::stickers::News),
+    /// The tabs of the open room, and what came of a `Command::Tabs` (task T645).
+    Tabs(crewcraft_ui_model::tabs::News),
     /// Whether the server takes any emoji as a reaction to a message (T643).
     AnyReaction(bool),
     /// What a message search found (task T320c), newest first.
@@ -1011,6 +1015,7 @@ impl fmt::Debug for Update {
             Self::Uploaded { room, file } => f.debug_struct("Uploaded").field("room", room).field("name", &file.name).finish(),
             Self::Library(news) => f.debug_tuple("Library").field(news).finish(),
             Self::Stickers(news) => f.debug_tuple("Stickers").field(news).finish(),
+            Self::Tabs(news) => f.debug_tuple("Tabs").field(news).finish(),
             Self::NotAdded { room } => f.debug_struct("NotAdded").field("room", room).finish(),
             Self::Transfers(transfers) => f.debug_tuple("Transfers").field(transfers).finish(),
             Self::Attachments { room, files } => f.debug_struct("Attachments").field("room", room).field("messages", &files.len()).finish(),
@@ -1415,6 +1420,7 @@ pub struct Window {
     /// The library in the conversation's place (T542).
     library: library_page::LibraryPane,
     stickers: stickers::Stickers,
+    tabs: room_tabs::RoomTabs,
     emojis: emoji::Emojis,
     origins: HashMap<String, std::collections::BTreeMap<u64, crewcraft_client_core::room_view::Origin>>,
     /// The thread shown beside the conversation: `(room, parent)` (T340b).
@@ -1600,6 +1606,9 @@ enum Return {
     NewPoll,
     /// The Stickers button by the composer (T641).
     Stickers,
+    /// A tab of the room, by its number, and the button that changes them (T645).
+    Tab(u32),
+    EditTabs,
     /// The Emoji button by the composer (T642), and More reactions under a message (T643).
     Emoji,
     MoreReactions(u64),
@@ -2171,6 +2180,7 @@ impl Window {
             }
             Update::Library(news) => self.library_told(news),
             Update::Stickers(news) => self.stickers_told(news),
+            Update::Tabs(news) => self.tabs_told(news),
             Update::NotAdded { room } => self.phone_files.one_done(&room),
             Update::Transfers(transfers) => self.transfers = transfers,
             Update::PicksFiles => self.phone_files.offered = true,
@@ -2562,6 +2572,7 @@ impl Window {
                 self.forward = forward::ForwardForm::default();
                 self.library = library_page::LibraryPane::default();
                 self.stickers = stickers::Stickers::default();
+                self.tabs = room_tabs::RoomTabs::default();
                 self.emojis = emoji::Emojis::default();
                 self.opened_link = library_page::links::OpenedLink::default();
                 self.origins.clear();
@@ -2690,6 +2701,7 @@ impl Window {
             self.later_ui(ui);
             self.polls_ui(ui);
             self.stickers_ui(ui);
+            self.tabs_ui(ui);
             self.emoji_ui(ui);
             self.viewer_ui(ui);
             self.colors_ui(ui);
@@ -3172,6 +3184,10 @@ impl Window {
             self.library_ui(ui, &room, false);
             return;
         }
+        if self.tab_notes_show(&room) {
+            return self.tab_notes_ui(ui, &room);
+        }
+        self.tabs_focus(&room, true);
         egui::Panel::top("crewcraft-conversation-header").show(ui, |ui| {
             // Beside a call's state, or in a narrow pane, the room's name would have no place.
             let one_row = ui.available_width() >= PHONE_MAX_WIDTH * 0.75 && !self.open_calls.contains_key(&room);
@@ -3187,6 +3203,7 @@ impl Window {
             self.topic_line(ui, &room);
             self.status_line(ui, &room);
             self.pin_bar(ui, &room);
+            self.tabs_in_header(ui, &room);
             ui.horizontal_wrapped(|ui| {
                 self.room_parts(ui, &room);
                 self.options_button(ui);
@@ -3194,6 +3211,7 @@ impl Window {
             if self.room_options {
                 self.read_controls(ui, &room);
                 self.room_settings_controls(ui, &room, false);
+                self.tabs_in_options(ui, &room, false);
             }
             self.gap_ui(ui, &room);
         });
@@ -3473,6 +3491,10 @@ impl Window {
                 if self.library_shows(&room) {
                     return self.library_ui(ui, &room, true);
                 }
+                if self.tab_notes_show(&room) {
+                    return self.tab_notes_ui(ui, &room);
+                }
+                self.tabs_focus(&room, false);
                 let height = ui.available_height();
                 egui::Panel::top("crewcraft-conversation-bar").show(ui, |ui| {
                     let name = RichText::new(self.rooms.label(&room)).strong();
@@ -3504,6 +3526,7 @@ impl Window {
                         // The bar shows that there are more.
                         ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
                         ScrollArea::vertical().id_salt("crewcraft-room-options").max_height(most).min_scrolled_height(most).show(ui, |ui| {
+                            self.tabs_in_options(ui, &room, true);
                             self.read_controls(ui, &room);
                             self.room_settings_controls(ui, &room, true);
                         });
@@ -3754,6 +3777,7 @@ impl Window {
             || self.later.dialog_open()
             || self.polls.dialog_open()
             || self.stickers.dialog_open()
+            || self.tabs.dialog_open()
             || self.emojis.dialog_open()
             || self.viewer.open()
             || self.opened_link.open()
@@ -3833,6 +3857,8 @@ impl Window {
             self.cancel_forward();
         } else if selected.as_ref().is_some_and(|room| self.library_shows(room)) {
             self.library_escape();
+        } else if selected.as_ref().is_some_and(|room| self.tab_notes_show(room)) {
+            self.tab_notes_escape();
         } else if selected.as_ref().is_some_and(|room| self.choosing_importance(room)) {
             self.close_importance();
         } else if selected.as_ref().is_some_and(|room| self.closing_poll(room)) {
@@ -5281,6 +5307,9 @@ impl Window {
         }
         if deliberate || !self.library_shows(room) {
             self.put_library_away();
+        }
+        if !self.tab_notes_show(room) {
+            self.leave_tab_notes();
         }
         // Who is in another room is not what the person is looking at any more.
         if !self.members.shows(room) {
