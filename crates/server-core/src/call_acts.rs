@@ -6,13 +6,17 @@
 //!
 //! The server mutes nobody: it tells each app in the call, and the app mutes its microphone. The sound is end-to-end
 //! encrypted, and its person may unmute again. What only presenters may do is kept in `call_roles`, and is enforced.
+//!
+//! Whoever has the call on hold (task T649) is in it, and the media server drops them. Their app says so again after a
+//! restart. Joining the call, from any of their devices, ends it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crewcraft_proto::call_acts::{CallAct, CallNow, CallReaction, MAX_CALL_REACTIONS, MAX_HANDS};
 
 use crate::calls::{Call, CallError};
 use crate::durable::DurableServer;
+use crate::media::MediaEvent;
 
 /// A reaction is shown for this long.
 pub const REACTION_MS: u64 = 5_000;
@@ -28,11 +32,19 @@ pub struct Acts {
     /// When everybody else was last muted, and by whom.
     muted: Option<(u64, String)>,
     spotlight: Option<String>,
+    /// Who has the call on hold.
+    held: BTreeSet<String>,
 }
 
 impl Acts {
+    /// `person` joined the call again, perhaps with another device.
+    pub(crate) fn back(&mut self, person: &str) {
+        self.held.remove(person);
+    }
+
     /// `person` left the call.
     pub(crate) fn forget(&mut self, person: &str) {
+        self.held.remove(person);
         self.hands.remove(person);
         self.reactions.remove(person);
         self.spotlight.take_if(|shown| shown == person);
@@ -61,6 +73,7 @@ impl Acts {
             hands: hands.into_iter().take(MAX_HANDS).map(|(person, _)| person.clone()).collect(),
             reactions: reactions.split_off(reactions.len().saturating_sub(MAX_CALL_REACTIONS)),
             roles: None,
+            held: self.held.iter().take(MAX_HANDS).cloned().collect(),
         }
     }
 }
@@ -92,6 +105,13 @@ impl DurableServer {
             }
             CallAct::LowerHand => {
                 acts.hands.remove(actor);
+            }
+            CallAct::Hold => {
+                if !acts.held.contains(actor) {
+                    acts.forget(actor);
+                    acts.held.insert(actor.to_owned());
+                    self.media.push(MediaEvent::DropPerson { call, person: actor.to_owned() });
+                }
             }
             CallAct::React(reaction) => {
                 let number = acts.next();

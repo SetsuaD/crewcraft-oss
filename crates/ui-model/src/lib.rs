@@ -231,6 +231,9 @@ pub enum Command {
     CallJoin { room: String, call: u64 },
     /// Leave call `call` of `room` (task T360a2).
     CallLeave { room: String, call: u64 },
+    /// Put the call this app is in on hold (task T649), and join the call `then`, `(room, call)`, if there is one. `CallJoin`
+    /// takes it up again.
+    CallHold { then: Option<(String, u64)> },
     /// Mute the microphone in the call this app is in, or unmute it (task T451).
     CallMute { on: bool },
     /// Turn the camera on or off in the call this app is in (task T458). It is off when a call begins.

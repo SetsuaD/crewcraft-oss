@@ -2,6 +2,7 @@
 //! (`proto::request`, T124) one way and responses and pushes (`proto::push`, T131) the other. Replies are matched by
 //! `requests::Requests` (T129) and pushes go to `inbox::Inbox` (T132). Task T136.
 
+use crewcraft_proto::call_acts;
 use crewcraft_proto::frame::{Decoder, FrameError};
 use crewcraft_proto::message::CodecError;
 use crewcraft_proto::push::{Push, decode_push};
@@ -423,8 +424,8 @@ impl Client {
             } else if first == crewcraft_proto::writing::WRITING_TAG {
                 let (id, people) = crewcraft_proto::writing::decode_writing(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Writing { id, people });
-            } else if matches!(first, crewcraft_proto::call_acts::CALL_NOW_TAG | crewcraft_proto::call_acts::CALL_ROLES_TAG) {
-                let (id, now) = crewcraft_proto::call_acts::decode_call_now(&payload).map_err(ClientError::Malformed)?;
+            } else if matches!(first, call_acts::CALL_NOW_TAG | call_acts::CALL_ROLES_TAG | call_acts::CALL_HELD_TAG) {
+                let (id, now) = call_acts::decode_call_now(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::CallNow { id, now });
             } else if first == crewcraft_proto::work_hours::WORK_HOURS_TAG {
                 let (id, all) = crewcraft_proto::work_hours::decode_work_hours(&payload).map_err(ClientError::Malformed)?;

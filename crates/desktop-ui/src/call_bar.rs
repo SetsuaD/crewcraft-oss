@@ -219,6 +219,7 @@ impl Window {
                     } else {
                         self.device_buttons(ui, height, false);
                         self.act_buttons(ui, height);
+                        self.hold_button(ui, height, false);
                     }
                     if self.sound_offered() {
                         let text = if self.pictures.has_camera { "Devices" } else { "Sound" };

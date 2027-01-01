@@ -42,6 +42,7 @@ pub mod free_times;
 mod given_back;
 mod go_to;
 mod guest_lobby;
+mod held_calls;
 mod importance;
 pub mod later;
 mod library_page;
@@ -753,6 +754,14 @@ pub enum Update {
         call: Option<u64>,
         reason: Option<String>,
     },
+    /// Whether a call can be put on hold (T649).
+    CallHoldOffered(bool),
+    /// The calls on hold, `(room, call)`. One that `over` names, by its room, is not among them any more without the person's
+    /// doing (T649).
+    HeldCalls {
+        calls: Vec<(String, u64)>,
+        over: Option<String>,
+    },
     /// The microphones, speakers and cameras there are, for `Action::FindSoundDevices` (tasks T452 and T462).
     SoundDevices(Result<crewcraft_ui_model::SoundDevices, crewcraft_ui_model::DeviceTrouble>),
     /// How the person says what to share, for `Action::FindScreens` (task T460).
@@ -1154,6 +1163,8 @@ impl fmt::Debug for Update {
                 f.debug_struct("CallSound").field("link", &sound.link).field("muted", &sound.muted).field("speaking", &sound.speaking.len()).finish()
             }
             Self::InCall { room, call, .. } => f.debug_struct("InCall").field("room", room).field("call", call).finish(),
+            Self::CallHoldOffered(offered) => f.debug_tuple("CallHoldOffered").field(offered).finish(),
+            Self::HeldCalls { calls, over } => f.debug_struct("HeldCalls").field("calls", calls).field("over", over).finish(),
             Self::Times { room, times } => f.debug_struct("Times").field("room", room).field("times", &times.len()).finish(),
             Self::Archive { room, times } => f.debug_struct("Archive").field("room", room).field("times", &times.len()).finish(),
             Self::Continued { archive, room } => f.debug_struct("Continued").field("archive", archive).field("room", room).finish(),
@@ -1547,6 +1558,8 @@ pub struct Window {
     answers: meeting_answers::Answers,
     /// The places to meet (T648).
     venues: venues::Venues,
+    /// The calls on hold (T649).
+    held: held_calls::Held,
     /// The New room form (T317).
     new_room: new_room::NewRoom,
     members: members::MembersPane,
@@ -2265,6 +2278,8 @@ impl Window {
             Update::AnswersOffered(offered) => self.answers = meeting_answers::Answers { offered, ..Default::default() },
             Update::ProposedTimesOffered(offered) => self.answers.proposes = offered,
             Update::Answers { act, answer } => self.answers_told(act, answer),
+            Update::CallHoldOffered(offered) => self.held.offered = offered,
+            Update::HeldCalls { calls, over } => self.calls_held(calls, over),
             Update::VenuesOffered(offered) => self.venues = venues::Venues::offered(offered),
             Update::Venues { ask, answer } => self.venues_told(ask, answer),
             Update::Series { act, answer } => self.series_told(act, answer),
@@ -2628,6 +2643,7 @@ impl Window {
                 self.direct = direct::DirectForm::default();
                 self.room_labels.clear();
                 self.in_call = None;
+                self.held.clear();
                 self.unanswered = unanswered::Unanswered::default();
                 self.open_thread = None;
                 self.thread_edit = None;
@@ -2689,6 +2705,7 @@ impl Window {
                     .show(ui, |ui| live_label(ui, "crewcraft-access", RichText::new(text).color(ui.visuals().warn_fg_color)));
             }
             self.ring_ui(ui);
+            self.held_ui(ui);
             self.call_bar(ui);
             self.call_stage(ui);
             self.call_window_ui(ui);
@@ -4650,12 +4667,13 @@ impl Window {
                 }
             }
             Some(open) => {
-                if ui.button("Join call").clicked() {
+                let held = self.held.has(open.call);
+                if ui.button(if held { "Resume call" } else { "Join call" }).clicked() {
                     self.actions.push(Action::Room(Command::CallJoin { room: room.to_owned(), call: open.call }));
                     begins = true;
                 }
                 let count = open.participants.len() + self.call_guests.get(room).map_or(0, |guests| guests.len());
-                ui.label(format!("Call in progress ({count})"));
+                ui.label(format!("{} ({count})", if held { "Call on hold" } else { "Call in progress" }));
             }
             None if self.nobody_answers(room) => {}
             None => {

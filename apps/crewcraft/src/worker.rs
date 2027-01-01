@@ -819,6 +819,14 @@ pub enum Event {
     /// Whose hand is up in the call this app is in, and the rest of `call_acts`, first after `InCall` and then when that
     /// changed (task T510). Never from a server that does not know them.
     CallNow(CallNow),
+    /// Whether a call can be put on hold (task T649).
+    CallHoldOffered(bool),
+    /// The calls this app has on hold, `(room, call)`, whenever that changes (task T649). One that `over` names, by its room,
+    /// is not among them any more without the person's doing. `LeftCall` follows for the call just put on hold.
+    HeldCalls {
+        calls: Vec<(String, u64)>,
+        over: Option<String>,
+    },
     /// This app left its call in `room`; `reason` says why when it did not choose to (task T360a2).
     LeftCall {
         room: String,
@@ -1017,6 +1025,8 @@ pub enum Problem {
     CallActsNotOffered,
     /// The server does not know presenters in a call (task T565).
     CallRolesNotOffered,
+    /// This server does not know calls on hold (task T649).
+    CallHoldNotOffered,
     /// Only presenters may do this in the call: a bit of `call_roles` (task T565).
     OnlyPresenters(u8),
     /// The server does not mark messages, or the person sent all the urgent ones they can for now (task T441).
@@ -1088,6 +1098,7 @@ impl std::fmt::Display for Problem {
             Self::QuotedGone => "The message it quotes was deleted.",
             Self::CallActsNotOffered => "This server does not know raised hands and reactions in a call.",
             Self::CallRolesNotOffered => "This server does not know presenters in a call.",
+            Self::CallHoldNotOffered => "This server cannot put a call on hold.",
             Self::MarksNotOffered => "This server does not offer important and urgent messages.",
             Self::TooManyReactions => crate::reaction_commands::TOO_MANY,
             Self::TooManyUrgent => "You have sent as many urgent messages as you can in an hour. Mark it important instead, or send it later.",
@@ -1132,6 +1143,7 @@ impl Problem {
                 | Self::QuotedGone
                 | Self::CallActsNotOffered
                 | Self::CallRolesNotOffered
+                | Self::CallHoldNotOffered
                 | Self::OnlyPresenters(_)
                 | Self::MarksNotOffered
                 | Self::TooManyUrgent
@@ -1725,6 +1737,7 @@ impl Worker {
             to_self: inputs.clone(),
             devices: sound,
             in_call: None,
+            held: Vec::new(),
             calls_entered: 0,
             call_reports: Vec::new(),
             sound: None,
@@ -1944,6 +1957,8 @@ struct Run {
     /// The call this app is in, `(room, call)`, and when its next heartbeat is due (task T360a2).
     in_call: Option<(String, u64)>,
     next_heartbeat: Instant,
+    /// The calls on hold (task T649).
+    held: Vec<HeldCall>,
     /// The call's sound (task T451): what reports to this thread, the devices, how many calls were entered (the number
     /// of this one), the running sound, whether the person is muted, and the credential for the offer being made.
     to_self: Sender<Input>,
@@ -2097,6 +2112,42 @@ struct Via<'a> {
     email: &'a str,
 }
 
+/// A call on hold (task T649): the person is in it, this app says so, and keeps its keys.
+struct HeldCall {
+    room: String,
+    call: u64,
+    crypto: Option<crewcraft_call_crypto::CallCrypto>,
+    /// Whether the person was muted in it.
+    muted: bool,
+    next_heartbeat: Instant,
+}
+
+impl HeldCall {
+    fn is(&self, room: &str, call: u64) -> bool {
+        self.room == room && self.call == call
+    }
+}
+
+/// Publish and seal what the server's view of `call` asks for, and open what was sealed to this person. Whether another
+/// device of theirs has taken the call; `None` when its keys could not be read.
+fn exchange_keys(session: &mut SignedInSession, crypto: &mut crewcraft_call_crypto::CallCrypto, room: &str, call: u64) -> Option<bool> {
+    let (keys, boxes) = session.call_inputs(room, call);
+    let sends = crypto.step(&keys, &boxes).ok()?;
+    if crypto.replaced() {
+        return Some(true);
+    }
+    for send in sends {
+        let room = room.to_owned();
+        let request = match send {
+            crewcraft_call_crypto::Send::Publish(public) => crewcraft_proto::request::Request::CallKey { room, call, public },
+            crewcraft_call_crypto::Send::Seal { to, kid, sealed } => crewcraft_proto::request::Request::CallSeal { room, call, to, kid, sealed },
+        };
+        // A refusal (someone left meanwhile) is settled by the next step; a lost connection by the retry.
+        let _ = session.call_send(request);
+    }
+    Some(false)
+}
+
 impl ExternalServer for Via<'_> {
     type Session = SignedInSession;
 
@@ -2247,6 +2298,13 @@ impl Run {
                 Some(Input::Command(Command::CallStart { room, video })) => self.call_start(room, video),
                 Some(Input::Command(Command::CallJoin { room, call })) => self.call_join(room, call),
                 Some(Input::Command(Command::CallLeave { room, call })) => self.call_leave(room, call),
+                Some(Input::Command(Command::CallHold { then })) => {
+                    if self.hold_call()
+                        && let Some((room, call)) = then
+                    {
+                        self.call_join(room, call);
+                    }
+                }
                 Some(Input::Command(Command::CallMute { on })) => {
                     if on || self.may_in_call(call_roles::SPEAK) {
                         self.mute(on);
@@ -2362,7 +2420,7 @@ impl Run {
                     self.leave_libraries();
                     self.transfers.give_up();
                     let was_signed_in = self.session.is_some();
-                    self.hang_up();
+                    self.leave_calls();
                     self.end_session();
                     self.end_remote_session();
                     // Whoever signs in next starts from what the rooms hold then (T348).
@@ -2441,7 +2499,7 @@ impl Run {
     }
 
     fn sign_in(&mut self, credentials: &Credentials) {
-        self.hang_up();
+        self.leave_calls();
         self.end_session();
         self.retry = None;
         let connection = match self.connect() {
@@ -2458,7 +2516,7 @@ impl Run {
     /// An external sign-in (task T611h): begin on one connection, the browser and its loopback redirect, finish on
     /// another. Problems the server causes are handled like a failed password sign-in; the others are only reported.
     fn sign_in_external(&mut self, email: &str) {
-        self.hang_up();
+        self.leave_calls();
         self.end_session();
         self.retry = None;
         let outcome = {
@@ -2582,6 +2640,7 @@ impl Run {
         let (series_offered, series_plans_offered) = (session.series_offered(), session.series_plans_offered());
         let (answers_offered, proposed_times_offered) = (session.answers_offered(), session.proposed_times_offered());
         let venues_offered = session.venues_offered();
+        let call_hold_offered = session.call_hold_offered();
         let free_times_offered = session.free_times_offered();
         let notes_offered = session.notes_offered();
         let presence_offered = session.presence_offered();
@@ -2665,6 +2724,7 @@ impl Run {
         self.emit(Event::AnswersOffered(answers_offered));
         self.emit(Event::ProposedTimesOffered(proposed_times_offered));
         self.emit(Event::VenuesOffered(venues_offered));
+        self.emit(Event::CallHoldOffered(call_hold_offered));
         self.emit(Event::FreeTimesOffered(free_times_offered));
         self.emit(Event::NotesOffered(notes_offered));
         self.emit(Event::PresenceOffered(presence_offered));
@@ -2803,7 +2863,7 @@ impl Run {
     /// a connection that presents it. Nothing is asked during a call, which a reconnection would interrupt. A refusal
     /// leaves everything as it was, and the worker asks again after `RENEWAL_RETRY`.
     fn renew_certificate(&mut self) {
-        if Instant::now() < self.next_renewal || self.in_call.is_some() {
+        if Instant::now() < self.next_renewal || self.in_call.is_some() || !self.held.is_empty() {
             return;
         }
         self.next_renewal = Instant::now() + RENEWAL_CHECK;
@@ -2867,6 +2927,7 @@ impl Run {
         // The sound goes on while only this connection is lost. With the session itself gone nobody would end it.
         if !resumable {
             self.out_of_call(false);
+            self.forget_held();
             self.transfers.give_up();
         }
         if was_signed_in && !resumable {
@@ -2927,6 +2988,7 @@ impl Run {
                             self.members_open = None;
                             self.leave_libraries();
                             self.out_of_call(false);
+                            self.forget_held();
                             self.emit(Event::SessionEnded);
                             self.emit(Event::Connected);
                             return;
@@ -3045,6 +3107,7 @@ impl Run {
             self.out_of_call(false);
             self.emit(Event::LeftCall { room: room.to_owned(), reason: Some("You are no longer in this room, so you left the call.".to_owned()) });
         }
+        self.held_over(room);
         // Whoever adds up unread messages (the tray does) stops counting this room's.
         self.emit(Event::Unread { room: room.to_owned(), count: 0 });
         self.emit(Event::RoomGone { room: room.to_owned() });
@@ -5068,6 +5131,11 @@ impl Run {
     }
 
     fn call_join(&mut self, room: String, call: u64) {
+        // Back to a call on hold, from another one: that is on hold then.
+        let on_hold = self.held.iter().any(|held| held.is(&room, call));
+        if on_hold && self.in_call.is_some() && !self.hold_call() {
+            return;
+        }
         let result =
             self.session.as_mut().map(|session| session.call(&room, call, |room, call| crewcraft_proto::request::Request::CallJoin { room, call }));
         self.entered_call(room, result);
@@ -5084,6 +5152,12 @@ impl Run {
                     self.emit(Event::LeftCall { room: old_room, reason: None });
                 }
                 self.in_call = entered;
+                // It was on hold: its keys are those it had, and somebody muted stays so.
+                if anew && let Some(at) = self.held.iter().position(|held| held.is(&room, call)) {
+                    let held = self.held.remove(at);
+                    (self.crypto, self.muted) = (held.crypto, held.muted);
+                    self.say_held(None);
+                }
                 // Others see that they are in a call.
                 self.next_here = Instant::now();
                 self.next_heartbeat = Instant::now() + CALL_HEARTBEAT;
@@ -5095,7 +5169,11 @@ impl Run {
                 }
             }
             Some(Err(error)) => {
+                let refused = matches!(error, LabError::Chat(ChatError::Rejected(_)));
                 self.request_failed(error);
+                if refused {
+                    self.held_over(&room);
+                }
             }
         }
     }
@@ -5110,22 +5188,11 @@ impl Run {
             self.security_sent = None;
         }
         let (Some(session), Some(crypto)) = (self.session.as_mut(), self.crypto.as_mut()) else { return };
-        let (keys, boxes) = session.call_inputs(&room, call);
-        let Ok(sends) = crypto.step(&keys, &boxes) else { return };
-        if crypto.replaced() {
+        let Some(replaced) = exchange_keys(session, crypto, &room, call) else { return };
+        if replaced {
             // Out of it here only: the person is still in the call.
             self.out_of_call(false);
             return self.emit(Event::LeftCall { room, reason: Some("You are in this call on another device now.".to_owned()) });
-        }
-        for send in sends {
-            let request = match send {
-                crewcraft_call_crypto::Send::Publish(public) => crewcraft_proto::request::Request::CallKey { room: room.clone(), call, public },
-                crewcraft_call_crypto::Send::Seal { to, kid, sealed } => {
-                    crewcraft_proto::request::Request::CallSeal { room: room.clone(), call, to, kid, sealed }
-                }
-            };
-            // A refusal (someone left meanwhile) is settled by the next step; a lost connection by the retry.
-            let _ = session.call_send(request);
         }
         let state = (call, crypto.sending_kid(), crypto.received_from());
         if self.security_sent.as_ref() != Some(&state) {
@@ -5174,6 +5241,99 @@ impl Run {
             }
             self.call_reports.remove(0);
         }
+    }
+
+    /// Put the call this app is in on hold (task T649): the person stays in it, and hears nothing and is not heard until they
+    /// join it again. Whether that is so now.
+    fn hold_call(&mut self) -> bool {
+        let Some((room, call)) = self.in_call.clone() else { return false };
+        let result = match self.session.as_mut() {
+            None => return self.refuse_hold(Problem::NotSignedIn),
+            Some(session) if !session.call_hold_offered() => return self.refuse_hold(Problem::CallHoldNotOffered),
+            Some(session) => session.call_act(&room, call, CallAct::Hold),
+        };
+        if let Err(error) = result {
+            self.request_failed(error);
+            return false;
+        }
+        let crypto = self.crypto.take();
+        self.held.push(HeldCall { room: room.clone(), call, crypto, muted: self.muted, next_heartbeat: Instant::now() + CALL_HEARTBEAT });
+        self.say_held(None);
+        // How its sound was is told once, when the person is out of it.
+        self.sound = None;
+        self.out_of_call(true);
+        self.emit(Event::LeftCall { room, reason: None });
+        true
+    }
+
+    fn refuse_hold(&mut self, problem: Problem) -> bool {
+        self.emit(Event::Failed(problem));
+        false
+    }
+
+    fn say_held(&mut self, over: Option<String>) {
+        let calls = self.held.iter().map(|held| (held.room.clone(), held.call)).collect();
+        self.emit(Event::HeldCalls { calls, over });
+    }
+
+    /// The call of `room` that is on hold, if there is one, is over for this person.
+    fn held_over(&mut self, room: &str) {
+        if let Some(at) = self.held.iter().position(|held| held.room == room) {
+            self.held.remove(at);
+            self.say_held(Some(room.to_owned()));
+        }
+    }
+
+    fn forget_held(&mut self) {
+        if !self.held.is_empty() {
+            self.held.clear();
+            self.say_held(None);
+        }
+    }
+
+    /// The keys of the call on hold in `room`: whoever comes meanwhile gets this person's, and they theirs. The person may
+    /// have gone on with the call on another device.
+    fn step_held_keys(&mut self, room: &str) {
+        let (Some(session), Some(at)) = (self.session.as_mut(), self.held.iter().position(|held| held.room == room)) else { return };
+        let HeldCall { call, crypto, .. } = &mut self.held[at];
+        if crypto.as_mut().and_then(|crypto| exchange_keys(session, crypto, room, *call)) == Some(true) {
+            self.held.remove(at);
+            self.say_held(None);
+        }
+    }
+
+    /// Stay in the calls on hold. The server forgets in a restart that they are, and hears it again.
+    fn held_heartbeats(&mut self) {
+        let now = Instant::now();
+        let due: Vec<(String, u64)> = self.held.iter().filter(|held| held.next_heartbeat <= now).map(|held| (held.room.clone(), held.call)).collect();
+        for (room, call) in due {
+            // First whether it goes on on another device, which must not be put on hold by this one.
+            self.sync_room(&room, false);
+            let me = self.me.clone();
+            let (Some(session), Some(held)) = (self.session.as_mut(), self.held.iter_mut().find(|held| held.is(&room, call))) else { continue };
+            held.next_heartbeat = now + CALL_HEARTBEAT;
+            let told = match session.call_act(&room, call, CallAct::Look) {
+                Ok(how) if !how.held.contains(&me) => session.call_act(&room, call, CallAct::Hold),
+                told => told,
+            };
+            match told.map_err(problem) {
+                Ok(_) => {}
+                Err(Problem::Refused(_)) => self.held_over(&room),
+                Err(problem) if problem.ends_session() => return self.fail_connection(problem, true),
+                Err(_) => {}
+            }
+        }
+    }
+
+    /// Leave every call, whatever the server says to it.
+    fn leave_calls(&mut self) {
+        self.hang_up();
+        if let Some(session) = self.session.as_mut() {
+            for HeldCall { room, call, .. } in &self.held {
+                let _ = session.call(room, *call, |room, call| crewcraft_proto::request::Request::CallLeave { room, call });
+            }
+        }
+        self.forget_held();
     }
 
     /// Leave the call this app is in, if any, whatever the server says to it.
@@ -5359,6 +5519,10 @@ impl Run {
     fn call_leave(&mut self, room: String, call: u64) {
         if self.in_call.as_ref() == Some(&(room.clone(), call)) {
             self.out_of_call(true);
+        }
+        if let Some(at) = self.held.iter().position(|held| held.is(&room, call)) {
+            self.held.remove(at);
+            self.say_held(None);
         }
         // A refusal means the call already ended or this person had left it: either way they are out.
         let result =
@@ -5783,6 +5947,7 @@ impl Run {
     fn poll(&mut self, force: bool) {
         self.next_poll = Instant::now() + self.config.poll_interval;
         self.heartbeat();
+        self.held_heartbeats();
         self.say_here();
         self.ask_work_hours();
         self.ask_pictures();
@@ -5870,7 +6035,8 @@ impl Run {
     /// room was last read to its end. The rooms on the screen and the room of the call this app is in are always read: the
     /// person is looking at the first, and the second exchanges the call's keys.
     fn nothing_new(&self, room: &str, stamp: Option<(u64, u64)>) -> bool {
-        let watched = self.on_screen(room) || self.in_call.as_ref().is_some_and(|(in_room, _)| in_room == room);
+        let in_call = self.in_call.as_ref().is_some_and(|(in_room, _)| in_room == room);
+        let watched = self.on_screen(room) || in_call || self.held.iter().any(|held| held.room == room);
         !watched && stamp.is_some() && self.read_at.get(room).copied() == stamp
     }
 
@@ -6040,6 +6206,8 @@ impl Run {
         // The call's keys, for the call this app is in (task T360d3).
         if failure.is_none() && self.in_call.as_ref().is_some_and(|(in_room, _)| in_room == room) {
             self.step_call_keys();
+        } else if failure.is_none() {
+            self.step_held_keys(room);
         }
         // An archive room, and its original times when they change (task T350d2).
         if let Some(session) = self.session.as_mut()

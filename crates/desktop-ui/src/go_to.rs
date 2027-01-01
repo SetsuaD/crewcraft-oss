@@ -54,6 +54,8 @@ enum Do {
     Answer,
     JoinCall,
     LeaveCall,
+    Hold,
+    Resume,
     Mute,
     Camera,
     Hand,
@@ -182,6 +184,8 @@ impl Do {
             Self::Answer => "Answer the call that rings",
             Self::JoinCall => "Join the call in this room",
             Self::LeaveCall => "Leave the call",
+            Self::Hold => "Put the call on hold",
+            Self::Resume => "Resume the call on hold",
             Self::Mute => "Mute or unmute your microphone in the call",
             Self::Camera => "Turn your camera on or off in the call",
             Self::Hand => "Raise your hand in the call, or lower it",
@@ -375,11 +379,14 @@ impl Window {
             match self.open_calls.get(room) {
                 _ if self.archived.contains(room) => {}
                 Some(open) if self.in_call.as_ref().is_some_and(|(of, call)| of == room && *call == open.call) => can.push(Do::LeaveCall),
+                Some(open) if self.held.has(open.call) => {}
                 Some(_) => can.push(Do::JoinCall),
                 None if self.nobody_answers(room) => {}
                 None => can.extend([Do::Call { video: false }, Do::Call { video: true }]),
             }
         }
+        can.extend(self.can_hold().then_some(Do::Hold));
+        can.extend((!self.held_calls().is_empty()).then_some(Do::Resume));
         can.extend(self.call_muted().map(|_| Do::Mute));
         can.extend(self.camera_on().map(|_| Do::Camera));
         can.extend(self.hand_up().map(|_| Do::Hand));
@@ -564,7 +571,15 @@ impl Window {
                 }
                 return false;
             }
-            Do::Answer => self.answer(),
+            Do::Answer => self.answer(false),
+            Do::Hold => {
+                self.hold(None);
+                return false;
+            }
+            Do::Resume => {
+                self.resume_last();
+                return false;
+            }
             Do::Tone => {
                 self.toggle_tone();
                 return false;

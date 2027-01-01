@@ -2075,6 +2075,11 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.call_acts() && self.more & crewcraft_proto::more::CALL_ROLES != 0
     }
 
+    /// Whether a call can be put on hold (`more::CALL_HOLD`, task T649).
+    pub fn call_hold_offered(&self) -> bool {
+        self.call_roles_offered() && self.more & crewcraft_proto::more::CALL_HOLD != 0
+    }
+
     /// Whether the server knows raised hands and the rest of `call_acts` (`more::CALL_ACTS`, task T510).
     pub fn call_acts(&self) -> bool {
         self.more & crewcraft_proto::more::CALL_ACTS != 0

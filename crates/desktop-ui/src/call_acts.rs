@@ -65,6 +65,9 @@ impl Window {
         if now.hands.contains(person) {
             words.push_str(", hand up");
         }
+        if now.held.contains(person) {
+            words.push_str(", on hold");
+        }
         if let Some(reaction) = now.reactions.iter().find(|reaction| reaction.person == *person) {
             words.push_str(", ");
             words.push_str(reaction_name(reaction.reaction).unwrap_or_default());
@@ -91,6 +94,12 @@ impl Window {
             }
             if before.hands.contains(&me) && !now.hands.contains(&me) {
                 says.push("Your hand is down.".to_owned());
+            }
+            for person in now.held.iter().filter(|person| !before.held.contains(person) && **person != me) {
+                says.push(format!("{person} put the call on hold."));
+            }
+            for person in before.held.iter().filter(|person| !now.held.contains(person) && **person != me) {
+                says.push(format!("{person} is not on hold any more."));
             }
             if now.spotlight != before.spotlight {
                 says.push(match &now.spotlight {
@@ -175,6 +184,9 @@ impl Window {
         let mut says = Vec::new();
         if !now.hands.is_empty() {
             says.push(format!("Hands up: {}.", now.hands.iter().map(called).collect::<Vec<_>>().join(", ")));
+        }
+        if !now.held.is_empty() {
+            says.push(format!("On hold: {}.", now.held.iter().map(called).collect::<Vec<_>>().join(", ")));
         }
         if let Some(person) = &now.spotlight {
             says.push(format!("In the spotlight: {}.", called(person)));

@@ -247,6 +247,7 @@ under `tasks/`.
   say, or it arrives late.
 - In a call, raise a hand, react, and see who did. Whoever started the call or called the meeting, and the room's admins
   and owners, can mute everybody else, take hands down and put one person in the spotlight. People unmute themselves.
+- Put a call on hold, join another one meanwhile, and go back to either. The others see who has it on hold.
 - A calendar showing a week of meetings, in your own time zone: schedule, edit, cancel and join, with conflict
   handling and changes made by others shown as they happen. A meeting can be saved as a calendar file (iCalendar) for
   another calendar of yours. During and after a meeting you see who came, when and for how long, guests too, and can save

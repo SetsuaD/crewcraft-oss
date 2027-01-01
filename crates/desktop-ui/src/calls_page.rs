@@ -245,6 +245,7 @@ impl Window {
         let mut picks = Vec::new();
         match self.open_calls.get(room) {
             Some(open) if self.in_call.as_ref().is_some_and(|(_, call)| *call == open.call) => {}
+            Some(open) if self.held.has(open.call) => picks.push(("Resume call", Pick::Join(open.call))),
             Some(open) => picks.push(("Join call", Pick::Join(open.call))),
             None if self.archived.contains(room) => {}
             None => picks.extend([("Call", Pick::Call { video: false }), ("Video call", Pick::Call { video: true })]),

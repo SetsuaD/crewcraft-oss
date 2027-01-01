@@ -43,6 +43,15 @@ pub(crate) struct CallWindow {
     pub(crate) raise: bool,
 }
 
+/// A part does not wrap: end the row when a button with `text` does not fit in it any more.
+pub(crate) fn end_row_for(ui: &mut Ui, text: &str) {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let width = ui.painter().layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE).size().x + 2.0 * ui.spacing().button_padding.x;
+    if ui.layout().main_wrap() && ui.available_size_before_wrap().x < width {
+        ui.end_row();
+    }
+}
+
 impl Window {
     /// The app can open a second window.
     pub fn offer_call_window(&mut self, offer: CallWindowOffer) {
@@ -110,6 +119,7 @@ impl Window {
                 let first = ui.next_auto_id();
                 self.device_buttons(ui, 0.0, true);
                 self.act_buttons(ui, 0.0);
+                self.hold_button(ui, 0.0, true);
                 if std::mem::take(&mut self.call_window.focus_first) {
                     ui.memory_mut(|memory| memory.request_focus(first));
                 }
@@ -164,12 +174,7 @@ impl Window {
     pub(crate) fn call_window_button(&mut self, ui: &mut Ui, height: f32, there: bool) {
         let Some(out) = self.call_popped_out() else { return };
         let text = if out { "Bring the call back" } else { "Pop out the call" };
-        // A part does not wrap: the row ends here when the button does not fit.
-        let font = egui::TextStyle::Button.resolve(ui.style());
-        let width = ui.painter().layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE).size().x + 2.0 * ui.spacing().button_padding.x;
-        if ui.layout().main_wrap() && ui.available_size_before_wrap().x < width {
-            ui.end_row();
-        }
+        end_row_for(ui, text);
         // The buttons before it come and go with the window: it keeps an id of its own.
         let button = part(ui, ("call-window", if there { "back" } else { "out" }), |ui| ui.add(Button::new(text).min_size(vec2(0.0, height))));
         if !there && std::mem::take(&mut self.call_window.focus_button) {

@@ -304,7 +304,11 @@ impl DurableServer {
         self.member(slug, actor)?;
         let record = self.calls.open_in(slug, call).ok_or(CallError::NoSuchCall)?;
         if record.present.contains_key(actor) {
-            return self.call_heartbeat(slug, actor, call, now_ms);
+            self.call_heartbeat(slug, actor, call, now_ms)?;
+            if let Some(record) = self.calls.open_in_mut(slug, call) {
+                record.acts.back(actor);
+            }
+            return Ok(());
         }
         self.record(&Op::CallJoin { slug: slug.to_owned(), call, actor: actor.to_owned(), now_ms }).map_err(CallError::Durable)?;
         if let Some(record) = self.calls.open_in_mut(slug, call) {

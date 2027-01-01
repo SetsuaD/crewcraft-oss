@@ -17,7 +17,7 @@ use crate::room_commands::printable;
 use crate::signed_in::Credentials;
 use crate::worker::{Event, Worker};
 
-pub const COMMANDS: &str = "mute, unmute, camera on, camera off, screen on, screen off, hand up, hand down [PERSON], react NAME, mute others, \
+pub const COMMANDS: &str = "mute, unmute, hold, resume, camera on, camera off, screen on, screen off, hand up, hand down [PERSON], react NAME, mute others, \
                             hands down, spotlight PERSON, spotlight off, only presenters [speak] [show] [share], everybody, present PERSON, \
                             present no more PERSON, who, leave";
 /// How often the typed lines are looked at.
@@ -41,6 +41,8 @@ struct Now {
     /// What `screen on` listed, for the number after it.
     screens: Vec<ScreenSource>,
     leaving: Option<Instant>,
+    /// The person put the call on hold.
+    held: bool,
     /// Raised hands and the like, once the server told of them.
     acts: Option<CallNow>,
 }
@@ -113,6 +115,12 @@ fn typed(worker: &Worker, now: &mut Now, room: &str, call: u64, line: &str, say:
         "mute" | "unmute" => {
             worker.send(Command::CallMute { on: line == "mute" });
         }
+        "hold" => {
+            worker.send(Command::CallHold { then: None });
+        }
+        "resume" if now.held => {
+            worker.send(Command::CallJoin { room: room.to_owned(), call });
+        }
         "camera on" | "camera off" => {
             worker.send(Command::CallCamera { on: line == "camera on" });
         }
@@ -147,6 +155,7 @@ fn typed(worker: &Worker, now: &mut Now, room: &str, call: u64, line: &str, say:
                     (is(CallPicture::Camera), "camera on"),
                     (is(CallPicture::Screen), "sharing a screen"),
                     (acts.is_some_and(|acts| acts.hands.contains(person)), "hand up"),
+                    (acts.is_some_and(|acts| acts.held.contains(person)), "on hold"),
                     (acts.is_some_and(|acts| acts.spotlight.as_ref() == Some(person)), "in the spotlight"),
                     (acts.and_then(|acts| acts.roles.as_ref()).is_some_and(|roles| roles.presenters.contains(person)), "presenter"),
                 ];
@@ -243,6 +252,17 @@ fn happened(worker: &Worker, now: &mut Now, room: &str, event: Event, say: &mut 
         Event::CallSound(sound) => sounds(now, sound, say),
         Event::CallPictures(pictures) => shows(now, pictures, say),
         Event::CallNow(acts) => acted(now, acts, say),
+        Event::HeldCalls { calls, over } => {
+            let was = std::mem::replace(&mut now.held, calls.iter().any(|(of, _)| of == room));
+            if now.held && !was {
+                now.sound = None;
+                say("The call is on hold. Nobody hears you. Type resume to go on.");
+            } else if over.is_some() && was {
+                return Some(Err("The call is over for you.".to_owned()));
+            }
+        }
+        Event::InCall { .. } => say("You are in the call again."),
+        Event::LeftCall { .. } if now.held => {}
         Event::LeftCall { reason, .. } if now.call.is_some() => {
             if !now.met && reason.is_none() {
                 say("Nobody else was in the call. In the chat, voice <seconds> leaves a voice message.");
@@ -269,6 +289,12 @@ fn acted(now: &mut Now, acts: CallNow, say: &mut dyn FnMut(&str)) {
     }
     for person in before.hands.iter().filter(|person| !acts.hands.contains(person)) {
         say(&format!("{}: hand down.", printable(person)));
+    }
+    for person in acts.held.iter().filter(|person| !before.held.contains(person)) {
+        say(&format!("{}: on hold.", printable(person)));
+    }
+    for person in before.held.iter().filter(|person| !acts.held.contains(person)) {
+        say(&format!("{}: not on hold any more.", printable(person)));
     }
     let last = before.reactions.iter().map(|reaction| reaction.number).max().unwrap_or(0);
     for reaction in acts.reactions.iter().filter(|reaction| reaction.number > last) {

@@ -860,6 +860,11 @@ impl SignedInSession {
         self.chat.call_roles_offered()
     }
 
+    /// Whether a call can be put on hold (task T649).
+    pub fn call_hold_offered(&self) -> bool {
+        self.chat.call_hold_offered()
+    }
+
     /// Whether the server knows raised hands and reactions in a call (task T510).
     pub fn call_acts_offered(&self) -> bool {
         self.chat.call_acts()

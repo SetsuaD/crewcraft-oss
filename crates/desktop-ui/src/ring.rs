@@ -69,12 +69,12 @@ impl Window {
         if room.eq_ignore_ascii_case(&open.started_by) { format!("{what} from {room}") } else { format!("{what} from {} in {room}", open.started_by) }
     }
 
-    /// Open the room of the call that rings and join it.
-    pub(crate) fn answer(&mut self) {
+    /// Open the room of the call that rings and join it. `hold`: the call this app is in goes on hold, and is not left.
+    pub(crate) fn answer(&mut self, hold: bool) {
         let Some((room, call)) = self.newest_ring().map(|ring| (ring.room.clone(), ring.call)) else { return };
         self.rings.retain(|ring| ring.call != call);
         if self.open_notified(&room) {
-            self.actions.push(Action::Room(Command::CallJoin { room, call }));
+            self.actions.push(Action::Room(if hold { Command::CallHold { then: Some((room, call)) } } else { Command::CallJoin { room, call } }));
         }
     }
 
@@ -95,7 +95,8 @@ impl Window {
         let Some(ring) = self.newest_ring() else { return };
         let (text, call) = (self.says(ring), ring.call);
         let height = if ui.available_width() < PHONE_MAX_WIDTH { TOUCH_TARGET } else { 0.0 };
-        let (mut join, mut not_now) = (false, false);
+        let (mut join, mut hold, mut not_now) = (false, false, false);
+        let holds = self.can_hold();
         // A scope of its own id: what shows above the bar comes and goes, and must not take the focus off its buttons.
         let scope = egui::UiBuilder::new().scope_id(egui::Id::unique("crewcraft-ring-buttons"));
         egui::Panel::top("crewcraft-ring").show(ui, |ui| {
@@ -103,12 +104,13 @@ impl Window {
                 ui.horizontal_wrapped(|ui| {
                     live_label(ui, "crewcraft-ring-text", RichText::new(text).strong());
                     join = ui.add(Button::new("Join").min_size(vec2(0.0, height))).clicked();
+                    hold = holds && ui.add(Button::new("Hold and join").min_size(vec2(0.0, height))).clicked();
                     not_now = ui.add(Button::new("Not now").min_size(vec2(0.0, height))).clicked();
                 });
             });
         });
-        if join {
-            self.answer();
+        if join || hold {
+            self.answer(hold);
         }
         if not_now {
             self.rings.retain(|ring| ring.call != call);

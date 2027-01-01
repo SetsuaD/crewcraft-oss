@@ -446,6 +446,22 @@ first window goes on with the rooms and keeps the microphone's button.
 - Ctrl+D, Ctrl+Shift+D, Ctrl+Shift+H and Ctrl+Shift+O work in the call's window too.
 - A phone has no second window, and does not offer it.
 
+**A call on hold, built (T649).** "Hold" in the call bar, in the call's own window or in the Ctrl+K box puts the call on hold: the
+app closes the microphone, the speaker, the camera and a shared screen of that call, and the person stays in it. A bar for each
+call on hold says where it is and who is in it, with Resume and Leave. A call that rings meanwhile has "Hold and join" beside
+"Join"; "Join" alone leaves the call one is in, as before. Resuming a call while in another one puts that other one on hold.
+
+- On the wire it is act 12 of request 96 (`CallAct::Hold`), only with `more::CALL_HOLD`. The server tells who has the call on
+  hold in frame 203, and the media server drops them, so no device of theirs hears the call. Joining again ends it: there is no
+  act of its own for that. The server keeps it in memory only. After a restart the app says it again.
+- The app keeps its place in the call with a heartbeat each 20 seconds, and goes on exchanging keys, so whoever comes meanwhile
+  can be heard at once after Resume. Somebody muted is still muted then. The camera and a shared screen are not turned on again.
+- A hand that is up, a reaction and the spotlight go when the person puts the call on hold.
+- Going on with the call on another device ends the hold on this one.
+- The others read "On hold: ana@example.org.", and hear it from a screen reader. Nobody hears music. An app from before this
+  shows the person in the call as if they were silent, and so does the page for guests.
+- `crewcraft lab call` takes `hold` and `resume`, and `who` says who is on hold.
+
 **Sharing a screen, built (T460).** "Share screen" is in the call bar and in the Ctrl+K box of a computer.
 
 - Where the system has a dialog of its own to choose with, that one asks (Linux through its portal, macOS 14). Elsewhere
