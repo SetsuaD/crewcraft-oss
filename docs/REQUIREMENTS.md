@@ -126,7 +126,8 @@ organization plug in its own identity provider and authorization service instead
   anything. An upload already attached to another message is a conflict.
 - **Download and preview.** Membership is checked on every request. Common raster images and PDF may display inline;
   everything else downloads as an attachment. Responses are sandboxed, forbid content sniffing and are marked private
-  and not cacheable. A file on a redacted message, or one the person can no longer reach, is not found.
+  and not cacheable. A file on a redacted message, or one the person can no longer reach, is not found. A picture opens as
+  large as the window, closer and further away, with the ones before and after it in the same place.
 - **Moving pictures.** A GIF, animated WebP or animated PNG plays where its preview stands, and can be paused and played. It
   stops by itself after a while, moves only where it can be seen, and waits to be asked on a device set to less motion.
 - **Stickers.** A server has named pictures of its own that everybody with an account finds by name and puts in a message.

@@ -2187,7 +2187,7 @@ impl Run {
                 Some(Input::Command(Command::Pin { room, target, on })) => self.pin_message(room, target, on),
                 Some(Input::Command(Command::SaveMessage { room, target, on })) => self.save_message(room, target, on),
                 Some(Input::Command(Command::Preview { file, size })) => {
-                    if self.session.is_some() && (1..=crewcraft_ui_model::MAX_PREVIEW_BYTES).contains(&size) {
+                    if self.session.is_some() && (1..=crewcraft_ui_model::MAX_VIEW_BYTES).contains(&size) {
                         self.transfers.preview(file, size);
                     } else {
                         // It is shown as the file chip it already is.
