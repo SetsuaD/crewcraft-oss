@@ -29,7 +29,7 @@ use crewcraft_media::{config, intake, serve};
 use crewcraft_media_auth::Issuer;
 use crewcraft_media_server::control::{ControlListener, tls_config};
 use crewcraft_proto::handshake::ServerSide;
-use crewcraft_proto::request::{FEATURE_CALLS, FEATURE_LIST_ROOMS, FEATURE_MEDIA, FEATURE_MORE};
+use crewcraft_proto::request::{FEATURE_CALLS, FEATURE_CREATE_ROOMS, FEATURE_LIST_ROOMS, FEATURE_MEDIA, FEATURE_MORE};
 use crewcraft_server::lab_bootstrap::bootstrap_handler;
 use crewcraft_server::lab_installation::LabInstallation;
 use crewcraft_server::lab_runtime::LabRuntime;
@@ -115,7 +115,7 @@ impl Drop for Running {
 
 /// `media`: where `media_link` set the chat server's side up; without it the server's calls have no sound.
 fn start(state: LabInstallation, address: SocketAddr, now_ms: u64, secrets: Vec<[u8; 20]>, media: Option<&Path>) -> Running {
-    let features = FEATURE_LIST_ROOMS | FEATURE_CALLS | FEATURE_MORE | if media.is_some() { FEATURE_MEDIA } else { 0 };
+    let features = FEATURE_LIST_ROOMS | FEATURE_CREATE_ROOMS | FEATURE_CALLS | FEATURE_MORE | if media.is_some() { FEATURE_MEDIA } else { 0 };
     let options = LabOptions {
         address,
         capacity: NonZeroUsize::new(8).unwrap(),
@@ -474,10 +474,30 @@ fn a_call_waits_while_it_is_on_hold() {
     }
 
     // He goes on with it on another device, which this one does not put on hold again.
-    let (again, _events, _) = enter_bob();
+    let (again, there, ears) = enter_bob();
     assert!(again.send(join()));
     next(&events, "it is gone here", &mut |event| matches!(event, Event::HeldCalls { calls, over: None } if calls == [(other.clone(), second)]));
     until("she hears him there", || alice.devices.hears(), String::new);
+
+    // She goes on with him in a new room, where she is as muted as she was (T650).
+    alice.types("mute");
+    alice.types(&format!("bring {BOB}"));
+    alice.is_told("The call goes on in the new room");
+    let mut third = (String::new(), 0);
+    next(&there, "she rings him there", &mut |event| match event {
+        Event::Rung { room, call, .. } => {
+            third = (room, call);
+            true
+        }
+        _ => false,
+    });
+    let (room, call) = third;
+    assert!(again.send(Command::CallJoin { room, call }));
+    until("she hears him in the new room", || alice.devices.hears(), String::new);
+    thread::sleep(Duration::from_secs(5));
+    assert!(ears.silent(), "he hears nothing of her");
+    alice.types("unmute");
+    until("he hears her", || ears.hears(), String::new);
     alice.types("leave");
     assert_eq!(alice.over(), Ok(()));
     drop((bob, again));

@@ -290,7 +290,8 @@ impl Window {
             found.people.retain(|address| crewcraft_proto::service::name_of(address).is_none());
         }
         self.new_room.people.answered(&query, people.clone());
-        self.members.people.answered(&query, people);
+        self.members.people.answered(&query, people.clone());
+        self.ring_in.people.answered(&query, people);
         self.direct.people.answered(&query, found);
     }
 
@@ -299,6 +300,7 @@ impl Window {
         self.new_room.reconnected();
         self.members.people.reconnected();
         self.direct.people.reconnected();
+        self.ring_in.people.reconnected();
     }
 
     /// Whether a form that is `open` is what the person is looking at, not behind another area.

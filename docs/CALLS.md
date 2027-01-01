@@ -462,6 +462,23 @@ call on hold says where it is and who is in it, with Resume and Leave. A call th
   shows the person in the call as if they were silent, and so does the page for guests.
 - `crewcraft lab call` takes `hold` and `resume`, and `who` says who is on hold.
 
+**Ringing somebody into a call, built (T650).** "Add somebody" in the call bar, in the call's own window or in the Ctrl+K box finds
+a person by address and rings them for 30 seconds, also in a room they have muted, but not in their quiet times. Everybody in the
+call reads who is being rung, and whoever rang them is told when they did not answer.
+
+- Somebody who is not in the call's room is not added to it: they would read everything that was written there. The app asks
+  instead whether the call goes on in a new room, named after the people in it. It makes that room with everybody who is in the
+  call and the new person, starts the call there, leaves the old one and rings all of them. Nobody is moved: each joins the new
+  call or stays in the old one.
+- "Leave the call once they and somebody else are in it" hands the call over. With only two people in it nobody would be left to
+  talk to, so the app waits for a third. It gives up when nobody is being rung any more.
+- On the wire it is act 13 of request 96 (`CallAct::Ring`), with the same feature as a call on hold (`more::CALL_HOLD`). Frame 203
+  also tells who is being rung, and the person who is rung gets push 93 (`CallRung`) with the room's open call. Anybody in the
+  call may ring anybody of its room. The server keeps it in memory only.
+- Nobody is rung into a call with guests: one joins that through its meeting.
+- An app from before this does not ring for it. It rings when the call begins, as before.
+- `crewcraft lab call` takes `ring PERSON`, `bring PERSON` for the new room, and either with `and leave`.
+
 **Sharing a screen, built (T460).** "Share screen" is in the call bar and in the Ctrl+K box of a computer.
 
 - Where the system has a dialog of its own to choose with, that one asks (Linux through its portal, macOS 14). Elsewhere

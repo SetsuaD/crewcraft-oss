@@ -1,0 +1,49 @@
+{
+  "id": "T650-ring-into-a-call",
+  "title": "Ring somebody into a call, and hand it over",
+  "crate": "crewcraft-server-core",
+  "files": [
+    "README.md",
+    "apps/crewcraft-media-server/tests/t649_hold_call.rs",
+    "apps/crewcraft-server/tests/t650_ring_in_app.rs",
+    "apps/crewcraft/src/app.rs",
+    "apps/crewcraft/src/call_command.rs",
+    "apps/crewcraft/src/signed_in.rs",
+    "apps/crewcraft/src/worker.rs",
+    "crates/client-core/src/client.rs",
+    "crates/client-core/src/inbox.rs",
+    "crates/client-core/src/room_view.rs",
+    "crates/desktop-ui/src/call_acts.rs",
+    "crates/desktop-ui/src/go_to.rs",
+    "crates/desktop-ui/src/lib.rs",
+    "crates/desktop-ui/src/new_room.rs",
+    "crates/desktop-ui/src/ring.rs",
+    "crates/desktop-ui/src/ring_in.rs",
+    "crates/desktop-ui/tests/t650_ring_in_window.rs",
+    "crates/proto/src/call_acts.rs",
+    "crates/proto/src/more.rs",
+    "crates/proto/src/push.rs",
+    "crates/server-core/src/call_acts.rs",
+    "crates/server-core/src/calls.rs",
+    "crates/server-core/src/connection.rs",
+    "crates/server-core/src/meetings.rs",
+    "crates/ui-model/src/lib.rs",
+    "docs/ACCESSIBILITY.md",
+    "docs/CALLS.md",
+    "docs/PARITY.md",
+    "docs/REQUIREMENTS.md"
+  ],
+  "test_path": "crates/server-core/tests/t650_ring_in.rs",
+  "test_cmd": "cargo test -p crewcraft-server-core --test t650_ring_in",
+  "depends_on": [
+    "T649-call-on-hold",
+    "T476-calls-ring",
+    "T317-create-rooms"
+  ],
+  "spec": "Somebody in a call rings a person into it (REQUIREMENTS 2.5, docs/CALLS.md). Act 13 of request 96 rings somebody of the call's room for 30 seconds, by push 93 to that person and frame 203 to those in the call, with more::CALL_HOLD; joining ends it, somebody outside the room is refused with E_NO_SUCH_PERSON, and a call with guests is refused. The app finds people by address, tells who rings them (also in a muted room), and tells the caller when nobody answered. For somebody outside the room it asks, and then makes a new room with everybody in the call and that person, starts the call there and rings them all; nobody is added to the old room or moved. The person may choose to leave the call once the one they rang and somebody else are in it. The command line has ring PERSON and bring PERSON, each with 'and leave'.",
+  "status": "done",
+  "context": [
+    "docs/CALLS.md",
+    "docs/REQUIREMENTS.md"
+  ]
+}

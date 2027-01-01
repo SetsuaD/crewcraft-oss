@@ -254,6 +254,7 @@ impl Client {
                 || first == crewcraft_proto::push::CALL_KEYS
                 || first == crewcraft_proto::push::CALL_SEALED
                 || first == crewcraft_proto::push::CALL_GUESTS
+                || first == crewcraft_proto::push::CALL_RUNG
                 || first == crewcraft_proto::push::PINNED
                 || first == crewcraft_proto::push::READ_STATE
                 || first == crewcraft_proto::push::GAP
@@ -283,6 +284,7 @@ impl Client {
                     Push::Archived { room, .. } | Push::Sent { room, .. } => room.clone(),
                     Push::CallLine { room, .. } | Push::CallState { room, .. } => room.clone(),
                     Push::CallKeys { room, .. } | Push::CallSealed { room, .. } | Push::CallGuests { room, .. } => room.clone(),
+                    Push::CallRung { room, .. } => room.clone(),
                     Push::Pinned { room, .. } => room.clone(),
                     Push::ReadState { room, .. } => room.clone(),
                     Push::Gap { room, .. } => room.clone(),

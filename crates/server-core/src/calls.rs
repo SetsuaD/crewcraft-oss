@@ -98,6 +98,8 @@ pub enum CallError {
     NotAllowed,
     /// No such open call in this room, or the person is not in it (for a heartbeat or leave): the client leaves.
     NoSuchCall,
+    /// Somebody to be rung is not in the room.
+    NoSuchPerson,
     /// A media credential could not be issued (a name too long to carry, or the media key failed); task T360b2.
     MediaUnusable,
     Durable(DurableError),
@@ -306,13 +308,14 @@ impl DurableServer {
         if record.present.contains_key(actor) {
             self.call_heartbeat(slug, actor, call, now_ms)?;
             if let Some(record) = self.calls.open_in_mut(slug, call) {
-                record.acts.back(actor);
+                record.acts.joined(actor);
             }
             return Ok(());
         }
         self.record(&Op::CallJoin { slug: slug.to_owned(), call, actor: actor.to_owned(), now_ms }).map_err(CallError::Durable)?;
         if let Some(record) = self.calls.open_in_mut(slug, call) {
             enter(record, actor.to_owned(), now_ms);
+            record.acts.joined(actor);
         }
         Ok(())
     }

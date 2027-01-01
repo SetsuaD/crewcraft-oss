@@ -418,6 +418,8 @@ pub struct RoomView {
     call_keys: Option<(u64, BTreeMap<String, [u8; 32]>)>,
     /// What the guests in the last call are called, by who they are in it (task T370k2).
     call_guests: Option<(u64, BTreeMap<String, String>)>,
+    /// Who rang this person last into which call, with a number that is larger each time.
+    rung: Option<(u64, u64, String)>,
     /// Sender keys sealed to me, by call, then (sender, kid) (task T360d2).
     sealed: BTreeMap<u64, BTreeMap<(String, u64), Vec<u8>>>,
     /// Authoritative pin state and the room-head revision that supplied it (T343).
@@ -469,6 +471,7 @@ impl RoomView {
             from: 0,
             call_keys: None,
             call_guests: None,
+            rung: None,
             sealed: BTreeMap::new(),
             pinned: None,
             pin_revision: None,
@@ -624,6 +627,16 @@ impl RoomView {
     /// Keep the room's open call, or that it has none (task T360a1).
     pub fn set_call(&mut self, call: Option<OpenCall>) {
         self.call = call;
+    }
+
+    /// `by` rings this person into `call` (task T650).
+    pub fn set_rung(&mut self, call: u64, number: u64, by: String) {
+        self.rung = Some((call, number, by));
+    }
+
+    /// The last time somebody rang this person into the open call: `(call, number, by)`. `number` is larger each time.
+    pub fn rung(&self) -> Option<(u64, u64, String)> {
+        self.rung.clone().filter(|(call, ..)| self.call.as_ref().is_some_and(|open| open.call == *call))
     }
 
     /// The room's open call, if any (task T360a1).

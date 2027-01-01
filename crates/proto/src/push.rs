@@ -28,6 +28,8 @@
 //!   keys of the open call's participants; and tag 78 `CallSealed`: `u64 call | str from | u64 kid | u16 length | bytes`,
 //!   a sender key sealed to the person syncing. Both follow `CallState` (cursor 0, advance nothing), only with
 //!   `request::FEATURE_CALLS`.
+//! - tag 93 `CallRung` (task T650): `u64 call | u64 number | str by`: `by` rings this person into the room's open call, and
+//!   `number` is larger each time. After its `CallState`, only with `more::CALL_HOLD`.
 //! - tag 92 `CallGuests` (task T370k2): `u64 call | u8 count | count × (u64 guest | str name (1 to MAX_GUEST_NAME_BYTES))`,
 //!   the guests in the open call of a guest meeting, none of them too. After `CallState` (cursor 0, advances nothing), only
 //!   with `more::CALL_GUESTS`.
@@ -121,6 +123,8 @@ pub const FORWARDED: u8 = 90;
 pub const MARKED: u8 = 91;
 /// The tag of `Push::CallGuests` (task T370k2).
 pub const CALL_GUESTS: u8 = 92;
+/// The tag of `Push::CallRung` (task T650).
+pub const CALL_RUNG: u8 = 93;
 /// The most participants a `CallState` lists.
 pub const MAX_PARTICIPANTS: usize = 255;
 /// The tag of `Push::Reacted` (task T341a).
@@ -304,6 +308,15 @@ pub enum Push {
         call: u64,
         guests: Vec<(u64, String)>,
     },
+    /// `by` rings the person syncing into the open call (task T650). `cursor` is 0.
+    CallRung {
+        room: String,
+        cursor: u64,
+        call: u64,
+        /// Larger each time somebody rings them into this call.
+        number: u64,
+        by: String,
+    },
     /// `from`'s key `kid` for the call, sealed to the person syncing (task T360d2). `cursor` is 0.
     CallSealed {
         room: String,
@@ -401,6 +414,7 @@ pub fn shorten_addresses(push: &mut Push) {
         }
         Push::CallKeys { keys, .. } => keys.iter_mut().for_each(|(person, _)| cut(person)),
         Push::CallSealed { from, .. } => cut(from),
+        Push::CallRung { by, .. } => cut(by),
         Push::CallState { started_by, participants, .. } => {
             cut(started_by);
             participants.iter_mut().for_each(cut);
@@ -568,6 +582,14 @@ pub fn encode_push(push: &Push) -> Result<Vec<u8>, CodecError> {
                 write_str(&mut out, name, 1, MAX_GUEST_NAME_BYTES)?;
             }
         }
+        Push::CallRung { room, cursor, call, number, by } => {
+            out.push(CALL_RUNG);
+            write_str(&mut out, room, 1, MAX_NAME)?;
+            for number in [cursor, call, number] {
+                out.extend_from_slice(&number.to_be_bytes());
+            }
+            write_str(&mut out, by, 1, MAX_AUTHOR)?;
+        }
         Push::CallSealed { room, cursor, call, from, kid, sealed } => {
             if sealed.is_empty() || sealed.len() > crate::request::MAX_SEALED {
                 return Err(CodecError::FieldLength);
@@ -701,6 +723,7 @@ pub fn decode_push(bytes: &[u8]) -> Result<Push, CodecError> {
         && tag != FORWARDED
         && tag != MARKED
         && tag != CALL_GUESTS
+        && tag != CALL_RUNG
     {
         return Err(CodecError::BadKind(tag));
     }
@@ -838,6 +861,10 @@ pub fn decode_push(bytes: &[u8]) -> Result<Push, CodecError> {
                 guests.push((read_u64(bytes, &mut pos)?, read_string(bytes, &mut pos, 1, MAX_GUEST_NAME_BYTES)?));
             }
             Push::CallGuests { room, cursor, call, guests }
+        }
+        CALL_RUNG => {
+            let (call, number) = (read_u64(bytes, &mut pos)?, read_u64(bytes, &mut pos)?);
+            Push::CallRung { room, cursor, call, number, by: read_string(bytes, &mut pos, 1, MAX_AUTHOR)? }
         }
         CALL_SEALED => {
             let call = read_u64(bytes, &mut pos)?;

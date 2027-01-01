@@ -81,7 +81,7 @@ use crewcraft_ui_model::guest::{GuestCommand, GuestMeetingChange, GuestUpdate};
 use crewcraft_ui_model::library::{self, News, NotPut, Put};
 use crewcraft_ui_model::stickers;
 use crewcraft_ui_model::tabs;
-use crewcraft_ui_model::{CallPicturesState, CallSoundState, Command, DeviceTrouble, ScreensOffered, SoundLink, Transfer};
+use crewcraft_ui_model::{CallPicturesState, CallSoundState, Command, DeviceTrouble, RingOutcome, ScreensOffered, SoundLink, Transfer};
 use rand_core::{OsRng, RngCore};
 use rustls::client::ResolvesClientCert;
 
@@ -139,6 +139,8 @@ const SOUND_RETRY: Duration = Duration::from_secs(1);
 const SOUND_RETRY_MAX: Duration = Duration::from_secs(15);
 /// The most reports of calls that wait for a connection; the oldest go first (task T580).
 const MAX_CALL_REPORTS: usize = 20;
+/// The most characters in the name of a room (`E_BAD_NAME`).
+const ROOM_NAME_CHARS: usize = 64;
 
 /// How often the worker polls, and how it backs off while the server cannot be reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -819,7 +821,18 @@ pub enum Event {
     /// Whose hand is up in the call this app is in, and the rest of `call_acts`, first after `InCall` and then when that
     /// changed (task T510). Never from a server that does not know them.
     CallNow(CallNow),
-    /// Whether a call can be put on hold (task T649).
+    /// `by` rings this person into the open call of `room` (task T650).
+    Rung {
+        room: String,
+        call: u64,
+        by: String,
+    },
+    /// What came of ringing `person` into the call (task T650).
+    CallRing {
+        person: String,
+        outcome: RingOutcome,
+    },
+    /// Whether a call can be put on hold (task T649), and somebody be rung into one (task T650).
     CallHoldOffered(bool),
     /// The calls this app has on hold, `(room, call)`, whenever that changes (task T649). One that `over` names, by its room,
     /// is not among them any more without the person's doing. `LeftCall` follows for the call just put on hold.
@@ -1738,6 +1751,9 @@ impl Worker {
             devices: sound,
             in_call: None,
             held: Vec::new(),
+            ringing: Vec::new(),
+            hand_over: None,
+            rung_sent: BTreeMap::new(),
             calls_entered: 0,
             call_reports: Vec::new(),
             sound: None,
@@ -1959,6 +1975,12 @@ struct Run {
     next_heartbeat: Instant,
     /// The calls on hold (task T649).
     held: Vec<HeldCall>,
+    /// Who this person rings into the call this app is in (task T650).
+    ringing: Vec<String>,
+    /// This person leaves the call once this one and somebody else are in it (task T650).
+    hand_over: Option<String>,
+    /// The call and the number of the last ring that was told, by room (task T650).
+    rung_sent: BTreeMap<String, (u64, u64)>,
     /// The call's sound (task T451): what reports to this thread, the devices, how many calls were entered (the number
     /// of this one), the running sound, whether the person is muted, and the credential for the offer being made.
     to_self: Sender<Input>,
@@ -2305,6 +2327,7 @@ impl Run {
                         self.call_join(room, call);
                     }
                 }
+                Some(Input::Command(Command::CallRing { person, new_room, leave })) => self.call_ring(person, new_room, leave),
                 Some(Input::Command(Command::CallMute { on })) => {
                     if on || self.may_in_call(call_roles::SPEAK) {
                         self.mute(on);
@@ -3637,6 +3660,12 @@ impl Run {
     /// Make a group room (task T317), a team or a channel (task T534), which is followed; the window opens it. One the app
     /// could not follow is not made.
     fn create_room(&mut self, what: &New, name: &str, people: &[String]) {
+        let event = self.made_room(what, name, people).map_or_else(|reason| Event::RoomNotMade { reason }, |room| Event::RoomMade { room });
+        self.emit(event);
+    }
+
+    /// The short name of the room that was made and is followed, or why none was.
+    fn made_room(&mut self, what: &New, name: &str, people: &[String]) -> Result<String, String> {
         let limit = self.room_limit();
         let word = what.word();
         let reason = match self.session.as_mut() {
@@ -3653,7 +3682,7 @@ impl Run {
                         if self.session.as_ref().is_some_and(SignedInSession::describes_rooms) {
                             self.follow_new_rooms();
                         }
-                        return self.emit(Event::RoomMade { room });
+                        return Ok(room);
                     }
                     Err(problem) => problem.to_string(),
                 },
@@ -3689,7 +3718,7 @@ impl Run {
                 }
             },
         };
-        self.emit(Event::RoomNotMade { reason });
+        Err(reason)
     }
 
     /// The Members pane shows `room` from now on, or is closed (task T319b).
@@ -5220,6 +5249,8 @@ impl Run {
         self.sound_wait = SOUND_RETRY;
         self.muted = false;
         self.call_now = None;
+        self.ringing.clear();
+        self.hand_over = None;
         // What the sound still reported is for no call.
         self.calls_entered += 1;
         self.send_call_reports();
@@ -5264,6 +5295,94 @@ impl Run {
         self.out_of_call(true);
         self.emit(Event::LeftCall { room, reason: None });
         true
+    }
+
+    /// Ring `person` into the call this app is in (task T650).
+    fn call_ring(&mut self, person: String, new_room: bool, leave: bool) {
+        let outcome = self.ring_in(&person, new_room, leave).unwrap_or_else(RingOutcome::Not);
+        self.emit(Event::CallRing { person, outcome });
+    }
+
+    fn ring_in(&mut self, person: &str, new_room: bool, leave: bool) -> Result<RingOutcome, String> {
+        let (room, call) = self.in_call.clone().ok_or("You are in no call.")?;
+        let session = self.session.as_mut().ok_or("The app is not connected to the server right now. Try again once it is.")?;
+        if !session.call_hold_offered() {
+            return Err("This server cannot ring somebody into a call.".to_owned());
+        }
+        if !session.call_guests(&room).is_empty() {
+            return Err("Nobody can be rung into a call with guests. Ask them to join the meeting from their calendar.".to_owned());
+        }
+        if new_room {
+            return self.go_on_with(person, &room, leave);
+        }
+        match session.call_act(&room, call, CallAct::Ring(person.to_owned())) {
+            Ok(now) if now.rung.iter().any(|rung| rung == person) => {
+                self.ringing.push(person.to_owned());
+                self.hand_over = leave.then(|| person.to_owned());
+                Ok(RingOutcome::Rings)
+            }
+            Ok(_) => Err(format!("{person} is in the call already.")),
+            Err(LabError::Chat(ChatError::Rejected(E_NO_SUCH_PERSON))) => Ok(RingOutcome::NotInRoom),
+            Err(LabError::Chat(ChatError::Rejected(_))) => Err("Nobody can be rung into this call.".to_owned()),
+            Err(error) => Err(self.request_failed(error).to_string()),
+        }
+    }
+
+    /// Go on with the call in a new room, with everybody who is in it and `person`, and ring them there. Nobody is moved: each
+    /// joins it or not. This person leaves the call of `room`.
+    fn go_on_with(&mut self, person: &str, room: &str, leave: bool) -> Result<RingOutcome, String> {
+        let open = self.session.as_mut().and_then(|session| session.calls(room).0).ok_or("The call is over.")?;
+        let mut people: Vec<String> = open.participants.into_iter().filter(|who| *who != self.me).collect();
+        people.push(person.to_owned());
+        let names = people.iter().chain([&self.me]).map(|who| who.split('@').next().unwrap_or(who));
+        let name: String = names.collect::<Vec<_>>().join(", ").chars().take(ROOM_NAME_CHARS).collect();
+        let new = self.made_room(&New::Room, name.trim(), &people)?;
+        let muted = self.muted;
+        self.call_start(new.clone(), open.video);
+        if self.in_call.as_ref().is_none_or(|(in_room, _)| *in_room != new) {
+            return Err(format!("The room \"{name}\" was made, and the call could not begin in it."));
+        }
+        if muted {
+            self.mute(true);
+        }
+        for who in &people {
+            self.call_act(CallAct::Ring(who.clone()));
+        }
+        self.ringing = people;
+        self.hand_over = leave.then(|| person.to_owned());
+        Ok(RingOutcome::GoesOnIn(new))
+    }
+
+    /// Who of those this person rings has joined the call of `room`, and who let it ring; whether it can be left to them now.
+    fn who_answered(&mut self, room: &str) {
+        if self.ringing.is_empty() && self.hand_over.is_none() {
+            return;
+        }
+        let Some((rung, session)) = self.call_now.as_ref().map(|now| &now.rung).zip(self.session.as_mut()) else { return };
+        let Some(open) = session.calls(room).0 else { return };
+        let is_in = |who: &String| open.participants.contains(who);
+        let (ringing, over): (Vec<_>, Vec<_>) = std::mem::take(&mut self.ringing).into_iter().partition(|who| rung.contains(who));
+        self.ringing = ringing;
+        let mut silent: Vec<String> = over;
+        if !silent.is_empty() {
+            // They may have joined since the room was read.
+            self.sync_room(room, false);
+            let open = self.session.as_mut().and_then(|session| session.calls(room).0);
+            silent.retain(|who| open.as_ref().is_some_and(|open| !open.participants.contains(who)));
+        }
+        if let Some(person) = self.hand_over.take_if(|person| is_in(person) && open.participants.len() > 2) {
+            if let Some(room) = self.hang_up() {
+                self.emit(Event::LeftCall { room, reason: Some(format!("{person} is in the call now, and you have left it.")) });
+            }
+            return;
+        }
+        // Nobody rings any more who could make it possible.
+        if self.ringing.is_empty() {
+            self.hand_over = None;
+        }
+        for person in silent {
+            self.emit(Event::CallRing { person, outcome: RingOutcome::NoAnswer });
+        }
     }
 
     fn refuse_hold(&mut self, problem: Problem) -> bool {
@@ -5354,6 +5473,7 @@ impl Run {
         if let Some((room, _)) = self.in_call.clone() {
             self.sync_room(&room, false);
             self.call_act(CallAct::Look);
+            self.who_answered(&room);
         }
     }
 
@@ -6155,6 +6275,7 @@ impl Run {
         if let Some(session) = self.session.as_mut() {
             let calls = session.calls(room);
             let guests = session.call_guests(room);
+            let rung = session.rung(room);
             let describes = session.describes_rooms();
             let changed = recovered
                 || match self.calls_sent.get(room) {
@@ -6182,6 +6303,10 @@ impl Run {
                 if describes {
                     self.polls = LIST_EVERY;
                 }
+            }
+            if let Some((call, number, by)) = rung.filter(|(call, number, _)| self.rung_sent.get(room) != Some(&(*call, *number))) {
+                self.rung_sent.insert(room.to_owned(), (call, number));
+                self.emit(Event::Rung { room: room.to_owned(), call, by });
             }
             if recovered || self.guests_sent.get(room).map_or(!guests.is_empty(), |last| *last != guests) {
                 self.guests_sent.insert(room.to_owned(), guests.clone());

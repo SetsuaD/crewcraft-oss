@@ -74,6 +74,7 @@ mod receipts;
 mod reports;
 mod rich_text;
 mod ring;
+mod ring_in;
 mod room_details;
 mod room_gone;
 mod room_list;
@@ -754,7 +755,18 @@ pub enum Update {
         call: Option<u64>,
         reason: Option<String>,
     },
-    /// Whether a call can be put on hold (T649).
+    /// `by` rings this person into the open call of `room` (T650).
+    Rung {
+        room: String,
+        call: u64,
+        by: String,
+    },
+    /// What came of ringing `person` into the call (T650).
+    CallRing {
+        person: String,
+        outcome: crewcraft_ui_model::RingOutcome,
+    },
+    /// Whether a call can be put on hold (T649), and somebody be rung into one (T650).
     CallHoldOffered(bool),
     /// The calls on hold, `(room, call)`. One that `over` names, by its room, is not among them any more without the person's
     /// doing (T649).
@@ -1163,6 +1175,8 @@ impl fmt::Debug for Update {
                 f.debug_struct("CallSound").field("link", &sound.link).field("muted", &sound.muted).field("speaking", &sound.speaking.len()).finish()
             }
             Self::InCall { room, call, .. } => f.debug_struct("InCall").field("room", room).field("call", call).finish(),
+            Self::Rung { room, call, .. } => f.debug_struct("Rung").field("room", room).field("call", call).finish(),
+            Self::CallRing { outcome, .. } => f.debug_struct("CallRing").field("outcome", outcome).finish(),
             Self::CallHoldOffered(offered) => f.debug_tuple("CallHoldOffered").field(offered).finish(),
             Self::HeldCalls { calls, over } => f.debug_struct("HeldCalls").field("calls", calls).field("over", over).finish(),
             Self::Times { room, times } => f.debug_struct("Times").field("room", room).field("times", &times.len()).finish(),
@@ -1560,6 +1574,8 @@ pub struct Window {
     venues: venues::Venues,
     /// The calls on hold (T649).
     held: held_calls::Held,
+    /// The dialog that rings somebody into the call (T650).
+    ring_in: ring_in::RingIn,
     /// The New room form (T317).
     new_room: new_room::NewRoom,
     members: members::MembersPane,
@@ -2165,7 +2181,9 @@ impl Window {
                 self.hear_newest(&room, &line);
                 self.watch_newest(&room, &line);
             }
-            Update::Ring { room, call } => self.call_rings(room, call),
+            Update::Ring { room, call } => self.call_rings(room, call, None),
+            Update::Rung { room, call, by } => self.call_rings(room, call, Some(by)),
+            Update::CallRing { person, outcome } => self.ring_told(person, outcome),
             Update::Mention { room, line } => self.watch_mention(&room, &line),
             Update::ReadState { room, unread } => {
                 self.rooms.set_read_state(&room, unread);
@@ -2644,6 +2662,7 @@ impl Window {
                 self.room_labels.clear();
                 self.in_call = None;
                 self.held.clear();
+                self.ring_in.clear();
                 self.unanswered = unanswered::Unanswered::default();
                 self.open_thread = None;
                 self.thread_edit = None;
@@ -2744,6 +2763,7 @@ impl Window {
             self.tabs_ui(ui);
             self.emoji_ui(ui);
             self.viewer_ui(ui);
+            self.ring_in_ui(ui);
             self.colors_ui(ui);
             self.about_ui(ui);
             self.sound_ui(ui);
@@ -3820,6 +3840,7 @@ impl Window {
             || self.tabs.dialog_open()
             || self.emojis.dialog_open()
             || self.viewer.open()
+            || self.ring_in.open
             || self.opened_link.open()
     }
 

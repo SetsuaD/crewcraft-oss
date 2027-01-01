@@ -114,6 +114,21 @@ impl CallSoundState {
     }
 }
 
+/// What came of `Command::CallRing` (task T650).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RingOutcome {
+    /// Their apps ring.
+    Rings,
+    /// They are not in the room of the call. It can go on in a new one.
+    NotInRoom,
+    /// The call goes on in the new room, and they are rung there.
+    GoesOnIn(String),
+    /// They rang, and the person did not join.
+    NoAnswer,
+    /// Nobody rings, and why.
+    Not(String),
+}
+
 /// Something the UI asks the connection worker to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -234,6 +249,10 @@ pub enum Command {
     /// Put the call this app is in on hold (task T649), and join the call `then`, `(room, call)`, if there is one. `CallJoin`
     /// takes it up again.
     CallHold { then: Option<(String, u64)> },
+    /// Ring `person` into the call this app is in (task T650). With `new_room`, for somebody who is not in its room, the call
+    /// goes on in a new one: with them and everybody who is in the call, who are rung there. With `leave` the person leaves
+    /// once `person` and somebody else are in it.
+    CallRing { person: String, new_room: bool, leave: bool },
     /// Mute the microphone in the call this app is in, or unmute it (task T451).
     CallMute { on: bool },
     /// Turn the camera on or off in the call this app is in (task T458). It is off when a call begins.

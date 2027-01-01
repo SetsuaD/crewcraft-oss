@@ -1335,6 +1335,8 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::MeetingRefused { meeting, conflict, reason } => vec![Update::MeetingRefused { meeting, conflict, reason }],
         Event::GuestLobby(update) => vec![Update::GuestLobby(update)],
         Event::Continuations { room, lines } => vec![Update::Continuations { room, lines }],
+        Event::Rung { room, call, by } => vec![Update::Rung { room, call, by }],
+        Event::CallRing { person, outcome } => vec![Update::CallRing { person, outcome }],
         Event::Ring { room, call } => vec![Update::Ring { room, call }],
         Event::Calls { room, open, lines } => vec![Update::Calls { room, open, lines }],
         Event::CallGuests { room, guests } => vec![Update::CallGuests { room, guests }],

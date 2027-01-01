@@ -624,7 +624,7 @@ impl Connection {
                 || (matches!(request, Request::React { reaction: Reaction::Emoji(_), .. }) && self.more & crewcraft_proto::more::ANY_REACTION == 0)
                 || (matches!(request, Request::CallAct { .. }) && !call_acts_on)
                 || (matches!(&request, Request::CallAct { act, .. } if act.is_about_roles()) && !call_roles_on)
-                || (matches!(request, Request::CallAct { act: CallAct::Hold, .. }) && !call_hold_on)
+                || (matches!(request, Request::CallAct { act: CallAct::Hold | CallAct::Ring(_), .. }) && !call_hold_on)
                 || (matches!(request, Request::Find(_)) && !find_on)
                 || (matches!(request, Request::FindFiles(_)) && !file_pages_on)
                 || (matches!(request, Request::LookInto(_)) && !look_into_on && !self.service)
@@ -820,6 +820,7 @@ impl Connection {
                     now.roles.take_if(|_| !call_roles_on);
                     if !call_hold_on {
                         now.held.clear();
+                        now.rung.clear();
                     }
                     let frame = crewcraft_proto::call_acts::encode_call_now(id, &now).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
@@ -904,7 +905,7 @@ impl Connection {
                 if calls_on {
                     let names = self.more & crewcraft_proto::more::CALL_GUESTS != 0;
                     for mut state in server.call_state(room, &self.user, guests_on) {
-                        if !names && matches!(state, Push::CallGuests { .. }) {
+                        if (!names && matches!(state, Push::CallGuests { .. })) || (!call_hold_on && matches!(state, Push::CallRung { .. })) {
                             continue;
                         }
                         if !long_addresses {
@@ -1407,6 +1408,7 @@ fn calls(
         Err(CallError::NotMember) => Ok((refusal_of(crate::dispatch::E_NO_SUCH_ROOM), None)),
         Err(CallError::NotAllowed) => Ok((refusal_of(crate::dispatch::E_NOT_ALLOWED), None)),
         Err(CallError::NoSuchCall) => Ok((refusal_of(crate::dispatch::E_NO_SUCH_CALL), None)),
+        Err(CallError::NoSuchPerson) => Ok((refusal_of(crate::dispatch::E_NO_SUCH_PERSON), None)),
         Err(CallError::MediaUnusable) => Ok((refusal_of(crate::dispatch::E_NOT_ALLOWED), None)),
         Err(CallError::Durable(error)) => Err(DurableConnError::Storage(error)),
     })
@@ -2286,6 +2288,9 @@ fn call_state(server: &DurableServer, room: &str, user: &str, guests_on: bool) -
     }];
     if let Some(guests) = server.guests_in(call) {
         pushes.push(Push::CallGuests { room: room.to_owned(), cursor: 0, call: call.id, guests });
+    }
+    if let Some((number, by)) = call.acts.rings(user) {
+        pushes.push(Push::CallRung { room: room.to_owned(), cursor: 0, call: call.id, number, by: by.to_owned() });
     }
     if !call.keys.is_empty() {
         let keys = call.keys.iter().take(crewcraft_proto::push::MAX_PARTICIPANTS).map(|(person, key)| (person.clone(), *key)).collect();

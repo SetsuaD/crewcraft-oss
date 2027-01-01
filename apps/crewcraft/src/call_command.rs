@@ -11,13 +11,15 @@ use crewcraft_client_core::call_acts::{CallAct, CallNow};
 use crewcraft_client_core::call_roles::{self, EVERYTHING, SHARE, SHOW, SPEAK};
 use crewcraft_desktop_ui::{GOOD_AGAIN, call_problems, camera_problem, no_room_problem, poor_connection, screen_problem};
 use crewcraft_proto::push::{REACTIONS, reaction_name};
-use crewcraft_ui_model::{CallPicture, CallPicturesState, CallSoundState, Command, ScreenChoice, ScreenSource, ScreensOffered, SoundLink};
+use crewcraft_ui_model::{
+    CallPicture, CallPicturesState, CallSoundState, Command, RingOutcome, ScreenChoice, ScreenSource, ScreensOffered, SoundLink,
+};
 
 use crate::room_commands::printable;
 use crate::signed_in::Credentials;
 use crate::worker::{Event, Worker};
 
-pub const COMMANDS: &str = "mute, unmute, hold, resume, camera on, camera off, screen on, screen off, hand up, hand down [PERSON], react NAME, mute others, \
+pub const COMMANDS: &str = "mute, unmute, hold, resume, ring PERSON, ring PERSON and leave, camera on, camera off, screen on, screen off, hand up, hand down [PERSON], react NAME, mute others, \
                             hands down, spotlight PERSON, spotlight off, only presenters [speak] [show] [share], everybody, present PERSON, \
                             present no more PERSON, who, leave";
 /// How often the typed lines are looked at.
@@ -43,6 +45,11 @@ struct Now {
     leaving: Option<Instant>,
     /// The person put the call on hold.
     held: bool,
+    /// The room the call goes on in, and whether it is going there.
+    room: Option<String>,
+    moves: bool,
+    /// The person leaves once somebody they ring is in it.
+    hands_over: bool,
     /// Raised hands and the like, once the server told of them.
     acts: Option<CallNow>,
 }
@@ -86,6 +93,8 @@ pub fn join(
     }
     let mut now = Now { meeting, ..Now::default() };
     loop {
+        let at = now.room.clone();
+        let room = at.as_deref().unwrap_or(room);
         match events.recv_timeout(TURN) {
             Ok(event) => {
                 if let Some(end) = happened(worker, &mut now, room, event, say) {
@@ -117,6 +126,12 @@ fn typed(worker: &Worker, now: &mut Now, room: &str, call: u64, line: &str, say:
         }
         "hold" => {
             worker.send(Command::CallHold { then: None });
+        }
+        line if line.starts_with("ring ") || line.starts_with("bring ") => {
+            let (new_room, rest) = line.strip_prefix("bring ").map_or((false, line.trim_start_matches("ring ")), |rest| (true, rest));
+            let (person, leave) = rest.strip_suffix(" and leave").map_or((rest, false), |person| (person, true));
+            (now.moves, now.hands_over) = (new_room, leave);
+            worker.send(Command::CallRing { person: person.trim().to_owned(), new_room, leave });
         }
         "resume" if now.held => {
             worker.send(Command::CallJoin { room: room.to_owned(), call });
@@ -261,13 +276,34 @@ fn happened(worker: &Worker, now: &mut Now, room: &str, event: Event, say: &mut 
                 return Some(Err("The call is over for you.".to_owned()));
             }
         }
+        Event::CallRing { person, outcome } => {
+            now.moves = false;
+            let person = printable(&person);
+            match outcome {
+                RingOutcome::Rings => say(&format!("Ringing {person}.")),
+                RingOutcome::NoAnswer => say(&format!("{person} did not answer.")),
+                RingOutcome::NotInRoom => {
+                    say(&format!("{person} is not in this room. Type bring {person} to go on in a new room with everybody who is in the call."));
+                }
+                RingOutcome::GoesOnIn(room) => {
+                    say(&format!("The call goes on in the new room {}. The others are rung.", printable(&room)));
+                    now.room = Some(room);
+                }
+                RingOutcome::Not(why) => say(&why),
+            }
+        }
+        Event::InCall { call, .. } if now.moves => now.call = Some(call),
         Event::InCall { .. } => say("You are in the call again."),
-        Event::LeftCall { .. } if now.held => {}
+        Event::LeftCall { .. } if now.held || now.moves => {}
         Event::LeftCall { reason, .. } if now.call.is_some() => {
             if !now.met && reason.is_none() {
                 say("Nobody else was in the call. In the chat, voice <seconds> leaves a voice message.");
             }
             return Some(match reason {
+                Some(reason) if now.hands_over => {
+                    say(&reason);
+                    Ok(())
+                }
                 Some(reason) if now.leaving.is_none() => Err(reason),
                 _ => Ok(()),
             });

@@ -9,11 +9,13 @@
 //! down; 3 react with `reaction` (a code of `push::REACTIONS`); 4 take everybody's hand down; 5 take the hand of `person`
 //! down; 6 mute everybody else; 7 put `person` in the spotlight; 8 end the spotlight. Only with `more::CALL_ROLES` (task
 //! T565): 9 what only presenters may do from here on is `reaction`, as bits of `call_roles`; 10 `person` presents; 11
-//! `person` presents no more. Only with `more::CALL_HOLD` (task T649): 12 put the call on hold; joining it again ends that.
+//! `person` presents no more. Only with `more::CALL_HOLD` (task T649): 12 put the call on hold; joining it again ends that. 13 ring
+//! `person`, who is in the room and not in the call (task T650).
 //! Fields an act does not use are empty and 0. Answered `Ok { cursor }` with the call's id and one frame: `u8 tag (172) | u32 id | u8 leads (0 or 1) | u64
 //! muted_ms | str muted_by | str spotlight | u8 n | n × str person | u8 m | m × (str person | u8 reaction | u64 number)`. With
 //! `more::CALL_ROLES` the tag is 192, and the roles follow: `u8 only | u8 n | n × str presenter`. With `more::CALL_HOLD`, while
-//! somebody has the call on hold, the tag is 203, and after the roles they follow: `u8 n | n × str person`.
+//! somebody has the call on hold or is being rung, the tag is 203, and after the roles both follow: `u8 n | n × str person` who
+//! holds it, then the same of who is rung.
 
 use crate::call_roles::{CallRoles, EVERYTHING, read_roles, write_roles};
 use crate::message::CodecError;
@@ -24,9 +26,9 @@ use crate::request::{MAX_AUTHOR, read_array, read_string, read_u32, read_u64, wr
 pub const CALL_NOW_TAG: u8 = 172;
 /// The first byte of the same with the roles.
 pub const CALL_ROLES_TAG: u8 = 192;
-/// The first byte of the same with who has the call on hold.
+/// The first byte of the same with who has the call on hold and who is rung.
 pub const CALL_HELD_TAG: u8 = 203;
-/// The most raised hands one frame names, the longest up first, and the most people who have the call on hold.
+/// The most raised hands one frame names, the longest up first, and the most people who have the call on hold, or are rung.
 pub const MAX_HANDS: usize = 64;
 /// The most reactions one frame carries, the newest.
 pub const MAX_CALL_REACTIONS: usize = 32;
@@ -51,6 +53,8 @@ pub enum CallAct {
     StopPresenting(String),
     /// Be in the call without hearing it or being heard.
     Hold,
+    /// Ring somebody of the room who is not in the call.
+    Ring(String),
 }
 
 impl CallAct {
@@ -60,10 +64,12 @@ impl CallAct {
     }
 
     /// Whom it is about.
-    fn person(&self) -> &str {
+    fn person(&self) -> Option<&str> {
         match self {
-            Self::LowerHandOf(person) | Self::Spotlight(person) | Self::Present(person) | Self::StopPresenting(person) => person,
-            _ => "",
+            Self::LowerHandOf(person) | Self::Spotlight(person) | Self::Present(person) | Self::StopPresenting(person) | Self::Ring(person) => {
+                Some(person)
+            }
+            _ => None,
         }
     }
 }
@@ -94,6 +100,8 @@ pub struct CallNow {
     pub roles: Option<CallRoles>,
     /// Who has the call on hold.
     pub held: Vec<String>,
+    /// Who is being rung into it.
+    pub rung: Vec<String>,
 }
 
 impl CallNow {
@@ -118,8 +126,8 @@ pub(crate) fn write_act(out: &mut Vec<u8>, act: &CallAct) -> Result<(), CodecErr
         CallAct::Present(_) => (10, 0),
         CallAct::StopPresenting(_) => (11, 0),
         CallAct::Hold => (12, 0),
+        CallAct::Ring(_) => (13, 0),
     };
-    let named = matches!(act, CallAct::LowerHandOf(_) | CallAct::Spotlight(_) | CallAct::Present(_) | CallAct::StopPresenting(_));
     if matches!(act, CallAct::React(_)) && reaction_name(reaction).is_none() {
         return Err(CodecError::BadKind(reaction));
     }
@@ -127,7 +135,7 @@ pub(crate) fn write_act(out: &mut Vec<u8>, act: &CallAct) -> Result<(), CodecErr
         return Err(CodecError::BadKind(code));
     }
     out.push(code);
-    write_str(out, act.person(), usize::from(named), MAX_AUTHOR)?;
+    write_str(out, act.person().unwrap_or_default(), usize::from(act.person().is_some()), MAX_AUTHOR)?;
     out.push(reaction);
     Ok(())
 }
@@ -150,6 +158,7 @@ pub(crate) fn read_act(bytes: &[u8], pos: &mut usize) -> Result<CallAct, CodecEr
         (10, false, 0) => CallAct::Present(person),
         (11, false, 0) => CallAct::StopPresenting(person),
         (12, true, 0) => CallAct::Hold,
+        (13, false, 0) => CallAct::Ring(person),
         _ => return Err(CodecError::BadKind(code)),
     };
     Ok(act)
@@ -157,7 +166,7 @@ pub(crate) fn read_act(bytes: &[u8], pos: &mut usize) -> Result<CallAct, CodecEr
 
 pub fn encode_call_now(id: u32, now: &CallNow) -> Result<Vec<u8>, CodecError> {
     let count = |len: usize, most: usize| u8::try_from(len).ok().filter(|_| len <= most).ok_or(CodecError::FieldLength);
-    let mut out = vec![match (&now.roles, now.held.is_empty()) {
+    let mut out = vec![match (&now.roles, now.held.is_empty() && now.rung.is_empty()) {
         (_, false) => CALL_HELD_TAG,
         (Some(_), true) => CALL_ROLES_TAG,
         (None, true) => CALL_NOW_TAG,
@@ -180,16 +189,26 @@ pub fn encode_call_now(id: u32, now: &CallNow) -> Result<Vec<u8>, CodecError> {
     }
     match &now.roles {
         Some(roles) => write_roles(&mut out, roles)?,
-        None if now.held.is_empty() => {}
+        None if now.held.is_empty() && now.rung.is_empty() => {}
         None => return Err(CodecError::BadKind(CALL_HELD_TAG)),
     }
-    if !now.held.is_empty() {
-        out.push(count(now.held.len(), MAX_HANDS)?);
-        for person in &now.held {
-            write_str(&mut out, person, 1, MAX_AUTHOR)?;
+    if out[0] == CALL_HELD_TAG {
+        for people in [&now.held, &now.rung] {
+            out.push(count(people.len(), MAX_HANDS)?);
+            for person in people {
+                write_str(&mut out, person, 1, MAX_AUTHOR)?;
+            }
         }
     }
     Ok(out)
+}
+
+fn read_people(bytes: &[u8], at: &mut usize) -> Result<Vec<String>, CodecError> {
+    let [people] = read_array::<1>(bytes, at)?;
+    if usize::from(people) > MAX_HANDS {
+        return Err(CodecError::FieldLength);
+    }
+    (0..people).map(|_| read_string(bytes, at, 1, MAX_AUTHOR)).collect()
 }
 
 pub fn decode_call_now(bytes: &[u8]) -> Result<(u32, CallNow), CodecError> {
@@ -220,15 +239,14 @@ pub fn decode_call_now(bytes: &[u8]) -> Result<(u32, CallNow), CodecError> {
     };
     let reactions = (0..reactions).map(|_| read()).collect::<Result<_, CodecError>>()?;
     let roles = (tag != CALL_NOW_TAG).then(|| read_roles(bytes, at)).transpose()?;
-    let held = if tag == CALL_HELD_TAG { count(read_array::<1>(bytes, at)?, MAX_HANDS)? } else { 0 };
-    let held: Vec<String> = (0..held).map(|_| read_string(bytes, at, 1, MAX_AUTHOR)).collect::<Result<_, _>>()?;
-    if held.is_empty() && tag == CALL_HELD_TAG {
+    let (held, rung) = if tag == CALL_HELD_TAG { (read_people(bytes, at)?, read_people(bytes, at)?) } else { Default::default() };
+    if held.is_empty() && rung.is_empty() && tag == CALL_HELD_TAG {
         return Err(CodecError::FieldLength);
     }
     if pos != bytes.len() {
         return Err(CodecError::TrailingBytes);
     }
-    Ok((id, CallNow { leads, muted_ms, muted_by, spotlight, hands, reactions, roles, held }))
+    Ok((id, CallNow { leads, muted_ms, muted_by, spotlight, hands, reactions, roles, held, rung }))
 }
 
 #[cfg(test)]
@@ -257,9 +275,10 @@ mod tests {
             CallAct::Present(BO.into()),
             CallAct::StopPresenting(BO.into()),
             CallAct::Hold,
+            CallAct::Ring(BO.into()),
         ];
         for (code, act) in acts.into_iter().enumerate() {
-            let named = !act.person().is_empty();
+            let named = act.person().is_some();
             let request = Request::CallAct { room: "r".into(), call: 9, act };
             let bytes = encode_request(7, &request).unwrap();
             assert_eq!(decode_request(&bytes).unwrap(), (7, request));
@@ -292,11 +311,13 @@ mod tests {
             reactions: vec![reaction(3)],
             roles: None,
             held: Vec::new(),
+            rung: Vec::new(),
         };
         let roles = Some(CallRoles { only: SPEAK, presenters: vec![BO.into()] });
         let held = vec![BO.into(), "cy@example.org".into()];
+        let with_rung = CallNow { roles: roles.clone(), rung: held.clone(), ..now.clone() };
         let with_held = CallNow { roles: roles.clone(), held, ..now.clone() };
-        for now in [now.clone(), CallNow::default(), CallNow { roles, ..now.clone() }, with_held.clone()] {
+        for now in [now.clone(), CallNow::default(), CallNow { roles, ..now.clone() }, with_held.clone(), with_rung.clone()] {
             let bytes = encode_call_now(7, &now).unwrap();
             assert_eq!(decode_call_now(&bytes), Ok((7, now)));
             (0..bytes.len()).for_each(|end| assert!(decode_call_now(&bytes[..end]).is_err(), "{end}"));
@@ -306,9 +327,14 @@ mod tests {
         assert!(encode_call_now(7, &CallNow { roles: None, ..with_held.clone() }).is_err());
         let mut nobody = encode_call_now(7, &CallNow { held: Vec::new(), ..with_held.clone() }).unwrap();
         nobody[0] = CALL_HELD_TAG;
-        nobody.push(0);
+        nobody.extend([0, 0]);
+        let mut too_many = nobody[..nobody.len() - 1].to_vec();
+        too_many.push(MAX_HANDS as u8 + 1);
+        too_many.extend([0, 1, b'x'].repeat(MAX_HANDS + 1));
+        assert_eq!(decode_call_now(&too_many), Err(CodecError::FieldLength));
         assert_eq!(decode_call_now(&nobody), Err(CodecError::FieldLength));
         assert!(encode_call_now(7, &CallNow { held: vec!["x".into(); MAX_HANDS + 1], ..with_held }).is_err());
+        assert!(encode_call_now(7, &CallNow { rung: vec!["x".into(); MAX_HANDS + 1], ..with_rung }).is_err());
         let many = CallNow { hands: vec!["x".into(); MAX_HANDS + 1], ..now.clone() };
         assert_eq!(encode_call_now(7, &many), Err(CodecError::FieldLength));
         // The most there may be, and one more put into the frame by hand.

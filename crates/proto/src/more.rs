@@ -158,7 +158,8 @@ pub const SERIES_PLANS: u64 = 2_251_799_813_685_248;
 pub const PROPOSED_TIMES: u64 = 4_503_599_627_370_496;
 /// Places to meet, and which meetings have one, `venues` (task T648).
 pub const VENUES: u64 = 9_007_199_254_740_992;
-/// A call on hold: `call_acts::CallAct::Hold`, and who has it on hold (task T649), together with `CALL_ROLES`.
+/// A call on hold: `call_acts::CallAct::Hold`, and who has it on hold (task T649). Ringing somebody into a call:
+/// `CallAct::Ring`, `Push::CallRung`, and who is rung (task T650). Together with `CALL_ROLES`.
 pub const CALL_HOLD: u64 = 18_014_398_509_481_984;
 
 /// Every feature of the second set this build knows.

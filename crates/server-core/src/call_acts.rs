@@ -9,6 +9,9 @@
 //!
 //! Whoever has the call on hold (task T649) is in it, and the media server drops them. Their app says so again after a
 //! restart. Joining the call, from any of their devices, ends it.
+//!
+//! Anybody in the call rings somebody else of its room into it (task T650), for `RING_MS`. That person's apps are told with
+//! the room's open call (`connection::call_state`). A call with guests is joined through its meeting, so nobody is rung into it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,6 +22,7 @@ use crate::durable::DurableServer;
 use crate::media::MediaEvent;
 
 /// A reaction is shown for this long.
+pub const RING_MS: u64 = 30_000;
 pub const REACTION_MS: u64 = 5_000;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -34,12 +38,20 @@ pub struct Acts {
     spotlight: Option<String>,
     /// Who has the call on hold.
     held: BTreeSet<String>,
+    /// Who is rung into it: a number, by whom, and since when.
+    rung: BTreeMap<String, (u64, String, u64)>,
 }
 
 impl Acts {
-    /// `person` joined the call again, perhaps with another device.
-    pub(crate) fn back(&mut self, person: &str) {
+    /// `person` joined the call, perhaps again with another device.
+    pub(crate) fn joined(&mut self, person: &str) {
         self.held.remove(person);
+        self.rung.remove(person);
+    }
+
+    /// Who rings `person` into the call, with a number that is larger each time.
+    pub(crate) fn rings(&self, person: &str) -> Option<(u64, &str)> {
+        self.rung.get(person).map(|(number, by, _)| (*number, by.as_str()))
     }
 
     /// `person` left the call.
@@ -74,6 +86,7 @@ impl Acts {
             reactions: reactions.split_off(reactions.len().saturating_sub(MAX_CALL_REACTIONS)),
             roles: None,
             held: self.held.iter().take(MAX_HANDS).cloned().collect(),
+            rung: self.rung.keys().take(MAX_HANDS).cloned().collect(),
         }
     }
 }
@@ -81,7 +94,7 @@ impl Acts {
 impl DurableServer {
     /// `actor`, who is in call `call` of `slug`, does `act`; returns how the call is then. It counts as a heartbeat.
     /// `NotAllowed` for what only those who lead the call may do; `NoSuchCall` also when the act names somebody who is not
-    /// in the call.
+    /// in the call, and `NoSuchPerson` when it rings somebody who is not in the room.
     pub fn call_act(&mut self, slug: &str, actor: &str, call: u64, act: &CallAct, now_ms: u64) -> Result<CallNow, CallError> {
         self.call_heartbeat(slug, actor, call, now_ms)?;
         let leads = self.call(call).is_some_and(|call| self.who_leads(call)(actor));
@@ -91,9 +104,16 @@ impl DurableServer {
             }
             self.change_call_roles(slug, actor, call, act, now_ms)?;
         }
+        if let CallAct::Ring(person) = act {
+            if self.is_guest_call(call) {
+                return Err(CallError::NotAllowed);
+            }
+            self.server().room(slug).ok().and_then(|room| room.role(person)).ok_or(CallError::NoSuchPerson)?;
+        }
         let record = self.calls.open_in_mut(slug, call).ok_or(CallError::NoSuchCall)?;
         let Call { acts, present, roles, .. } = record;
         acts.reactions.retain(|_, (_, _, at)| now_ms.saturating_sub(*at) < REACTION_MS);
+        acts.rung.retain(|_, (_, _, at)| now_ms.saturating_sub(*at) < RING_MS);
         match act {
             CallAct::Look | CallAct::OnlyPresenters(_) | CallAct::Present(_) | CallAct::StopPresenting(_) => {}
             CallAct::RaiseHand => {
@@ -111,6 +131,12 @@ impl DurableServer {
                     acts.forget(actor);
                     acts.held.insert(actor.to_owned());
                     self.media.push(MediaEvent::DropPerson { call, person: actor.to_owned() });
+                }
+            }
+            CallAct::Ring(person) => {
+                if !present.contains_key(person) && !acts.rung.contains_key(person) {
+                    let number = acts.next();
+                    acts.rung.insert(person.clone(), (number, actor.to_owned(), now_ms));
                 }
             }
             CallAct::React(reaction) => {

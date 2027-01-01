@@ -860,7 +860,12 @@ impl SignedInSession {
         self.chat.call_roles_offered()
     }
 
-    /// Whether a call can be put on hold (task T649).
+    /// Who rang this person last into the open call of `room`: `(call, number, by)` (task T650).
+    pub fn rung(&mut self, room: &str) -> Option<(u64, u64, String)> {
+        self.chat.view(room).and_then(|view| view.rung())
+    }
+
+    /// Whether a call can be put on hold (task T649), and somebody be rung into one (task T650).
     pub fn call_hold_offered(&self) -> bool {
         self.chat.call_hold_offered()
     }

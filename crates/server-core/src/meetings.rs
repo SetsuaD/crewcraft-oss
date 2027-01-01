@@ -354,7 +354,7 @@ impl DurableServer {
         let call = self.call_start(&room, actor, true, now_ms).map_err(|error| match error {
             CallError::NotMember => MeetingError::NoSuchMeeting,
             CallError::Durable(error) => MeetingError::Durable(error),
-            CallError::NotAllowed | CallError::NoSuchCall | CallError::MediaUnusable => MeetingError::NotAllowed,
+            CallError::NotAllowed | CallError::NoSuchCall | CallError::NoSuchPerson | CallError::MediaUnusable => MeetingError::NotAllowed,
         })?;
         if !linked.contains(&call) {
             self.record(&Op::Meeting(MeetingOp::Call { slug: room.clone(), meeting, call })).map_err(MeetingError::Durable)?;

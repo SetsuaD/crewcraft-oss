@@ -6,7 +6,8 @@
 //!
 //! The rule: a call that someone else starts after this app has signed in rings for `RING_FOR`, unless the person set the
 //! room to notify them of nothing or it is quiet on this computer. It stops when the person joins it here or on
-//! another device, says Not now, or the call ends. While they are in a call the bar shows and there is no tone.
+//! another device, says Not now, or the call ends. Somebody in the call can ring the person into it (T650), also later and also
+//! in a room that is muted. While they are in a call the bar shows and there is no tone.
 
 use crewcraft_client_core::room_view::OpenCall;
 use crewcraft_ui_model::Command;
@@ -20,16 +21,21 @@ const RING_FOR: f64 = 30.0;
 pub(crate) struct Ring {
     room: String,
     call: u64,
+    /// Who rings this person into it, if somebody does.
+    by: Option<String>,
     /// When it stops, by egui's clock. None until the first frame.
     until: Option<f64>,
 }
 
 impl Window {
     /// The call `call` in `room` starts to ring. `Update::Calls` has told of the call before.
-    pub(crate) fn call_rings(&mut self, room: String, call: u64) {
-        let ring = Ring { room, call, until: None };
-        let told = self.rooms.rows().iter().any(|row| row.name == ring.room) && !self.rooms.settings(&ring.room).muted;
-        if !told || self.held_back().is_some() || self.rung(&ring).is_none_or(|open| open.started_by.eq_ignore_ascii_case(&self.email)) {
+    pub(crate) fn call_rings(&mut self, room: String, call: u64, by: Option<String>) {
+        let ring = Ring { room, call, by, until: None };
+        let told = self.rooms.rows().iter().any(|row| row.name == ring.room) && (ring.by.is_some() || !self.rooms.settings(&ring.room).muted);
+        if !told
+            || self.held_back().is_some()
+            || self.rung(&ring).is_none_or(|open| ring.by.is_none() && open.started_by.eq_ignore_ascii_case(&self.email))
+        {
             return;
         }
         self.tell_call(&ring.room, &self.says(&ring));
@@ -65,8 +71,9 @@ impl Window {
         let Some(open) = self.open_calls.get(&ring.room) else { return String::new() };
         let what = if open.video { "Video call" } else { "Call" };
         let room = self.rooms.label(&ring.room);
+        let by = ring.by.as_ref().unwrap_or(&open.started_by);
         // A direct message is named after the person who calls.
-        if room.eq_ignore_ascii_case(&open.started_by) { format!("{what} from {room}") } else { format!("{what} from {} in {room}", open.started_by) }
+        if room.eq_ignore_ascii_case(by) { format!("{what} from {room}") } else { format!("{what} from {by} in {room}") }
     }
 
     /// Open the room of the call that rings and join it. `hold`: the call this app is in goes on hold, and is not left.

@@ -157,6 +157,7 @@ impl Window {
             self.acts.open = !open;
         }
         self.presenters_button(ui, height);
+        self.ring_in_button(ui, height);
     }
 
     /// Below them: the reactions while they show, and whose hand is up and who reacts.
@@ -187,6 +188,9 @@ impl Window {
         }
         if !now.held.is_empty() {
             says.push(format!("On hold: {}.", now.held.iter().map(called).collect::<Vec<_>>().join(", ")));
+        }
+        if !now.rung.is_empty() {
+            says.push(format!("Being rung: {}.", now.rung.join(", ")));
         }
         if let Some(person) = &now.spotlight {
             says.push(format!("In the spotlight: {}.", called(person)));
