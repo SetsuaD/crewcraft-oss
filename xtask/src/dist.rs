@@ -250,8 +250,8 @@ pub(crate) fn release_rustflags(root: &Path) -> OsString {
     encoded
 }
 
-/// Refuses a release build that could compile in curve25519-dalek's AVX-512 backend (RUSTSEC-2026-0620, accepted in
-/// deny.toml only because that backend never reaches our binaries). `rustc_vv` is the output of `rustc -vV`;
+/// Refuses a release build that could compile in curve25519-dalek's AVX-512 backend, which miscomputed in the versions
+/// before 5.1.0 and 4.1.4 (RUSTSEC-2026-0620). `rustc_vv` is the output of `rustc -vV`;
 /// `rustflags` holds the flags the build will use, separated by spaces or by `\u{1f}` as in `CARGO_ENCODED_RUSTFLAGS`.
 /// Release builds use a stable rustc and none of the flags that select that backend.
 pub fn check_release_toolchain(rustc_vv: &str, rustflags: &str) -> Result<()> {
@@ -262,7 +262,7 @@ pub fn check_release_toolchain(rustc_vv: &str, rustflags: &str) -> Result<()> {
     if release.contains('-') {
         return Err(Error::new(format!(
             "release builds need a stable rustc, not {release}: the nightly and beta compilers can compile in \
-             curve25519-dalek 4.1's AVX-512 backend (RUSTSEC-2026-0620, see deny.toml)"
+             curve25519-dalek's AVX-512 backend (RUSTSEC-2026-0620)"
         )));
     }
     for flag in rustflags.split(['\u{1f}', ' ']).filter(|flag| !flag.is_empty()) {
@@ -270,7 +270,7 @@ pub fn check_release_toolchain(rustc_vv: &str, rustflags: &str) -> Result<()> {
         if lower.contains("target-cpu=native") || lower.contains("avx512") || lower.contains("curve25519_dalek_backend") {
             return Err(Error::new(format!(
                 "release builds may not use the rustc flag {flag}: it can select curve25519-dalek's AVX-512 backend \
-                 (RUSTSEC-2026-0620, see deny.toml)"
+                 (RUSTSEC-2026-0620)"
             )));
         }
     }

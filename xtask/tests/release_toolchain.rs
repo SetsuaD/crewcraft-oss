@@ -1,6 +1,5 @@
 //! `cargo xtask dist` refuses a toolchain or rustc flag that could compile in curve25519-dalek's AVX-512 backend
-//! (RUSTSEC-2026-0620). deny.toml accepts that advisory for curve25519-dalek 4.1.3 only because release builds use a
-//! stable rustc and none of those flags; this check is what keeps that true.
+//! (RUSTSEC-2026-0620): its versions before 5.1.0 and 4.1.4 miscomputed there, and a release has no use for it.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use xtask::dist::check_release_toolchain;
