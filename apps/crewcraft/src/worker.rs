@@ -491,6 +491,8 @@ pub enum Event {
     },
     /// Whether the server asks people whether they come to a meeting (task T570).
     AnswersOffered(bool),
+    /// Whether another time can be proposed for a meeting (T647).
+    ProposedTimesOffered(bool),
     /// How it went to say whether the person comes to meetings, or to ask who does.
     Answers {
         act: AnswerAct,
@@ -1330,6 +1332,15 @@ pub(crate) const NO_ANSWERS: &str = "This server does not ask people whether the
 pub(crate) fn answers_refusal(code: u16) -> &'static str {
     match code {
         3 => "This can no longer be answered: the meeting is cancelled or over, or its room is archived.",
+        other => meeting_refusal(other),
+    }
+}
+
+/// Why the server refused another time for a meeting.
+pub(crate) fn proposal_refusal(code: u16) -> &'static str {
+    match code {
+        3 => "You cannot propose a time for this meeting: you called it, it has begun or is cancelled, or its room is archived.",
+        4 => "Propose a time that is still to come, within a year, and not the one the meeting has.",
         other => meeting_refusal(other),
     }
 }
@@ -2563,7 +2574,7 @@ impl Run {
         let attendance_offered = session.attendance_offered();
         let meeting_roles_offered = session.meeting_roles_offered();
         let (series_offered, series_plans_offered) = (session.series_offered(), session.series_plans_offered());
-        let answers_offered = session.answers_offered();
+        let (answers_offered, proposed_times_offered) = (session.answers_offered(), session.proposed_times_offered());
         let free_times_offered = session.free_times_offered();
         let notes_offered = session.notes_offered();
         let presence_offered = session.presence_offered();
@@ -2645,6 +2656,7 @@ impl Run {
         self.emit(Event::SeriesOffered(series_offered));
         self.emit(Event::SeriesPlansOffered(series_plans_offered));
         self.emit(Event::AnswersOffered(answers_offered));
+        self.emit(Event::ProposedTimesOffered(proposed_times_offered));
         self.emit(Event::FreeTimesOffered(free_times_offered));
         self.emit(Event::NotesOffered(notes_offered));
         self.emit(Event::PresenceOffered(presence_offered));
@@ -3214,13 +3226,16 @@ impl Run {
         };
         match session.meeting_list(from_ms, to_ms) {
             Ok(page) => {
-                let (repeat, answers) = (session.series_offered(), session.answers_offered());
+                let (repeat, answers, proposed) = (session.series_offered(), session.answers_offered(), session.proposed_times_offered());
                 self.emit(Event::Meetings { from_ms, to_ms, now_ms, meetings: page.meetings, more: page.more });
                 if repeat {
                     self.series(SeriesAct::Between { from_ms, to_ms });
                 }
                 if answers {
                     self.answers(AnswerAct::Between { from_ms, to_ms });
+                }
+                if proposed {
+                    self.answers(AnswerAct::ProposedBetween { from_ms, to_ms });
                 }
             }
             Err(error) => {
@@ -3310,6 +3325,9 @@ impl Run {
         let answer = match self.session.as_mut().map(|session| session.meeting_answers(act.clone())) {
             None => Err(NOT_CONNECTED.to_owned()),
             Some(Err(LabError::Chat(ChatError::Unsupported))) => Err(NO_ANSWERS.to_owned()),
+            Some(Err(LabError::Chat(ChatError::Rejected(code)))) if matches!(act, AnswerAct::Propose { .. }) => {
+                Err(proposal_refusal(code).to_owned())
+            }
             Some(Err(LabError::Chat(ChatError::Rejected(code)))) => Err(answers_refusal(code).to_owned()),
             Some(answer) => answer.map_err(|error| self.request_failed(error).to_string()),
         };

@@ -89,6 +89,7 @@ fn phone() -> Harness<'static, Window> {
         Update::SeriesOffered(true),
         Update::FreeTimesOffered(true),
         Update::AnswersOffered(true),
+        Update::ProposedTimesOffered(true),
         Update::AttendanceOffered(true),
         Update::CallHistoryOffered(true),
         Update::VersionsOffered(true),

@@ -153,6 +153,9 @@ pub const TABS: u64 = 1_125_899_906_842_624;
 
 /// A series of meetings that goes on differently from one of them on: `series::SeriesAct::Plan` (task T646).
 pub const SERIES_PLANS: u64 = 2_251_799_813_685_248;
+/// Another time that somebody proposes for a meeting: `answers::AnswerAct::Propose`, `Proposed` and `ProposedBetween` (task T647),
+/// together with `MEETING_ANSWERS`.
+pub const PROPOSED_TIMES: u64 = 4_503_599_627_370_496;
 
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
@@ -205,4 +208,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | STICKERS
     | ANY_REACTION
     | TABS
-    | SERIES_PLANS;
+    | SERIES_PLANS
+    | PROPOSED_TIMES;

@@ -73,6 +73,8 @@ pub struct Meetings {
     pub(crate) series: BTreeMap<u64, crate::series::Series>,
     /// What people said about coming (task T570).
     pub(crate) answers: BTreeMap<u64, crate::answers::Given>,
+    /// The other times people propose (task T647).
+    pub(crate) proposed: BTreeMap<u64, crate::proposed_times::Proposed>,
 }
 
 /// A meeting's fields as a client sends them, before trimming and checks.
@@ -203,6 +205,9 @@ pub(crate) fn replay(server: &mut Server, meetings: &mut Meetings, calls: &mut C
             crate::series::apply(server, meetings, &record)?;
         }
         MeetingOp::Answered { slug, actor, answer, meetings: all, .. } => crate::answers::keep(meetings, &slug, &all, &actor, answer)?,
+        MeetingOp::Proposed { slug, meeting, actor, start_ms, .. } => {
+            crate::proposed_times::keep(server, meetings, &slug, meeting, &actor, start_ms)?;
+        }
     }
     Ok(Replayed::Done)
 }

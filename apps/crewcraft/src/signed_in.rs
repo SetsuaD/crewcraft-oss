@@ -1380,6 +1380,11 @@ impl SignedInSession {
         self.chat.answers_offered()
     }
 
+    /// Whether another time can be proposed for a meeting (task T647).
+    pub fn proposed_times_offered(&self) -> bool {
+        self.chat.proposed_times_offered()
+    }
+
     /// Do `act`: say whether the person comes to meetings, or ask who does (task T570).
     pub fn meeting_answers(&mut self, act: AnswerAct) -> Result<Answered, LabError> {
         self.chat.meeting_answers(act, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)

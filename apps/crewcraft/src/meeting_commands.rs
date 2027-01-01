@@ -13,10 +13,10 @@ use crewcraft_client_core::invitation::link::JoinLink;
 use crewcraft_client_core::invitation::{Person, file_name, is_address, mail_name};
 use crewcraft_desktop_ui::free_times::{look_between, offers};
 use crewcraft_desktop_ui::later::{every_words, repeat};
-use crewcraft_desktop_ui::meeting_answers::{counts, words};
+use crewcraft_desktop_ui::meeting_answers::{by_time, counts, propose_words, words};
 use crewcraft_desktop_ui::meeting_series::{moved, planned};
 use crewcraft_desktop_ui::{attendance_file_name, attendance_words, attended_name, attended_words, dated_time, read_start};
-use crewcraft_proto::answers::{Answer, AnswerAct, Answered};
+use crewcraft_proto::answers::{Answer, AnswerAct, Answered, Proposal};
 use crewcraft_proto::call_acts::CallAct;
 use crewcraft_proto::call_roles::{EVERYTHING, in_words};
 use crewcraft_proto::free_times::TimesAsk;
@@ -36,7 +36,7 @@ use crate::room_commands::{every_until, printable};
 use crate::signed_in::{E_CONFLICT, MeetingSave, SignedInSession};
 use crate::worker::{
     NO_ANSWERS, NO_FREE_TIMES, answers_refusal, downloads_path, free_times_refusal, guest_refusal, meeting_refusal, notes_refusal, path_in,
-    roles_refusal,
+    proposal_refusal, roles_refusal,
 };
 
 /// The commands, for the chat's help.
@@ -45,7 +45,7 @@ pub const COMMANDS: &str = "meetings [<weeks from this one>], meeting new <YYYY-
                             [until <YYYY-MM-DD>] <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting change-following <number.version> \
                             <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting cancel-following <number.version>, meeting repeat-following <number.version> <day|weekday|week|2weeks|month> \
                             [until <YYYY-MM-DD>] <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting answers <number.version>, meeting answer <number.version> \
-                            <yes|maybe|no|none>, meeting answer-following <number.version> <yes|maybe|no|none>, meeting times <minutes> [<YYYY-MM-DD>], meeting file <number.version> \
+                            <yes|maybe|no|none>, meeting answer-following <number.version> <yes|maybe|no|none>, meeting propose <number.version> <YYYY-MM-DD HH:MM|none>, meeting times <minutes> [<YYYY-MM-DD>], meeting file <number.version> \
                             [<weeks from this one> [<folder>]], meeting file-following <number.version> \
                             [<weeks from this one> [<folder>]], meeting attendance <number.version> [file [<folder>]], meeting notes \
                             <number.version> [add <text>|from <file>], meeting roles <number.version> [only presenters [speak] [show] \
@@ -55,6 +55,7 @@ pub const COMMANDS: &str = "meetings [<weeks from this one>], meeting new <YYYY-
                             [admit|decline|remove <guest>|on|off|close]";
 type FileAct = fn(&mut SignedInSession, &str, &str) -> Result<String, String>;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+const NO_PROPOSALS: &str = "This server takes no other times for a meeting.";
 const NO_MEETINGS: &str = "This server does not offer meetings.";
 /// How often notes are saved again when somebody else was faster.
 const SAVES: usize = 5;
@@ -176,12 +177,20 @@ fn list(session: &mut SignedInSession, _room: &str, rest: &str) -> Result<String
         }
         _ => Answered::Tallies(Vec::new()),
     };
+    let proposed = match (page.meetings.first(), page.meetings.last()) {
+        (Some(first), Some(last)) if session.proposed_times_offered() => {
+            proposals(session, AnswerAct::ProposedBetween { from_ms: first.start_ms, to_ms: last.start_ms + 1 })?.0
+        }
+        _ => Vec::new(),
+    };
     let line = |meeting: &Meeting| {
         let every = repeated.iter().find(|one| one.meeting == meeting.id);
         let Answered::Tallies(said) = &said else { return shown(meeting, None) };
         let answers = said.iter().find(|one| one.meeting == meeting.id && meeting.state != MeetingState::Cancelled);
         let answers = answers.map(|one| format!("\n  {}. {}", words(one.mine), counts(one)));
-        shown(meeting, every.map(|one| one.every)) + answers.unwrap_or_default().trim_end()
+        let other = propose_words(proposed.iter().filter(|one| one.meeting == meeting.id).count());
+        let other = if other.is_empty() { other } else { format!(" {other}") };
+        shown(meeting, every.map(|one| one.every)) + answers.unwrap_or_default().trim_end() + &other
     };
     let mut lines: Vec<_> = page.meetings.iter().map(line).collect();
     if lines.is_empty() {
@@ -269,6 +278,7 @@ fn meeting(session: &mut SignedInSession, room: &str, rest: &str) -> Result<Stri
         "answers" => return answers(session, rest),
         "times" => return times(session, room, rest),
         "answer" => return answer(session, rest, false),
+        "propose" => return propose(session, rest),
         "answer-following" => return answer(session, rest, true),
         "guests" => return with_guests(session, room, rest),
         "attendance" => return attendance(session, rest),
@@ -393,7 +403,45 @@ fn answers(session: &mut SignedInSession, rest: &str) -> Result<String, String> 
     if more {
         lines.push("The room has more people, who are not shown.".to_owned());
     }
+    if session.proposed_times_offered() {
+        lines.extend(proposed_lines(session, AnswerAct::Proposed { meeting })?);
+    }
     Ok(lines.join("\n"))
+}
+
+/// What `act` tells of other times for meetings, and whether there are more than it lists.
+fn proposals(session: &mut SignedInSession, act: AnswerAct) -> Result<(Vec<Proposal>, bool), String> {
+    match session.meeting_answers(act).map_err(|error| failed(error, proposal_refusal))? {
+        Answered::Proposals { all, more } => Ok((all, more)),
+        _ => Err("The server did not say which times are proposed.".into()),
+    }
+}
+
+/// `Proposed 2026-12-30 14:00: bo@example.org, cy@example.org`, a line for each time.
+fn proposed_lines(session: &mut SignedInSession, act: AnswerAct) -> Result<Vec<String>, String> {
+    let (all, more) = proposals(session, act)?;
+    let clock = Some(clock());
+    let by_time = by_time(&all).into_iter();
+    let mut lines: Vec<_> = by_time.map(|(at, who)| format!("Proposed {}: {}", dated_time(clock, at), printable(&who.join(", ")))).collect();
+    if more {
+        lines.push("More people propose a time, who are not shown.".to_owned());
+    }
+    Ok(lines)
+}
+
+/// `meeting propose <number>.<version> <start>`, or `none`: propose another time for a meeting, or take that back.
+fn propose(session: &mut SignedInSession, rest: &str) -> Result<String, String> {
+    let (name, rest) = word(rest);
+    let (meeting, _) = named(name)?;
+    let start_ms = match rest.trim() {
+        "none" => None,
+        start => Some(read_start(Some(clock()), start).ok_or("After the meeting's number comes a time such as 2026-12-30 14:00, or none.")?),
+    };
+    if !session.proposed_times_offered() {
+        return Err(NO_PROPOSALS.into());
+    }
+    let lines = proposed_lines(session, AnswerAct::Propose { meeting, start_ms })?;
+    Ok(if lines.is_empty() { "No other time is proposed.".to_owned() } else { lines.join("\n") })
 }
 
 /// `meeting answer <number>.<version> <yes|maybe|no|none>`: whether the person comes; `following`: also to those after it.

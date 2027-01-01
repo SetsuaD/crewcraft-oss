@@ -2185,9 +2185,14 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.meetings() && self.more & crewcraft_proto::more::MEETING_ANSWERS != 0
     }
 
+    /// Whether another time can be proposed for a meeting (`more::PROPOSED_TIMES`, task T647).
+    pub fn proposed_times_offered(&self) -> bool {
+        self.answers_offered() && self.more & crewcraft_proto::more::PROPOSED_TIMES != 0
+    }
+
     /// Do `act`: say whether the person comes to meetings, or ask who does (task T570). `MeetingAnswers`, then its frame.
     pub fn meeting_answers(&mut self, act: AnswerAct, deadline: Instant) -> Result<Answered, ChatError> {
-        if !self.answers_offered() {
+        if !self.answers_offered() || (act.proposes() && !self.proposed_times_offered()) {
             return Err(ChatError::Unsupported);
         }
         let id = self.accepted(Request::MeetingAnswers(act), deadline)?;

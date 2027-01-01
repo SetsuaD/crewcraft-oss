@@ -194,7 +194,8 @@ organization plug in its own identity provider and authorization service instead
   alone, or together with those after it, which can also go on more or less often or until another day. Those to come can be
   saved as one calendar file.
 - **Who comes.** Everybody in a meeting's room can answer yes, maybe or no, and sees what the others said. When the meeting is
-  moved to another time, everybody is asked again.
+  moved to another time, everybody is asked again. Whoever cannot come can propose another time, and whoever called the
+  meeting can move it there.
 - **A time that suits everybody.** The form offers times at which the people of the room are free and at work. It tells who is
   busy, but not with what.
 - **Restricted networks.** For networks that allow only TCP port 443, media can go through a TLS-wrapped relay that

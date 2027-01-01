@@ -493,6 +493,8 @@ pub enum Update {
     },
     /// Whether the server asks people whether they come to a meeting (task T570).
     AnswersOffered(bool),
+    /// Whether another time can be proposed for a meeting (T647), after `AnswersOffered`.
+    ProposedTimesOffered(bool),
     /// The answer to `act`, after `Command::Answers` or with a week's `Meetings`, or why there is none.
     Answers {
         act: crewcraft_client_core::answers::AnswerAct,
@@ -1053,6 +1055,7 @@ impl fmt::Debug for Update {
             Self::FreeTimesOffered(offered) => f.debug_tuple("FreeTimesOffered").field(offered).finish(),
             Self::FreeTimes { answer, .. } => f.debug_struct("FreeTimes").field("told", &answer.is_ok()).finish_non_exhaustive(),
             Self::AnswersOffered(offered) => f.debug_tuple("AnswersOffered").field(offered).finish(),
+            Self::ProposedTimesOffered(offered) => f.debug_tuple("ProposedTimesOffered").field(offered).finish(),
             Self::Answers { answer, .. } => f.debug_struct("Answers").field("told", &answer.is_ok()).finish_non_exhaustive(),
             Self::Series { answer, .. } => f.debug_struct("Series").field("meetings", &answer.as_ref().map(Vec::len)).finish_non_exhaustive(),
             Self::MeetingRolesOffered(offered) => f.debug_tuple("MeetingRolesOffered").field(offered).finish(),
@@ -2248,6 +2251,7 @@ impl Window {
             Update::FreeTimesOffered(offered) => self.calendar.finding = free_times::Finding { offered, ..Default::default() },
             Update::FreeTimes { ask, answer } => self.free_times_told(&ask, answer),
             Update::AnswersOffered(offered) => self.answers = meeting_answers::Answers { offered, ..Default::default() },
+            Update::ProposedTimesOffered(offered) => self.answers.proposes = offered,
             Update::Answers { act, answer } => self.answers_told(act, answer),
             Update::Series { act, answer } => self.series_told(act, answer),
             Update::MeetingRolesOffered(offered) => self.meeting_roles.offered = offered,

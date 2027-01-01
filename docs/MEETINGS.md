@@ -100,7 +100,9 @@ frames and gets `Other` for a meeting line. Strings as elsewhere in `request` (`
 - Request 124 `MeetingAnswers` (T570): says whether the person comes to one meeting or several of one room, asks how the
   meetings of a week stand, or who comes to one, only with `more::MEETING_ANSWERS`. Answered `Ok { cursor }`, then frame 195
   with the counts and the person's own answer for each meeting, or with everybody in the room and their answers
-  (`crates/proto/src/answers.rs`). A meeting that is cancelled or over, or in an archived room, is `E_NOT_ALLOWED`.
+  (`crates/proto/src/answers.rs`). A meeting that is cancelled or over, or in an archived room, is `E_NOT_ALLOWED`. With
+  `more::PROPOSED_TIMES` too (T647) it proposes another start for a meeting, or asks which are proposed for one or for those of a
+  week, and frame 195 has who proposes what.
 - Request 125 `FreeTimes` (T571): when the people of a room are taken in up to eight days, only with `more::FREE_TIMES`.
   Answered `Ok { cursor }` with how many people, then frame 196 with each one's working hours and the times they are taken
   (`crates/proto/src/free_times.rs`). Somebody who may not schedule in the room gets `E_NOT_ALLOWED`.
@@ -535,8 +537,26 @@ room and what they said, on which the person answers too.
 - An answer posts nothing in the room and does not change the meeting's version, so it is never in the way of an edit. The
   journal gets one record (kind 10 of the meeting record), none when nothing changes.
 
-**Not yet:** a notice to whoever called the meeting (an answer shows when somebody looks at the week or the page again),
-answering from the line in the room, and proposing another time.
+**Not yet:** a notice to whoever called the meeting (an answer shows when somebody looks at the week or the page again) and
+answering from the line in the room.
+
+## Another time for a meeting (T647)
+
+**Built.** Whoever cannot come at the time of a meeting writes another start on the page of its answers. The row of the week then
+says "2 people propose another time.", and the page lists each time with who proposed it. Whoever called the meeting has a button
+there, "Move it to 2026-11-27 10:30", which opens the form with that start: nothing changes until it is saved, and everybody is
+then asked again.
+
+- One start for each person, still to come and within a year. A new one takes the place of the one before, and it can be taken
+  back. Everybody in the room may propose, as they may answer, except whoever called the meeting. An admin of the room, who may
+  change the meeting too, does that with Edit.
+- A proposal is for the time that the meeting had, as an answer is. When the meeting is moved, cancelled or joined, or the
+  proposed time has passed, it is not listed any more.
+- The room gets a line, "proposed another time for the meeting: Round", for the first time somebody proposes, and none when
+  they change their mind. The line does not say the time. Like other lines about meetings it does not count as unread.
+- The journal gets one record (kind 12 of the meeting record), none when nothing changes. Exports have the proposals (`proposed`).
+
+**Not yet:** one proposal for several meetings that repeat, and a notice to whoever called the meeting.
 
 ## A time that suits everybody (T571)
 
@@ -581,6 +601,8 @@ Starts are written and shown as `YYYY-MM-DD HH:MM` in the time zone of the compu
   that day on.
 - `meeting answer <number.version> yes`, `maybe`, `no` or `none` says whether you come to a meeting (T570), `meeting answer-following`
   the same for it and those after it. `meeting answers <number.version>` tells who comes, and `meetings` how it stands for each.
+- `meeting propose <number.version> 2027-01-05 09:00` proposes another start for a meeting (T647), and `none` in its place takes it
+  back. `meeting answers` lists the proposed times.
 - `meeting roles <number.version>` shows who may do what in a meeting when it begins (T566). After it, `only presenters` with any
   of `speak`, `show` and `share`, `everybody`, `present PERSON` or `present no more PERSON` changes that, as in a call.
 - `meeting notes <number.version>` shows the notes of a meeting (T558). With `add` and a text after it that text becomes their

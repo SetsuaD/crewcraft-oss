@@ -1263,6 +1263,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::FreeTimesOffered(offered) => vec![Update::FreeTimesOffered(offered)],
         Event::FreeTimes { ask, answer } => vec![Update::FreeTimes { ask, answer }],
         Event::AnswersOffered(offered) => vec![Update::AnswersOffered(offered)],
+        Event::ProposedTimesOffered(offered) => vec![Update::ProposedTimesOffered(offered)],
         Event::Answers { act, answer } => vec![Update::Answers { act, answer }],
         Event::Series { act, answer } => vec![Update::Series { act, answer }],
         Event::MeetingRolesOffered(offered) => vec![Update::MeetingRolesOffered(offered)],

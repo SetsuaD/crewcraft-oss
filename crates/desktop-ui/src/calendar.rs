@@ -325,6 +325,17 @@ impl Window {
         self.notice = Some(reason);
     }
 
+    /// Open the form for `meeting` with `start_ms` as its start, as somebody proposed it (T647). Nothing changes until it is saved.
+    pub(crate) fn move_meeting(&mut self, meeting: Meeting, start_ms: u64) {
+        let id = meeting.id;
+        self.calendar_pick(Pick::Edit(meeting));
+        self.calendar.opener = Some(Return::Answers(id));
+        if let Some(form) = self.calendar.form.as_mut() {
+            form.start = start_text(self.clock, start_ms);
+            form.was = Some((form.start.clone(), start_ms));
+        }
+    }
+
     /// The Calendar area: its header, then the form when one is open, else the week's agenda.
     pub(crate) fn calendar_ui(&mut self, ui: &mut Ui) {
         // Esc closes the innermost thing open: a lobby confirmation or the lobby, who came to a meeting, its notes, who

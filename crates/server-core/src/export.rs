@@ -107,6 +107,8 @@ pub struct ExportedMeeting {
     pub for_guests: bool,
     /// What people said about coming, for the start it has.
     pub answers: Vec<(String, Answer)>,
+    /// The other starts they proposed for it.
+    pub proposed: Vec<(String, u64)>,
     /// The notes as they are now, and who saved them last.
     pub notes: Option<Notes>,
     /// The guests who were let in.
@@ -274,11 +276,12 @@ impl DurableServer {
         let given = self.meetings.answers.get(&meeting.id).into_iter().flat_map(|given| given.keys());
         let answers = given.filter(|person| is_asked(person));
         let answers: Vec<_> = answers.filter_map(|person| Some((person.clone(), self.meetings.answer(meeting, person)?))).collect();
+        let proposed: Vec<_> = self.meetings.proposals(meeting).filter(|(person, _)| is_asked(person)).map(|(who, at)| (who.clone(), at)).collect();
         let notes = self.meetings.notes.get(&meeting.id).filter(|notes| is_asked(&notes.by)).cloned();
         let theirs = is_asked(&meeting.owner);
         let calls = meeting.calls.iter().filter_map(|call| self.call(*call));
         let calls: Vec<u64> = calls.filter(|call| !matches!(asked, Asked::Person(person) if !had_to_do(call, person))).map(|call| call.id).collect();
-        if !whole && !theirs && answers.is_empty() && notes.is_none() && calls.is_empty() {
+        if !whole && !theirs && answers.is_empty() && proposed.is_empty() && notes.is_none() && calls.is_empty() {
             return None;
         }
         let guests = if whole { self.who_came(meeting, 0).people } else { Vec::new() };
@@ -293,6 +296,7 @@ impl DurableServer {
             repeats: self.meetings.series.get(&meeting.id).map(|series| every_words(series.every)),
             for_guests: meeting.audience != Audience::Staff,
             answers,
+            proposed,
             notes,
             guests: guests.into_iter().filter(|person| person.guest).collect(),
             calls,

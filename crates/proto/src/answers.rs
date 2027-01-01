@@ -8,10 +8,13 @@
 //!   - 1 answer: `u8 answer | u16 n | n x u64 meeting`, for one meeting or several of one room, all or none; answer 0 takes it back
 //!   - 2 how it stands for the meetings of a time: `u64 from_ms | u64 to_ms`, as in `MeetingList`
 //!   - 3 who said what about one: `u64 meeting`
+//!   - with `more::PROPOSED_TIMES` (task T647): 4 another time for one: `u64 meeting | u64 start_ms`; start 0 takes it back
+//!   - 5 the times proposed for one: `u64 meeting`; 6 those for the meetings of a time: `u64 from_ms | u64 to_ms`
 //! - its answer is `Ok { cursor: n }`, then the answers frame: `u8 195 | u32 id | u8 what`, then
 //!   - 1, after the first two: `u16 n | n x (u64 meeting | u8 mine | u16 yes | u16 maybe | u16 no)`
 //!   - 2, after the third: `u64 meeting | u8 more | u16 n | n x (str person | u8 answer)`, everybody in the room, who has not
 //!     answered with 0; `more` 1 says that there are more people than one frame lists.
+//!   - 3, after the last three: `u8 more | u16 n | n x (u64 meeting | str person | u64 start_ms)`
 
 use crate::message::CodecError;
 use crate::request::{MAX_AUTHOR, read_array, read_bool, read_string, read_u32, read_u64, write_str};
@@ -62,6 +65,27 @@ pub enum AnswerAct {
     Between { from_ms: u64, to_ms: u64 },
     /// Who said what about one.
     Of { meeting: u64 },
+    /// The person proposes that it begins at another time. `None` takes back what they proposed.
+    Propose { meeting: u64, start_ms: Option<u64> },
+    /// The times that people propose for one.
+    Proposed { meeting: u64 },
+    /// Those for the meetings between two times.
+    ProposedBetween { from_ms: u64, to_ms: u64 },
+}
+
+impl AnswerAct {
+    /// Whether it is about other times for a meeting, which `more::PROPOSED_TIMES` announces.
+    pub fn proposes(&self) -> bool {
+        matches!(self, Self::Propose { .. } | Self::Proposed { .. } | Self::ProposedBetween { .. })
+    }
+}
+
+/// Another time that somebody proposes for a meeting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proposal {
+    pub meeting: u64,
+    pub person: String,
+    pub start_ms: u64,
 }
 
 /// How it stands for one meeting.
@@ -80,6 +104,7 @@ pub struct Tally {
 pub enum Answered {
     Tallies(Vec<Tally>),
     People { meeting: u64, people: Vec<(String, Option<Answer>)>, more: bool },
+    Proposals { all: Vec<Proposal>, more: bool },
 }
 
 pub(crate) fn write_answers(out: &mut Vec<u8>, act: &AnswerAct) -> Result<(), CodecError> {
@@ -96,6 +121,18 @@ pub(crate) fn write_answers(out: &mut Vec<u8>, act: &AnswerAct) -> Result<(), Co
         AnswerAct::Of { meeting } => {
             out.push(3);
             out.extend_from_slice(&meeting.to_be_bytes());
+        }
+        AnswerAct::Propose { meeting, start_ms } => {
+            out.push(4);
+            [*meeting, start_ms.unwrap_or_default()].into_iter().for_each(|number| out.extend_from_slice(&number.to_be_bytes()));
+        }
+        AnswerAct::Proposed { meeting } => {
+            out.push(5);
+            out.extend_from_slice(&meeting.to_be_bytes());
+        }
+        AnswerAct::ProposedBetween { from_ms, to_ms } => {
+            out.push(6);
+            [from_ms, to_ms].into_iter().for_each(|at_ms| out.extend_from_slice(&at_ms.to_be_bytes()));
         }
     }
     Ok(())
@@ -114,6 +151,9 @@ pub(crate) fn read_answers(bytes: &[u8], pos: &mut usize) -> Result<AnswerAct, C
         }
         2 => AnswerAct::Between { from_ms: read_u64(bytes, pos)?, to_ms: read_u64(bytes, pos)? },
         3 => AnswerAct::Of { meeting: read_u64(bytes, pos)? },
+        4 => AnswerAct::Propose { meeting: read_u64(bytes, pos)?, start_ms: Some(read_u64(bytes, pos)?).filter(|start_ms| *start_ms > 0) },
+        5 => AnswerAct::Proposed { meeting: read_u64(bytes, pos)? },
+        6 => AnswerAct::ProposedBetween { from_ms: read_u64(bytes, pos)?, to_ms: read_u64(bytes, pos)? },
         other => return Err(CodecError::BadKind(other)),
     })
 }
@@ -140,6 +180,15 @@ pub fn encode_answers(id: u32, answered: &Answered) -> Result<Vec<u8>, CodecErro
             for (person, answer) in people {
                 write_str(&mut out, person, 1, MAX_AUTHOR)?;
                 out.push(code(*answer));
+            }
+        }
+        Answered::Proposals { all, more } => {
+            out.extend_from_slice(&[3, u8::from(*more)]);
+            write_count(&mut out, Some(all.len()), MAX_ANSWERED)?;
+            for one in all {
+                out.extend_from_slice(&one.meeting.to_be_bytes());
+                write_str(&mut out, &one.person, 1, MAX_AUTHOR)?;
+                out.extend_from_slice(&one.start_ms.to_be_bytes());
             }
         }
     }
@@ -174,6 +223,16 @@ pub fn decode_answers(bytes: &[u8]) -> Result<(u32, Answered), CodecError> {
                 people.push((read_string(bytes, &mut pos, 1, MAX_AUTHOR)?, read_answer(bytes, &mut pos)?));
             }
             Answered::People { meeting, people, more }
+        }
+        3 => {
+            let more = read_bool(bytes, &mut pos)?;
+            let count = read_count(bytes, &mut pos, MAX_ANSWERED)?;
+            let mut all = Vec::new();
+            for _ in 0..count {
+                let (meeting, person) = (read_u64(bytes, &mut pos)?, read_string(bytes, &mut pos, 1, MAX_AUTHOR)?);
+                all.push(Proposal { meeting, person, start_ms: read_u64(bytes, &mut pos)? });
+            }
+            Answered::Proposals { all, more }
         }
         other => return Err(CodecError::BadKind(other)),
     };
@@ -217,6 +276,10 @@ mod tests {
             AnswerAct::Give { meetings: vec![4], answer: None },
             AnswerAct::Between { from_ms: 1, to_ms: 2 },
             AnswerAct::Of { meeting: 9 },
+            AnswerAct::Propose { meeting: 9, start_ms: Some(5) },
+            AnswerAct::Propose { meeting: 9, start_ms: None },
+            AnswerAct::Proposed { meeting: 9 },
+            AnswerAct::ProposedBetween { from_ms: 1, to_ms: 2 },
         ];
         for act in acts {
             let request = Request::MeetingAnswers(act);
@@ -235,15 +298,17 @@ mod tests {
         assert_eq!(decode_request(&bytes[..9]), Err(CodecError::FieldLength));
         bytes[7..9].copy_from_slice(&[0xff, 0xff]);
         assert_eq!(decode_request(&bytes), Err(CodecError::FieldLength), "refused before anything is read");
-        bytes[6] = 4;
-        assert_eq!(decode_request(&bytes), Err(CodecError::BadKind(4)));
+        bytes[6] = 7;
+        assert_eq!(decode_request(&bytes), Err(CodecError::BadKind(7)));
     }
 
     #[test]
     fn an_answers_frame_survives_the_wire_and_nothing_else_is_one() {
         let person = |n: usize| (format!("p{n}@example.org"), Answer::from_code((n % 4) as u8).unwrap());
         let tally = Tally { meeting: 3, mine: Some(Answer::No), yes: 1, maybe: 2, no: 300 };
+        let all = ["bo@example.org", "cy@example.org"].map(|person| Proposal { meeting: 3, person: person.to_owned(), start_ms: 8 });
         let both = [
+            Answered::Proposals { all: all.into(), more: true },
             Answered::Tallies(vec![tally, Tally { meeting: 4, mine: None, ..tally }]),
             Answered::People { meeting: 3, people: (0..4).map(person).collect(), more: true },
         ];

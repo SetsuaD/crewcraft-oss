@@ -609,6 +609,7 @@ impl Connection {
                 || (matches!(request, Request::MeetingSeries(crewcraft_proto::series::SeriesAct::Plan { .. }))
                     && self.more & crewcraft_proto::more::SERIES_PLANS == 0)
                 || (matches!(request, Request::MeetingAnswers(_)) && !answers_on)
+                || (matches!(&request, Request::MeetingAnswers(act) if act.proposes()) && self.more & crewcraft_proto::more::PROPOSED_TIMES == 0)
                 || (matches!(request, Request::FreeTimes(_)) && !times_on)
                 || (matches!(request, Request::CallReport { .. }) && self.more & crewcraft_proto::more::CALL_REPORTS == 0)
                 || (matches!(request, Request::WorkHours(_)) && !hours_on)
@@ -2141,11 +2142,15 @@ fn meetings(
             AnswerAct::Give { meetings, answer } => server.give_answer(user, meetings, *answer, now_ms).map(Told::Tallies),
             AnswerAct::Between { from_ms, to_ms } => server.answers_between(user, *from_ms, *to_ms).map(Told::Tallies),
             AnswerAct::Of { meeting } => server.answers_of(user, *meeting),
+            AnswerAct::Propose { meeting, start_ms } => server.propose_time(user, *meeting, *start_ms, now_ms),
+            AnswerAct::Proposed { meeting } => server.proposed_for(user, *meeting, now_ms),
+            AnswerAct::ProposedBetween { from_ms, to_ms } => server.proposed_between(user, *from_ms, *to_ms, now_ms),
         }
         .map(|told| {
             let count = match &told {
                 Told::Tallies(tallies) => tallies.len(),
                 Told::People { people, .. } => people.len(),
+                Told::Proposals { all, .. } => all.len(),
             };
             (Response::Ok { cursor: count as u64 }, Some(Follow::Answers(told)))
         }),

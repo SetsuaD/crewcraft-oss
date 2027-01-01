@@ -1,25 +1,30 @@
-//! Whether people come to a meeting (task T570): what the person and the others said, in the week's rows, and a page of the
-//! Calendar area on which the person answers and everybody's answer is read.
+//! Whether people come to a meeting (task T570), and the other times they propose for it (T647): what the person and the others
+//! said, in the week's rows, and a page of the Calendar area on which the person answers and everybody's answer is read.
 //!
-//! Owns: `Answers` (how it stands for the week's meetings, and the page). Called by: `calendar` and `Window::apply`; `words` and
-//! `counts` also by the command line. Calls: `Command::Answers`. What the page shows is what the server told last, so an answer
+//! Owns: `Answers` (how it stands for the week's meetings, and the page). Called by: `calendar` and `Window::apply`; `words`,
+//! `counts`, `by_time` and `propose_words` also by the command line. Calls: `Command::Answers`, `calendar` to move a meeting. What the page shows is what the server told last, so an answer
 //! that it refused is not shown as given.
 
 use std::collections::BTreeMap;
 
-use crewcraft_client_core::answers::{Answer, AnswerAct, Answered, Tally};
-use crewcraft_proto::meeting::Meeting;
+use crewcraft_client_core::answers::{Answer, AnswerAct, Answered, Proposal, Tally};
+use crewcraft_proto::meeting::{Meeting, MeetingState};
 use crewcraft_ui_model::Command;
 use egui::{RichText, Ui};
 
+use crate::calendar::read_start;
 use crate::new_room::part;
-use crate::{Action, Window, dated_time, live_label};
+use crate::{Action, Window, dated_time, entered, live_label, one_line};
 
 #[derive(Default)]
 pub(crate) struct Answers {
     /// Whether the server asks people whether they come.
     pub(crate) offered: bool,
     pub(crate) tallies: BTreeMap<u64, Tally>,
+    /// Whether another time can be proposed.
+    pub(crate) proposes: bool,
+    /// What is proposed for the meetings of the week and that of the page.
+    pub(crate) proposed: Vec<Proposal>,
     pub(crate) page: Option<Page>,
 }
 
@@ -28,7 +33,8 @@ impl Answers {
     pub(crate) fn line(&self, meeting: u64) -> Option<String> {
         self.tallies.get(&meeting).map(|tally| {
             let counts = counts(tally);
-            format!("{}.{}{counts}", words(tally.mine), if counts.is_empty() { "" } else { " " })
+            let others = propose_words(self.proposed.iter().filter(|one| one.meeting == meeting).count());
+            [format!("{}.", words(tally.mine)), counts, others].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
         })
     }
 }
@@ -43,6 +49,11 @@ pub(crate) struct Page {
     says: Option<String>,
     /// Give the first button the keyboard focus: the page just opened.
     focus: bool,
+    /// The other start as it is typed, and what is wrong with it.
+    start: String,
+    wrong: Option<&'static str>,
+    /// Give the field for it the keyboard focus: the button that had it is gone.
+    focus_start: bool,
 }
 
 fn act(act: AnswerAct) -> Action {
@@ -66,6 +77,24 @@ pub fn counts(tally: &Tally) -> String {
     if said.is_empty() { String::new() } else { format!("{}.", said.join(", ")) }
 }
 
+/// `2 people propose another time.`; empty when nobody does.
+pub fn propose_words(people: usize) -> String {
+    match people {
+        0 => String::new(),
+        1 => "1 person proposes another time.".to_owned(),
+        _ => format!("{people} people propose another time."),
+    }
+}
+
+/// Who proposes each start, the earliest first.
+pub fn by_time<'a>(all: impl IntoIterator<Item = &'a Proposal>) -> BTreeMap<u64, Vec<&'a str>> {
+    let mut times = BTreeMap::<_, Vec<_>>::new();
+    for one in all {
+        times.entry(one.start_ms).or_default().push(one.person.as_str());
+    }
+    times
+}
+
 fn answer_word(answer: Option<Answer>) -> &'static str {
     match answer {
         Some(Answer::Yes) => "Yes",
@@ -82,7 +111,11 @@ impl Window {
     pub(crate) fn open_answers(&mut self, meeting: Meeting) {
         self.ask_following(meeting.id);
         self.actions.push(act(AnswerAct::Of { meeting: meeting.id }));
-        self.answers.page = Some(Page { meeting, people: None, more: false, says: None, focus: true });
+        if self.answers.proposes {
+            self.actions.push(act(AnswerAct::Proposed { meeting: meeting.id }));
+        }
+        self.answers.page =
+            Some(Page { meeting, people: None, more: false, says: None, focus: true, start: String::new(), wrong: None, focus_start: false });
     }
 
     /// Close the page: the meeting it was about.
@@ -112,7 +145,21 @@ impl Window {
                 }
                 self.answers.tallies.extend(all.into_iter().map(|one| (one.meeting, one)));
             }
-            (AnswerAct::Between { .. }, _) => {}
+            (AnswerAct::ProposedBetween { .. }, Ok(Answered::Proposals { all, .. })) => self.answers.proposed = all,
+            (asked @ (AnswerAct::Propose { meeting, .. } | AnswerAct::Proposed { meeting }), Ok(Answered::Proposals { all, .. })) => {
+                self.answers.proposed.retain(|one| one.meeting != meeting);
+                self.answers.proposed.extend(all);
+                if let (AnswerAct::Propose { start_ms, .. }, Some(page)) = (asked, page.filter(|page| page.meeting.id == meeting)) {
+                    // The button that took it back is gone.
+                    (page.says, page.start, page.focus_start) = (None, String::new(), page.focus_start || start_ms.is_none());
+                    let title = &page.meeting.title;
+                    self.announcement = Some(match start_ms {
+                        Some(start_ms) => format!("You proposed {} for {title}.", dated_time(self.clock, start_ms)),
+                        None => format!("You propose no other time for {title} any more."),
+                    });
+                }
+            }
+            (AnswerAct::Between { .. } | AnswerAct::ProposedBetween { .. }, _) => {}
             (_, Err(why)) => match page {
                 Some(page) => page.says = Some(why),
                 None => self.notice = Some(why),
@@ -125,7 +172,7 @@ impl Window {
     pub(crate) fn answers_ui(&mut self, ui: &mut Ui) -> Option<u64> {
         let page = self.answers.page.as_mut()?;
         let meeting = page.meeting.id;
-        let (mut close, mut acts) = (false, Vec::new());
+        let (mut close, mut acts, mut move_to) = (false, Vec::new(), None);
         ui.heading(format!("Answers for {}", page.meeting.title));
         let said = |answer: Option<Answer>| page.people.iter().flatten().filter(move |(_, said)| *said == answer).map(|(person, _)| person);
         let says = match (&page.says, &page.people) {
@@ -151,6 +198,9 @@ impl Window {
             close = back.clicked();
             if page.says.is_some() && ui.button("Read again").clicked() {
                 acts.push(AnswerAct::Of { meeting });
+                if self.answers.proposes {
+                    acts.push(AnswerAct::Proposed { meeting });
+                }
             }
         });
         if let Some(people) = &page.people {
@@ -172,6 +222,50 @@ impl Window {
                 }
             });
             ui.label("If it is moved to another time, everybody is asked again.");
+            if self.answers.proposes && page.meeting.state == MeetingState::Scheduled {
+                let those: Vec<_> = self.answers.proposed.iter().filter(|one| one.meeting == meeting).collect();
+                part(ui, ("crewcraft-answers", "times"), |ui| {
+                    if !owner {
+                        let label = ui.label(if self.clock.is_some() {
+                            "Propose another start (your time, YYYY-MM-DD HH:MM)"
+                        } else {
+                            "Propose another start (UTC, YYYY-MM-DD HH:MM)"
+                        });
+                        let field = ui.add(one_line(&mut page.start).desired_width(crate::FORM_WIDTH)).labelled_by(label.id);
+                        if std::mem::take(&mut page.focus_start) {
+                            field.request_focus();
+                        }
+                        let typed = !page.start.trim().is_empty();
+                        let enter = entered(ui, &[field], typed);
+                        // Enter takes the keyboard out of the field, where the next one is written or this one corrected.
+                        page.focus_start |= enter;
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("Propose").clicked() || enter {
+                                match read_start(self.clock, &page.start) {
+                                    Some(start_ms) => acts.push(AnswerAct::Propose { meeting, start_ms: Some(start_ms) }),
+                                    None => page.wrong = Some("Write the start as YYYY-MM-DD HH:MM."),
+                                }
+                            }
+                            if those.iter().any(|one| one.person == self.email) && ui.button("Take back what you proposed").clicked() {
+                                acts.push(AnswerAct::Propose { meeting, start_ms: None });
+                            }
+                        });
+                        page.wrong = page.wrong.filter(|_| acts.is_empty());
+                        live_label(ui, "crewcraft-meeting-proposal", RichText::new(page.wrong.unwrap_or_default()));
+                    }
+                    if !those.is_empty() {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("Proposed times").strong());
+                    }
+                    for (start_ms, people) in by_time(those.iter().copied()) {
+                        let at = dated_time(self.clock, start_ms);
+                        ui.label(format!("{at}: {}", people.join(", ")));
+                        if owner && ui.button(format!("Move it to {at}")).clicked() {
+                            move_to = Some(start_ms);
+                        }
+                    }
+                });
+            }
             for answer in ANSWERS {
                 let mut those = said(answer).peekable();
                 if those.peek().is_none() {
@@ -190,6 +284,12 @@ impl Window {
             }
         }
         self.actions.extend(acts.into_iter().map(act));
+        if let Some(start_ms) = move_to {
+            if let Some(page) = self.answers.page.take() {
+                self.move_meeting(page.meeting, start_ms);
+            }
+            return None;
+        }
         if close { self.close_answers() } else { None }
     }
 }

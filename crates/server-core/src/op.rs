@@ -130,7 +130,8 @@
 //!   whether somebody comes (task T570): `str actor | u64 now_ms | u8 answer | u32 count | count x u64 meeting`; kind 11 a
 //!   series planned anew (task T646), `meeting` the first that stays: `str actor | u64 now_ms | u8 every | u16 duration | str
 //!   title | str agenda | u32 count | count x (u64 meeting | u64 start_ms) | u32 count | count x u64 meeting, cancelled | u32
-//!   count | count x u64 start_ms, each a new meeting`. Each that 8, 9 and 11 name is one version further
+//!   count | count x u64 start_ms, each a new meeting`. Each that 8, 9 and 11 name is one version further;
+//!   kind 12 another start that somebody proposes (task T647): `str actor | u64 now_ms | u64 start_ms`, 0 to take it back
 //! - tag 24 `ImportFiles` (task T350e): `str slug | str key | u8 count | count × (str name | u64 size | u8 stored (0 or
 //!   1) | [16 file id when stored])`, the message's whole file list
 //! - tag 52 `ImportDetails` (task T350g): `str slug | str key | u64 quoted (0 for none, or as it was) | u16 count | count
@@ -187,6 +188,8 @@ pub enum MeetingOp {
     },
     /// `actor` said whether they come to `meetings`, or took that back (task T570, `answers`). `meeting` is one of those asked.
     Answered { slug: String, meeting: u64, actor: String, now_ms: u64, answer: Option<Answer>, meetings: Vec<u64> },
+    /// The actor proposes that it begins at `start_ms`, or with 0 takes back what they proposed (task T647).
+    Proposed { slug: String, meeting: u64, actor: String, now_ms: u64, start_ms: u64 },
 }
 
 /// Longest string field, in bytes.
@@ -2608,6 +2611,10 @@ fn encode_meeting(out: &mut Vec<u8>, record: &MeetingOp) -> Result<(), CodecErro
             encode_numbers(out, cancelled.iter().map(|meeting| [*meeting]))?;
             encode_numbers(out, starts.iter().map(|start_ms| [*start_ms]))?;
         }
+        MeetingOp::Proposed { slug, meeting, actor, now_ms, start_ms } => {
+            encode_series_head(out, 12, (slug, *meeting, actor, *now_ms))?;
+            out.extend_from_slice(&start_ms.to_be_bytes());
+        }
     }
     Ok(())
 }
@@ -2660,7 +2667,7 @@ fn decode_roles(bytes: &[u8], pos: &mut usize) -> Result<(u8, Vec<String>), Code
 
 fn decode_meeting(bytes: &[u8], pos: &mut usize) -> Result<MeetingOp, CodecError> {
     let [kind] = decode_array::<1>(bytes, pos)?;
-    if !(1..=11).contains(&kind) {
+    if !(1..=12).contains(&kind) {
         return Err(CodecError::BadKind(kind));
     }
     let slug = decode_str(bytes, pos)?;
@@ -2699,6 +2706,7 @@ fn decode_meeting(bytes: &[u8], pos: &mut usize) -> Result<MeetingOp, CodecError
             let (cancelled, starts) = (decode_numbers(bytes, pos, decode_u64)?, decode_numbers(bytes, pos, decode_u64)?);
             return Ok(MeetingOp::SeriesPlanned { slug, meeting, actor, now_ms, every, about, meetings, cancelled, starts });
         }
+        12 => return Ok(MeetingOp::Proposed { slug, meeting, actor, now_ms, start_ms: decode_u64(bytes, pos)? }),
         _ => {}
     }
     let version = if kind == 1 { 1 } else { decode_u64(bytes, pos)? };

@@ -62,6 +62,7 @@ impl Fixture {
         let draft = Draft { title: "Budget <2027>", start_ms: at(10), duration: 30, agenda: "the roof & doors" };
         let budget = rooms.schedule_meeting(&room, ANA, &draft, at(0)).unwrap();
         rooms.give_answer(BO, &[budget], Some(Answer::Maybe), at(1)).unwrap();
+        rooms.propose_time(BO, budget, Some(at(40)), at(1)).unwrap();
         rooms.save_meeting_notes(BO, budget, 0, "nothing yet", at(2)).unwrap();
         rooms.save_meeting_notes(ANA, budget, 1, "the roof is <first>", at(3)).unwrap();
         let (_, call) = rooms.join_meeting(ANA, budget, at(10)).unwrap();
@@ -131,6 +132,7 @@ fn a_room_has_all_that_is_known_of_its_meetings_and_calls() {
         (&json!(ANA), &json!("the roof & doors"), &json!("2026-03-01T00:10:00Z"), &json!(30))
     );
     assert_eq!(budget["answers"], json!([{ "address": BO, "answer": "maybe" }]));
+    assert_eq!(budget["proposed"][0]["address"], BO);
     assert_eq!(budget["notes"], json!({ "text": "the roof is <first>", "saved_by": ANA, "saved": "2026-03-01T00:03:00Z" }));
     assert_eq!((&budget["repeats"], &round["repeats"]), (&Value::Null, &json!("every week")));
     assert_eq!((&budget["for_guests"], &visit["for_guests"]), (&json!(false), &json!(true)));
@@ -170,6 +172,7 @@ fn a_person_has_what_is_theirs() {
 
     let (meetings, _, _) = fixture.export("ana", &["--person", ANA]);
     assert_eq!((meetings.len(), &meetings[0]["agenda"], &meetings[0]["answers"]), (4, &json!("the roof & doors"), &json!([])));
+    assert_eq!(meetings[0]["proposed"], json!([]), "what somebody else proposed");
     assert_eq!(meetings[0]["notes"]["saved_by"], ANA);
     // An account is not needed: whoever was in a call was here.
     let program = env!("CARGO_BIN_EXE_crewcraft-server");

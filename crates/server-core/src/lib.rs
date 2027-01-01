@@ -68,6 +68,7 @@ pub mod people_groups;
 pub mod pictures;
 pub mod polls;
 pub mod presence;
+pub mod proposed_times;
 pub mod quote;
 pub mod rate_limit;
 pub mod receipts;
