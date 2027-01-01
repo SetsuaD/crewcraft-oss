@@ -17,7 +17,7 @@ use crewcraft_proto::request::ListedFile;
 use crewcraft_ui_model::DeviceChoice;
 use crewcraft_ui_model::guest::GuestUpdate;
 use egui::accesskit::Role;
-use egui::{Key, Modifiers};
+use egui::{Color32, ColorImage, GlyphBitmap, GlyphRasterizer, Key, Modifiers, RasterizedGlyph, Vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, Node};
 
@@ -61,7 +61,15 @@ fn phone() -> Harness<'static, Window> {
     window.offer_voice();
     let mut h = Harness::builder()
         .with_size([390.0, 760.0])
-        .with_context_setup(|ctx| ctx.set_fonts(fonts()))
+        .with_context_setup(|ctx| {
+            ctx.set_fonts(fonts());
+            // Stands in for the device's emoji font (T642).
+            ctx.add_glyph_rasterizer(GlyphRasterizer::new("squares", |asked| {
+                let size = asked.font_size_px as usize;
+                let image = ColorImage::filled([size, size], Color32::GOLD);
+                Some(RasterizedGlyph { bitmap: GlyphBitmap { image, offset_px: Vec2::ZERO, is_color: true }, advance_px: asked.font_size_px })
+            }));
+        })
         .build_ui_state(|ui, window: &mut Window| window.ui(ui), window);
     let line = |cursor, author: &str, html: &str| Shown::Line(Line { cursor, author: author.into(), html: html.into(), edited: false });
     let own = Own { state: State::Available, text: String::new(), until_ms: 0 };

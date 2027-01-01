@@ -31,6 +31,7 @@ mod clock;
 mod colors;
 mod direct;
 mod directory;
+mod emoji;
 pub mod farewell;
 mod feedback;
 mod files_page;
@@ -129,19 +130,20 @@ use crewcraft_ui_model::{Command, DraftError, FeedRow, RoomRow};
 use egui::{Align, FontData, FontDefinitions, FontFamily, Key, Layout, Modifiers, RichText, ScrollArea, TextEdit, Ui};
 use zeroize::Zeroizing;
 
+pub use emoji::add_emoji_font;
 use room_list::Show;
 
 /// The width of the enrollment and sign-in forms, or the window's width when that is narrower (a phone).
 const FORM_WIDTH: f32 = 460.0;
 
-/// Inter (OFL-1.1, assets/fonts/OFL.txt), the window's only font.
+/// Inter (OFL-1.1, assets/fonts/OFL.txt), the only font that comes with the window.
 const INTER: &[u8] = include_bytes!("../../../assets/fonts/InterVariable.ttf");
 
 /// The window's fonts: Inter for every family. Install with `egui::Context::set_fonts` before the first frame.
 pub fn fonts() -> FontDefinitions {
     let mut fonts = FontDefinitions::empty();
     fonts.font_data.insert("Inter".to_owned(), FontData::from_static(INTER).into());
-    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+    for family in [FontFamily::Proportional, FontFamily::Monospace, emoji::family()] {
         fonts.families.insert(family, vec!["Inter".to_owned()]);
     }
     fonts
@@ -1409,6 +1411,7 @@ pub struct Window {
     /// The library in the conversation's place (T542).
     library: library_page::LibraryPane,
     stickers: stickers::Stickers,
+    emojis: emoji::Emojis,
     origins: HashMap<String, std::collections::BTreeMap<u64, crewcraft_client_core::room_view::Origin>>,
     /// The thread shown beside the conversation: `(room, parent)` (T340b).
     open_thread: Option<(String, u64)>,
@@ -1592,6 +1595,8 @@ enum Return {
     NewPoll,
     /// The Stickers button by the composer (T641).
     Stickers,
+    /// The Emoji button by the composer (T642).
+    Emoji,
     Record,
     StopRecording,
     /// A poll's Close poll button, and the Keep open answer of its question.
@@ -2540,6 +2545,7 @@ impl Window {
                 self.forward = forward::ForwardForm::default();
                 self.library = library_page::LibraryPane::default();
                 self.stickers = stickers::Stickers::default();
+                self.emojis = emoji::Emojis::default();
                 self.opened_link = library_page::links::OpenedLink::default();
                 self.origins.clear();
                 self.marks = importance::Marks::default();
@@ -2666,6 +2672,7 @@ impl Window {
             self.later_ui(ui);
             self.polls_ui(ui);
             self.stickers_ui(ui);
+            self.emoji_ui(ui);
             self.colors_ui(ui);
             self.about_ui(ui);
             self.sound_ui(ui);
@@ -3727,6 +3734,7 @@ impl Window {
             || self.later.dialog_open()
             || self.polls.dialog_open()
             || self.stickers.dialog_open()
+            || self.emojis.dialog_open()
             || self.opened_link.open()
     }
 
@@ -4990,6 +4998,7 @@ impl Window {
                     self.cancel_editing(room);
                 }
                 self.format_bar.button_ui(ui);
+                self.emojis.button_ui(ui, &mut self.focus_to);
             });
         }
         let editing = self.editing.as_ref().filter(|(edited_room, _)| edited_room == room).map(|(_, cursor)| *cursor);
@@ -5033,10 +5042,12 @@ impl Window {
         if editing.is_none() && self.phone_files.offered {
             let (marks, focus_to, format_bar) = (&mut self.marks, &mut self.focus_to, &mut self.format_bar);
             let (later, polls, stickers, voice) = (&mut self.later, &mut self.polls, &mut self.stickers, &self.voice);
+            let emojis = &mut self.emojis;
             let asked = self.phone_files.ui(ui, room, pending.len(), |ui| {
                 record = voice.button_ui(ui, focus_to);
                 marks.button_ui(ui, room, focus_to);
                 format_bar.button_ui(ui);
+                emojis.button_ui(ui, focus_to);
                 later.button_ui(ui, can_wait, focus_to);
                 polls.button_ui(ui, focus_to);
                 stickers.button_ui(ui, focus_to);
@@ -5176,6 +5187,7 @@ impl Window {
                 record = self.voice.button_ui(ui, &mut self.focus_to);
                 self.marks.button_ui(ui, room, &mut self.focus_to);
                 self.format_bar.button_ui(ui);
+                self.emojis.button_ui(ui, &mut self.focus_to);
                 self.later.button_ui(ui, can_wait, &mut self.focus_to);
                 self.polls.button_ui(ui, &mut self.focus_to);
                 self.stickers.button_ui(ui, &mut self.focus_to);

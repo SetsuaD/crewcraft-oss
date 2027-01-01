@@ -21,8 +21,10 @@ pub const WINDOW_DEPENDS: [&str; 4] = ["libegl1", "libgl1", "libxkbcommon0", "li
 
 /// The rest of the two display stacks winit and glutin load at run time (the `lib*.so.N` names in the built binary):
 /// EGL surfaces on Wayland, and XCB with its Xlib bridge, cursors, input, rendering and the keyboard extension on X11.
-/// Each desktop needs one of the two sets, so they are `Recommends:`, which apt installs by default.
-pub const WINDOW_RECOMMENDS: [&str; 7] = ["libwayland-egl1", "libxcb1", "libx11-xcb1", "libxcursor1", "libxi6", "libxrender1", "libxkbcommon-x11-0"];
+/// Each desktop needs one of the two sets, so they are `Recommends:`, which apt installs by default. So is a font with
+/// emoji, which the app draws them with (T642).
+pub const WINDOW_RECOMMENDS: [&str; 8] =
+    ["libwayland-egl1", "libxcb1", "libx11-xcb1", "libxcursor1", "libxi6", "libxrender1", "libxkbcommon-x11-0", "fonts-noto-color-emoji"];
 
 /// What goes into the client's `.deb`.
 pub struct DebInput<'a> {

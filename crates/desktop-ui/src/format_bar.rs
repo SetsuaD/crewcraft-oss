@@ -414,9 +414,16 @@ pub(crate) struct FormatBar {
     kept: Option<(String, Range<usize>)>,
     /// The button that was pressed. It is done in the next frame, where the key that pressed it cannot reach the box.
     next: Option<How>,
+    /// Words to write into the box, once no dialog is over it: until then it cannot have the focus.
+    words: Option<String>,
 }
 
 impl FormatBar {
+    /// Write `words` into the message box, where its cursor was or over what was selected.
+    pub(crate) fn put(&mut self, words: String) {
+        self.words = Some(words);
+    }
+
     /// The button that shows and hides the others.
     pub(crate) fn button_ui(&mut self, ui: &mut Ui) {
         let button = ui.add(Button::selectable(self.open, "Format").frame_when_inactive(true));
@@ -457,10 +464,15 @@ impl Window {
 
     /// Format what is selected in the box `id`, which has the focus afterwards.
     fn format(&mut self, ctx: &Context, field: Field, id: Id, how: How) {
+        self.change_text(ctx, field, id, |text, selected| change(text, selected, how));
+    }
+
+    /// Have `change` change the text of the box `id` and say what is selected then. The box has the focus afterwards.
+    fn change_text(&mut self, ctx: &Context, field: Field, id: Id, change: impl FnOnce(&mut String, Range<usize>) -> Range<usize>) {
         let kept = self.format_bar.kept.take().filter(|(text, _)| field == Field::Composer && *text == self.draft);
         let text = self.mention_text(field);
         let selected = kept.map_or_else(|| selection(ctx, id, text), |(_, selected)| selected);
-        let now = change(text, selected, how);
+        let now = change(text, selected);
         let character = |byte: usize| CCursor::new(text.get(..byte).unwrap_or(text).chars().count());
         let mut state = TextEditState::load(ctx, id).unwrap_or_default();
         state.cursor.set_char_range(Some(CCursorRange::two(character(now.start), character(now.end))));
@@ -484,6 +496,16 @@ impl Window {
     pub(crate) fn format_ui(&mut self, ui: &mut Ui, id: Id, phone: bool) {
         if let Some(how) = self.format_bar.next.take() {
             self.format(&ui.ctx().clone(), Field::Composer, id, how);
+        }
+        let covered = ui.memory(|memory| memory.top_modal_layer().is_some());
+        if covered && self.format_bar.words.is_some() {
+            ui.ctx().request_repaint();
+        } else if let Some(words) = self.format_bar.words.take() {
+            self.change_text(&ui.ctx().clone(), Field::Composer, id, |text, selected| {
+                text.replace_range(selected.clone(), &words);
+                let end = selected.start + words.len();
+                end..end
+            });
         }
         if !self.format_bar.open {
             return;

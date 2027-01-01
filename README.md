@@ -109,6 +109,8 @@ under `tasks/`.
   on the server open it, or save new versions of it, until a day you choose. "Open in file
   manager" shows all your libraries in your computer's file manager until you sign out, so any program opens documents there
   and saves into them; on the command line it is `library open`.
+- Emoji in color and the letters of every script, drawn with your device's own fonts. The Emoji button by the message box
+  finds one by its name.
 - GIFs and other moving pictures play in the conversation, with a button that pauses them. Stickers: make one from any picture
   in a message you can read, and everybody on the server finds it by name behind the Stickers button and puts it in a message;
   on the command line `stickers` and `sticker send <name>`.

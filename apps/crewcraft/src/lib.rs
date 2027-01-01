@@ -16,6 +16,7 @@ pub mod computer_use;
 mod connect;
 pub mod device;
 pub mod device_commands;
+mod device_fonts;
 mod device_look;
 pub mod device_store;
 pub mod enroll_client;

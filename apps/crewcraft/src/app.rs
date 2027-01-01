@@ -1617,6 +1617,7 @@ impl DesktopApp {
 
     fn with_controller(context: &eframe::egui::Context, dir: Option<PathBuf>, start: impl FnOnce(Wake) -> (Controller, Vec<Update>)) -> Self {
         context.set_fonts(crewcraft_desktop_ui::fonts());
+        crate::device_fonts::find_emoji_font(context);
         let (appearance, mut problems) = load_appearance(dir.as_deref());
         let choice = dir.as_deref().map(crate::colors_file::load).transpose().unwrap_or_else(|problem| {
             problems.push(problem);

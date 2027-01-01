@@ -15,6 +15,7 @@ use egui::{
     TextStyle, Ui, Vec2, WidgetInfo,
 };
 
+use crate::emoji;
 use crate::text::{Block, Formatted, Kind, formatted};
 
 /// The least contrast of text against what is behind it (WCAG 2.2 AA).
@@ -35,9 +36,10 @@ pub(crate) enum Did {
     Opened(String),
 }
 
-/// Whether `words` are one piece of text without any format.
+/// Whether `words` are one piece of text without any format, and without emoji, which have a font of their own.
 pub(crate) fn is_plain(words: &Formatted, named: &[Range<usize>]) -> bool {
-    matches!(words.blocks[..], [Block { kind: Kind::Lines, .. }]) && words.formats.is_empty() && words.links.is_empty() && named.is_empty()
+    let one = matches!(words.blocks[..], [Block { kind: Kind::Lines, .. }]);
+    one && words.formats.is_empty() && words.links.is_empty() && named.is_empty() && !emoji::any(&words.text)
 }
 
 /// Reads messages, keeping what it read for as long as they are on the screen.
@@ -240,6 +242,8 @@ fn job(ui: &Ui, words: &Formatted, named: &[Range<usize>], block: &Block, fill: 
     cuts.extend([range.start, range.end]);
     cuts.sort_unstable();
     cuts.dedup();
+    // The device's emoji font has rows of its own height.
+    let row = ui.fonts_mut(|fonts| fonts.row_height(&plain.font_id));
     let mut job = LayoutJob::default();
     for cut in cuts.windows(2) {
         let &[start, end] = cut else { continue };
@@ -266,7 +270,14 @@ fn job(ui: &Ui, words: &Formatted, named: &[Range<usize>], block: &Block, fill: 
         if format.struck {
             drawn.strikethrough = Stroke::new(1.0, drawn.color);
         }
-        job.append(&words.text[start..end], 0.0, drawn);
+        for (is_emoji, part) in emoji::runs(&words.text[start..end]) {
+            let mut drawn = drawn.clone();
+            if is_emoji {
+                drawn.font_id.family = emoji::family();
+                drawn.line_height = Some(row);
+            }
+            job.append(part, 0.0, drawn);
+        }
     }
     job
 }
