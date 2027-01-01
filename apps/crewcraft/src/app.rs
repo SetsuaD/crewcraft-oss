@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 use crewcraft_desktop_ui::appearance::{Appearance, Device};
 use crewcraft_desktop_ui::{AccessEnds, Action, AppPackage, CallWindowOffer, Update, Window};
 use crewcraft_enroll::{EnrollmentCode, InvitationLink};
+use crewcraft_proto::server_look::ServerLook;
 use crewcraft_ui_model::guest::GuestCommand;
 use crewcraft_ui_model::library::{self, News, Put};
 use crewcraft_ui_model::{Command, DeviceChoice};
@@ -67,13 +68,16 @@ pub const PLAIN_RECORD_SETTING: &str = "plain-device-record";
 pub const APPEARANCE_FILE: &str = "appearance.toml";
 
 /// A theme addon in the data folder (REQUIREMENTS 2.19), checked like any addon (format, contrast, not a built-in
-/// id) before it may be chosen in `APPEARANCE_FILE`. Until servers hand addons to clients (M4), this is how an
-/// organization's theme reaches a desktop.
+/// id) before it may be chosen in `APPEARANCE_FILE`. The themes that the server hands out (T653) are there beside it.
 pub const THEME_ADDON_FILE: &str = "theme-addon.toml";
 
-/// The appearance from the data folder `dir` (`APPEARANCE_FILE`, `THEME_ADDON_FILE`), and anything refused, in words
-/// for the person. A missing folder or file is not a problem: the defaults apply.
+/// The appearance from the data folder `dir` (`APPEARANCE_FILE`, `THEME_ADDON_FILE`) and the look the server gave
+/// (`look_file`), and anything refused, in words for the person. A missing folder or file is not a problem: the defaults apply.
 pub fn load_appearance(dir: Option<&Path>) -> (Appearance, Vec<String>) {
+    appearance_with(dir, &dir.map(crate::look_file::load).unwrap_or_default())
+}
+
+fn appearance_with(dir: Option<&Path>, look: &ServerLook) -> (Appearance, Vec<String>) {
     let read = |name: &str, max: usize| -> Result<Option<Vec<u8>>, String> {
         let Some(dir) = dir else { return Ok(None) };
         let path = dir.join(name);
@@ -107,7 +111,7 @@ pub fn load_appearance(dir: Option<&Path>) -> (Appearance, Vec<String>) {
         }
         None => None,
     };
-    let (appearance, more) = Appearance::resolve(settings_text.as_deref(), addon.as_deref());
+    let (appearance, more) = Appearance::resolve_with(settings_text.as_deref(), addon.as_deref(), look);
     problems.extend(more);
     (appearance, problems)
 }
@@ -294,6 +298,8 @@ pub struct Controller {
     /// to end for it, and what keeps the new version waiting until it has.
     updater: Option<Updater>,
     package: Option<Package>,
+    /// How the organization wants the app to look, until the app took it (T653).
+    look: Option<Box<ServerLook>>,
     installing: Option<Receiver<Result<Option<ChildStdin>, String>>>,
     ends_for_update: bool,
     _waits: Option<ChildStdin>,
@@ -461,6 +467,7 @@ impl Controller {
             version: version.filter(|version| !version.is_empty()).map(str::to_owned),
             updater,
             package: None,
+            look: None,
             installing: None,
             ends_for_update: false,
             _waits: None,
@@ -954,6 +961,10 @@ impl Controller {
                             updates.push(Update::AppVersion(newer_app(self.version.as_deref(), offer)));
                             continue;
                         }
+                        if let Event::ServerLook(look) = event {
+                            self.look = Some(look);
+                            continue;
+                        }
                         if let Event::AppPackage(news) = event {
                             let (package, told) = package_is(news);
                             self.package = package;
@@ -1292,8 +1303,8 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::Origins { room, origins } => vec![Update::Origins { room, origins }],
         Event::Forwarded { from, cursor, to } => vec![Update::Forwarded { from, cursor, to }],
         Event::NotForwarded { from, cursor, to, reason } => vec![Update::NotForwarded { from, cursor, to, reason }],
-        // The controller knows which version is running (`newer_app`, in `Controller::poll`).
-        Event::AppVersion(_) | Event::AppPackage(_) | Event::CertificateEnds { .. } => Vec::new(),
+        // `Controller::poll` takes these: it knows which version is running (`newer_app`), and the app how it looks.
+        Event::AppVersion(_) | Event::AppPackage(_) | Event::ServerLook(_) | Event::CertificateEnds { .. } => Vec::new(),
         Event::Quotes { room, quotes } => vec![Update::Quotes { room, quotes }],
         Event::Threads { room, parents } => vec![Update::Threads { room, parents }],
         Event::AnyReaction(offered) => vec![Update::AnyReaction(offered)],
@@ -1500,6 +1511,8 @@ pub struct DesktopApp {
     quiet_dir: Option<PathBuf>,
     /// The data folder, where the colors the person chose are kept (T470).
     colors_dir: Option<PathBuf>,
+    /// How the organization wants the app to look, as far as the server said so, also in an earlier run (T653).
+    server_look: ServerLook,
     /// Whether the window had the focus at the last look (`follow_device`).
     focused: Option<bool>,
     /// How this computer is set to show programs: Linux says it later, from another thread.
@@ -1658,6 +1671,7 @@ impl DesktopApp {
             autostart: None,
             starts_with_system: None,
             quiet_dir: None,
+            server_look: dir.as_deref().map(crate::look_file::load).unwrap_or_default(),
             colors_dir: dir,
             focused: None,
             device: std::sync::mpsc::channel(),
@@ -1797,6 +1811,9 @@ impl DesktopApp {
         for update in self.controller.poll() {
             self.apply(update);
         }
+        if let Some(look) = self.controller.look.take() {
+            self.look_is(context, *look);
+        }
         if self.controller.ends_for_update() {
             self.controller.keep_unsent(&self.window, true);
             context.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
@@ -1804,6 +1821,21 @@ impl DesktopApp {
         self.run_later_starts(context);
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.take_chosen_files();
+    }
+
+    /// Look as the organization wants it, now and the next time (T653). What the person chose goes before that.
+    fn look_is(&mut self, context: &eframe::egui::Context, look: ServerLook) {
+        if look == self.server_look {
+            return;
+        }
+        let dir = self.colors_dir.as_deref();
+        let (appearance, mut problems) = appearance_with(dir, &look);
+        problems.extend(dir.and_then(|dir| crate::look_file::keep(dir, &look).err()));
+        self.server_look = look;
+        self.window.give_look(context, appearance);
+        if !problems.is_empty() {
+            self.apply(Update::Failed(problems.join(" ")));
+        }
     }
 
     /// Do what the window asks for, and show what it says outside it. `leaving` when the app may be ended next.

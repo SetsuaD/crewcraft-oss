@@ -50,6 +50,7 @@ use crewcraft_proto::request::{
     WindowFrom,
 };
 use crewcraft_proto::series::{Occurrence, SeriesAct};
+use crewcraft_proto::server_look::{LookHash, ServerLook};
 use crewcraft_proto::signin::{CODE_LEN, MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES, SignIn, TOKEN_LEN};
 use crewcraft_proto::stickers::Sticker;
 use crewcraft_proto::tabs::{TabAsk, Tabs};
@@ -1094,6 +1095,16 @@ impl SignedInSession {
             Err(ChatError::Unsupported) => Ok(None),
             answer => answer.map_err(LabError::Chat),
         }
+    }
+
+    /// Whether the server says how the organization wants the app to look (T653).
+    pub fn server_look_offered(&self) -> bool {
+        self.chat.server_look_offered()
+    }
+
+    /// That look with its hash; `None` when it is the one with the hash `have` (T653).
+    pub fn server_look(&mut self, have: LookHash) -> Result<Option<(LookHash, ServerLook)>, LabError> {
+        self.patiently(FILE_PART_TIMEOUT, |chat, deadline| chat.server_look(have, deadline)).map_err(LabError::Chat)
     }
 
     /// Whether the server may have newer versions of the app to hand out itself (T598).

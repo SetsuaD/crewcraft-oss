@@ -142,8 +142,9 @@ under `tasks/`.
   taskbar. They are kept in `quiet.toml` in the app's data folder, which can also be written by hand while the app is
   closed.
 - Choose light or dark colors, or let them follow the device, and the high-contrast theme. The choice shows at once and is
-  kept on that device in `my-colors.toml` in the app's data folder; an organization's `appearance.toml` says what holds
-  until someone chooses.
+  kept on that device in `my-colors.toml` in the app's data folder.
+- Whoever runs the server gives every app the organization's name, its own themes, also for some groups only, and the colors to
+  begin with ([docs/SERVER.md](docs/SERVER.md)). What a person chooses goes before that.
 - Make text and buttons larger or smaller, from 80 to 200 %, under Display or with Ctrl+Plus, Ctrl+Minus and Ctrl+0. It is
   kept on that device with the colors. Until you choose, a phone, Windows and Linux say how large (their own setting for text).
 - Devices that are set to high contrast get the high contrast theme until you choose one, and where they are

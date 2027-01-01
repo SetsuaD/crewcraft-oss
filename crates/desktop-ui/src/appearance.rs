@@ -5,10 +5,12 @@
 //! desktop app at start-up, which reads the files and installs the result with `Appearance::install`. Calls:
 //! `crewcraft-theme` (themes, addons, contrast), `crewcraft-strict-toml`. Like the rest of this crate it does no I/O.
 //!
-//! Until the server hands theme addons to clients (M4, with their SHA-256), a person or an organization's installer
-//! may put an addon file and the settings in the app's data folder; the same contrast and format checks apply, and a
-//! file that fails them is refused with the reason, never applied in part.
+//! The server hands out the organization's themes and settings (T653, `ServerLook`). A person or an organization's installer
+//! may also put an addon file and the settings in the app's data folder, and those settings then count instead of the
+//! server's. The same contrast and format checks apply to all of them, and a file that fails them is refused with the reason,
+//! never applied in part.
 
+use crewcraft_proto::server_look::{Colors, ServerLook};
 use crewcraft_strict_toml as toml;
 use crewcraft_theme::{Density, Theme, Variant};
 use egui::style::ScrollAnimation;
@@ -48,6 +50,22 @@ pub struct Settings {
     pub organization: Option<String>,
 }
 
+impl Settings {
+    /// What the server says (T653). A name that the title bar cannot show is none.
+    fn given(look: &ServerLook) -> Self {
+        let mode = match look.colors {
+            Colors::AsDevice => Mode::System,
+            Colors::Light => Mode::Light,
+            Colors::Dark => Mode::Dark,
+        };
+        Self { theme: look.theme.clone(), mode, organization: look.organization.clone().filter(|name| is_name(name)) }
+    }
+}
+
+fn is_name(name: &str) -> bool {
+    !name.trim().is_empty() && name.chars().count() <= MAX_ORGANIZATION_CHARS && !name.chars().any(char::is_control)
+}
+
 /// Parse `appearance.toml`:
 ///
 /// ```toml
@@ -69,7 +87,7 @@ pub fn parse_settings(text: &str) -> Result<Settings, toml::Error> {
         None => None,
         Some((name, line)) => {
             let name = name.trim();
-            if name.is_empty() || name.chars().count() > MAX_ORGANIZATION_CHARS || name.chars().any(char::is_control) {
+            if !is_name(name) {
                 return Err(bad(line, "organization", "1 to 64 printable characters"));
             }
             Some(name.to_owned())
@@ -184,13 +202,19 @@ impl Appearance {
     /// The appearance from the settings text and an optional theme addon file. Anything refused is left out and
     /// described in the returned problems (shown to the person once), so a bad file never stops the app.
     pub fn resolve(settings_text: Option<&str>, addon: Option<&[u8]>) -> (Self, Vec<String>) {
+        Self::resolve_with(settings_text, addon, &ServerLook::default())
+    }
+
+    /// The same where the server gives `look` (T653): its themes are there too, and what it says counts for an app without
+    /// settings of its own.
+    pub fn resolve_with(settings_text: Option<&str>, addon: Option<&[u8]>, look: &ServerLook) -> (Self, Vec<String>) {
         let mut problems = Vec::new();
         let settings = match settings_text.map(parse_settings) {
-            None => Settings::default(),
+            None => Settings::given(look),
             Some(Ok(settings)) => settings,
             Some(Err(error)) => {
                 problems.push(format!("The appearance settings were not used: {error}."));
-                Settings::default()
+                Settings::given(look)
             }
         };
         let mut themes = crewcraft_theme::builtin_themes();
@@ -199,6 +223,13 @@ impl Appearance {
             match crewcraft_theme::load_addon(bytes) {
                 Ok(addon) => themes.push(addon.theme),
                 Err(error) => problems.push(format!("The theme addon was not used: {error}.")),
+            }
+        }
+        for file in &look.themes {
+            match crewcraft_theme::load_addon(file) {
+                Ok(addon) if themes.iter().any(|theme| theme.id == addon.theme.id) => {}
+                Ok(addon) => themes.push(addon.theme),
+                Err(error) => problems.push(format!("A theme of your organization was not used: {error}.")),
             }
         }
         let theme = match &settings.theme {

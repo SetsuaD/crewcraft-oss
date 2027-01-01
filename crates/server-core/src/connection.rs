@@ -123,7 +123,7 @@ pub struct Connection {
     offer: Option<PendingOffer>,
     /// A `RenewCertificate` waiting for the caller, which knows the device and holds the issuer (task T242).
     renewal: Option<PendingRenewal>,
-    /// An `AppUpdate` or `AppPackage` waiting for the caller, which has the versions (tasks T413a, T598).
+    /// An `AppUpdate`, `AppPackage` or `ServerLook` waiting for the caller, which has the files (tasks T413a, T598, T653).
     app: Option<PendingApp>,
     /// A `ListDevices`, `EndDevice` or `DeviceCode` waiting for the caller, which holds the accounts (tasks T469, T630).
     devices: Option<PendingDevices>,
@@ -171,6 +171,8 @@ pub enum AppAsk {
     Newer { platform: String, version: String },
     /// Some bytes of it (task T598).
     Part(crewcraft_proto::app_update::PackagePart),
+    /// How the organization wants the app to look, unless it is the look with this hash (task T653).
+    Look { have: crewcraft_proto::server_look::LookHash },
 }
 
 /// A person's question about their own devices (task T469); the caller answers request `id`.
@@ -281,7 +283,7 @@ impl Connection {
         self.renewal.take()
     }
 
-    /// The `AppUpdate` or `AppPackage` the last `receive_durable` stopped at, if any (tasks T413a, T598), to answer as
+    /// The `AppUpdate`, `AppPackage` or `ServerLook` the last `receive_durable` stopped at, if any (tasks T413a, T598, T653), to answer as
     /// `take_renewal`'s is.
     pub fn take_app(&mut self) -> Option<PendingApp> {
         self.app.take()
@@ -543,6 +545,7 @@ impl Connection {
                     Some(AppAsk::Newer { platform: platform.clone(), version: version.clone() })
                 }
                 Request::AppPackage(part) if self.more & crewcraft_proto::more::APP_PACKAGES != 0 => Some(AppAsk::Part(part.clone())),
+                Request::ServerLook(have) if self.more & crewcraft_proto::more::SERVER_LOOK != 0 => Some(AppAsk::Look { have: *have }),
                 _ => None,
             };
             if let Some(ask) = ask {
@@ -660,7 +663,12 @@ impl Connection {
                 || matches!(request, Request::RenewCertificate { .. } | Request::AppUpdate { .. } | Request::ListDevices | Request::EndDevice { .. })
                 || matches!(
                     request,
-                    Request::Feedback(_) | Request::Administer(_) | Request::LinkPreviews(_) | Request::AppPackage(_) | Request::DeviceCode(_)
+                    Request::Feedback(_)
+                        | Request::Administer(_)
+                        | Request::LinkPreviews(_)
+                        | Request::AppPackage(_)
+                        | Request::DeviceCode(_)
+                        | Request::ServerLook(_)
                 ) {
                 (refusal_of(crate::dispatch::E_NOT_ALLOWED), None)
             } else if let Request::MoreFeatures { features } = &request {

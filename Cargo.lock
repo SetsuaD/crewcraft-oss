@@ -1547,6 +1547,7 @@ dependencies = [
  "crewcraft-proto",
  "crewcraft-server-core",
  "crewcraft-strict-toml",
+ "crewcraft-theme",
  "crewcraft-tls",
  "crewcraft-totp",
  "crewcraft-ui-model",

@@ -343,6 +343,11 @@ impl<A: DeviceAuth> DeviceAuth for BeforeSignIn<A> {
         self.inner.pass_on(user, feedback, now_ms)
     }
 
+    // The default would say nothing of how the app is to look (task T653).
+    fn server_look(&self, groups: &[String]) -> crewcraft_proto::server_look::ServerLook {
+        self.inner.server_look(groups)
+    }
+
     // The defaults would look behind no link (task T579).
     fn looks_at_links(&self) -> bool {
         self.inner.looks_at_links()

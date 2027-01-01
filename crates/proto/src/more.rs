@@ -164,6 +164,8 @@ pub const CALL_HOLD: u64 = 18_014_398_509_481_984;
 /// Small groups in a call (`call_groups`, task T652): `CallAct::Split`, `CallAct::Place`, and who is in which. Together with
 /// `CALL_HOLD`.
 pub const CALL_GROUPS: u64 = 36_028_797_018_963_968;
+/// The organization's name, theme and colors, as its server has them: `server_look` (task T653).
+pub const SERVER_LOOK: u64 = 72_057_594_037_927_936;
 
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
@@ -220,4 +222,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | PROPOSED_TIMES
     | VENUES
     | CALL_HOLD
-    | CALL_GROUPS;
+    | CALL_GROUPS
+    | SERVER_LOOK;

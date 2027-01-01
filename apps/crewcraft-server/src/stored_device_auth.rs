@@ -50,6 +50,7 @@ use crate::device_session::{AuthError, CommittedSignIn, DeviceAuth, DevicesAnswe
 use crate::external_signin::{ExternalSignIn, Redirect, Start};
 use crate::feedback::FeedbackDesk;
 use crate::link_previews::LinkPreviews;
+use crate::server_look::LookFiles;
 use crate::service_refusals::ServiceRefusals;
 
 /// An opaque, server-side handle to the committed session. The client token is never retained here.
@@ -77,6 +78,8 @@ pub struct StoredDeviceAuth {
     /// Where what people say about the app goes (task T506); `None` takes none.
     feedback: Option<Arc<FeedbackDesk>>,
     links: Option<Arc<LinkPreviews>>,
+    /// How the organization wants the app to look (task T653).
+    look: Option<Arc<LookFiles>>,
     /// Where deleting someone else's message is recorded (task T477); `None` records nothing.
     audit: Option<Arc<Audit>>,
 }
@@ -109,6 +112,12 @@ impl StoredDeviceAuth {
     /// Tell this device's app about a newer version in `apps` (task T413a).
     pub fn with_apps(mut self, apps: Option<Arc<AppReleases>>) -> Self {
         self.apps = apps;
+        self
+    }
+
+    /// Say how the organization wants the app to look (task T653).
+    pub fn with_look(mut self, look: Option<Arc<LookFiles>>) -> Self {
+        self.look = look;
         self
     }
 
@@ -154,6 +163,7 @@ impl StoredDeviceAuth {
             apps: None,
             feedback: None,
             links: None,
+            look: None,
             audit: None,
         })
     }
@@ -346,6 +356,10 @@ impl DeviceAuth for StoredDeviceAuth {
 
     fn app_part(&self, part: &crewcraft_proto::app_update::PackagePart) -> Option<Vec<u8>> {
         self.apps.as_ref()?.part(part)
+    }
+
+    fn server_look(&self, groups: &[String]) -> crewcraft_proto::server_look::ServerLook {
+        self.look.as_ref().map(|files| files.look(groups)).unwrap_or_default()
     }
 
     fn looks_at_links(&self) -> bool {

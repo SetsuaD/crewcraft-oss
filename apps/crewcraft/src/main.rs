@@ -26,6 +26,7 @@ use crewcraft::lab_client::LabSession;
 use crewcraft::lab_device::{LabDevice, LabDeviceKey};
 use crewcraft::library_commands::{self, COMMANDS as LIBRARY_COMMANDS};
 use crewcraft::library_tree::{self, Shown};
+use crewcraft::look_file::{self, COMMANDS as LOOK_COMMANDS};
 use crewcraft::meeting_commands;
 use crewcraft::people_commands;
 use crewcraft::place_commands::{self, COMMANDS as PLACE_COMMANDS};
@@ -788,7 +789,7 @@ fn chat_loop(device: &LabDevice<'_>, endpoint: &ServerEndpoint, email: &str, roo
                     session = Some(open);
                     println!("Signed in.");
                     println!(
-                        "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {PLACE_COMMANDS}, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {TEAM_COMMANDS}, {LIBRARY_COMMANDS}, {STICKER_COMMANDS}, {TAB_COMMANDS}, {REACTION_COMMANDS}, {SHARE_COMMANDS}, {}, {}, quit.",
+                        "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {PLACE_COMMANDS}, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {TEAM_COMMANDS}, {LIBRARY_COMMANDS}, {STICKER_COMMANDS}, {LOOK_COMMANDS}, {TAB_COMMANDS}, {REACTION_COMMANDS}, {SHARE_COMMANDS}, {}, {}, quit.",
                         room_commands::COMMANDS,
                         meeting_commands::COMMANDS
                     );
@@ -876,6 +877,7 @@ fn chat_loop(device: &LabDevice<'_>, endpoint: &ServerEndpoint, email: &str, roo
                 .or_else(|| team_commands::run(active, room, command))
                 .or_else(|| library_commands::run(active, room, command))
                 .or_else(|| sticker_commands::run(active, room, command))
+                .or_else(|| look_file::run(active, command))
                 .or_else(|| tab_commands::run(active, room, command))
                 .or_else(|| reaction_commands::run(active, room, command))
                 .or_else(|| share_commands::run(active, server, room, command))
@@ -891,7 +893,7 @@ fn chat_loop(device: &LabDevice<'_>, endpoint: &ServerEndpoint, email: &str, roo
                 }
             } else {
                 println!(
-                    "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {PLACE_COMMANDS}, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {TEAM_COMMANDS}, {LIBRARY_COMMANDS}, {STICKER_COMMANDS}, {TAB_COMMANDS}, {REACTION_COMMANDS}, {SHARE_COMMANDS}, {}, {}, {}, {}, signin, quit.",
+                    "Commands: post <message>, important <message>, urgent <message>, edit <cursor> <message>, delete <cursor>, forward <cursor> <room>, {PLACE_COMMANDS}, {MEMBER_COMMANDS}, {ROOM_COMMANDS}, {TEAM_COMMANDS}, {LIBRARY_COMMANDS}, {STICKER_COMMANDS}, {LOOK_COMMANDS}, {TAB_COMMANDS}, {REACTION_COMMANDS}, {SHARE_COMMANDS}, {}, {}, {}, {}, signin, quit.",
                     room_commands::COMMANDS,
                     meeting_commands::COMMANDS,
                     device_commands::COMMANDS,

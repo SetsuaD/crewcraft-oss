@@ -82,6 +82,9 @@ pub enum ClientEvent {
     Looked { id: u32, more: bool, page: crewcraft_proto::look_into::Page },
     /// What is behind the links `LinkPreviews` request `id` asked about, in that order (T579).
     LinkPreviews { id: u32, rows: Vec<crewcraft_proto::link_previews::Looked> },
+    /// How the organization wants the app to look, with the hash the server gives, answering `ServerLook` request `id`; `None` when
+    /// it is the one the request named (T653).
+    ServerLook { id: u32, look: crewcraft_proto::server_look::Brought },
     /// What became of the feedback of `Feedback` request `id` (T506).
     Feedback { id: u32, answer: crewcraft_proto::feedback::Answer },
     /// The part of a library that `Library` request `id` asked for (T541).
@@ -378,6 +381,9 @@ impl Client {
             } else if first == crewcraft_proto::feedback::FEEDBACK_TAG {
                 let (id, answer) = crewcraft_proto::feedback::decode_answer(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Feedback { id, answer });
+            } else if first == crewcraft_proto::server_look::SERVER_LOOK_TAG {
+                let (id, look) = crewcraft_proto::server_look::decode_answer(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::ServerLook { id, look });
             } else if first == crewcraft_proto::link_previews::LINK_PREVIEWS_TAG {
                 let (id, rows) = crewcraft_proto::link_previews::decode_looked(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::LinkPreviews { id, rows });

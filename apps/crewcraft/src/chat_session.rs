@@ -46,6 +46,7 @@ use crewcraft_proto::request::{
 };
 use crewcraft_proto::sections::Section;
 use crewcraft_proto::series::{Occurrence, SeriesAct};
+use crewcraft_proto::server_look::{LookHash, ServerLook};
 use crewcraft_proto::signin::{self, Opening, SignIn};
 use crewcraft_proto::stickers::{Sticker, StickerAsk};
 use crewcraft_proto::tabs::{TabAsk, Tabs};
@@ -56,6 +57,7 @@ use crewcraft_ui_model::administration::{Administered, Invited};
 use zeroize::Zeroizing;
 
 use crate::server_endpoint::ServerEndpoint;
+use crate::service_cli::E_BAD_FILE;
 
 /// The most earlier versions of one message the app reads (task T479).
 const MAX_VERSIONS: usize = 96;
@@ -1820,6 +1822,33 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     && answered == id
                 {
                     return Ok((found, more));
+                }
+            }
+        }
+    }
+
+    /// Whether the server says how the organization wants the app to look (`more::SERVER_LOOK`, task T653).
+    pub fn server_look_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::SERVER_LOOK != 0
+    }
+
+    /// How the organization wants the app to look, with its hash; `None` when it is the look with the hash `have` (task T653).
+    pub fn server_look(&mut self, have: LookHash, deadline: Instant) -> Result<Option<(LookHash, ServerLook)>, ChatError> {
+        if !self.server_look_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = match self.exchange(Request::ServerLook(have), 0, 0, deadline)? {
+            (id, Response::Ok { .. }) => id,
+            (_, Response::Error { code, .. }) => return Err(ChatError::Rejected(code)),
+        };
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::ServerLook { id: answered, look } = event
+                    && answered == id
+                {
+                    let Some((hash, look)) = look else { return Ok(None) };
+                    let look = crate::look_file::arrived(&hash, &look).ok_or(ChatError::Rejected(E_BAD_FILE))?;
+                    return Ok(Some((hash, look)));
                 }
             }
         }

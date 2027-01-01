@@ -19,6 +19,7 @@ use crewcraft_server_core::durable::{DurableServer, Moderated};
 use crewcraft_server_core::look_into::Looked;
 use crewcraft_server_core::new_room::{Nobody, People};
 use crewcraft_server_core::session::{DurableSessionError, Phase, Session};
+use sha2::{Digest, Sha256};
 
 use crate::administration::{self, Administered};
 
@@ -110,6 +111,12 @@ pub trait DeviceAuth {
     fn app_part(&self, part: &crewcraft_proto::app_update::PackagePart) -> Option<Vec<u8>> {
         let _ = part;
         None
+    }
+
+    /// How the app of somebody in `groups` is to look (task T653). The default says nothing of it.
+    fn server_look(&self, groups: &[String]) -> crewcraft_proto::server_look::ServerLook {
+        let _ = groups;
+        crewcraft_proto::server_look::ServerLook::default()
     }
 
     /// Whether the server looks behind links (task T579). The default does not.
@@ -339,7 +346,7 @@ fn answer_renewal(renewal: &PendingRenewal, outcome: Renewal) -> Result<Vec<u8>,
 
 /// The frames answering `app`: `Ok`, and the offer frame when there is a newer version (task T413a); or the bytes asked for,
 /// as for a file (task T598).
-fn answer_app<A: DeviceAuth>(app: &PendingApp, auth: &A) -> Result<Vec<u8>, DeviceSessionError> {
+fn answer_app<A: DeviceAuth>(app: &PendingApp, auth: &A, user: &str, rooms: &Mutex<DurableServer>) -> Result<Vec<u8>, DeviceSessionError> {
     let frame = |payload: Result<Vec<u8>, crewcraft_proto::message::CodecError>| -> Result<Vec<u8>, DeviceSessionError> {
         frame::encode(&payload.map_err(|_| DeviceSessionError::InvalidAppReply)?).map_err(|_| DeviceSessionError::InvalidAppReply)
     };
@@ -359,6 +366,15 @@ fn answer_app<A: DeviceAuth>(app: &PendingApp, auth: &A) -> Result<Vec<u8>, Devi
             };
             let mut out = frame(encode_response(app.id, &Response::Ok { cursor: bytes.len() as u64 }))?;
             out.extend(frame(crewcraft_proto::request::encode_bytes(app.id, &bytes))?);
+            Ok(out)
+        }
+        AppAsk::Look { have } => {
+            let groups = rooms.lock().map_err(|_| DeviceSessionError::RoomsUnavailable)?.groups_of(user);
+            let look = auth.server_look(&groups).encode().map_err(|_| DeviceSessionError::InvalidAppReply)?;
+            let hash = Sha256::digest(&look).into();
+            let news = (hash != *have).then_some((&hash, look.as_slice()));
+            let mut out = frame(encode_response(app.id, &Response::Ok { cursor: 0 }))?;
+            out.extend(frame(Ok(crewcraft_proto::server_look::encode_answer(app.id, news)))?);
             Ok(out)
         }
     }
@@ -561,7 +577,7 @@ pub fn serve_with_media<S: Read + Write, A: DeviceAuth>(
         }
         // So are the questions for a newer app (tasks T413a, T598): their answers are read from files.
         if let Some(app) = session.take_app() {
-            let answer = answer_app(&app, auth)?;
+            let answer = answer_app(&app, auth, &user, rooms)?;
             reset_deadline(stream)?;
             stream.write_all(&answer)?;
             stream.flush()?;

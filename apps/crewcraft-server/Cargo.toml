@@ -29,6 +29,8 @@ crewcraft-proto.workspace = true
 crewcraft-server-core.workspace = true
 # identity.toml (T611f).
 crewcraft-strict-toml.workspace = true
+# The organization's own themes are checked before an app gets them (T653).
+crewcraft-theme.workspace = true
 crewcraft-tls.workspace = true
 crewcraft-totp.workspace = true
 # apps.toml (T413a): versions of the app and their order.

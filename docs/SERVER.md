@@ -899,6 +899,37 @@ Nothing is kept here: the mail server has a mail until it is posted. `listen` wr
 the name of the address and what became of it, never what it says or who sent it. It shows itself to the chat server as the webhooks'
 `listen` does. It sends no mail, so nothing can be relayed through it.
 
+### How the app looks for your organization
+
+A file `appearance.toml` in the data folder gives the apps of everybody who signs in your organization's name, a theme and the
+colors to begin with. The folder `themes` beside it holds themes of your own, one `.toml` file for each.
+
+```toml
+[appearance]
+organization = "Example Org"       # shown in the title bar
+theme = "example-org"              # the id of a theme in `themes`, or of one that every app has
+mode = "system"                    # as the device is set ("system"), "light" or "dark"
+
+[theme-groups]                     # optional: a theme that is not named here is for everybody
+example-org-night = "night-shift"  # groups of people with commas between them
+```
+
+`crewcraft-server look /var/lib/crewcraft` says what the files come to, or what is wrong with them. They count without a
+restart: an app asks when it connects and every ten minutes, and changes its look while it is open. It keeps what it got, so
+its sign-in page looks the same the next time. Somebody who signs in on a device for the first time sees it once they are in.
+
+- A person can still choose other colors and another theme under "Display", and that goes before what is set here.
+- A computer that has an `appearance.toml` of its own in the app's data folder goes by that one. The server's themes can be
+  chosen there too.
+- A theme for some groups reaches only the apps of their people, and the others are not told of it. When `theme` names it,
+  the others begin with the app's own theme.
+- There can be eight themes, each of 64 KiB at most. A theme that is hard to read is refused, with the two colors that are too
+  close. Start from one that every app has: `crates/theme/themes/` in the source, with an id of your own.
+- The apps get a theme file as it is, with what its comments say.
+- A server does not start with files that do not check out. A server that is already running goes on with what they said
+  before and writes the reason to its log.
+- An app from before this, and a guest's page, look as they did. There is no logo yet.
+
 ### Which version of the app people need
 
 A file `apps.toml` in the data folder tells the apps that sign in which version they should have. It has one section

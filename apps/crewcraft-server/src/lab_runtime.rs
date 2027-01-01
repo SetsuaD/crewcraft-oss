@@ -34,6 +34,7 @@ use crate::lab_server::{BootstrapStream, LabOptions, LabServer};
 use crate::lab_state::LabState;
 use crate::link_previews::LinkPreviews;
 use crate::media_link::MediaLink;
+use crate::server_look::LookFiles;
 use crate::server_name::ServerName;
 use crate::service_refusals::ServiceRefusals;
 use crate::stored_device_auth::StoredDeviceAuth;
@@ -60,6 +61,8 @@ pub struct LabRuntime {
     feedback: Option<Arc<FeedbackDesk>>,
     /// Looks behind links, as `previews.toml` says (task T579).
     links: Option<Arc<LinkPreviews>>,
+    /// How the organization wants the app to look (task T653).
+    look: Option<Arc<LookFiles>>,
     /// The audit log, written by the control socket's commands and by enrollment, and checked by `health` (task T620k).
     audit: Arc<Audit>,
     /// Wrong passwords and codes per person, at sign-in and when an existing person enrolls another device.
@@ -83,6 +86,12 @@ impl LabRuntime {
     /// Tell the apps that sign in about a newer version in `apps` (task T413a).
     pub fn with_apps(mut self, apps: AppReleases) -> Self {
         self.apps = Some(Arc::new(apps));
+        self
+    }
+
+    /// Tell the apps that sign in how the organization wants them to look (task T653).
+    pub fn with_look(mut self, look: LookFiles) -> Self {
+        self.look = Some(Arc::new(look));
         self
     }
 
@@ -160,6 +169,7 @@ impl LabRuntime {
             apps: None,
             feedback: None,
             links: None,
+            look: None,
             audit,
             throttle: Arc::default(),
         })
@@ -221,7 +231,8 @@ impl LabRuntime {
         B: Fn([u8; 32], &mut BootstrapStream) + Send + Sync + 'static,
         S: FnOnce(&dyn Fn() -> bool, &Mutex<AccountStore>, &Mutex<DurableServer>, &dyn Fn() -> u64) + Send,
     {
-        let Self { server, accounts, issuer, now_ms, ownership, external, media, guest_lab, refusals, apps, feedback, links, audit, throttle } = self;
+        let Self { server, accounts, issuer, now_ms, ownership, external, media, guest_lab, refusals, apps, feedback, links, look, audit, throttle } =
+            self;
         // Device sessions renew certificates with the same key enrollment issues them with (task T242).
         let renewals = issuer.device_issuer();
         let bootstrap = make_bootstrap(accounts.clone(), issuer)?;
@@ -297,6 +308,7 @@ impl LabRuntime {
                         .with_service_refusals(refusals.clone())
                         .with_apps(apps.clone())
                         .with_feedback(feedback.clone())
+                        .with_look(look.clone())
                         .with_link_previews(links.clone())
                         .with_audit(audit.clone());
                     Ok(match &external {

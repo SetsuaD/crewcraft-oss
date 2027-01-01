@@ -62,6 +62,7 @@ pub mod room_settings;
 pub mod room_stamps;
 pub mod sections;
 pub mod series;
+pub mod server_look;
 pub mod service;
 pub mod service_post;
 pub mod service_read;

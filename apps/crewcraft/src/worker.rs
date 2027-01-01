@@ -73,6 +73,7 @@ use crewcraft_proto::polls::{NewPoll, Polls};
 use crewcraft_proto::receipts::Receipts;
 use crewcraft_proto::reports::{Handle, Reports};
 use crewcraft_proto::room_details::Detail;
+use crewcraft_proto::server_look::{LookHash, ServerLook};
 use crewcraft_proto::suggestions::Suggested;
 use crewcraft_proto::teams::{ChannelKind, SharedChannel, Team, TeamAsk};
 use crewcraft_proto::work_hours::{AllHours, Hours};
@@ -592,6 +593,8 @@ pub enum Event {
     /// The newer version of the app the server has, or `None` when this one is the newest (task T413b): once for each
     /// session, before `SignedIn`, and when the answer changes.
     AppVersion(Option<crewcraft_proto::app_update::Offer>),
+    /// How the organization wants the app to look (task T653): once for each session with a server that says so, and when it changes.
+    ServerLook(Box<ServerLook>),
     /// What there is of the package of the version `AppVersion` named last, whenever that changes (task T599).
     AppPackage(PackageNews),
     /// The last moment of the device's certificate, in Unix seconds, and whether the worker can still hope to renew it:
@@ -1788,6 +1791,8 @@ impl Worker {
             ends_sent: None,
             app,
             app_sent: None,
+            look: LookHash::default(),
+            next_look_check: Instant::now(),
             packages,
             fetch: None,
             fetch_lost: 0,
@@ -2115,6 +2120,9 @@ struct Run {
     app: Option<(String, String)>,
     app_sent: Option<Option<crewcraft_proto::app_update::Offer>>,
     next_app_check: Instant,
+    /// The hash of the look that `Event::ServerLook` told last in this session, and when to ask for another (task T653).
+    look: LookHash,
+    next_look_check: Instant,
     /// What this app can take of its newer version, that on its way, and how often in a row its connection was lost; the
     /// version there is nothing more to do for; and what `Event::AppPackage` said last (task T599).
     packages: Option<Place>,
@@ -2480,7 +2488,7 @@ impl Run {
             return;
         }
         self.poll(false);
-        if let Some(problem) = self.check_app() {
+        if let Some(problem) = self.check_app().or_else(|| self.check_look()) {
             self.fail_connection(problem, true);
         }
         self.send_call_reports();
@@ -2705,6 +2713,7 @@ impl Run {
         self.session = Some(session);
         // Whether this version may still be used comes before SignedIn, so the chat never shows first (task T413b).
         (self.app_sent, self.next_app_check) = (None, Instant::now());
+        (self.look, self.next_look_check) = (LookHash::default(), Instant::now());
         if let Some(problem) = self.check_app() {
             return self.fail_connection(problem, false);
         }
@@ -2822,6 +2831,25 @@ impl Run {
                     self.emit(Event::AppVersion(offer));
                 }
                 self.look_for_package(newest);
+                None
+            }
+            Err(error) => Some(problem(error)).filter(|problem| problem.ends_session()),
+        }
+    }
+
+    /// Ask the server how the organization wants the app to look, when it is time, and tell the app when that changed (task
+    /// T653). Returns a problem that ends the session.
+    fn check_look(&mut self) -> Option<Problem> {
+        if Instant::now() < self.next_look_check {
+            return None;
+        }
+        let session = self.session.as_mut().filter(|session| session.server_look_offered())?;
+        self.next_look_check = Instant::now() + APP_CHECK;
+        match session.server_look(self.look) {
+            Ok(None) => None,
+            Ok(Some((hash, look))) => {
+                self.look = hash;
+                self.emit(Event::ServerLook(Box::new(look)));
                 None
             }
             Err(error) => Some(problem(error)).filter(|problem| problem.ends_session()),

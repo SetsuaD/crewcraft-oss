@@ -79,6 +79,11 @@ impl DurableServer {
         self.record(&Op::PeopleGroup { name: name.to_owned(), person: person.to_owned(), on })
     }
 
+    /// The names of the groups that `user` is in.
+    pub fn groups_of(&self, user: &str) -> Vec<String> {
+        self.server.groups().iter().filter(|(_, people)| people.contains(user)).map(|(name, _)| name.clone()).collect()
+    }
+
     /// The groups with people in `room`, for `user`, who must be in it.
     pub fn groups_in(&self, user: &str, room: &str) -> Result<Vec<Group>, ServerError> {
         in_room(&self.server, user, room)

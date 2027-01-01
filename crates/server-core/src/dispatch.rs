@@ -252,6 +252,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         Request::RenewCertificate { .. }
         | Request::AppUpdate { .. }
         | Request::AppPackage(_)
+        | Request::ServerLook(_)
         | Request::ListDevices
         | Request::EndDevice { .. }
         | Request::DeviceCode(_) => {

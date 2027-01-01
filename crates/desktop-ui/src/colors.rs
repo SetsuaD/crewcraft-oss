@@ -89,6 +89,13 @@ impl Window {
         self.colors = Colors { given: Some(given), choice, ..Colors::default() };
     }
 
+    /// Another look than before is what the organization wants (T653): its name, theme and colors. What the person chose stays.
+    pub fn give_look(&mut self, ctx: &egui::Context, given: Appearance) {
+        self.set_title(given.title());
+        self.colors.given = Some(given);
+        self.install_look(ctx);
+    }
+
     /// Draw everything as this device is set to show programs, except what the person chose here (T583, T584).
     pub fn set_device(&mut self, ctx: &egui::Context, device: Device) {
         self.colors.device = device;

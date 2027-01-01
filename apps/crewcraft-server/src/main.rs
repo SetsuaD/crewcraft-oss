@@ -168,6 +168,9 @@ crewcraft-server usage <data-directory> [<days>]
     How much the server is used, for each of the last 30 days or as many as you say, and for all of them together:
     people who wrote or called, messages, messages of services, files, calls, calls nobody else joined, and minutes of
     calls. Only counts, with tabs between them; the days are in UTC. Imported history and own notes are not counted.
+crewcraft-server look <data-directory>
+    How the organization wants the app to look: its name, and the themes that appearance.toml and the folder themes in the
+    data directory give to the apps of everybody who signs in, or what is wrong with those files. It changes nothing.
 crewcraft-server app-release <data-directory> <folder>
     Hand out a new version of the desktop apps: check the signed release in the folder (its .release.toml, that file's
     .sig, and the packages) and keep a copy of it. The apps of people who sign in learn of it at once, without a restart,
@@ -330,6 +333,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
         [command, data] if command == "groups" => show_list(Path::new(data), List::Groups, "No groups.")?,
         [command, data] if command == "usage" => show_list(Path::new(data), List::Usage { days: "30", now_ms: now_ms() }, "")?,
         [command, data, days] if command == "usage" => show_list(Path::new(data), List::Usage { days: text_arg(days)?, now_ms: now_ms() }, "")?,
+        [command, data] if command == "look" => show_look(Path::new(data))?,
         [command, data, folder] if command == "app-release" => add_app_release(Path::new(data), Path::new(folder))?,
         [command, data] if command == "call-quality" => show_list(Path::new(data), List::CallQuality { days: "30", now_ms: now_ms() }, "")?,
         [command, data, days] if command == "call-quality" => {
@@ -658,6 +662,17 @@ fn make_service(data: &Path, name: &str, invitation_file: Option<&Path>) -> io::
 /// data directory, so nothing else writes the log meanwhile.
 fn now_in(audit: &Audit) -> Record<'_> {
     Record { audit, now_ms: now_ms() }
+}
+
+/// `look`: only the files say it, so a running server is not asked.
+fn show_look(data: &Path) -> io::Result<()> {
+    if !data.join(server_install::CONFIG_FILE).is_file() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, format!("{} is not a server's data directory", data.display())));
+    }
+    for line in crewcraft_server::server_look::read(data)?.lines() {
+        println!("{line}");
+    }
+    Ok(())
 }
 
 /// `app-release`: a running server finds it by itself, so it is not asked.
@@ -1508,6 +1523,8 @@ fn serve(data: &Path) -> io::Result<()> {
     let feedback = crewcraft_server::feedback::load(data)?;
     // previews.toml, if present, lists the sites whose links are looked behind (task T579). The same holds.
     let links = crewcraft_server::link_previews::load(data)?;
+    // appearance.toml and themes, if present, say how the organization wants the app to look (task T653). The same holds.
+    let look = crewcraft_server::server_look::LookFiles::open(data)?;
     let mut options = config.serve_options();
     if media.is_some() {
         options.protocol.features |= crewcraft_proto::request::FEATURE_MEDIA;
@@ -1516,7 +1533,7 @@ fn serve(data: &Path) -> io::Result<()> {
         // Enrolling through the provider includes the person's sign-in in the browser (task T611i).
         options.timeouts.bootstrap = options.timeouts.bootstrap.max(server_install::EXTERNAL_BOOTSTRAP_TIMEOUT);
     }
-    let runtime = LabRuntime::bind_network(installation, options, &config.name, now_ms)?.with_apps(apps);
+    let runtime = LabRuntime::bind_network(installation, options, &config.name, now_ms)?.with_apps(apps).with_look(look);
     let runtime = match external {
         Some(external) => {
             println!("External sign-in configured ({})", identity_config::IDENTITY_FILE);
