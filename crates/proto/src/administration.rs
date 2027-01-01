@@ -1,4 +1,4 @@
-//! Looking after the people and rooms of a server from the app (docs/SERVER.md, tasks T572 to T574, T639, T654 and T656), announced by `more::ADMINISTRATION` to the
+//! Looking after the people and rooms of a server from the app (docs/SERVER.md, tasks T572 to T574, T639, T654, T656 and T657), announced by `more::ADMINISTRATION` to the
 //! administrators of the server and to nobody else.
 //!
 //! Owns: `AdminAct`, `Listed`, `Standing`, `Invitation`, `AdminAnswer` and their codec. Used by: `request` (the request), the
@@ -18,6 +18,7 @@
 //!   `keeping` has it, 0 to only say what would be so
 //!   13 how the apps look (task T654, only with `more::SERVER_LOOK`): what to do, as `server_look` has it
 //!   14 what people may do (task T656, only with `more::RULES`): what to do, as `rules` has it
+//!   15 groups of people (task T657, only with `more::GROUP_CHANGES`): what to do, as `people_groups` has it
 //! - answered `Ok { cursor }`: for 3, 5, 6 and 10 how much changed. For 2 a devices frame follows (`devices`, tag 157). For the
 //!   others the administration frame follows: `u8 197 | u32 id | u8 what`, then
 //!   1 people, by address: `u8 more | u16 n | n x (str address | u8 standing | u16 devices | u8 roles)`, standing 1 to 3 as
@@ -28,6 +29,7 @@
 //!   11 how long messages are kept: `u32 the server's period | u32 the room's | u32 messages older than that`, as `Kept` has them
 //!   13 how the apps look: as `server_look` has it
 //!   14 what people may do: as `rules` has it
+//!   15 groups of people: as `people_groups` has it
 //!   8 rooms, by short name: `u8 more | u16 n | n x (str short name | str name | u32 people | u8 archived | str owner)`, the
 //!   owner empty when nobody who can sign in owns it
 //!   9 who is in it, by address: `u8 more | u16 n | n x (str address | u8 role)`
@@ -36,6 +38,7 @@ use crate::keeping::{Keep, Kept, read_keep, write_keep};
 use crate::members::{MAX_LISTED_MEMBERS, MemberChange, MemberRole};
 use crate::message::{CodecError, MAX_NAME};
 use crate::new_room::MAX_ROOM_NAME;
+use crate::people_groups::{GroupAct, GroupsNow, read_group_act, read_groups_now, write_group_act, write_groups_now};
 use crate::request::{MAX_AUTHOR, read_array, read_bool, read_string, read_u32, read_u64, write_str};
 use crate::rules::{RuleAct, RulesNow, read_rule_act, read_rules_now, write_rule_act, write_rules_now};
 use crate::server_look::{LookAct, LookNow, read_look_act, read_look_now, write_look_act, write_look_now};
@@ -88,6 +91,8 @@ pub enum AdminAct {
     Look(LookAct),
     /// What people may do (task T656): how it is, or the rule to change. The answer says how it is then.
     Rules(RuleAct),
+    /// The groups of people (task T657): what there is, or whom to put in one or take out. The answer says how it is then.
+    Groups(GroupAct),
 }
 
 /// How far somebody is.
@@ -167,6 +172,7 @@ pub enum AdminAnswer {
     Kept(Kept),
     Look(LookNow),
     Rules(RulesNow),
+    Groups(GroupsNow),
 }
 
 pub(crate) fn write_act(out: &mut Vec<u8>, act: &AdminAct) -> Result<(), CodecError> {
@@ -178,6 +184,10 @@ pub(crate) fn write_act(out: &mut Vec<u8>, act: &AdminAct) -> Result<(), CodecEr
         AdminAct::Rules(act) => {
             out.push(14);
             return write_rule_act(out, act);
+        }
+        AdminAct::Groups(act) => {
+            out.push(15);
+            return write_group_act(out, act);
         }
         AdminAct::People { contains, after } => {
             out.push(1);
@@ -266,6 +276,7 @@ pub(crate) fn read_act(bytes: &[u8], pos: &mut usize) -> Result<AdminAct, CodecE
         }
         13 => return read_look_act(bytes, pos).map(AdminAct::Look),
         14 => return read_rule_act(bytes, pos).map(AdminAct::Rules),
+        15 => return read_group_act(bytes, pos).map(AdminAct::Groups),
         _ => return Err(CodecError::BadKind(what)),
     }
     let person = read_string(bytes, pos, 1, MAX_AUTHOR)?;
@@ -356,6 +367,10 @@ pub fn encode_administration(id: u32, answer: &AdminAnswer) -> Result<Vec<u8>, C
         AdminAnswer::Rules(now) => {
             out.push(14);
             write_rules_now(&mut out, now)?;
+        }
+        AdminAnswer::Groups(now) => {
+            out.push(15);
+            write_groups_now(&mut out, now)?;
         }
     }
     Ok(out)
@@ -453,6 +468,7 @@ pub fn decode_administration(bytes: &[u8]) -> Result<(u32, AdminAnswer), CodecEr
         }
         [13] => AdminAnswer::Look(read_look_now(bytes, &mut pos)?),
         [14] => AdminAnswer::Rules(read_rules_now(bytes, &mut pos)?),
+        [15] => AdminAnswer::Groups(read_groups_now(bytes, &mut pos)?),
         [other] => return Err(CodecError::BadKind(other)),
     };
     if pos == bytes.len() { Ok((id, answer)) } else { Err(CodecError::TrailingBytes) }
@@ -500,6 +516,10 @@ mod tests {
             AdminAct::Rules(RuleAct::Read { person: Some(person()) }),
             AdminAct::Rules(RuleAct::Set { doing: Doing::CreateRooms, who: Who::Only(vec!["kitchen".into(), "night-shift".into()]) }),
             AdminAct::Rules(RuleAct::Set { doing: Doing::SendFiles, who: Who::Everybody }),
+            AdminAct::Groups(GroupAct::Read { group: None }),
+            AdminAct::Groups(GroupAct::Read { group: Some("kitchen".into()) }),
+            AdminAct::Groups(GroupAct::PutIn { group: "kitchen".into(), person: person() }),
+            AdminAct::Groups(GroupAct::TakeOut { group: "kitchen".into(), person: person() }),
         ];
         for act in acts {
             let bytes = encode_request(5, &Request::Administer(act.clone())).unwrap();
@@ -508,7 +528,7 @@ mod tests {
                 assert!(decode_request(&bytes[..cut]).is_err(), "{cut}");
             }
         }
-        for what in [0, 15] {
+        for what in [0, 16] {
             let mut bytes = encode_request(5, &Request::Administer(AdminAct::Add { person: person() })).unwrap();
             bytes[5] = what;
             assert_eq!(decode_request(&bytes), Err(CodecError::BadKind(what)));
@@ -560,6 +580,8 @@ mod tests {
         };
         let answers = [
             AdminAnswer::Rules(rules),
+            AdminAnswer::Groups(GroupsNow::All(vec![("kitchen".into(), 2), ("night-shift".into(), 1000)])),
+            AdminAnswer::Groups(GroupsNow::One { group: "kitchen".into(), people: vec!["ana@example.org".into(), "bo@example.org".into()] }),
             AdminAnswer::People { people: people.clone(), more: true },
             AdminAnswer::Invitation(invitation),
             AdminAnswer::Farewell(farewell),

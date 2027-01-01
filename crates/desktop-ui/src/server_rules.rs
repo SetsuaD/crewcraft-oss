@@ -372,7 +372,10 @@ fn page_ui(ui: &mut Ui, form: &mut ServerRules) -> Option<Did> {
         }
     }
     if no_groups {
-        ui.add(Label::new("There are no groups of people here. The operator makes them on the server.").wrap());
+        ui.add(
+            Label::new("There are no groups of people here yet. An administrator makes them under Groups of people, or the operator on the server.")
+                .wrap(),
+        );
     }
     ui.add_space(4.0);
     says(ui, form);

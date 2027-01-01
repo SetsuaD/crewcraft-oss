@@ -391,6 +391,8 @@ pub enum Event {
     LookOffered(bool),
     /// Whether the server can have rules about what people may do (task T656).
     RulesOffered(bool),
+    /// Whether an administrator can change the groups of people (task T657).
+    GroupChangesOffered(bool),
     /// What the organization does not let the person do, after every `SignedIn` and when it changes (task T656).
     Barred(Barred),
     /// The answer to `act`, after `Command::Administer`, or why it was not done.
@@ -2720,6 +2722,7 @@ impl Run {
         let administers = session.administers();
         let says_look = session.server_look_offered();
         let has_rules = session.rules_offered();
+        let changes_groups = session.group_changes_offered();
         let looks_into = session.looks_into();
         let a_service_looks = session.a_service_looks();
         let teams_like = session.makes_teams_like();
@@ -2804,6 +2807,7 @@ impl Run {
         self.emit(Event::AdministrationOffered(administers));
         self.emit(Event::LookOffered(says_look));
         self.emit(Event::RulesOffered(has_rules));
+        self.emit(Event::GroupChangesOffered(changes_groups));
         self.emit(Event::LookIntoOffered(looks_into));
         self.emit(Event::ServiceLooks(a_service_looks));
         self.emit(Event::TeamsLike(teams_like));

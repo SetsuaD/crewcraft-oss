@@ -25,6 +25,7 @@ pub mod external_flow;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod file_chooser;
 pub mod file_manager;
+pub mod group_commands;
 pub mod hardware_key;
 pub mod ios;
 #[cfg(target_os = "ios")]

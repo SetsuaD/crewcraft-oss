@@ -26,6 +26,7 @@ pub use crewcraft_proto::look_into;
 pub use crewcraft_proto::meeting;
 pub use crewcraft_proto::meeting_notes;
 pub use crewcraft_proto::members;
+pub use crewcraft_proto::people_groups;
 pub use crewcraft_proto::pictures;
 pub use crewcraft_proto::polls;
 pub use crewcraft_proto::presence;

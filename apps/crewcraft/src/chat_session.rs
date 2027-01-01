@@ -1582,10 +1582,12 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         let about_keeping = matches!(act, AdminAct::Kept { .. } | AdminAct::KeepFor { .. });
         let about_look = matches!(act, AdminAct::Look(_));
         let about_rules = matches!(act, AdminAct::Rules(_));
+        let about_groups = matches!(act, AdminAct::Groups(_));
         if !self.administers()
             || about_keeping && !self.says_how_long()
             || about_look && !self.server_look_offered()
             || about_rules && !self.rules_offered()
+            || about_groups && !self.group_changes_offered()
         {
             return Err(ChatError::Unsupported);
         }
@@ -1608,6 +1610,7 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                             AdminAnswer::Kept(kept) => Ok(Administered::Kept(kept)),
                             AdminAnswer::Look(now) => Ok(Administered::Look(now)),
                             AdminAnswer::Rules(now) => Ok(Administered::Rules(now)),
+                            AdminAnswer::Groups(now) => Ok(Administered::Groups(now)),
                             AdminAnswer::Invitation(invitation) => invited(endpoint, &invitation).map(Administered::Invited),
                         };
                     }
@@ -1834,6 +1837,11 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                 }
             }
         }
+    }
+
+    /// Whether an administrator can change the groups of people (`more::GROUP_CHANGES`, task T657).
+    pub fn group_changes_offered(&self) -> bool {
+        self.more & crewcraft_proto::more::GROUP_CHANGES != 0
     }
 
     /// Whether the server can have rules about what people may do (`more::RULES`, task T656).

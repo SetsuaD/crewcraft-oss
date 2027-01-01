@@ -101,7 +101,12 @@ impl Whom {
         ui.radio_value(&mut self.some, false, "Everybody may use it");
         let gone: Vec<String> = self.chosen.iter().filter(|group| !known.contains(group)).cloned().collect();
         if known.is_empty() && gone.is_empty() {
-            ui.add(Label::new("There are no groups of people here. The operator makes them on the server.").wrap());
+            ui.add(
+                Label::new(
+                    "There are no groups of people here yet. An administrator makes them under Groups of people, or the operator on the server.",
+                )
+                .wrap(),
+            );
             return;
         }
         ui.radio_value(&mut self.some, true, "Only the people of these groups");

@@ -1103,6 +1103,10 @@ impl SignedInSession {
         self.chat.server_look_offered()
     }
 
+    pub fn group_changes_offered(&self) -> bool {
+        self.chat.group_changes_offered()
+    }
+
     pub fn rules_offered(&self) -> bool {
         self.chat.rules_offered()
     }

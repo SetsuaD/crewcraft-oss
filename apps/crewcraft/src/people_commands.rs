@@ -12,6 +12,7 @@ use crewcraft_proto::rules::RuleAct;
 use crewcraft_ui_model::administration::{Administered, Invited};
 
 use crate::chat_session::ChatError;
+use crate::group_commands::groups_said;
 use crate::lab_client::LabError;
 use crate::look_commands::look_said;
 use crate::room_commands::printable;
@@ -50,7 +51,7 @@ pub(crate) fn refusal(act: &AdminAct, code: u16) -> &'static str {
             6 => "The server does not take this file.",
             9 => "There is no such theme on the server.",
             13 => "The files of the look on the server do not check out. Its log says what is wrong with them.",
-            20 => "One of these groups of people does not exist. The operator makes them on the server.",
+            20 => "One of these groups of people does not exist.",
             25 => "The server has as many themes as it takes. Remove one first.",
             _ => "The server could not do it. Its health check says what is wrong.",
         };
@@ -59,10 +60,19 @@ pub(crate) fn refusal(act: &AdminAct, code: u16) -> &'static str {
         return match code {
             3 => "That is not allowed. You must be an administrator.",
             4 => "A rule names up to 20 groups, and a person by their address.",
-            20 if matches!(act, AdminAct::Rules(RuleAct::Set { .. })) => {
-                "One of these groups of people does not exist. The operator makes them on the server."
-            }
+            20 if matches!(act, AdminAct::Rules(RuleAct::Set { .. })) => "One of these groups of people does not exist.",
             20 => "There is nobody with this address.",
+            _ => "The server could not do it. Its health check says what is wrong.",
+        };
+    }
+    if let AdminAct::Groups(_) = act {
+        return match code {
+            3 => "That is not allowed. You must be an administrator.",
+            4 => "That is not the address of a person.",
+            20 => "There is nobody with this address. Add them to the people of this server first.",
+            21 => "A group's name has up to 32 of a-z, 0-9, - and _, and starts with a letter. It cannot be everyone.",
+            25 => "There are as many groups, or as many people in this one, as there can be.",
+            32 => "This name mentions somebody here already. Choose another name for the group.",
             _ => "The server could not do it. Its health check says what is wrong.",
         };
     }
@@ -251,6 +261,7 @@ fn said(act: &AdminAct, done: Administered) -> String {
         (_, Administered::Kept(kept)) => kept_line(None, &kept),
         (_, Administered::Look(now)) => look_said(&now),
         (act, Administered::Rules(now)) => rules_said(act, &now),
+        (_, Administered::Groups(now)) => groups_said(&now),
         (_, Administered::People { people, .. }) => people.iter().map(line).collect::<Vec<_>>().join("\n"),
         (AdminAct::Add { .. }, Administered::Done(0)) => "They were added already.".into(),
         (AdminAct::Add { .. }, Administered::Done(_)) => "Added. Others can write to them now; an invitation lets them in.".into(),

@@ -240,7 +240,7 @@ fn a_phone_has_it_in_the_account_pane_and_others_do_not() {
     assert_eq!(asked(&mut h), [RuleAct::Read { person: None }]);
     told(&mut h, RuleAct::Read { person: None }, Ok(RulesNow::default()));
     press(&mut h, "Change: Send urgent messages");
-    h.get_by_label("There are no groups of people here. The operator makes them on the server.");
+    h.get_by_label("There are no groups of people here yet. An administrator makes them under Groups of people, or the operator on the server.");
     assert!(h.query_by_label("Only the people of these groups").is_none());
     h.get_by_label("Nobody");
     h.state_mut().apply(Update::AdministrationOffered(false));

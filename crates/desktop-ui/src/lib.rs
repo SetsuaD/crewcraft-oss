@@ -84,6 +84,7 @@ mod room_tabs;
 mod saved_file;
 mod section_drag;
 mod sections;
+pub mod server_groups;
 pub mod server_keeping;
 pub mod server_look;
 pub mod server_rooms;
@@ -448,6 +449,8 @@ pub enum Update {
     LookOffered(bool),
     /// Whether the server can have rules about what people may do, so that an administrator can set them (task T656).
     RulesOffered(bool),
+    /// Whether an administrator can change the groups of people here (task T657).
+    GroupChangesOffered(bool),
     /// What the organization does not let the person do (task T656).
     Barred(crewcraft_client_core::rules::Barred),
     /// The theme file that `Command::ReadTheme` named, or why it is none.
@@ -1082,6 +1085,7 @@ impl fmt::Debug for Update {
             Self::LookIntoOffered(offered) => f.debug_tuple("LookIntoOffered").field(offered).finish(),
             Self::LookOffered(offered) => f.debug_tuple("LookOffered").field(offered).finish(),
             Self::RulesOffered(offered) => f.debug_tuple("RulesOffered").field(offered).finish(),
+            Self::GroupChangesOffered(offered) => f.debug_tuple("GroupChangesOffered").field(offered).finish(),
             Self::Barred(barred) => f.debug_tuple("Barred").field(barred).finish(),
             Self::ThemeRead(read) => f.debug_tuple("ThemeRead").field(&read.as_ref().map(Vec::len)).finish(),
             Self::LogoRead(read) => f.debug_tuple("LogoRead").field(&read.as_ref().map(Vec::len)).finish(),
@@ -1437,6 +1441,7 @@ pub struct Window {
     server_rooms: server_rooms::ServerRooms,
     server_look: server_look::ServerLook,
     server_rules: server_rules::ServerRules,
+    server_groups: server_groups::ServerGroups,
     /// What the organization does not let the person do (T656).
     barred: crewcraft_client_core::rules::Barred,
     look_into: look_into::LookInto,
@@ -2308,11 +2313,13 @@ impl Window {
                     self.server_rooms = server_rooms::ServerRooms::default();
                     self.server_look = server_look::ServerLook::default();
                     self.server_rules = server_rules::ServerRules::default();
+                    self.server_groups = server_groups::ServerGroups::default();
                 }
                 self.administration.offered = offered;
             }
             Update::LookOffered(offered) => self.server_look.offered = offered,
             Update::RulesOffered(offered) => self.server_rules.offered = offered,
+            Update::GroupChangesOffered(offered) => self.server_groups.offered = offered,
             Update::Barred(barred) => self.now_barred(barred),
             Update::ThemeRead(read) => self.theme_read(read),
             Update::LogoRead(read) => self.logo_read(read),
@@ -2646,6 +2653,7 @@ impl Window {
                 self.server_rooms = server_rooms::ServerRooms::default();
                 self.server_look = server_look::ServerLook::default();
                 self.server_rules = server_rules::ServerRules::default();
+                self.server_groups = server_groups::ServerGroups::default();
                 self.barred = crewcraft_client_core::rules::Barred::default();
                 self.look_into = look_into::LookInto::default();
                 self.later = later::Later::default();
@@ -2807,6 +2815,7 @@ impl Window {
             self.server_rooms_ui(ui);
             self.server_look_ui(ui);
             self.server_rules_ui(ui);
+            self.server_groups_ui(ui);
             self.look_into_ui(ui);
             self.later_ui(ui);
             self.polls_ui(ui);
@@ -3695,6 +3704,7 @@ impl Window {
                     self.server_rooms_button(ui);
                     self.server_look_button(ui);
                     self.server_rules_button(ui);
+                    self.server_groups_button(ui);
                     self.feedback_button(ui, true);
                     self.about_button(ui, true);
                     if ui.add_sized([ui.available_width(), TOUCH_TARGET], egui::Button::new("Sign out")).clicked() {
@@ -3893,6 +3903,7 @@ impl Window {
             || self.server_rooms.open
             || self.server_look.open
             || self.server_rules.open
+            || self.server_groups.open
             || self.look_into.open
             || self.later.dialog_open()
             || self.polls.dialog_open()

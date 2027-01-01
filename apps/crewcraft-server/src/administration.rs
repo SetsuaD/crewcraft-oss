@@ -20,7 +20,9 @@
 //! How long messages are kept is the same as with the command `retention`, in the same words in the audit log, for the server and
 //! for the rooms they look after. They are not told of a hold.
 //!
-//! What people may do (task T656) is the same as with the command `rule`, in the same words in the audit log.
+//! What people may do (task T656) is the same as with the command `rule`, in the same words in the audit log, and the groups of
+//! people (task T657) the same as with `group-add` and `group-remove`. An administrator can put anybody in a group, themselves
+//! too: a group lets nobody read anything, and whom a rule is for is theirs to say anyway.
 //!
 //! How the apps look (task T654) is what `server_look` keeps in files, and this changes the same files.
 
@@ -31,24 +33,27 @@ use crewcraft_proto::frame;
 use crewcraft_proto::keeping::Keep;
 use crewcraft_proto::members::MemberChange;
 use crewcraft_proto::message::CodecError;
+use crewcraft_proto::people_groups::GroupAct;
 use crewcraft_proto::request::{Response, encode_response};
 use crewcraft_proto::rules::RuleAct;
 use crewcraft_proto::server_look::{Colors, LookAct, LookSettings};
 use crewcraft_server_core::account_store::{AccountStore, AppendLog};
 use crewcraft_server_core::dispatch::{
-    E_BAD_FILE, E_BAD_TEXT, E_CONFLICT, E_LAST_OWNER, E_NO_SUCH_DEVICE, E_NO_SUCH_FILE, E_NO_SUCH_PERSON, E_NO_SUCH_ROOM, E_NOT_ALLOWED, E_OTHER,
-    E_ROOM_FULL,
+    E_BAD_FILE, E_BAD_NAME, E_BAD_TEXT, E_CONFLICT, E_LAST_OWNER, E_NAME_TAKEN, E_NO_SUCH_DEVICE, E_NO_SUCH_FILE, E_NO_SUCH_PERSON, E_NO_SUCH_ROOM,
+    E_NOT_ALLOWED, E_OTHER, E_ROOM_FULL,
 };
 use crewcraft_server_core::durable::DurableServer;
 use crewcraft_server_core::keeping::Period;
 use crewcraft_server_core::members::{Asked, MemberError};
 use crewcraft_server_core::new_room::Accounts;
+use crewcraft_server_core::people_groups::GroupError;
 use crewcraft_server_core::rules::RuleError;
 use crewcraft_server_core::service;
 
 use std::sync::Mutex;
 
 use crate::audit_file::Audit;
+use crate::group_admin::named_like;
 use crate::keeping_admin::AS_SERVER;
 use crate::lab_admin::{self, DisplayFailed, IssuedCode, ProtectedDisplay};
 use crate::server_look::{LookFiles, Unchanged, logo_words};
@@ -269,6 +274,39 @@ fn carry_out<L: AppendLog>(accounts: &mut AccountStore<L>, asking: &Asking<'_>, 
             };
             Ok(Administered::Answer(AdminAnswer::Rules(rooms.rules_now(person.as_deref()))))
         }
+        AdminAct::Groups(act) => {
+            let mut rooms = asking.rooms.lock().map_err(|_| E_OTHER)?;
+            let known = Accounts { store: accounts, authorizer: true };
+            let group = match act {
+                GroupAct::Read { group } => group.as_deref().map(str::to_lowercase),
+                GroupAct::PutIn { group, person } => {
+                    let (group, person) = (group.to_lowercase(), address(person)?);
+                    let why = |error| match error {
+                        GroupError::BadName => E_BAD_NAME,
+                        GroupError::NoSuchPerson => E_NO_SUCH_PERSON,
+                        GroupError::Full => E_ROOM_FULL,
+                        GroupError::Durable(_) => E_OTHER,
+                    };
+                    if named_like(accounts, &rooms, &group).is_some() {
+                        return Err(E_NAME_TAKEN);
+                    }
+                    if rooms.would_put_in_group(&group, &person, &known).map_err(why)? {
+                        record(&["group.add", &group, &person])?;
+                        rooms.put_in_group(&group, &person, &known).map_err(why)?;
+                    }
+                    Some(group)
+                }
+                GroupAct::TakeOut { group, person } => {
+                    let (group, person) = (group.to_lowercase(), address(person)?);
+                    if rooms.groups_of(&person).contains(&group) {
+                        record(&["group.remove", &group, &person])?;
+                        rooms.take_out_of_group(&group, &person).map_err(|_| E_OTHER)?;
+                    }
+                    Some(group)
+                }
+            };
+            Ok(Administered::Answer(AdminAnswer::Groups(rooms.groups_now(group.as_deref()))))
+        }
         AdminAct::Look(act) => {
             let files = asking.look.ok_or(E_OTHER)?;
             let groups = asking.rooms.lock().map_err(|_| E_OTHER)?.group_names();
@@ -384,7 +422,12 @@ pub fn frames(id: u32, done: &Administered) -> Result<Vec<u8>, CodecError> {
                 AdminAnswer::People { people, .. } => people.len(),
                 AdminAnswer::Rooms { rooms, .. } => rooms.len(),
                 AdminAnswer::RoomPeople { people, .. } => people.len(),
-                AdminAnswer::Invitation(_) | AdminAnswer::Farewell(_) | AdminAnswer::Kept(_) | AdminAnswer::Look(_) | AdminAnswer::Rules(_) => 1,
+                AdminAnswer::Invitation(_)
+                | AdminAnswer::Farewell(_)
+                | AdminAnswer::Kept(_)
+                | AdminAnswer::Look(_)
+                | AdminAnswer::Rules(_)
+                | AdminAnswer::Groups(_) => 1,
             };
             (Response::Ok { cursor: count as u64 }, Some(encode_administration(id, answer)?))
         }

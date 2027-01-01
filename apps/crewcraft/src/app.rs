@@ -1223,6 +1223,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::AdministrationOffered(offered) => vec![Update::AdministrationOffered(offered)],
         Event::LookOffered(offered) => vec![Update::LookOffered(offered)],
         Event::RulesOffered(offered) => vec![Update::RulesOffered(offered)],
+        Event::GroupChangesOffered(offered) => vec![Update::GroupChangesOffered(offered)],
         Event::Barred(barred) => vec![Update::Barred(barred)],
         Event::ThemeRead(file) => vec![Update::ThemeRead(file)],
         Event::LogoRead(file) => vec![Update::LogoRead(file)],

@@ -168,6 +168,8 @@ pub const CALL_GROUPS: u64 = 36_028_797_018_963_968;
 pub const SERVER_LOOK: u64 = 72_057_594_037_927_936;
 /// What the organization lets its people do: `rules` (task T656).
 pub const RULES: u64 = 144_115_188_075_855_872;
+/// Groups of people, made and changed by an administrator: `people_groups::GroupAct` (task T657).
+pub const GROUP_CHANGES: u64 = 288_230_376_151_711_744;
 
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
@@ -226,4 +228,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | CALL_HOLD
     | CALL_GROUPS
     | SERVER_LOOK
-    | RULES;
+    | RULES
+    | GROUP_CHANGES;

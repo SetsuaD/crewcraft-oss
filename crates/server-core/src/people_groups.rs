@@ -2,7 +2,7 @@
 //! "billing" who are in the room.
 //!
 //! Owns: the rules of a change to a group, its record (`Op::PeopleGroup`) and which groups someone in a room sees. Called by
-//! the server program for its operator, who makes the groups, and by `connection` for a person's app. Whom a mention names is
+//! the server program for its operator and for administrators, who make the groups, and by `connection` for a person's app. Whom a mention names is
 //! `crewcraft_proto::mention::resolve_in`, asked by `room_service` and `activity` with the groups `Server` holds.
 //!
 //! A group is there as long as it has people. It gives nobody access to anything: only people who are in a room are told of
@@ -10,15 +10,13 @@
 //! because the journal has the changes in their order.
 
 use crewcraft_proto::mention::{self, Groups};
-use crewcraft_proto::people_groups::{Group, MAX_GROUPS};
+pub use crewcraft_proto::people_groups::MAX_GROUP_PEOPLE;
+use crewcraft_proto::people_groups::{Group, GroupsNow, MAX_GROUPS};
 
 use crate::durable::{DurableError, DurableServer};
 use crate::new_room::People;
 use crate::op::Op;
 use crate::server::{Server, ServerError};
-
-/// The most people in one group.
-pub const MAX_GROUP_PEOPLE: usize = 1000;
 
 /// Why a group was not changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +34,15 @@ impl DurableServer {
     /// Put `person`, one of `known`, in the group `name`, which is made with its first person. `Ok(false)` when they were in
     /// it already.
     pub fn put_in_group(&mut self, name: &str, person: &str, known: &dyn People) -> Result<bool, GroupError> {
+        let goes_in = self.would_put_in_group(name, person, known)?;
+        if goes_in {
+            self.change_group(name, person, true).map_err(GroupError::Durable)?;
+        }
+        Ok(goes_in)
+    }
+
+    /// What `put_in_group` would say, without doing it.
+    pub fn would_put_in_group(&self, name: &str, person: &str, known: &dyn People) -> Result<bool, GroupError> {
         self.check_alive().map_err(GroupError::Durable)?;
         if !mention::is_group_name(name) {
             return Err(GroupError::BadName);
@@ -45,14 +52,11 @@ impl DurableServer {
         }
         let groups = self.server.groups();
         match groups.get(name) {
-            Some(people) if people.contains(person) => return Ok(false),
-            Some(people) if people.len() >= MAX_GROUP_PEOPLE => return Err(GroupError::Full),
-            Some(_) => {}
-            None if groups.len() >= MAX_GROUPS => return Err(GroupError::Full),
-            None => {}
+            Some(people) if people.contains(person) => Ok(false),
+            Some(people) if people.len() >= MAX_GROUP_PEOPLE => Err(GroupError::Full),
+            None if groups.len() >= MAX_GROUPS => Err(GroupError::Full),
+            _ => Ok(true),
         }
-        self.change_group(name, person, true).map_err(GroupError::Durable)?;
-        Ok(true)
     }
 
     /// Take `person` out of the group `name`; it is gone with its last person. `Ok(false)` when they were not in it.
@@ -82,6 +86,15 @@ impl DurableServer {
     /// The names of all groups.
     pub fn group_names(&self) -> Vec<String> {
         self.server.groups().keys().cloned().collect()
+    }
+
+    /// Every group with how many people it has, or who is in `group`.
+    pub fn groups_now(&self, group: Option<&str>) -> GroupsNow {
+        let groups = self.server.groups();
+        let Some(group) = group else {
+            return GroupsNow::All(groups.iter().map(|(name, people)| (name.clone(), u32::try_from(people.len()).unwrap_or(u32::MAX))).collect());
+        };
+        GroupsNow::One { group: group.to_owned(), people: groups.get(group).into_iter().flatten().cloned().collect() }
     }
 
     /// The names of the groups that `user` is in.

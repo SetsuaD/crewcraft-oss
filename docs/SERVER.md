@@ -379,6 +379,12 @@ in one. The app offers the groups that have people in the room, with how many. A
 `ana@example.org` here, no group is `ana`. `person-left` takes the person out of every group. A server from before this
 command cannot open data in which there was ever a group.
 
+An [administrator](#administrators) does the same in the app under "Groups of people" (Ctrl+K, "Change the groups of people on
+this server"; on a phone under Account), or in the command-line chat with `server-groups`, `server-groups of <group>` and
+`server-groups add|remove <group> <address>`. A group is made with its first person and gone with its last. The audit log has
+`group.add <group> <person>` and `group.remove <group> <person>` with their name or as the operator's. What people may do
+and themes can be for a group; an administrator can put anybody in one, themselves too.
+
 People find each other under "People" in the app, and read each other's card. You can say who somebody is:
 
 ```sh
