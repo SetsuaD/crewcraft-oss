@@ -870,6 +870,11 @@ impl SignedInSession {
         self.chat.call_hold_offered()
     }
 
+    /// Whether a call can be split into small groups (task T652).
+    pub fn call_groups_offered(&self) -> bool {
+        self.chat.call_groups_offered()
+    }
+
     /// Whether the server knows raised hands and reactions in a call (task T510).
     pub fn call_acts_offered(&self) -> bool {
         self.chat.call_acts()

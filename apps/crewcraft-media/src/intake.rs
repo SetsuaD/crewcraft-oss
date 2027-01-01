@@ -7,6 +7,7 @@
 //! The chat server's control connection (mutual TLS, docs/CALLS.md "Admission", task T360b3) lives in the binary,
 //! `apps/crewcraft-media-server`: it feeds a [`Handle`]. Joins have no network intake yet.
 
+use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::time::Duration;
 
@@ -27,6 +28,8 @@ pub enum Request {
     EndCall { call: u64, applied: Sender<()> },
     /// Limit who may send what in `call` (see [`crate::MediaServer::limit`]), then confirm it on `applied`.
     Limit { call: u64, limits: Limits, applied: Sender<()> },
+    /// Keep the small groups of `call` apart (see [`crate::MediaServer::set_groups`]), then confirm it on `applied`.
+    Groups { call: u64, places: BTreeMap<String, u8>, applied: Sender<()> },
 }
 
 /// Where the serving loop takes its requests from. `take` must not block: the loop calls it between datagrams.
@@ -81,6 +84,11 @@ impl Handle {
     /// Ask the loop to limit who may send what in `call`. Returns true once it does.
     pub fn limit(&self, call: u64, limits: Limits) -> bool {
         self.apply(|applied| Request::Limit { call, limits, applied })
+    }
+
+    /// Ask the loop to keep the small groups of `call` apart. Returns true once it does.
+    pub fn set_groups(&self, call: u64, places: BTreeMap<String, u8>) -> bool {
+        self.apply(|applied| Request::Groups { call, places, applied })
     }
 
     fn apply(&self, request: impl FnOnce(Sender<()>) -> Request) -> bool {

@@ -491,6 +491,7 @@ impl Connection {
             let call_acts_on = self.more & crewcraft_proto::more::CALL_ACTS != 0;
             let call_roles_on = call_acts_on && self.more & crewcraft_proto::more::CALL_ROLES != 0;
             let call_hold_on = call_roles_on && self.more & crewcraft_proto::more::CALL_HOLD != 0;
+            let call_groups_on = call_hold_on && self.more & crewcraft_proto::more::CALL_GROUPS != 0;
             let posting_on = self.more & crewcraft_proto::more::POSTING != 0;
             let keeping_on = details_on && self.more & crewcraft_proto::more::KEEPING != 0;
             let archiving_on = self.more & crewcraft_proto::more::ARCHIVING != 0;
@@ -625,6 +626,7 @@ impl Connection {
                 || (matches!(request, Request::CallAct { .. }) && !call_acts_on)
                 || (matches!(&request, Request::CallAct { act, .. } if act.is_about_roles()) && !call_roles_on)
                 || (matches!(request, Request::CallAct { act: CallAct::Hold | CallAct::Ring(_), .. }) && !call_hold_on)
+                || (matches!(&request, Request::CallAct { act, .. } if act.is_about_groups()) && !call_groups_on)
                 || (matches!(request, Request::Find(_)) && !find_on)
                 || (matches!(request, Request::FindFiles(_)) && !file_pages_on)
                 || (matches!(request, Request::LookInto(_)) && !look_into_on && !self.service)
@@ -822,6 +824,7 @@ impl Connection {
                         now.held.clear();
                         now.rung.clear();
                     }
+                    now.groups.take_if(|_| !call_groups_on);
                     let frame = crewcraft_proto::call_acts::encode_call_now(id, &now).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }

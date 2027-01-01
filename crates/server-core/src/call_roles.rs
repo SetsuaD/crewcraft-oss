@@ -62,6 +62,8 @@ pub struct CallLimits {
     pub what: u8,
     /// Everybody in the call who may do it, when it is only some.
     pub people: Vec<String>,
+    /// Who is in which small group (task T652), and hears nobody else; `None` in a call that was never split.
+    pub groups: Option<Vec<(String, u8)>>,
 }
 
 impl DurableServer {
@@ -101,15 +103,16 @@ impl DurableServer {
         Ok(())
     }
 
-    /// The open calls in which not everybody may do everything, by number, and those in which that was so (task T565).
+    /// The open calls in which not everybody may do everything or hear everybody, by number, and those in which that was so
+    /// (tasks T565 and T652).
     pub fn call_limits(&self) -> BTreeMap<u64, CallLimits> {
-        let limited = self.calls.every().filter(|call| call.roles.limited);
+        let limited = self.calls.every().filter(|call| call.roles.limited || call.groups.enforced().is_some());
         limited
             .map(|call| {
                 let leads = self.who_leads(call);
                 let what = call.roles.only;
                 let may = call.present.keys().filter(|person| what != 0 && (call.roles.presenters.contains(*person) || leads(person)));
-                (call.id, CallLimits { what, people: may.take(MAX_ALLOWED).cloned().collect() })
+                (call.id, CallLimits { what, people: may.take(MAX_ALLOWED).cloned().collect(), groups: call.groups.enforced() })
             })
             .collect()
     }

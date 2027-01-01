@@ -767,11 +767,18 @@ impl Page {
             }
             Stage::NoCode | Stage::Looking | Stage::Call => {}
         }
+        let split = match self.visit.group() {
+            0 if self.visit.people().iter().any(|person| person.apart) => {
+                " It is split into small groups, and you wait outside them. You are in again when everybody comes back.".to_owned()
+            }
+            0 => String::new(),
+            group => format!(" You are in small group {group}: only the people in it hear and see you."),
+        };
         let status = match stage {
             Stage::Knocking => "Asking…",
             Stage::Call if !self.visit.connected() => "Connecting…",
-            Stage::Call if self.screen.is_some() => "You are in the call. The others see your screen.",
-            Stage::Call => "You are in the call.",
+            Stage::Call if self.screen.is_some() => &format!("You are in the call. The others see your screen.{split}"),
+            Stage::Call => &format!("You are in the call.{split}"),
             _ => "",
         };
         self.parts.text("status", status);
@@ -793,14 +800,16 @@ impl Page {
         self.parts.text("trouble", trouble);
         let people = self.visit.people();
         if let Some(list) = self.parts.get::<Element>("people") {
-            let now: Vec<&str> = std::iter::once("You").chain(people.iter().map(|person| person.name.as_str())).collect();
+            let called =
+                |person: &crate::visit::Person| if person.apart { format!("{} (in another group)", person.name) } else { person.name.clone() };
+            let now: Vec<String> = std::iter::once("You".to_owned()).chain(people.iter().map(called)).collect();
             let children = list.children();
             let before: Vec<String> = (0..children.length()).filter_map(|at| children.item(at)?.text_content()).collect();
             if before != now {
                 list.set_text_content(None);
                 for name in now {
                     if let Ok(item) = self.parts.0.create_element("li") {
-                        item.set_text_content(Some(name));
+                        item.set_text_content(Some(&name));
                         let _ = list.append_child(&item);
                     }
                 }

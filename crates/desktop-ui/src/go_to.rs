@@ -58,6 +58,8 @@ enum Do {
     Hold,
     Resume,
     RingIn,
+    Groups,
+    LeaveGroup,
     Mute,
     Camera,
     Hand,
@@ -189,6 +191,8 @@ impl Do {
             Self::LeaveCall => "Leave the call",
             Self::Hold => "Put the call on hold",
             Self::RingIn => "Add somebody to the call, or hand it over",
+            Self::Groups => "Split the call into small groups, or bring everybody back",
+            Self::LeaveGroup => "Leave your small group in the call",
             Self::Resume => "Resume the call on hold",
             Self::Mute => "Mute or unmute your microphone in the call",
             Self::Camera => "Turn your camera on or off in the call",
@@ -391,6 +395,8 @@ impl Window {
         }
         can.extend(self.can_hold().then_some(Do::Hold));
         can.extend(self.can_ring_in().then_some(Do::RingIn));
+        can.extend(self.can_split().then_some(Do::Groups));
+        can.extend(self.in_group().then_some(Do::LeaveGroup));
         can.extend((!self.held_calls().is_empty()).then_some(Do::Resume));
         can.extend(self.call_muted().map(|_| Do::Mute));
         can.extend(self.camera_on().map(|_| Do::Camera));
@@ -583,6 +589,14 @@ impl Window {
             }
             Do::RingIn => {
                 self.open_ring_in();
+                return false;
+            }
+            Do::Groups => {
+                self.open_groups();
+                return false;
+            }
+            Do::LeaveGroup => {
+                self.leave_group();
                 return false;
             }
             Do::Resume => {

@@ -123,6 +123,9 @@ fn serve_connection(tcp: TcpStream, config: Arc<ServerConfig>, handle: &Handle, 
                 ControlMessage::DropPerson { seq, call, person } => handle.drop_person(call, &person).then_some(ControlMessage::Ack { seq }),
                 ControlMessage::EndCall { seq, call } => handle.end_call(call).then_some(ControlMessage::Ack { seq }),
                 ControlMessage::Limits { seq, call, what, people } => handle.limit(call, limits(what, people)).then_some(ControlMessage::Ack { seq }),
+                ControlMessage::Groups { seq, call, places } => {
+                    handle.set_groups(call, places.into_iter().collect()).then_some(ControlMessage::Ack { seq })
+                }
                 // A participant's offer, relayed by the chat server (task T360b6): the serving loop admits it or says why not.
                 ControlMessage::Join { seq, call, credential, offer } => Some(match handle.join(call, &credential, &offer) {
                     Ok(joined) => ControlMessage::JoinAnswer { seq, answer: joined.answer },

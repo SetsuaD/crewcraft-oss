@@ -227,7 +227,15 @@ impl Line {
         if self.told.get(&call) == Some(limits) {
             return Ok(());
         }
-        self.acknowledged(seq, &ControlMessage::Limits { seq, call, what: limits.what, people: limits.people.clone() })?;
+        let before = self.told.get(&call);
+        // A media server from before small groups knows nothing of them: it is told only of calls that have some.
+        let groups = limits.groups.clone().filter(|_| before.is_none_or(|before| before.groups != limits.groups));
+        if before.is_none_or(|before| (before.what, &before.people) != (limits.what, &limits.people)) {
+            self.acknowledged(seq, &ControlMessage::Limits { seq, call, what: limits.what, people: limits.people.clone() })?;
+        }
+        if let Some(places) = groups {
+            self.acknowledged(seq, &ControlMessage::Groups { seq, call, places })?;
+        }
         self.told.insert(call, limits.clone());
         Ok(())
     }

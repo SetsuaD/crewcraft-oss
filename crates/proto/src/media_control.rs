@@ -17,10 +17,14 @@
 //!   on `what` (bits of `call_roles`) only from these people, and from nobody else until the next one for the call; `what`
 //!   0 passes on everything again. The chat server sends it on every new connection for each call that has limits, and
 //!   before the joins of such a call
+//! - kind 5 `Groups` (task T652): `u64 seq | u64 call | groups` as in `call_groups` with 0 minutes, pass on what is sent in `call` only
+//!   within a group, until the next one for the call; who is not named is in group 0, where alone `Limits` count. Sent as often
+//!   as `Limits`
 //! - kind 128 `Ack`: `u64 seq`, from the media server
 //! - kind 129 `JoinAnswer`: `u64 seq | u32 m | m bytes SDP answer`
 //! - kind 130 `JoinRefused`: `u64 seq | u8 reason` (`REFUSED_*`)
 
+use crate::call_groups::{read_groups, write_groups};
 use crate::call_roles::EVERYTHING;
 use crate::message::CodecError;
 use crate::request::{MAX_CREDENTIAL, MAX_SDP};
@@ -29,8 +33,8 @@ use crate::request::{MAX_CREDENTIAL, MAX_SDP};
 pub const MAX_PERSON: usize = 320;
 /// The most people one `Limits` names: everybody a room can have.
 pub const MAX_ALLOWED: usize = 256;
-/// The largest control message, in bytes (a `Limits`; a `Join` is smaller): a frame payload limit for both sides.
-pub const MAX_CONTROL_MESSAGE: usize = 1 + 8 + 8 + 1 + 2 + MAX_ALLOWED * (2 + MAX_PERSON);
+/// The largest control message, in bytes (a `Groups`; a `Join` is smaller): a frame payload limit for both sides.
+pub const MAX_CONTROL_MESSAGE: usize = 1 + 8 + 8 + 2 + 2 + MAX_ALLOWED * (2 + MAX_PERSON + 1);
 const _: () = assert!(MAX_CONTROL_MESSAGE >= 1 + 8 + 8 + 2 + MAX_CREDENTIAL + 4 + MAX_SDP);
 
 /// Why the media server refused a `Join`: the offer was unusable.
@@ -48,6 +52,7 @@ const DROP_PERSON: u8 = 1;
 const END_CALL: u8 = 2;
 const JOIN: u8 = 3;
 const LIMITS: u8 = 4;
+const GROUPS: u8 = 5;
 const ACK: u8 = 128;
 const JOIN_ANSWER: u8 = 129;
 const JOIN_REFUSED: u8 = 130;
@@ -59,6 +64,7 @@ pub enum ControlMessage {
     EndCall { seq: u64, call: u64 },
     Join { seq: u64, call: u64, credential: Vec<u8>, offer: String },
     Limits { seq: u64, call: u64, what: u8, people: Vec<String> },
+    Groups { seq: u64, call: u64, places: Vec<(String, u8)> },
     Ack { seq: u64 },
     JoinAnswer { seq: u64, answer: String },
     JoinRefused { seq: u64, reason: u8 },
@@ -111,6 +117,12 @@ pub fn encode_control(message: &ControlMessage) -> Result<Vec<u8>, CodecError> {
                 out.extend_from_slice(&(person.len() as u16).to_be_bytes());
                 out.extend_from_slice(person.as_bytes());
             }
+        }
+        ControlMessage::Groups { seq, call, places } => {
+            out.push(GROUPS);
+            out.extend_from_slice(&seq.to_be_bytes());
+            out.extend_from_slice(&call.to_be_bytes());
+            write_groups(&mut out, 0, places)?;
         }
         ControlMessage::Ack { seq } => {
             out.push(ACK);
@@ -213,6 +225,13 @@ pub fn decode_control(bytes: &[u8]) -> Result<ControlMessage, CodecError> {
                 })
                 .collect::<Result<_, _>>()?;
             ControlMessage::Limits { seq, call, what, people }
+        }
+        GROUPS => {
+            let (seq, call) = (u64_at(bytes, &mut pos)?, u64_at(bytes, &mut pos)?);
+            match read_groups(bytes, &mut pos)? {
+                (0, places) => ControlMessage::Groups { seq, call, places },
+                _ => return Err(CodecError::FieldLength),
+            }
         }
         ACK => ControlMessage::Ack { seq: u64_at(bytes, &mut pos)? },
         JOIN_ANSWER => {

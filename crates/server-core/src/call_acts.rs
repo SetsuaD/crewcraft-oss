@@ -7,6 +7,8 @@
 //! The server mutes nobody: it tells each app in the call, and the app mutes its microphone. The sound is end-to-end
 //! encrypted, and its person may unmute again. What only presenters may do is kept in `call_roles`, and is enforced.
 //!
+//! Small groups are kept in `call_groups`, journaled and enforced as well.
+//!
 //! Whoever has the call on hold (task T649) is in it, and the media server drops them. Their app says so again after a
 //! restart. Joining the call, from any of their devices, ends it.
 //!
@@ -17,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crewcraft_proto::call_acts::{CallAct, CallNow, CallReaction, MAX_CALL_REACTIONS, MAX_HANDS};
 
+use crate::call_groups::told;
 use crate::calls::{Call, CallError};
 use crate::durable::DurableServer;
 use crate::media::MediaEvent;
@@ -87,6 +90,7 @@ impl Acts {
             roles: None,
             held: self.held.iter().take(MAX_HANDS).cloned().collect(),
             rung: self.rung.keys().take(MAX_HANDS).cloned().collect(),
+            groups: None,
         }
     }
 }
@@ -110,12 +114,17 @@ impl DurableServer {
             }
             self.server().room(slug).ok().and_then(|room| room.role(person)).ok_or(CallError::NoSuchPerson)?;
         }
+        if act.is_about_groups() {
+            self.change_call_groups(slug, (actor, leads), call, act, now_ms)?;
+        }
         let record = self.calls.open_in_mut(slug, call).ok_or(CallError::NoSuchCall)?;
+        let groups = told(record, now_ms);
         let Call { acts, present, roles, .. } = record;
         acts.reactions.retain(|_, (_, _, at)| now_ms.saturating_sub(*at) < REACTION_MS);
         acts.rung.retain(|_, (_, _, at)| now_ms.saturating_sub(*at) < RING_MS);
         match act {
-            CallAct::Look | CallAct::OnlyPresenters(_) | CallAct::Present(_) | CallAct::StopPresenting(_) => {}
+            _ if act.is_about_roles() || act.is_about_groups() => {}
+            CallAct::Look => {}
             CallAct::RaiseHand => {
                 // One that is up keeps its place.
                 if !acts.hands.contains_key(actor) {
@@ -156,7 +165,8 @@ impl DurableServer {
             CallAct::Spotlight(person) if !present.contains_key(person) => return Err(CallError::NoSuchCall),
             CallAct::Spotlight(person) => acts.spotlight = Some(person.clone()),
             CallAct::EndSpotlight => acts.spotlight = None,
+            CallAct::OnlyPresenters(_) | CallAct::Present(_) | CallAct::StopPresenting(_) | CallAct::Split { .. } | CallAct::Place { .. } => {}
         }
-        Ok(CallNow { roles: Some(roles.told()), ..acts.now(leads) })
+        Ok(CallNow { roles: Some(roles.told()), groups, ..acts.now(leads) })
     }
 }

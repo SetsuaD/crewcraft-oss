@@ -8,6 +8,7 @@ pub use crewcraft_proto::administration;
 pub use crewcraft_proto::answers;
 pub use crewcraft_proto::attendance;
 pub use crewcraft_proto::call_acts;
+pub use crewcraft_proto::call_groups;
 pub use crewcraft_proto::call_history;
 pub use crewcraft_proto::call_roles;
 pub use crewcraft_proto::devices;

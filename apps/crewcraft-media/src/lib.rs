@@ -332,6 +332,13 @@ pub struct MediaServer {
     stream_address: Option<SocketAddr>,
     /// The calls in which not everybody may send everything (task T565).
     limits: BTreeMap<u64, Limits>,
+    /// The calls that are split into small groups, and who is in which (task T652).
+    groups: BTreeMap<u64, BTreeMap<String, u8>>,
+}
+
+/// The small group somebody is in, 0 for none.
+fn group_of(groups: &BTreeMap<u64, BTreeMap<String, u8>>, participant: &Participant) -> u8 {
+    groups.get(&participant.call).and_then(|places| places.get(&participant.person)).copied().unwrap_or(0)
 }
 
 /// What only `people` may send in a call; where nothing is set, everybody may send everything.
@@ -375,6 +382,7 @@ impl MediaServer {
             max_call_size: MAX_CALL_SIZE,
             stream_address: None,
             limits: BTreeMap::new(),
+            groups: BTreeMap::new(),
         }
     }
 
@@ -564,9 +572,21 @@ impl MediaServer {
         self.assign();
     }
 
+    /// Pass on what is sent in `call` only within a small group, from now on and until this is called again or the call ends.
+    /// Who is not named is in a group with everybody else who is not; only there do `limit`s count.
+    pub fn set_groups(&mut self, call: u64, places: BTreeMap<String, u8>) {
+        if places.is_empty() {
+            self.groups.remove(&call);
+        } else {
+            self.groups.insert(call, places);
+        }
+        self.assign();
+    }
+
     /// Drop everyone in `call` (the call ended). Returns how many were dropped.
     pub fn end_call(&mut self, call: u64) -> usize {
         self.limits.remove(&call);
+        self.groups.remove(&call);
         let ids: Vec<ParticipantId> = self.participants.iter().filter(|(_, p)| p.call == call).map(|(id, _)| *id).collect();
         ids.into_iter().filter(|id| self.remove(*id)).count()
     }
@@ -583,30 +603,31 @@ impl MediaServer {
         self.participants.iter().filter(|(_, p)| p.call == call).map(|(id, _)| *id).collect()
     }
 
-    /// Give every participant's sending sections to the receiving sections of the others in the same call, keeping
+    /// Give every participant's sending sections to the receiving sections of the others in the same group of a call, keeping
     /// what is already given and freeing what belonged to someone gone.
     fn assign(&mut self) {
-        let inputs: Vec<(ParticipantId, u64, Mid, Role)> = self
+        let inputs: Vec<(ParticipantId, (u64, u8), Mid, Role)> = self
             .participants
             .iter()
             .filter(|(_, p)| p.alive)
             .flat_map(|(id, p)| {
-                let limits = self.limits.get(&p.call);
+                let group = group_of(&self.groups, p);
+                let limits = self.limits.get(&p.call).filter(|_| group == 0);
                 let passed = p.sends().filter(move |(_, role)| limits.is_none_or(|limits| limits.pass(&p.person, *role)));
-                passed.map(move |(mid, role)| (*id, p.call, mid, role))
+                passed.map(move |(mid, role)| (*id, (p.call, group), mid, role))
             })
             .collect();
         for (id, participant) in &mut self.participants {
-            let call = participant.call;
+            let place = (participant.call, group_of(&self.groups, participant));
             for slot in &mut participant.slots {
                 if let Some((source, mid)) = slot.source
-                    && !inputs.iter().any(|(from, from_call, from_mid, _)| *from == source && *from_mid == mid && *from_call == call)
+                    && !inputs.iter().any(|(from, at, from_mid, _)| *from == source && *from_mid == mid && *at == place)
                 {
                     slot.source = None;
                 }
             }
-            for (from, from_call, mid, role) in &inputs {
-                if from == id || *from_call != call || participant.slots.iter().any(|slot| slot.source == Some((*from, *mid))) {
+            for (from, at, mid, role) in &inputs {
+                if from == id || *at != place || participant.slots.iter().any(|slot| slot.source == Some((*from, *mid))) {
                     continue;
                 }
                 // On a connection that does not carry everything, whether there is room is found first.
@@ -624,9 +645,13 @@ impl MediaServer {
     fn share(&mut self) {
         let news: BTreeSet<u64> = self.participants.values_mut().filter_map(|p| std::mem::take(&mut p.reported).then_some(p.call)).collect();
         for call in news {
-            let only = self.participants.values().filter(|p| p.call == call).count() <= 2;
+            let mut people: BTreeMap<u8, usize> = BTreeMap::new();
+            for participant in self.participants.values().filter(|p| p.call == call) {
+                *people.entry(group_of(&self.groups, participant)).or_default() += 1;
+            }
             let mut takes: BTreeMap<(ParticipantId, Mid), u32> = BTreeMap::new();
             for participant in self.participants.values_mut().filter(|p| p.call == call && p.alive) {
+                let only = people.get(&group_of(&self.groups, participant)).is_none_or(|people| *people <= 2);
                 for (source, bits) in participant.share(only) {
                     takes.entry(source).and_modify(|least| *least = bits.min(*least)).or_insert(bits);
                 }

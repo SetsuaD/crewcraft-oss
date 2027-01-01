@@ -77,7 +77,7 @@ impl Window {
     }
 
     /// Everybody in the call but this person.
-    fn others_in_call(&self) -> Vec<String> {
+    pub(crate) fn others_in_call(&self) -> Vec<String> {
         let open = self.in_call.as_ref().and_then(|(room, call)| self.open_calls.get(room).filter(|open| open.call == *call));
         let others = open.into_iter().flat_map(|open| &open.participants).filter(|who| !who.eq_ignore_ascii_case(&self.email));
         others.cloned().collect()

@@ -209,6 +209,7 @@ struct Told {
 struct ToldCall {
     id: u64,
     key: Option<String>,
+    group: u8,
     people: Vec<Person>,
     keys: Vec<ToldKey>,
 }
@@ -219,6 +220,8 @@ pub struct Person {
     pub id: String,
     pub name: String,
     key: String,
+    /// In another small group than the guest: neither hears the other.
+    pub apart: bool,
 }
 
 #[derive(Deserialize)]
@@ -239,6 +242,7 @@ pub struct Visit {
     cursor: String,
     crypto: Option<CallCrypto>,
     people: Vec<Person>,
+    group: u8,
     /// The keys given out last.
     used: Keys,
     /// Keys for the server, one request after the other: it takes sealed ones only from somebody in the call, which they
@@ -289,6 +293,11 @@ impl Visit {
     /// Who else is in the call.
     pub fn people(&self) -> &[Person] {
         &self.people
+    }
+
+    /// The small group the guest is in, 0 for none.
+    pub fn group(&self) -> u8 {
+        self.group
     }
 
     pub fn connected(&self) -> bool {
@@ -376,6 +385,7 @@ impl Visit {
     fn call_over(&mut self) -> Vec<Do> {
         self.people.clear();
         self.posts.clear();
+        self.group = 0;
         (self.connected, self.lost) = (false, 0);
         if self.crypto.take().is_none() {
             return Vec::new();
@@ -512,7 +522,7 @@ impl Visit {
             out.push(Do::Connect(0));
         }
         self.stage = Some(Stage::Call);
-        self.people = call.people;
+        (self.people, self.group) = (call.people, call.group);
         let Some(crypto) = &mut self.crypto else { return out };
         let mut keys: BTreeMap<String, [u8; 32]> = self.people.iter().filter_map(|of| Some((of.id.clone(), key_of(&of.key)?))).collect();
         keys.extend(call.key.as_deref().and_then(key_of).map(|mine| (me.to_owned(), mine)));

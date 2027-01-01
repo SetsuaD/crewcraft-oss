@@ -35,6 +35,8 @@ pub struct GuestPerson {
     pub id: String,
     pub name: String,
     pub key: [u8; 32],
+    /// In another small group than the guest (task T652).
+    pub apart: bool,
 }
 
 /// A sender key sealed to the guest.
@@ -51,6 +53,8 @@ pub struct GuestCall {
     pub video: bool,
     /// The guest's own key, while they are in the call: without it they publish one.
     pub mine: Option<[u8; 32]>,
+    /// The small group the guest is in, 0 for none (task T652).
+    pub group: u8,
     pub people: Vec<GuestPerson>,
     pub boxes: Vec<GuestBox>,
 }
@@ -110,9 +114,12 @@ impl DurableServer {
             _ => spoken(person),
         };
         let others = record.keys.iter().filter(|(person, _)| **person != me);
-        let people = others.map(|(person, key)| GuestPerson { id: id(person, key), name: named(person), key: *key }).collect();
+        let group = record.groups.of(&me);
+        let people =
+            others.map(|(person, key)| GuestPerson { id: id(person, key), name: named(person), key: *key, apart: record.groups.of(person) != group });
+        let people = people.collect();
         let mine = record.keys.get(&me).copied();
-        Ok(GuestView { me, state, call: Some(GuestCall { call, video: record.video, mine, people, boxes }) })
+        Ok(GuestView { me, state, call: Some(GuestCall { call, video: record.video, mine, group, people, boxes }) })
     }
 }
 

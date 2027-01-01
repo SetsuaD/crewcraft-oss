@@ -494,6 +494,7 @@ struct ToldCall {
     id: u64,
     video: bool,
     key: Option<String>,
+    group: u8,
     people: Vec<ToldPerson>,
     keys: Vec<ToldKey>,
 }
@@ -503,6 +504,7 @@ struct ToldPerson {
     id: String,
     name: String,
     key: String,
+    apart: bool,
 }
 
 #[derive(Serialize)]
@@ -518,7 +520,12 @@ impl Told {
             id: call.call,
             video: call.video,
             key: call.mine.map(|key| URL_SAFE_NO_PAD.encode(key)),
-            people: call.people.into_iter().map(|of| ToldPerson { id: of.id, name: of.name, key: URL_SAFE_NO_PAD.encode(of.key) }).collect(),
+            group: call.group,
+            people: call
+                .people
+                .into_iter()
+                .map(|of| ToldPerson { id: of.id, name: of.name, key: URL_SAFE_NO_PAD.encode(of.key), apart: of.apart })
+                .collect(),
             keys: call.boxes.into_iter().map(|of| ToldKey { from: of.from, kid: of.kid, sealed: URL_SAFE_NO_PAD.encode(of.sealed) }).collect(),
         });
         let mut told = Self { cursor: String::new(), state: state_name(view.state), me: view.me, call };

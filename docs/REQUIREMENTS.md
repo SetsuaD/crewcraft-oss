@@ -161,6 +161,9 @@ organization plug in its own identity provider and authorization service instead
 - **Somebody else joins.** From within a call I can ring somebody into it, and hand it over to them: I leave once they are in
   it. Whoever is not in the call's room is never added to it without a question, because they would read what was written
   there; the call goes on in a new room instead, with everybody who was in it.
+- **Small groups.** Whoever leads a call can split it into small groups, for some minutes or until they bring everybody back, put
+  anybody into another group and visit each. A group hears and sees only itself, and no app can change that. I see which
+  group I am in, with whom and for how long, and can leave it.
 - **End-to-end encryption by default.** Audio, video and in-call chat are encrypted with a per-call key that only
   admitted participants receive; the media server forwards only ciphertext.
 - **Nobody answers.** When a call I began in a direct message ends and the other person was never in it, I am offered to

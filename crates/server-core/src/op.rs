@@ -110,6 +110,8 @@
 //!   u32 size | u32 width | u32 height`: the server has this sticker from now on; with 0 no longer
 //! - tag 93 `Tab` (T645): `u64 now_ms | str slug | str actor | change`: a tab of the room was added, renamed, moved or removed,
 //!   or its notes were saved, as `crewcraft_proto::tabs::write_ask` writes it
+//! - tag 95 `CallGroups` (T652): `str slug | u64 call | str actor | u64 now_ms | u64 ends_ms | u32 count | count x (str person | u8
+//!   group)`: who is in which small group of a call from then on, and when everybody comes back, 0 for when somebody says so
 //! - tag 94 `Venue` (T648): `u64 now_ms | str actor | u32 venue | u8 kept`, and with 1 `str name | u16 seats`: this is a place to
 //!   meet from now on; with 0 no longer
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
@@ -530,6 +532,15 @@ pub enum Op {
         actor: String,
         only: u8,
         presenters: Vec<String>,
+        now_ms: u64,
+    },
+    /// Who is in which small group of a call, from now on (task T652, `call_groups`).
+    CallGroups {
+        slug: String,
+        call: u64,
+        actor: String,
+        ends_ms: u64,
+        places: Vec<(String, u8)>,
         now_ms: u64,
     },
     /// A reaction added or taken back (task T341a).
@@ -1037,6 +1048,19 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
             encode_str(&mut out, actor)?;
             out.extend_from_slice(&now_ms.to_be_bytes());
             encode_roles(&mut out, *only, presenters)?;
+        }
+        Op::CallGroups { slug, call, actor, ends_ms, places, now_ms } => {
+            out.push(CALL_GROUPS);
+            encode_str(&mut out, slug)?;
+            out.extend_from_slice(&call.to_be_bytes());
+            encode_str(&mut out, actor)?;
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            out.extend_from_slice(&ends_ms.to_be_bytes());
+            out.extend_from_slice(&u32::try_from(places.len()).map_err(|_| CodecError::FieldLength)?.to_be_bytes());
+            for (person, group) in places {
+                encode_str(&mut out, person)?;
+                out.push(*group);
+            }
         }
         Op::ImportRoom { key, name } => {
             out.push(IMPORT_ROOM);
@@ -1852,6 +1876,18 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(Op::CallRoles { slug, call, actor, only, presenters, now_ms })
         }
+        CALL_GROUPS => {
+            let (slug, call) = (decode_str(bytes, &mut pos)?, decode_u64(bytes, &mut pos)?);
+            let (actor, now_ms) = (decode_str(bytes, &mut pos)?, decode_u64(bytes, &mut pos)?);
+            let ends_ms = decode_u64(bytes, &mut pos)?;
+            let count = u32::from_be_bytes(decode_array::<4>(bytes, &mut pos)?);
+            let mut place = || Ok((decode_str(bytes, &mut pos)?, u8::from_be_bytes(decode_array::<1>(bytes, &mut pos)?)));
+            let places = (0..count).map(|_| place()).collect::<Result<_, CodecError>>()?;
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::CallGroups { slug, call, actor, ends_ms, places, now_ms })
+        }
         IMPORT_ROOM => {
             let key = decode_str(bytes, &mut pos)?;
             let name = decode_str(bytes, &mut pos)?;
@@ -2387,6 +2423,8 @@ const STICKER: u8 = 92;
 const TAB: u8 = 93;
 /// The tag of `Op::Venue` (task T648).
 const VENUE: u8 = 94;
+/// The tag of `Op::CallGroups` (task T652).
+const CALL_GROUPS: u8 = 95;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 

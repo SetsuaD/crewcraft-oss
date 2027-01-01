@@ -22,6 +22,7 @@ mod attendance;
 mod calendar;
 mod call_acts;
 mod call_bar;
+mod call_groups;
 mod call_roles;
 mod call_stage;
 mod call_window;
@@ -110,6 +111,7 @@ pub use attach::FilesFor;
 pub use attendance::{attendance_csv, attendance_file_name, attendance_words, attended_name, attended_words};
 pub use calendar::{parse_start, read_start};
 pub use call_bar::{GOOD_AGAIN, camera_problem, no_room_problem, poor_connection, problems as call_problems};
+pub use call_groups::{dealt, groups_changed};
 pub use call_window::CallWindowOffer;
 pub use calls_page::{call_when, call_words};
 pub use clock::{Clock, dated_time, shown_time};
@@ -768,6 +770,8 @@ pub enum Update {
     },
     /// Whether a call can be put on hold (T649), and somebody be rung into one (T650).
     CallHoldOffered(bool),
+    /// Whether a call can be split into small groups (T652).
+    CallGroupsOffered(bool),
     /// The calls on hold, `(room, call)`. One that `over` names, by its room, is not among them any more without the person's
     /// doing (T649).
     HeldCalls {
@@ -1178,6 +1182,7 @@ impl fmt::Debug for Update {
             Self::Rung { room, call, .. } => f.debug_struct("Rung").field("room", room).field("call", call).finish(),
             Self::CallRing { outcome, .. } => f.debug_struct("CallRing").field("outcome", outcome).finish(),
             Self::CallHoldOffered(offered) => f.debug_tuple("CallHoldOffered").field(offered).finish(),
+            Self::CallGroupsOffered(offered) => f.debug_tuple("CallGroupsOffered").field(offered).finish(),
             Self::HeldCalls { calls, over } => f.debug_struct("HeldCalls").field("calls", calls).field("over", over).finish(),
             Self::Times { room, times } => f.debug_struct("Times").field("room", room).field("times", &times.len()).finish(),
             Self::Archive { room, times } => f.debug_struct("Archive").field("room", room).field("times", &times.len()).finish(),
@@ -1576,6 +1581,8 @@ pub struct Window {
     held: held_calls::Held,
     /// The dialog that rings somebody into the call (T650).
     ring_in: ring_in::RingIn,
+    /// The dialog that splits the call (T652).
+    groups: call_groups::Groups,
     /// The New room form (T317).
     new_room: new_room::NewRoom,
     members: members::MembersPane,
@@ -2297,6 +2304,7 @@ impl Window {
             Update::ProposedTimesOffered(offered) => self.answers.proposes = offered,
             Update::Answers { act, answer } => self.answers_told(act, answer),
             Update::CallHoldOffered(offered) => self.held.offered = offered,
+            Update::CallGroupsOffered(offered) => self.groups.offered = offered,
             Update::HeldCalls { calls, over } => self.calls_held(calls, over),
             Update::VenuesOffered(offered) => self.venues = venues::Venues::offered(offered),
             Update::Venues { ask, answer } => self.venues_told(ask, answer),
@@ -2666,6 +2674,7 @@ impl Window {
                 self.in_call = None;
                 self.held.clear();
                 self.ring_in.clear();
+                self.groups.clear();
                 self.unanswered = unanswered::Unanswered::default();
                 self.open_thread = None;
                 self.thread_edit = None;
@@ -2767,6 +2776,7 @@ impl Window {
             self.emoji_ui(ui);
             self.viewer_ui(ui);
             self.ring_in_ui(ui);
+            self.groups_ui(ui);
             self.colors_ui(ui);
             self.about_ui(ui);
             self.sound_ui(ui);
@@ -3844,6 +3854,7 @@ impl Window {
             || self.emojis.dialog_open()
             || self.viewer.open()
             || self.ring_in.open
+            || self.groups.open
             || self.opened_link.open()
     }
 

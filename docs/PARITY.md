@@ -35,7 +35,7 @@ REQUIREMENTS section is fully met.
 | Meetings | Grid and focus layouts, a window of its own for the call | 2.5, 2.20 | M7 | built |
 | Meetings | Background blur | 2.5, 2.20 | M7 | planned |
 | Meetings | Recording and transcription with consent, live captions | 2.5 | M12 | planned (local processing only) |
-| Meetings | Breakout rooms, polls, meeting notes | 2.5, 2.15 | M12 | partial (polls in every room, and so in a meeting's; one text of notes for each meeting; no breakout rooms yet) |
+| Meetings | Breakout rooms, polls, meeting notes | 2.5, 2.15 | M12 | partial (polls in every room, and so in a meeting's; one text of notes for each meeting; small groups that a call is split into, for a time or until they are brought back) |
 | Meetings | Webinars and town halls (large audiences, presenters, Q and A) | 2.5 | M12 | planned |
 | Meetings | Guests join from a browser without an account | 2.5, 2.13 | M7 | planned |
 | Guests | Guests added to teams and chats by invitation, clearly labelled, limited | 2.13 | M7 | planned |

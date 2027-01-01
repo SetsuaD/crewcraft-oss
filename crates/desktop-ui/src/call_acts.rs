@@ -10,6 +10,7 @@ use crewcraft_proto::push::{REACTIONS, reaction_name};
 use crewcraft_ui_model::Command;
 use egui::{Button, Label, ScrollArea, Ui, vec2};
 
+use crate::call_groups::groups_changed;
 use crate::call_roles::{changed, roles_text};
 use crate::{Action, Window};
 
@@ -108,6 +109,7 @@ impl Window {
                     None => "Nobody is in the spotlight any more.".to_owned(),
                 });
             }
+            says.extend(groups_changed(before.groups.as_ref(), now.groups.as_ref(), &me, &|person| self.in_call_as(person).to_owned()));
             let last = before.reactions.iter().map(|reaction| reaction.number).max().unwrap_or(0);
             for reaction in now.reactions.iter().filter(|reaction| reaction.number > last && reaction.person != me) {
                 says.push(format!("{}: {}.", reaction.person, reaction_name(reaction.reaction).unwrap_or_default()));
@@ -158,6 +160,7 @@ impl Window {
         }
         self.presenters_button(ui, height);
         self.ring_in_button(ui, height);
+        self.groups_button(ui, height);
     }
 
     /// Below them: the reactions while they show, and whose hand is up and who reacts.
@@ -178,13 +181,17 @@ impl Window {
         if let Some(roles) = &now.roles {
             self.presenters_rows(ui, roles, height);
         }
+        self.groups_row(ui, &now, height, self.acts.button);
         let called = |person: &String| if *person == self.email { "you".to_owned() } else { person.clone() };
         if let Some(text) = roles_text(&now, &self.email) {
             ui.add(Label::new(text).wrap());
         }
+        // Whoever leads the call goes there when a group asks for them.
+        let in_group =
+            |person: &String| Some(now.group(person)).filter(|group| *group != 0).map(|group| format!(" (group {group})")).unwrap_or_default();
         let mut says = Vec::new();
         if !now.hands.is_empty() {
-            says.push(format!("Hands up: {}.", now.hands.iter().map(called).collect::<Vec<_>>().join(", ")));
+            says.push(format!("Hands up: {}.", now.hands.iter().map(|person| called(person) + &in_group(person)).collect::<Vec<_>>().join(", ")));
         }
         if !now.held.is_empty() {
             says.push(format!("On hold: {}.", now.held.iter().map(called).collect::<Vec<_>>().join(", ")));

@@ -90,7 +90,7 @@ fn whoever_leads_the_call_chooses_who_may_do_what() {
 fn the_media_server_is_told_who_may_and_for_which_calls() {
     let mut c = Call::new("limits");
     let limits = |c: &Call| c.server.call_limits().remove(&c.call);
-    let only = |what, people: &[&str]| Some(CallLimits { what, people: people.iter().map(|person| (*person).to_owned()).collect() });
+    let only = |what, people: &[&str]| Some(CallLimits { what, people: people.iter().map(|person| (*person).to_owned()).collect(), groups: None });
     assert_eq!(limits(&c), None);
     c.act(BO, CallAct::Present(CY.into()), T0).unwrap();
     assert_eq!(limits(&c), None, "a presenter where everybody may do everything");

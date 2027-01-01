@@ -161,6 +161,9 @@ pub const VENUES: u64 = 9_007_199_254_740_992;
 /// A call on hold: `call_acts::CallAct::Hold`, and who has it on hold (task T649). Ringing somebody into a call:
 /// `CallAct::Ring`, `Push::CallRung`, and who is rung (task T650). Together with `CALL_ROLES`.
 pub const CALL_HOLD: u64 = 18_014_398_509_481_984;
+/// Small groups in a call (`call_groups`, task T652): `CallAct::Split`, `CallAct::Place`, and who is in which. Together with
+/// `CALL_HOLD`.
+pub const CALL_GROUPS: u64 = 36_028_797_018_963_968;
 
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
@@ -216,4 +219,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | SERIES_PLANS
     | PROPOSED_TIMES
     | VENUES
-    | CALL_HOLD;
+    | CALL_HOLD
+    | CALL_GROUPS;

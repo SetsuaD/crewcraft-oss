@@ -484,6 +484,32 @@ call reads who is being rung, and whoever rang them is told when they did not an
 - An app from before this does not ring for it. It rings when the call begins, as before.
 - `crewcraft lab call` takes `ring PERSON`, `bring PERSON` for the new room, and either with `and leave`.
 
+**Small groups, built (T652).** Whoever leads a call splits it with "Small groups" in the call bar, in the call's own window or in the
+Ctrl+K box: how many groups, for how long or until they bring everybody back, and who is in which. People are dealt into the
+groups in turn, and each can be put elsewhere before and while the call is split. Who is in no group, as whoever leads the call
+is at first, hears only the others who are in none. Everybody reads where they are, with whom and how many minutes are left.
+
+- **The media server enforces it.** The chat server tells it on the control connection who is in which group (`Groups`), before
+  anybody's offer for that call and again on every new connection, as it does with the presenters. What somebody sends is passed
+  on only within their group, whatever app they have. While the chat server cannot reach the media server, a change waits.
+- **The keys stay the whole call's.** Nobody gets sound or pictures of another group, so nobody can play them. Whoever runs the
+  media server could pass them on to somebody in the same call; they still cannot hear them themselves.
+- In a group everybody may speak, show a camera and share a screen, also where only presenters may outside. Outside the groups the
+  choice goes on as it was.
+- Whoever leads the call visits a group by putting themself into it. Anybody may leave their group, and is then in none; only who
+  leads the call puts them back. Raised hands are seen in the whole call, with the group, so that a group can ask for help.
+- A guest can be in a group. Their page says in which, and who is in another.
+- Who leaves the call and comes back is in their group again. Who joins while the call is split is in none until they are put into
+  one. When the last one leaves their group the call is not split any more.
+- The server keeps the time, so everybody comes back also when whoever split the call is gone. The groups are in the journal
+  (`Op::CallGroups`), so a restart of the server brings nobody together.
+- On the wire they are acts 14 and 15 of request 96 (`CallAct::Split` and `CallAct::Place`) with `more::CALL_GROUPS`, and frame 204
+  has the groups. An app from before this hears only its group too, but does not say so.
+- **Update the media server first**, as for the presenters. One from before this ends the connection when it is told of groups.
+  Nobody then comes into the sound of that call; the other calls go on.
+- `crewcraft lab call` takes `groups NUMBER` with or without `for MINUTES`, `groups off`, `group NUMBER` or `group off` for
+  oneself, and either with a PERSON.
+
 **Sharing a screen, built (T460).** "Share screen" is in the call bar and in the Ctrl+K box of a computer.
 
 - Where the system has a dialog of its own to choose with, that one asks (Linux through its portal, macOS 14). Elsewhere

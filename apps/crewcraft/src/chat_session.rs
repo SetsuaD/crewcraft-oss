@@ -2080,6 +2080,11 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.call_roles_offered() && self.more & crewcraft_proto::more::CALL_HOLD != 0
     }
 
+    /// Whether a call can be split into small groups (`more::CALL_GROUPS`, task T652).
+    pub fn call_groups_offered(&self) -> bool {
+        self.call_hold_offered() && self.more & crewcraft_proto::more::CALL_GROUPS != 0
+    }
+
     /// Whether the server knows raised hands and the rest of `call_acts` (`more::CALL_ACTS`, task T510).
     pub fn call_acts(&self) -> bool {
         self.more & crewcraft_proto::more::CALL_ACTS != 0

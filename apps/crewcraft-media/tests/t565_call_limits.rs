@@ -206,3 +206,36 @@ fn only_what_somebody_may_send_reaches_the_others() {
     net.reaches(bo, ana);
     assert_eq!(net.reaches(bo, ana), ["microphone", "camera", "screen"], "another call's limits are not this one's");
 }
+
+/// Task T652.
+#[test]
+fn a_small_group_hears_and_sees_only_itself() {
+    const ALL: [&str; 3] = ["microphone", "camera", "screen"];
+    let places = |places: &[(&str, u8)]| places.iter().map(|(person, group)| ((*person).to_owned(), *group)).collect();
+    let mut net = Net::new();
+    net.server.set_groups(CALL, places(&[("ana@example.org", 1), ("bo@example.org", 2)]));
+    let [ana, bo, cy] = [(1, "ana@example.org"), (2, "bo@example.org"), (3, "cy@example.org")].map(|(n, who)| net.join(n, who));
+    net.connect();
+    for (from, to) in [(ana, bo), (bo, ana), (ana, cy), (cy, bo)] {
+        assert!(net.reaches(from, to).is_empty(), "{from} {to}");
+    }
+
+    // While they send. What only presenters may send where everybody is, goes on in a group.
+    net.server.limit(CALL, limits(true, false, false, &[]));
+    net.server.set_groups(CALL, places(&[("ana@example.org", 1), ("bo@example.org", 1)]));
+    net.reaches(bo, ana);
+    assert_eq!((net.reaches(bo, ana), net.reaches(ana, bo)), (ALL.to_vec(), ALL.to_vec()));
+    assert!(net.reaches(bo, cy).is_empty());
+    net.server.set_groups(CALL, places(&[("bo@example.org", 1)]));
+    assert!(net.reaches(bo, ana).is_empty(), "he is alone in it now");
+    net.reaches(cy, ana);
+    assert_eq!(net.reaches(cy, ana), ["camera", "screen"], "the two outside the groups");
+
+    net.server.limit(CALL, Limits::default());
+    net.server.set_groups(CALL, places(&[]));
+    net.reaches(bo, ana);
+    // All that three people send is more than these connections carry, in a call that was never split too.
+    for (from, to) in [(bo, ana), (ana, cy), (cy, bo)] {
+        assert!(net.reaches(from, to).starts_with(&["microphone", "camera"]), "together again: {from} {to}");
+    }
+}

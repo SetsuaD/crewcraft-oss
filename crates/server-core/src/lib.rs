@@ -16,6 +16,7 @@ pub mod archive_people;
 pub mod attendance;
 pub mod audit;
 pub mod call_acts;
+pub mod call_groups;
 pub mod call_reports;
 pub mod call_roles;
 pub mod calls;

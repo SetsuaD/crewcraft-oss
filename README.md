@@ -251,6 +251,8 @@ under `tasks/`.
 - Move a call you are in on another device to this one.
 - Ring somebody else into the call. Somebody who is not in its room joins in a new room, where the call goes on with everybody
   who was in it. A call can be handed over: you leave it once the other person is in it.
+- Split a call into small groups, for some minutes or until you bring everybody back. Each group hears and sees only itself, and
+  whoever leads the call can visit them and move people.
 - A calendar showing a week of meetings, in your own time zone: schedule, edit, cancel and join, with conflict
   handling and changes made by others shown as they happen. A meeting can be saved as a calendar file (iCalendar) for
   another calendar of yours. During and after a meeting you see who came, when and for how long, guests too, and can save

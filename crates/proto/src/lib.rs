@@ -13,6 +13,7 @@ pub mod app_update;
 pub mod attendance;
 pub mod bootstrap;
 pub mod call_acts;
+pub mod call_groups;
 pub mod call_history;
 pub mod call_report;
 pub mod call_roles;

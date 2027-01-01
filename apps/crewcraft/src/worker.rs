@@ -834,6 +834,8 @@ pub enum Event {
     },
     /// Whether a call can be put on hold (task T649), and somebody be rung into one (task T650).
     CallHoldOffered(bool),
+    /// Whether a call can be split into small groups (T652).
+    CallGroupsOffered(bool),
     /// The calls this app has on hold, `(room, call)`, whenever that changes (task T649). One that `over` names, by its room,
     /// is not among them any more without the person's doing. `LeftCall` follows for the call just put on hold.
     HeldCalls {
@@ -1040,6 +1042,8 @@ pub enum Problem {
     CallRolesNotOffered,
     /// This server does not know calls on hold (task T649).
     CallHoldNotOffered,
+    /// This server does not know small groups in a call (task T652).
+    CallGroupsNotOffered,
     /// Only presenters may do this in the call: a bit of `call_roles` (task T565).
     OnlyPresenters(u8),
     /// The server does not mark messages, or the person sent all the urgent ones they can for now (task T441).
@@ -1112,6 +1116,7 @@ impl std::fmt::Display for Problem {
             Self::CallActsNotOffered => "This server does not know raised hands and reactions in a call.",
             Self::CallRolesNotOffered => "This server does not know presenters in a call.",
             Self::CallHoldNotOffered => "This server cannot put a call on hold.",
+            Self::CallGroupsNotOffered => "This server cannot split a call into small groups.",
             Self::MarksNotOffered => "This server does not offer important and urgent messages.",
             Self::TooManyReactions => crate::reaction_commands::TOO_MANY,
             Self::TooManyUrgent => "You have sent as many urgent messages as you can in an hour. Mark it important instead, or send it later.",
@@ -1157,6 +1162,7 @@ impl Problem {
                 | Self::CallActsNotOffered
                 | Self::CallRolesNotOffered
                 | Self::CallHoldNotOffered
+                | Self::CallGroupsNotOffered
                 | Self::OnlyPresenters(_)
                 | Self::MarksNotOffered
                 | Self::TooManyUrgent
@@ -2663,7 +2669,7 @@ impl Run {
         let (series_offered, series_plans_offered) = (session.series_offered(), session.series_plans_offered());
         let (answers_offered, proposed_times_offered) = (session.answers_offered(), session.proposed_times_offered());
         let venues_offered = session.venues_offered();
-        let call_hold_offered = session.call_hold_offered();
+        let (call_hold_offered, call_groups_offered) = (session.call_hold_offered(), session.call_groups_offered());
         let free_times_offered = session.free_times_offered();
         let notes_offered = session.notes_offered();
         let presence_offered = session.presence_offered();
@@ -2748,6 +2754,7 @@ impl Run {
         self.emit(Event::ProposedTimesOffered(proposed_times_offered));
         self.emit(Event::VenuesOffered(venues_offered));
         self.emit(Event::CallHoldOffered(call_hold_offered));
+        self.emit(Event::CallGroupsOffered(call_groups_offered));
         self.emit(Event::FreeTimesOffered(free_times_offered));
         self.emit(Event::NotesOffered(notes_offered));
         self.emit(Event::PresenceOffered(presence_offered));
@@ -5529,6 +5536,9 @@ impl Run {
         }
         if act.is_about_roles() && !session.call_roles_offered() {
             return self.emit(Event::Failed(Problem::CallRolesNotOffered));
+        }
+        if act.is_about_groups() && !session.call_groups_offered() {
+            return self.emit(Event::Failed(Problem::CallGroupsNotOffered));
         }
         match session.call_act(&room, call, act) {
             Ok(now) => {

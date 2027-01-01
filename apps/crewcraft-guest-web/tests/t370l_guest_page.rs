@@ -16,6 +16,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use crewcraft_call_crypto::{CallCrypto, Send};
 use crewcraft_guest_web::visit::{Ask, Do, Ending, Event, Keys, Request, Stage, Trouble, Visit};
 use crewcraft_pki::Authority;
+use crewcraft_proto::call_acts::CallAct;
 use crewcraft_proto::guest::{GuestDecision, GuestMeetingChange, GuestMeetingDraft, GuestReply};
 use crewcraft_proto::media_control::REFUSED_CALL_FULL;
 use crewcraft_server::device_session::RelayRefusal;
@@ -275,6 +276,14 @@ fn a_guest_comes_from_the_link_into_the_call_and_out_again() {
     let (kid, mine) = page.keys.mine.clone().unwrap();
     let guest = host.received().into_keys().next().unwrap();
     assert_eq!(host.received_key(&guest, kid).map(|key| URL_SAFE_NO_PAD.encode(key)), Some(mine));
+
+    // The host splits the call (task T652).
+    for (group, apart) in [(2, true), (0, false)] {
+        let places = (group != 0).then(|| (guest.clone(), group)).into_iter().collect();
+        lab.rooms().call_act(&lab.room, HOST, host.call(), &CallAct::Split { minutes: 0, places }, lab.now()).unwrap();
+        page.news();
+        assert_eq!((page.visit.group(), page.visit.people()[0].apart), (group, apart));
+    }
 
     // The connection is lost, and there is another. An answer to the offer before is of no use to it.
     page.on(Event::Lost);

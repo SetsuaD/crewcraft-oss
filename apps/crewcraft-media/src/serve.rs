@@ -54,6 +54,10 @@ fn handle(server: &mut MediaServer, request: Request, now: Instant) {
             server.limit(call, limits);
             let _ = applied.send(());
         }
+        Request::Groups { call, places, applied } => {
+            server.set_groups(call, places);
+            let _ = applied.send(());
+        }
         Request::EndCall { call, applied } => {
             server.end_call(call);
             let _ = applied.send(());

@@ -49,6 +49,8 @@ pub struct Call {
     pub acts: crate::call_acts::Acts,
     /// Who may be heard and seen in it (task T565).
     pub roles: crate::call_roles::Roles,
+    /// The small groups it is split into (task T652).
+    pub groups: crate::call_groups::Groups,
 }
 
 /// One time that a person was in a call.
@@ -139,6 +141,7 @@ impl Calls {
             sealed: BTreeMap::new(),
             acts: Default::default(),
             roles: Default::default(),
+            groups: Default::default(),
         };
         self.calls.insert(id, call);
         self.open.insert(room.to_owned(), id);
@@ -168,6 +171,7 @@ impl Calls {
             record.acts = Default::default();
             // With them, a call that is over would still have limits to tell.
             record.roles = Default::default();
+            record.groups = Default::default();
             self.open.remove(&record.room);
         }
     }
@@ -258,6 +262,10 @@ pub(crate) fn replay(server: &mut Server, calls: &mut Calls, op: Op) -> Result<R
         }
         Op::CallRoles { slug, call, only, presenters, .. } => {
             calls.open_in_mut(&slug, call).ok_or(())?.roles.set(only, &presenters);
+            Ok(Replayed::Done)
+        }
+        Op::CallGroups { slug, call, ends_ms, places, .. } => {
+            calls.open_in_mut(&slug, call).ok_or(())?.groups.set(ends_ms, &places);
             Ok(Replayed::Done)
         }
         other => Ok(Replayed::NotCall(other)),
@@ -377,6 +385,7 @@ impl DurableServer {
         for (slug, person, call, seen) in gone {
             self.leave_at(&slug, &person, call, seen)?;
         }
+        self.end_call_groups(now_ms)?;
         // A guest who no longer asks is out of the call, and still let in: they can come back (task T370k).
         let open = self.calls.calls.values().filter(|call| call.ended_ms.is_none());
         let away = |seen: &u64| now_ms.saturating_sub(*seen) > HEARTBEAT_TIMEOUT_MS;
