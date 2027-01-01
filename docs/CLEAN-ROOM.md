@@ -14,7 +14,8 @@ differ, the stricter rule applies.
    **Fonts** may be under the SIL Open Font License 1.1 (`OFL-1.1`). The font stays under the OFL. Its license text
    ships next to the font file in the repo and in every release, and a modified font may not keep a Reserved Font Name.
    No other font license is approved. egui's `default_fonts` feature pulls in `Ubuntu-font-1.0`, so the client turns
-   that feature off and bundles its own OFL font.
+   that feature off and bundles its own OFL font. What that font lacks, such as emoji, is drawn with the fonts that are
+   on the person's device (T642): they are read there, never copied, shipped, or shown in a published screenshot.
 4. **Nothing private, ever.** No hostnames, domains, IP addresses, people's names, customer names, email addresses
    other than `example.org`/`example.com`, credentials, keys, certificate fingerprints, or names of internal systems.
    `tools/sanitize-scan.sh` enforces a pattern list in the gate; the release gate adds human review.

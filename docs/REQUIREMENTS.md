@@ -47,6 +47,8 @@ organization plug in its own identity provider and authorization service instead
   revisions. An edit that collides with another edit or with a deletion is a conflict and the person is asked to retry.
 - **Deletion is redaction.** The author or a moderator clears the body in place, and the message then reads "This
   message has been deleted." Nothing is physically removed. Deletion by a moderator is audited.
+- **Emoji and other scripts.** Emoji and the letters of every script are shown as the device's own fonts have them, in
+  messages and wherever else there is text. Emoji are also picked from a list, by group or by name, with a skin tone.
 - **Reactions.** A fixed set of named reactions plus any single emoji (short, with no letters or digits). Reacting
   again removes the reaction. Reactions are refused in read-only rooms, and each message has a cap on distinct
   reactions.

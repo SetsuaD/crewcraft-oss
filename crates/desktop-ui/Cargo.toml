@@ -25,6 +25,10 @@ egui = { version = "0.38", default-features = false }
 zeroize.workspace = true
 # QR codes for a phone's camera (T631): pure Rust, no dependencies, MIT.
 qrcodegen = "1.8"
+# The emoji there are, with their names and groups (T642): pure Rust, MIT or Apache-2.0, with data of Unicode.
+emojis = "0.9.1"
+# Where one character ends and the next begins, for emoji made of several; epaint uses it already.
+unicode-segmentation = "1.13"
 # Image previews (T333): pure-Rust decoders only, no native code.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 

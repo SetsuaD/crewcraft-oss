@@ -124,4 +124,7 @@ Each is decided when its milestone starts, and recorded here if it adds a row.
   one class it uses, and ships nothing more. Its pickers for photos and files (T429) do the same with PhotosUI and
   UniformTypeIdentifiers. The computer's file chooser (T585) is asked for the same way: on Windows and macOS through
   `rfd`, whose bindings (`windows-sys`, the `objc2` family) compile no C, and on Linux by asking the desktop's portal over
-  D-Bus with `zbus`. `rfd` is not used on Linux: there it loads the C library `libdbus`.
+  D-Bus with `zbus`. `rfd` is not used on Linux: there it loads the C library `libdbus`. The device's fonts (T642) are found
+  by `fontique`: DirectWrite and CoreText through the `windows` and `objc2` crates, and on Linux fontconfig, a library of the
+  system that is opened at run time if it is there (`yeslogic-fontconfig-sys`, which compiles no C). Without it the app runs
+  with Inter alone. The font files themselves are read in Rust (`skrifa`).
