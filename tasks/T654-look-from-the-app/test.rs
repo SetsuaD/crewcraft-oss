@@ -25,13 +25,13 @@ use crewcraft_enroll::server_trust::RootFingerprint;
 use crewcraft_proto::handshake::ServerSide;
 use crewcraft_proto::new_room::FoundPeople;
 use crewcraft_proto::request::{FEATURE_CREATE_ROOMS, FEATURE_LIST_ROOMS, FEATURE_MEMBERS, FEATURE_MORE, FEATURE_ROOM_DETAILS};
-use crewcraft_proto::server_look::{Colors, LookAct, LookSettings, MAX_THEMES};
+use crewcraft_proto::server_look::{Colors, LookAct, LookSettings, MAX_THEMES, is_logo};
 use crewcraft_server::administration::{Administered as Done, Asking, administer};
 use crewcraft_server::lab_bootstrap::bootstrap_handler;
 use crewcraft_server::lab_installation::LabInstallation;
 use crewcraft_server::lab_runtime::LabRuntime;
 use crewcraft_server::lab_server::{LabOptions, Timeouts};
-use crewcraft_server::server_look::{LOOK_FILE, LookFiles, THEMES_FOLDER, read};
+use crewcraft_server::server_look::{LOGO_FILE, LOOK_FILE, LookFiles, THEMES_FOLDER, Unchanged, read};
 use crewcraft_server_core::invites::Invite;
 use crewcraft_server_core::new_room::People;
 use crewcraft_theme::BUILTIN;
@@ -382,4 +382,43 @@ fn the_app_of_the_administrator_follows_at_once_and_files_that_do_not_check_out_
     assert_eq!(administer(&mut state.accounts, &asking(ALICE), &remove), Done::Refused(99));
     assert_eq!(administer(&mut state.accounts, &asking(BOB), &remove), Done::Refused(3));
     assert!(fixture.data().join(THEMES_FOLDER).join("example-night.toml").exists());
+}
+
+/// T655.
+#[test]
+fn a_logo_from_the_app_reaches_everybody_and_is_a_file_an_operator_can_replace() {
+    let (fixture, running) = Fixture::new(OFFERED);
+    let endpoint = fixture.endpoint(&running);
+    let (mut alice, mut bob) = (fixture.sign_in(&running, 0), fixture.sign_in(&running, 1));
+    let picture = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/icon/crewcraft.png");
+    let mut done = |command: &str| run(&mut alice, &endpoint, command).unwrap();
+    let said = done(&format!("server-look logo {picture}")).unwrap();
+    assert!(said.contains("pixels"), "{said}");
+    let (hash, look) = bob.server_look([0; 32]).unwrap().unwrap();
+    let logo = look.logo.unwrap();
+    assert!(is_logo(&logo));
+    assert_eq!(fs::read(fixture.data().join(LOGO_FILE)).unwrap(), logo);
+
+    // The operator puts another file there: one that is no logo changes nothing.
+    assert!(done(&format!("server-look logo {}", file!())).is_err());
+    fs::write(fixture.data().join(LOGO_FILE), b"GIF89a").unwrap();
+    assert!(read(&fixture.data()).unwrap_err().to_string().contains(LOGO_FILE));
+    assert_eq!(bob.server_look(hash).unwrap(), None);
+    fs::write(fixture.data().join(LOGO_FILE), &logo).unwrap();
+
+    let said = done("server-look logo none").unwrap();
+    assert!(said.contains("Logo: none"), "{said}");
+    done("server-look logo none").unwrap();
+    assert!(!fixture.data().join(LOGO_FILE).exists());
+    assert_eq!(bob.server_look([0; 32]).unwrap().unwrap().1.logo, None);
+    let audited = audited(&fixture);
+    assert!(audited[0].starts_with("look.logo ") && audited[0].ends_with("pixels"), "{audited:?}");
+    assert_eq!(audited[1], "look.logo none");
+    drop((alice, bob));
+    running.stop();
+
+    // The server takes no other file either.
+    let files = LookFiles::open(&fixture.data()).unwrap();
+    let wrong = files.change(&LookAct::Logo(Some(b"GIF89a".to_vec())), Vec::new(), || true);
+    assert!(matches!(wrong, Err(Unchanged::BadFile)));
 }

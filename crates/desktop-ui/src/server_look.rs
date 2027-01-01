@@ -1,22 +1,25 @@
 //! How the app looks for everybody, set by an administrator of the server (task T654, REQUIREMENTS 2.19): the organization's
-//! name, the theme and the colors to begin with, and themes of its own with who may use them.
+//! name and logo (task T655), the theme and the colors to begin with, and themes of its own with who may use them.
 //!
 //! Owns: the dialog, and the theme that the window shows while somebody tries it, which is nobody else's. Called by: `lib.rs`,
 //! `go_to`, `attach` (the theme file that was chosen) and `administration` (the server's answers). Calls: `colors`, which draws
 //! the window with the tried theme. The app reads the file and says whether it is a theme; what the server takes is its own to
-//! say. A phone adds no theme: its pickers are for what goes in a message.
+//! say. A phone adds no theme and no logo: its pickers are for what goes in a message.
 
 use crewcraft_client_core::administration::AdminAct;
 use crewcraft_client_core::server_look::{Colors, ListedTheme, LookAct, LookNow, LookSettings};
 use crewcraft_theme::{DEFAULT_THEME_ID, Theme, builtin_themes, load_addon};
 use crewcraft_ui_model::Command;
 use crewcraft_ui_model::administration::Administered;
-use egui::{Align2, Button, Id, Key, Label, RichText, Ui, vec2};
+use egui::{Align2, Button, Id, Key, Label, RichText, Ui, Visuals, vec2};
 
 use crate::appearance::Mode;
 use crate::attach::{FilesFor, FilesFrom};
+use crate::logo::Logo;
 use crate::{Action, PHONE_MAX_WIDTH, TOUCH_TARGET, Window, author_text, focus_if, form_field, live_label, one_line, scrolled};
 
+/// How high a logo is drawn here, in points.
+const LOGO: f32 = 32.0;
 /// The longest name of the organization, in characters.
 const MAX_NAME: usize = 64;
 
@@ -30,6 +33,8 @@ pub(crate) struct ServerLook {
     asked: Option<AdminAct>,
     /// How it is on the server; `None` before the first answer.
     now: Option<LookNow>,
+    /// The logo there, when it can be drawn.
+    logo: Option<Logo>,
     /// The id and the name of the themes that every app has; the one without an id is the app's own.
     builtin: Vec<(Option<String>, String)>,
     /// The settings as they are in the form.
@@ -47,8 +52,11 @@ pub(crate) struct ServerLook {
 enum Page {
     #[default]
     Settings,
-    /// The path of a theme file is typed, where the system has no file chooser.
-    Path(String),
+    /// The path of a theme file or of a picture is typed, where the system has no file chooser.
+    Path {
+        path: String,
+        logo: bool,
+    },
     /// A theme that is not on the server yet, or another version of one. This window is drawn with it.
     Trying {
         file: Vec<u8>,
@@ -61,6 +69,12 @@ enum Page {
         whom: Whom,
     },
     Removing(ListedTheme),
+    /// A logo that is not on the server yet.
+    Logo {
+        file: Vec<u8>,
+        logo: Logo,
+    },
+    RemovingLogo,
 }
 
 /// Who may use a theme, as it is being chosen.
@@ -113,6 +127,7 @@ enum Focus {
     Name,
     Save,
     Add,
+    Logo,
     /// "Who may use it" of the theme with this id.
     Who(String),
     /// The first control of a page.
@@ -124,6 +139,8 @@ enum Focus {
 enum Did {
     Save,
     Add,
+    AddLogo,
+    AskRemoveLogo,
     Read(String),
     Give,
     Who(ListedTheme),
@@ -176,6 +193,7 @@ impl ServerLook {
     fn back(&mut self) {
         let focus = match std::mem::take(&mut self.page) {
             Page::For { theme, .. } | Page::Removing(theme) => Focus::Who(theme.id),
+            Page::Logo { .. } | Page::RemovingLogo | Page::Path { logo: true, .. } => Focus::Logo,
             _ => Focus::Add,
         };
         self.focus_to = Some(focus);
@@ -210,7 +228,13 @@ impl ServerLook {
                 self.page = Page::Settings;
                 self.focus_to = Some(Focus::Add);
             }
+            LookAct::Logo(logo) => {
+                let done = if logo.is_some() { "The server has the logo." } else { "The logo is removed." };
+                self.says = format!("{done} The apps of everybody follow within ten minutes.");
+                self.back();
+            }
         }
+        self.logo = now.logo.as_deref().and_then(Logo::read);
         self.now = Some(now);
     }
 }
@@ -263,7 +287,7 @@ impl Window {
     /// A theme file was read, or is none that can be used.
     pub(crate) fn theme_read(&mut self, read: Result<Vec<u8>, String>) {
         let form = &mut self.server_look;
-        if !form.open || !matches!(form.page, Page::Settings | Page::Path(_)) {
+        if !form.open || !matches!(form.page, Page::Settings | Page::Path { logo: false, .. }) {
             return;
         }
         let read = read.and_then(|file| match load_addon(&file) {
@@ -280,15 +304,35 @@ impl Window {
             }
             Err(why) => {
                 form.says = why;
-                form.focus_to = Some(if matches!(form.page, Page::Path(_)) { Focus::First } else { Focus::Add });
+                form.focus_to = Some(if matches!(form.page, Page::Path { .. }) { Focus::First } else { Focus::Add });
             }
         }
     }
 
-    /// Ask for the path of a theme file, as there is no file chooser.
-    pub(crate) fn type_theme_path(&mut self) {
+    /// A logo was made of a picture, or none can be.
+    pub(crate) fn logo_read(&mut self, read: Result<Vec<u8>, String>) {
+        let form = &mut self.server_look;
+        if !form.open || !matches!(form.page, Page::Settings | Page::Path { logo: true, .. }) {
+            return;
+        }
+        let read = read.and_then(|file| Logo::read(&file).map(|logo| (file, logo)).ok_or_else(|| "This picture cannot be used.".to_owned()));
+        match read {
+            Ok((file, logo)) => {
+                form.says.clear();
+                form.page = Page::Logo { file, logo };
+                form.focus_to = Some(Focus::First);
+            }
+            Err(why) => {
+                form.says = why;
+                form.focus_to = Some(if matches!(form.page, Page::Path { .. }) { Focus::First } else { Focus::Logo });
+            }
+        }
+    }
+
+    /// Ask for the path of a theme file, or of a picture for the logo, as there is no file chooser.
+    pub(crate) fn type_look_path(&mut self, logo: bool) {
         if self.server_look.open {
-            self.server_look.page = Page::Path(String::new());
+            self.server_look.page = Page::Path { path: String::new(), logo };
             self.server_look.focus_to = Some(Focus::First);
         }
     }
@@ -342,8 +386,22 @@ impl Window {
                 form.focus_to = Some(Focus::Add);
                 return self.actions.push(Action::ChooseFiles(FilesFor::Theme));
             }
-            Did::Add => return self.type_theme_path(),
-            Did::Read(path) => return self.actions.push(Action::Room(Command::ReadTheme { path: path.into() })),
+            Did::Add => return self.type_look_path(false),
+            Did::AddLogo if self.chooses_files => {
+                form.focus_to = Some(Focus::Logo);
+                return self.actions.push(Action::ChooseFiles(FilesFor::Logo));
+            }
+            Did::AddLogo => return self.type_look_path(true),
+            Did::AskRemoveLogo => {
+                form.page = Page::RemovingLogo;
+                form.focus_to = Some(Focus::First);
+                return;
+            }
+            Did::Read(path) => {
+                let path = path.into();
+                let read = if matches!(form.page, Page::Path { logo: true, .. }) { Command::ReadLogo { path } } else { Command::ReadTheme { path } };
+                return self.actions.push(Action::Room(read));
+            }
             Did::Who(theme) => {
                 form.page = Page::For { whom: Whom::of(&theme.groups), theme };
                 form.focus_to = Some(Focus::First);
@@ -359,7 +417,9 @@ impl Window {
                     Page::Trying { file, whom, .. } => whom.groups().map(|groups| LookAct::Add { file: file.clone(), groups }),
                     Page::For { theme, whom } => whom.groups().map(|groups| LookAct::For { theme: theme.id.clone(), groups }),
                     Page::Removing(theme) => Some(LookAct::Remove { theme: theme.id.clone() }),
-                    Page::Settings | Page::Path(_) => return,
+                    Page::Logo { file, .. } => Some(LookAct::Logo(Some(file.clone()))),
+                    Page::RemovingLogo => Some(LookAct::Logo(None)),
+                    Page::Settings | Page::Path { .. } => return,
                 };
                 match act {
                     Some(act) => act,
@@ -388,6 +448,16 @@ fn button(ui: &mut Ui, text: &str, about: Option<&str>, enabled: bool, focus: Op
         button.scroll_to_me(None);
     }
     button.clicked()
+}
+
+/// The logo on a light and on a dark ground, as people may choose either.
+fn on_both(ui: &mut Ui, logo: &mut Logo) {
+    ui.horizontal_wrapped(|ui| {
+        let wide = ui.available_width() / 2.0 - 32.0;
+        for ground in [Visuals::light().panel_fill, Visuals::dark().panel_fill] {
+            egui::Frame::new().fill(ground).inner_margin(8.0).corner_radius(4.0).show(ui, |ui| logo.draw(ui, LOGO, wide));
+        }
+    });
 }
 
 fn says(ui: &mut Ui, form: &ServerLook) {
@@ -433,6 +503,24 @@ fn settings_ui(ui: &mut Ui, form: &mut ServerLook, from: FilesFrom) -> Option<Di
         // Beside what was pressed, also where the page is longer than the screen.
         says(ui, form);
         ui.add_space(4.0);
+        ui.strong("Logo, beside the name");
+        match &mut form.logo {
+            Some(logo) => on_both(ui, logo),
+            None if now.logo.is_some() => _ = ui.add(Label::new("There is one, and this app cannot draw it.").wrap()),
+            None => _ = ui.label("None yet."),
+        }
+        ui.horizontal_wrapped(|ui| {
+            if from != FilesFrom::Phone {
+                let choose = if now.logo.is_some() { "Choose another logo" } else { "Choose a logo" };
+                if button(ui, choose, None, !waits, Some((&mut form.focus_to, Focus::Logo))) {
+                    did = Some(Did::AddLogo);
+                }
+            }
+            if now.logo.is_some() && button(ui, "Remove the logo", None, !waits, None) {
+                did = Some(Did::AskRemoveLogo);
+            }
+        });
+        ui.add_space(8.0);
         ui.strong("Themes of the organization");
         if now.themes.is_empty() {
             ui.label("None yet.");
@@ -454,7 +542,7 @@ fn settings_ui(ui: &mut Ui, form: &mut ServerLook, from: FilesFrom) -> Option<Di
         }
         ui.add_space(8.0);
         if from == FilesFrom::Phone {
-            ui.add(Label::new("A theme is added on a computer.").wrap());
+            ui.add(Label::new("A logo and themes are added on a computer.").wrap());
         } else if button(ui, "Add a theme", None, !waits, Some((&mut form.focus_to, Focus::Add))) {
             did = Some(Did::Add);
         }
@@ -474,13 +562,25 @@ fn page_ui(ui: &mut Ui, form: &mut ServerLook) -> Option<Did> {
     let mut enter = false;
     let (yes, no, about): (&'static str, &'static str, Option<String>) = match &mut form.page {
         Page::Settings => return None,
-        Page::Path(path) => {
-            heading(ui, "Add a theme".to_owned());
-            let label = ui.label("Path of the theme file");
+        Page::Path { path, logo } => {
+            let (title, what) = if *logo { ("Choose a logo", "Path of the picture") } else { ("Add a theme", "Path of the theme file") };
+            heading(ui, title.to_owned());
+            let label = ui.label(what);
             let field = form_field(ui, one_line(path)).labelled_by(label.id);
             focus_if(&mut form.focus_to, Focus::First, &field);
             enter = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
             ("Try it", "Cancel", None)
+        }
+        Page::Logo { logo, .. } => {
+            heading(ui, "Use this logo?".to_owned());
+            ui.add(Label::new("Nobody else sees it yet. This is how it looks on light and on dark colors.").wrap());
+            on_both(ui, logo);
+            ("Use it", "Cancel", None)
+        }
+        Page::RemovingLogo => {
+            heading(ui, "Remove the logo?".to_owned());
+            ui.add(Label::new("Only the name is shown then. The file goes from the server; you can add it again.").wrap());
+            ("Remove", "Keep it", Some("the logo".to_owned()))
         }
         Page::Trying { theme, mode, whom, .. } => {
             let there = form.now.iter().flat_map(|now| &now.themes).find(|there| there.id == theme.id);
@@ -530,11 +630,11 @@ fn page_ui(ui: &mut Ui, form: &mut ServerLook) -> Option<Did> {
         if pressed || enter && !waits {
             did = match &form.page {
                 Page::Settings => None,
-                Page::Path(path) if path.trim().is_empty() => None,
-                Page::Path(path) => Some(Did::Read(path.trim().to_owned())),
-                Page::Trying { .. } => Some(Did::Give),
+                Page::Path { path, .. } if path.trim().is_empty() => None,
+                Page::Path { path, .. } => Some(Did::Read(path.trim().to_owned())),
+                Page::Trying { .. } | Page::Logo { .. } => Some(Did::Give),
                 Page::For { .. } => Some(Did::SaveWho),
-                Page::Removing(_) => Some(Did::Remove),
+                Page::Removing(_) | Page::RemovingLogo => Some(Did::Remove),
             };
         }
     });

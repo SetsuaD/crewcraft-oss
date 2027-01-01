@@ -35,7 +35,13 @@ impl Drop for Scratch {
 
 fn given() -> ServerLook {
     let theme = BUILTIN[0].1.replacen("id = \"crewcraft\"", "id = \"example-org\"", 1);
-    ServerLook { colors: Colors::Dark, organization: Some("Example Org".into()), theme: Some("example-org".into()), themes: vec![theme.into_bytes()] }
+    ServerLook {
+        colors: Colors::Dark,
+        organization: Some("Example Org".into()),
+        theme: Some("example-org".into()),
+        themes: vec![theme.into_bytes()],
+        logo: None,
+    }
 }
 
 fn id(look: &Appearance) -> &str {

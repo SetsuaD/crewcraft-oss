@@ -7,16 +7,17 @@
 //! - answered `Ok { cursor: 0 }` and then one frame: `u8 tag (205) | u32 id | u8 0` when the app has it already, or
 //!   `u8 tag (205) | u32 id | u8 1 | 32 bytes SHA-256 of the look | look`.
 //! - a look: `u8 colors (0 as the device, 1 light, 2 dark) | str organization (0 to MAX_ORGANIZATION) | str theme (0 to
-//!   MAX_THEME_ID) | u8 n (0 to MAX_THEMES) | n × (u32 length (1 to MAX_THEME) | the theme file)`. An empty name or theme is
-//!   none. `theme` is one of the files or a theme every app has.
+//!   MAX_THEME_ID) | u8 n (0 to MAX_THEMES) | n × (u32 length (1 to MAX_THEME) | the theme file) | logo`. An empty name or theme
+//!   is none. `theme` is one of the files or a theme every app has.
+//! - a logo (task T655): `u32 length (0 to MAX_LOGO) | the PNG file`, and nothing of a file is none. See [`logo_size`].
 //!
 //! An administrator sets all of it from the app (task T654): `administration` has the request and the answer, whose parts are
 //! here, in the order of [`LookAct`] and [`LookNow`]:
 //! - what to do: `u8 0` read; `1` the settings `u8 colors | str organization | str theme`, as above; `2` a theme file to add, or
 //!   to put in place of the one with its id: `u32 length | file | groups`; `3` who may use a theme: `str theme | groups`; `4`
-//!   remove a theme: `str theme`. Groups are `u8 n (0 to MAX_GROUPS) | n × str`, and none is everybody.
+//!   remove a theme: `str theme`; `5` a logo, as above, or none. Groups are `u8 n (0 to MAX_GROUPS) | n × str`, and none is everybody.
 //! - how it is now: the settings, then `u8 n | n × (str id | str name | str version | groups)`, then the names of all groups of
-//!   people there are: `u16 n (0 to people_groups::MAX_GROUPS) | n × str`.
+//!   people there are: `u16 n (0 to people_groups::MAX_GROUPS) | n × str`, then the logo.
 //!
 //! Only the files a person may use are sent to them. What a theme file says is `crewcraft-theme`'s.
 
@@ -31,6 +32,11 @@ pub const SERVER_LOOK_TAG: u8 = 205;
 pub const MAX_THEMES: usize = 8;
 /// The largest theme file, in bytes.
 pub const MAX_THEME: usize = 64 * 1024;
+/// The largest logo, in bytes.
+pub const MAX_LOGO: usize = 64 * 1024;
+/// The widest logo, in pixels: four times as wide as it is high.
+pub const MAX_LOGO_WIDTH: u32 = 640;
+pub const MAX_LOGO_HEIGHT: u32 = 160;
 /// The longest name of an organization, in bytes: 64 characters of any script.
 pub const MAX_ORGANIZATION: usize = 256;
 /// The longest id of a theme, in bytes.
@@ -47,6 +53,19 @@ pub const MAX_GROUPS: usize = 20;
 /// The longest name of a theme, in bytes: 64 characters of any script.
 const MAX_THEME_NAME: usize = 256;
 const MAX_VERSION: usize = 32;
+
+/// How wide and high the PNG picture `file` is, as its first chunk says; `None` for any other file.
+pub fn logo_size(file: &[u8]) -> Option<(u32, u32)> {
+    let sizes = file.strip_prefix(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR")?;
+    let mut pos = 0;
+    Some((read_u32(sizes, &mut pos).ok()?, read_u32(sizes, &mut pos).ok()?))
+}
+
+/// Whether `file` can be a logo: a PNG picture that is not too large. Whether the rest of it is whole is seen where it is drawn.
+pub fn is_logo(file: &[u8]) -> bool {
+    let fits = |(width, height)| (1..=MAX_LOGO_WIDTH).contains(&width) && (1..=MAX_LOGO_HEIGHT).contains(&height);
+    file.len() <= MAX_LOGO && logo_size(file).is_some_and(fits)
+}
 
 /// Light, dark, or as the device is set.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -120,6 +139,8 @@ pub enum LookAct {
     Remove {
         theme: String,
     },
+    /// This PNG file is the logo, or there is none.
+    Logo(Option<Vec<u8>>),
 }
 
 /// A theme of the server's own, as an administrator reads of it.
@@ -139,6 +160,7 @@ pub struct LookNow {
     pub themes: Vec<ListedTheme>,
     /// The names of the server's groups of people, for choosing some.
     pub groups: Vec<String>,
+    pub logo: Option<Vec<u8>>,
 }
 
 fn write_groups(out: &mut Vec<u8>, groups: &[String]) -> Result<(), CodecError> {
@@ -155,15 +177,37 @@ fn read_groups(bytes: &[u8], pos: &mut usize) -> Result<Vec<String>, CodecError>
 }
 
 fn write_file(out: &mut Vec<u8>, file: &[u8]) -> Result<(), CodecError> {
-    let length = u32::try_from(file.len()).ok().filter(|_| is_size(file.len())).ok_or(CodecError::FieldLength)?;
+    if !is_size(file.len()) {
+        return Err(CodecError::FieldLength);
+    }
+    write_bytes(out, file, MAX_THEME)
+}
+
+fn write_logo(out: &mut Vec<u8>, logo: Option<&Vec<u8>>) -> Result<(), CodecError> {
+    if logo.is_some_and(Vec::is_empty) {
+        return Err(CodecError::FieldLength);
+    }
+    write_bytes(out, logo.map_or(&[], Vec::as_slice), MAX_LOGO)
+}
+
+fn write_bytes(out: &mut Vec<u8>, file: &[u8], most: usize) -> Result<(), CodecError> {
+    let length = u32::try_from(file.len()).ok().filter(|_| file.len() <= most).ok_or(CodecError::FieldLength)?;
     out.extend_from_slice(&length.to_be_bytes());
     out.extend_from_slice(file);
     Ok(())
 }
 
 fn read_file(bytes: &[u8], pos: &mut usize) -> Result<Vec<u8>, CodecError> {
+    Some(read_bytes(bytes, pos, MAX_THEME)?).filter(|file| !file.is_empty()).ok_or(CodecError::FieldLength)
+}
+
+fn read_logo(bytes: &[u8], pos: &mut usize) -> Result<Option<Vec<u8>>, CodecError> {
+    Ok(Some(read_bytes(bytes, pos, MAX_LOGO)?).filter(|file| !file.is_empty()))
+}
+
+fn read_bytes(bytes: &[u8], pos: &mut usize, most: usize) -> Result<Vec<u8>, CodecError> {
     let length = read_u32(bytes, pos)? as usize;
-    if !is_size(length) {
+    if length > most {
         return Err(CodecError::FieldLength);
     }
     let file = bytes.get(*pos..*pos + length).ok_or(CodecError::Truncated)?;
@@ -192,6 +236,10 @@ pub(crate) fn write_look_act(out: &mut Vec<u8>, act: &LookAct) -> Result<(), Cod
             out.push(4);
             write_str(out, theme, 1, MAX_THEME_ID)?;
         }
+        LookAct::Logo(logo) => {
+            out.push(5);
+            write_logo(out, logo.as_ref())?;
+        }
     }
     Ok(())
 }
@@ -203,6 +251,7 @@ pub(crate) fn read_look_act(bytes: &[u8], pos: &mut usize) -> Result<LookAct, Co
         [2] => LookAct::Add { file: read_file(bytes, pos)?, groups: read_groups(bytes, pos)? },
         [3] => LookAct::For { theme: read_string(bytes, pos, 1, MAX_THEME_ID)?, groups: read_groups(bytes, pos)? },
         [4] => LookAct::Remove { theme: read_string(bytes, pos, 1, MAX_THEME_ID)? },
+        [5] => LookAct::Logo(read_logo(bytes, pos)?),
         [other] => return Err(CodecError::BadKind(other)),
     })
 }
@@ -218,7 +267,8 @@ pub(crate) fn write_look_now(out: &mut Vec<u8>, now: &LookNow) -> Result<(), Cod
     }
     let count = u16::try_from(now.groups.len()).ok().filter(|_| now.groups.len() <= people_groups::MAX_GROUPS).ok_or(CodecError::FieldLength)?;
     out.extend_from_slice(&count.to_be_bytes());
-    now.groups.iter().try_for_each(|group| write_str(out, group, 1, MAX_NAME))
+    now.groups.iter().try_for_each(|group| write_str(out, group, 1, MAX_NAME))?;
+    write_logo(out, now.logo.as_ref())
 }
 
 pub(crate) fn read_look_now(bytes: &[u8], pos: &mut usize) -> Result<LookNow, CodecError> {
@@ -241,7 +291,7 @@ pub(crate) fn read_look_now(bytes: &[u8], pos: &mut usize) -> Result<LookNow, Co
         return Err(CodecError::FieldLength);
     }
     let groups = (0..count).map(|_| read_string(bytes, pos, 1, MAX_NAME)).collect::<Result<_, _>>()?;
-    Ok(LookNow { settings, themes, groups })
+    Ok(LookNow { settings, themes, groups, logo: read_logo(bytes, pos)? })
 }
 
 /// How the organization wants the app to look. Empty when it says nothing.
@@ -253,6 +303,8 @@ pub struct ServerLook {
     pub theme: Option<String>,
     /// Theme files, as they are on the server.
     pub themes: Vec<Vec<u8>>,
+    /// The organization's logo, a PNG file that may not be whole.
+    pub logo: Option<Vec<u8>>,
 }
 
 impl ServerLook {
@@ -264,6 +316,7 @@ impl ServerLook {
         for theme in &self.themes {
             write_file(&mut out, theme)?;
         }
+        write_logo(&mut out, self.logo.as_ref())?;
         Ok(out)
     }
 
@@ -280,7 +333,8 @@ impl ServerLook {
         for _ in 0..count {
             themes.push(read_file(bytes, &mut pos)?);
         }
-        if pos == bytes.len() { Ok(Self { colors, organization, theme, themes }) } else { Err(CodecError::TrailingBytes) }
+        let logo = read_logo(bytes, &mut pos)?;
+        if pos == bytes.len() { Ok(Self { colors, organization, theme, themes, logo }) } else { Err(CodecError::TrailingBytes) }
     }
 }
 
@@ -331,6 +385,7 @@ mod tests {
             organization: Some("o".repeat(MAX_ORGANIZATION)),
             theme: Some("t".repeat(MAX_THEME_ID)),
             themes: vec![vec![7; MAX_THEME]; MAX_THEMES],
+            logo: Some(vec![7; MAX_LOGO]),
         };
         let look = largest.encode()?;
         let frame = encode_answer(9, Some((&[3; 32], &look)));
@@ -342,11 +397,27 @@ mod tests {
         for refused in [vec![vec![7; MAX_THEME + 1]], vec![Vec::new()], vec![vec![7]; MAX_THEMES + 1]] {
             assert_eq!(ServerLook { themes: refused, ..ServerLook::default() }.encode(), Err(CodecError::FieldLength));
         }
-        let small = ServerLook { organization: Some("Example Org".to_owned()), themes: vec![vec![1, 2], vec![3]], ..ServerLook::default() };
+        for refused in [vec![7; MAX_LOGO + 1], Vec::new()] {
+            assert_eq!(ServerLook { logo: Some(refused), ..ServerLook::default() }.encode(), Err(CodecError::FieldLength));
+        }
+        let small = ServerLook { organization: Some("Example Org".to_owned()), themes: vec![vec![1, 2], vec![3]], ..largest.clone() };
+        let small = ServerLook { logo: Some(vec![4, 5]), ..small };
         let bytes = small.encode()?;
         assert_eq!(ServerLook::decode(&bytes)?, small);
         assert!((0..bytes.len()).all(|end| ServerLook::decode(&bytes[..end]).is_err()));
         assert!(ServerLook::decode(&[bytes, vec![0]].concat()).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn a_picture_of_another_format_or_a_larger_one_is_no_logo() {
+        let png =
+            |width: u32, height: u32| [b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".as_slice(), &width.to_be_bytes(), &height.to_be_bytes(), &[8; 9]].concat();
+        assert_eq!(logo_size(&png(320, 80)), Some((320, 80)));
+        assert!(is_logo(&png(MAX_LOGO_WIDTH, MAX_LOGO_HEIGHT)));
+        assert!(!is_logo(&[png(320, 80), vec![0; MAX_LOGO]].concat()));
+        for other in [png(MAX_LOGO_WIDTH + 1, 80), png(320, MAX_LOGO_HEIGHT + 1), png(0, 80), png(320, 80)[..20].to_vec(), b"GIF89a".to_vec()] {
+            assert!(!is_logo(&other));
+        }
     }
 }

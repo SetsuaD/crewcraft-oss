@@ -371,6 +371,8 @@ pub enum Event {
     },
     /// The theme file of `Command::ReadTheme`, which checked out, or what is wrong with it.
     ThemeRead(Result<Vec<u8>, String>),
+    /// The logo made from the file of `Command::ReadLogo`, or why there is none.
+    LogoRead(Result<Vec<u8>, String>),
     /// What `Command::SetPicture` said holds, or why it does not.
     PictureSet(Result<(), String>),
     /// Whether the server says who writes a message, before every `SignedIn` (task T483).
@@ -2295,6 +2297,7 @@ impl Run {
                 Some(Input::Command(Command::ShowPicture { person })) => self.show_picture(person),
                 Some(Input::Command(Command::SetPicture { path })) => self.set_picture(path.map_or(Ok(Vec::new()), |path| picture_at(&path))),
                 Some(Input::Command(Command::ReadTheme { path })) => self.emit(Event::ThemeRead(crate::look_file::theme_at(&path))),
+                Some(Input::Command(Command::ReadLogo { path })) => self.emit(Event::LogoRead(crate::look_file::logo_at(&path))),
                 Some(Input::PictureCopy(path)) => {
                     // The copy goes here, before the window hears what came of it.
                     let picture = picture_at(&OwnCopy(path).0);

@@ -903,7 +903,9 @@ the name of the address and what became of it, never what it says or who sent it
 ### How the app looks for your organization
 
 A file `appearance.toml` in the data folder gives the apps of everybody who signs in your organization's name, a theme and the
-colors to begin with. The folder `themes` beside it holds themes of your own, one `.toml` file for each.
+colors to begin with. The folder `themes` beside it holds themes of your own, one `.toml` file for each. `logo.png` there is
+your logo: a PNG picture of at most 640 by 160 pixels and 64 KiB, which stands before the name in the title bar and above
+the sign-in page. Choose one that is easy to see on light and on dark colors; its see-through parts stay see-through.
 
 ```toml
 [appearance]
@@ -916,13 +918,15 @@ example-org-night = "night-shift"  # groups of people with commas between them
 ```
 
 An administrator sets all of this in the app instead (Ctrl+K, "Set the look of the app for everybody", or on a phone under
-Account): the name, the theme and the colors to begin with, and who may use a theme. "Add a theme" takes a theme file on
+Account): the name, the logo, the theme and the colors to begin with, and who may use a theme. A logo is made of any PNG, JPEG,
+GIF or WebP picture up to 8192 pixels a side, and shown on light and on dark before the server gets it. "Add a theme" takes a theme file on
 their computer and shows it in their own window first; the server gets it when they say so, and a file with the id of a theme
-that is there takes its place. A phone adds no theme. In the command-line chat it is `server-look`, which says how it is now,
-`server-look name <name>|none`, `server-look theme <id>|none`, `server-look colors device|light|dark`, `server-look add <theme
+that is there takes its place. A phone adds no theme and no logo. In the command-line chat it is `server-look`, which says how it is now,
+`server-look name <name>|none`, `server-look theme <id>|none`, `server-look colors device|light|dark`,
+`server-look logo <picture file>|none`, `server-look add <theme
 file> [| <group>, <group>]`, `server-look for <id> everybody|<group>, <group>` and `server-look remove <id>`. The app writes the
 same files, so both ways can be mixed, but comments in `appearance.toml` are gone afterwards. While the files do not check out,
-the app changes nothing. The audit log has `look.set <name> <theme> <colors>`, `theme.add <id> <groups>`, `theme.for <id>
+the app changes nothing. The audit log has `look.set <name> <theme> <colors>`, `look.logo <size>`, `theme.add <id> <groups>`, `theme.for <id>
 <groups>` and `theme.remove <id>`.
 
 `crewcraft-server look /var/lib/crewcraft` says what the files come to, or what is wrong with them. They count without a
@@ -939,7 +943,7 @@ its sign-in page looks the same the next time. Somebody who signs in on a device
 - The apps get a theme file as it is, with what its comments say.
 - A server does not start with files that do not check out. A server that is already running goes on with what they said
   before and writes the reason to its log.
-- An app from before this, and a guest's page, look as they did. There is no logo yet.
+- An app from before this, and a guest's page, look as they did.
 
 ### Which version of the app people need
 

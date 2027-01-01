@@ -169,8 +169,8 @@ crewcraft-server usage <data-directory> [<days>]
     people who wrote or called, messages, messages of services, files, calls, calls nobody else joined, and minutes of
     calls. Only counts, with tabs between them; the days are in UTC. Imported history and own notes are not counted.
 crewcraft-server look <data-directory>
-    How the organization wants the app to look: its name, and the themes that appearance.toml and the folder themes in the
-    data directory give to the apps of everybody who signs in, or what is wrong with those files. It changes nothing.
+    How the organization wants the app to look: its name, logo and themes, which appearance.toml, logo.png and the folder
+    themes in the data directory give to the apps of everybody who signs in, or what is wrong with those files. It changes nothing.
 crewcraft-server app-release <data-directory> <folder>
     Hand out a new version of the desktop apps: check the signed release in the folder (its .release.toml, that file's
     .sig, and the packages) and keep a copy of it. The apps of people who sign in learn of it at once, without a restart,

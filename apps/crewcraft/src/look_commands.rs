@@ -10,14 +10,14 @@ use crewcraft_proto::administration::AdminAct;
 use crewcraft_proto::server_look::{Colors, LookAct, LookNow};
 use crewcraft_ui_model::administration::Administered;
 
-use crate::look_file::theme_at;
+use crate::look_file::{logo_at, logo_said, theme_at};
 use crate::people_commands::failed;
 use crate::room_commands::printable;
 use crate::server_endpoint::ServerEndpoint;
 use crate::signed_in::SignedInSession;
 
 /// The commands, for the chat's help.
-pub const COMMANDS: &str = "server-look, server-look name <name>|none, server-look theme <id>|none, server-look colors device|light|dark, server-look add <theme file> [| <group>, <group>], server-look for <id> everybody|<group>, <group>, server-look remove <id>";
+pub const COMMANDS: &str = "server-look, server-look name <name>|none, server-look theme <id>|none, server-look colors device|light|dark, server-look logo <picture file>|none, server-look add <theme file> [| <group>, <group>], server-look for <id> everybody|<group>, <group>, server-look remove <id>";
 
 /// Run `command` if it is one of these: what to say, or why it was not done. `None` for any other command.
 pub fn run(session: &mut SignedInSession, endpoint: &ServerEndpoint, command: &str) -> Option<Result<String, String>> {
@@ -48,6 +48,8 @@ fn act_of(session: &mut SignedInSession, endpoint: &ServerEndpoint, what: &str, 
             }
             LookAct::Set(settings)
         }
+        ("logo", "none") => LookAct::Logo(None),
+        ("logo", path) => LookAct::Logo(Some(logo_at(Path::new(path))?)),
         ("add", _) => {
             let (path, groups) = rest.split_once('|').unwrap_or((rest, ""));
             LookAct::Add { file: theme_at(Path::new(path.trim()))?, groups: groups_in(groups) }
@@ -81,6 +83,7 @@ pub(crate) fn look_said(now: &LookNow) -> String {
         format!("Organization: {}", settings.organization.as_deref().map_or("no name given".into(), printable)),
         format!("Theme to begin with: {}", settings.theme.as_deref().map_or("the app's own".into(), printable)),
         format!("Colors: {}", colors_word(settings.colors)),
+        format!("Logo: {}", logo_said(now.logo.as_deref())),
     ];
     lines.extend(now.themes.iter().map(|theme| format!("Theme {}: {}", printable(&theme.id), printable(&theme_line(theme)))));
     if !now.groups.is_empty() {

@@ -45,7 +45,7 @@ pub(crate) fn refusal(act: &AdminAct, code: u16) -> &'static str {
         return match code {
             3 => "That is not allowed. You must be an administrator.",
             4 => "A name has up to 64 characters in one line, and a theme is for up to 20 groups.",
-            6 => "The server does not take this theme file.",
+            6 => "The server does not take this file.",
             9 => "There is no such theme on the server.",
             13 => "The files of the look on the server do not check out. Its log says what is wrong with them.",
             20 => "One of these groups of people does not exist. The operator makes them on the server.",

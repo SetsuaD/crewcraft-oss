@@ -1,7 +1,7 @@
 //! The organization's look for the app (task T653, REQUIREMENTS 2.19): its name in the title bar, the theme and the colors to
-//! begin with, and themes of its own, from files in the data directory.
+//! begin with, its logo (task T655), and themes of its own, from files in the data directory.
 //!
-//! Owns: `appearance.toml` there, the folder `themes` beside it, and what one person's app is given ([`LookFiles::look`]). The
+//! Owns: `appearance.toml` there, `logo.png` and the folder `themes` beside it, and what one person's app is given ([`LookFiles::look`]). The
 //! files are read again for each question, so a change needs no restart; while they do not check out, what they said before
 //! counts. Called by: `main` (`open`, and the command `look`), `stored_device_auth` (a signed-in person's app asks). Calls:
 //! `crewcraft-theme`, which refuses a theme that is hard to read. A theme file reaches the apps as it is, comments too.
@@ -26,7 +26,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crewcraft_proto::mention::is_group_name;
-use crewcraft_proto::server_look::{Colors, ListedTheme, LookAct, LookNow, LookSettings, MAX_GROUPS, MAX_THEME, MAX_THEMES, ServerLook};
+use crewcraft_proto::server_look::{
+    Colors, ListedTheme, LookAct, LookNow, LookSettings, MAX_GROUPS, MAX_LOGO, MAX_LOGO_HEIGHT, MAX_LOGO_WIDTH, MAX_THEME, MAX_THEMES, ServerLook,
+    is_logo, logo_size,
+};
 use crewcraft_strict_toml as toml;
 use crewcraft_theme::{BUILTIN, DEFAULT_THEME_ID, Theme, load_addon};
 
@@ -38,6 +41,8 @@ use crate::server_install::read_file;
 pub const LOOK_FILE: &str = "appearance.toml";
 /// The folder of theme files in the data directory.
 pub const THEMES_FOLDER: &str = "themes";
+/// The logo's file in the data directory.
+pub const LOGO_FILE: &str = "logo.png";
 /// The longest name, in characters, as the app shows it.
 const MAX_ORGANIZATION_CHARS: usize = 64;
 
@@ -59,6 +64,7 @@ pub struct Look {
     pub theme: Option<String>,
     pub colors: Colors,
     pub themes: Vec<OwnTheme>,
+    pub logo: Option<Vec<u8>>,
 }
 
 /// What `appearance.toml` says, with the groups of each theme that has some.
@@ -130,7 +136,21 @@ pub fn read(dir: &Path) -> io::Result<Look> {
     if let Some(id) = look.theme.as_ref().filter(|id| !look.has(id)) {
         return Err(invalid(format!("{LOOK_FILE}: there is no theme \"{id}\"")));
     }
+    look.logo = read_logo(&dir.join(LOGO_FILE))?;
     Ok(look)
+}
+
+fn read_logo(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    if let Err(error) = fs::symlink_metadata(path)
+        && error.kind() == io::ErrorKind::NotFound
+    {
+        return Ok(None);
+    }
+    let bytes = read_file(path, MAX_LOGO as u64, false).map_err(|error| invalid(format!("{LOGO_FILE}: {error}")))?;
+    if !is_logo(&bytes) {
+        return Err(invalid(format!("{LOGO_FILE}: not a PNG picture of at most {MAX_LOGO_WIDTH} by {MAX_LOGO_HEIGHT} pixels")));
+    }
+    Ok(Some(bytes))
 }
 
 /// The `.toml` files in `folder`, by name.
@@ -151,7 +171,7 @@ fn theme_files(folder: &Path) -> io::Result<Vec<PathBuf>> {
 pub enum Unchanged {
     /// The name cannot be used.
     BadText,
-    /// The file is no theme, or one that is hard to read.
+    /// The file is no theme, or one that is hard to read; or no logo.
     BadFile,
     NoSuchTheme,
     NoSuchGroup,
@@ -164,11 +184,12 @@ pub enum Unchanged {
     NotWritten(io::Error),
 }
 
-/// What happens to a file in the folder of themes.
+/// What happens to a file in the folder of themes, or to the logo.
 enum Step {
     Nothing,
     Write(String, Vec<u8>),
     Remove(String),
+    Logo,
 }
 
 impl Look {
@@ -246,6 +267,13 @@ impl Look {
                 self.theme.take_if(|id| id == theme);
                 Ok(Step::Remove(self.themes.remove(at).file))
             }
+            LookAct::Logo(logo) => {
+                if logo.as_ref().is_some_and(|logo| !is_logo(logo)) {
+                    return Err(Unchanged::BadFile);
+                }
+                self.logo.clone_from(logo);
+                Ok(Step::Logo)
+            }
         }
     }
 
@@ -261,6 +289,7 @@ impl Look {
             settings: LookSettings { colors: self.colors, organization: self.organization.clone(), theme: self.theme.clone() },
             themes: self.themes.iter().map(listed).collect(),
             groups,
+            logo: self.logo.clone(),
         }
     }
 
@@ -275,6 +304,7 @@ impl Look {
             format!("Name in the title bar: {}", self.organization.as_deref().unwrap_or("CrewCraft")),
             format!("Theme to begin with: {}", self.theme.as_deref().unwrap_or(DEFAULT_THEME_ID)),
             format!("Colors: {colors}"),
+            format!("Logo: {}", logo_words(self.logo.as_deref())),
         ];
         lines.extend(self.themes.iter().map(|OwnTheme { theme, groups, .. }| {
             let dark = if theme.has_dark() { "light and dark" } else { "light only" };
@@ -294,8 +324,14 @@ impl Look {
             organization: self.organization.clone(),
             theme: self.theme.as_ref().filter(|id| !kept_from(id)).cloned(),
             themes: themes.iter().map(|own| own.bytes.clone()).collect(),
+            logo: self.logo.clone(),
         }
     }
+}
+
+/// How large a logo is, or that there is none.
+pub(crate) fn logo_words(logo: Option<&[u8]>) -> String {
+    logo.and_then(logo_size).map_or("none".to_owned(), |(width, height)| format!("{width} by {height} pixels"))
 }
 
 /// The files of a data directory, as they are now.
@@ -339,7 +375,15 @@ impl LookFiles {
             if look.settings_text() != before {
                 replace(&self.dir, LOOK_FILE, look.settings_text().as_bytes())?;
             }
-            if let Step::Remove(name) = &step { fs::remove_file(folder.join(name)) } else { Ok(()) }
+            match (&step, &look.logo) {
+                (Step::Remove(name), _) => fs::remove_file(folder.join(name)),
+                (Step::Logo, Some(logo)) => replace(&self.dir, LOGO_FILE, logo),
+                (Step::Logo, None) => fs::remove_file(self.dir.join(LOGO_FILE)).or_else(|error| match error.kind() {
+                    io::ErrorKind::NotFound => Ok(()),
+                    _ => Err(error),
+                }),
+                (Step::Nothing | Step::Write(..), _) => Ok(()),
+            }
         };
         write().map_err(Unchanged::NotWritten)?;
         let now = look.now(groups);

@@ -26,6 +26,7 @@ fn title(wanted: &FilesFor) -> &'static str {
         FilesFor::Library { .. } => "Add a version",
         FilesFor::Picture => "Choose a picture",
         FilesFor::Theme => "Choose a theme file",
+        FilesFor::Logo => "Choose a logo",
     }
 }
 
@@ -67,7 +68,7 @@ impl FileChooser {
     pub(crate) fn show(&mut self, wanted: FilesFor, window: &eframe::Frame, context: &Context) {
         let (chosen, answer) = channel();
         let context = context.clone();
-        let what = Asked { title: title(&wanted), several: wanted.several(), pictures: matches!(wanted, FilesFor::Picture) };
+        let what = Asked { title: title(&wanted), several: wanted.several(), pictures: matches!(wanted, FilesFor::Picture | FilesFor::Logo) };
         self.open.push((wanted, answer));
         // When this cannot start, `chosen` is dropped, which `answers` takes for a chooser that could not be shown.
         ask(window, what, move |chose| {

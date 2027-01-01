@@ -2,14 +2,15 @@
 //! so the sign-in page looks like that too, and so does the app without a connection.
 //!
 //! Owns: whether a look arrived whole, reading and writing that file, in the format of `crewcraft_proto::server_look`, reading a
-//! theme file that an administrator gives (task T654), and the command `look` of the text interface. Called by `app`,
+//! theme file or a logo that an administrator gives (tasks T654 and T655), and the command `look` of the text interface. Called by `app`,
 //! `chat_session`, `worker`, `look_commands` and `main`. The server the person signs in to says what is in the file, and it holds
 //! nothing about anyone.
 
 use std::io::Read;
 use std::path::Path;
 
-use crewcraft_proto::server_look::{Colors, LookHash, MAX_THEME, ServerLook};
+use crewcraft_desktop_ui::logo::logo_file;
+use crewcraft_proto::server_look::{Colors, LookHash, MAX_THEME, ServerLook, logo_size};
 use crewcraft_theme::load_addon;
 use sha2::{Digest, Sha256};
 
@@ -18,6 +19,9 @@ use crate::signed_in::SignedInSession;
 
 /// The file's name in the data folder.
 pub const LOOK_FILE: &str = "server-look";
+
+/// The largest image file that is read to make a logo of.
+const MAX_IMAGE: u64 = 64 * 1024 * 1024;
 
 /// What the command list says of `look`.
 pub const COMMANDS: &str = "look";
@@ -29,11 +33,32 @@ pub fn arrived(hash: &LookHash, bytes: &[u8]) -> Option<ServerLook> {
 
 /// The theme file at `path`, or why it cannot be one of a server's.
 pub fn theme_at(path: &Path) -> Result<Vec<u8>, String> {
-    let mut bytes = Vec::new();
-    let file = std::fs::File::open(path).map_err(|error| format!("The file was not read: {error}."))?;
     // One more than is allowed, so that a larger one is refused as that.
-    file.take(MAX_THEME as u64 + 1).read_to_end(&mut bytes).map_err(|error| format!("The file was not read: {error}."))?;
+    let bytes = start_of(path, MAX_THEME as u64 + 1)?;
     load_addon(&bytes).map(|_| bytes).map_err(|error| format!("This theme cannot be used: {error}."))
+}
+
+/// The image file at `path` as an organization's logo, or why it cannot be one.
+pub fn logo_at(path: &Path) -> Result<Vec<u8>, String> {
+    let bytes = start_of(path, MAX_IMAGE + 1)?;
+    if bytes.len() as u64 > MAX_IMAGE {
+        return Err("Choose an image file of at most 64 MB.".to_owned());
+    }
+    logo_file(&bytes)
+        .ok_or_else(|| "This is not a picture the app can read. Use a PNG, JPEG, GIF or WebP file of at most 8192 pixels a side.".to_owned())
+}
+
+/// The first `most` bytes of the file at `path`.
+fn start_of(path: &Path, most: u64) -> Result<Vec<u8>, String> {
+    let unread = |error: std::io::Error| format!("The file was not read: {error}.");
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).and_then(|file| file.take(most).read_to_end(&mut bytes)).map_err(unread)?;
+    Ok(bytes)
+}
+
+/// How large a logo is, or that there is none.
+pub(crate) fn logo_said(logo: Option<&[u8]>) -> String {
+    logo.and_then(logo_size).map_or("none".to_owned(), |(width, height)| format!("{width} by {height} pixels"))
 }
 
 /// What is kept in `dir`. Nothing of a file that is not there, or that does not check out: the server is asked again anyway.
@@ -69,6 +94,7 @@ fn said(look: &ServerLook) -> String {
         format!("Organization: {}", look.organization.as_deref().map_or("no name given".into(), printable)),
         format!("Theme to begin with: {}", look.theme.as_deref().map_or("the app's own".into(), printable)),
         format!("Colors: {colors}"),
+        format!("Logo: {}", logo_said(look.logo.as_deref())),
     ];
     lines.extend(look.themes.iter().map(|file| match load_addon(file) {
         Ok(addon) => format!("Theme {} {}: {}", addon.theme.id, addon.theme.version, printable(&addon.theme.name)),

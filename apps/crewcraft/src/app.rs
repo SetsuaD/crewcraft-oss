@@ -1223,6 +1223,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::AdministrationOffered(offered) => vec![Update::AdministrationOffered(offered)],
         Event::LookOffered(offered) => vec![Update::LookOffered(offered)],
         Event::ThemeRead(file) => vec![Update::ThemeRead(file)],
+        Event::LogoRead(file) => vec![Update::LogoRead(file)],
         Event::Administered { act, answer } => vec![Update::Administered { act, answer }],
         Event::LookIntoOffered(offered) => vec![Update::LookIntoOffered(offered)],
         Event::ServiceLooks(looks) => vec![Update::ServiceLooks(looks)],
@@ -1683,6 +1684,7 @@ impl DesktopApp {
             chooser: crate::file_chooser::FileChooser::default(),
         };
         app.window.set_title(appearance.title());
+        app.window.set_logo(app.server_look.logo.as_deref());
         let (stage, has_camera) = app.controller.call_stage();
         app.window.set_call_stage(stage, has_camera);
         if cfg!(not(any(target_os = "android", target_os = "ios"))) {
@@ -1833,6 +1835,7 @@ impl DesktopApp {
         let dir = self.colors_dir.as_deref();
         let (appearance, mut problems) = appearance_with(dir, &look);
         problems.extend(dir.and_then(|dir| crate::look_file::keep(dir, &look).err()));
+        self.window.set_logo(look.logo.as_deref());
         self.server_look = look;
         self.window.give_look(context, appearance);
         if !problems.is_empty() {

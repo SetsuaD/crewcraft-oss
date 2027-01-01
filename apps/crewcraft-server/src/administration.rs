@@ -47,7 +47,7 @@ use std::sync::Mutex;
 use crate::audit_file::Audit;
 use crate::keeping_admin::AS_SERVER;
 use crate::lab_admin::{self, DisplayFailed, IssuedCode, ProtectedDisplay};
-use crate::server_look::{LookFiles, Unchanged};
+use crate::server_look::{LookFiles, Unchanged, logo_words};
 
 /// What came of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,6 +282,7 @@ fn look_words(act: &LookAct) -> Vec<String> {
         LookAct::Add { file, groups } => vec!["theme.add".into(), id(file), for_whom(groups)],
         LookAct::For { theme, groups } => vec!["theme.for".into(), theme.clone(), for_whom(groups)],
         LookAct::Remove { theme } => vec!["theme.remove".into(), theme.clone()],
+        LookAct::Logo(logo) => vec!["look.logo".into(), logo_words(logo.as_deref())],
     }
 }
 

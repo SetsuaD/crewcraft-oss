@@ -285,6 +285,7 @@ fn the_apps_get_the_name_and_the_themes_they_may_use_also_after_a_change() {
         organization: Some("Example Org".into()),
         theme: Some("example-org".into()),
         themes: vec![theme("example-org").into_bytes()],
+        logo: None,
     };
     assert_eq!(look, given, "the other theme is for two groups she is not in");
     assert_eq!(alice.server_look(hash).unwrap(), None, "she has it already");

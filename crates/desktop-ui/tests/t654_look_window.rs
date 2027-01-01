@@ -83,7 +83,7 @@ fn night(groups: &[&str]) -> ListedTheme {
 }
 
 fn now(settings: LookSettings, themes: Vec<ListedTheme>) -> LookNow {
-    LookNow { settings, themes, groups: vec!["kitchen".into(), "night-shift".into()] }
+    LookNow { settings, themes, groups: vec!["kitchen".into(), "night-shift".into()], logo: None }
 }
 
 /// A theme with a ground of its own, so that one sees whether the window has it.

@@ -472,6 +472,8 @@ mod tests {
             AdminAct::Look(LookAct::Add { file: vec![7; 300], groups: vec!["kitchen".into(), "night-shift".into()] }),
             AdminAct::Look(LookAct::For { theme: "example-org".into(), groups: Vec::new() }),
             AdminAct::Look(LookAct::Remove { theme: "example-org".into() }),
+            AdminAct::Look(LookAct::Logo(Some(vec![7; 300]))),
+            AdminAct::Look(LookAct::Logo(None)),
         ];
         for act in acts {
             let bytes = encode_request(5, &Request::Administer(act.clone())).unwrap();
@@ -537,6 +539,7 @@ mod tests {
                 settings: settings(),
                 themes: vec![theme; MAX_THEMES],
                 groups: vec!["kitchen".into(), "night-shift".into()],
+                logo: Some(vec![1, 2]),
             }),
         ];
         for answer in answers {

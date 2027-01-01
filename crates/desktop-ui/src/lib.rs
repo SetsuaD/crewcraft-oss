@@ -49,6 +49,7 @@ pub mod later;
 mod library_page;
 pub mod licenses;
 pub mod link_cards;
+pub mod logo;
 mod look_into;
 mod markup;
 pub mod meeting_answers;
@@ -445,6 +446,8 @@ pub enum Update {
     LookOffered(bool),
     /// The theme file that `Command::ReadTheme` named, or why it is none.
     ThemeRead(Result<Vec<u8>, String>),
+    /// The logo made from the file that `Command::ReadLogo` named, or why there is none.
+    LogoRead(Result<Vec<u8>, String>),
     /// The answer to `act`, after `Command::Administer`, or why it was not done.
     Administered {
         act: crewcraft_client_core::administration::AdminAct,
@@ -1073,6 +1076,7 @@ impl fmt::Debug for Update {
             Self::LookIntoOffered(offered) => f.debug_tuple("LookIntoOffered").field(offered).finish(),
             Self::LookOffered(offered) => f.debug_tuple("LookOffered").field(offered).finish(),
             Self::ThemeRead(read) => f.debug_tuple("ThemeRead").field(&read.as_ref().map(Vec::len)).finish(),
+            Self::LogoRead(read) => f.debug_tuple("LogoRead").field(&read.as_ref().map(Vec::len)).finish(),
             Self::AdministrationOffered(offered) => f.debug_tuple("AdministrationOffered").field(offered).finish(),
             Self::Administered { answer, .. } => f.debug_struct("Administered").field("done", &answer.is_ok()).finish_non_exhaustive(),
             // What people wrote is not for a log.
@@ -1379,6 +1383,7 @@ pub struct Window {
     composer_height: f32,
     /// The title-bar name: the organization's, or empty for "CrewCraft" (T314).
     title: String,
+    logo: Option<logo::Logo>,
     /// The room search box's text: the list pane shows only rooms whose name contains it (T315).
     room_filter: String,
     show_rooms: Show,
@@ -2294,6 +2299,7 @@ impl Window {
             }
             Update::LookOffered(offered) => self.server_look.offered = offered,
             Update::ThemeRead(read) => self.theme_read(read),
+            Update::LogoRead(read) => self.logo_read(read),
             Update::Administered { act, answer } => self.administered(&act, answer),
             Update::ServiceLooks(looks) => self.look_into.service_looks = looks,
             Update::TeamsLike(offered) => self.new_room.likes_offered = offered,
@@ -2983,6 +2989,7 @@ impl Window {
     }
 
     fn sign_in_ui(&mut self, ui: &mut Ui) {
+        self.logo_at_sign_in(ui);
         screen_heading(ui, &format!("Sign in to {}", self.title()));
         if !self.server.is_empty() {
             ui.label(format!("Server: {}", self.server));
@@ -3104,7 +3111,8 @@ impl Window {
         let buttons = [Some("Search"), Some("Sign out"), status.as_deref(), devices];
         let buttons = buttons.into_iter().flatten().map(|text| text_width(ui, text) + padding + gap);
         let boxes = 2.0 * (SEARCH_WIDTH + gap) + 32.0;
-        texts.iter().sum::<f32>() + buttons.sum::<f32>() + boxes + text_width(ui, &self.email).min(ADDRESS_WIDTH)
+        let logo = self.logo_width(ui.available_width());
+        logo + texts.iter().sum::<f32>() + buttons.sum::<f32>() + boxes + text_width(ui, &self.email).min(ADDRESS_WIDTH)
     }
 
     fn chat_ui(&mut self, ui: &mut Ui) {
@@ -3117,6 +3125,7 @@ impl Window {
             // Too narrow for one row, the search boxes have a row of their own.
             let one_row = ui.available_width() >= self.title_bar_width(ui);
             ui.horizontal(|ui| {
+                self.logo_in_bar(ui);
                 ui.strong(self.title().to_owned());
                 if one_row {
                     ui.add_space(16.0);

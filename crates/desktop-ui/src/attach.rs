@@ -25,6 +25,8 @@ pub enum FilesFor {
     Picture,
     /// A theme for the server (task T654).
     Theme,
+    /// The organization's logo (task T655).
+    Logo,
 }
 
 impl FilesFor {
@@ -73,7 +75,8 @@ impl Window {
             FilesFor::Library { put: Put::Share { share, .. }, .. } => self.type_shared_path(share),
             FilesFor::Library { room, put } => self.type_library_path(&room, put),
             FilesFor::Picture => self.directory.picture.type_a_path(),
-            FilesFor::Theme => self.type_theme_path(),
+            FilesFor::Theme => self.type_look_path(false),
+            FilesFor::Logo => self.type_look_path(true),
         }
     }
 
@@ -98,6 +101,7 @@ impl Window {
             }
             FilesFor::Picture => self.actions.extend(files.pop().map(|path| self.directory.picture.give(Some(path)))),
             FilesFor::Theme => self.actions.extend(files.pop().map(|path| Action::Room(Command::ReadTheme { path }))),
+            FilesFor::Logo => self.actions.extend(files.pop().map(|path| Action::Room(Command::ReadLogo { path }))),
         }
     }
 
