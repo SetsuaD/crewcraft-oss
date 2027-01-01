@@ -83,12 +83,12 @@ unreachable = "warn"
 [profile.dev]
 debug = "line-tables-only"
 
-# Every test is a program of its own, some 500 of them. Without their line tables they take a third of the space; a
-# panic still says its file and line, and a backtrace the names of the functions.
+# Every test is a program of its own, more than 700 of them. Without line tables and symbols they take 10 GB, and the whole
+# gate fits in 20. A panic still says its file and line. For a backtrace with names: CARGO_PROFILE_TEST_STRIP=none.
 [profile.test]
-strip = "debuginfo"
+strip = "symbols"
 
-# Optimised a little: every test is a program with all of these in it, and unoptimised the 500 of them take 26 GB.
+# Optimised a little: every test is a program with all of these in it, and unoptimised 500 of them took 26 GB.
 [profile.dev.package."*"]
 opt-level = 1
 debug = false
