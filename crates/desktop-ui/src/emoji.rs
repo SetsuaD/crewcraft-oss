@@ -4,7 +4,7 @@
 //! lately. Called by the composer and `go_to`, where what is chosen goes into the message box through `format_bar`, and by
 //! a message's More reactions, where it is a reaction to that message.
 //!
-//! They are drawn with the device's own emoji font, which the app finds and `add_emoji_font` takes: Inter has none. A device
+//! They are drawn with the device's own emoji font, which the app finds and `add_emoji_fonts` takes: Inter has none. A device
 //! without one shows boxes, which the dialog says; the names, and what is sent, are right all the same. Inter does have a few
 //! signs that are also emoji, such as the heart, so `runs` tells which parts of a text are drawn with `family()`.
 
@@ -50,15 +50,18 @@ pub(crate) fn family() -> FontFamily {
     FontFamily::Name("emoji".into())
 }
 
-/// Draw emoji with `font`, the device's: first where a text is known to be emoji, and elsewhere after Inter.
-pub fn add_emoji_font(ctx: &Context, font: FontData) {
+/// Draw emoji with `fonts`, the device's, the best first: before Inter where a text is known to be emoji, and after it elsewhere.
+pub fn add_emoji_fonts(ctx: &Context, fonts: Vec<FontData>) {
     let place = |family, priority| InsertFontFamily { family, priority };
     let families = vec![
         place(family(), FontPriority::Highest),
         place(FontFamily::Proportional, FontPriority::Lowest),
         place(FontFamily::Monospace, FontPriority::Lowest),
     ];
-    ctx.add_font(FontInsert { name: "device emoji".into(), data: font, families });
+    // Each one goes before those that are there.
+    for (place, font) in fonts.into_iter().enumerate().rev() {
+        ctx.add_font(FontInsert { name: format!("device emoji {place}"), data: font, families: families.clone() });
+    }
 }
 
 /// `text` in parts that are emoji (`true`) and parts that are not.
