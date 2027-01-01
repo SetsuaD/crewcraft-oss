@@ -606,6 +606,8 @@ impl Connection {
                 || (matches!(request, Request::MeetingNotes(_)) && !notes_on)
                 || (matches!(request, Request::MeetingRoles { .. }) && !meeting_roles_on)
                 || (matches!(request, Request::MeetingSeries(_)) && !series_on)
+                || (matches!(request, Request::MeetingSeries(crewcraft_proto::series::SeriesAct::Plan { .. }))
+                    && self.more & crewcraft_proto::more::SERIES_PLANS == 0)
                 || (matches!(request, Request::MeetingAnswers(_)) && !answers_on)
                 || (matches!(request, Request::FreeTimes(_)) && !times_on)
                 || (matches!(request, Request::CallReport { .. }) && self.more & crewcraft_proto::more::CALL_REPORTS == 0)
@@ -2130,6 +2132,9 @@ fn meetings(
             SeriesAct::From { meeting } => server.series_from(user, *meeting),
             SeriesAct::Change { about, meetings } => server.change_series(user, about, meetings, now_ms),
             SeriesAct::Cancel { meetings } => server.cancel_series(user, meetings, now_ms).map(|()| Vec::new()),
+            SeriesAct::Plan { every, about, meetings, cancelled, starts } => {
+                server.plan_series(user, (*every, about), meetings, cancelled, starts, now_ms)
+            }
         }
         .map(|meetings| (Response::Ok { cursor: meetings.len() as u64 }, Some(Follow::Series(meetings)))),
         Request::MeetingAnswers(act) => match act {

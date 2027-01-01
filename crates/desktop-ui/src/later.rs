@@ -74,8 +74,21 @@ pub fn latest_day(clock: Clock) -> String {
 /// The times after `first_ms` until the end of the day that `last_day` names, at the same time of the day in the clock's
 /// time zone; or what is wrong. One on the 31st is sent on the last day of a shorter month.
 pub fn repeat(clock: Clock, first_ms: u64, every: Every, last_day: &str) -> Result<Repeat, String> {
-    let last_day =
-        NaiveDate::parse_from_str(last_day.trim(), "%Y-%m-%d").map_err(|_| format!("Write the last day like this: {}", latest_day(clock)))?;
+    let times = times_after(clock, first_ms, every, last_day)?;
+    if times.is_empty() {
+        return Err("There is no second time by that last day. Choose a later one.".to_owned());
+    }
+    Ok(Repeat { every, times })
+}
+
+/// The day that `text` names as the last one.
+pub(crate) fn read_day(clock: Clock, text: &str) -> Result<NaiveDate, String> {
+    NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d").map_err(|_| format!("Write the last day like this: {}", latest_day(clock)))
+}
+
+/// The same as `repeat`, where there may be no second time.
+pub(crate) fn times_after(clock: Clock, first_ms: u64, every: Every, last_day: &str) -> Result<Vec<u64>, String> {
+    let last_day = read_day(clock, last_day)?;
     let first = local(clock, first_ms).ok_or("That time cannot be used.")?.naive_utc();
     if every == Every::Weekday && !is_weekday(first.date()) {
         return Err("The first time is on a weekend. Choose a weekday for it.".to_owned());
@@ -91,17 +104,14 @@ pub fn repeat(clock: Clock, first_ms: u64, every: Every, last_day: &str) -> Resu
         }
     };
     let latest = (clock.now_ms)() + MAX_AHEAD_MS;
-    let times: Vec<u64> = (1..=MAX_TIMES)
+    let times = (1..=MAX_TIMES)
         .map_while(day)
         .take_while(|day| *day <= last_day)
         .filter(|day| every != Every::Weekday || is_weekday(*day))
         .map_while(|day| at_local(clock, day.and_time(first.time()).and_utc()))
         .take_while(|at_ms| *at_ms <= latest)
         .collect();
-    if times.is_empty() {
-        return Err("There is no second time by that last day. Choose a later one.".to_owned());
-    }
-    Ok(Repeat { every, times })
+    Ok(times)
 }
 
 /// Why it was not sent.

@@ -2136,9 +2136,14 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
         self.meetings() && self.more & crewcraft_proto::more::MEETING_SERIES != 0
     }
 
+    /// Whether a series can go on differently from one of its meetings on (`more::SERIES_PLANS`, task T646).
+    pub fn series_plans_offered(&self) -> bool {
+        self.series_offered() && self.more & crewcraft_proto::more::SERIES_PLANS != 0
+    }
+
     /// Do `act`: the meetings it made, changed or asked for (task T569). `MeetingSeries`, then its frame.
     pub fn meeting_series(&mut self, act: SeriesAct, deadline: Instant) -> Result<Vec<Occurrence>, ChatError> {
-        if !self.series_offered() {
+        if !self.series_offered() || (matches!(act, SeriesAct::Plan { .. }) && !self.series_plans_offered()) {
             return Err(ChatError::Unsupported);
         }
         let id = self.accepted(Request::MeetingSeries(act), deadline)?;

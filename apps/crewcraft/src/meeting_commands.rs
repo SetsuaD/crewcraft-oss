@@ -14,7 +14,7 @@ use crewcraft_client_core::invitation::{Person, file_name, is_address, mail_name
 use crewcraft_desktop_ui::free_times::{look_between, offers};
 use crewcraft_desktop_ui::later::{every_words, repeat};
 use crewcraft_desktop_ui::meeting_answers::{counts, words};
-use crewcraft_desktop_ui::meeting_series::moved;
+use crewcraft_desktop_ui::meeting_series::{moved, planned};
 use crewcraft_desktop_ui::{attendance_file_name, attendance_words, attended_name, attended_words, dated_time, read_start};
 use crewcraft_proto::answers::{Answer, AnswerAct, Answered};
 use crewcraft_proto::call_acts::CallAct;
@@ -43,8 +43,10 @@ use crate::worker::{
 pub const COMMANDS: &str = "meetings [<weeks from this one>], meeting new <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting change \
                             <number.version> <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting cancel <number.version>, meeting every <day|weekday|week|2weeks|month> \
                             [until <YYYY-MM-DD>] <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting change-following <number.version> \
-                            <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting cancel-following <number.version>, meeting answers <number.version>, meeting answer <number.version> \
+                            <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting cancel-following <number.version>, meeting repeat-following <number.version> <day|weekday|week|2weeks|month> \
+                            [until <YYYY-MM-DD>] <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting answers <number.version>, meeting answer <number.version> \
                             <yes|maybe|no|none>, meeting answer-following <number.version> <yes|maybe|no|none>, meeting times <minutes> [<YYYY-MM-DD>], meeting file <number.version> \
+                            [<weeks from this one> [<folder>]], meeting file-following <number.version> \
                             [<weeks from this one> [<folder>]], meeting attendance <number.version> [file [<folder>]], meeting notes \
                             <number.version> [add <text>|from <file>], meeting roles <number.version> [only presenters [speak] [show] \
                             [share]|everybody|present <person>|present no more <person>], meeting guests \
@@ -60,6 +62,7 @@ const NO_ATTENDANCE: &str = "This server does not tell who came to a meeting.";
 const NO_NOTES: &str = "This server does not keep notes for meetings.";
 const NO_ROLES: &str = "This server does not let anybody choose beforehand who may do what in a meeting.";
 const NO_SERIES: &str = "Meetings cannot repeat on this server.";
+const NO_PLANS: &str = "This server cannot change how often meetings repeat. Cancel those to come and make new ones.";
 const NO_GUESTS: &str = "This server does not offer meetings with guests.";
 
 /// Run `command` for `room` if it is one of these: what to say, or why it was not done. `None` for any other command.
@@ -75,16 +78,20 @@ pub fn run(session: &mut SignedInSession, room: &str, command: &str) -> Option<R
 }
 
 /// `meeting file <number>.<version> [<weeks> [<folder>]]`: a meeting of that week as a calendar file, in Downloads or another
-/// folder. `meeting invite <link> …`: an email that invites guests. `server` is the server's DNS name. `None` for any other
+/// folder. `meeting file-following`, with the same after it: also those after it in its series. `meeting invite <link> …`: an email that invites guests. `server` is the server's DNS name. `None` for any other
 /// command.
 pub fn run_file(session: &mut SignedInSession, server: &str, command: &str) -> Option<Result<String, String>> {
-    let acts: [(&str, FileAct); 2] = [("meeting file", file), ("meeting invite", invite)];
+    let acts: [(&str, FileAct); 3] = [
+        ("meeting file", |session, server, rest| file(session, server, rest, false)),
+        ("meeting file-following", |session, server, rest| file(session, server, rest, true)),
+        ("meeting invite", invite),
+    ];
     let after = |name| command.strip_prefix(name).filter(|rest| rest.is_empty() || rest.starts_with(' '));
     let (act, rest) = acts.into_iter().find_map(|(name, act)| Some((act, after(name)?)))?;
     Some(if session.meetings() { act(session, server, rest) } else { Err(NO_MEETINGS.into()) })
 }
 
-fn file(session: &mut SignedInSession, server: &str, rest: &str) -> Result<String, String> {
+fn file(session: &mut SignedInSession, server: &str, rest: &str, following: bool) -> Result<String, String> {
     let (name, rest) = word(rest);
     let named = named(name)?;
     let (weeks, folder) = word(rest);
@@ -96,7 +103,15 @@ fn file(session: &mut SignedInSession, server: &str, rest: &str) -> Result<Strin
     }
     let (folder, name) = (folder.trim(), file_name(&meeting.title));
     let to = if folder.is_empty() { downloads_path(&name) } else { path_in(Path::new(folder), &name) };
-    let saved = meeting_file::write(meeting, &meeting.room, server, to).map_err(|error| format!("The file could not be written ({error})."))?;
+    let all = if following {
+        if !session.series_offered() {
+            return Err(NO_SERIES.into());
+        }
+        meeting_file::of_series(session, meeting.id).map_err(|error| failed(error, meeting_refusal))?
+    } else {
+        vec![meeting.clone()]
+    };
+    let saved = meeting_file::write_all(&all, &meeting.room, server, to).map_err(|error| format!("The file could not be written ({error})."))?;
     Ok(format!("Saved {}. It does not change when the meeting does.", printable(&saved.display().to_string())))
 }
 
@@ -250,6 +265,7 @@ fn meeting(session: &mut SignedInSession, room: &str, rest: &str) -> Result<Stri
         "every" => return repeated(session, room, rest),
         "change-following" => return change_following(session, rest),
         "cancel-following" => return cancel_following(session, rest),
+        "repeat-following" => return repeat_following(session, rest),
         "answers" => return answers(session, rest),
         "times" => return times(session, room, rest),
         "answer" => return answer(session, rest, false),
@@ -306,6 +322,26 @@ fn change_following(session: &mut SignedInSession, rest: &str) -> Result<String,
     let act = SeriesAct::Change { about: About { duration, title, agenda }, meetings };
     let changed = session.meeting_series(act).map_err(|error| failed(error, meeting_refusal))?;
     Ok(format!("Changed {}.", counted(changed.len())))
+}
+
+/// `meeting repeat-following <number>.<version> <how often> [until <day>] <start> <minutes> <title> [| <agenda>]`: a meeting and
+/// those after it go on that often until that day.
+fn repeat_following(session: &mut SignedInSession, rest: &str) -> Result<String, String> {
+    let (name, rest) = word(rest);
+    let named = named(name)?;
+    let (every, last_day, rest) =
+        every_until(rest).ok_or("After the meeting say how often: day, weekday, week, 2weeks or month. Then until and a day, if you want.")?;
+    let (start_ms, duration, rest) = when(rest)?;
+    let (title, agenda) = about(rest);
+    let all = following(session, named.0)?;
+    if !session.series_plans_offered() {
+        return Err(NO_PLANS.into());
+    }
+    let plan = planned(clock(), &all, named, start_ms, (every, &last_day))?;
+    let (stay, cancelled, new) = (plan.stay.len(), plan.cancelled.len(), plan.starts.len());
+    let act = plan.act(About { duration, title, agenda });
+    session.meeting_series(act).map_err(|error| failed(error, meeting_refusal))?;
+    Ok(format!("{stay} stay, {cancelled} cancelled, {new} new."))
 }
 
 /// `meeting cancel-following <number>.<version>`: a meeting and those after it in its series.

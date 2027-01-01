@@ -2,8 +2,9 @@
 //! changed or cancelled several at once. Each is a meeting like any other, which `meetings` keeps and changes alone; which
 //! belong together, and how often whoever made them said there is one, is in `meetings::Meetings`.
 //!
-//! Owns: `DurableServer::schedule_series/series_between/series_from/change_series/cancel_series`, and `apply`, by which a
-//! record of these takes effect, live and when `meetings::replay` reads the journal. Called by: `connection`.
+//! Owns: `DurableServer::schedule_series/series_between/series_from/change_series/cancel_series/plan_series` (the last for a
+//! series that goes on differently, T646), and `apply`, by which a record of these takes effect, live and when
+//! `meetings::replay` reads the journal. Called by: `connection`.
 //!
 //! The room gets one line for all of them, and the journal one record. Titles and agendas are kept once for a series.
 
@@ -43,36 +44,13 @@ pub(crate) fn apply(server: &mut Server, meetings: &mut Meetings, record: &Meeti
             if *meeting != meetings.next + 1 {
                 return Err(());
             }
-            let (title, agenda): (Arc<str>, Arc<str>) = (about.title.as_str().into(), about.agenda.as_str().into());
-            for start_ms in starts {
-                let id = meetings.next + 1;
-                let made = Meeting {
-                    id,
-                    room: slug.clone(),
-                    owner: actor.clone(),
-                    audience: Audience::Staff,
-                    title: title.clone(),
-                    start_ms: *start_ms,
-                    duration: about.duration,
-                    agenda: agenda.clone(),
-                    version: 1,
-                    cancelled: false,
-                    calls: BTreeSet::new(),
-                };
-                meetings.next = id;
-                meetings.meetings.insert(id, made);
-                meetings.series.insert(id, Series { first: *meeting, every: *every });
-            }
+            add(meetings, (slug, actor), Series { first: *meeting, every: *every }, about, starts);
             let first = meetings.meetings.get(meeting).ok_or(())?;
             let words = format!("scheduled a meeting that repeats ({}, {} times): {}", every_words(*every), starts.len(), schedule_words(first));
             (first, actor, MeetingChange::Scheduled, words)
         }
         MeetingOp::SeriesChanged { slug, meeting, actor, about, meetings: moved, .. } => {
-            let (title, agenda): (Arc<str>, Arc<str>) = (about.title.as_str().into(), about.agenda.as_str().into());
-            for (id, start_ms) in moved {
-                let one = next_version(meetings, slug, *id)?;
-                (one.title, one.agenda, one.start_ms, one.duration) = (title.clone(), agenda.clone(), *start_ms, about.duration);
-            }
+            change(meetings, slug, about, moved)?;
             let first = meetings.meetings.get(meeting).ok_or(())?;
             let words = format!("edited {} meetings that repeat: {}", moved.len(), schedule_words(first));
             (first, actor, MeetingChange::Edited, words)
@@ -84,9 +62,58 @@ pub(crate) fn apply(server: &mut Server, meetings: &mut Meetings, record: &Meeti
             let first = meetings.meetings.get(meeting).ok_or(())?;
             (first, actor, MeetingChange::Cancelled, format!("cancelled {} meetings that repeat: {}", ids.len(), first.title))
         }
+        MeetingOp::SeriesPlanned { slug, meeting, actor, every, about, meetings: moved, cancelled, starts, .. } => {
+            change(meetings, slug, about, moved)?;
+            for id in cancelled {
+                next_version(meetings, slug, *id)?.cancelled = true;
+            }
+            let series = Series { first: meetings.series.get(meeting).ok_or(())?.first, every: *every };
+            meetings.series.extend(moved.iter().map(|(id, _)| (*id, series)));
+            // The new ones are called by whoever called the others, also when an admin of the room plans them.
+            let owner = meetings.meetings.get(meeting).ok_or(())?.owner.clone();
+            add(meetings, (slug, &owner), series, about, starts);
+            let first = meetings.meetings.get(meeting).ok_or(())?;
+            let counts = format!("{} stay, {} cancelled, {} new", moved.len(), cancelled.len(), starts.len());
+            let words = format!("changed when a meeting repeats ({}; {counts}): {}", every_words(*every), schedule_words(first));
+            (first, actor, MeetingChange::Edited, words)
+        }
         _ => return Err(()),
     };
     server.meeting_line(&meeting.room, actor, meeting.id, change, meeting.version, &text).map(|_| ()).map_err(|_| ())
+}
+
+/// Make a meeting of `series` in `slug`, called by `owner`, at each of `starts`.
+fn add(meetings: &mut Meetings, (slug, owner): (&String, &String), series: Series, about: &About, starts: &[u64]) {
+    let (title, agenda): (Arc<str>, Arc<str>) = (about.title.as_str().into(), about.agenda.as_str().into());
+    for start_ms in starts {
+        let id = meetings.next + 1;
+        let made = Meeting {
+            id,
+            room: slug.clone(),
+            owner: owner.clone(),
+            audience: Audience::Staff,
+            title: title.clone(),
+            start_ms: *start_ms,
+            duration: about.duration,
+            agenda: agenda.clone(),
+            version: 1,
+            cancelled: false,
+            calls: BTreeSet::new(),
+        };
+        meetings.next = id;
+        meetings.meetings.insert(id, made);
+        meetings.series.insert(id, series);
+    }
+}
+
+/// Each of `moved` is `about` this and begins at its new start.
+fn change(meetings: &mut Meetings, slug: &str, about: &About, moved: &[(u64, u64)]) -> Result<(), ()> {
+    let (title, agenda): (Arc<str>, Arc<str>) = (about.title.as_str().into(), about.agenda.as_str().into());
+    for (id, start_ms) in moved {
+        let one = next_version(meetings, slug, *id)?;
+        (one.title, one.agenda, one.start_ms, one.duration) = (title.clone(), agenda.clone(), *start_ms, about.duration);
+    }
+    Ok(())
 }
 
 /// The meeting `id` of a series in `slug` that can still be changed, one version further.
@@ -130,13 +157,14 @@ impl DurableServer {
         Ok(self.occurrences(page.meetings.iter().map(|meeting| meeting.id)))
     }
 
-    /// The meetings of the series of `meeting`, from it on, that can still be changed; none when it is not of a series.
+    /// The meetings of the series of `meeting`, from its start on, that can still be changed; none when it is not of a series.
     pub fn series_from(&self, user: &str, meeting: u64) -> Result<Vec<Occurrence>, MeetingError> {
-        self.visible(user, meeting).ok_or(MeetingError::NoSuchMeeting)?;
+        let from_ms = self.visible(user, meeting).ok_or(MeetingError::NoSuchMeeting)?.start_ms;
         let Some(series) = self.meetings.series.get(&meeting) else { return Ok(Vec::new()) };
-        let rest = self.meetings.series.range(meeting..).take_while(|(_, of)| of.first == series.first);
-        let open = |id: &u64| self.meetings.meetings.get(id).is_some_and(Meeting::open);
-        Ok(self.occurrences(rest.map(|(id, _)| *id).filter(open)))
+        // Some were perhaps added later (T646), so their numbers do not follow each other.
+        let of_it = self.meetings.series.range(series.first..).filter(|(_, of)| of.first == series.first).map(|(id, _)| *id);
+        let rest = |id: &u64| self.meetings.meetings.get(id).is_some_and(|one| one.open() && (one.start_ms, *id) >= (from_ms, meeting));
+        Ok(self.occurrences(of_it.filter(rest)))
     }
 
     /// Change several meetings of one series, all or none, with the checks of `edit_meeting` for each.
@@ -158,6 +186,35 @@ impl DurableServer {
         let meetings: Vec<u64> = meetings.iter().map(|(meeting, _)| *meeting).collect();
         let Some(&meeting) = meetings.first() else { return Err(MeetingError::BadField) };
         self.series_done(MeetingOp::SeriesCancelled { slug, meeting, actor: actor.to_owned(), now_ms, meetings })
+    }
+
+    /// A series goes on differently (task T646): `meetings` of it stay and change as by `change_series`, `cancelled` are cancelled
+    /// as by `cancel_series`, and there is a new one at each of `starts`, which go up; all or none. What those that stay are now,
+    /// and the new ones.
+    pub fn plan_series(
+        &mut self,
+        actor: &str,
+        (every, about): (Every, &About),
+        meetings: &[Moved],
+        cancelled: &[(u64, u64)],
+        starts: &[u64],
+        now_ms: u64,
+    ) -> Result<Vec<Occurrence>, MeetingError> {
+        self.check_alive().map_err(MeetingError::Durable)?;
+        let Some(&Moved { meeting, .. }) = meetings.first() else { return Err(MeetingError::BadField) };
+        let slug = self.changeable_together(actor, meetings.iter().map(|one| (one.meeting, one.version)).chain(cancelled.iter().copied()))?;
+        let latest = now_ms.saturating_add(MAX_AHEAD_MS);
+        let go_up = starts.is_sorted_by(|before, after| before < after);
+        if meetings.len() + starts.len() > MAX_OCCURRENCES || !go_up || starts.last().is_some_and(|last| *last > latest) {
+            return Err(MeetingError::BadField);
+        }
+        let about = trimmed(about, meetings.iter().map(|one| one.start_ms).chain(starts.iter().copied()), now_ms)?;
+        let first_new = self.meetings.next + 1;
+        let moved: Vec<(u64, u64)> = meetings.iter().map(|one| (one.meeting, one.start_ms)).collect();
+        let cancelled = cancelled.iter().map(|(meeting, _)| *meeting).collect();
+        let (actor, starts, new) = (actor.to_owned(), starts.to_vec(), starts.len());
+        self.series_done(MeetingOp::SeriesPlanned { slug, meeting, actor, now_ms, every, about, meetings: moved, cancelled, starts })?;
+        Ok(self.occurrences(meetings.iter().map(|one| one.meeting).chain((first_new..).take(new))))
     }
 
     fn series_done(&mut self, record: MeetingOp) -> Result<(), MeetingError> {

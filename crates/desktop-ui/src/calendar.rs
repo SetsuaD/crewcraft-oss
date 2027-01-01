@@ -155,6 +155,8 @@ enum Pick {
     Join(String, u64),
     Lobby(String, u64, String),
     File(Meeting),
+    /// The meeting and those after it in its series.
+    SeriesFile(Meeting),
     Attendance(Meeting),
     Notes(Meeting),
     Roles(Meeting),
@@ -560,6 +562,12 @@ impl Window {
                     {
                         pick = Some(Pick::File(meeting.clone()));
                     }
+                    if meeting.state == MeetingState::Scheduled
+                        && self.calendar.series.repeats(meeting.id)
+                        && ui.button(format!("Save {} and those after it as a calendar file", meeting.title)).clicked()
+                    {
+                        pick = Some(Pick::SeriesFile(meeting.clone()));
+                    }
                     if self.notes.offered && !cancelled {
                         let notes = ui.button(format!("Notes of {}", meeting.title));
                         focus_if(&mut self.calendar.focus_to, Return::Notes(meeting.id), &notes);
@@ -664,9 +672,12 @@ impl Window {
             });
         }
         let start_ms = read_start(self.clock, &form.start);
-        choice_part(ui, "repeat", |ui| match (repeat, form.meeting, self.calendar.series.after(form.meeting)) {
-            (Some(clock), 0, _) if form.guest.is_none() => form.repeat.new_ui(ui, clock, start_ms),
-            (Some(_), 1.., after @ 1..) => form.repeat.change_ui(ui, after),
+        let series = &self.calendar.series;
+        choice_part(ui, "repeat", |ui| match (repeat, form.meeting) {
+            (Some(clock), 0) if form.guest.is_none() => form.repeat.new_ui(ui, clock, start_ms),
+            (Some(clock), 1..) if series.goes_on(form.meeting) => {
+                form.repeat.change_ui(ui, clock, series, (form.meeting, form.version), start_ms);
+            }
             _ => {}
         });
         let enter = fields.iter().any(|field| field.lost_focus()) && ui.input(|input| input.key_pressed(Key::Enter));
@@ -712,6 +723,10 @@ impl Window {
             Pick::File(meeting) => {
                 let place = self.label(&meeting.room);
                 self.actions.push(Action::Room(Command::MeetingFile { meeting, place, to: None }));
+            }
+            Pick::SeriesFile(meeting) => {
+                let place = self.label(&meeting.room);
+                self.actions.push(Action::Room(Command::SeriesFile { meeting, place, to: None }));
             }
             Pick::Attendance(meeting) => self.open_attendance(meeting),
             Pick::Notes(meeting) => self.open_notes(meeting),

@@ -127,8 +127,10 @@
 //!   str title | str agenda | u32 count | count x u64 start_ms`; kind 8 several of a series changed, `meeting` the first of
 //!   them: `str actor | u64 now_ms | u16 duration | str title | str agenda | u32 count | count x (u64 meeting | u64
 //!   start_ms)`; kind 9 several of a series cancelled: `str actor | u64 now_ms | u32 count | count x u64 meeting`; kind 10
-//!   whether somebody comes (task T570): `str actor | u64 now_ms | u8 answer | u32 count | count x u64 meeting`. Each
-//!   that 8 and 9 name is one version further
+//!   whether somebody comes (task T570): `str actor | u64 now_ms | u8 answer | u32 count | count x u64 meeting`; kind 11 a
+//!   series planned anew (task T646), `meeting` the first that stays: `str actor | u64 now_ms | u8 every | u16 duration | str
+//!   title | str agenda | u32 count | count x (u64 meeting | u64 start_ms) | u32 count | count x u64 meeting, cancelled | u32
+//!   count | count x u64 start_ms, each a new meeting`. Each that 8, 9 and 11 name is one version further
 //! - tag 24 `ImportFiles` (task T350e): `str slug | str key | u8 count | count × (str name | u64 size | u8 stored (0 or
 //!   1) | [16 file id when stored])`, the message's whole file list
 //! - tag 52 `ImportDetails` (task T350g): `str slug | str key | u64 quoted (0 for none, or as it was) | u16 count | count
@@ -170,6 +172,19 @@ pub enum MeetingOp {
     SeriesChanged { slug: String, meeting: u64, actor: String, now_ms: u64, about: About, meetings: Vec<(u64, u64)> },
     /// Several meetings of a series are cancelled. `meeting` is the first of them.
     SeriesCancelled { slug: String, meeting: u64, actor: String, now_ms: u64, meetings: Vec<u64> },
+    /// A series goes on differently (task T646): several of its meetings stay, each with its new start, others are `cancelled`, and
+    /// there is a new one at each of `starts`. `meeting` is the first that stays.
+    SeriesPlanned {
+        slug: String,
+        meeting: u64,
+        actor: String,
+        now_ms: u64,
+        every: Every,
+        about: About,
+        meetings: Vec<(u64, u64)>,
+        cancelled: Vec<u64>,
+        starts: Vec<u64>,
+    },
     /// `actor` said whether they come to `meetings`, or took that back (task T570, `answers`). `meeting` is one of those asked.
     Answered { slug: String, meeting: u64, actor: String, now_ms: u64, answer: Option<Answer>, meetings: Vec<u64> },
 }
@@ -2585,6 +2600,14 @@ fn encode_meeting(out: &mut Vec<u8>, record: &MeetingOp) -> Result<(), CodecErro
             out.push(answer.map_or(0, Answer::code));
             encode_numbers(out, meetings.iter().map(|meeting| [*meeting]))?;
         }
+        MeetingOp::SeriesPlanned { slug, meeting, actor, now_ms, every, about, meetings, cancelled, starts } => {
+            encode_series_head(out, 11, (slug, *meeting, actor, *now_ms))?;
+            out.push(every.code());
+            encode_about(out, about)?;
+            encode_numbers(out, meetings.iter().map(|(meeting, start_ms)| [*meeting, *start_ms]))?;
+            encode_numbers(out, cancelled.iter().map(|meeting| [*meeting]))?;
+            encode_numbers(out, starts.iter().map(|start_ms| [*start_ms]))?;
+        }
     }
     Ok(())
 }
@@ -2637,7 +2660,7 @@ fn decode_roles(bytes: &[u8], pos: &mut usize) -> Result<(u8, Vec<String>), Code
 
 fn decode_meeting(bytes: &[u8], pos: &mut usize) -> Result<MeetingOp, CodecError> {
     let [kind] = decode_array::<1>(bytes, pos)?;
-    if !(1..=10).contains(&kind) {
+    if !(1..=11).contains(&kind) {
         return Err(CodecError::BadKind(kind));
     }
     let slug = decode_str(bytes, pos)?;
@@ -2668,6 +2691,13 @@ fn decode_meeting(bytes: &[u8], pos: &mut usize) -> Result<MeetingOp, CodecError
             let [answer] = decode_array::<1>(bytes, pos)?;
             let answer = Answer::from_code(answer)?;
             return Ok(MeetingOp::Answered { slug, meeting, actor, now_ms, answer, meetings: decode_numbers(bytes, pos, decode_u64)? });
+        }
+        11 => {
+            let [every] = decode_array::<1>(bytes, pos)?;
+            let (every, about) = (Every::from_code(every)?, decode_about(bytes, pos)?);
+            let meetings = decode_numbers(bytes, pos, |bytes, pos| Ok((decode_u64(bytes, pos)?, decode_u64(bytes, pos)?)))?;
+            let (cancelled, starts) = (decode_numbers(bytes, pos, decode_u64)?, decode_numbers(bytes, pos, decode_u64)?);
+            return Ok(MeetingOp::SeriesPlanned { slug, meeting, actor, now_ms, every, about, meetings, cancelled, starts });
         }
         _ => {}
     }

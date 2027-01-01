@@ -1,9 +1,9 @@
 //! Meetings that repeat, in the Calendar (task T569): how often a new one is and until when, and whether a change or a
-//! cancellation is of one meeting or also of those after it.
+//! cancellation is of one meeting or also of those after it. Those can also go on differently from then on (T646).
 //!
 //! Owns: `Series` (which of the week's meetings repeat, and what follows the one being changed), `Choice` (what a form says
-//! about it) and `moved`. Called by: `calendar`, which has the form and the week, and `Window::apply`; `moved` also by the
-//! command line. Calls: `later::repeat`, which works out the times here, where the person's time zone is known, so that
+//! about it), `moved` and `planned`. Called by: `calendar`, which has the form and the week, and `Window::apply`; `moved` and
+//! `planned` also by the command line. Calls: `later::repeat`, which works out the times here, where the person's time zone is known, so that
 //! "every Monday at 8" stays at 8 when the clocks change.
 //!
 //! What was chosen goes out as `Command::Series` and comes back in `Update::Series`, with what the server said.
@@ -15,7 +15,7 @@ use crewcraft_client_core::series::{About, Moved, Occurrence, SeriesAct};
 use crewcraft_ui_model::Command;
 use egui::{RichText, Ui};
 
-use crate::later::{every_words, latest_day, repeat};
+use crate::later::{every_words, latest_day, read_day, repeat, times_after, written};
 use crate::new_room::part;
 use crate::quiet::{at_local, local};
 use crate::{Action, Clock, Window, live_label, shown_time};
@@ -24,6 +24,8 @@ use crate::{Action, Clock, Window, live_label, shown_time};
 #[derive(Default)]
 pub(crate) struct Series {
     offered: bool,
+    /// A series can go on differently from one of its meetings on (T646).
+    plans: bool,
     /// How often there is one, for each meeting of the week that repeats.
     every: BTreeMap<u64, Every>,
     /// The meeting that is being changed or cancelled, and those of its series from it on.
@@ -46,6 +48,24 @@ impl Series {
         self.from(meeting).iter().map(|one| one.meeting).filter(|one| *one != meeting).collect()
     }
 
+    /// Whether the form of `meeting` can also be about those after it, or about more of them.
+    pub(crate) fn goes_on(&self, meeting: u64) -> bool {
+        self.after(meeting) > 0 || (self.plans && !self.from(meeting).is_empty())
+    }
+
+    /// Whether `meeting` of this week repeats.
+    pub(crate) fn repeats(&self, meeting: u64) -> bool {
+        self.every.contains_key(&meeting)
+    }
+
+    /// How often there is one from `meeting` on, and the day of the last one.
+    fn rhythm(&self, clock: Clock, meeting: u64) -> Option<(Every, String)> {
+        let all = self.from(meeting);
+        let every = all.iter().find(|one| one.meeting == meeting)?.every;
+        let last = written(clock, all.iter().map(|one| one.start_ms).max()?);
+        Some((every, last.split(' ').next()?.to_owned()))
+    }
+
     fn from(&self, meeting: u64) -> &[Occurrence] {
         let of = self.following.as_ref().filter(|(of, all)| *of == meeting && all.iter().any(|one| one.meeting == meeting));
         of.map_or(&[], |(_, all)| all)
@@ -61,7 +81,7 @@ impl Series {
 /// What the form says about repeating.
 #[derive(Default)]
 pub(crate) struct Choice {
-    /// For a new meeting: how often there is one, until `last_day`.
+    /// How often there is one, until `last_day`: for a new meeting, and for a change of several once it says so.
     every: Option<Every>,
     last_day: String,
     /// For a change: those after the meeting are changed too.
@@ -75,19 +95,12 @@ impl Choice {
 
     /// The radio buttons for a new meeting that begins at `start_ms`, if what is written is a time.
     pub(crate) fn new_ui(&mut self, ui: &mut Ui, clock: Clock, start_ms: Option<u64>) {
-        ui.label("Repeat");
-        ui.horizontal_wrapped(|ui| {
-            ui.radio_value(&mut self.every, None, "Once");
-            for every in Every::ALL {
-                ui.radio_value(&mut self.every, Some(every), every_words(every));
-            }
-        });
+        self.rhythm_ui(ui, true);
         let Some(every) = self.every else { return };
         if self.last_day.is_empty() {
             self.last_day = latest_day(clock);
         }
-        let label = ui.label("Last day");
-        ui.add(crate::one_line(&mut self.last_day).char_limit(40).desired_width(120.0)).labelled_by(label.id);
+        self.last_day_ui(ui);
         // What is wrong is said when it is to be saved.
         let words = start_ms.and_then(|first| repeat(clock, first, every, &self.last_day).ok()).and_then(|repeat| {
             let last = shown_time(Some(clock), *repeat.times.last()?);
@@ -96,17 +109,114 @@ impl Choice {
         live_label(ui, "crewcraft-meeting-repeats", RichText::new(words.unwrap_or_default()));
     }
 
-    /// Whether the `after` meetings after the one in the form are changed too.
-    pub(crate) fn change_ui(&mut self, ui: &mut Ui, after: usize) {
+    fn rhythm_ui(&mut self, ui: &mut Ui, once: bool) {
+        ui.label("Repeat");
+        ui.horizontal_wrapped(|ui| {
+            if once {
+                ui.radio_value(&mut self.every, None, "Once");
+            }
+            for every in Every::ALL {
+                ui.radio_value(&mut self.every, Some(every), every_words(every));
+            }
+        });
+    }
+
+    fn last_day_ui(&mut self, ui: &mut Ui) {
+        let label = ui.label("Last day");
+        ui.add(crate::one_line(&mut self.last_day).char_limit(40).desired_width(120.0)).labelled_by(label.id);
+    }
+
+    /// Whether those after `meeting`, which the form has at `version` and lets begin at `start_ms`, are changed too, and how
+    /// they go on.
+    pub(crate) fn change_ui(&mut self, ui: &mut Ui, clock: Clock, series: &Series, named: (u64, u64), start_ms: Option<u64>) {
+        let after = series.after(named.0);
         ui.label("This meeting repeats. Change");
         ui.horizontal_wrapped(|ui| {
             ui.radio_value(&mut self.all, false, "Only this one");
-            ui.radio_value(&mut self.all, true, format!("This one and the {after} after it"));
+            let words = if after == 0 { "This one and those to come".to_owned() } else { format!("This one and the {after} after it") };
+            ui.radio_value(&mut self.all, true, words);
         });
-        if self.all {
+        if !self.all {
+            return;
+        }
+        if after > 0 {
             ui.label("They all get this title, length and agenda. If you change the start, they move by as much.");
         }
+        let Some((every, last_day)) = series.rhythm(clock, named.0).filter(|_| series.plans) else { return };
+        if self.every.is_none() {
+            (self.every, self.last_day) = (Some(every), last_day);
+        }
+        self.rhythm_ui(ui, false);
+        self.last_day_ui(ui);
+        // What is wrong is said when it is to be saved.
+        let plan = start_ms.and_then(|start_ms| self.plan(clock, series, named, start_ms)?.ok());
+        live_label(ui, "crewcraft-meeting-repeats", RichText::new(plan.map(|plan| plan.words(clock)).unwrap_or_default()));
     }
+
+    /// How the meetings after `meeting` go on, if that is to be different from how they do.
+    fn plan(&self, clock: Clock, series: &Series, named: (u64, u64), start_ms: u64) -> Option<Result<Planned, String>> {
+        let (every, last_day) = series.rhythm(clock, named.0).filter(|_| series.plans)?;
+        let wanted = self.every.filter(|wanted| *wanted != every || self.last_day.trim() != last_day)?;
+        Some(planned(clock, series.from(named.0), named, start_ms, (wanted, &self.last_day)))
+    }
+}
+
+/// How a series goes on from one of its meetings on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Planned {
+    pub every: Every,
+    /// Those that stay, each with its start.
+    pub stay: Vec<Moved>,
+    pub cancelled: Vec<(u64, u64)>,
+    /// When there are more.
+    pub starts: Vec<u64>,
+}
+
+impl Planned {
+    pub fn act(self, about: About) -> SeriesAct {
+        SeriesAct::Plan { every: self.every, about, meetings: self.stay, cancelled: self.cancelled, starts: self.starts }
+    }
+
+    /// What comes of it, before it is saved.
+    fn words(&self, clock: Clock) -> String {
+        let last = self.stay.iter().map(|one| one.start_ms).chain(self.starts.iter().copied()).max().unwrap_or_default();
+        let (stay, cancelled, new) = (self.stay.len(), self.cancelled.len(), self.starts.len());
+        format!("{} then, the last {}: {stay} stay, {cancelled} cancelled, {new} new.", count(stay + new), shown_time(Some(clock), last))
+    }
+}
+
+fn count(count: usize) -> String {
+    if count == 1 { "1 meeting".to_owned() } else { format!("{count} meetings") }
+}
+
+/// The `meetings` of a series from `meeting` on go on with one of each `every` until `last_day`; `meeting` begins at `start_ms`
+/// and is seen at `version`, as for `moved`. Or what is wrong.
+///
+/// When they go on as often as before, only the end changes: one that was moved stays where it is, and one that was cancelled
+/// stays so. Otherwise those stay that are at one of the new times, and there is a new one at each of the others.
+pub fn planned(
+    clock: Clock,
+    meetings: &[Occurrence],
+    (meeting, version): (u64, u64),
+    start_ms: u64,
+    (every, last_day): (Every, &str),
+) -> Result<Planned, String> {
+    let moved = moved(clock, meetings, (meeting, version), start_ms).ok_or("The meetings after it cannot be moved to that time.")?;
+    let (mut starts, last_day) = (times_after(clock, start_ms, every, last_day)?, read_day(clock, last_day)?);
+    if local(clock, start_ms).is_none_or(|start| start.date_naive() > last_day) {
+        return Err("The last day is before this meeting. Choose a later one.".to_owned());
+    }
+    let as_before = meetings.iter().any(|one| one.meeting == meeting && one.every == every);
+    let in_time = |at_ms: u64| local(clock, at_ms).is_some_and(|at| at.date_naive() <= last_day);
+    let stays = |one: &Moved| one.meeting == meeting || if as_before { in_time(one.start_ms) } else { starts.contains(&one.start_ms) };
+    let (stay, gone): (Vec<Moved>, Vec<Moved>) = moved.iter().partition(|one| stays(one));
+    if as_before {
+        let last = moved.iter().map(|one| one.start_ms).max();
+        starts.retain(|at_ms| Some(*at_ms) > last);
+    } else {
+        starts.retain(|at_ms| stay.iter().all(|one| one.start_ms != *at_ms));
+    }
+    Ok(Planned { every, stay, cancelled: gone.iter().map(|one| (one.meeting, one.version)).collect(), starts })
 }
 
 /// Meetings of a series so that `meeting` begins at `start_ms` and the others move by as much, as clocks show it in the
@@ -127,6 +237,10 @@ pub fn moved(clock: Clock, meetings: &[Occurrence], (meeting, version): (u64, u6
 impl Window {
     pub(crate) fn series_offered(&mut self, offered: bool) {
         self.calendar.series = Series { offered, ..Series::default() };
+    }
+
+    pub(crate) fn series_plans_offered(&mut self, offered: bool) {
+        self.calendar.series.plans = offered;
     }
 
     /// Whether a new meeting can repeat: its times need a clock.
@@ -157,6 +271,12 @@ impl Window {
                 let starts = std::iter::once(start_ms).chain(repeat.times).collect();
                 SeriesAct::Make { room: room.to_owned(), every, about: about.clone(), starts }
             }),
+            (1.., _)
+                if choice.all
+                    && let Some(plan) = choice.plan(clock, &self.calendar.series, (meeting, version), start_ms) =>
+            {
+                plan.map(|plan| plan.act(about.clone()))
+            }
             (1.., _) if choice.all => {
                 let meetings = moved(clock, self.calendar.series.from(meeting), (meeting, version), start_ms);
                 let meetings = meetings.ok_or_else(|| "The meetings after it cannot be moved to that time.".to_owned());
@@ -169,7 +289,6 @@ impl Window {
 
     /// The server's answer to `act`; when it refused, whether that was because somebody else was first, and why.
     pub(crate) fn series_told(&mut self, act: SeriesAct, answer: Result<Vec<Occurrence>, (bool, String)>) {
-        let count = |count: usize| if count == 1 { "1 meeting".to_owned() } else { format!("{count} meetings") };
         let done = match (act, answer) {
             (SeriesAct::Between { .. }, Ok(meetings)) => {
                 self.calendar.series.every = meetings.iter().map(|one| (one.meeting, one.every)).collect();
@@ -184,6 +303,7 @@ impl Window {
             (_, Err((conflict, why))) => return self.calendar_refused(None, conflict, why),
             (SeriesAct::Make { about, .. }, Ok(meetings)) => format!("Scheduled {}: {}.", count(meetings.len()), about.title),
             (SeriesAct::Change { about, .. }, Ok(meetings)) => format!("Changed {}: {}.", count(meetings.len()), about.title),
+            (SeriesAct::Plan { about, .. }, Ok(meetings)) => format!("{} from this one on: {}.", count(meetings.len()), about.title),
             (SeriesAct::Cancel { meetings }, Ok(_)) => return self.announcement = Some(format!("Cancelled {}.", count(meetings.len()))),
         };
         self.calendar.saved();

@@ -12,10 +12,13 @@
 //!   - 3 those from meeting `meeting` on: `u64 meeting`
 //!   - 4 change: `about | u16 n | n x (u64 meeting | u64 version | u64 start_ms)`
 //!   - 5 cancel: `u16 n | n x (u64 meeting | u64 version)`
+//!   - 6 plan anew, announced by `more::SERIES_PLANS` (task T646): `u8 every | about | u16 n | n x (u64 meeting | u64
+//!     version | u64 start_ms) | u16 c | c x (u64 meeting | u64 version) | u16 s | s x u64 start_ms`: those that stay, which
+//!     are changed as by 4, those that are cancelled, and when there are more. `c` and `s` can be 0
 //!
-//!   `about` is `u16 duration | str title | str agenda`, as in `MeetingSave`. 4 and 5 do all of it or nothing.
+//!   `about` is `u16 duration | str title | str agenda`, as in `MeetingSave`. 4, 5 and 6 do all of it or nothing.
 //! - its answer is `Ok { cursor: n }`, then the series frame: `u8 194 | u32 id | u16 n | n x (u64 meeting | u64 version |
-//!   u64 start_ms | u8 every)`, by start: the meetings made, asked for or changed; none after a cancel.
+//!   u64 start_ms | u8 every)`, by start: the meetings made, asked for or changed, those that stay after 6; none after a cancel.
 
 use crate::later::{Every, MAX_TIMES};
 use crate::meeting::{MAX_DURATION, MAX_TITLE_BYTES};
@@ -57,6 +60,9 @@ pub enum SeriesAct {
     Change { about: About, meetings: Vec<Moved> },
     /// Cancel several of one series, each last seen at a version.
     Cancel { meetings: Vec<(u64, u64)> },
+    /// From now on one of each `every`: several of one series stay and are changed, others are `cancelled`, each last seen at
+    /// a version, and there are more at each of `starts`, which go up.
+    Plan { every: Every, about: About, meetings: Vec<Moved>, cancelled: Vec<(u64, u64)>, starts: Vec<u64> },
 }
 
 /// A meeting of a series.
@@ -90,16 +96,34 @@ pub(crate) fn write_series(out: &mut Vec<u8>, act: &SeriesAct) -> Result<(), Cod
         SeriesAct::Change { about, meetings } => {
             out.push(4);
             write_about(out, about)?;
-            write_count(out, meetings.len())?;
-            meetings.iter().flat_map(|one| [one.meeting, one.version, one.start_ms]).for_each(|number| write_u64(out, number));
+            write_moved(out, meetings)?;
         }
         SeriesAct::Cancel { meetings } => {
             out.push(5);
             write_count(out, meetings.len())?;
-            meetings.iter().flat_map(|(meeting, version)| [*meeting, *version]).for_each(|number| write_u64(out, number));
+            write_seen(out, meetings);
+        }
+        SeriesAct::Plan { every, about, meetings, cancelled, starts } => {
+            out.extend([6, every.code()]);
+            write_about(out, about)?;
+            write_moved(out, meetings)?;
+            write_any(out, cancelled.len())?;
+            write_seen(out, cancelled);
+            write_any(out, starts.len())?;
+            starts.iter().for_each(|start_ms| write_u64(out, *start_ms));
         }
     }
     Ok(())
+}
+
+fn write_moved(out: &mut Vec<u8>, meetings: &[Moved]) -> Result<(), CodecError> {
+    write_count(out, meetings.len())?;
+    meetings.iter().flat_map(|one| [one.meeting, one.version, one.start_ms]).for_each(|number| write_u64(out, number));
+    Ok(())
+}
+
+fn write_seen(out: &mut Vec<u8>, meetings: &[(u64, u64)]) {
+    meetings.iter().flat_map(|(meeting, version)| [*meeting, *version]).for_each(|number| write_u64(out, number));
 }
 
 pub(crate) fn read_series(bytes: &[u8], pos: &mut usize) -> Result<SeriesAct, CodecError> {
@@ -115,19 +139,31 @@ pub(crate) fn read_series(bytes: &[u8], pos: &mut usize) -> Result<SeriesAct, Co
         }
         2 => SeriesAct::Between { from_ms: read_u64(bytes, pos)?, to_ms: read_u64(bytes, pos)? },
         3 => SeriesAct::From { meeting: read_u64(bytes, pos)? },
-        4 => {
-            let about = read_about(bytes, pos)?;
-            let count = read_count(bytes, pos)?;
-            let one = |_| Ok(Moved { meeting: read_u64(bytes, pos)?, version: read_u64(bytes, pos)?, start_ms: read_u64(bytes, pos)? });
-            SeriesAct::Change { about, meetings: (0..count).map(one).collect::<Result<_, CodecError>>()? }
-        }
+        4 => SeriesAct::Change { about: read_about(bytes, pos)?, meetings: read_moved(bytes, pos)? },
         5 => {
             let count = read_count(bytes, pos)?;
-            let one = |_| Ok((read_u64(bytes, pos)?, read_u64(bytes, pos)?));
-            SeriesAct::Cancel { meetings: (0..count).map(one).collect::<Result<_, CodecError>>()? }
+            SeriesAct::Cancel { meetings: read_seen(bytes, pos, count)? }
+        }
+        6 => {
+            let [every] = read_array::<1>(bytes, pos)?;
+            let (every, about, meetings) = (Every::from_code(every)?, read_about(bytes, pos)?, read_moved(bytes, pos)?);
+            let count = read_any(bytes, pos)?;
+            let cancelled = read_seen(bytes, pos, count)?;
+            let starts = (0..read_any(bytes, pos)?).map(|_| read_u64(bytes, pos)).collect::<Result<_, _>>()?;
+            SeriesAct::Plan { every, about, meetings, cancelled, starts }
         }
         other => return Err(CodecError::BadKind(other)),
     })
+}
+
+fn read_moved(bytes: &[u8], pos: &mut usize) -> Result<Vec<Moved>, CodecError> {
+    let count = read_count(bytes, pos)?;
+    let one = |_| Ok(Moved { meeting: read_u64(bytes, pos)?, version: read_u64(bytes, pos)?, start_ms: read_u64(bytes, pos)? });
+    (0..count).map(one).collect()
+}
+
+fn read_seen(bytes: &[u8], pos: &mut usize, count: u16) -> Result<Vec<(u64, u64)>, CodecError> {
+    (0..count).map(|_| Ok((read_u64(bytes, pos)?, read_u64(bytes, pos)?))).collect()
 }
 
 /// Encode the series frame answering request `id`.
@@ -170,14 +206,23 @@ fn write_u64(out: &mut Vec<u8>, number: u64) {
 
 /// How many meetings follow: at least one.
 fn write_count(out: &mut Vec<u8>, count: usize) -> Result<(), CodecError> {
-    let count = u16::try_from(count).ok().filter(|count| (1..=MAX_OCCURRENCES).contains(&usize::from(*count)));
+    if count == 0 { Err(CodecError::FieldLength) } else { write_any(out, count) }
+}
+
+fn read_count(bytes: &[u8], pos: &mut usize) -> Result<u16, CodecError> {
+    read_any(bytes, pos).and_then(|count| if count == 0 { Err(CodecError::FieldLength) } else { Ok(count) })
+}
+
+/// How many meetings follow, which can be none.
+fn write_any(out: &mut Vec<u8>, count: usize) -> Result<(), CodecError> {
+    let count = u16::try_from(count).ok().filter(|count| usize::from(*count) <= MAX_OCCURRENCES);
     out.extend_from_slice(&count.ok_or(CodecError::FieldLength)?.to_be_bytes());
     Ok(())
 }
 
-fn read_count(bytes: &[u8], pos: &mut usize) -> Result<u16, CodecError> {
+fn read_any(bytes: &[u8], pos: &mut usize) -> Result<u16, CodecError> {
     let count = u16::from_be_bytes(read_array::<2>(bytes, pos)?);
-    if (1..=MAX_OCCURRENCES).contains(&usize::from(count)) { Ok(count) } else { Err(CodecError::FieldLength) }
+    if usize::from(count) <= MAX_OCCURRENCES { Ok(count) } else { Err(CodecError::FieldLength) }
 }
 
 fn write_about(out: &mut Vec<u8>, about: &About) -> Result<(), CodecError> {
@@ -209,12 +254,15 @@ mod tests {
 
     #[test]
     fn what_is_asked_about_a_series_survives_the_wire_and_is_not_read_when_cut_or_too_long() {
+        let one = Moved { meeting: 4, version: 2, start_ms: 8 };
         let acts = [
             SeriesAct::Make { room: "plans".into(), every: Every::Week, about: about(), starts: vec![5, 6, 7] },
             SeriesAct::Between { from_ms: 1, to_ms: 2 },
             SeriesAct::From { meeting: 9 },
-            SeriesAct::Change { about: about(), meetings: vec![Moved { meeting: 4, version: 2, start_ms: 8 }] },
+            SeriesAct::Change { about: about(), meetings: vec![one] },
             SeriesAct::Cancel { meetings: vec![(4, 2), (5, 1)] },
+            SeriesAct::Plan { every: Every::Day, about: about(), meetings: vec![one], cancelled: vec![(6, 3)], starts: vec![7, 8] },
+            SeriesAct::Plan { every: Every::Day, about: about(), meetings: vec![one], cancelled: vec![], starts: vec![] },
         ];
         for act in acts {
             let request = Request::MeetingSeries(act);

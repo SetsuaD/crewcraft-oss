@@ -151,6 +151,9 @@ pub const ANY_REACTION: u64 = 562_949_953_421_312;
 /// The tabs of a room, `tabs` (task T645).
 pub const TABS: u64 = 1_125_899_906_842_624;
 
+/// A series of meetings that goes on differently from one of them on: `series::SeriesAct::Plan` (task T646).
+pub const SERIES_PLANS: u64 = 2_251_799_813_685_248;
+
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
     | SECTIONS
@@ -201,4 +204,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | KEEPING
     | STICKERS
     | ANY_REACTION
-    | TABS;
+    | TABS
+    | SERIES_PLANS;

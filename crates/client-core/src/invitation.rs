@@ -17,7 +17,7 @@ use std::fmt;
 use chrono::{DateTime, FixedOffset, Utc};
 use crewcraft_proto::meeting::Meeting;
 
-pub use ics::{entry, file_name, ics, mail_name};
+pub use ics::{entries, entry, file_name, ics, mail_name};
 pub use message::{message, text};
 
 /// The longest address a mail server has to take.

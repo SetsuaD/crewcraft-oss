@@ -480,6 +480,8 @@ pub enum Event {
     MeetingRolesOffered(bool),
     /// Whether meetings can repeat (T569).
     SeriesOffered(bool),
+    /// Whether a series can go on differently from one of its meetings on (T646).
+    SeriesPlansOffered(bool),
     /// Whether the server tells when the people of a room are taken (task T571).
     FreeTimesOffered(bool),
     /// When they are, or why that is not known.
@@ -2288,6 +2290,7 @@ impl Run {
                         Err(error) => Event::Failed(Problem::LocalFile(error.kind())),
                     });
                 }
+                Some(Input::Command(Command::SeriesFile { meeting, place, to })) => self.save_series(&meeting, &place, to),
                 Some(Input::Command(Command::Notes { meeting })) => {
                     self.open_notes = Some(OpenNotes { meeting, known: None, asked: Instant::now() });
                     self.read_notes();
@@ -2559,7 +2562,7 @@ impl Run {
         let call_history_offered = session.call_history_offered();
         let attendance_offered = session.attendance_offered();
         let meeting_roles_offered = session.meeting_roles_offered();
-        let series_offered = session.series_offered();
+        let (series_offered, series_plans_offered) = (session.series_offered(), session.series_plans_offered());
         let answers_offered = session.answers_offered();
         let free_times_offered = session.free_times_offered();
         let notes_offered = session.notes_offered();
@@ -2640,6 +2643,7 @@ impl Run {
         self.emit(Event::AttendanceOffered(attendance_offered));
         self.emit(Event::MeetingRolesOffered(meeting_roles_offered));
         self.emit(Event::SeriesOffered(series_offered));
+        self.emit(Event::SeriesPlansOffered(series_plans_offered));
         self.emit(Event::AnswersOffered(answers_offered));
         self.emit(Event::FreeTimesOffered(free_times_offered));
         self.emit(Event::NotesOffered(notes_offered));
@@ -3267,6 +3271,25 @@ impl Run {
             Some(answer) => answer.map_err(|error| self.why_refused(error)),
         };
         self.emit(Event::Series { act, answer });
+    }
+
+    /// Write `meeting` and those after it in its series as one calendar file (T646).
+    fn save_series(&mut self, meeting: &crewcraft_proto::meeting::Meeting, place: &str, to: Option<std::path::PathBuf>) {
+        let Some(session) = self.session.as_mut() else {
+            return self.emit(Event::Failed(Problem::NotSignedIn));
+        };
+        match crate::meeting_file::of_series(session, meeting.id) {
+            Ok(all) => {
+                let to = to.or_else(|| downloads_path(&crewcraft_client_core::invitation::file_name(&meeting.title)));
+                self.emit(match crate::meeting_file::write_all(&all, place, self.endpoint.server_name(), to) {
+                    Ok(path) => Event::MeetingFile { path },
+                    Err(error) => Event::Failed(Problem::LocalFile(error.kind())),
+                });
+            }
+            Err(error) => {
+                self.request_failed(error);
+            }
+        }
     }
 
     /// Ask when the people of a room are taken (T571), and tell the window.

@@ -95,7 +95,7 @@ frames and gets `Other` for a meeting line. Strings as elsewhere in `request` (`
   `Look`. Answered `Ok { cursor }` with the meeting, then frame 193 with the roles as they are then and whether the person
   may change them (`crates/proto/src/call_roles.rs`). A presenter who is not in the room, or the 65th, is `E_BAD_TEXT`.
 - Request 123 `MeetingSeries` (T569): makes, looks for, changes or cancels meetings that repeat, only with
-  `more::MEETING_SERIES`. Answered `Ok { cursor }` with how many, then frame 194 with each one's number, version, start and
+  `more::MEETING_SERIES`, and plans them anew from one of them on, only with `more::SERIES_PLANS` (T646). Answered `Ok { cursor }` with how many, then frame 194 with each one's number, version, start and
   how often there is one (`crates/proto/src/series.rs`).
 - Request 124 `MeetingAnswers` (T570): says whether the person comes to one meeting or several of one room, asks how the
   meetings of a week stand, or who comes to one, only with `more::MEETING_ANSWERS`. Answered `Ok { cursor }`, then frame 195
@@ -497,8 +497,28 @@ there is no rule to work out later, and no exceptions to it: a meeting that was 
 
 An app without `more::MEETING_SERIES` shows them as ordinary meetings.
 
-**Not yet:** choosing another day or how often for a series that exists (cancel what follows and make a new one), one calendar
-file for a whole series, presenters or notes for all of them at once, and guest meetings that repeat.
+### When a series changes (T646)
+
+**Built.** When a change is also of the meetings after one, the form shows how often there is one and the last day, as they are.
+Either can be changed, and the last meeting of a series can go on the same way. Before Save, the form says how many then stay, are
+cancelled and are new.
+
+- As often as before, until another day: those after the new last day are cancelled, or there are more after the last one.
+  Nothing else changes, so a meeting that was moved stays where it is and one that was cancelled does not come back.
+- More or less often: the meetings that are at one of the new times stay, with their notes, answers and presenters. The others
+  are cancelled, and there is a new one at each time that has none.
+- Everything happens together or not at all, as one line in the room and one record in the journal (kind 11 of the meeting
+  record). The new ones belong to the same series and are called by whoever called the others.
+- The app works out the times, as for a new series.
+
+"Those after it" are the ones that begin later, also when one of them was moved.
+
+Save and those after it as a calendar file writes one file with an entry for each. They are not written as a repeating
+entry, because each can be moved, changed or cancelled alone, and keeps the id that it has in a file of its own.
+
+An app or server without `more::SERIES_PLANS` can still move, change and cancel those after a meeting.
+
+**Not yet:** presenters or notes for all of them at once, and guest meetings that repeat.
 
 ## Whether people come (T570)
 
@@ -554,6 +574,9 @@ Starts are written and shown as `YYYY-MM-DD HH:MM` in the time zone of the compu
 - `meeting every week until 2027-03-31 2027-01-04 08:00 30 Round | News` schedules one every week until that day, or for a year
   without `until` (T569); `day`, `weekday`, `2weeks` and `month` are the other choices. `meeting change-following` and
   `meeting cancel-following` with a number as `meetings` shows it are of that meeting and those after it.
+- `meeting repeat-following 12.1 2weeks until 2027-06-30 2027-01-18 08:00 30 Round | News` lets that meeting and those after it go on
+  that often until that day (T646), and says how many stay, are cancelled and are new.
+- `meeting file-following <number.version> <weeks> <folder>` saves that meeting and those after it as one calendar file.
 - `meeting times 30` offers times for a meeting of 30 minutes in this room (T571), and `meeting times 30 2027-01-04` those from
   that day on.
 - `meeting answer <number.version> yes`, `maybe`, `no` or `none` says whether you come to a meeting (T570), `meeting answer-following`

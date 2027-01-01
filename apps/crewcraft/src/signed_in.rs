@@ -1355,6 +1355,11 @@ impl SignedInSession {
         self.chat.series_offered()
     }
 
+    /// Whether a series can go on differently from one of its meetings on (task T646).
+    pub fn series_plans_offered(&self) -> bool {
+        self.chat.series_plans_offered()
+    }
+
     /// Do `act`: the meetings it made, changed or asked for; none after a cancel (task T569).
     pub fn meeting_series(&mut self, act: SeriesAct) -> Result<Vec<Occurrence>, LabError> {
         self.chat.meeting_series(act, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)

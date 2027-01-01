@@ -199,7 +199,7 @@ pub(crate) fn replay(server: &mut Server, meetings: &mut Meetings, calls: &mut C
             meetings.meetings.get(&meeting).filter(|record| record.room == slug).ok_or(())?;
             meetings.roles.entry(meeting).or_default().set(only, &presenters);
         }
-        MeetingOp::SeriesMade { .. } | MeetingOp::SeriesChanged { .. } | MeetingOp::SeriesCancelled { .. } => {
+        MeetingOp::SeriesMade { .. } | MeetingOp::SeriesChanged { .. } | MeetingOp::SeriesCancelled { .. } | MeetingOp::SeriesPlanned { .. } => {
             crate::series::apply(server, meetings, &record)?;
         }
         MeetingOp::Answered { slug, actor, answer, meetings: all, .. } => crate::answers::keep(meetings, &slug, &all, &actor, answer)?,

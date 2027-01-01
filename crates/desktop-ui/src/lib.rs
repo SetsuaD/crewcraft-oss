@@ -482,6 +482,8 @@ pub enum Update {
     },
     /// Whether meetings can repeat (T569).
     SeriesOffered(bool),
+    /// Whether a series can go on differently from one of its meetings on (T646), after `SeriesOffered`.
+    SeriesPlansOffered(bool),
     /// Whether the server tells when the people of a room are taken (task T571).
     FreeTimesOffered(bool),
     /// The answer to `ask`, after `Command::FreeTimes`, or why there is none.
@@ -1047,6 +1049,7 @@ impl fmt::Debug for Update {
             Self::Notes { meeting, .. } => f.debug_struct("Notes").field("meeting", meeting).finish_non_exhaustive(),
             Self::NotesSaved { meeting, .. } => f.debug_struct("NotesSaved").field("meeting", meeting).finish_non_exhaustive(),
             Self::SeriesOffered(offered) => f.debug_tuple("SeriesOffered").field(offered).finish(),
+            Self::SeriesPlansOffered(offered) => f.debug_tuple("SeriesPlansOffered").field(offered).finish(),
             Self::FreeTimesOffered(offered) => f.debug_tuple("FreeTimesOffered").field(offered).finish(),
             Self::FreeTimes { answer, .. } => f.debug_struct("FreeTimes").field("told", &answer.is_ok()).finish_non_exhaustive(),
             Self::AnswersOffered(offered) => f.debug_tuple("AnswersOffered").field(offered).finish(),
@@ -2241,6 +2244,7 @@ impl Window {
             Update::Notes { meeting, answer } => self.notes_told(meeting, answer),
             Update::NotesSaved { meeting, answer } => self.notes_saved(meeting, answer),
             Update::SeriesOffered(offered) => self.series_offered(offered),
+            Update::SeriesPlansOffered(offered) => self.series_plans_offered(offered),
             Update::FreeTimesOffered(offered) => self.calendar.finding = free_times::Finding { offered, ..Default::default() },
             Update::FreeTimes { ask, answer } => self.free_times_told(&ask, answer),
             Update::AnswersOffered(offered) => self.answers = meeting_answers::Answers { offered, ..Default::default() },

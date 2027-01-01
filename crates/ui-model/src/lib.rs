@@ -306,6 +306,8 @@ pub enum Command {
     /// Write a meeting as a calendar file, for a calendar of the person's own (task T532): to `to`, or, with `None`, to a new file
     /// in their Downloads folder. `place` is the room as they know it.
     MeetingFile { meeting: crewcraft_client_core::meeting::Meeting, place: String, to: Option<std::path::PathBuf> },
+    /// The same for a meeting that repeats and those after it, as the server has them then, in one file (task T646).
+    SeriesFile { meeting: crewcraft_client_core::meeting::Meeting, place: String, to: Option<std::path::PathBuf> },
     /// Read the notes of meeting `meeting`, and again when somebody changes them, until `CloseNotes` (task T558).
     Notes { meeting: u64 },
     /// Save `text` as the notes of meeting `meeting`, in the place of version `version`.

@@ -191,7 +191,8 @@ organization plug in its own identity provider and authorization service instead
   and sharing a screen to presenters whom they pick, and the meeting's call begins that way. Whoever joins first does not
   lead such a call.
 - **Meetings that repeat.** Every day, weekday, week, two weeks or month until a last day. Each can be changed or cancelled
-  alone, or together with those after it.
+  alone, or together with those after it, which can also go on more or less often or until another day. Those to come can be
+  saved as one calendar file.
 - **Who comes.** Everybody in a meeting's room can answer yes, maybe or no, and sees what the others said. When the meeting is
   moved to another time, everybody is asked again.
 - **A time that suits everybody.** The form offers times at which the people of the room are free and at work. It tells who is

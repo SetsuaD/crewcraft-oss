@@ -49,7 +49,7 @@ REQUIREMENTS section is fully met.
 | Documents | Live cards that stay in sync inside chat messages | 2.15 | M12 | planned |
 | Documents | Office file formats (.docx, .xlsx) | 2.15 | M12 | planned (import and export) |
 | Calendar | Personal and team calendars, day, week and month views, time zones | 2.16 | M9 | partial (work-week agenda in 2.5) |
-| Calendar | Invitations with RSVP, recurring meetings, scheduling assistant, room booking | 2.16 | M9 | partial (answers from everybody in the room; times offered at which everybody is free; recurring meetings, of which one or all that follow can be changed) |
+| Calendar | Invitations with RSVP, recurring meetings, scheduling assistant, room booking | 2.16 | M9 | partial (answers from everybody in the room; times offered at which everybody is free; recurring meetings, of which one or all that follow can be changed, also how often and until when) |
 | Calendar | Calendar apps on the device (CalDAV), .ics import, export and subscriptions | 2.16 | M9 | partial (a meeting saved as an .ics file) |
 | Contacts | Organization directory, profile cards, org chart | 2.17 | M9 | partial (search, cards with chat, call and video call, the people above and below, pictures; nothing to email or schedule from a card) |
 | Contacts | Personal and team contacts, CardDAV, vCard and CSV | 2.17 | M9 | planned |

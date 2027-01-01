@@ -767,6 +767,12 @@ impl Controller {
                     _ => vec![Update::Failed("The phone has no room to save the file.".to_owned())],
                 }
             }
+            Action::Room(Command::SeriesFile { meeting, place, to: None }) if self.files.is_some() => {
+                match self.files.as_mut().map(|files| files.place(&crewcraft_client_core::invitation::file_name(&meeting.title))) {
+                    Some(Ok(to)) => self.act(Action::Room(Command::SeriesFile { meeting, place, to: Some(to) })),
+                    _ => vec![Update::Failed("The phone has no room to save the file.".to_owned())],
+                }
+            }
             Action::Room(Command::GuestLobby(GuestCommand::SaveInvitation { invitation, to: None })) if self.files.is_some() => {
                 match self.files.as_mut().map(|files| files.place(&crewcraft_client_core::invitation::mail_name(&invitation.meeting.title))) {
                     Some(Ok(to)) => self.act(Action::Room(Command::GuestLobby(GuestCommand::SaveInvitation { invitation, to: Some(to) }))),
@@ -1253,6 +1259,7 @@ pub fn worker_update(event: Event) -> Vec<Update> {
         Event::Notes { meeting, answer } => vec![Update::Notes { meeting, answer }],
         Event::NotesSaved { meeting, answer } => vec![Update::NotesSaved { meeting, answer }],
         Event::SeriesOffered(offered) => vec![Update::SeriesOffered(offered)],
+        Event::SeriesPlansOffered(offered) => vec![Update::SeriesPlansOffered(offered)],
         Event::FreeTimesOffered(offered) => vec![Update::FreeTimesOffered(offered)],
         Event::FreeTimes { ask, answer } => vec![Update::FreeTimes { ask, answer }],
         Event::AnswersOffered(offered) => vec![Update::AnswersOffered(offered)],
