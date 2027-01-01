@@ -94,6 +94,7 @@ pub mod text;
 mod thread;
 mod transfers;
 mod unanswered;
+pub mod venues;
 mod versions;
 mod viewer;
 pub mod voice;
@@ -495,6 +496,13 @@ pub enum Update {
     AnswersOffered(bool),
     /// Whether another time can be proposed for a meeting (T647), after `AnswersOffered`.
     ProposedTimesOffered(bool),
+    /// Whether the server has places to meet (task T648).
+    VenuesOffered(bool),
+    /// The answer to `ask`, after `Command::Venues` or with a week's `Meetings`, or why there is none.
+    Venues {
+        ask: crewcraft_client_core::venues::VenueAsk,
+        answer: Result<crewcraft_client_core::venues::VenueAnswer, String>,
+    },
     /// The answer to `act`, after `Command::Answers` or with a week's `Meetings`, or why there is none.
     Answers {
         act: crewcraft_client_core::answers::AnswerAct,
@@ -1056,6 +1064,8 @@ impl fmt::Debug for Update {
             Self::FreeTimes { answer, .. } => f.debug_struct("FreeTimes").field("told", &answer.is_ok()).finish_non_exhaustive(),
             Self::AnswersOffered(offered) => f.debug_tuple("AnswersOffered").field(offered).finish(),
             Self::ProposedTimesOffered(offered) => f.debug_tuple("ProposedTimesOffered").field(offered).finish(),
+            Self::VenuesOffered(offered) => f.debug_tuple("VenuesOffered").field(offered).finish(),
+            Self::Venues { answer, .. } => f.debug_struct("Venues").field("told", &answer.is_ok()).finish_non_exhaustive(),
             Self::Answers { answer, .. } => f.debug_struct("Answers").field("told", &answer.is_ok()).finish_non_exhaustive(),
             Self::Series { answer, .. } => f.debug_struct("Series").field("meetings", &answer.as_ref().map(Vec::len)).finish_non_exhaustive(),
             Self::MeetingRolesOffered(offered) => f.debug_tuple("MeetingRolesOffered").field(offered).finish(),
@@ -1535,6 +1545,8 @@ pub struct Window {
     notes: meeting_notes::Writing,
     meeting_roles: meeting_roles::Choosing,
     answers: meeting_answers::Answers,
+    /// The places to meet (T648).
+    venues: venues::Venues,
     /// The New room form (T317).
     new_room: new_room::NewRoom,
     members: members::MembersPane,
@@ -2253,6 +2265,8 @@ impl Window {
             Update::AnswersOffered(offered) => self.answers = meeting_answers::Answers { offered, ..Default::default() },
             Update::ProposedTimesOffered(offered) => self.answers.proposes = offered,
             Update::Answers { act, answer } => self.answers_told(act, answer),
+            Update::VenuesOffered(offered) => self.venues = venues::Venues::offered(offered),
+            Update::Venues { ask, answer } => self.venues_told(ask, answer),
             Update::Series { act, answer } => self.series_told(act, answer),
             Update::MeetingRolesOffered(offered) => self.meeting_roles.offered = offered,
             Update::MeetingRoles { meeting, answer, members } => self.meeting_roles_told(meeting, answer, members),
@@ -2605,6 +2619,7 @@ impl Window {
                 self.attendance.shown = None;
                 self.meeting_roles.page = None;
                 self.answers.page = None;
+                (self.venues.page, self.venues.list) = (None, None);
                 self.notes.page = None;
                 self.new_room = new_room::NewRoom::default();
                 self.members = members::MembersPane::default();

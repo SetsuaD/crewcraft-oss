@@ -103,6 +103,9 @@ frames and gets `Other` for a meeting line. Strings as elsewhere in `request` (`
   (`crates/proto/src/answers.rs`). A meeting that is cancelled or over, or in an archived room, is `E_NOT_ALLOWED`. With
   `more::PROPOSED_TIMES` too (T647) it proposes another start for a meeting, or asks which are proposed for one or for those of a
   week, and frame 195 has who proposes what.
+- Request 135 `Venues` (T648): lists the places to meet, changes them, books one for meetings, or tells which are free or booked,
+  only with `more::VENUES`. Answered `Ok { cursor }`, then frame 202 (`crates/proto/src/venues.rs`). A place that is not there is
+  `E_NO_SUCH_FILE`, one that is taken `E_CONFLICT`.
 - Request 125 `FreeTimes` (T571): when the people of a room are taken in up to eight days, only with `more::FREE_TIMES`.
   Answered `Ok { cursor }` with how many people, then frame 196 with each one's working hours and the times they are taken
   (`crates/proto/src/free_times.rs`). Somebody who may not schedule in the room gets `E_NOT_ALLOWED`.
@@ -558,6 +561,29 @@ then asked again.
 
 **Not yet:** one proposal for several meetings that repeat, and a notice to whoever called the meeting.
 
+## Places to meet (T648)
+
+**Built.** The server has a list of places to meet, such as the meeting rooms of an office. An administrator keeps it, under
+"Places to meet" in the Calendar or from the command line: each has a name and, if somebody knows, how many seats. Whoever may
+change a meeting books one for it with "Place for (its title)". The page says of each place whether it is free then, and for a
+meeting that repeats it can book for those after it too. The week says "Place: North room" to everybody in the meeting's room.
+
+- A place has one meeting at a time. One may begin when the other ends. Who asks first has it; the other is told that it is taken.
+- For several meetings a place is booked at each time at which it is free, and the page says for how many that is. The others
+  stay as they were.
+- When a meeting is moved, its place goes along if it is free at the new time. Otherwise the meeting has none, and the room is
+  told. A cancelled meeting gives its place back. Meetings that a series gets when it goes on differently are where its first one is.
+- The room gets a line when a place is booked or given back, and none when it only goes along.
+- Everybody with an account reads the list and how many meetings to come each place has, but not which ones, or whose.
+- Removing a place takes it from the meetings that have it. The question before that says how many are still to come.
+- At most 200 places, whose names differ by more than capital letters.
+- A calendar file names the place before the room, and exports have it (`place`).
+- The journal gets a record of its own for each change of the list (tag 94) and one for each booking (kind 13 of the meeting
+  record), with who did it.
+
+**Not yet:** choosing the place in the form of a new meeting, the day of a place on one page, and changes of the list in the audit
+log.
+
 ## A time that suits everybody (T571)
 
 **Built.** **Find a time** in the form of the Calendar offers up to six times in the seven days from the start on, the best
@@ -575,7 +601,8 @@ an offer writes it into the form. The meeting that is being changed does not cou
   zones. It keeps nothing for this and journals nothing.
 - For a meeting that repeats, only the first is looked at.
 
-**Not yet:** a picture of everybody's day beside each other, leaving out people who need not come, and rooms to book.
+**Not yet:** a picture of everybody's day beside each other, leaving out people who need not come, and
+offering only times at which a place to meet is free.
 
 ## From the command line (T531)
 
@@ -603,6 +630,10 @@ Starts are written and shown as `YYYY-MM-DD HH:MM` in the time zone of the compu
   the same for it and those after it. `meeting answers <number.version>` tells who comes, and `meetings` how it stands for each.
 - `meeting propose <number.version> 2027-01-05 09:00` proposes another start for a meeting (T647), and `none` in its place takes it
   back. `meeting answers` lists the proposed times.
+- `meeting places` lists the places to meet (T648). An administrator adds one with `meeting places add North room | 8`, where the
+  seats can be left out, and has `change <number> <name> [| <seats>]` and `remove <number>`. `meeting place <number.version>` tells
+  which are free for a meeting, and with the number of a place or `none` after it books that or gives it back; `meeting
+  place-following` does it for the meeting and those after it. `meetings` says where each is.
 - `meeting roles <number.version>` shows who may do what in a meeting when it begins (T566). After it, `only presenters` with any
   of `speak`, `show` and `share`, `everybody`, `present PERSON` or `present no more PERSON` changes that, as in a call.
 - `meeting notes <number.version>` shows the notes of a meeting (T558). With `add` and a text after it that text becomes their

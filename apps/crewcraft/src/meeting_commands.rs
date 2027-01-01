@@ -34,6 +34,7 @@ use crate::local_clock::clock;
 use crate::meeting_file;
 use crate::room_commands::{every_until, printable};
 use crate::signed_in::{E_CONFLICT, MeetingSave, SignedInSession};
+use crate::venue_commands;
 use crate::worker::{
     NO_ANSWERS, NO_FREE_TIMES, answers_refusal, downloads_path, free_times_refusal, guest_refusal, meeting_refusal, notes_refusal, path_in,
     proposal_refusal, roles_refusal,
@@ -45,7 +46,7 @@ pub const COMMANDS: &str = "meetings [<weeks from this one>], meeting new <YYYY-
                             [until <YYYY-MM-DD>] <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting change-following <number.version> \
                             <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting cancel-following <number.version>, meeting repeat-following <number.version> <day|weekday|week|2weeks|month> \
                             [until <YYYY-MM-DD>] <YYYY-MM-DD HH:MM> <minutes> <title> [| <agenda>], meeting answers <number.version>, meeting answer <number.version> \
-                            <yes|maybe|no|none>, meeting answer-following <number.version> <yes|maybe|no|none>, meeting propose <number.version> <YYYY-MM-DD HH:MM|none>, meeting times <minutes> [<YYYY-MM-DD>], meeting file <number.version> \
+                            <yes|maybe|no|none>, meeting answer-following <number.version> <yes|maybe|no|none>, meeting propose <number.version> <YYYY-MM-DD HH:MM|none>, meeting places [add <name> [| <seats>]|change <number> <name> [| <seats>]|remove <number>], meeting place <number.version> [<place>|none], meeting place-following <number.version> [<place>|none], meeting times <minutes> [<YYYY-MM-DD>], meeting file <number.version> \
                             [<weeks from this one> [<folder>]], meeting file-following <number.version> \
                             [<weeks from this one> [<folder>]], meeting attendance <number.version> [file [<folder>]], meeting notes \
                             <number.version> [add <text>|from <file>], meeting roles <number.version> [only presenters [speak] [show] \
@@ -112,7 +113,8 @@ fn file(session: &mut SignedInSession, server: &str, rest: &str, following: bool
     } else {
         vec![meeting.clone()]
     };
-    let saved = meeting_file::write_all(&all, &meeting.room, server, to).map_err(|error| format!("The file could not be written ({error})."))?;
+    let saved = meeting_file::write_all(Some(session), &all, &meeting.room, server, to)
+        .map_err(|error| format!("The file could not be written ({error})."))?;
     Ok(format!("Saved {}. It does not change when the meeting does.", printable(&saved.display().to_string())))
 }
 
@@ -183,14 +185,17 @@ fn list(session: &mut SignedInSession, _room: &str, rest: &str) -> Result<String
         }
         _ => Vec::new(),
     };
+    let venues = venue_commands::names_of(session, page.meetings.iter().map(|one| one.id).collect());
+    let venues = venues.map_err(|error| failed(error, meeting_refusal))?;
     let line = |meeting: &Meeting| {
+        let place = venues.get(&meeting.id).map(|name| format!("\n  Place: {}", printable(name))).unwrap_or_default();
         let every = repeated.iter().find(|one| one.meeting == meeting.id);
-        let Answered::Tallies(said) = &said else { return shown(meeting, None) };
+        let Answered::Tallies(said) = &said else { return shown(meeting, None) + &place };
         let answers = said.iter().find(|one| one.meeting == meeting.id && meeting.state != MeetingState::Cancelled);
         let answers = answers.map(|one| format!("\n  {}. {}", words(one.mine), counts(one)));
         let other = propose_words(proposed.iter().filter(|one| one.meeting == meeting.id).count());
         let other = if other.is_empty() { other } else { format!(" {other}") };
-        shown(meeting, every.map(|one| one.every)) + answers.unwrap_or_default().trim_end() + &other
+        shown(meeting, every.map(|one| one.every)) + &place + answers.unwrap_or_default().trim_end() + &other
     };
     let mut lines: Vec<_> = page.meetings.iter().map(line).collect();
     if lines.is_empty() {
@@ -279,6 +284,13 @@ fn meeting(session: &mut SignedInSession, room: &str, rest: &str) -> Result<Stri
         "times" => return times(session, room, rest),
         "answer" => return answer(session, rest, false),
         "propose" => return propose(session, rest),
+        "places" => return venue_commands::places(session, rest),
+        "place" | "place-following" => {
+            let (name, which) = word(rest);
+            let (id, _) = named(name)?;
+            let meetings = if what == "place" { vec![id] } else { following(session, id)?.iter().map(|one| one.meeting).collect() };
+            return venue_commands::place(session, meetings, which);
+        }
         "answer-following" => return answer(session, rest, true),
         "guests" => return with_guests(session, room, rest),
         "attendance" => return attendance(session, rest),

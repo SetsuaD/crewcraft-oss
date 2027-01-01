@@ -156,6 +156,8 @@ pub const SERIES_PLANS: u64 = 2_251_799_813_685_248;
 /// Another time that somebody proposes for a meeting: `answers::AnswerAct::Propose`, `Proposed` and `ProposedBetween` (task T647),
 /// together with `MEETING_ANSWERS`.
 pub const PROPOSED_TIMES: u64 = 4_503_599_627_370_496;
+/// Places to meet, and which meetings have one, `venues` (task T648).
+pub const VENUES: u64 = 9_007_199_254_740_992;
 
 /// Every feature of the second set this build knows.
 pub const ALL: u64 = MENTIONS_ONLY
@@ -209,4 +211,5 @@ pub const ALL: u64 = MENTIONS_ONLY
     | ANY_REACTION
     | TABS
     | SERIES_PLANS
-    | PROPOSED_TIMES;
+    | PROPOSED_TIMES
+    | VENUES;

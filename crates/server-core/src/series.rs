@@ -175,7 +175,9 @@ impl DurableServer {
         let moved: Vec<(u64, u64)> = meetings.iter().map(|one| (one.meeting, one.start_ms)).collect();
         let ids: Vec<u64> = meetings.iter().map(|one| one.meeting).collect();
         let Some(&meeting) = ids.first() else { return Err(MeetingError::BadField) };
-        self.series_done(MeetingOp::SeriesChanged { slug, meeting, actor: actor.to_owned(), now_ms, about, meetings: moved })?;
+        let record = MeetingOp::SeriesChanged { slug: slug.clone(), meeting, actor: actor.to_owned(), now_ms, about, meetings: moved };
+        self.series_done(record)?;
+        self.venues_follow((&slug, actor), ids.iter().copied(), (None, []), now_ms)?;
         Ok(self.occurrences(ids))
     }
 
@@ -212,9 +214,14 @@ impl DurableServer {
         let first_new = self.meetings.next + 1;
         let moved: Vec<(u64, u64)> = meetings.iter().map(|one| (one.meeting, one.start_ms)).collect();
         let cancelled = cancelled.iter().map(|(meeting, _)| *meeting).collect();
-        let (actor, starts, new) = (actor.to_owned(), starts.to_vec(), starts.len());
-        self.series_done(MeetingOp::SeriesPlanned { slug, meeting, actor, now_ms, every, about, meetings: moved, cancelled, starts })?;
-        Ok(self.occurrences(meetings.iter().map(|one| one.meeting).chain((first_new..).take(new))))
+        // The new ones are where the first one is.
+        let venue = self.meetings.meetings.get(&meeting).and_then(|first| self.meetings.venue_of(first));
+        let (slug_of, by, starts, new) = (slug.clone(), actor.to_owned(), starts.to_vec(), starts.len());
+        let record = MeetingOp::SeriesPlanned { slug: slug_of, meeting, actor: by, now_ms, every, about, meetings: moved, cancelled, starts };
+        self.series_done(record)?;
+        let (stay, new) = (meetings.iter().map(|one| one.meeting), (first_new..).take(new));
+        self.venues_follow((&slug, actor), stay.clone(), (venue, new.clone()), now_ms)?;
+        Ok(self.occurrences(stay.chain(new)))
     }
 
     fn series_done(&mut self, record: MeetingOp) -> Result<(), MeetingError> {

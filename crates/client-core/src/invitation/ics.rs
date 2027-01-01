@@ -7,6 +7,8 @@
 //!
 //! Called by: `message`, the app's `meeting_file`, and later its Invite guests. Calls: `invitation` for the checks.
 
+use std::collections::BTreeMap;
+
 use std::fmt::Write;
 
 use chrono::{DateTime, Datelike, Timelike, Utc};
@@ -44,19 +46,27 @@ pub fn ics(invitation: &Invitation, method: Method) -> Result<String, Invitation
 /// asks nobody for an answer. The agenda is in it, for the member can read it; who else is in the room is not, and no way in
 /// for guests is. `uid_domain` is the server's DNS name.
 pub fn entry(meeting: &Meeting, place: &str, uid_domain: &str, stamp_ms: u64) -> Result<String, InvitationError> {
-    entries(std::slice::from_ref(meeting), place, uid_domain, stamp_ms)
+    entries(std::slice::from_ref(meeting), place, &BTreeMap::new(), uid_domain, stamp_ms)
 }
 
 /// The same for several meetings of one room, such as those of a series (T646): an entry for each, with an id of its own, because
-/// each can be changed or cancelled alone.
-pub fn entries(meetings: &[Meeting], place: &str, uid_domain: &str, stamp_ms: u64) -> Result<String, InvitationError> {
+/// each can be changed or cancelled alone. `venues` are the places to meet that they have (T648), by their ids.
+pub fn entries(
+    meetings: &[Meeting],
+    place: &str,
+    venues: &BTreeMap<u64, String>,
+    uid_domain: &str,
+    stamp_ms: u64,
+) -> Result<String, InvitationError> {
     if !link::is_host(uid_domain) {
         return Err(InvitationError::BadDomain);
     }
     let mut out = begin("PUBLISH");
     for meeting in meetings {
         event(&mut out, meeting, uid_domain, &times(meeting, stamp_ms)?, "CONFIRMED");
-        push(&mut out, &format!("LOCATION:{}", escape(&format!("CrewCraft, {place}"))));
+        let online = format!("CrewCraft, {place}");
+        let location = venues.get(&meeting.id).map_or(online.clone(), |venue| format!("{venue} ({online})"));
+        push(&mut out, &format!("LOCATION:{}", escape(&location)));
         let about = [meeting.agenda.trim(), "Join from the Calendar in CrewCraft."];
         let about: Vec<&str> = about.into_iter().filter(|text| !text.is_empty()).collect();
         push(&mut out, &format!("DESCRIPTION:{}", escape(&about.join("\n\n"))));

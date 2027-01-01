@@ -517,6 +517,7 @@ fn meeting_json(room: &str, meeting: &ExportedMeeting) -> Value {
         "for_guests": meeting.for_guests,
         "answers": meeting.answers.iter().map(answer).collect::<Vec<_>>(),
         "proposed": meeting.proposed.iter().map(|(person, start_ms)| json!({ "address": person, "start": time(*start_ms) })).collect::<Vec<_>>(),
+        "place": meeting.place,
         "notes": meeting.notes.as_ref().map(notes_json),
         "guests": meeting.guests.iter().map(|guest| json!({ "name": guest.name, "came": time(guest.came_ms), "left": guest.left_ms.and_then(time) })).collect::<Vec<_>>(),
         "calls": meeting.calls,
@@ -662,6 +663,9 @@ fn meeting_html(meeting: &ExportedMeeting) -> String {
     push_notes(&mut html, meeting.notes.as_ref());
     for (person, answer) in &meeting.answers {
         let _ = writeln!(html, "<p>{} answered: {}</p>", escape_html(person), answer_word(*answer));
+    }
+    if let Some(place) = &meeting.place {
+        let _ = writeln!(html, "<p>Place: {}</p>", escape_html(place));
     }
     for (person, start_ms) in &meeting.proposed {
         let _ = writeln!(html, "<p>{} proposed {}</p>", escape_html(person), page_time(*start_ms));

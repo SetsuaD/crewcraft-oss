@@ -196,6 +196,9 @@ organization plug in its own identity provider and authorization service instead
 - **Who comes.** Everybody in a meeting's room can answer yes, maybe or no, and sees what the others said. When the meeting is
   moved to another time, everybody is asked again. Whoever cannot come can propose another time, and whoever called the
   meeting can move it there.
+- **Places to meet.** An administrator lists the places, such as meeting rooms, with their seats. Whoever may change a meeting
+  books one for it, alone or together with those after it. A place has one meeting at a time, and goes along when the meeting
+  is moved to a time at which it is free.
 - **A time that suits everybody.** The form offers times at which the people of the room are free and at work. It tells who is
   busy, but not with what.
 - **Restricted networks.** For networks that allow only TCP port 443, media can go through a TLS-wrapped relay that

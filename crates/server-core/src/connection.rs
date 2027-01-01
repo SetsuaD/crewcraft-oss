@@ -419,6 +419,7 @@ impl Connection {
                 .or_else(|| picture(s, people, user, request, now))
                 .or_else(|| stickers(s, people, user, request, now))
                 .or_else(|| tabs(s, user, request, now))
+                .or_else(|| venues(s, people, user, request, now))
                 .or_else(|| writing(s, user, request, now))
                 .or_else(|| receipts(s, user, request, now))
                 .or_else(|| reports(s, people, user, request, now))
@@ -617,6 +618,7 @@ impl Connection {
                 || (matches!(request, Request::Picture(_)) && !pictures_on)
                 || (matches!(request, Request::Stickers(_)) && self.more & crewcraft_proto::more::STICKERS == 0)
                 || (matches!(request, Request::Tabs { .. }) && self.more & crewcraft_proto::more::TABS == 0)
+                || (matches!(request, Request::Venues(_)) && self.more & crewcraft_proto::more::VENUES == 0)
                 || (matches!(request, Request::React { reaction: Reaction::Emoji(_), .. }) && self.more & crewcraft_proto::more::ANY_REACTION == 0)
                 || (matches!(request, Request::CallAct { .. }) && !call_acts_on)
                 || (matches!(&request, Request::CallAct { act, .. } if act.is_about_roles()) && !call_roles_on)
@@ -842,6 +844,10 @@ impl Connection {
                 }
                 Some(Follow::Stickers(stickers)) => {
                     let frame = crewcraft_proto::stickers::encode_stickers(id, &stickers).map_err(ConnError::Request)?;
+                    out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
+                }
+                Some(Follow::Venues(answer)) => {
+                    let frame = crewcraft_proto::venues::encode_venues(id, &answer).map_err(ConnError::Request)?;
                     out.extend_from_slice(&encode(&frame).map_err(ConnError::Frame)?);
                 }
                 Some(Follow::Tabs(tabs)) => {
@@ -1811,6 +1817,49 @@ fn stickers(s: &mut DurableServer, people: &dyn People, user: &str, request: &Re
     Some(Ok((refusal_of(code), None)))
 }
 
+/// Answer `Venues` (task T648): `None` for any other request.
+fn venues(s: &mut DurableServer, people: &dyn People, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
+    use crate::dispatch as code;
+    use crate::meetings::MeetingError;
+    use crate::venues::VenueError;
+    use crewcraft_proto::venues::{VenueAnswer, VenueAsk};
+    let Request::Venues(ask) = request else { return None };
+    let changed = match ask {
+        VenueAsk::List => Ok(()),
+        VenueAsk::Add { name, seats } => s.add_venue(user, people, name, *seats, now_ms).map(|_| ()),
+        VenueAsk::Change { venue, name, seats } => s.change_venue(user, people, *venue, (name, *seats), now_ms),
+        VenueAsk::Remove { venue } => s.remove_venue(user, people, *venue, now_ms),
+        VenueAsk::Book { .. } | VenueAsk::Between { .. } | VenueAsk::Free { .. } | VenueAsk::Of { .. } => Ok(()),
+    };
+    let answer = changed.and_then(|()| match ask {
+        VenueAsk::Book { venue, meetings } => s.book_venue(user, *venue, meetings, now_ms),
+        VenueAsk::Between { from_ms, to_ms } => s.booked_between(user, *from_ms, *to_ms),
+        VenueAsk::Free { meetings } => s.free_venues(user, meetings),
+        VenueAsk::Of { meetings } => s.venues_of(user, meetings),
+        _ => Ok(s.venues(user, people, now_ms)),
+    });
+    let code = match answer {
+        Ok(answer) => {
+            let count = match &answer {
+                VenueAnswer::All { venues, .. } => venues.len(),
+                VenueAnswer::Booked(meetings) => meetings.len(),
+                VenueAnswer::Free(venues) => venues.len(),
+            };
+            return Some(Ok((Response::Ok { cursor: count as u64 }, Some(Follow::Venues(answer)))));
+        }
+        Err(VenueError::NotFound) => code::E_NO_SUCH_FILE,
+        Err(VenueError::BadName) => code::E_BAD_NAME,
+        Err(VenueError::NameTaken) => code::E_NAME_TAKEN,
+        Err(VenueError::Full) => code::E_LIBRARY_FULL,
+        Err(VenueError::NotAllowed) => code::E_NOT_ALLOWED,
+        Err(VenueError::Taken) => code::E_CONFLICT,
+        Err(VenueError::Meeting(MeetingError::Durable(DurableError::Server(error)))) => code::error_code(error),
+        Err(VenueError::Meeting(MeetingError::Durable(error))) => return Some(Err(DurableConnError::Storage(error))),
+        Err(VenueError::Meeting(error)) => code::meeting_error_code(error),
+    };
+    Some(Ok((refusal_of(code), None)))
+}
+
 /// Answer `Tabs` (task T645): `None` for any other request.
 fn tabs(s: &mut DurableServer, user: &str, request: &Request, now_ms: u64) -> Option<Result<Answered, DurableConnError>> {
     use crate::dispatch as code;
@@ -2429,6 +2478,8 @@ enum Follow {
     Picture(crewcraft_proto::pictures::PictureAnswer),
     /// The server's stickers (task T641).
     Stickers(Vec<crewcraft_proto::stickers::Sticker>),
+    /// The places to meet, or which meetings have one (task T648).
+    Venues(crewcraft_proto::venues::VenueAnswer),
     /// The tabs of a room (task T645).
     Tabs(crewcraft_proto::tabs::Tabs),
     /// The notes frame after `MeetingNotes` (task T558).

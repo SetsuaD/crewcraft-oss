@@ -100,6 +100,7 @@ pub mod unposted;
 pub mod unread;
 pub mod upload;
 pub mod usage;
+pub mod venues;
 pub mod versions;
 mod work_hours;
 pub mod writing;

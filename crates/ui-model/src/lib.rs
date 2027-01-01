@@ -323,6 +323,8 @@ pub enum Command {
     FreeTimes { ask: crewcraft_client_core::free_times::TimesAsk },
     /// Say whether the person comes to meetings, or ask who does.
     Answers { act: crewcraft_client_core::answers::AnswerAct },
+    /// List or change the places to meet, or book one for meetings (task T648).
+    Venues { ask: crewcraft_client_core::venues::VenueAsk },
     /// Tell who came to meeting `meeting` (task T557).
     Attendance { meeting: u64 },
     /// Write who came to the meeting called `title` as a file for a spreadsheet (task T557): to `to`, or, with `None`, to a new

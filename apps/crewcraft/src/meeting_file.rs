@@ -10,7 +10,7 @@ use std::io::{self, ErrorKind, Write};
 use std::path::PathBuf;
 
 use crewcraft_client_core::invitation::link::JoinLink;
-use crewcraft_client_core::invitation::{Invitation, Method, Person, entries, entry, message};
+use crewcraft_client_core::invitation::{Invitation, Method, Person, entries, message};
 use crewcraft_desktop_ui::attendance_csv;
 use crewcraft_proto::attendance::Attendance;
 use crewcraft_proto::guest::GuestMeetingDraft;
@@ -24,18 +24,14 @@ use crate::signed_in::SignedInSession;
 /// How the server says that a meeting is not there.
 const E_NO_SUCH_MEETING: u16 = 14;
 
-/// Write `meeting` to the new file `to`, with `place` as the room's name; `server` is the server's DNS name, which makes the
-/// meeting's id unique among calendars. `to` is `None` when the system names no folder for it.
-pub fn write(meeting: &Meeting, place: &str, server: &str, to: Option<PathBuf>) -> io::Result<PathBuf> {
+/// Write `meetings`, of one room, to the new file `to`, with `place` as the room's name; `server` is the server's DNS name, which makes
+/// the meetings' ids unique among calendars. `to` is `None` when the system names no folder for it. The places to meet that they have
+/// (T648) are asked of `session`, if there is one that knows.
+pub fn write_all(session: Option<&mut SignedInSession>, meetings: &[Meeting], place: &str, server: &str, to: Option<PathBuf>) -> io::Result<PathBuf> {
     let now_ms = (crate::local_clock::clock().now_ms)();
-    let text = entry(meeting, place, server, now_ms).map_err(|_| ErrorKind::InvalidData)?;
-    write_new(&text, to)
-}
-
-/// The same for several meetings of one room, in one file (task T646).
-pub fn write_all(meetings: &[Meeting], place: &str, server: &str, to: Option<PathBuf>) -> io::Result<PathBuf> {
-    let now_ms = (crate::local_clock::clock().now_ms)();
-    let text = entries(meetings, place, server, now_ms).map_err(|_| ErrorKind::InvalidData)?;
+    let ids = meetings.iter().map(|meeting| meeting.id).collect();
+    let venues = session.and_then(|session| crate::venue_commands::names_of(session, ids).ok()).unwrap_or_default();
+    let text = entries(meetings, place, &venues, server, now_ms).map_err(|_| ErrorKind::InvalidData)?;
     write_new(&text, to)
 }
 

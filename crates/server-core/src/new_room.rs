@@ -60,7 +60,11 @@ pub trait People {
     fn moderates(&self, _email: &str) -> bool {
         false
     }
-    /// Whether anybody is.
+    /// Whether the person with exactly this address is an administrator of the server (task T572).
+    fn administers(&self, _email: &str) -> bool {
+        false
+    }
+    /// Whether anybody is a moderator.
     fn anyone_moderates(&self) -> bool {
         false
     }
@@ -136,6 +140,10 @@ impl<L: AppendLog> People for Accounts<'_, L> {
 
     fn moderates(&self, email: &str) -> bool {
         self.store.moderates(email, self.authorizer)
+    }
+
+    fn administers(&self, email: &str) -> bool {
+        self.store.administers(email, self.authorizer)
     }
 
     fn anyone_moderates(&self) -> bool {

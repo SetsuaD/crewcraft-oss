@@ -6,6 +6,7 @@ use std::collections::{BTreeSet, VecDeque};
 
 use crewcraft_client_core::room_view::{PinnedMessage, Shown};
 use crewcraft_client_core::timeline::Line;
+use crewcraft_client_core::venues::{Venue, VenueAnswer, VenueAsk};
 use crewcraft_client_core::work_hours::AllHours;
 use crewcraft_desktop_ui::appearance::{Appearance, Choice};
 use crewcraft_desktop_ui::quiet::QuietTimes;
@@ -90,6 +91,7 @@ fn phone() -> Harness<'static, Window> {
         Update::FreeTimesOffered(true),
         Update::AnswersOffered(true),
         Update::ProposedTimesOffered(true),
+        Update::VenuesOffered(true),
         Update::AttendanceOffered(true),
         Update::CallHistoryOffered(true),
         Update::VersionsOffered(true),
@@ -147,7 +149,9 @@ fn phone() -> Harness<'static, Window> {
             more: false,
         },
     ];
-    for update in on {
+    let venue = Venue { id: 1, name: "North room".into(), seats: 8, booked: 0 };
+    let venues = Update::Venues { ask: VenueAsk::List, answer: Ok(VenueAnswer::All { venues: vec![venue], may_change: true }) };
+    for update in on.into_iter().chain([venues]) {
         h.state_mut().apply(update);
     }
     settle(&mut h);
@@ -236,7 +240,7 @@ fn everything_that_is_tapped_is_high_enough() {
     }
     assert!(found.is_empty(), "{found:#?}");
     // So that the way in is not lost without a word: what only the last press shows was looked at.
-    for last in ["14 days", "Pause until tomorrow", "Report", "Unpin", "Remove sketch.pdf"] {
+    for last in ["14 days", "Pause until tomorrow", "Keep it", "Report", "Unpin", "Remove sketch.pdf"] {
         assert!(screens.iter().any(|screen| screen.contains(last)), "{last:?} was not met");
     }
 }

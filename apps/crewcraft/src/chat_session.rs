@@ -49,6 +49,7 @@ use crewcraft_proto::series::{Occurrence, SeriesAct};
 use crewcraft_proto::signin::{self, Opening, SignIn};
 use crewcraft_proto::stickers::{Sticker, StickerAsk};
 use crewcraft_proto::tabs::{TabAsk, Tabs};
+use crewcraft_proto::venues::{VenueAnswer, VenueAsk};
 use crewcraft_proto::versions::EarlierVersion;
 use crewcraft_proto::work_hours::{AllHours, Hours, HoursAsk};
 use crewcraft_ui_model::administration::{Administered, Invited};
@@ -2202,6 +2203,28 @@ impl<S: Read + Write, D: FnMut(&mut S, Instant)> ChatSession<S, D> {
                     && asked == id
                 {
                     return Ok(answered);
+                }
+            }
+        }
+    }
+
+    /// Whether the server has places to meet (`more::VENUES`, task T648).
+    pub fn venues_offered(&self) -> bool {
+        self.meetings() && self.more & crewcraft_proto::more::VENUES != 0
+    }
+
+    /// Do `ask`: list or change the places to meet, or book one. `Venues`, then its frame.
+    pub fn venues(&mut self, ask: VenueAsk, deadline: Instant) -> Result<VenueAnswer, ChatError> {
+        if !self.venues_offered() {
+            return Err(ChatError::Unsupported);
+        }
+        let id = self.accepted(Request::Venues(ask), deadline)?;
+        loop {
+            for event in self.receive(0, 0, deadline)? {
+                if let ClientEvent::Venues { id: asked, answer } = event
+                    && asked == id
+                {
+                    return Ok(answer);
                 }
             }
         }

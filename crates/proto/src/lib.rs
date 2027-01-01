@@ -70,6 +70,7 @@ pub mod stickers;
 pub mod suggestions;
 pub mod tabs;
 pub mod teams;
+pub mod venues;
 pub mod versions;
 pub mod work_hours;
 pub mod writing;

@@ -117,6 +117,8 @@ pub enum ClientEvent {
     Picture { id: u32, answer: crewcraft_proto::pictures::PictureAnswer },
     /// The server's stickers, for `Stickers` request `id` (T641).
     Stickers { id: u32, stickers: Vec<crewcraft_proto::stickers::Sticker> },
+    /// The places to meet, or which meetings have one, for `Venues` request `id` (T648).
+    Venues { id: u32, answer: crewcraft_proto::venues::VenueAnswer },
     /// The tabs of a room, for `Tabs` request `id` (T645).
     Tabs { id: u32, tabs: crewcraft_proto::tabs::Tabs },
     /// The notes that `MeetingNotes` or `Tabs` request `id` asked about (T558, T645).
@@ -436,6 +438,9 @@ impl Client {
             } else if first == crewcraft_proto::stickers::STICKERS_TAG {
                 let (id, stickers) = crewcraft_proto::stickers::decode_stickers(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Stickers { id, stickers });
+            } else if first == crewcraft_proto::venues::VENUES_TAG {
+                let (id, answer) = crewcraft_proto::venues::decode_venues(&payload).map_err(ClientError::Malformed)?;
+                events.push(ClientEvent::Venues { id, answer });
             } else if first == crewcraft_proto::tabs::TABS_TAG {
                 let (id, tabs) = crewcraft_proto::tabs::decode_tabs(&payload).map_err(ClientError::Malformed)?;
                 events.push(ClientEvent::Tabs { id, tabs });

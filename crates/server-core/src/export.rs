@@ -109,6 +109,8 @@ pub struct ExportedMeeting {
     pub answers: Vec<(String, Answer)>,
     /// The other starts they proposed for it.
     pub proposed: Vec<(String, u64)>,
+    /// The place to meet that it has.
+    pub place: Option<String>,
     /// The notes as they are now, and who saved them last.
     pub notes: Option<Notes>,
     /// The guests who were let in.
@@ -297,6 +299,7 @@ impl DurableServer {
             for_guests: meeting.audience != Audience::Staff,
             answers,
             proposed,
+            place: self.meetings.venue_name(meeting).map(str::to_owned),
             notes,
             guests: guests.into_iter().filter(|person| person.guest).collect(),
             calls,

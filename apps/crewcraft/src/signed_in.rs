@@ -53,6 +53,7 @@ use crewcraft_proto::series::{Occurrence, SeriesAct};
 use crewcraft_proto::signin::{CODE_LEN, MAX_EMAIL_BYTES, MAX_PASSWORD_BYTES, SignIn, TOKEN_LEN};
 use crewcraft_proto::stickers::Sticker;
 use crewcraft_proto::tabs::{TabAsk, Tabs};
+use crewcraft_proto::venues::{VenueAnswer, VenueAsk};
 use crewcraft_proto::versions::EarlierVersion;
 use crewcraft_proto::work_hours::{AllHours, Hours};
 use crewcraft_ui_model::administration::Administered;
@@ -1383,6 +1384,16 @@ impl SignedInSession {
     /// Whether another time can be proposed for a meeting (task T647).
     pub fn proposed_times_offered(&self) -> bool {
         self.chat.proposed_times_offered()
+    }
+
+    /// Whether the server has places to meet (task T648).
+    pub fn venues_offered(&self) -> bool {
+        self.chat.venues_offered()
+    }
+
+    /// Do `ask`: list or change the places to meet, or book one.
+    pub fn venues(&mut self, ask: VenueAsk) -> Result<VenueAnswer, LabError> {
+        self.chat.venues(ask, Instant::now() + OPERATION_TIMEOUT).map_err(LabError::Chat)
     }
 
     /// Do `act`: say whether the person comes to meetings, or ask who does (task T570).

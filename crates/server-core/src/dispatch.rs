@@ -294,6 +294,7 @@ pub(crate) fn handle_backend(backend: &mut Backend<'_>, user: &str, request: &Re
         | Request::Picture(_)
         | Request::Stickers(_)
         | Request::Tabs { .. }
+        | Request::Venues(_)
         | Request::GuestMeetingSave { .. }
         | Request::GuestLinkClose { .. }
         | Request::GuestLinkPlace { .. }

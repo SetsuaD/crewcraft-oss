@@ -110,6 +110,8 @@
 //!   u32 size | u32 width | u32 height`: the server has this sticker from now on; with 0 no longer
 //! - tag 93 `Tab` (T645): `u64 now_ms | str slug | str actor | change`: a tab of the room was added, renamed, moved or removed,
 //!   or its notes were saved, as `crewcraft_proto::tabs::write_ask` writes it
+//! - tag 94 `Venue` (T648): `u64 now_ms | str actor | u32 venue | u8 kept`, and with 1 `str name | u16 seats`: this is a place to
+//!   meet from now on; with 0 no longer
 //! - tag 20 `ImportRoom` (task T350a): `str key | str name`
 //! - tag 21 `ImportMessage`: `str slug | str key | str author | u64 sent_ms | str text | u8 deleted (0 or 1) | u64 parent
 //!   (0 for none)`
@@ -131,7 +133,8 @@
 //!   series planned anew (task T646), `meeting` the first that stays: `str actor | u64 now_ms | u8 every | u16 duration | str
 //!   title | str agenda | u32 count | count x (u64 meeting | u64 start_ms) | u32 count | count x u64 meeting, cancelled | u32
 //!   count | count x u64 start_ms, each a new meeting`. Each that 8, 9 and 11 name is one version further;
-//!   kind 12 another start that somebody proposes (task T647): `str actor | u64 now_ms | u64 start_ms`, 0 to take it back
+//!   kind 12 another start that somebody proposes (task T647): `str actor | u64 now_ms | u64 start_ms`, 0 to take it back;
+//!   kind 13 which place meetings have (task T648): `str actor | u64 now_ms | u32 venue | u8 how | u32 count | count x u64 meeting`
 //! - tag 24 `ImportFiles` (task T350e): `str slug | str key | u8 count | count × (str name | u64 size | u8 stored (0 or
 //!   1) | [16 file id when stored])`, the message's whole file list
 //! - tag 52 `ImportDetails` (task T350g): `str slug | str key | u64 quoted (0 for none, or as it was) | u16 count | count
@@ -190,6 +193,8 @@ pub enum MeetingOp {
     Answered { slug: String, meeting: u64, actor: String, now_ms: u64, answer: Option<Answer>, meetings: Vec<u64> },
     /// The actor proposes that it begins at `start_ms`, or with 0 takes back what they proposed (task T647).
     Proposed { slug: String, meeting: u64, actor: String, now_ms: u64, start_ms: u64 },
+    /// `meetings`, the first of which is `meeting`, have this place to meet, or no longer (task T648).
+    Venue { slug: String, meeting: u64, actor: String, now_ms: u64, venue: u32, how: crate::venues::Booked, meetings: Vec<u64> },
 }
 
 /// Longest string field, in bytes.
@@ -623,6 +628,13 @@ pub enum Op {
         now_ms: u64,
         kept: Option<crate::stickers::Kept>,
     },
+    /// This is a place to meet from now on, or no longer (task T648, `venues`).
+    Venue {
+        venue: u32,
+        actor: String,
+        now_ms: u64,
+        kept: Option<crate::venues::Kept>,
+    },
     /// A change of a room's tabs or of the notes of one (task T645, `tabs`).
     Tab {
         slug: String,
@@ -838,6 +850,17 @@ pub fn encode_op(op: &Op) -> Result<Vec<u8>, CodecError> {
                 for number in [kept.size, kept.width, kept.height] {
                     out.extend_from_slice(&number.to_be_bytes());
                 }
+            }
+        }
+        Op::Venue { venue, actor, now_ms, kept } => {
+            out.push(VENUE);
+            out.extend_from_slice(&now_ms.to_be_bytes());
+            encode_str(&mut out, actor)?;
+            out.extend_from_slice(&venue.to_be_bytes());
+            out.push(u8::from(kept.is_some()));
+            if let Some(kept) = kept {
+                encode_str(&mut out, &kept.name)?;
+                out.extend_from_slice(&kept.seats.to_be_bytes());
             }
         }
         Op::Tab { slug, actor, now_ms, change } => {
@@ -2165,6 +2188,22 @@ pub fn decode_op(bytes: &[u8]) -> Result<Op, CodecError> {
             }
             Ok(Op::Sticker { file, actor, now_ms, kept })
         }
+        VENUE => {
+            let now_ms = decode_u64(bytes, &mut pos)?;
+            let actor = decode_str(bytes, &mut pos)?;
+            let venue = u32::from_be_bytes(decode_array::<4>(bytes, &mut pos)?);
+            let kept = match decode_array::<1>(bytes, &mut pos)? {
+                [0] => None,
+                [1] => {
+                    Some(crate::venues::Kept { name: decode_str(bytes, &mut pos)?, seats: u16::from_be_bytes(decode_array::<2>(bytes, &mut pos)?) })
+                }
+                [other] => return Err(CodecError::BadKind(other)),
+            };
+            if pos != bytes.len() {
+                return Err(CodecError::TrailingBytes);
+            }
+            Ok(Op::Venue { venue, actor, now_ms, kept })
+        }
         TAB => {
             let now_ms = decode_u64(bytes, &mut pos)?;
             let slug = decode_str(bytes, &mut pos)?;
@@ -2346,6 +2385,8 @@ const SERVICE_POST_FILES: u8 = 91;
 const STICKER: u8 = 92;
 /// The tag of `Op::Tab` (task T645).
 const TAB: u8 = 93;
+/// The tag of `Op::Venue` (task T648).
+const VENUE: u8 = 94;
 /// The tag of `Op::Marked` (task T441).
 const MARKED: u8 = 54;
 
@@ -2615,6 +2656,12 @@ fn encode_meeting(out: &mut Vec<u8>, record: &MeetingOp) -> Result<(), CodecErro
             encode_series_head(out, 12, (slug, *meeting, actor, *now_ms))?;
             out.extend_from_slice(&start_ms.to_be_bytes());
         }
+        MeetingOp::Venue { slug, meeting, actor, now_ms, venue, how, meetings } => {
+            encode_series_head(out, 13, (slug, *meeting, actor, *now_ms))?;
+            out.extend_from_slice(&venue.to_be_bytes());
+            out.push(how.code());
+            encode_numbers(out, meetings.iter().map(|meeting| [*meeting]))?;
+        }
     }
     Ok(())
 }
@@ -2667,7 +2714,7 @@ fn decode_roles(bytes: &[u8], pos: &mut usize) -> Result<(u8, Vec<String>), Code
 
 fn decode_meeting(bytes: &[u8], pos: &mut usize) -> Result<MeetingOp, CodecError> {
     let [kind] = decode_array::<1>(bytes, pos)?;
-    if !(1..=12).contains(&kind) {
+    if !(1..=13).contains(&kind) {
         return Err(CodecError::BadKind(kind));
     }
     let slug = decode_str(bytes, pos)?;
@@ -2707,6 +2754,12 @@ fn decode_meeting(bytes: &[u8], pos: &mut usize) -> Result<MeetingOp, CodecError
             return Ok(MeetingOp::SeriesPlanned { slug, meeting, actor, now_ms, every, about, meetings, cancelled, starts });
         }
         12 => return Ok(MeetingOp::Proposed { slug, meeting, actor, now_ms, start_ms: decode_u64(bytes, pos)? }),
+        13 => {
+            let venue = u32::from_be_bytes(decode_array::<4>(bytes, pos)?);
+            let [how] = decode_array::<1>(bytes, pos)?;
+            let how = crate::venues::Booked::from_code(how).ok_or(CodecError::BadKind(how))?;
+            return Ok(MeetingOp::Venue { slug, meeting, actor, now_ms, venue, how, meetings: decode_numbers(bytes, pos, decode_u64)? });
+        }
         _ => {}
     }
     let version = if kind == 1 { 1 } else { decode_u64(bytes, pos)? };
@@ -2967,6 +3020,12 @@ mod new_room_tests {
                 height: 6,
             }),
         };
+        let venue = |kept: bool| Op::Venue {
+            venue: 4,
+            actor: "ana@example.org".into(),
+            now_ms: 7,
+            kept: kept.then(|| crate::venues::Kept { name: "North room".into(), seats: 8 }),
+        };
         let tab = |change| Op::Tab { slug: "plans".into(), actor: "ana@example.org".into(), now_ms: 7, change };
         let suggested = Op::Suggest { number: 4, by: "service:helper".into(), suggest: suggestion(), now_ms: 7 };
         let named = Op::TeamName { team: "crew".into(), actor: "ana@example.org".into(), name: "Field crew".into(), now_ms: 7 };
@@ -3054,6 +3113,8 @@ mod new_room_tests {
             card(true),
             card(false),
             sticker(true),
+            venue(true),
+            venue(false),
             tab(crewcraft_proto::tabs::TabAsk::Save { tab: 3, version: 8, text: "Hinge".into() }),
             sticker(false),
             Op::Picture { person: "ana@example.org".into(), sha256: Some([7; 32]) },

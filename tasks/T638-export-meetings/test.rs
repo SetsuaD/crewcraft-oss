@@ -10,11 +10,13 @@ use std::process::{Command, Stdio};
 use crewcraft_proto::answers::Answer;
 use crewcraft_proto::guest::{GuestDecision, GuestMeetingChange, GuestMeetingDraft, GuestReply};
 use crewcraft_proto::later::Every;
+use crewcraft_proto::new_room::FoundPeople;
 use crewcraft_proto::series::About;
 use crewcraft_server::server_install::{self, ServerConfig};
 use crewcraft_server::server_name::ServerName;
 use crewcraft_server_core::guests::GuestEntrance;
 use crewcraft_server_core::meetings::Draft;
+use crewcraft_server_core::new_room::People;
 use crewcraft_server_core::room::Role;
 use serde_json::{Value, json};
 
@@ -29,6 +31,23 @@ const DAY: u64 = 24 * 60 * MINUTE;
 
 fn at(minutes: u64) -> u64 {
     FIRST + minutes * MINUTE
+}
+
+/// Everybody is an administrator.
+struct Staff;
+
+impl People for Staff {
+    fn includes(&self, _: &str) -> bool {
+        true
+    }
+
+    fn find(&self, _: &str, _: &str) -> FoundPeople {
+        FoundPeople::default()
+    }
+
+    fn administers(&self, _: &str) -> bool {
+        true
+    }
 }
 
 /// A stopped server. Ana called a meeting, which she and Bo came to; a second one for a guest; and one that repeats, from
@@ -63,6 +82,8 @@ impl Fixture {
         let budget = rooms.schedule_meeting(&room, ANA, &draft, at(0)).unwrap();
         rooms.give_answer(BO, &[budget], Some(Answer::Maybe), at(1)).unwrap();
         rooms.propose_time(BO, budget, Some(at(40)), at(1)).unwrap();
+        let place = rooms.add_venue(ANA, &Staff, "Room <one>", 0, at(1)).unwrap();
+        rooms.book_venue(ANA, Some(place), &[budget], at(1)).unwrap();
         rooms.save_meeting_notes(BO, budget, 0, "nothing yet", at(2)).unwrap();
         rooms.save_meeting_notes(ANA, budget, 1, "the roof is <first>", at(3)).unwrap();
         let (_, call) = rooms.join_meeting(ANA, budget, at(10)).unwrap();
@@ -133,6 +154,7 @@ fn a_room_has_all_that_is_known_of_its_meetings_and_calls() {
     );
     assert_eq!(budget["answers"], json!([{ "address": BO, "answer": "maybe" }]));
     assert_eq!(budget["proposed"][0]["address"], BO);
+    assert_eq!((&budget["place"], &visit["place"]), (&json!("Room <one>"), &Value::Null));
     assert_eq!(budget["notes"], json!({ "text": "the roof is <first>", "saved_by": ANA, "saved": "2026-03-01T00:03:00Z" }));
     assert_eq!((&budget["repeats"], &round["repeats"]), (&Value::Null, &json!("every week")));
     assert_eq!((&budget["for_guests"], &visit["for_guests"]), (&json!(false), &json!(true)));
@@ -145,7 +167,9 @@ fn a_room_has_all_that_is_known_of_its_meetings_and_calls() {
     assert_eq!((calls[0]["people"].as_array().unwrap().len(), &calls[0]["people"][1]), (2, &bo));
     assert_eq!((&calls[2]["started_by"], &calls[2]["video"], &calls[2]["ended"]), (&json!(BO), &json!(true), &json!("2026-03-01T00:31:00Z")));
 
-    for shown in ["Budget &lt;2027&gt;", "the roof is &lt;first&gt;", "the roof &amp; doors", "Vera &lt;guest&gt;", "every week"] {
+    for shown in
+        ["Budget &lt;2027&gt;", "the roof is &lt;first&gt;", "Place: Room &lt;one&gt;", "the roof &amp; doors", "Vera &lt;guest&gt;", "every week"]
+    {
         assert!(page.contains(shown), "{shown} is not in {page}");
     }
 

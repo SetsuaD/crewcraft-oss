@@ -1,7 +1,8 @@
 //! The Calendar area (docs/MEETINGS.md slice T370b): the week's meetings in my rooms, a form to schedule or edit
 //! one, Cancel with a confirmation, Join, Start now, and a meeting as a file for the person's own calendar (T532). Who came
 //! to one is a page of its own (`attendance`, T557), and so are its notes (`meeting_notes`, T558)
-//! who will present in it (`meeting_roles`, T566) and who comes (`meeting_answers`, T570). What is about meetings that repeat is in `meeting_series` (T569),
+//! who will present in it (`meeting_roles`, T566) who comes (`meeting_answers`, T570) and
+//! where (`venues`, T648). What is about meetings that repeat is in `meeting_series` (T569),
 //! and finding a time that suits everybody in `free_times` (T571).
 //!
 //! Owns: `Calendar` (the area's state) and the `Window` methods that draw and update it. Called by: `Window` (the app
@@ -70,6 +71,8 @@ enum Return {
     Notes(u64),
     Roles(u64),
     Answers(u64),
+    Venue(u64),
+    Venues,
 }
 
 /// Focus `response` if it is the control `focus_to` names, once.
@@ -161,6 +164,7 @@ enum Pick {
     Notes(Meeting),
     Roles(Meeting),
     Answers(Meeting),
+    Venue(Meeting),
     Edit(Meeting),
     AskCancel(u64),
     Cancel(String, u64, u64),
@@ -250,6 +254,7 @@ impl Window {
         self.leave_notes();
         self.close_meeting_roles();
         self.close_answers();
+        (self.venues.page, self.venues.list) = (None, None);
         self.calendar.focus_lobby = None;
         self.calendar.focus_to = None;
         self.calendar.open = false;
@@ -352,6 +357,12 @@ impl Window {
                 self.calendar.focus_to = Some(Return::Roles(meeting));
             } else if let Some(meeting) = self.close_answers() {
                 self.calendar.focus_to = Some(Return::Answers(meeting));
+            } else if let Some(meeting) = self.close_venues_for() {
+                self.calendar.focus_to = Some(Return::Venue(meeting));
+            } else if let Some(closed) = self.venues_escape() {
+                if closed {
+                    self.calendar.focus_to = Some(Return::Venues);
+                }
             } else if self.calendar.form.is_some() {
                 self.calendar_pick(Pick::Discard);
             } else if self.calendar.confirm_cancel.is_some() {
@@ -366,8 +377,12 @@ impl Window {
         egui::Panel::top("crewcraft-calendar-header").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.heading("Calendar");
-                let page =
-                    self.attendance.shown.is_some() || self.notes.page.is_some() || self.meeting_roles.page.is_some() || self.answers.page.is_some();
+                let venues = self.venues.page.is_some() || self.venues.list.is_some();
+                let page = venues
+                    || self.attendance.shown.is_some()
+                    || self.notes.page.is_some()
+                    || self.meeting_roles.page.is_some()
+                    || self.answers.page.is_some();
                 if self.guest_lobby.panel.is_none() && !page {
                     let previous = ui.button("Previous week");
                     crate::focus_if(&mut self.focus_to, crate::Return::Area, &previous);
@@ -391,6 +406,13 @@ impl Window {
                             focus_if(&mut self.calendar.focus_to, Return::ScheduleGuest, &guest);
                             if guest.clicked() {
                                 self.new_meeting_form(Some(GuestDraft { host_name: String::new(), expiry_days: 1 }));
+                            }
+                        }
+                        if self.venues.listed() {
+                            let places = ui.button("Places to meet");
+                            focus_if(&mut self.calendar.focus_to, Return::Venues, &places);
+                            if places.clicked() {
+                                self.open_venues();
                             }
                         }
                     }
@@ -436,6 +458,18 @@ impl Window {
                 if self.answers.page.is_some() {
                     if let Some(meeting) = self.answers_ui(ui) {
                         self.calendar.focus_to = Some(Return::Answers(meeting));
+                    }
+                    return;
+                }
+                if self.venues.page.is_some() {
+                    if let Some(meeting) = self.venues_for_ui(ui) {
+                        self.calendar.focus_to = Some(Return::Venue(meeting));
+                    }
+                    return;
+                }
+                if self.venues.list.is_some() {
+                    if self.venues_ui(ui) {
+                        self.calendar.focus_to = Some(Return::Venues);
                     }
                     return;
                 }
@@ -507,6 +541,9 @@ impl Window {
                     meeting.duration,
                     self.rooms.label(&meeting.room)
                 ));
+                if let Some(venue) = self.venues.of(meeting.id) {
+                    ui.label(format!("Place: {venue}"));
+                }
                 match meeting.state {
                     MeetingState::InProgress => {
                         ui.label("In progress");
@@ -591,6 +628,13 @@ impl Window {
                         focus_if(&mut self.calendar.focus_to, Return::Attendance(meeting.id), &came);
                         if came.clicked() {
                             pick = Some(Pick::Attendance(meeting.clone()));
+                        }
+                    }
+                    if self.venues.some() && to_come && meeting.state == MeetingState::Scheduled {
+                        let place = ui.button(format!("Place for {}", meeting.title));
+                        focus_if(&mut self.calendar.focus_to, Return::Venue(meeting.id), &place);
+                        if place.clicked() {
+                            pick = Some(Pick::Venue(meeting.clone()));
                         }
                     }
                     if self.meeting_roles.offered && meeting.state == MeetingState::Scheduled {
@@ -743,6 +787,7 @@ impl Window {
             Pick::Notes(meeting) => self.open_notes(meeting),
             Pick::Roles(meeting) => self.open_meeting_roles(meeting),
             Pick::Answers(meeting) => self.open_answers(meeting),
+            Pick::Venue(meeting) => self.open_venues_for(meeting),
             Pick::Edit(meeting) => {
                 self.calendar.opener = Some(Return::Edit(meeting.id));
                 self.calendar.form = Some(Form::of(&meeting, self.clock));

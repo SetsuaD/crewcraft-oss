@@ -1500,7 +1500,7 @@ fn replay(server: &mut Server, op: Op, messages: &HashMap<String, BTreeMap<u64, 
         // `service_post::unwrap` has made them the `Quote` and the `PostFiles` they replay as (tasks T622a and T635).
         Op::ServiceReply { .. } | Op::ServicePostFiles { .. } => Ok(0),
         // Handled by `meetings::replay` (task T370a).
-        Op::Meeting(_) | Op::Guest(_) => Ok(0),
+        Op::Meeting(_) | Op::Guest(_) | Op::Venue { .. } => Ok(0),
     }
 }
 

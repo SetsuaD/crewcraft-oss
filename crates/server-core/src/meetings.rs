@@ -75,6 +75,8 @@ pub struct Meetings {
     pub(crate) answers: BTreeMap<u64, crate::answers::Given>,
     /// The other times people propose (task T647).
     pub(crate) proposed: BTreeMap<u64, crate::proposed_times::Proposed>,
+    /// The places to meet, and which meetings have one (task T648).
+    pub(crate) venues: crate::venues::Venues,
 }
 
 /// A meeting's fields as a client sends them, before trimming and checks.
@@ -147,7 +149,14 @@ pub(crate) enum Replayed {
 
 /// Apply a meeting record at start-up, as the request that wrote it did. `Err` means the journal does not match.
 pub(crate) fn replay(server: &mut Server, meetings: &mut Meetings, calls: &mut Calls, op: Op) -> Result<Replayed, ()> {
-    let Op::Meeting(record) = op else { return Ok(Replayed::NotMeeting(op)) };
+    let record = match op {
+        Op::Meeting(record) => record,
+        Op::Venue { venue, kept, .. } => {
+            crate::venues::keep(meetings, venue, kept);
+            return Ok(Replayed::Done);
+        }
+        op => return Ok(Replayed::NotMeeting(op)),
+    };
     match record {
         MeetingOp::Scheduled { slug, meeting, actor, start_ms, duration, title, agenda, .. } => {
             if meeting != meetings.next + 1 {
@@ -207,6 +216,9 @@ pub(crate) fn replay(server: &mut Server, meetings: &mut Meetings, calls: &mut C
         MeetingOp::Answered { slug, actor, answer, meetings: all, .. } => crate::answers::keep(meetings, &slug, &all, &actor, answer)?,
         MeetingOp::Proposed { slug, meeting, actor, start_ms, .. } => {
             crate::proposed_times::keep(server, meetings, &slug, meeting, &actor, start_ms)?;
+        }
+        MeetingOp::Venue { slug, actor, venue, how, meetings: all, .. } => {
+            crate::venues::keep_booked(server, meetings, (&slug, &actor), (venue, how), &all)?;
         }
     }
     Ok(Replayed::Done)
@@ -301,6 +313,7 @@ impl DurableServer {
         .map_err(MeetingError::Durable)?;
         let new_version = edited.version;
         self.meetings.meetings.insert(meeting, edited);
+        self.venues_follow((slug, actor), [meeting], (None, []), now_ms)?;
         Ok(new_version)
     }
 

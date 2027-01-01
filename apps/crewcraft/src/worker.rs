@@ -102,6 +102,7 @@ use crate::signed_in::{
 };
 use crate::transfers::{For, From, Outcome, OwnCopy, Transfers};
 use crewcraft_proto::call_report::CallReport;
+use crewcraft_proto::venues::{VenueAnswer, VenueAsk};
 
 /// The most rooms one worker follows on a server that cannot say which rooms changed (task T354): each of them is
 /// asked for in every poll. On a server that can, the worker follows every room the server lists
@@ -493,6 +494,13 @@ pub enum Event {
     AnswersOffered(bool),
     /// Whether another time can be proposed for a meeting (T647).
     ProposedTimesOffered(bool),
+    /// Whether the server has places to meet (task T648).
+    VenuesOffered(bool),
+    /// The places to meet, or which meetings have one.
+    Venues {
+        ask: VenueAsk,
+        answer: Result<VenueAnswer, String>,
+    },
     /// How it went to say whether the person comes to meetings, or to ask who does.
     Answers {
         act: AnswerAct,
@@ -2296,10 +2304,7 @@ impl Run {
                 Some(Input::Command(Command::CancelMeeting { room, meeting, version })) => self.cancel_meeting(&room, meeting, version),
                 Some(Input::Command(Command::MeetingFile { meeting, place, to })) => {
                     let to = to.or_else(|| downloads_path(&crewcraft_client_core::invitation::file_name(&meeting.title)));
-                    self.emit(match crate::meeting_file::write(&meeting, &place, self.endpoint.server_name(), to) {
-                        Ok(path) => Event::MeetingFile { path },
-                        Err(error) => Event::Failed(Problem::LocalFile(error.kind())),
-                    });
+                    self.write_meetings(&[meeting], &place, to);
                 }
                 Some(Input::Command(Command::SeriesFile { meeting, place, to })) => self.save_series(&meeting, &place, to),
                 Some(Input::Command(Command::Notes { meeting })) => {
@@ -2309,6 +2314,7 @@ impl Run {
                 Some(Input::Command(Command::SaveNotes { meeting, version, text })) => self.save_notes(meeting, version, text),
                 Some(Input::Command(Command::CloseNotes)) => self.open_notes = None,
                 Some(Input::Command(Command::Answers { act })) => self.answers(act),
+                Some(Input::Command(Command::Venues { ask })) => self.venues(ask),
                 Some(Input::Command(Command::FreeTimes { ask })) => self.free_times(ask),
                 Some(Input::Command(Command::Series { act })) => {
                     self.series(act);
@@ -2575,6 +2581,7 @@ impl Run {
         let meeting_roles_offered = session.meeting_roles_offered();
         let (series_offered, series_plans_offered) = (session.series_offered(), session.series_plans_offered());
         let (answers_offered, proposed_times_offered) = (session.answers_offered(), session.proposed_times_offered());
+        let venues_offered = session.venues_offered();
         let free_times_offered = session.free_times_offered();
         let notes_offered = session.notes_offered();
         let presence_offered = session.presence_offered();
@@ -2657,6 +2664,7 @@ impl Run {
         self.emit(Event::SeriesPlansOffered(series_plans_offered));
         self.emit(Event::AnswersOffered(answers_offered));
         self.emit(Event::ProposedTimesOffered(proposed_times_offered));
+        self.emit(Event::VenuesOffered(venues_offered));
         self.emit(Event::FreeTimesOffered(free_times_offered));
         self.emit(Event::NotesOffered(notes_offered));
         self.emit(Event::PresenceOffered(presence_offered));
@@ -3227,6 +3235,7 @@ impl Run {
         match session.meeting_list(from_ms, to_ms) {
             Ok(page) => {
                 let (repeat, answers, proposed) = (session.series_offered(), session.answers_offered(), session.proposed_times_offered());
+                let venues = session.venues_offered();
                 self.emit(Event::Meetings { from_ms, to_ms, now_ms, meetings: page.meetings, more: page.more });
                 if repeat {
                     self.series(SeriesAct::Between { from_ms, to_ms });
@@ -3236,6 +3245,10 @@ impl Run {
                 }
                 if proposed {
                     self.answers(AnswerAct::ProposedBetween { from_ms, to_ms });
+                }
+                if venues {
+                    self.venues(VenueAsk::List);
+                    self.venues(VenueAsk::Between { from_ms, to_ms });
                 }
             }
             Err(error) => {
@@ -3288,6 +3301,15 @@ impl Run {
         self.emit(Event::Series { act, answer });
     }
 
+    /// Write `meetings` as one calendar file.
+    fn write_meetings(&mut self, meetings: &[crewcraft_proto::meeting::Meeting], place: &str, to: Option<std::path::PathBuf>) {
+        let written = crate::meeting_file::write_all(self.session.as_mut(), meetings, place, self.endpoint.server_name(), to);
+        self.emit(match written {
+            Ok(path) => Event::MeetingFile { path },
+            Err(error) => Event::Failed(Problem::LocalFile(error.kind())),
+        });
+    }
+
     /// Write `meeting` and those after it in its series as one calendar file (T646).
     fn save_series(&mut self, meeting: &crewcraft_proto::meeting::Meeting, place: &str, to: Option<std::path::PathBuf>) {
         let Some(session) = self.session.as_mut() else {
@@ -3296,10 +3318,7 @@ impl Run {
         match crate::meeting_file::of_series(session, meeting.id) {
             Ok(all) => {
                 let to = to.or_else(|| downloads_path(&crewcraft_client_core::invitation::file_name(&meeting.title)));
-                self.emit(match crate::meeting_file::write_all(&all, place, self.endpoint.server_name(), to) {
-                    Ok(path) => Event::MeetingFile { path },
-                    Err(error) => Event::Failed(Problem::LocalFile(error.kind())),
-                });
+                self.write_meetings(&all, place, to);
             }
             Err(error) => {
                 self.request_failed(error);
@@ -3332,6 +3351,19 @@ impl Run {
             Some(answer) => answer.map_err(|error| self.request_failed(error).to_string()),
         };
         self.emit(Event::Answers { act, answer });
+    }
+
+    /// List or change the places to meet, or book one (T648), and tell the window.
+    fn venues(&mut self, ask: VenueAsk) {
+        let answer = match self.session.as_mut().map(|session| session.venues(ask.clone())) {
+            None => Err(NOT_CONNECTED.to_owned()),
+            Some(Err(LabError::Chat(ChatError::Unsupported))) => Err(crate::venue_commands::NO_VENUES.to_owned()),
+            Some(Err(LabError::Chat(ChatError::Rejected(code)))) => Err(crate::venue_commands::refusal(&ask, code).to_owned()),
+            // Such a name is not even sent.
+            Some(Err(LabError::Chat(ChatError::Request(_)))) => Err(crate::venue_commands::refusal(&ask, 21).to_owned()),
+            Some(answer) => answer.map_err(|error| self.request_failed(error).to_string()),
+        };
+        self.emit(Event::Venues { ask, answer });
     }
 
     /// Whether a change of a meeting was refused because the meeting is not as it was seen, and why.
