@@ -2426,6 +2426,9 @@ impl Window {
             Update::SoundDevices(found) => self.sound_found(found),
             Update::Screens(found) => self.screens_found(found),
             Update::InCall { room, call, reason } => {
+                // Who is in the call comes with the next read of the room. Until then the person is not offered to move a call
+                // here that they just left here.
+                self.in_call_told(&room, call, reason.is_some());
                 let entered = call.map(|call| (room, call));
                 if entered.is_none() {
                     self.call_security = None;
@@ -4688,13 +4691,13 @@ impl Window {
                 }
             }
             Some(open) => {
-                let held = self.held.has(open.call);
-                if ui.button(if held { "Resume call" } else { "Join call" }).clicked() {
+                let (press, says) = self.way_into(open);
+                if ui.button(press).clicked() {
                     self.actions.push(Action::Room(Command::CallJoin { room: room.to_owned(), call: open.call }));
                     begins = true;
                 }
                 let count = open.participants.len() + self.call_guests.get(room).map_or(0, |guests| guests.len());
-                ui.label(format!("{} ({count})", if held { "Call on hold" } else { "Call in progress" }));
+                ui.add(egui::Label::new(format!("{says} ({count})")).truncate());
             }
             None if self.nobody_answers(room) => {}
             None => {

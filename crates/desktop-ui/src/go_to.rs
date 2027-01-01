@@ -53,6 +53,7 @@ enum Do {
     },
     Answer,
     JoinCall,
+    MoveCall,
     LeaveCall,
     Hold,
     Resume,
@@ -184,6 +185,7 @@ impl Do {
             Self::Call { video: true } => "Start a video call in this room",
             Self::Answer => "Answer the call that rings",
             Self::JoinCall => "Join the call in this room",
+            Self::MoveCall => "Move the call in this room to this device",
             Self::LeaveCall => "Leave the call",
             Self::Hold => "Put the call on hold",
             Self::RingIn => "Add somebody to the call, or hand it over",
@@ -382,7 +384,7 @@ impl Window {
                 _ if self.archived.contains(room) => {}
                 Some(open) if self.in_call.as_ref().is_some_and(|(of, call)| of == room && *call == open.call) => can.push(Do::LeaveCall),
                 Some(open) if self.held.has(open.call) => {}
-                Some(_) => can.push(Do::JoinCall),
+                Some(open) => can.push(if self.elsewhere(open) { Do::MoveCall } else { Do::JoinCall }),
                 None if self.nobody_answers(room) => {}
                 None => can.extend([Do::Call { video: false }, Do::Call { video: true }]),
             }
@@ -565,11 +567,11 @@ impl Window {
                 self.actions.extend(shown.map(|room| Action::Room(Command::SetRoomSetting { room, setting, on })));
                 return false;
             }
-            Do::JoinCall | Do::LeaveCall => {
+            Do::JoinCall | Do::MoveCall | Do::LeaveCall => {
                 if let Some(room) = shown
                     && let Some(call) = self.open_calls.get(&room).map(|open| open.call)
                 {
-                    let command = if what == Do::JoinCall { Command::CallJoin { room, call } } else { Command::CallLeave { room, call } };
+                    let command = if what == Do::LeaveCall { Command::CallLeave { room, call } } else { Command::CallJoin { room, call } };
                     self.actions.push(Action::Room(command));
                 }
                 return false;

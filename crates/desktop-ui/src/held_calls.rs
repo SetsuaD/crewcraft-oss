@@ -4,6 +4,7 @@
 //! Called by `lib.rs` (the bars, the app's updates), by `call_bar.rs`, `call_window.rs` and `ring.rs` for the buttons, and by
 //! `go_to.rs`. Nothing of it shows with a server that does not know calls on hold.
 
+use crewcraft_client_core::room_view::OpenCall;
 use crewcraft_ui_model::Command;
 use egui::{Button, Label, Ui, vec2};
 
@@ -36,6 +37,36 @@ impl Window {
     /// The calls on hold, `(room, call)`.
     pub fn held_calls(&self) -> &[(String, u64)] {
         &self.held.calls
+    }
+
+    /// The person is in this call with another device, and has it neither open nor on hold here (task T651). That device is
+    /// told when they go on with it here.
+    pub(crate) fn elsewhere(&self, open: &OpenCall) -> bool {
+        let here = self.held.has(open.call) || self.in_call.as_ref().is_some_and(|(_, call)| *call == open.call);
+        !here && open.participants.iter().any(|who| who.eq_ignore_ascii_case(&self.email))
+    }
+
+    /// What the button that joins a call the person is not in here reads, and what is said beside it.
+    pub(crate) fn way_into(&self, open: &OpenCall) -> (&'static str, &'static str) {
+        if self.held.has(open.call) {
+            ("Resume call", "Call on hold")
+        } else if self.elsewhere(open) {
+            ("Move call here", "In call on another device")
+        } else {
+            ("Join call", "Call in progress")
+        }
+    }
+
+    /// The person entered the open call of `room` here, or (`call` is `None`) left it here; `elsewhere` is another device
+    /// perhaps still in it.
+    pub(crate) fn in_call_told(&mut self, room: &str, call: Option<u64>, elsewhere: bool) {
+        let Some(open) = self.open_calls.get_mut(room) else { return };
+        let me = open.participants.iter().position(|who| who.eq_ignore_ascii_case(&self.email));
+        match (call, me) {
+            (Some(call), None) if call == open.call => open.participants.push(self.email.clone()),
+            (None, Some(at)) if !elsewhere && !self.held.has(open.call) => drop(open.participants.remove(at)),
+            _ => {}
+        }
     }
 
     pub(crate) fn can_hold(&self) -> bool {

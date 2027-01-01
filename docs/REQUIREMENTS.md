@@ -157,6 +157,7 @@ organization plug in its own identity provider and authorization service instead
   ends, the next one is a new call record.
 - **Hold.** I can put a call on hold: I stay in it, hear nothing and am not heard, and the others see that. I can be in
   another call meanwhile, hold several, and resume or leave each of them.
+- **Another device.** I can move a call I am in from one of my devices to another, and both say so.
 - **Somebody else joins.** From within a call I can ring somebody into it, and hand it over to them: I leave once they are in
   it. Whoever is not in the call's room is never added to it without a question, because they would read what was written
   there; the call goes on in a new room instead, with everybody who was in it.

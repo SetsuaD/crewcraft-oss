@@ -462,6 +462,11 @@ call on hold says where it is and who is in it, with Resume and Leave. A call th
   shows the person in the call as if they were silent, and so does the page for guests.
 - `crewcraft lab call` takes `hold` and `resume`, and `who` says who is on hold.
 
+**Moving a call to another device, built (T651).** A person who is in a call with one device reads "In call on another device" on
+their others, with "Move call here" in the room's header, on the page of calls and in the Ctrl+K box. Pressing it joins
+there as before, and the first device says that the call goes on on another one. An app that was closed without leaving is
+counted as in the call for up to 75 seconds, so it offers the same to the person who starts it again.
+
 **Ringing somebody into a call, built (T650).** "Add somebody" in the call bar, in the call's own window or in the Ctrl+K box finds
 a person by address and rings them for 30 seconds, also in a room they have muted, but not in their quiet times. Everybody in the
 call reads who is being rung, and whoever rang them is told when they did not answer.

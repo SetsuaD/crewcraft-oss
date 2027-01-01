@@ -187,7 +187,7 @@ fn a_call_has_its_place_beside_a_long_room_name() {
         header(&h, &["Call", "Video call"]);
         h.state_mut().apply(Update::Calls { room: "general".into(), open: Some(open), lines: Vec::new() });
         h.run_steps(4);
-        header(&h, &["Join call", "Call in progress (2)"]);
+        header(&h, &["Move call here", "In call on another device (2)"]);
         h.state_mut().apply(Update::InCall { room: "general".into(), call: Some(7), reason: None });
         h.state_mut().apply(Update::CallSecurity { room: "general".into(), call: 7, kid: 1, from: vec!["bo@example.org".into()] });
         h.run_steps(4);
